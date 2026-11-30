@@ -12,7 +12,7 @@ from rag_shared.tokenize import ConceptTerm, load_dictionary
 LIVE = "WHERE status = 'approved' AND is_active"
 FINGERPRINT_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concept {LIVE}"
 CONCEPTS_SQL = f"""
-SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner
+SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts
 FROM ontology_concept {LIVE} ORDER BY concept_id
 """
 
@@ -26,6 +26,7 @@ class Concept:
     description: str
     knowledge_pack: str
     dept_owner: str | None = None  # 해설의 부서(용어 카드 순서, search.md §4). NULL 이면 전사로 봄
+    allowed_depts: tuple[str, ...] = ("ALL_EMP",)  # 개념의 열람 대상(v2.1). B급은 부서 목록이라 그 부서만 봄(04 v2.1 "B급 비노출")
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ async def reload_if_changed(conn) -> bool:
         rows = await conn.fetch(CONCEPTS_SQL)
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
-                r["description"], r["knowledge_pack"], r["dept_owner"])
+                r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]))
         for r in rows
     )
     dict_version = fingerprint.rsplit(":", 1)[0] if fingerprint else ""

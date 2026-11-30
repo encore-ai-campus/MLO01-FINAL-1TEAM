@@ -466,3 +466,40 @@ def test_fixture_old_version_without_header_is_closed_except_admin(api):
         r = await open_doc(client, "admin", "T-PUB", chunk_id="T-PUB::v0.9::c001")
         assert r.status_code == 200 and r.json()["location"]["found"] is True and r.json()["body"] == "-"
     api(run)
+
+
+# --- 14차 회신 2절: ADMIN 의 A급 차단, 성공한 A·B급 원문 보기 감사 -------------------------------------------------------
+
+async def doc_views(conn, trace_id):
+    await drain()
+    return [r["doc"] for r in await conn.fetch("SELECT detail_json->>'doc_id' AS doc FROM auth_audit_log"
+                                                " WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1", trace_id)]
+
+
+def test_successful_view_of_b_document_records_doc_view_only(api):
+    async def run(client, conn):
+        for who, doc_id, logged in (("hr", "V-HR2", True), ("hr", "V-PUB", False), ("hr", "V-ALL", False), ("fin", "V-HR2", False)):
+            r = await open_doc(client, who, doc_id)
+            trace = r.json().get("trace_id") or r.json()["error"]["trace_id"]
+            assert (await doc_views(conn, trace)) == ([doc_id] if logged else []), (who, doc_id)  # fin 은 못 열어 doc_view 없음
+    api(run)
+
+
+def test_admin_cannot_see_a_grade_outside_own_departments(api):
+    """V-HR2 를 잠시 A급(허용 HR)으로: COMMON ADMIN 은 원문 404·감사 없음, 검색에도 안 나옴. HR 은 그대로 열고 doc_view 가 남음."""
+    async def run(client, conn):
+        await conn.execute("UPDATE document SET security_level = 'A' WHERE doc_id = 'V-HR2'")
+        try:
+            r = await open_doc(client, "admin", "V-HR2")
+            assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
+            assert await audit_rows(conn, r.json()["error"]["trace_id"]) == []  # ADMIN 의 A급 직접 열기 감사는 메인기획 확인 대기
+            found = await client.post("/api/v1/search/documents", json={"query": "제목#V-HR2 조항 본문", "limit": 30},
+                                      headers=headers(WHO["admin"]))
+            assert "V-HR2" not in {d["doc_id"] for d in found.json()["documents"]}
+            r = await open_doc(client, "hr", "V-HR2")
+            assert r.status_code == 200 and await doc_views(conn, r.json()["trace_id"]) == ["V-HR2"]
+            r = await open_doc(client, "admin", "V-ALL")  # A급이 아닌 문서는 그대로
+            assert r.status_code == 200
+        finally:
+            await conn.execute("UPDATE document SET security_level = 'B' WHERE doc_id = 'V-HR2'")
+    api(run)

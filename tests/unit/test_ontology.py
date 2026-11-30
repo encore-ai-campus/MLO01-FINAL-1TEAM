@@ -7,7 +7,8 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 def row(concept_id, canonical, synonyms, pack="base"):
     return {"concept_id": concept_id, "canonical_term": canonical, "synonyms": synonyms,
-            "related_doc_ids": ["XX-FIN-901"], "description": "설명", "dict_version": "v1.0", "knowledge_pack": pack, "dept_owner": None}
+            "related_doc_ids": ["XX-FIN-901"], "description": "설명", "dict_version": "v1.0", "knowledge_pack": pack, "dept_owner": None,
+            "allowed_depts": ["ALL_EMP"]}
 
 
 class FakeConn:

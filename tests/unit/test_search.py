@@ -211,6 +211,18 @@ def test_term_cards_exact_match_and_order():
     assert (card.canonical_term, card.definition, card.dept_owner) == ("지출결의서", "돈을 쓰기 전 결재", "FIN")
 
 
+def test_b_grade_concept_card_only_for_its_departments(monkeypatch):
+    """B급 개념(허용 부서가 부서 목록)은 그 부서·ADMIN 에게만(04 v2.1 "B급 비노출"). C·D 는 지금처럼 모두에게."""
+    b = Concept("CON-XX-990", "성과연봉표", (), (), "인사 기밀 해설", "base", "HR", ("HR",))
+    monkeypatch.setattr(ontology, "_current", OntologyDictionary("v1.0:6", (*ontology.current().concepts, b)))
+    seen = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="성과연봉표").term_cards]
+    fin = HR_USER.model_copy(update={"dept_code": "FIN"})
+    admin = HR_USER.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"})
+    assert (seen(HR_USER), seen(admin), seen(fin), seen(ANON)) == (["CON-XX-990"], ["CON-XX-990"], [], [])
+    assert seen(fin.model_copy(update={"extra_depts": ["HR"]})) == ["CON-XX-990"]  # 겸직 부서도
+    assert [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ANON, query="지결").term_cards] == ["CON-XX-901"]  # C급
+
+
 def test_notices_on_first_page_with_or_without_documents():
     hint = DiscoverHint("T-HR", "임원 보수 지급 기준", "인사·노무(기본)", "HR")
     engine = FakeEngine([chunk("STD", 1, "standard_template")], hints=[hint])  # 양식만 있고 documents 0건

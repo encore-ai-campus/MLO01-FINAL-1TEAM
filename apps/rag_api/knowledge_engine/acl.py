@@ -4,6 +4,9 @@
 - `visible_predicate`: 현행 조건을 뺀 열람(그래프 항목의 폐기 문서를 is_active=false 로 남길 때)
 - `denied_predicate`: 볼 수 없는 현행 문서(직접 열기의 거부 판정)
 - `hidden_predicate`: 그중 존재 공개 안내 대상(user·ACTIVE·비ADMIN)
+- `sees`: 사전 개념의 열람(B급만 부서로 거름)
+
+ADMIN 은 모든 문서를 보되, A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만 봅니다(14차 회신 2절 1번).
 """
 from datetime import date
 
@@ -13,7 +16,7 @@ from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 impor
 
 
 def visible_set(ctx: AuthContext) -> list[str] | None:
-    """열람 집합(계획 3.3). None 은 전체(ADMIN)."""
+    """열람 집합(계획 3.3). None 은 전체(ADMIN, A급 조건은 visible_predicate 가 따로 붙임)."""
     if ctx.principal_type == "system":
         return ["PUBLIC", "ALL_EMP"]
     if ctx.principal_type == "user" and ctx.status == "ACTIVE":
@@ -34,7 +37,17 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
+    else:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
+        own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
+        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
     return sql
+
+
+def sees(ctx: AuthContext, allowed_depts) -> bool:
+    """사전 개념(B·C·D, A 는 적재 금지 트리거)을 요청자가 볼 수 있는지. B급(부서 목록)만 그 부서·ADMIN 에게(04 v2.1 "B급 비노출").
+    C·D(`ALL_EMP`·`PUBLIC`)는 지금처럼 모두에게: 비로그인에게 C급 개념을 숨길지는 메인기획 확인 대기."""
+    depts = visible_set(ctx)
+    return depts is None or bool({"PUBLIC", "ALL_EMP"} & set(allowed_depts)) or bool(set(allowed_depts) & set(depts))
 
 
 def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
@@ -43,7 +56,8 @@ def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d",
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 볼 수 없는 문서가 없어 None."""
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열어도 감사·403 없이
+    404: ADMIN 의 A급 직접 열기를 감사할지는 메인기획 확인 대기)."""
     depts = visible_set(ctx)
     if depts is None:
         return None

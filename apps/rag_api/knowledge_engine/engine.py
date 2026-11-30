@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
-from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, visible_predicate
+from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, sees, visible_predicate
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
@@ -138,7 +138,7 @@ class KnowledgeEngine:
         dict_version = current_dict_version()
         dictionary = ontology.current()
         tokens = tokenize_ko(q.text)
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs]
+        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs and sees(ctx, c.allowed_depts)]
         matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint,
                                              cfg.ontology_expansion_enabled, cfg.ontology_expansion_max_tokens)
         query = " ".join(t.token for t in kw_tokens)
@@ -220,7 +220,7 @@ class KnowledgeEngine:
         if hidden is None:
             return []
         dictionary = ontology.current()
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs]
+        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs and sees(ctx, c.allowed_depts)]
         # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
         # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음
         _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens)
