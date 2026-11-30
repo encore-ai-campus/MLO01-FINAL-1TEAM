@@ -47,7 +47,7 @@ class Evidence(BaseModel):
     source_tier: int
     source_badge: Literal["official"] | None
     version_id: UUID
-    version_tag: str
+    doc_version: str
     effective_from: date
     version_badge: Literal["scheduled", "unverified"] | None
 

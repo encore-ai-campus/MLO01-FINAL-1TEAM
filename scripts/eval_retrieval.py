@@ -119,7 +119,7 @@ async def main(out: Path) -> None:
             coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
             cosine = res.vector_top1_cosine
             row.update(
-                latency_ms=round(ms, 1), degraded=res.status.degraded, chunks=len(res.chunks),
+                latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
                 leaks=sum(not visible(meta, case, c.doc.doc_id) for c in res.chunks),
                 # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
                 non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
@@ -149,7 +149,7 @@ async def main(out: Path) -> None:
         "unreachable": [r["id"] for r in ev if r not in reach],
         "reachable_misses": [r["id"] for r in reach if r["recall5"] < 1],
         "latency_ms": {"p50": lat[len(lat) // 2], "p95": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "max": lat[-1]},
-        "degraded": sum(r["degraded"] for r in rows),
+        "is_fallback": sum(r["is_fallback"] for r in rows),
         "leaks": sum(r["leaks"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),

@@ -166,7 +166,7 @@ class KnowledgeEngine:
         return rows
 
     async def _vector(self, text: str, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, degraded)."""
+        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:

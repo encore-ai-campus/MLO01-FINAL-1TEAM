@@ -238,7 +238,7 @@ def test_gone_docs_are_404_without_audit_even_for_admin(api):
             for doc_id in ("V-ECO", "V-RETIRED", "V-NOPE"):
                 r = await open_doc(client, who, doc_id)
                 assert r.status_code == 404, (who, doc_id)
-                r = await open_doc(client, who, doc_id, version_tag="v1.0")
+                r = await open_doc(client, who, doc_id, doc_version="v1.0")
                 assert r.status_code == 404, (who, doc_id)
         await drain()
         assert await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'") == before
@@ -258,7 +258,7 @@ def test_validation_errors_never_audit_or_read(api):
         await drain()
         before = await conn.fetchval("SELECT count(*) FROM auth_audit_logs")
         for who in ("anonymous", "fin"):
-            for params in ({"chunk_id": "bad"}, {"chunk_id": "V-HR2::v1.0::c001"}, {"version_tag": "v9", "chunk_id": "V-HR2::v1.0::c001"}):
+            for params in ({"chunk_id": "bad"}, {"chunk_id": "V-HR2::v1.0::c001"}, {"doc_version": "v9", "chunk_id": "V-HR2::v1.0::c001"}):
                 r = await open_doc(client, who, "V-PUB", **params)
                 assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED", (who, params)
             assert (await open_doc(client, who, "V-HR2", chunk_id="V-PUB::v2.0::c001")).status_code == 422  # 경로가 볼 수 없는 문서여도 422 가 먼저
@@ -286,7 +286,7 @@ def test_version_selector_lists_only_openable_versions(api):
             r = await open_doc(client, who, doc_id)
             assert r.status_code == 200, (doc_id, who)
             versions = r.json()["versions"]
-            assert [x["version_tag"] for x in versions] == tags, (doc_id, who)
+            assert [x["doc_version"] for x in versions] == tags, (doc_id, who)
             assert [x["is_current"] for x in versions] == [True] + [False] * (len(tags) - 1)
     api(run)
 
@@ -295,10 +295,10 @@ def test_direct_open_of_each_version_matches_selector_and_audits_header_blocks(a
     async def run(client, conn):
         for (doc_id, who), tags in VERSIONS.items():
             for ver in DOC_TABLE[doc_id][5]:
-                r = await open_doc(client, who, doc_id, version_tag=ver["tag"])
+                r = await open_doc(client, who, doc_id, doc_version=ver["tag"])
                 label = (doc_id, who, ver["tag"])
                 if ver["tag"] in tags:
-                    assert r.status_code == 200 and r.json()["version_tag"] == ver["tag"], label
+                    assert r.status_code == 200 and r.json()["doc_version"] == ver["tag"], label
                     assert r.json()["is_current"] is ver["current"], label
                     assert r.json()["body"].startswith(f"# 제목#{doc_id}") and ver["tag"] in r.json()["body"], label
                     continue
@@ -307,7 +307,7 @@ def test_direct_open_of_each_version_matches_selector_and_audits_header_blocks(a
                 if ver["status"] == "pending_review":
                     assert rows == [], label  # 검수 대기 판은 없는 판과 같음(감사 없음)
                 else:
-                    assert [json.loads(x["detail"]) for x in rows] == [{"doc_id": doc_id, "version_tag": ver["tag"], "trace_id": r.json()["error"]["trace_id"]}], label
+                    assert [json.loads(x["detail"]) for x in rows] == [{"doc_id": doc_id, "doc_version": ver["tag"], "trace_id": r.json()["error"]["trace_id"]}], label
                 assert not title_leaks(r.text, set()) and "조항 본문" not in r.text, label
     api(run)
 
@@ -316,26 +316,26 @@ def test_old_version_needs_both_current_doc_and_its_own_header(api):
     async def run(client, conn):
         # 현행이 더 좁은 문서(V-NARROW: HR)의 옛 넓은 판(ALL_EMP): 현행 문 못 넘는 fin 은 열 수 없음(존재 공개라 403)
         for tag in (None, "v1.0"):
-            params = {"version_tag": tag} if tag else {}
+            params = {"doc_version": tag} if tag else {}
             r = await open_doc(client, "fin", "V-NARROW", **params)
             assert r.status_code == 403 and "조항 본문" not in r.text, tag
-        assert (await open_doc(client, "hr", "V-NARROW", version_tag="v1.0")).status_code == 200  # 둘 다 통과
+        assert (await open_doc(client, "hr", "V-NARROW", doc_version="v1.0")).status_code == 200  # 둘 다 통과
         # 현행이 더 넓은 문서(V-ALL)의 옛 좁은 판(HR): 문서 문은 넘지만 머리말이 막음
-        assert (await open_doc(client, "fin", "V-ALL", version_tag="v2.0")).status_code == 404
-        assert (await open_doc(client, "hr", "V-ALL", version_tag="v2.0")).status_code == 200
+        assert (await open_doc(client, "fin", "V-ALL", doc_version="v2.0")).status_code == 404
+        assert (await open_doc(client, "hr", "V-ALL", doc_version="v2.0")).status_code == 200
         # 머리말 없는 옛 판: 닫힘(ADMIN 만)
-        assert (await open_doc(client, "hr", "V-ALL", version_tag="v0.9")).status_code == 404
-        assert (await open_doc(client, "admin", "V-ALL", version_tag="v0.9")).status_code == 200
+        assert (await open_doc(client, "hr", "V-ALL", doc_version="v0.9")).status_code == 404
+        assert (await open_doc(client, "admin", "V-ALL", doc_version="v0.9")).status_code == 200
     api(run)
 
 
 def test_previous_version_badge_and_no_workflow(api):
     async def run(client, conn):
-        r = (await open_doc(client, "anonymous", "V-PUB", version_tag="v1.0")).json()
+        r = (await open_doc(client, "anonymous", "V-PUB", doc_version="v1.0")).json()
         assert (r["is_current"], r["version_badge"], r["workflow"]) == (False, "previous", None)
         assert (r["effective_from"], r["effective_to"]) == ("2025-01-01", "2025-12-31")
         cur = (await open_doc(client, "anonymous", "V-PUB")).json()
-        assert (cur["version_badge"], cur["version_tag"]) == (None, "v2.0") and cur["workflow"] is not None
+        assert (cur["version_badge"], cur["doc_version"]) == (None, "v2.0") and cur["workflow"] is not None
         fut = (await open_doc(client, "anonymous", "V-FUT")).json()
         assert (fut["version_badge"], fut["effective_from"]) == ("scheduled", "2099-01-01")
     api(run)
@@ -351,9 +351,9 @@ def test_chunk_id_locates_clause_in_current_and_old_versions(api):
             assert r["location"] == {"chunk_id": "V-PUB::v2.0::c002", "found": True, "section_path": "제1장 > 제2조", "text": text}, who
             assert text in r["body"] and r["is_current"] and r["version_badge"] is None
             old = (await open_doc(client, who, "V-PUB", chunk_id="V-PUB::v1.0::c001")).json()  # 과거 인용: 지금은 이전 버전
-            assert (old["version_tag"], old["is_current"], old["version_badge"]) == ("v1.0", False, "previous")
+            assert (old["doc_version"], old["is_current"], old["version_badge"]) == ("v1.0", False, "previous")
             assert old["location"]["found"] is True and old["location"]["text"] in old["body"]
-            same = (await open_doc(client, who, "V-PUB", version_tag="v1.0", chunk_id="V-PUB::v1.0::c001")).json()
+            same = (await open_doc(client, who, "V-PUB", doc_version="v1.0", chunk_id="V-PUB::v1.0::c001")).json()
             assert same == {**old, "trace_id": same["trace_id"]}
     api(run)
 
@@ -378,7 +378,7 @@ def test_pruned_chunk_still_shows_that_version_without_location(api):
             assert r.status_code == 200, chunk
             body = r.json()
             assert body["location"] == {"chunk_id": chunk, "found": False, "section_path": None, "text": None}, chunk
-            assert body["version_tag"] == chunk.split("::")[1] and body["body"].startswith("# 제목#V-PUB"), chunk
+            assert body["doc_version"] == chunk.split("::")[1] and body["body"].startswith("# 제목#V-PUB"), chunk
         assert (await open_doc(client, "anonymous", "V-PUB", chunk_id="V-PUB::v9.9::c001")).status_code == 404  # 없는 판
     api(run)
 
@@ -392,8 +392,8 @@ def test_chunk_of_hidden_old_version_leaks_nothing(api):
         # 경로의 문서와 chunk_id 의 문서가 다르면 422: 다른 문서의 조각을 경로 문서의 문 뒤에서 읽지 못함
         r = await open_doc(client, "fin", "V-PUB", chunk_id="V-HR2::v1.0::c001")
         assert r.status_code == 422 and "조항 본문" not in r.text
-        # 판이 다르면 422: 쿼리의 version_tag 와 chunk_id 의 판이 어긋남
-        assert (await open_doc(client, "fin", "V-ALL", version_tag="v3.0", chunk_id="V-ALL::v2.0::c001")).status_code == 422
+        # 판이 다르면 422: 쿼리의 doc_version 와 chunk_id 의 판이 어긋남
+        assert (await open_doc(client, "fin", "V-ALL", doc_version="v3.0", chunk_id="V-ALL::v2.0::c001")).status_code == 422
     api(run)
 
 

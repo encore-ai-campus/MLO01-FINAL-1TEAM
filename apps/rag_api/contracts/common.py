@@ -15,7 +15,7 @@ PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
 
 class Status(BaseModel):
     complete: bool = True
-    degraded: bool = False
+    is_fallback: bool = False
     reason_codes: list[str] = []
 
 

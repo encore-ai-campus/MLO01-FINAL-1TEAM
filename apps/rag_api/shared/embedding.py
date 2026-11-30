@@ -41,7 +41,7 @@ class OpenAIEmbeddingClient:
         """문서 조각을 임베딩하는 쪽(파이프라인·시드)은 `tokenizer` 를 넘겨 넣기 전 길이를 확인합니다(3.4). 질문만 임베딩하는 서버는 넘기지 않음."""
         self._model = model
         self._tok, self._max_tokens = tokenizer, max_tokens
-        # 재시도하지 않음: 서버는 바로 degraded 로, 파이프라인은 다음 실행에서 다시 함(3.4)
+        # 재시도하지 않음: 서버는 바로 장애 시 대체 처리(is_fallback)로, 파이프라인은 다음 실행에서 다시 함(3.4)
         self._client = client or OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=0)
 
     def _embed(self, inputs: list[str]) -> list[list[float]]:

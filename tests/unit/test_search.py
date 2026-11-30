@@ -37,15 +37,15 @@ def chunk(doc_id, n, doc_type="official_policy", effective=date(2026, 1, 1), con
 
 
 class FakeEngine:
-    def __init__(self, chunks, hints=(), degraded=False, matched=()):
+    def __init__(self, chunks, hints=(), is_fallback=False, matched=()):
         self.cfg = Config(database_url="x")
-        self.chunks, self.hints, self.degraded, self.matched = chunks, list(hints), degraded, list(matched)
+        self.chunks, self.hints, self.is_fallback, self.matched = chunks, list(hints), is_fallback, list(matched)
         self.queries, self.hint_calls, self.todays, self.stale = [], 0, [], set()
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
         self.todays.append(today)
-        status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.degraded else Status()
+        status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.is_fallback else Status()
         return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9)
 
     async def unverified_doc_ids(self, doc_ids, ctx, *, today):
@@ -231,9 +231,9 @@ def test_notices_on_first_page_with_or_without_documents():
 
 
 def test_status_concepts_and_no_scores():
-    engine = FakeEngine([chunk("A", 1)], degraded=True, matched=[MatchedConcept("CON-XX-901", "지출결의서", ("지결",), "설명")])
+    engine = FakeEngine([chunk("A", 1)], is_fallback=True, matched=[MatchedConcept("CON-XX-901", "지출결의서", ("지결",), "설명")])
     r = search(engine)
-    assert r.status.model_dump() == {"complete": True, "degraded": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
+    assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     assert [c.model_dump() for c in r.concepts] == [{"concept_id": "CON-XX-901", "canonical_term": "지출결의서"}]
     text = r.model_dump_json()
     assert not any(k in text for k in ("bm25", "cosine", "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
@@ -259,7 +259,7 @@ def test_route_anonymous_and_response_shape(app):
     assert body["trace_id"].startswith("srch-") and body["documents"][0]["doc_id"] == "A"
     assert post(app, SEARCH, {"query": "정산", "pack": "ecommerce"}).json()["active_pack"] == "it_service"  # 팩은 요청으로 받지 않음
     assert set(body["documents"][0]) == {"doc_id", "title", "dept_owner", "dept_name", "doc_type", "source_tier", "version_id",
-                                         "version_tag", "effective_from", "version_badge", "snippets"}
+                                         "doc_version", "effective_from", "version_badge", "snippets"}
 
 
 @pytest.mark.parametrize("body", [

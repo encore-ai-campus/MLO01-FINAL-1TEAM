@@ -57,6 +57,10 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
             meta[k] = []
     for k in ("effective_from", "effective_to", "source_org", "source_url"):
         meta.setdefault(k, "")
+    # COMPAT(version_tag): 옛 머리말 키를 여기서 한 번만 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신(2026-11-27) ②).
+    # 안쪽 코드는 doc_version 만 읽음. 릴리스 전, 메인기획 정제본·더미가 doc_version 으로 바뀐 뒤 이 두 줄을 지움.
+    if meta.get("doc_version") in (None, "") and "version_tag" in meta:
+        meta["doc_version"] = meta.pop("version_tag")
     return meta, m[2].strip()
 
 
@@ -67,9 +71,9 @@ def content_hash(meta: Mapping[str, Any], body: str) -> str:
     return hashlib.sha256(f"{meta_json}\n---\n{body}".encode("utf-8")).hexdigest()
 
 
-def version_id(doc_id: str, version_tag: str, content_hash: str) -> str:
-    """4.10. PostgreSQL·Silver·Gold 가 같은 값을 씀."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{version_tag}::{content_hash}"))
+def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
+    """4.10. PostgreSQL·실버 계층이 같은 값을 씀. 이름 규칙(`{doc_id}::{doc_version}::{content_hash}`)은 바꾸지 않음."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{doc_version}::{content_hash}"))
 
 
 def render_header(meta: Mapping[str, Any]) -> str:
