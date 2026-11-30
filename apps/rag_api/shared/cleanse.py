@@ -113,7 +113,7 @@ def _salary(text: str, label: str) -> tuple[str, int]:
 
 def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES) -> tuple[str, dict[str, int]]:
     """(마스킹한 본문, 종류별 건수). 원래 값은 어디에도 남기지 않음. `types` 순서와 관계없이 LABELS 순서로 적용하고,
-    앞에서 가린 자리(표시)는 숫자가 없어 뒤 규칙이 다시 잡지 않음."""
+    앞에서 가린 자리(표시)는 숫자가 없어 뒤 규칙이 다시 잡지 않음. 돌려주는 본문에는 형식 문자(Cf)가 없음."""
     wanted = set(types)
     if unknown := wanted - set(LABELS):
         raise ValueError(f"모르는 개인정보 종류: {sorted(unknown)}")
@@ -126,6 +126,8 @@ def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES) -> tuple[str, 
         "phone_number": lambda t, l: _sub(_PHONE, t, l, _always),
         "salary": _salary,
     }
+    # 형식 문자(폭 없는 공백·소프트 하이픈 등, 유니코드 Cf)는 보이지 않아 번호 사이에 끼면 규칙을 빠져나감 → 먼저 지움(보안 검토 2026-11-30)
+    body = "".join(ch for ch in body if unicodedata.category(ch) != "Cf")
     counts: dict[str, int] = {}
     for kind, label in LABELS.items():
         if kind in wanted:

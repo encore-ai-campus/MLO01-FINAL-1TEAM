@@ -63,3 +63,15 @@ def test_dash_lookalikes_are_separators_too(text, kind):
     """보안 검토(2026-11-30): 하이픈 모양 글자로 이어도 빠져나가지 않음. 본문의 다른 곳은 바꾸지 않음."""
     masked, counts = mask_pii(text, [kind])
     assert counts[kind] == 1 and LABELS[kind] in masked and not any(c.isdigit() for c in masked)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("주민번호 900101-123\u200b4567", "resident_registration_number"),  # 폭 없는 공백
+    ("연락처 010-12\u00ad34-5678", "phone_number"),                    # 소프트 하이픈
+    ("면허 11-22-333\u200d333-44", "driver_license_number"),           # 폭 없는 결합자
+    ("입금 계좌 110-123-4567\ufeff89", "account_number"),              # BOM 문자
+])
+def test_invisible_format_chars_do_not_split_numbers(text, kind):
+    """보안 검토(2026-11-30): 보이지 않는 형식 문자를 끼워도 빠져나가지 않음."""
+    masked, counts = mask_pii(text, [kind])
+    assert counts[kind] == 1 and not any(c.isdigit() for c in masked) and "\u200b" not in masked
