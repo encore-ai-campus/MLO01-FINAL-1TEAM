@@ -274,6 +274,6 @@ LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 def pg_lookup(pool) -> LookupDoc:
     """이미 있는 문서의 소관 부서·허용 부서(PostgreSQL). 이름 바꾸기 PR(R)에서 테이블 이름을 `document` 로."""
     async def lookup(doc_id: str) -> DocInfo | None:
-        row = await pool.fetchrow("SELECT dept_owner, allowed_depts FROM documents WHERE doc_id = $1", doc_id)
+        row = await pool.fetchrow("SELECT dept_owner, allowed_depts FROM document WHERE doc_id = $1", doc_id)
         return DocInfo(row["dept_owner"], tuple(row["allowed_depts"])) if row else None
     return lookup

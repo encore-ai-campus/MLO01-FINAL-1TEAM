@@ -6,6 +6,7 @@ from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
 from rag_api.rules import values
+from rag_shared.source_check import security_level
 
 COOPERATION_REQUEST = values.load().cooperation_request
 
@@ -31,11 +32,13 @@ async def search(client, email, **body):
 def test_no_document_outside_acl_per_requester(api):
     async def run(client, conn):
         old = {r["doc_id"]: (r["doc_type"], r["allowed_depts"]) for r in await conn.fetch(
-            "SELECT doc_id, doc_type, allowed_depts FROM documents WHERE doc_id = ANY($1::text[])", list(TEMP))}
+            "SELECT doc_id, doc_type, allowed_depts FROM document WHERE doc_id = ANY($1::text[])", list(TEMP))}
+        # 보안 등급은 허용 부서와 짝(v2.1 제약)이라 허용 부서를 바꿀 때 같이 바꿈
         try:
             for doc_id, (doc_type, allowed) in TEMP.items():
-                await conn.execute("UPDATE documents SET doc_type = coalesce($2, doc_type), allowed_depts = coalesce($3, allowed_depts)"
-                                   " WHERE doc_id = $1", doc_id, doc_type, allowed)
+                await conn.execute("UPDATE document SET doc_type = coalesce($2, doc_type), allowed_depts = coalesce($3, allowed_depts),"
+                                   " security_level = coalesce($4, security_level) WHERE doc_id = $1", doc_id, doc_type, allowed,
+                                   security_level({"allowed_depts": allowed}) if allowed else None)
             for who, (email, visible) in REQUESTERS.items():
                 r = await search(client, email, query="회사 규정 출장비 정산 기준")
                 assert r.status_code == 200, who
@@ -50,8 +53,8 @@ def test_no_document_outside_acl_per_requester(api):
                 assert all(d["doc_type"] == "standard_template" for d in body["reference_templates"]), who
         finally:
             for doc_id, (doc_type, allowed) in old.items():
-                await conn.execute("UPDATE documents SET doc_type = $2, allowed_depts = $3 WHERE doc_id = $1",
-                                   doc_id, doc_type, allowed)
+                await conn.execute("UPDATE document SET doc_type = $2, allowed_depts = $3, security_level = $4 WHERE doc_id = $1",
+                                   doc_id, doc_type, allowed, security_level({"allowed_depts": list(allowed)}))
     api(run)
 
 
@@ -85,7 +88,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
     async def run(client, conn):
         r = (await search(client, REQUESTERS[who][0], query=query, dept_filter=dept_filter)).json()
         names = {row["dept_code"]: row["name"] for row in await conn.fetch(
-            "SELECT dept_code, coalesce(pack_labels->>'it_service', default_name) AS name FROM departments")}
+            "SELECT dept_code, coalesce(pack_labels_json->>'it_service', default_name) AS name FROM department")}
         assert (r["total"] == 0) == bool(dept_filter)  # 부서 필터로 0건을 만듦
         assert {d["doc_id"] for d in r["documents"] + r["reference_templates"]} <= REQUESTERS[who][1]  # 안내 문서는 결과에 없음
         assert [n["title"] for n in r["notices"]] == [{"T-HR": "인사 규정", "T-FIN": "재무 규정"}[d] for d in notices]

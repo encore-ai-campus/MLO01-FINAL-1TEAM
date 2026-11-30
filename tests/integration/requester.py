@@ -16,9 +16,11 @@ async def requester(request: Request) -> AuthContext:
     state, email = request.app.state, request.headers.get("x-test-user")
     if not email:
         return AuthContext(principal_type="anonymous", active_pack=state.active_pack, snapshot_at=datetime.now(UTC))
-    row = await state.pool.fetchrow("SELECT user_id, status, dept_code, extra_depts, role FROM users WHERE email = $1", email)
-    return AuthContext(principal_type="user", user_id=row["user_id"], status=row["status"], dept_code=row["dept_code"],
-                       extra_depts=list(row["extra_depts"]), role=row["role"], active_pack=state.active_pack,
+    row = await state.pool.fetchrow("SELECT user_id, status, dept_code, extra_depts, role FROM user_account WHERE email = $1", email)
+    # DB 값은 소문자(v2.1), 요청자 정보는 API 표기(대문자). 인증 모듈이 하는 바꾸기와 같음
+    status = "REVISION_REQ" if row["status"] == "revision_requested" else row["status"].upper()
+    return AuthContext(principal_type="user", user_id=row["user_id"], status=status, dept_code=row["dept_code"],
+                       extra_depts=list(row["extra_depts"]), role=row["role"].upper(), active_pack=state.active_pack,
                        snapshot_at=datetime.now(UTC))
 
 
