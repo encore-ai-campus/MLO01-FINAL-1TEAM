@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import asyncpg
 import pytest
 from asgi_client import post, request
+from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fastapi import Request
 from test_rules import rules_file
 
@@ -109,7 +110,7 @@ def test_error_bodies(app, caplog):
     with caplog.at_level(logging.ERROR, logger="rag_api.main"):
         r = request(app, "GET", "/api/v1/search/boom")
     assert r.status_code == 500 and r.json()["error"]["code"] == "INTERNAL_ERROR" and "민감한" not in r.text
-    assert any(r.json()["error"]["trace_id"] in rec.getMessage() and rec.exc_info for rec in caplog.records)
+    assert any(getattr(rec, "trace_id", None) == r.json()["error"]["trace_id"] and rec.exc_info for rec in caplog.records)
 
 
 def test_405_has_allow_header(app):
@@ -140,7 +141,7 @@ def test_db_unavailable_is_503(app, caplog, exc, status):
         r = request(app, "GET", "/api/v1/search/probe")
     code = {503: "SERVICE_UNAVAILABLE", 500: "INTERNAL_ERROR"}[status]
     assert (r.status_code, r.json()["error"]["code"]) == (status, code) and "내부 내용" not in r.text
-    assert any(r.json()["error"]["trace_id"] in rec.getMessage() for rec in caplog.records)
+    assert any(getattr(rec, "trace_id", None) == r.json()["error"]["trace_id"] for rec in caplog.records)
 
 
 def test_unhandled_db_error_logs_only_class_sqlstate_constraint(app, caplog):
@@ -154,8 +155,8 @@ def test_unhandled_db_error_logs_only_class_sqlstate_constraint(app, caplog):
     with caplog.at_level(logging.DEBUG):
         r = request(app, "GET", "/api/v1/search/boom-db")
     assert (r.status_code, r.json()["error"]["code"]) == (500, "INTERNAL_ERROR") and "secret" not in r.text
-    assert [x.getMessage() for x in caplog.records if x.name == "rag_shared.errors"] == [
-        f"처리하지 못한 DB 오류 trace_id={r.json()['error']['trace_id']} UniqueViolationError sqlstate=23505 constraint=users_email_key"]
+    assert [(x.getMessage(), x.trace_id) for x in caplog.records if x.name == "rag_shared.errors"] == [
+        ("처리하지 못한 DB 오류 UniqueViolationError sqlstate=23505 constraint=users_email_key", r.json()["error"]["trace_id"])]
     assert "secret" not in caplog.text and "$2b$" not in caplog.text and all(x.exc_info is None for x in caplog.records)
 
 
@@ -219,7 +220,7 @@ def startup_runner(monkeypatch, create_app):
     def run(**env):
         base = {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service",
                 "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
-                "EMBED_TIMEOUT_S": "0.5", "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
+                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
             monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
 
@@ -246,6 +247,24 @@ def test_app_does_not_start_with_invalid_packs_or_llm_settings(startup, env, err
     with pytest.raises(error):
         startup(**env)
     assert startup.pool_calls == []  # DB 에 붙기 전에 멈춤: 가짜 풀을 한 번도 만들지 않음
+
+
+def test_app_does_not_start_without_the_tokenizer(startup, tmp_path):
+    """계약 3.4: 토크나이저가 없으면(경로 없음·빈 값·없는 파일) 900자 추정으로 대신하지 않고 DB 에 붙기 전에 멈춤."""
+    for value in (None, "", str(tmp_path / "없음.json")):
+        with pytest.raises(FileNotFoundError, match="EMBED_TOKENIZER_PATH"):
+            startup(EMBED_TOKENIZER_PATH=value)
+    assert startup.pool_calls == []
+
+
+def test_app_does_not_start_with_another_tokenizer_file(startup):
+    """계약 3.4: 파일이 있어도 SHA-256 이 기대값과 다르면(다른 모델·판) DB 에 붙기 전에 멈춤. 기본 기대값은 실제 KURE-v3 판이라 시험용 파일은 안 맞음."""
+    for sha in ("0" * 64, None):  # 틀린 값 / 설정하지 않음(기본값 = KURE-v3 revision 5b0494e8 의 해시)
+        with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256") as e:
+            startup(EMBED_TOKENIZER_SHA256=sha)
+        assert tiny_tokenizer_path() not in str(e.value) and tiny_tokenizer_sha256()[:8] in str(e.value)  # 글에 경로는 없고 실제 해시 앞 8자
+    assert startup.pool_calls == []
+    startup()  # 맞는 해시는 시작
 
 
 def test_app_starts_with_defaults(startup):
@@ -302,7 +321,9 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     monkeypatch.setattr(main.term_stats, "refresh", refresh)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         asyncio.run(asyncio.wait_for(go(), 2))
-    assert [r.getMessage() for r in caplog.records][:1] == ["검색 통계 갱신 실패, 다음 주기에 다시: OSError: DB 없음"]
+    first = caplog.records[0]
+    assert (first.getMessage(), first.event, first.code) == ("검색 통계 갱신 실패, 다음 주기에 다시: OSError", "term_stats.refresh_failed", "OSError")
+    assert "DB 없음" not in first.getMessage()  # 예외 글은 로그에 없음
 
 
 def test_active_pack():
@@ -339,7 +360,8 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
-    assert [r.getMessage() for r in caplog.records] == ["임베딩 미리 부르기 실패, 그대로 시작: ConnectionError: 임베딩 서버 없음"]
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+        ("임베딩 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
     assert timeouts == [1.5, 0.5]

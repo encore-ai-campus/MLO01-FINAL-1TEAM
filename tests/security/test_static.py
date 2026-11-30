@@ -83,7 +83,7 @@ def test_no_generation_llm_import():
 
 
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
-    """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 audit/service.py 에만(인증분리 계획 1.3).
+    """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
     audit_sql = re.compile(r"\bauth_audit_log\b", re.I)
@@ -96,7 +96,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                 hits["users"].add(name)
             if audit_sql.search(text) and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", text, re.I):
                 hits["audit"].add(name)
-    assert hits == {"users": set(), "audit": {"audit/service.py"}}
+    assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
 
 
 def test_body_does_not_import_the_local_auth_package():

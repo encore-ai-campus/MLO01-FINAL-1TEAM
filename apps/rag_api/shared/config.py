@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import get_type_hints
 
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+
 
 @dataclass(frozen=True)
 class Config:
@@ -17,8 +19,9 @@ class Config:
     embed_model: str = "nlpai-lab/KURE-v3"
     embed_api_key: str = field(default="unused", repr=False)
     embed_timeout_s: float = 0.5
-    # 문서 조각을 임베딩하는 쪽(파이프라인·시드)만 읽음. 서버(질문만 임베딩)는 비워 둠(계약 3.4)
+    # 토크나이저 파일. 서버·파이프라인은 없으면 시작하지 않음(계약 3.4). 조각 길이 확인에는 파이프라인·시드만 씀
     embed_tokenizer_path: str = ""
+    embed_tokenizer_sha256: str = KURE_V3_TOKENIZER_SHA256  # 그 파일의 기대 SHA-256(다르면 시작하지 않음, 계약 3.4). 모델을 바꿀 때 함께 바꿈
     embed_max_tokens: int = 1024  # 임베딩 입력 상한(`passage: ` 포함). 바꾸면 조각을 다시 쪼개야 함(3.5)
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False

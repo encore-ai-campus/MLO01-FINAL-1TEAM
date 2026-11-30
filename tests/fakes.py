@@ -1,5 +1,46 @@
 """단위·통합 시험이 같이 쓰는 가짜(pytest.ini 의 pythonpath 에 tests 가 있어 `from fakes import …`)."""
+import atexit
+import functools
+import hashlib
+import shutil
+import tempfile
+from pathlib import Path
+
+from tokenizers import Tokenizer, models, pre_tokenizers
+
 from rag_api.shared.llm import LLMFailed
+
+
+@functools.cache
+def tiny_tokenizer_path() -> str:
+    """앱 시작 시험용 작은 `tokenizer.json`(실제 모델 파일 없이 `load_tokenizer` 를 통과). 길이 세기 시험은 실제 판(`kure`)을 씀."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    path = Path(d) / "tokenizer.json"
+    tok.save(str(path))
+    return str(path)
+
+
+def real_tokenizer_path() -> str:
+    """실제 KURE-v3 `tokenizer.json` 의 경로(`EMBED_TOKENIZER_PATH`). 없으면 CI(환경 변수 `CI` 가 1·true·yes, 대소문자 무시. GitHub Actions 는 true)
+    에서는 실패, 로컬(그 밖의 값, 예: false·0)에서는 건너뜀 —
+    CI 가 경로를 주므로(rag-ci.yml) CI 에서는 실제 판이 필요한 시험이 조용히 건너뛰어지지 않음."""
+    import os
+
+    import pytest
+    path = os.environ.get("EMBED_TOKENIZER_PATH")
+    if not path:
+        if os.environ.get("CI", "").strip().lower() in ("1", "true", "yes"):
+            pytest.fail("CI 인데 EMBED_TOKENIZER_PATH 가 없음: 실제 토크나이저가 필요한 시험을 건너뛸 수 없음")
+        pytest.skip("EMBED_TOKENIZER_PATH 가 없음(토크나이저가 필요한 시험)")
+    return path
+
+
+def tiny_tokenizer_sha256() -> str:
+    """`tiny_tokenizer_path()` 파일의 SHA-256. 앱 시작 시험이 `EMBED_TOKENIZER_SHA256` 으로 넘김(기본값은 실제 KURE-v3 판의 값)."""
+    return hashlib.sha256(Path(tiny_tokenizer_path()).read_bytes()).hexdigest()
 
 
 class FakeLLM:

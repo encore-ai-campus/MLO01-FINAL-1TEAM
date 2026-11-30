@@ -1,0 +1,41 @@
+"""운영 로그: 표준 출력에 JSON 한 줄(architecture.md 7.4, 백엔드 결정 2026-12-01).
+
+기술 진단만 남깁니다(예외 · 지연 · 대체 이유 · 이벤트 로그 쓰기 실패). 누가 무엇을 했나는 이벤트 로그(`auth_audit_log`) 하나에만 쓰고,
+여기서는 `trace_id` 로 가리킵니다. 사용자 ID · 질의 원문 · 본문 · 토큰은 넣지 않습니다.
+부르는 곳은 `log.warning("…", extra={"event": "qa.fallback", "trace_id": …, "code": …})` 처럼 공통 필드를 `extra` 로 줍니다.
+"""
+import json
+import logging
+import sys
+import traceback
+from datetime import UTC, datetime
+
+FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code")
+
+
+class JsonFormatter(logging.Formatter):
+    def __init__(self, app: str) -> None:
+        super().__init__()
+        self.app = app
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = {"ts": datetime.fromtimestamp(record.created, UTC).isoformat(), "level": record.levelname.lower(),
+               "app": self.app, "logger": record.name, "msg": record.getMessage()}
+        out |= {k: getattr(record, k) for k in FIELDS if hasattr(record, k)}
+        if record.exc_info and record.exc_info[1] is not None:
+            # 예외 종류와 위치만. 예외 글에는 값(DB 행 · 본문 조각)이 들 수 있어 넣지 않음(pipeline.md §4.9)
+            exc = record.exc_info[1]
+            frames = traceback.extract_tb(exc.__traceback__)
+            out["exc"] = {"type": type(exc).__name__, "at": [f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno} {f.name}" for f in frames]}
+        return json.dumps(out, ensure_ascii=False, default=str)
+
+
+def setup(app: str, level: int = logging.INFO) -> None:
+    """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 건드리지 않음."""
+    root = logging.getLogger()
+    if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):
+        return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter(app))
+    root.addHandler(handler)
+    root.setLevel(level)

@@ -1,4 +1,4 @@
-"""통합 적재 API(약속서 03E v0.1): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
+"""통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
 import base64
 import hashlib
 import json
@@ -75,6 +75,16 @@ def issues(res) -> list[str]:
     return res.json()["error"].get("issues", [])
 
 
+def test_no_version_id_from_raw_bucket_is_not_accepted(app):
+    """저장소가 판 ID 를 돌려주지 않으면(버전 관리 꺼짐) 접수하지 않음 — 운영 오류 500(경계 계약 v2.1 1.1)."""
+    with Stubber(app.state.s3) as stub:
+        stub.add_response("put_object", {}, None)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
+                      data={"mode": "new"})
+    assert res.status_code == 500, res.text
+    assert app.state.intake.jobs == {}
+
+
 # --- 받기 ---------------------------------------------------------------------------------------------------
 
 def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
@@ -88,8 +98,8 @@ def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
     data = DOC.replace("IT-FIN-008", "IT-FIN-010").encode()
     assert (put["Bucket"], put["Key"], put["Body"]) == ("raw", "IT-FIN-010.md", data)  # 올린 바이트 그대로
     assert put["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(data).digest()).decode()
-    assert put["Metadata"]["uploader"] == str(uuid.UUID(int=1))
-    assert put["Metadata"]["reason"].isascii() and "%EC" in put["Metadata"]["reason"]  # 한글 까닭은 퍼센트 인코딩
+    # 메타데이터는 대조용 raw_id · 올린 사람만. 사유는 이벤트 로그에만(pipeline.md §9)
+    assert put["Metadata"] == {"raw_id": body["job_id"], "uploader": str(uuid.UUID(int=1))}
     job = app.state.intake.jobs[body["job_id"]]
     assert (job.object_key, job.object_version, job.sha256, job.doc_id) == (
         "IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
@@ -183,12 +193,16 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     (who("DEPT_MANAGER", "FIN"), {"mode": "new_version", "doc_id": "IT-HR-002",  # 볼 수 없는 문서는 404
                                   "text": DOC.replace("IT-FIN-008", "IT-HR-002")}, 404),
     (who("DEPT_MANAGER", "FIN"), {"mode": "new_version", "doc_id": "IT-FIN-008",  # 자기 문서를 다른 부서로 넘김
-                                  "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 403),
+                                  "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
+    (who(), {"mode": "new_version", "doc_id": "IT-FIN-008",                    # 관리자도 새 판으로 소관 부서를 못 바꿈(15차 2절 3번)
+             "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
 ])
 def test_access(app, ctx, kw, status):
     act_as(app, ctx)
     res = upload(app, **kw)
     assert res.status_code == status, res.text
+    if status == 422:
+        assert issues(res) == ["DATA:DEPT_OWNER_CHANGED"]
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
 
 
@@ -259,3 +273,103 @@ def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(ap
     next(iter(app.state.intake.jobs.values())).status = "failed"  # 앞의 접수가 끝나면(실패) 다시 올릴 수 있음
     act_as(app, who("DEPT_MANAGER", "FIN"))
     assert upload(app, text, stored=[]).status_code == 202
+
+
+# --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, code", [
+    ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
+    ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
+    ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
+])
+def test_header_pii_blocks_upload(app, line, code):
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n# 지출", f"{line}\n---\n# 지출"))
+    assert (res.status_code, res.json()["error"]["code"]) == (400, "VALIDATION_FAILED"), res.text
+    assert code in issues(res) and app.state.intake.jobs == {}
+
+
+def test_header_phone_and_salary_only_warn(app):
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
+    res = upload(app, text, stored=[])
+    assert res.status_code == 202, res.text
+    assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
+
+
+def test_body_pii_is_not_checked_at_the_gate(app):
+    """본문은 워커가 가림(입구에서 막지 않음)."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("본문.", "주민번호 900101-1234567")
+    assert upload(app, text, stored=[]).status_code == 202
+
+
+# --- 접수 기록에 넘기는 값(PgIntake 가 큐 · doc_upload 에 씀) --------------------------------------------------
+
+def test_intake_gets_source_type_and_audit_detail(app):
+    seen = []
+
+    class Capture(MemoryIntake):
+        async def record_intake(self, job, *, source_type, detail, ip):
+            seen.append((source_type, detail, ip))
+            await super().record_intake(job, source_type=source_type, detail=detail, ip=ip)
+    app.state.intake = Capture()
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("official_policy", "benchmark_reference")
+    res = upload(app, text, stored=[], reason="분기 개정")
+    assert res.status_code == 202, res.text
+    source_type, detail, _ = seen[0]
+    assert source_type == "benchmark"  # benchmark_reference → benchmark(15차 2절 5번)
+    assert detail["raw_id"] == res.json()["job_id"] and detail["doc_id"] == "IT-FIN-010"
+    assert detail["object_key"] == "benchmark/IT-FIN-010.md" and detail["reason"] == "분기 개정"
+    assert detail["trace_id"].startswith("adm-") and detail["mode"] == "new"
+
+
+def test_reason_is_cut_to_200_chars_in_audit(app):
+    seen = []
+
+    class Capture(MemoryIntake):
+        async def record_intake(self, job, *, source_type, detail, ip):
+            seen.append(detail)
+            await super().record_intake(job, source_type=source_type, detail=detail, ip=ip)
+    app.state.intake = Capture()
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="가" * 300).status_code == 202
+    assert seen[0]["reason"] == "가" * 200
+
+
+
+# --- 앱 시작 ------------------------------------------------------------------------------------------------------
+
+def test_pipeline_does_not_start_without_the_tokenizer(monkeypatch, tmp_path):
+    """계약 3.4: 토크나이저가 없으면(경로 없음·빈 값·없는 파일) 900자 추정으로 대신하지 않고 DB 에 붙기 전에 멈춤. 있으면 DB 연결로 넘어감."""
+    import asyncio
+
+    from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
+
+    from rag_pipeline import main as pipeline_main
+
+    pools = []
+
+    async def create_pool(dsn, **kw):
+        pools.append(dsn)
+        raise ConnectionError("pool")  # 시작이 여기까지 왔다는 표시(진짜 DB 없이)
+
+    async def start():
+        async with pipeline_main.app.router.lifespan_context(pipeline_main.app):
+            pass
+
+    monkeypatch.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
+    for k, v in {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service", "RAW_BUCKET": "raw"}.items():
+        monkeypatch.setenv(k, v)
+    for value in (None, "", str(tmp_path / "없음.json")):
+        monkeypatch.delenv("EMBED_TOKENIZER_PATH", raising=False) if value is None else monkeypatch.setenv("EMBED_TOKENIZER_PATH", value)
+        with pytest.raises(FileNotFoundError, match="EMBED_TOKENIZER_PATH"):
+            asyncio.run(start())
+    assert pools == []
+    monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())
+    with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256"):  # 파일은 있는데 판이 다름(기본 기대값은 실제 KURE-v3 판)
+        asyncio.run(start())
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256"):
+        asyncio.run(start())
+    assert pools == []
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", tiny_tokenizer_sha256())
+    with pytest.raises(ConnectionError, match="pool"):
+        asyncio.run(start())
+    assert pools == ["postgresql://unused/x"]

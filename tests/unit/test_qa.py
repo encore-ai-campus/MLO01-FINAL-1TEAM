@@ -304,10 +304,10 @@ def test_doc_ids_keep_only_visible_and_audit_hidden_only():
 def test_audit_failure_does_not_block_answer(caplog):
     """상태를 바꾸지 않는 기록이라 감사를 못 써도 답변은 진행. 서버 로그에는 코드·trace_id·예외 이름만."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         r = ask(engine, pool=AuditPool(fail=True), doc_ids=["A", "B"])
     assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",)
-    assert [x.getMessage() for x in caplog.records] == ["감사 로그를 쓰지 못함 action=acl_denied trace_id=qa-test ConnectionError"]
+    assert [(x.getMessage(), x.trace_id) for x in caplog.records] == [("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", "qa-test")]
 
 
 def test_no_audit_when_all_denied_are_not_hidden_or_none_denied():
@@ -687,7 +687,7 @@ def test_llm_failure_is_fallback_with_code(enough, caplog, code):
         r = ask(engine, llm=FakeLLM(error=code))
     assert r.result == "fallback_excerpts" and [e.doc_id for e in r.excerpts] == ["P0", "S0"]  # 근거 상위(R1, 1순위 먼저)
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE", code]}
-    assert [m.getMessage() for m in caplog.records] == [f"LLM 실패 trace_id=qa-test {code}: 가짜"]
+    assert [(m.getMessage(), m.event, m.trace_id, m.code) for m in caplog.records] == [(f"LLM 실패 {code}: LLMFailed", "qa.fallback", "qa-test", code)]
 
 
 def test_no_llm_address_is_stage1_fallback_without_graph(enough):
@@ -790,7 +790,7 @@ def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatc
     assert r.status_code == 200 and r.json()["result"] == "fallback_excerpts"
     assert r.json()["status"]["reason_codes"] == ["LLM_UNAVAILABLE"]
     logged = [m.getMessage() for m in caplog.records if "LLM 실패" in m.getMessage()]
-    assert len(logged) == 1 and logged[0].startswith(f"LLM 실패 trace_id={r.json()['trace_id']} LLM_UNAVAILABLE: ")
+    assert len(logged) == 1 and logged[0].startswith("LLM 실패 LLM_UNAVAILABLE: ")  # 코드와 예외 종류만(예외 글 없음)
     assert "9876" not in "\n".join(m.getMessage() for m in caplog.records)  # 코드·원인 예외 이름·trace_id 만
 
 

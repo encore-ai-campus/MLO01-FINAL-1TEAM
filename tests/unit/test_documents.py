@@ -166,8 +166,8 @@ def test_split_header():
     (HEAD.format("HR, FIN"), ["PUBLIC", "ALL_EMP", "FIN"], True),
     (HEAD.format("PUBLIC"), ["PUBLIC"], True),
     (HEAD.format("ALL_EMP"), ["PUBLIC"], False),
-    (HEAD.format("HR"), None, True),                                  # ADMIN 은 머리말을 보지 않음
-    ("-", None, True),
+    (HEAD.format("HR"), None, True),                                  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
+    ("-", None, False),                                               # 머리말이 아예 없는 판: ADMIN 도 닫힘(그 판의 등급을 모름)
     ("-", ["PUBLIC", "ALL_EMP"], False),                              # 머리말 없음 → 닫힘
     ("", ["PUBLIC"], False),
     ("---\ndoc_id: D\n---\n", ["PUBLIC", "ALL_EMP"], False),          # allowed_depts 없음
@@ -179,6 +179,67 @@ def test_split_header():
 ])
 def test_header_allows(head, depts, allowed):
     assert header_allows(head, depts) is allowed
+
+
+A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\n"
+
+
+@pytest.mark.parametrize("head, own, doc_level, allowed", [
+    (A_HEAD.format("FIN"), ["FIN"], "C", True),                        # 판 등급 A: 자기 부서가 머리말 허용 부서에 있음
+    (A_HEAD.format("HR"), ["FIN"], "C", False),                        # 없음 → ADMIN 도 막힘(지금 문서 등급이 낮아도)
+    (A_HEAD.format("HR, FIN"), ["LGL", "FIN"], "C", True),            # 겸직 부서도
+    (A_HEAD.format("ALL_EMP"), ["FIN"], "C", False),                   # A급은 전사 값으로 열리지 않음
+    (A_HEAD.format("FIN"), [], "C", False),                            # 소속이 없으면 닫힘
+    ("---\ndoc_id: D\nsecurity_level: A\n---\n", ["FIN"], "C", False),  # A급인데 허용 부서를 읽을 수 없음
+    (HEAD.format("HR"), ["FIN"], "A", False),                          # 머리말에 등급 없음 → 지금 문서의 등급(A)으로
+    (HEAD.format("FIN"), ["FIN"], "A", True),
+    (HEAD.format("HR"), ["FIN"], "B", True),                           # 지금 문서가 A 가 아니면 ADMIN 통과 그대로
+    (HEAD.format("HR"), ["FIN"], "", True),
+    ("---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", ["FIN"], "A", False),  # 알 수 없는 값은 없는 것으로(지금 문서 등급)
+    ("---\ndoc_id: D\nsecurity_level: B\nallowed_depts: [HR]\n---\n", ["FIN"], "A", True),  # 판 등급이 B 면 지금 문서가 A 라도 판 기준
+])
+def test_header_allows_admin_for_a_grade_version(head, own, doc_level, allowed):
+    """판 머리말의 등급이 A 면 ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있어야 열림(14차 회신 2절 1번, 계약 4.14)."""
+    assert header_allows(head, None, own, doc_level) is allowed
+
+
+LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_reason: " + "x" * 4300 + "\n---\n# 제목\n"
+
+
+@pytest.mark.parametrize("head", [
+    LONG_A_HEAD[:service.HEAD_CHARS],                                   # 4,096자에 잘려 닫는 줄이 없음(A급 판)
+    "---\ndoc_id: D\nsecurity_level: A\nallowed_depts: [FIN\n---\n본문",  # YAML 오류
+    "---\n- security_level\n- A\n---\n본문",                         # 맵이 아님
+    "---\n---\n본문",                                                  # 빈 머리말
+    "본문만 있음",                                                       # 머리말이 아예 없음
+])
+@pytest.mark.parametrize("doc_level", ["A", "C", ""])
+def test_unreadable_header_closes_even_for_admin_whatever_the_current_level(head, doc_level):
+    """머리말이 있는데 못 읽으면 그 판의 등급을 몰라 닫힘: 지금 문서가 C급으로 내려와도 A급이던 판이 ADMIN 에게 열리지 않음."""
+    assert len(LONG_A_HEAD) > service.HEAD_CHARS
+    assert header_allows(head, None, ["FIN", "HR"], doc_level) is False
+    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], ["HR"], doc_level) is False
+
+
+def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
+    """SQL 이 본문 앞 4,096자(`HEAD_CHARS`)만 가져오므로 긴 머리말은 잘려 읽을 수 없음 → 판 목록에서 빠지고 직접 열면 404 + 감사."""
+    cur = version("v2.0", True, level="C")
+    old = version("v1.0", head=LONG_A_HEAD[:service.HEAD_CHARS], level="C")
+    pool = Pool([cur, old], body_for(cur, old))
+    e = error(pool, c=ADMIN, doc_version="v1.0")
+    assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+    assert [v.doc_version for v in view(Pool([cur, old], body_for(cur, old)), c=ADMIN).versions] == ["v2.0"]
+
+
+def test_readable_header_without_level_uses_the_documents_level():
+    """읽었는데 security_level 이 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2·4.14): 옛 판이 문서 등급 A 면 막히고 아니면 열림."""
+    for head in (HEAD.format("HR"), "---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", "---\ndoc_id: D\nsecurity_level:\nallowed_depts: [HR]\n---\n"):
+        assert header_allows(head, None, ["FIN"], "A") is False and header_allows(head, None, ["FIN"], "C") is True
+
+
+def test_header_allows_non_admin_ignores_own_depts_and_level():
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ["HR"], "A") is True  # 일반은 열람 집합과 겹치면
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ["FIN"], "A") is False
 
 
 # --- 열기: 현행·이전 버전·조항 위치·배지·흐름도 ------------------------------------------------------------------
@@ -232,8 +293,24 @@ def test_older_version_opens_with_badge_and_header_check_per_requester():
     r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), doc_version="v1.0")
     assert (r.is_current, r.version_badge, r.workflow) == (False, "previous", None)
     assert [v.doc_version for v in r.versions] == ["v2.0", "v1.0"] and r.effective_to == date(2026, 5, 31)
-    admin = view(Pool([cur, old], body_for(cur, old)), c=ADMIN, doc_version="v1.0")  # ADMIN 은 머리말을 보지 않음
+    admin = view(Pool([cur, old], body_for(cur, old)), c=ADMIN, doc_version="v1.0")  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
     assert admin.doc_version == "v1.0"
+
+
+def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
+    """판 머리말 등급 A: ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있을 때만(지금 문서는 B급으로 내려와도). 막히면 404 + 감사."""
+    cur = version("v2.0", True, level="B")
+    old = version("v1.0", head=A_HEAD.format("HR"), eff_to=date(2026, 5, 31), level="B")
+    pool = Pool([cur, old], body_for(cur, old))
+    e = error(pool, c=ADMIN, doc_version="v1.0")  # ADMIN(FIN): 머리말 HR 만
+    assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="LGL", extra=["HR"]), doc_version="v1.0").doc_version == "v1.0"
+    listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
+    assert [v.doc_version for v in listed.versions] == ["v2.0"]
+    old_no_level = version("v0.9", head=HEAD.format("HR"), level="A")  # 머리말에 등급 없음 → 지금 문서 등급
+    cur_a = version("v2.0", True, level="A", allowed="FIN")
+    assert error(Pool([cur_a, old_no_level], body_for(cur_a, old_no_level)), c=ADMIN, doc_version="v0.9").http_status == 404
 
 
 def test_scheduled_badge_only_for_current_with_future_effective_date():
@@ -306,7 +383,7 @@ def test_versions_list_order_and_only_openable():
     r = view(Pool(rows, body_for(cur)), c=FIN)
     assert [(v.doc_version, v.is_current) for v in r.versions] == [("v3.0", True), ("v2.0", False), ("v1.0", False)]  # HR 전용·머리말 없음은 빠짐
     r = view(Pool(rows, body_for(cur)), c=ADMIN)
-    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0", "v0.1"]
+    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0"]  # 머리말이 없는 v0.1 은 ADMIN 도 빠짐
 
 
 # --- 문서 문에서 걸림: 403 대 404, 감사 -------------------------------------------------------------------------
@@ -362,11 +439,12 @@ def test_admin_never_denied_and_no_denied_lookup():
 
 
 def test_audit_failure_does_not_change_response(caplog):
-    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         e = error(Pool(denied=denied(), audit_fail=True), doc_id="HR-1")
         e2 = error(Pool(denied=denied(False), audit_fail=True), doc_id="HR-1")
     assert (e.http_status, e2.http_status) == (403, 404)
-    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=acl_denied trace_id=doc-test ConnectionError"] * 2
+    assert [(r.getMessage(), r.event, r.trace_id) for r in caplog.records] == [
+        ("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", "audit.write_failed", "doc-test")] * 2
 
 
 def test_audit_detail_has_no_title_or_body():
@@ -387,12 +465,36 @@ def test_successful_view_of_a_or_b_document_records_doc_view(level, audited):
                                                                     "trace_id": "doc-test"}), "10.0.0.1")] if audited else [])
 
 
+@pytest.mark.parametrize("doc_level, head, audited", [
+    ("C", A_HEAD.format("ALL_EMP"), True),    # 지금은 C급이어도 그 판 머리말이 A → 남김
+    ("C", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: B\n---\n", True),
+    ("A", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", False),  # 지금은 A여도 그 판은 C → 안 남김
+    ("B", HEAD.format("ALL_EMP"), True),      # 머리말에 등급 없음 → 문서 등급
+    ("C", HEAD.format("ALL_EMP"), False),
+    ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", True),  # A~D 밖 → 문서 등급
+])
+def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, audited):
+    """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
+    cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
+    pool = Pool([cur, old], body_for(cur, old))
+    view(pool, c=ctx(role="ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
+    assert [a[0] for a in pool.audit] == (["doc_view"] if audited else [])
+
+
+def test_doc_view_of_the_current_version_ignores_its_header_level():
+    cur = version("v2.0", current=True, level="C", head=A_HEAD.format("ALL_EMP"))
+    pool = Pool([cur], body_for(cur))
+    view(pool)
+    assert pool.audit == []  # 현행은 문서의 지금 등급(C)
+
+
 def test_doc_view_audit_failure_does_not_change_response(caplog):
     cur = version("v1.0", current=True, level="B")
-    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         res = view(Pool([cur], body_for(cur), audit_fail=True))
     assert res.doc_version == "v1.0"
-    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=doc_view trace_id=doc-test ConnectionError"]
+    assert [(r.getMessage(), r.event, r.trace_id) for r in caplog.records] == [
+        ("감사 로그를 쓰지 못함 action=doc_view ConnectionError", "audit.write_failed", "doc-test")]
 
 
 # --- 감사를 응답 경로에서 뗌(응답 시간으로 문서가 있는지 드러나지 않게) ---------------------------------------------------

@@ -176,8 +176,9 @@ class KnowledgeEngine:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
             vec = await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
         except Exception as e:
-            msg = str(e) or (f"EMBED_TIMEOUT_S {self.cfg.embed_timeout_s}초 초과" if isinstance(e, TimeoutError) else "메시지 없음")
-            log.warning("임베딩 실패, 키워드 채널만 씀: %s: %s", type(e).__name__, msg)  # 요청마다 남아 traceback 은 뺌
+            # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
+            log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
+                        extra={"event": "search.fallback", "code": type(e).__name__})
             return None
         return await channels.vector(self.pool, where, vec, self.cfg.vector_top_k)
 

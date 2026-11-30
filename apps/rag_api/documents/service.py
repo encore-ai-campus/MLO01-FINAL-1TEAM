@@ -1,11 +1,12 @@
 """원문 보기 `documents.view`(documents.md §6, 원문보기 구현계획).
 
 현행 원문·이전 버전·`chunk_id` 의 조항 위치·협업 흐름도. 열람 판정은 `knowledge_engine.acl` 의 조각을 쓰고(문서 문),
-이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
+이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
 import asyncio
 import re
 import weakref
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import NoReturn
 
@@ -18,10 +19,11 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
-HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 봄(닫힘)
+HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 보고 그 판은 닫힘(ADMIN 도, `header_allows`)
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
@@ -137,12 +139,25 @@ async def stale_docs(pool, where, doc_ids: list[str], today: date, cfg: Config) 
             if is_stale(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], today, cfg)}
 
 
-def header_allows(head: str, depts: list[str] | None) -> bool:
-    """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지. None 은 전체(ADMIN). 읽을 수 없으면 닫힘."""
-    if depts is None:
+def version_level(meta: dict, doc_level: str) -> str:
+    """그 판의 등급: 머리말 값, 읽었는데 없거나 A~D 밖이면 지금 문서의 등급(`doc_level`, 계약 1.2·4.14)."""
+    level = meta.get("security_level")
+    return level if level in SECURITY_LEVELS else doc_level
+
+
+def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "") -> bool:
+    """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지.
+    머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
+    `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
+    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정."""
+    meta = split_header(head)[0]
+    if not meta:
+        return False
+    if depts is None and version_level(meta, doc_level) != "A":
         return True
-    allowed = split_header(head)[0].get("allowed_depts")
-    return isinstance(allowed, list) and all(isinstance(a, str) for a in allowed) and bool(set(allowed) & set(depts))
+    allowed = meta.get("allowed_depts")
+    return (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
+            and bool(set(allowed) & set(own_depts if depts is None else depts)))
 
 
 async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, trace_id: str,
@@ -183,7 +198,8 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         await _deny(pool, ctx, departments, rules, doc_id, trace_id, ip, today)
 
     depts = visible_set(ctx)
-    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts)]  # 문서 문 + 이전 버전 머리말
+    own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
+    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts, own, r["security_level"])]  # 문서 문 + 이전 버전 머리말
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
@@ -214,7 +230,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
-    if wanted["security_level"] in ("A", "B"):  # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 검색어·질문은 남기지 않음
+    # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 현행은 문서의 지금 등급, 이전 판은 그 판 머리말의 등급(없으면 문서 등급, 계약 5.1·4.14). 검색어·질문은 남기지 않음
+    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
+    if level in ("A", "B"):
         audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
                     ip, action="doc_view")
     owner: str = wanted["dept_owner"]

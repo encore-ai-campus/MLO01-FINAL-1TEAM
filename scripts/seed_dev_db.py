@@ -65,7 +65,9 @@ def render_raw(row: dict, body: str) -> str:
     """`document_versions.raw_markdown`: 5.1 모양 머리말 + 본문. 머리말 값은 documents.yaml 의 그 버전 행(이전 판은 그 판의 allowed_depts).
     개발용이라 신뢰도·검수 사유는 고정값(수동 머리말 1.0, 없음)."""
     meta = {**row, "source_org": row.get("source_org") or None, "source_url": row.get("source_url") or None, "review_reason": None,
-            "confidence_score": 1.0 if row["classification_method"] == "manual_frontmatter" else None}
+            "confidence_score": 1.0 if row["classification_method"] == "manual_frontmatter" else None,
+            "security_level": security_level(row), "step_prev": row.get("step_prev") or [], "step_next": row.get("step_next") or [],
+            "required_form_id": row.get("required_form_id") or None}  # 규칙 엣지 입력도 머리말에(5.1, 4.9)
     return render_header(meta) + body
 
 

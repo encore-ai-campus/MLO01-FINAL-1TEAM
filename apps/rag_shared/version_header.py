@@ -18,8 +18,8 @@ HASH_META_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack"
                   "dept_owner", "allowed_depts", "effective_from", "effective_to", "step_prev", "step_next",
                   "glossary_terms", "required_form_id", "source_org", "source_url")  # 5.2
 HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-               "allowed_depts", "effective_from", "source_org", "source_url", "classification_method", "confidence_score",
-               "review_reason")  # 5.1 의 순서
+               "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
+               "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
 
 
 def _scalar_or_list(raw: str) -> Any:
@@ -72,7 +72,7 @@ def content_hash(meta: Mapping[str, Any], body: str) -> str:
 
 
 def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
-    """4.10. PostgreSQL·실버 계층이 같은 값을 씀. 이름 규칙(`{doc_id}::{doc_version}::{content_hash}`)은 바꾸지 않음."""
+    """4.10. PostgreSQL(`document_version.version_id`)과 파이프라인이 같은 값을 씀. 이름 규칙(`{doc_id}::{doc_version}::{content_hash}`)은 바꾸지 않음."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{doc_version}::{content_hash}"))
 
 
