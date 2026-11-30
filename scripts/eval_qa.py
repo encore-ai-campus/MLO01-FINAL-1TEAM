@@ -35,9 +35,9 @@ from rag_api.qa import service
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
-from rag_api.shared.current_version import KST
+from rag_shared.current_version import KST
 from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NEGATIVE = ("insufficient_evidence", "acl_block")  # 근거 없는 질문·열람 차단 분류(이어 묻기의 앞 문항)

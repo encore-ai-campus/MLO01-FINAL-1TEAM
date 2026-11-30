@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rag_api.shared.cleanse import DEFAULT_PII_TYPES, LABELS, cleanse, mask_pii
+from rag_shared.cleanse import DEFAULT_PII_TYPES, LABELS, cleanse, mask_pii
 
 GOLDEN = {k: v for k, v in json.loads((Path(__file__).parents[1] / "fixtures" / "pii_golden.json").read_text(encoding="utf-8")).items()
           if not k.startswith("_")}

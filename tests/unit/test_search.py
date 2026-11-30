@@ -16,9 +16,9 @@ from rag_api.rules import values
 from rag_api.search import service
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
-from rag_api.shared import current_version
+from rag_shared import current_version
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 from asgi_client import post
 
 TODAY = date(2026, 11, 22)

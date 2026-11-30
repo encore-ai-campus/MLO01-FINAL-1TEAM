@@ -23,8 +23,8 @@ from fakes import FakeLLM
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.db import BM25_DDL
-from rag_api.shared.embedding import EMBED_DIM, embed_text
-from rag_api.shared.tokenize import tsv_source
+from rag_shared.embedding import EMBED_DIM, embed_text
+from rag_shared.tokenize import tsv_source
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]

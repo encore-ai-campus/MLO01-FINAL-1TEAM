@@ -7,7 +7,7 @@ from requester import headers
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 
-from rag_api.shared.current_version import KST
+from rag_shared.current_version import KST
 
 
 def days_ago(n: int) -> datetime:

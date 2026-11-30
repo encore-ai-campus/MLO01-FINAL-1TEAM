@@ -12,7 +12,7 @@ from test_retrieve import CURRENT_CHUNKS, cfg, user
 from rag_api.knowledge_engine import channels, term_stats
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.shared.current_version import KST
+from rag_shared.current_version import KST
 
 HR = user("ACTIVE", "HR")
 

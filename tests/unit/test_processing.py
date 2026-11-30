@@ -1,10 +1,10 @@
 """문서 처리 단계: 문서 유입 분기(W1-R4-03A 4.5), 버전 번호(경계 계약 4.5), 임베딩 재사용(3.5), 처리 단계 잇기."""
 import pytest
 
-from rag_api.shared.chunking import Chunk
-from rag_api.shared.processing import (Branch, Previous, Source, decide_branch, next_doc_version, plan_embeddings,
+from rag_shared.chunking import Chunk
+from rag_shared.processing import (Branch, Previous, Source, decide_branch, next_doc_version, plan_embeddings,
                                        process_document, read_source)
-from rag_api.shared.version_header import version_id
+from rag_shared.version_header import version_id
 
 DEPTS = {"FIN": True, "HR": True}
 TEXT = """---

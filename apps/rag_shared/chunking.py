@@ -10,8 +10,8 @@ from typing import Any
 
 from tokenizers import Tokenizer
 
-from rag_api.shared.embed_tokens import count_body_tokens, count_embed_tokens
-from rag_api.shared.embedding import embed_text
+from rag_shared.embed_tokens import count_body_tokens, count_embed_tokens
+from rag_shared.embedding import embed_text
 
 TARGET_MIN, TARGET_MAX = 280, 880  # 앞 조각이 MIN 미만이거나 지금 단위가 SHORT_UNIT 미만이면 합침(합쳐서 MAX 이하)
 SHORT_UNIT = 220

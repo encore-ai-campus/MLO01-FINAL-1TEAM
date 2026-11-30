@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from rag_api.shared.chunking import chunk_markdown
+from rag_shared.chunking import chunk_markdown
 
 TOK = None
 META = {"doc_id": "T-DOC-001", "title": "시험 규정", "doc_version": "v1.0", "chapter_id": "ch01", "chapter_name": "시험 장"}

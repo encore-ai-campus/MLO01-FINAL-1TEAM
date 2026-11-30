@@ -5,7 +5,7 @@ Kiwi 사용자 사전에는 팩과 관계없이 모든 개념을 넣습니다(�
 """
 from dataclasses import dataclass
 
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 FINGERPRINT_SQL = "SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concepts"
 CONCEPTS_SQL = """

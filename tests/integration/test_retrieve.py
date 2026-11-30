@@ -12,7 +12,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.tokenize import tokenize_ko
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)  # 현행 판 조건의 오늘(시험 문서는 종료일이 없어 어느 날이든 같음)
