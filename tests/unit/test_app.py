@@ -136,7 +136,7 @@ def test_db_unavailable_is_503(app, caplog, exc, status):
     @app.get("/api/v1/search/probe")
     async def probe(request: Request):
         await request.app.state.pool.fetchrow("SELECT 1")
-    with caplog.at_level(logging.ERROR, logger="rag_api.main"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
         r = request(app, "GET", "/api/v1/search/probe")
     code = {503: "SERVICE_UNAVAILABLE", 500: "INTERNAL_ERROR"}[status]
     assert (r.status_code, r.json()["error"]["code"]) == (status, code) and "내부 내용" not in r.text
@@ -154,7 +154,7 @@ def test_unhandled_db_error_logs_only_class_sqlstate_constraint(app, caplog):
     with caplog.at_level(logging.DEBUG):
         r = request(app, "GET", "/api/v1/search/boom-db")
     assert (r.status_code, r.json()["error"]["code"]) == (500, "INTERNAL_ERROR") and "secret" not in r.text
-    assert [x.getMessage() for x in caplog.records if x.name == "rag_api.main"] == [
+    assert [x.getMessage() for x in caplog.records if x.name == "rag_shared.errors"] == [
         f"처리하지 못한 DB 오류 trace_id={r.json()['error']['trace_id']} UniqueViolationError sqlstate=23505 constraint=users_email_key"]
     assert "secret" not in caplog.text and "$2b$" not in caplog.text and all(x.exc_info is None for x in caplog.records)
 
