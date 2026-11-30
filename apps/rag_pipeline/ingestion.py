@@ -76,6 +76,13 @@ class MemoryIntake:
 
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
+        # 기존 문서 확인 → 저장 → 접수를 한 줄로. 처리 전의 새 문서를 다른 업로드가 같은 키로 덮지 못하게.
+        # ponytail: 프로세스 하나의 전역 잠금(업로드 저장 시간만큼 줄 섬). 여러 프로세스가 되면 접수 테이블의 유일 제약으로
+        self.lock = asyncio.Lock()
+
+    async def pending_new(self, doc_id: str) -> bool:
+        """아직 끝나지 않은 같은 문서 ID 의 접수가 있음(처리 작업이 문서 표에 넣기 전의 새 문서)."""
+        return any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())
 
     async def record_intake(self, job: Job) -> None:
         self.jobs[job.job_id] = job
@@ -206,14 +213,18 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
     meta = source.meta
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
-    _check_access(ctx, mode, meta, await request.app.state.lookup_doc(meta["doc_id"]))
-
     data = text.encode("utf-8") if given else await _original(file)
-    key = _object_key(meta)
-    object_version, sha = await put_raw(request.app.state, key, data, uploader=str(ctx.user_id),
-                                        reason=str(form.get("reason") or ""))
-    job = Job(str(uuid.uuid4()), str(ctx.user_id), meta["doc_id"], key, object_version, sha, warnings=warnings)
-    await request.app.state.intake.record_intake(job)
+    intake = request.app.state.intake
+    async with intake.lock:
+        existing = await request.app.state.lookup_doc(meta["doc_id"])
+        if mode == "new" and not existing and await intake.pending_new(meta["doc_id"]):
+            raise ApiError(409, "CONFLICT", "같은 문서 ID 의 업로드가 처리 중입니다.")
+        _check_access(ctx, mode, meta, existing)
+        key = _object_key(meta)
+        object_version, sha = await put_raw(request.app.state, key, data, uploader=str(ctx.user_id),
+                                            reason=str(form.get("reason") or ""))
+        job = Job(str(uuid.uuid4()), str(ctx.user_id), meta["doc_id"], key, object_version, sha, warnings=warnings)
+        await intake.record_intake(job)
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "status_url": base, "events_url": f"{base}/events",
             "warnings": warnings}

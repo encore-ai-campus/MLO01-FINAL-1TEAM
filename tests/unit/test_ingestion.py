@@ -246,3 +246,16 @@ def test_events_send_each_change_and_close_on_final(app, monkeypatch):
     events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
     assert [e["status"] for e in events] == ["accepted", "processing", "published"]
     assert res.text.count("event: status") == 3
+
+
+def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(app):
+    """처리 전(문서 표에 없음)인 새 문서와 같은 ID 의 새 문서는 409: 다른 부서가 같은 키를 덮어 소관을 가로채지 못함."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010")
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    assert upload(app, text, stored=[]).status_code == 202
+    act_as(app, who("DEPT_MANAGER", "HR", n=2))
+    res = upload(app, text.replace("dept_owner: FIN", "dept_owner: HR").replace("[FIN]", "[HR]"))
+    assert res.status_code == 409 and len(app.state.intake.jobs) == 1
+    next(iter(app.state.intake.jobs.values())).status = "failed"  # 앞의 접수가 끝나면(실패) 다시 올릴 수 있음
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    assert upload(app, text, stored=[]).status_code == 202
