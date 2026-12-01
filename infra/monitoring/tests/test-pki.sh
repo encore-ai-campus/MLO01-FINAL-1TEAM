@@ -37,13 +37,16 @@ done
 export PKI_CA_FILE="$fixture/root-ca.crt" PKI_TEXTFILE_DIR="$fixture/metrics"
 export PKI_CRL_URL=http://127.0.0.1:18081/root-ca.crl
 bash infra/monitoring/pki/collect.sh
-grep -qx 'pki_crl_valid 1' "$fixture/metrics/pki-monitor.prom"
-grep -q '^pki_crl_expiry_timestamp_seconds [0-9]' "$fixture/metrics/pki-monitor.prom"
+grep -qx 'pki_crl_valid 1' "$fixture/metrics/pki.prom"
+grep -q '^pki_crl_expiry_timestamp_seconds [0-9]' "$fixture/metrics/pki.prom"
+openssl crl -in "$fixture/crl.pem" -badsig -outform DER -out "$fixture/public/root-ca.crl"
+bash infra/monitoring/pki/collect.sh
+grep -qx 'pki_crl_valid 0' "$fixture/metrics/pki.prom"
 printf 'not a CRL\n' >"$fixture/public/root-ca.crl"
 bash infra/monitoring/pki/collect.sh
-grep -qx 'pki_crl_valid 0' "$fixture/metrics/pki-monitor.prom"
-if grep -q '^pki_crl_expiry' "$fixture/metrics/pki-monitor.prom"; then exit 1; fi
-echo 'PASS: valid CRL accepted and invalid CRL recorded atomically'
+grep -qx 'pki_crl_valid 0' "$fixture/metrics/pki.prom"
+if grep -q '^pki_crl_expiry' "$fixture/metrics/pki.prom"; then exit 1; fi
+echo 'PASS: valid CRL accepted; wrong signature and invalid data rejected'
 
 cat >"$fixture/site.json" <<'JSON'
 {"pki":true,"targets":{"web-https":"https://web.example.invalid/","pki-crl":"http://pki.example.invalid:8081/root-ca.crl","mon-system":"127.0.0.1:9100"}}

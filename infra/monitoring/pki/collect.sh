@@ -17,7 +17,9 @@ valid=0
 # HTTP transport is intentional for the CRL. The Root CA verifies the CRL signature.
 if curl --fail --silent --show-error --proto '=http,https' --max-time 15 \
         --max-filesize 1048576 --output "$work/crl.der" "$crl_url" &&
-   openssl crl -inform DER -in "$work/crl.der" -noout -verify -CAfile "$ca" >/dev/null 2>&1; then
+   verification=$(openssl crl -inform DER -in "$work/crl.der" -noout -verify \
+       -CAfile "$ca" -no-CApath -no-CAstore 2>&1) &&
+   grep -Fxq 'verify OK' <<<"$verification"; then
     last=$(openssl crl -inform DER -in "$work/crl.der" -noout -lastupdate)
     next=$(openssl crl -inform DER -in "$work/crl.der" -noout -nextupdate)
     if crl_start=$(date -u -d "${last#lastUpdate=}" +%s 2>/dev/null) &&
@@ -34,5 +36,5 @@ sample=$(mktemp "$output/.pki-monitor.XXXXXXXX")
     printf 'pki_crl_valid %s\npki_last_check_timestamp_seconds %s\n' "$valid" "$now"
 } >"$sample"
 chmod 0644 "$sample"
-mv -fT -- "$sample" "$output/pki-monitor.prom"
+mv -fT -- "$sample" "$output/pki.prom"
 sample=''
