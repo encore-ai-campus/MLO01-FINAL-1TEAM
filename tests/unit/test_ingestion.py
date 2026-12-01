@@ -151,6 +151,11 @@ def test_new_version_of_an_existing_document(app):
     ({"text": DOC.replace("dept_owner: FIN", "dept_owner: OLD")}, ["DATA:UNKNOWN_DEPT"]),  # 폐지 부서
     ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"\n', "")}, ["DATA:MISSING_FIELD:title"]),
     ({"text": "---\n: :\n본문"}, ["DATA:FRONTMATTER_PARSE"]),
+    # 값 모양이 틀려도 500 이 아니라 422(목록은 집합·사전 조회에서, 어긋난 대괄호 주소는 urlsplit 에서 예외가 났었음)
+    ({"text": DOC.replace("doc_type: official_policy", "doc_type: [official_policy, ojt_guide]")}, ["DATA:INVALID_VALUE:doc_type"]),
+    ({"text": DOC.replace("knowledge_pack: it_service", "knowledge_pack: [it_service, base]")}, ["DATA:INVALID_VALUE:knowledge_pack"]),
+    ({"text": DOC.replace("dept_owner: FIN", "dept_owner: [FIN, HR]")}, ["DATA:INVALID_VALUE:dept_owner"]),
+    ({"text": DOC.replace("dept_owner: FIN\n", "dept_owner: FIN\nsource_url: http://[::1\n")}, ["DATA:INVALID_VALUE:source_url"]),
 ])
 def test_rejected_input(app, kw, expect):
     res = upload(app, **kw)

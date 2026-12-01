@@ -1,0 +1,62 @@
+"""온톨로지 지문(경계 계약 2.6, 6절 test_retag): 행 수·판이 같아도 서버가 읽는 열 하나만 고치면 지문이 바뀌어 사전을 다시 올림.
+문서 열람 값이 바뀌면 트리거가 `ontology_concept.allowed_depts` 만 고치므로, 지문이 그대로면 서버가 옛 열람 범위로 B급 개념을 계속 보임."""
+from rag_api.settings import ontology
+
+CID = "CON-FP-001"
+
+
+def mine():
+    return next((c for c in ontology.current().concepts if c.concept_id == CID), None)
+
+
+# (고치는 열, 고치는 SQL, 고친 뒤 사전이 보여야 하는 모양) — 한 번에 한 열만 고쳐도 지문이 바뀌어야 함
+EDITS = [
+    ("allowed_depts", "allowed_depts = ARRAY['FIN']", lambda c: c.allowed_depts == ("FIN",)),
+    ("synonyms", "synonyms = ARRAY['지문동의어', '새동의어']", lambda c: c.synonyms == ("지문동의어", "새동의어")),
+    ("canonical_term", "canonical_term = '지문시험개념바뀜'", lambda c: c.canonical_term == "지문시험개념바뀜"),
+    ("description", "description = '바뀐 설명'", lambda c: c.description == "바뀐 설명"),
+    ("related_doc_ids", "related_doc_ids = ARRAY['XX-FIN-901']", lambda c: c.related_doc_ids == ("XX-FIN-901",)),
+    ("dept_owner", "dept_owner = 'FIN'", lambda c: c.dept_owner == "FIN"),
+    ("is_active", "is_active = FALSE", lambda c: c is None),
+    ("status", "status = 'candidate'", lambda c: c is None),
+]
+
+
+def test_each_read_column_change_alone_reloads_the_dictionary(with_pool):
+    async def go(pool):
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack,"
+                " dept_owner, security_level, allowed_depts, status, is_active) VALUES ($1, '지문시험개념', ARRAY['지문동의어'],"
+                " '{}', '설명', 'base', 'HR', 'B', ARRAY['HR'], 'approved', TRUE)", CID)
+            try:
+                ontology._current = None
+                assert await ontology.reload_if_changed(conn) is True and mine().allowed_depts == ("HR",)
+                assert await ontology.reload_if_changed(conn) is False  # 값이 같으면 그대로
+                seen = []
+                for column, set_sql, shown in EDITS:
+                    await conn.execute(f"UPDATE ontology_concept SET {set_sql} WHERE concept_id = $1", CID)
+                    seen.append((column, await ontology.reload_if_changed(conn), shown(mine())))
+                    assert await ontology.reload_if_changed(conn) is False  # 다시 읽어도 같음
+                return seen
+            finally:
+                await conn.execute("DELETE FROM ontology_concept WHERE concept_id = $1", CID)
+                ontology._current = None
+                await ontology.reload_if_changed(conn)  # 뒤 시험이 시험 개념 없는 사전을 쓰도록
+    assert with_pool(go) == [(column, True, True) for column, _, _ in EDITS]
+
+
+def test_candidate_rows_are_in_the_fingerprint(with_pool):
+    """후보·회수 행도 지문에 들어감(승인으로 바뀌면 지문이 달라져야 하므로)."""
+    async def go(pool):
+        async with pool.acquire() as conn:
+            before = await conn.fetchval(ontology.FINGERPRINT_SQL)
+            await conn.execute(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack,"
+                " status) VALUES ($1, '후보개념', '{}', '{}', '설명', 'base', 'candidate')", CID)
+            try:
+                return before, await conn.fetchval(ontology.FINGERPRINT_SQL)
+            finally:
+                await conn.execute("DELETE FROM ontology_concept WHERE concept_id = $1", CID)
+    before, after = with_pool(go)
+    assert before and after and before != after
