@@ -104,14 +104,40 @@ def test_spaced_term_concept_matches():
     assert [c.concept_id for c in matched] == ["CON-XX-902"]
 
 
-def test_expand_keeps_only_the_first_limit_concepts():
-    """맞은 개념은 앞에서 상한(04 v2.1 4.3 expansion_limit, 기본 5)까지. 확장 토큰·대표 사규도 그 개념에서만."""
-    many = [Concept(f"CON-XX-95{i}", f"용어{i}", ("공통약어",), (f"DOC-{i}",), "설명", "base") for i in range(7)]
-    use_dictionary(many, "v1.0:7")
-    matched, kw, related = expand(["공통약어"], many, "v1.0:7", True, 20, 5)
-    assert [c.concept_id for c in matched] == [f"CON-XX-95{i}" for i in range(5)]
-    assert {t.concept_id for t in kw[1:]} == {f"CON-XX-95{i}" for i in range(5)} and related == [f"DOC-{i}" for i in range(5)]
-    assert len(expand(["공통약어"], many, "v1.0:7", True, 20, 6)[0]) == 6
+# 맞는 개념 7개(concept_id 순). 6번째(CON-XX-965)만 연봉 → 급여(검토 재현 probe_chip.py)
+SEVEN = tuple(Concept(f"CON-XX-96{i}", "급여" if i == 5 else f"용어{i}", ("연봉",) if i == 5 else ("공통약어",), (f"DOC-{i}",),
+                      "설명", "base") for i in range(7))
+
+
+def test_expand_limit_applies_to_expansion_only():
+    """상한(04 v2.1 4.3 expansion_limit)은 확장 토큰·대표 사규에만. 맞은 개념(개념 칩)은 모두, None 이면 확장도 모두."""
+    use_dictionary(SEVEN, "v1.0:7")
+    matched, kw, related = expand(["공통약어", "연봉"], list(SEVEN), "v1.0:7", True, 20, 5)
+    assert [c.concept_id for c in matched] == [f"CON-XX-96{i}" for i in range(7)]
+    assert {t.concept_id for t in kw[2:]} == {f"CON-XX-96{i}" for i in range(5)} and related == [f"DOC-{i}" for i in range(5)]
+    _, kw, related = expand(["공통약어", "연봉"], list(SEVEN), "v1.0:7", True, 20, None)
+    assert "급여" in [t.token for t in kw] and len(related) == 7
+
+
+@pytest.mark.parametrize("limit", [5, 2])
+def test_retrieve_chips_all_matched_but_expands_only_the_first_limit(monkeypatch, limit):
+    """설정 ONTOLOGY_EXPANSION_LIMIT 가 찾기의 확장까지 감. 칩은 7개, 6번째 개념의 급여는 상한 5 안에 없어 확장 안 됨."""
+    use_dictionary(SEVEN, "v1.0:7")
+    ch = FakeChannels(monkeypatch, [row("K", bm25=1.0)], [], [])
+    res = run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True, ontology_expansion_limit=limit, keyword_top_k=0)),
+              RetrievalQuery("공통약어 연봉"))
+    assert [c.concept_id for c in res.matched_concepts] == [f"CON-XX-96{i}" for i in range(7)]
+    assert {t.concept_id for t in res.trace.keyword_tokens if t.concept_id} == {f"CON-XX-96{i}" for i in range(limit)}
+    assert "급여" not in [t.token for t in res.trace.keyword_tokens]
+    assert ch.calls["representative"][1][0] == [f"DOC-{i}" for i in range(limit)]
+
+
+def test_discoverable_hints_widen_with_every_matched_concept(monkeypatch):
+    """존재 공개 안내의 제목 매칭은 개념 수 상한 없이: 6번째 개념의 연봉 → 급여로 "급여 지급 규정"이 걸림."""
+    use_dictionary(SEVEN, "v1.0:7")
+    FakeChannels(monkeypatch, discoverable=TITLES)
+    hints = asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).discoverable_hints("공통약어 연봉", HR, today=D1))
+    assert [h.doc_id for h in hints] == ["D1"]
 
 
 LEVELS = (  # 등급마다 하나(A급은 적재 금지지만 들어와도 쓰지 않는지 봄)

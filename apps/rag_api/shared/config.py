@@ -23,7 +23,7 @@ class Config:
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
     ontology_expansion_max_tokens: int = 20
-    ontology_expansion_limit: int = 5  # 질의에 맞은 개념 수 상한(04 v2.1 4.3 expansion_limit, 실험표 Exp-2)
+    ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
     vector_top_k: int = 20
     rrf_k: int = 60

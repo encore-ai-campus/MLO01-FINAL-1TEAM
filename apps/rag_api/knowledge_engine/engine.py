@@ -23,22 +23,22 @@ def _term_tokens(term: str, fingerprint: str | None) -> tuple[str, ...]:
     return tuple(tokenize_ko(term))
 
 
-def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int, limit: int
+def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int, limit: int | None
            ) -> tuple[list[Concept], list[KeywordToken], list[str]]:
-    """맞은 개념, 키워드 채널 토큰(출처 포함), 대표 사규 후보 문서.
+    """맞은 개념(전부, 개념 칩), 키워드 채널 토큰(출처 포함), 대표 사규 후보 문서.
 
-    개념은 대표어·동의어 중 하나의 토큰이 모두 질의 토큰에 있으면 맞은 것입니다. 맞은 개념은 앞에서 `limit` 개까지
-    (04 v2.1 4.3 `LIMIT :expansion_limit`, 개념 칩도 같은 목록). `cap` 은 더하는 토큰 수 상한입니다.
-    동의어 확장과 대표 사규는 `enabled` 일 때만(근거 부족 기준값을 확장 없이 쟀음, 계획 3.4 2번).
+    개념은 대표어·동의어 중 하나의 토큰이 모두 질의 토큰에 있으면 맞은 것입니다.
+    동의어 확장과 대표 사규는 `enabled` 일 때만(근거 부족 기준값을 확장 없이 쟀음, 계획 3.4 2번), 맞은 개념 중 앞 `limit` 개에서만
+    (04 v2.1 4.3 `LIMIT :expansion_limit`, None 이면 모두). `cap` 은 더하는 토큰 수 상한입니다.
     """
     qset = set(tokens)
     matched = [c for c in concepts
-               if any((tt := _term_tokens(t, fingerprint)) and set(tt) <= qset for t in (c.canonical_term, *c.synonyms))][:limit]
+               if any((tt := _term_tokens(t, fingerprint)) and set(tt) <= qset for t in (c.canonical_term, *c.synonyms))]
     kw = [KeywordToken(t, "query") for t in tokens]
     related: list[str] = []
     if enabled:
         seen = set(tokens)
-        for c in matched:
+        for c in matched[:limit]:
             for i, term in enumerate((c.canonical_term, *c.synonyms)):
                 for t in _term_tokens(term, fingerprint):
                     if t not in seen and len(kw) - len(tokens) < cap:
@@ -223,9 +223,9 @@ class KnowledgeEngine:
         dictionary = ontology.current()
         concepts = usable_concepts(ctx, dictionary.concepts, packs)
         # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
-        # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음
-        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens,
-                          self.cfg.ontology_expansion_limit)
+        # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음. 개념 수 상한도 찾기에만 걸고
+        # 여기서는 맞은 개념 모두로 넓힘(안내 재현율을 낮출 이유가 없음)
+        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens, None)
         qset = {t.token for t in kw}
         if not qset:
             return []
