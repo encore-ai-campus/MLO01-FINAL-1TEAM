@@ -8,9 +8,17 @@ from dataclasses import dataclass
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 # 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음).
-# ponytail: 지문은 판·개수라 회수 하나와 승인 하나가 같은 주기에 겹치면 못 알아챔. 사전 관리 API 를 만들 때 변경 시각으로
 LIVE = "WHERE status = 'approved' AND is_active"
-FINGERPRINT_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concept {LIVE}"
+# 지문(계약 2.6): 서버가 읽는 열 전체의 md5. 행 수·판만 보면 열람 값(`allowed_depts`)이나 동의어만 고친 수정을 놓침.
+# 계약 SQL 과 다른 점: 서버가 읽는 나머지 열(dict_version·related_doc_ids·description·knowledge_pack·dept_owner)도 넣음,
+# 행마다 JSON 배열로 묶어 `,`·`|` 가 든 값에도 어긋나지 않게 함, LIVE 로 거르지 않음(상태·활성 값이 지문에 들어 회수·승인도 잡힘).
+FINGERPRINT_SQL = """
+SELECT md5(string_agg(jsonb_build_array(concept_id, dict_version, canonical_term, synonyms, related_doc_ids, description,
+                                        knowledge_pack, dept_owner, security_level, allowed_depts, status, is_active)::text,
+                      ';' ORDER BY concept_id))
+FROM ontology_concept
+"""
+DICT_VERSION_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept {LIVE}"  # 토큰화가 기록하는 사전 판
 CONCEPTS_SQL = f"""
 SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts
 FROM ontology_concept {LIVE} ORDER BY concept_id
@@ -31,7 +39,7 @@ class Concept:
 
 @dataclass(frozen=True)
 class OntologyDictionary:
-    fingerprint: str | None  # 계약 2.6 지문. 표가 비었으면 None
+    fingerprint: str | None  # 계약 2.6 지문(md5). 표가 비었으면 None
     concepts: tuple[Concept, ...]
 
 
@@ -52,13 +60,13 @@ async def reload_if_changed(conn) -> bool:
     # 지문과 행을 같은 스냅샷에서 읽음(파이프라인은 사전·재태깅을 한 트랜잭션으로 커밋, 계약 2.6)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         fingerprint = await conn.fetchval(FINGERPRINT_SQL)
+        dict_version = await conn.fetchval(DICT_VERSION_SQL) or ""
         rows = await conn.fetch(CONCEPTS_SQL)
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
                 r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]))
         for r in rows
     )
-    dict_version = fingerprint.rsplit(":", 1)[0] if fingerprint else ""
     # ponytail: 사전 교체 때 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음). 교체가 잦아지면 토큰화를 별도 프로세스로.
     load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], dict_version)
     _current = OntologyDictionary(fingerprint, concepts)
