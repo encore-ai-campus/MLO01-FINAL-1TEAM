@@ -61,6 +61,33 @@ grep -Fxq 'feedback_entries|1' "$fixture_backup/source-profile.txt"
 grep -Fxq 'feedback_entries_with_unknown_chunks|0' "$fixture_backup/source-profile.txt"
 echo 'PASS: aggregate migration profile is restricted to the restored database'
 
+# Exercise the same operator tool with the DB01-style bundle on this runner.
+db -d rag_dev -c 'CREATE EXTENSION timescaledb'
+sudo bash <<'BASH'
+set -euo pipefail
+umask 077
+backup=$(mktemp -d /opt/database/v21-source-backup.XXXXXXXX)
+docker inspect -f '{{.Image}} {{.State.Status}}' rag-postgres >"$backup/container.txt"
+read -r image state <"$backup/container.txt"
+docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image" >"$backup/image-digests.txt"
+docker exec --user postgres rag-postgres pg_dump -U postgres -Fc rag_dev >"$backup/rag_dev.dump"
+(cd "$backup" && sha256sum rag_dev.dump >rag_dev.dump.sha256)
+cp "$backup/rag_dev.dump.sha256" "$backup/checksum.original"
+printf '%064d  rag_dev.dump\n' 0 >"$backup/rag_dev.dump.sha256"
+if bash infra/database/restore-v1.12-backup.sh "$backup"; then exit 1; fi
+mv "$backup/checksum.original" "$backup/rag_dev.dump.sha256"
+cp "$backup/image-digests.txt" "$backup/digests.original"
+printf 'unexpected-digest\n' >"$backup/image-digests.txt"
+if bash infra/database/restore-v1.12-backup.sh "$backup"; then exit 1; fi
+mv "$backup/digests.original" "$backup/image-digests.txt"
+test -z "$(find "$backup" -maxdepth 1 -name 'restore-test.*' -print -quit)"
+
+bash infra/database/restore-v1.12-backup.sh "$backup" | tee "$backup/ci-restore.txt"
+grep -Fxq 'feedback_entries|1' "$backup/ci-restore.txt"
+test -z "$(docker ps -aq --filter label=org.officemanlab.purpose=database-restore-verification)"
+echo 'PASS: operator restore rejected bad archive checksum and image digest, then restored and cleaned up'
+BASH
+
 # This applies schema, ACLs and assertions atomically and tests its own empty-db backup.
 sudo bash infra/database/deploy-schema.sh --check rag_v21_ci
 db -d postgres -c 'GRANT rag_pipeline TO ci_unprivileged'
