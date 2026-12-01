@@ -67,7 +67,8 @@ async def reload_if_changed(conn) -> bool:
                 r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]))
         for r in rows
     )
-    # ponytail: 사전 교체 때 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음). 교체가 잦아지면 토큰화를 별도 프로세스로.
+    # ponytail: 용어(대표어·동의어)가 바뀐 교체는 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음).
+    # 열람 값·설명·팩만 바뀐 수정은 `load_dictionary` 가 건너뜀. 용어 교체가 잦아지면 토큰화를 별도 프로세스로.
     load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], dict_version)
     _current = OntologyDictionary(fingerprint, concepts)
     return True
