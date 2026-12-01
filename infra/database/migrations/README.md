@@ -34,6 +34,10 @@
 
 - This migration has already been applied to DB01.
 - Do not execute it again on the same database.
-- New databases use the updated db/init.sql.
+- The v1.12 baseline with this change is preserved in `db/legacy/init-v1.12.sql`.
 - Review the target schema and create a verified backup
   before applying to another existing database.
+
+## v2.1 preparation
+
+Follow the [database transition guide](../README.md) for shadow builds, data migration rehearsal and cutover checks. The v2.1 initializer requires an empty target database.
