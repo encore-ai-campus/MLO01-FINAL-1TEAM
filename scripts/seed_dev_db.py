@@ -20,7 +20,8 @@
 - RAG_DATA_DIR: `rag_ready_v2` 폴더
 - RAG_CONFLICTS: 충돌 쌍 파일(기본 RAG_DATA_DIR/../dictionary/conflicts.yaml)
 - RAG_REFINED_ROOT: 정제 원문 뿌리(documents_v2.yaml 의 relative_path `refined_docs/…` 가 이 아래에 있음)
-- EMBED_CACHE: 임베딩 캐시 파일(JSONL, 선택). 입력 글의 SHA-256 → 벡터. 다시 돌릴 때 이미 계산한 것을 씀
+- EMBED_CACHE: 임베딩 캐시 파일(JSONL, 선택). 첫 줄 `{"model": EMBED_MODEL}`, 그 뒤 입력 글의 SHA-256 → 벡터. 다시 돌릴 때
+  이미 계산한 것을 씀. 모델이 다른 캐시면 멈춤
 - EMBED_TOKENIZER_PATH: KURE-v3 tokenizer.json 경로(필수. 없으면 DB 에 붙기 전에 멈춤)
 - EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
@@ -47,6 +48,7 @@ from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
+from rag_shared import tokenize
 from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tsv_source
 from rag_shared.version_header import FRONTMATTER, parse_source, render_header
 
@@ -104,14 +106,19 @@ def render_raw(row: dict, body: str) -> str:
 
 def pair_versions(docs: list[dict], versions: list[dict]) -> dict[str, dict]:
     """version_id → 그 버전의 문서 행. `current_version_id` 가 가리키는 행이 먼저, 남은 행(구버전 파일)은 같은 문서의 남은 버전과
-    하나씩 짝지음. 짝이 하나로 정해지지 않으면 ValueError."""
+    하나씩 짝지음. 현행 행은 문서마다 하나이고 그 문서의 active 판을 가리켜야 함. 짝이 하나로 정해지지 않으면 ValueError."""
     by_id = {v["version_id"]: v for v in versions}
-    pairs = {}
+    pairs, current_docs = {}, set()
     for d in docs:
         if d["current_version_id"]:
             v = by_id.get(d["current_version_id"])
             if v is None or v["doc_id"] != d["doc_id"]:
                 raise ValueError(f"{d['doc_id']}: current_version_id {d['current_version_id']} 가 그 문서의 버전이 아님")
+            if v["version_status"] != "active":
+                raise ValueError(f"{d['doc_id']}: current_version_id 가 {v['version_status']} 판을 가리킴")
+            if d["doc_id"] in current_docs or v["version_id"] in pairs:
+                raise ValueError(f"{d['doc_id']}: 현행 행이 둘 이상")
+            current_docs.add(d["doc_id"])
             pairs[v["version_id"]] = d
     left_rows, left_versions = defaultdict(list), defaultdict(list)
     for d in docs:
@@ -238,14 +245,22 @@ def first_diff(a: str, b: str, width: int = 40) -> str:
 
 
 class EmbedCache:
-    """입력 글의 SHA-256 → 벡터(JSONL 한 줄에 하나). 몇 시간 걸리는 법령 임베딩을 중간에 멈춰도 다시 계산하지 않게."""
+    """입력 글의 SHA-256 → 벡터(JSONL 한 줄에 하나). 몇 시간 걸리는 법령 임베딩을 중간에 멈춰도 다시 계산하지 않게.
+    첫 줄은 `{"model": 모델}` 이고, 다른 모델의 캐시면 ValueError(옛 모델 벡터를 조용히 쓰지 않게)."""
 
-    def __init__(self, path: str | None):
+    def __init__(self, path: str | None, model: str):
         self.path, self.vectors = (Path(path) if path else None), {}
-        if self.path and self.path.exists():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                key, vec = json.loads(line)
-                self.vectors[key] = vec
+        if not self.path:
+            return
+        if not self.path.exists():
+            self.path.write_text(json.dumps({"model": model}) + "\n", encoding="utf-8")
+            return
+        head, *rows = self.path.read_text(encoding="utf-8").splitlines()
+        if (cached := json.loads(head).get("model") if head.startswith("{") else None) != model:
+            raise ValueError(f"EMBED_CACHE {self.path} 는 모델 {cached!r} 의 캐시입니다(지금 {model!r})")
+        for line in rows:
+            key, vec = json.loads(line)
+            self.vectors[key] = vec
 
     @staticmethod
     def key(text: str) -> str:
@@ -303,13 +318,15 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs) -> None:
     async with conn.transaction():
         await conn.execute("DELETE FROM ontology_concept")  # init.sql 시드 사전을 v2 사전으로 바꿈
         await conn.executemany(
+            # 현행 포인터도 여기서 넣음(FK 없음). 나중에 UPDATE 하면 BEFORE UPDATE 트리거가 updated_at 을 NOW() 로 덮음
             "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
             " classification_method, is_admin_review_needed, review_reason, is_discoverable, replaced_by_doc_id, sync_quarter,"
-            " last_verified_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+            " last_verified_at, current_version_id, updated_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
             [(d["doc_id"], d["title"], d["doc_type"], d["source_tier"], d["knowledge_pack"], d["dept_owner"], d["allowed_depts"],
               d["security_level"], d["classification_method"], d["is_admin_review_needed"], blank(d["review_reason"]),
               d["is_discoverable"], blank(d["replaced_by_doc_id"]), d["sync_quarter"], stamp(d["last_verified_at"]),
-              stamp(d["updated_at"])) for d in inp.doc_rows.values()])
+              d["current_version_id"], stamp(d["updated_at"])) for d in inp.doc_rows.values()])
         await conn.executemany(
             "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, uploaded_by, snapshot_uri,"
             " raw_markdown, pii_masked_count, chunk_archive_uri, content_hash, version_status, effective_from, effective_to,"
@@ -325,8 +342,6 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs) -> None:
             [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"].rstrip("\n"),
               tsv_source(c["title"], c["section_path"], c["content"].rstrip("\n")), str(v), dict_version)
              for c, v in zip(inp.chunks, chunk_vecs)])
-        await conn.executemany("UPDATE document SET current_version_id = $1 WHERE doc_id = $2",
-                               [(d["current_version_id"], d["doc_id"]) for d in inp.doc_rows.values()])
         # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
         await conn.executemany(
             "INSERT INTO ontology_concept (concept_id, dict_version, schema_version, canonical_term, synonyms, term_type, dept_owner,"
@@ -383,7 +398,7 @@ async def main(reset: bool, check_only: bool) -> None:
     tok = load_tokenizer(cfg.embed_tokenizer_path)  # 없으면 DB 에 붙기 전에 FileNotFoundError
     client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key,
                                    tokenizer=tok, max_tokens=cfg.embed_max_tokens)
-    cache = EmbedCache(os.environ.get("EMBED_CACHE"))
+    cache = EmbedCache(os.environ.get("EMBED_CACHE"), cfg.embed_model)
     t1 = time.monotonic()
     chunk_vecs = cache.embed(client, inp.chunk_texts, "사내 조각")
     t2 = time.monotonic()
@@ -397,10 +412,10 @@ async def main(reset: bool, check_only: bool) -> None:
         await conn.execute(Path(os.environ["RAG_INIT_SQL"]).read_text(encoding="utf-8"))
         await insert_all(conn, inp, chunk_vecs, law_vecs)
         t4 = time.monotonic()
+        loaded = tokenize._loaded_key  # tsv 를 자른 사전(용어 집합·판)
         ontology._current = None
-        await ontology.reload_if_changed(conn)  # 서버가 DB 에서 올리는 사전이 tsv 를 자른 사전과 같은지
-        assert current_dict_version() == dict_version, (current_dict_version(), dict_version)
-        assert len(ontology.current().concepts) == sum(c["status"] == "approved" and c["is_active"] for c in inp.concepts)
+        await ontology.reload_if_changed(conn)  # 서버가 DB 에서 올리는 사전이 같은 용어·판이어야 함
+        assert tokenize._loaded_key == loaded, "서버가 올린 사전이 tsv 를 자른 사전과 다름"
         counts = dict(await conn.fetchrow(COUNT_SQL))
     finally:
         await conn.close()
