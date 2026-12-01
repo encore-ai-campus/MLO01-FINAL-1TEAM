@@ -86,12 +86,20 @@ SET LOCAL statement_timeout = '30s';
 SELECT current_database(), current_user, version();
 SHOW shared_preload_libraries;
 SELECT name, default_version, installed_version
-FROM pg_available_extensions WHERE name IN ('vector','pgcrypto','pg_textsearch','timescaledb') ORDER BY 1;
+FROM pg_available_extensions WHERE name IN ('vector','pgcrypto','pg_textsearch','timescaledb','pg_trgm') ORDER BY 1;
 SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' ORDER BY 1;
 SELECT schemaname, tablename, tableowner FROM pg_tables
 WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1,2;
 SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
-FROM pg_roles WHERE rolname IN ('postgres','rag_app','rag_pipeline','rag_admin','rag_monitor') ORDER BY 1;
+FROM pg_roles WHERE rolname IN ('postgres','rag_app','rag_pipeline','rag_batch','rag_admin','rag_monitor') ORDER BY 1;
+SELECT member.rolname AS member, parent.rolname AS granted_role, m.inherit_option, m.set_option, m.admin_option
+FROM pg_auth_members m JOIN pg_roles member ON member.oid=m.member JOIN pg_roles parent ON parent.oid=m.roleid
+WHERE member.rolname IN ('rag_app','rag_pipeline','rag_batch','rag_admin','rag_monitor')
+   OR parent.rolname IN ('rag_app','rag_pipeline','rag_batch','rag_admin','rag_monitor') ORDER BY 1,2;
+SELECT relname, n_live_tup AS estimated_live_rows FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY 1;
+SELECT table_name, grantee, privilege_type FROM information_schema.table_privileges
+WHERE table_schema='public' AND grantee IN ('PUBLIC','rag_app','rag_pipeline','rag_batch','rag_admin','rag_monitor')
+ORDER BY 1,2,3;
 SELECT rule_number, type, database, user_name, address, auth_method, error IS NOT NULL AS parse_error
 FROM pg_hba_file_rules ORDER BY rule_number NULLS LAST;
 SELECT usename AS connected_role, state, count(*) AS connections

@@ -10,6 +10,7 @@ CREATE ROLE rag_pipeline LOGIN;
 CREATE ROLE rag_batch LOGIN;
 CREATE ROLE rag_monitor LOGIN;
 CREATE ROLE rag_admin LOGIN;
+CREATE ROLE ci_unprivileged LOGIN;
 CREATE DATABASE rag_dev;
 CREATE DATABASE rag_v21_ci;
 CREATE DATABASE rag_legacy_restore;
@@ -41,7 +42,13 @@ test "$(db -d rag_legacy_restore -Atc 'SELECT count(*) FROM documents')" = 2
 
 # This applies schema, ACLs and assertions atomically and tests its own empty-db backup.
 sudo bash infra/database/deploy-schema.sh --check rag_v21_ci
+db -d postgres -c 'GRANT rag_pipeline TO ci_unprivileged'
+if sudo bash infra/database/deploy-schema.sh --apply rag_v21_ci; then exit 1; fi
+test "$(db -d rag_v21_ci -Atc "SELECT to_regclass('public.document') IS NULL")" = t
+db -d postgres -c 'REVOKE rag_pipeline FROM ci_unprivileged'
 sudo bash infra/database/deploy-schema.sh --apply rag_v21_ci
+test "$(db -d postgres -Atc "SELECT NOT has_database_privilege('ci_unprivileged','rag_v21_ci','CONNECT,TEMP')")" = t
+test "$(db -d postgres -Atc "SELECT has_database_privilege('rag_admin','rag_v21_ci','CONNECT') AND has_database_privilege('rag_monitor','rag_v21_ci','CONNECT')")" = t
 db -d rag_v21_ci <infra/database/tests/rehearse-migration.sql
 test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM document')" = 0
 test "$(db -d rag_dev -Atc 'SELECT count(*) FROM documents')" = 2

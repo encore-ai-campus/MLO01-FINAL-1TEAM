@@ -21,7 +21,9 @@ BEGIN
                   WHERE n.nspname='public' AND r.rolname IN ('rag_app','rag_pipeline','rag_batch')) THEN
         RAISE EXCEPTION 'A service login owns the database or schema';
     END IF;
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO rag_app, rag_pipeline, rag_batch', current_database());
+    EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO rag_app, rag_pipeline, rag_batch, rag_admin, rag_monitor',
+                   current_database());
 END
 $roles$;
 
