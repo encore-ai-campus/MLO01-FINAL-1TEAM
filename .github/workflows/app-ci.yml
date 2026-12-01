@@ -9,6 +9,7 @@ on:
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
@@ -19,6 +20,7 @@ on:
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/app-ci.yml'
 
 permissions:
