@@ -19,6 +19,16 @@ SQL
 # rag_dev is disposable here. Production initialization of this name is blocked.
 db -d rag_dev <db/legacy/init-v1.12.sql
 db -d rag_dev <<'SQL'
+INSERT INTO departments(dept_code,default_name,layer_group)
+VALUES ('CI-TEAM','Fixture department','business');
+INSERT INTO users(user_id,email,name,requested_dept_code,dept_code,status)
+VALUES ('00000000-0000-0000-0000-000000000001','approver@example.invalid','Fixture approver','CI-TEAM','CI-TEAM','ACTIVE'),
+       ('00000000-0000-0000-0000-000000000002','member@example.invalid','Fixture member','HR','HR','REVISION_REQ');
+UPDATE users SET approved_by='00000000-0000-0000-0000-000000000001'
+WHERE user_id='00000000-0000-0000-0000-000000000002';
+INSERT INTO auth_audit_logs(actor_user_id,target_user_id,action,created_at)
+VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',
+        'SIGNUP_REV_REQ','2027-01-01 08:59:59');
 INSERT INTO documents(doc_id,title,doc_type,dept_owner,allowed_depts,updated_at)
 VALUES ('CI-PUBLIC','Fixture','official_policy','COMMON',ARRAY['PUBLIC'],'2026-11-01 09:00'),
        ('CI-DEPT','Fixture','ojt_guide','HR',ARRAY['HR'],'2026-11-02 09:00');
@@ -28,6 +38,10 @@ INSERT INTO chunks(chunk_id,doc_id,version_id,chunk_index,section_path,content,t
 SELECT doc_id||'::c1',doc_id,version_id,1,'section','synthetic',to_tsvector('simple','synthetic'),
        array_fill(0.25::real,ARRAY[1024])::halfvec FROM document_versions;
 UPDATE documents d SET current_version_id=v.version_id FROM document_versions v WHERE v.doc_id=d.doc_id;
+INSERT INTO ontology_concepts(concept_id,canonical_term,dept_owner,description,related_doc_ids)
+VALUES ('CI-ONTO','Fixture concept','HR','synthetic',ARRAY['CI-DEPT']);
+INSERT INTO answer_feedbacks(user_id,dept_code,query_text,feedback_type,cited_chunk_ids,created_at)
+VALUES ('00000000-0000-0000-0000-000000000002','HR','synthetic','like',ARRAY['CI-DEPT::c1'],'2027-01-01 09:00:00');
 SQL
 sudo bash infra/database/deploy-schema.sh --check
 if sudo bash infra/database/deploy-schema.sh --apply rag_dev; then exit 1; fi
@@ -51,8 +65,10 @@ test "$(db -d postgres -Atc "SELECT NOT has_database_privilege('ci_unprivileged'
 test "$(db -d postgres -Atc "SELECT has_database_privilege('rag_admin','rag_v21_ci','CONNECT') AND has_database_privilege('rag_monitor','rag_v21_ci','CONNECT')")" = t
 db -d rag_v21_ci <infra/database/tests/rehearse-migration.sql
 test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM document')" = 0
+test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM user_account')" = 0
+test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM answer_feedback')" = 0
 test "$(db -d rag_dev -Atc 'SELECT count(*) FROM documents')" = 2
-echo 'PASS: backup checksum, restore, representative v1.12 to v2.1 mapping and rollback'
+echo 'PASS: backup checksum, restore, all eight synthetic v1.12 table mappings and rollback'
 
 db -d rag_v21_ci <<'SQL'
 SET ROLE rag_pipeline;
