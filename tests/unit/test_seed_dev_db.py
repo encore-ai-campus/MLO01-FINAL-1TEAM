@@ -81,6 +81,7 @@ def test_pair_versions_matches_the_old_file_row_to_the_leftover_version():
     ([doc("D1", "v-1", "a.md"), doc("D1", "v-1", "b.md")], [ver("v-1", "D1")]),           # 같은 현행 판을 가리키는 행 둘
     ([doc("D1", "v-1", "a.md"), doc("D1", "v-2", "b.md")], [ver("v-1", "D1"), ver("v-2", "D1")]),  # 한 문서에 현행 행 둘
     ([doc("D1", "v-1")], [ver("v-1", "D1", "archived")]),                                # 현행이 archived 판
+    ([doc("D1", "v-1")], [ver("v-1", "D1", "pending_review")]),                          # 현행이 active 아닌 다른 판
 ])
 def test_pair_versions_refuses_ambiguous_or_broken_rows(docs, versions):
     with pytest.raises(ValueError):
@@ -193,7 +194,7 @@ def write_inputs(root, edit=lambda files: None):
                               _row("T-B-002", "vb2", "refined_docs/b.md", "나 규정"),
                               _row("T-B-002", "", "refined_docs/b_v0.9_archived.md", "나 규정")],
         "document_versions_v2.yaml": [_version("va1", "T-A-001", "v1.0", "active", "가 본문"),
-                                      _version("vb2", "T-B-002", "v1.0", "active", "나 새 본문"),
+                                      _version("vb2", "T-B-002", "v1.0", "active", "나 새 본문\n둘째 줄"),
                                       _version("vb1", "T-B-002", "v0.9", "archived", "나 옛 본문")],  # 구버전이 뒤
         "chunks_v2.yaml": [_chunk("T-A-001", "v1.0", "va1", "가 규정", "가 본문"), _chunk("T-B-002", "v1.0", "vb2", "나 규정", "나 새 본문")],
         "ontology_concepts_v2.yaml": [{"concept_id": "CON-T-1", "canonical_term": "가나다라", "synonyms": [], "dict_version": "v9",
@@ -208,7 +209,7 @@ def write_inputs(root, edit=lambda files: None):
         "conflicts": [{"source_doc_id": "T-A-001", "target_doc_id": "T-B-002", "clause_pair": "a ↔ b", "priority_rule": "b 우선"},
                       {"source_doc_id": "T-B-002", "target_doc_id": "T-A-001", "clause_pair": "b ↔ a", "priority_rule": "b 우선"}],
         "refined_docs/a.md": _source("T-A-001", "가 규정", "version_tag", "v1.0", "규정 장", "가 본문", ["T-B-002"]),
-        "refined_docs/b.md": _source("T-B-002", "나 규정", "doc_version", "v1.0", "규정 장", "나 새 본문"),  # 새 키
+        "refined_docs/b.md": _source("T-B-002", "나 규정", "doc_version", "v1.0", "규정 장", "나 새 본문\n둘째 줄"),  # 새 키, 두 줄(CRLF 가 가운데 남지 않는지)
         "refined_docs/b_v0.9_archived.md": _source("T-B-002", "나 규정", "version_tag", "v0.9", "옛 장", "나 옛 본문"),
     }
     edit(files)
@@ -234,6 +235,7 @@ def test_inputs_pick_current_rows_and_build_texts(tmp_path):
     old_meta, old_body = split_header(inp.raw["vb1"])
     assert (old_meta["chapter_name"], old_body) == ("옛 장", "나 옛 본문")  # 구버전 판은 구버전 파일 머리말로
     assert split_header(inp.raw["va1"])[0]["step_next"] == ["T-B-002"]
+    assert [c["content"] for c in inp.chunks] == ["가 본문", "나 새 본문"]  # DB 에 넣는 content 도 끝 줄바꿈 뗌
     assert inp.chunk_texts == ["[가 규정 | ch01 규정 장 | 제1조]\n가 본문", "[나 규정 | ch01 규정 장 | 제1조]\n나 새 본문"]  # 끝 줄바꿈 뗌
     assert [cid for cid, _, _ in inp.embed_text_diffs()] == ["T-A-001::v1.0::c001", "T-B-002::v1.0::c001"]  # 파일은 끝 줄바꿈이 있음
     assert inp.law_texts == ["[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"]
