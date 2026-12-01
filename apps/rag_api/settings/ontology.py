@@ -1,6 +1,6 @@
 """메모리 온톨로지 사전 (settings.md §2, 경계 계약 2.6).
 
-`reload_if_changed` 를 앱 시작 때와 짧은 주기마다 부릅니다(주기 루프는 앱을 띄울 때 붙임).
+`reload_if_changed` 를 앱 시작 때 한 번, 뒤로는 `ONTOLOGY_REFRESH_S`(기본 5초)마다 부릅니다(`main._refresh_ontology`, 워커 프로세스마다).
 Kiwi 사용자 사전에는 팩과 관계없이 모든 개념을 넣습니다(계약 2.4 "전부"). 팩으로 거르는 것은 쓰는 쪽입니다.
 """
 from dataclasses import dataclass

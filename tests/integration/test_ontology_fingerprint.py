@@ -1,12 +1,14 @@
 """온톨로지 지문(경계 계약 2.6, 6절 test_retag): 행 수·판이 같아도 서버가 읽는 열 하나만 고치면 지문이 바뀌어 사전을 다시 올림.
 문서 열람 값이 바뀌면 트리거가 `ontology_concept.allowed_depts` 만 고치므로, 지문이 그대로면 서버가 옛 열람 범위로 B급 개념을 계속 보임."""
 from rag_api.settings import ontology
+from rag_shared.tokenize import current_dict_version
 
 CID = "CON-FP-001"
+RENAMED = "CON-FP-002"
 
 
-def mine():
-    return next((c for c in ontology.current().concepts if c.concept_id == CID), None)
+def mine(concept_id=CID):
+    return next((c for c in ontology.current().concepts if c.concept_id == concept_id), None)
 
 
 # (고치는 열, 고치는 SQL, 고친 뒤 사전이 보여야 하는 모양) — 한 번에 한 열만 고쳐도 지문이 바뀌어야 함
@@ -17,9 +19,16 @@ EDITS = [
     ("description", "description = '바뀐 설명'", lambda c: c.description == "바뀐 설명"),
     ("related_doc_ids", "related_doc_ids = ARRAY['XX-FIN-901']", lambda c: c.related_doc_ids == ("XX-FIN-901",)),
     ("dept_owner", "dept_owner = 'FIN'", lambda c: c.dept_owner == "FIN"),
-    ("is_active", "is_active = FALSE", lambda c: c is None),
-    ("status", "status = 'candidate'", lambda c: c is None),
+    ("knowledge_pack", "knowledge_pack = 'it_service'", lambda c: c.knowledge_pack == "it_service"),
+    ("dict_version", "dict_version = 'v9.9'", lambda c: "v9.9" in current_dict_version()),
+    ("is_active off", "is_active = FALSE", lambda c: c is None),
+    ("is_active on", "is_active = TRUE", lambda c: c is not None),
+    ("status candidate", "status = 'candidate'", lambda c: c is None),
+    ("status approved", "status = 'approved'", lambda c: c is not None),
+    ("concept_id", f"concept_id = '{RENAMED}'", lambda c: c is None and mine(RENAMED) is not None),  # 마지막: 이름이 바뀜
 ]
+# security_level 은 서버가 읽지 않고, 홀로 못 바꿈(B 는 부서 목록·C 는 ALL_EMP·D 는 PUBLIC 만 허용하는 CHECK 라 allowed_depts 와 함께 바뀜).
+# 그래서 이 표에서 뺌. 지문에는 계약대로 들어 있음
 
 
 def test_each_read_column_change_alone_reloads_the_dictionary(with_pool):
@@ -40,7 +49,7 @@ def test_each_read_column_change_alone_reloads_the_dictionary(with_pool):
                     assert await ontology.reload_if_changed(conn) is False  # 다시 읽어도 같음
                 return seen
             finally:
-                await conn.execute("DELETE FROM ontology_concept WHERE concept_id = $1", CID)
+                await conn.execute("DELETE FROM ontology_concept WHERE concept_id IN ($1, $2)", CID, RENAMED)
                 ontology._current = None
                 await ontology.reload_if_changed(conn)  # 뒤 시험이 시험 개념 없는 사전을 쓰도록
     assert with_pool(go) == [(column, True, True) for column, _, _ in EDITS]

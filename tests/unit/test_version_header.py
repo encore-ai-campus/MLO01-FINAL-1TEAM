@@ -45,6 +45,13 @@ def test_parse_source_edge_values_follow_the_script_not_yaml():
     assert meta["e"] == 12 and meta["f"] == "x" and meta["g"] == "x#y"
 
 
+def test_only_ascii_digits_up_to_nine_are_read_as_integers_and_nothing_raises():
+    """`isdigit` 뒤 `int` 는 "²" 와 아주 긴 숫자에서 ValueError 였음. 정수가 아닌 숫자 모양은 문자열로 남겨 검사가 값 오류로 돌려줌."""
+    meta, _ = parse_source("---\na: 2\nb: ²\nc: ١\nd: " + "9" * 5000 + "\ne: 123456789\nf: 1234567890\n---\n본문")
+    assert meta["a"] == 2 and meta["e"] == 123456789
+    assert meta["b"] == "²" and meta["c"] == "١" and meta["d"] == "9" * 5000 and meta["f"] == "1234567890"
+
+
 def test_content_hash_formula_and_what_it_ignores():
     meta, body = parse_source(SRC)
     h = content_hash(meta, body)

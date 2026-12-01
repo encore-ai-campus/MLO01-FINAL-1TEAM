@@ -293,9 +293,9 @@ def test_llm_client_from_settings_closed_at_end(startup):
     assert startup(LLM_BASE_URL=None, LLM_MODEL=None).state.llm is None  # 주소가 비면 LLM 없이(qa 가 대체 응답)
 
 
-def test_lifespan_runs_and_stops_term_stats_refresh(startup):
+def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
     app = startup()
-    assert app.state.running_tasks == ["_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 하나
+    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 둘(검색 통계·사전 지문)
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
 
 

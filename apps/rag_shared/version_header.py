@@ -22,13 +22,16 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
 
 
+INT_TEXT = re.compile(r"[0-9]{1,9}")  # 정수로 읽는 글: ASCII 숫자 9자리까지(그 밖은 문자열로 남아 검사가 값 오류로 돌려줌)
+
+
 def _scalar_or_list(raw: str) -> Any:
     val = raw.strip()
     if val.startswith("[") and val.endswith("]"):
         return [item for part in val[1:-1].split(",") if (item := part.strip().strip('"').strip("'"))]
     if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):  # 스크립트 그대로(`"` 한 글자면 빈 값)
         return val[1:-1]
-    return int(val) if val.isdigit() else val
+    return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 아주 긴 숫자는 int 가 거절(ValueError)
 
 
 def parse_source(text: str) -> tuple[dict[str, Any], str]:

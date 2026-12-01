@@ -38,6 +38,7 @@ class Config:
     rerank_enabled: bool = False
     discover_hint_limit: int = 3
     term_stats_refresh_s: float = 300.0
+    ontology_refresh_s: float = 5.0  # 온톨로지 지문을 읽는 주기(경계 계약 2.6: 5초). 프로세스마다 돎
     # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
     # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
     insufficient_coverage_min: float = 0.40
@@ -76,8 +77,9 @@ class Config:
         for name in ("insufficient_coverage_min", "insufficient_cosine_min"):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
-        if not 0 < self.term_stats_refresh_s < math.inf:  # 0·음수면 통계 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
-            raise ValueError(f"TERM_STATS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.term_stats_refresh_s})")
+        for name in ("term_stats_refresh_s", "ontology_refresh_s"):  # 0·음수면 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
+            if not 0 < getattr(self, name) < math.inf:
+                raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
