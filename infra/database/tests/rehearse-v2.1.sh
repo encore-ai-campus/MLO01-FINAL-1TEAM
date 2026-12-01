@@ -53,6 +53,13 @@ docker exec -i --user postgres rag-postgres pg_restore -U postgres -d rag_legacy
     --exit-on-error --single-transaction <"$fixture_backup/legacy.dump"
 db -d rag_legacy_restore -c 'SELECT timescaledb_post_restore()'
 test "$(db -d rag_legacy_restore -Atc 'SELECT count(*) FROM documents')" = 2
+if db -d rag_dev <infra/database/profile-v1.12-restore.sql; then exit 1; fi
+db -d rag_legacy_restore -qAt <infra/database/profile-v1.12-restore.sql >"$fixture_backup/source-profile.txt"
+grep -Fxq 'department_acl_requiring_grade_review|1' "$fixture_backup/source-profile.txt"
+grep -Fxq 'broken_current_version_references|0' "$fixture_backup/source-profile.txt"
+grep -Fxq 'feedback_entries|1' "$fixture_backup/source-profile.txt"
+grep -Fxq 'feedback_entries_with_unknown_chunks|0' "$fixture_backup/source-profile.txt"
+echo 'PASS: aggregate migration profile is restricted to the restored database'
 
 # This applies schema, ACLs and assertions atomically and tests its own empty-db backup.
 sudo bash infra/database/deploy-schema.sh --check rag_v21_ci
