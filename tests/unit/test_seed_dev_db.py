@@ -6,10 +6,11 @@ import pytest
 import yaml
 
 from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, graph_edges, header_row, law_header, load_concept_terms,
-                         pair_versions, read_bodies, read_body, render_raw)
+                         pair_versions, render_raw)
 
 from rag_api.documents.service import header_allows, locate, split_header
 from rag_shared import tokenize
+from rag_shared.version_header import parse_source
 
 ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_type": "official_policy", "source_tier": 1,
        "knowledge_pack": "it_service", "chapter_id": "ch99", "chapter_name": "시험 장 이름", "dept_owner": "FIN",
@@ -18,33 +19,8 @@ ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_
 SOURCE = '---\ndoc_id: "T-DOC-008"\ntitle: "시험 규정"\nversion_tag: "v1.1"\nallowed_depts: ["FIN"]\n---\n\n# 제목\n\n### 제1조\n본문\n'
 
 
-def test_read_body_drops_header_normalizes_newlines_and_strips(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_bytes(SOURCE.replace("\n", "\r\n").encode())  # 정제 원문 중에는 CRLF 도 있음
-    assert read_body(path) == "# 제목\n\n### 제1조\n본문"
-    (tmp_path / "b.md").write_text("머리말 없는 글 \n", encoding="utf-8")
-    assert read_body(tmp_path / "b.md") == "머리말 없는 글"
-
-
-def test_read_bodies_follows_each_rows_relative_path(tmp_path):
-    (tmp_path / "x").mkdir()
-    (tmp_path / "x" / "new.md").write_text(SOURCE, encoding="utf-8")
-    (tmp_path / "x" / "old.md").write_text("---\ndoc_id: T-DOC-008\n---\n옛 판\n", encoding="utf-8")
-    docs = [{"relative_path": "x/new.md"}, {"relative_path": "x/old.md"}]
-    assert read_bodies(tmp_path, docs) == ["# 제목\n\n### 제1조\n본문", "옛 판"]  # 행 순서대로
-    with pytest.raises(FileNotFoundError):
-        read_bodies(tmp_path, [*docs, {"relative_path": "x/없음.md"}])
-
-
-def test_read_body_of_a_missing_file_fails_loudly(tmp_path):
-    with pytest.raises(FileNotFoundError):  # main 이 DB 에 붙기 전에 이렇게 멈춤
-        read_body(tmp_path / "없는 파일.md")
-
-
-def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_text(SOURCE, encoding="utf-8")
-    body = read_body(path)
+def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back():
+    body = parse_source(SOURCE)[1]
     raw = render_raw(ROW, body)
     meta, rest = split_header(raw)
     assert rest == body  # 뷰어가 머리말을 떼면 정제 본문 그대로
@@ -73,10 +49,8 @@ def test_render_raw_is_valid_yaml_for_awkward_values():
     assert yaml.safe_load(head)["title"] == 'He said "x": #1 [a]' and split_header(raw)[0]["source_org"] == "(주) 사내: 제정"
 
 
-def test_chunk_text_is_found_in_rendered_body_after_locate(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_text(SOURCE, encoding="utf-8")
-    body = split_header(render_raw(ROW, read_body(path)))[1]
+def test_chunk_text_is_found_in_rendered_body_after_locate():
+    body = split_header(render_raw(ROW, parse_source(SOURCE)[1]))[1]
     assert locate(body, "본문") in body
 
 
@@ -243,7 +217,7 @@ def write_inputs(root, edit=lambda files: None):
     (refined / "refined_docs").mkdir(parents=True)
     for name, value in files.items():
         if name.startswith("refined_docs/"):
-            (refined / name).write_text(value, encoding="utf-8")
+            (refined / name).write_text(value, encoding="utf-8", newline="\r\n" if name.endswith("b.md") else None)  # CRLF 원문도
         elif name.endswith(".jsonl"):
             (data / name).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in value), encoding="utf-8")
         elif name == "conflicts":
@@ -306,12 +280,9 @@ def test_inputs_refuse_mismatches_before_touching_the_db(tmp_path, edit):
 def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     monkeypatch.setattr(tokenize, "_state", tokenize._state)  # 시험 뒤 전역 사전을 되돌림
     monkeypatch.setattr(tokenize, "_loaded_key", tokenize._loaded_key)
-    concepts = yaml.safe_load(yaml.safe_dump([{"canonical_term": "가나다라", "synonyms": ["가나"], "dict_version": "v9", "status": "approved",
-                                               "is_active": True},
-                                              {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate",
-                                               "is_active": True},
-                                              {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved",
-                                               "is_active": False}], allow_unicode=True))
+    concepts = [{"canonical_term": "가나다라", "synonyms": ["가나"], "dict_version": "v9", "status": "approved", "is_active": True},
+                {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate", "is_active": True},
+                {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved", "is_active": False}]
     assert load_concept_terms(concepts) == "v9"
     words, _, version = tokenize._loaded_key
     assert words == {"가나다라", "가나"} and version == "v9"

@@ -44,13 +44,13 @@ import yaml
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
+from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
-from rag_shared import tokenize
-from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tsv_source
-from rag_shared.version_header import FRONTMATTER, parse_source, render_header
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tsv_source
+from rag_shared.version_header import parse_source, render_header
 
 BATCH = 32          # 계약 3.4 파이프라인 묶음
 EMBED_TIMEOUT_S = 60  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름). 법령 긴 조각 묶음이 30초를 넘을 때가 있음
@@ -76,23 +76,6 @@ def day(v):
 
 def stamp(v):
     return datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
-
-
-def read_body(path: Path) -> str:
-    """정제 원문 파일의 본문. 경계 계약 5.2 처럼 텍스트 모드(줄바꿈 LF)로 읽고 머리말을 떼고 앞뒤 공백을 자름."""
-    text = path.read_text(encoding="utf-8")
-    m = FRONTMATTER.match(text)
-    return (m[2] if m else text).strip()
-
-
-def read_bodies(root: Path, docs: list[dict]) -> list[str]:
-    """행마다 relative_path(root 기준)로 정제 원문 본문을 읽음. 없는 파일이 있으면 FileNotFoundError."""
-    return [read_body(root / d["relative_path"]) for d in docs]
-
-
-def read_front(path: Path) -> dict:
-    """정제 원문의 머리말(옛 키 `version_tag` 는 parse_source 가 doc_version 으로 바꿈)."""
-    return parse_source(path.read_text(encoding="utf-8"))[0]
 
 
 def render_raw(row: dict, body: str) -> str:
@@ -182,11 +165,6 @@ def graph_edges(head: dict[str, dict], conflicts: dict[str, list[tuple]]) -> lis
     return rows
 
 
-def chunk_text(c: dict) -> str:
-    """사내 조각의 임베딩 입력(3.2). 끝 줄바꿈은 뗌(계약 5.3)."""
-    return embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"], c["content"].rstrip("\n"))
-
-
 class Inputs:
     """파일을 읽고 서로 맞춰 봄. 어긋나면 ValueError 로 DB 에 붙기 전에 멈춤."""
 
@@ -204,8 +182,8 @@ class Inputs:
         problems = []
         for v in self.versions:
             d = pairs[v["version_id"]]
-            path = refined_root / d["relative_path"]
-            front, body = read_front(path), read_body(path)
+            # 텍스트 모드라 CRLF 도 LF 로 읽음(5.2). 옛 머리말 키 version_tag 는 parse_source 가 doc_version 으로 바꿈
+            front, body = parse_source((refined_root / d["relative_path"]).read_text(encoding="utf-8"))
             if body != v["raw_markdown"].strip():
                 problems.append(f"{v['version_id']}: 정제 원문 본문이 v2 raw_markdown 과 다름")
             if (front.get("doc_id"), str(front.get("doc_version"))) != (v["doc_id"], v["doc_version"]):
@@ -222,17 +200,20 @@ class Inputs:
         if unknown := {t for src in self.conflicts.values() for t, _ in src} - self.doc_rows.keys():
             problems.append(f"충돌 쌍의 없는 문서: {sorted(unknown)}")
 
-        titles = {law["law_version_id"]: law["title"] for law in self.laws}
+        self.law_titles = {law["law_version_id"]: law["title"] for law in self.laws}
         self.law_texts = []
         for lc in self.law_chunks:
-            chapter_id, chapter_name = law_header(lc, titles[lc["law_version_id"]])
-            text = embed_text(titles[lc["law_version_id"]], chapter_id, chapter_name, lc["section_path"], lc["content"])
+            title = self.law_titles[lc["law_version_id"]]
+            text = embed_text(title, *law_header(lc, title), lc["section_path"], lc["content"])
             if text != lc["embed_text"]:
                 problems.append(f"{lc['law_chunk_id']}: 만든 입력이 파일 embed_text 와 다름")
             self.law_texts.append(text)
         if problems:
             raise ValueError(f"입력 맞춤 실패 {len(problems)}건: {problems[:5]}")
-        self.chunk_texts = [chunk_text(c) for c in self.chunks]
+        for c in self.chunks:
+            c["content"] = c["content"].rstrip("\n")  # 끝 줄바꿈은 뗌(계약 5.3). 저장·tsv·임베딩 입력이 같은 글
+        self.chunk_texts = [embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"], c["content"])
+                            for c in self.chunks]
 
     def embed_text_diffs(self) -> list[tuple[str, str, str]]:
         """청크 파일 embed_text 와 우리 입력(3.2)이 다른 것: (chunk_id, 파일, 우리)."""
@@ -314,7 +295,7 @@ def load_concept_terms(concepts: list[dict]) -> str:
     return version
 
 
-async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs) -> None:
+async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str) -> None:
     async with conn.transaction():
         await conn.execute("DELETE FROM ontology_concept")  # init.sql 시드 사전을 v2 사전으로 바꿈
         await conn.executemany(
@@ -335,12 +316,11 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs) -> None:
               blank(v["snapshot_uri"]), inp.raw[v["version_id"]], v["pii_masked_count"], blank(v["chunk_archive_uri"]),
               v["content_hash"], v["version_status"], day(v["effective_from"]), day(v["effective_to"]), blank(v["source_org"]),
               blank(v["source_url"]), stamp(v["created_at"])) for v in inp.versions])
-        dict_version = current_dict_version()
         await conn.executemany(
             "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
             " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"].rstrip("\n"),
-              tsv_source(c["title"], c["section_path"], c["content"].rstrip("\n")), str(v), dict_version)
+            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
+              tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
              for c, v in zip(inp.chunks, chunk_vecs)])
         # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
         await conn.executemany(
@@ -361,12 +341,11 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs) -> None:
             [(r["law_version_id"], r["doc_code"], r["law_version"], r["title"], r["category"], blank(r["source_org"]),
               day(r["promulgated_date"]), day(r["effective_from"]), day(r["effective_to"]), r["source_type"], blank(r["raw_uri"]),
               r["content_markdown"], r["status"], stamp(r["collected_at"])) for r in inp.laws])
-        titles = {r["law_version_id"]: r["title"] for r in inp.laws}
         await conn.executemany(
             "INSERT INTO law_chunk (law_chunk_id, law_version_id, doc_code, chunk_index, section_path, content, tsv, embedding)"
             " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)",
             [(lc["law_chunk_id"], lc["law_version_id"], lc["doc_code"], int(lc["chunk_index"]), lc["section_path"], lc["content"],
-              tsv_source(titles[lc["law_version_id"]], lc["section_path"], lc["content"]), str(v))
+              tsv_source(inp.law_titles[lc["law_version_id"]], lc["section_path"], lc["content"]), str(v))
              for lc, v in zip(inp.law_chunks, law_vecs)])
 
 
@@ -410,7 +389,7 @@ async def main(reset: bool, check_only: bool) -> None:
     conn = await asyncpg.connect(cfg.database_url)
     try:
         await conn.execute(Path(os.environ["RAG_INIT_SQL"]).read_text(encoding="utf-8"))
-        await insert_all(conn, inp, chunk_vecs, law_vecs)
+        await insert_all(conn, inp, chunk_vecs, law_vecs, dict_version)
         t4 = time.monotonic()
         loaded = tokenize._loaded_key  # tsv 를 자른 사전(용어 집합·판)
         ontology._current = None
