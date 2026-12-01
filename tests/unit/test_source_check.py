@@ -1,7 +1,7 @@
 """입력 검사(경계 계약 5.4, W1-R4-03A 4.1 오류 코드)."""
 import pytest
 
-from rag_api.shared.source_check import security_level, validate_source
+from rag_api.shared.source_check import KNOWN_KEYS, security_level, validate_source
 from rag_api.shared.version_header import parse_source
 
 DEPTS = {"COMMON": True, "HR": True, "FIN": True, "OLD": False}  # OLD: 폐지된 부서
@@ -101,3 +101,35 @@ def test_unknown_key_is_a_warning_not_an_error():
 ])
 def test_security_level_is_given_or_inferred(depts, level, expected):
     assert security_level({"allowed_depts": depts, "security_level": level}) == expected
+
+
+ALL_KEYS = sorted(KNOWN_KEYS)
+# parse_source 가 낼 수 있는 모양(문자열·정수·목록)과 짝이 안 맞는 값
+RAW_VALUES = ["x", "7", "[a, b]", "[a]", "[]", "[PUBLIC, HR]", "[1, 2]", "http://[::1", "http://[", "2026-13-45", "٢٠٢٦-١٢-٠١", "A"]
+
+
+def raw(key, value):
+    return parse_source(f"---\n{key}: {value}\n---\nb")[0][key]
+
+
+@pytest.mark.parametrize("value", RAW_VALUES)
+@pytest.mark.parametrize("key", ALL_KEYS)
+def test_any_parsed_value_in_any_key_gives_error_codes_not_an_exception(key, value):
+    errors, warnings = check(**{key: raw(key, value)})
+    assert all(isinstance(e, str) and e.startswith("DATA:") for e in errors) and all(w.startswith("WARN:") for w in warnings)
+
+
+@pytest.mark.parametrize("key, value, code", [
+    ("doc_type", "[a, b]", "DATA:INVALID_VALUE:doc_type"),
+    ("knowledge_pack", "[a, b]", "DATA:INVALID_VALUE:knowledge_pack"),
+    ("dept_owner", "[HR, FIN]", "DATA:INVALID_VALUE:dept_owner"),
+    ("dept_owner", "7", "DATA:INVALID_VALUE:dept_owner"),
+    ("source_url", "http://[::1", "DATA:INVALID_VALUE:source_url"),
+    ("source_url", "http://[", "DATA:INVALID_VALUE:source_url"),
+])
+def test_wrong_shaped_value_gives_the_invalid_value_code(key, value, code):
+    assert code in check(**{key: raw(key, value)})[0]
+
+
+def test_unknown_department_code_still_has_its_own_code():
+    assert check(dept_owner="NOPE")[0] == ["DATA:UNKNOWN_DEPT"] and check(dept_owner="OLD")[0] == ["DATA:UNKNOWN_DEPT"]
