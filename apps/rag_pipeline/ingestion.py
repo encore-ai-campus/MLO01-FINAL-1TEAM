@@ -4,6 +4,7 @@
 """
 import asyncio
 import base64
+import contextlib
 import hashlib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -110,8 +111,9 @@ def _form_meta(form) -> dict[str, Any]:
             value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
         else:
             value = str(form.get(key) or "").strip()
-            if key == "source_tier" and INT_TEXT.fullmatch(value):  # `isdigit` 은 "²" 도 참이라 int 가 ValueError(머리말 읽기와 같은 판정)
-                value = int(value)
+            if key == "source_tier" and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
+                with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
+                    value = int(value)
         if value not in ("", []):
             meta[key] = value
     return meta
