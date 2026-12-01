@@ -1,0 +1,2592 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="업무톡에서 사내 문서와 업무 규정을 찾아보세요.">
+  <title>업무톡</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="images/question-desk-favicon.png">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&amp;family=Noto+Sans+KR:wght@400;500;600;700;800&amp;display=swap">
+  <style>
+  #question-desk-home { --cocoa:#422A23; --coral:#FF997F; --blush:#FFF1EB; --ink:#422A23; --quiet:#78594d; --line:#e6cfc5; --page:#fffaf7; --sheet:#fffefd; --pill:#fff7f2; font-family:"Noto Sans KR","Malgun Gothic",sans-serif; }
+  #question-desk-home *, #question-desk-home *::before, #question-desk-home *::after { box-sizing:border-box; }
+  #question-desk-home [hidden] { display:none !important; }
+  #question-desk-home .desk-shell { color:var(--ink); background:var(--page); border:1px solid var(--line); border-radius:18px; overflow:hidden; }
+  #question-desk-home .desk-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; min-height:63px; padding:10px clamp(14px,4.5vw,45px); gap:12px; border-bottom:1px solid var(--line); background:var(--sheet); }
+  #question-desk-home .desk-lockup { display:flex; align-items:center; gap:7px; font-size:19px; font-weight:800; letter-spacing:-.045em; }
+  #question-desk-home .desk-logo { display:block; width:36px; height:36px; flex:none; }
+  #question-desk-home .desk-dept, #question-desk-home .desk-greeting { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:700; }
+  #question-desk-home .desk-dept { align-self:center; border:1px solid var(--line); border-radius:50px; padding:5px 10px; }
+  #question-desk-home .desk-content { display:grid; gap:clamp(16px,3.1vw,30px); }
+  #question-desk-home .desk-hero { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.36fr); align-items:center; gap:clamp(18px,4.2vw,44px); padding:clamp(19px,4.9vw,49px) clamp(14px,4.5vw,45px); background:var(--blush); }
+  #question-desk-home .desk-greeting { color:var(--quiet); }
+  #question-desk-home .desk-intro { container-type:inline-size; }
+  #question-desk-home h1 { color:var(--ink); font:700 28px/1.13 "Gowun Batang",Batang,serif; font-size:clamp(20px,10cqi,48px); letter-spacing:-.045em; margin:10px 0 9px; }
+  #question-desk-home .desk-title-line { display:block; white-space:nowrap; }
+  #question-desk-home .desk-title-accent { background:linear-gradient(transparent 71%,var(--coral) 71% 93%,transparent 93%); }
+  #question-desk-home .desk-intro p { color:var(--quiet); font-size:14px; line-height:1.7; }
+  #question-desk-home .desk-work, #question-desk-home .desk-result-card { min-width:0; border:1px solid var(--line); border-radius:15px; background:var(--sheet); }
+  #question-desk-home .desk-work { display:grid; align-content:start; padding:clamp(10px,2.3vw,19px); gap:13px; box-shadow:0 4px 0 #f2d9ce; }
+  #question-desk-home .desk-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  #question-desk-home .desk-field, #question-desk-home .desk-actions > button { min-height:44px; }
+  #question-desk-home .desk-actions .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:112px; padding-inline:14px; white-space:nowrap; }
+  #question-desk-home .desk-context { display:flex; align-items:center; gap:8px; width:fit-content; max-width:100%; padding:4px 6px 4px 9px; margin-top:6px; border:1px solid var(--line); border-radius:8px; background:var(--blush); font-size:13px; font-weight:700; overflow-wrap:anywhere; }
+  #question-desk-home .desk-context .btn { flex:none; min-height:32px; padding:3px 8px; font-size:12px; }
+  #question-desk-home .desk-options { display:flex; flex-wrap:wrap; gap:0 14px; }
+  .expandable-card { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--blush); color:var(--cocoa); }
+  .expandable-card > summary { display:flex; justify-content:space-between; align-items:center; gap:8px; min-height:44px; padding:8px 12px; font-weight:800; list-style:none; cursor:pointer; }
+  .expandable-card > summary::-webkit-details-marker { display:none; }
+  .expandable-card > summary::after { content:""; flex:none; width:8px; height:8px; margin:0 3px 3px 0; border-right:2px solid currentColor; border-bottom:2px solid currentColor; transform:rotate(45deg); }
+  .expandable-card[open] > summary::after { transform:rotate(225deg); margin-block:3px 0; }
+  .expandable-card > summary:hover { text-decoration:underline; text-underline-offset:3px; }
+  .expandable-card > summary:focus-visible { outline-offset:-3px; }
+  #builder-references > summary { font-size:14px; }
+  #builder-benchmark { padding:0 12px 12px; }
+  #question-desk-home .desk-search-history-body { padding:0 12px 12px; }
+  #question-desk-home .desk-search-history-body ul { display:flex; flex-wrap:wrap; gap:6px; margin:0; padding:0; list-style:none; }
+  #question-desk-home .desk-search-history-body li { min-width:0; max-width:100%; }
+  #question-desk-home .desk-search-history-body button { max-width:100%; min-height:36px; text-align:start; overflow-wrap:anywhere; }
+  #question-desk-home .desk-content > section { min-width:0; overflow-wrap:anywhere; }
+  #qd-search-view .qd-ask { margin:4px 0 8px; }
+  #qd-docs .qd-find { display:grid; gap:10px; margin:14px clamp(14px,4.5vw,45px) 0; }
+  #qd-docs .qd-find-form { display:flex; align-items:stretch; flex-wrap:wrap; gap:8px; }
+  #qd-docs .qd-find-form input { flex:1 1 220px; min-width:0; }
+  #qd-docs .qd-find-result { display:grid; gap:7px; padding:10px 12px; background:var(--blush); border-radius:8px; overflow-wrap:anywhere; }
+  #qd-docs .qd-find-result ol { display:grid; gap:6px; padding:0; margin:0; list-style:none; }
+  #qd-docs .qd-find-result button { text-align:left; }
+  #qd-docs .qd-paper-body [data-doc-match] { outline:2px solid var(--coral); outline-offset:2px; border-radius:6px; }
+  #question-desk-home .desk-field { display:flex; align-items:stretch; gap:5px; padding:4px; border:1px solid var(--line); border-radius:9px; background:var(--sheet); }
+  #question-desk-home .desk-field input { width:100%; min-width:0; border:0; background:transparent; padding-inline:5px; color:inherit; font-size:16px; }
+  #question-desk-home .desk-field input::placeholder { color:var(--quiet); font-size:13px; }
+  #question-desk-home .desk-field:focus-within { border-color:var(--cocoa); }
+  #question-desk-home .desk-submit { display:flex; align-items:center; gap:4px; flex:none; padding:6px 9px; border:0; border-radius:6px; background:var(--cocoa); color:var(--blush); font-size:13px; font-weight:700; white-space:nowrap; }
+  #question-desk-home .desk-submit:hover { background:#57392f; }
+  #question-desk-home .desk-search-icon { display:block; width:16px; height:16px; flex:none; }
+  #question-desk-home .desk-suggestions { display:grid; gap:5px; margin-block-start:12px; }
+  #question-desk-home .desk-suggestions p { color:var(--quiet); font-size:12px; font-weight:700; }
+  #question-desk-home .desk-suggestion-row { display:flex; align-items:center; gap:8px; }
+  #question-desk-home .desk-suggestion-chips { display:flex; flex:1; min-width:0; gap:5px; flex-wrap:wrap; }
+  #question-desk-home .desk-suggestion-chips button { min-height:38px; max-width:100%; border:1px solid var(--line); border-radius:99px; padding:3px 8px; background:var(--pill); font-size:12px; font-weight:700; overflow-wrap:anywhere; }
+  #question-desk-home .desk-suggestion-chips button:hover { background:var(--blush); border-color:var(--quiet); }
+  #suggestion-toggle { flex:none; min-height:38px; font-size:13px; white-space:nowrap; }
+  #suggestion-panel { width:min(520px, calc(100% - 32px)); max-height:calc(100dvh - 32px); margin:auto; overflow:auto; overscroll-behavior:contain; color:var(--ink); background:var(--sheet); box-shadow:0 16px 48px rgba(66,42,35,.22); }
+  #suggestion-panel:not([open]) { display:none; }
+  #suggestion-panel::backdrop { background:rgba(66,42,35,.38); }
+  #suggestion-panel h2 { margin:0; font-size:clamp(16px,3.5vw,20px); }
+  #suggestion-panel .suggestion-close { position:relative; display:grid; place-items:center; flex:none; width:32px; height:32px; min-height:32px; padding:0; border-radius:50%; font-size:18px; line-height:1; }
+  #suggestion-panel .suggestion-close::after { content:""; position:absolute; inset:-6px; }
+  #suggestion-form .btn, #suggestion-history-details > summary { min-height:36px; padding-block:5px; }
+  #suggestion-history-details > summary { font-size:14px; }
+  #suggestion-history { padding:0 12px 12px; }
+  #question-desk-home .desk-filter { display:flex; align-items:center; gap:5px; width:fit-content; min-height:44px; font-size:13px; }
+  #question-desk-home .desk-filter input { accent-color:var(--cocoa); }
+  #question-desk-home .desk-result { display:grid; gap:8px; margin:0 clamp(14px,4.5vw,45px) clamp(19px,3.7vw,37px); }
+  #question-desk-home .desk-result-heading { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  #question-desk-home .desk-result-heading h2 { margin:0; color:inherit; font-size:16px; font-weight:800; }
+  #question-desk-home .desk-result-heading span { font-size:12px; color:var(--quiet); }
+  #question-desk-home .desk-result-card { display:grid; grid-template-columns:minmax(0,1.13fr) minmax(0,1fr); gap:12px; align-items:start; padding:clamp(10px,2vw,16px); }
+  #question-desk-home .desk-response { display:grid; gap:6px; padding:7px 1px; }
+  #question-desk-home .desk-response-caption { color:var(--quiet); font-size:12px; font-weight:700; }
+  #question-desk-home #desk-result-copy { font-size:14px; font-weight:600; }
+  #question-desk-home .desk-evidence { border-radius:9px; background:var(--blush); }
+  #question-desk-home .desk-evidence summary { display:flex; align-items:center; gap:8px; padding:7px; list-style:none; cursor:pointer; }
+  #question-desk-home .desk-evidence summary::-webkit-details-marker { display:none; }
+  #question-desk-home .desk-doc-icon { display:grid; place-items:center; flex:0 0 32px; height:32px; background:var(--coral); border-radius:7px; }
+  #question-desk-home .desk-evidence small, #question-desk-home .desk-evidence strong { display:block; }
+  #question-desk-home .desk-evidence small { color:var(--quiet); font-size:11px; }
+  #question-desk-home .desk-evidence strong { font-size:13px; color:var(--ink); }
+  #question-desk-home .desk-open-label { display:flex; align-items:center; gap:3px; margin-inline-start:auto; font-size:12px; font-weight:700; white-space:nowrap; }
+  #question-desk-home .desk-open-label svg { display:block; width:12px; height:12px; flex:none; }
+  #question-desk-home .desk-evidence[open] .desk-open-label svg { transform:rotate(180deg); }
+  #question-desk-home #desk-full-source { display:inline-flex; align-items:center; gap:8px; min-height:44px; margin:4px 8px 8px; padding:6px 11px; border-radius:7px; background:var(--cocoa); color:var(--blush); text-decoration:none; cursor:pointer; }
+  #question-desk-home #desk-full-source:hover { background:#57392f; }
+  #question-desk-home blockquote { padding:8px; margin:0; border-top:1px solid var(--line); font-size:13px; }
+  #question-desk-home button:focus-visible, #question-desk-home summary:focus-visible, #question-desk-home input:focus-visible { outline:2px solid var(--cocoa); outline-offset:2px; }
+  @media (max-width:690px) {
+    #question-desk-home .desk-hero, #question-desk-home .desk-result-card { grid-template-columns:1fr; }
+    #question-desk-home .desk-line-break { display:none; }
+  }
+  @media (max-width:380px) {
+    #question-desk-home .desk-suggestion-chips button { min-height:44px; }
+    #question-desk-home .desk-field input::placeholder { font-size:12px; }
+  }
+
+
+  #qd-docs { --cocoa:#422A23; --coral:#FF997F; --blush:#FFF1EB; --ink:#422A23; --quiet:#78594d; --line:#e6cfc5; --page:#fffaf7; --sheet:#fffefd; --pill:#fff7f2; font-family:"Noto Sans KR","Malgun Gothic",sans-serif; }
+  #qd-docs *, #qd-docs *::before, #qd-docs *::after { box-sizing:border-box; }
+  #qd-docs [hidden] { display:none !important; }
+  #qd-docs .qd-shell { color:var(--ink); background:var(--page); border:1px solid var(--line); border-radius:18px; overflow:hidden; }
+  #qd-docs .qd-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; min-height:63px; padding:10px clamp(14px,4.5vw,45px); gap:12px; border-bottom:1px solid var(--line); background:var(--sheet); }
+  #qd-docs .qd-lockup { display:flex; align-items:center; gap:7px; font-size:19px; font-weight:800; letter-spacing:-.045em; }
+  #qd-docs .qd-logo { display:block; width:36px; height:36px; flex:none; }
+  #qd-docs .qd-dept { display:flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--line); border-radius:50px; font-size:13px; font-weight:700; }
+  #qd-docs h1 { margin:0; color:inherit; font:700 clamp(29px,4.5vw,43px)/1.18 "Gowun Batang",Batang,serif; letter-spacing:-.045em; word-break:keep-all; overflow-wrap:anywhere; }
+  :is(#qd-docs,#qd-search-view) h2 { margin:0; color:inherit; font-size:16px; font-weight:800; }
+  :is(#qd-docs,#qd-search-view) p { margin:0; }
+  #qd-docs .qd-doc-head { display:grid; gap:12px; padding:clamp(18px,3.6vw,32px) clamp(14px,4.5vw,45px); background:var(--blush); }
+  #qd-docs .qd-detail-grid { padding:clamp(16px,3vw,28px) clamp(14px,4.5vw,45px) clamp(19px,3.7vw,37px); }
+  #qd-search-view .qd-results { margin:0 clamp(14px,4.5vw,45px) clamp(19px,3.7vw,37px); }
+  :is(#qd-docs,#qd-search-view) .qd-results-bar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px 12px; margin-bottom:9px; }
+  :is(#qd-docs,#qd-search-view) #qd-count, :is(#qd-docs,#qd-search-view) .qd-meta { color:var(--quiet); font-size:12px; }
+  :is(#qd-docs,#qd-search-view) .qd-result-list { display:grid; gap:8px; list-style:none; padding:0; margin:0; }
+  :is(#qd-docs,#qd-search-view) .qd-result { display:grid; width:100%; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:start; padding:12px; border:1px solid var(--line); border-radius:11px; background:var(--sheet); text-align:start; }
+  :is(#qd-docs,#qd-search-view) .qd-result:hover { border-color:var(--quiet); background:var(--pill); }
+  :is(#qd-docs,#qd-search-view) .qd-doc-icon { display:grid; place-items:center; width:33px; height:33px; border-radius:7px; background:var(--blush); }
+  :is(#qd-docs,#qd-search-view) .qd-result:hover .qd-doc-icon { background:var(--coral); }
+  :is(#qd-docs,#qd-search-view) .qd-result-text { display:grid; gap:4px; overflow-wrap:anywhere; }
+  :is(#qd-docs,#qd-search-view) .qd-result-name { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-weight:800; }
+  :is(#qd-docs,#qd-search-view) .qd-status { display:inline-block; width:fit-content; padding:2px 7px; border-radius:20px; background:var(--coral); color:var(--ink); font-size:11px; font-weight:800; line-height:1.5; }
+  :is(#qd-docs,#qd-search-view) .qd-snippet { font-size:13px; }
+  :is(#qd-docs,#qd-search-view) .qd-result-arrow { align-self:center; color:var(--quiet); font-size:18px; }
+  :is(#qd-docs,#qd-search-view) .qd-empty { font-size:14px; padding-block:9px; }
+  #qd-docs .qd-doc-head { gap:7px; }
+  #qd-docs .qd-back { display:flex; align-items:center; gap:5px; justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--quiet); font-size:13px; font-weight:700; }
+  #qd-docs .qd-back:hover { color:var(--cocoa); text-decoration:underline; }
+  #qd-docs .qd-title-row { display:flex; flex-wrap:wrap; gap:7px 10px; align-items:center; }
+  #qd-docs .qd-detail-grid { display:grid; grid-template-columns:minmax(0,2.15fr) minmax(0,1fr); align-items:start; gap:13px; }
+  #qd-docs .qd-paper, #qd-docs .qd-side section { border:1px solid var(--line); border-radius:11px; background:var(--sheet); min-width:0; }
+  #qd-docs .qd-paper-top { display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; padding:9px 12px; border-bottom:1px solid var(--line); color:var(--quiet); font-size:12px; font-weight:700; }
+  #qd-docs .qd-paper-top span:first-child { display:flex; align-items:center; gap:5px; }
+  #qd-docs .qd-paper-body { display:grid; gap:13px; padding:clamp(11px,2.7vw,22px); }
+  #qd-docs .qd-paper-body section { display:grid; gap:5px; }
+  #qd-docs .qd-paper-body p { font-size:14px; line-height:1.65; }
+  #qd-docs #qd-cite-section { padding:9px 11px; border-inline-start:3px solid var(--coral); background:var(--blush); border-radius:0 7px 7px 0; }
+  #qd-docs mark { color:var(--ink); background:#ffd8cb; padding:2px 3px; box-decoration-break:clone; }
+  #qd-docs .qd-side { display:grid; gap:10px; }
+  #qd-docs .qd-side section { display:grid; gap:5px; padding:11px; }
+  #qd-docs .qd-side h2 { font-size:14px; }
+  #qd-docs .qd-side button { display:flex; align-items:center; gap:6px; justify-content:space-between; min-width:0; min-height:44px; padding:6px 8px; border:0; border-radius:6px; background:var(--pill); text-align:start; font-size:13px; overflow-wrap:anywhere; }
+  #qd-docs .qd-side button:hover { background:var(--blush); text-decoration:underline; }
+  #qd-docs .qd-side .qd-jump { justify-content:flex-start; background:var(--blush); font-weight:700; }
+  #qd-docs .qd-jump-arrow { margin-inline-start:auto; }
+  #qd-docs button:focus-visible, #qd-docs input:focus-visible, #qd-docs [tabindex="-1"]:focus-visible { outline:2px solid var(--cocoa); outline-offset:2px; }
+  @media(max-width:670px) { #qd-docs .qd-detail-grid { grid-template-columns:1fr; } }
+</style>
+  <style>
+    :root{--cocoa:#422a23;--coral:#ff997f;--blush:#fff1eb;--page:#fffaf7;--paper:#fffefd;--line:#e6cfc5;--quiet:#78594d;--soft:#fff7f2;--green:#e6f4e9;--green-ink:#235741;--amber:#fff0d5;--amber-ink:#6d4615;--red:#fce7e7;--red-ink:#872c32}
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    body{margin:0;background:var(--page);color:var(--cocoa);font:400 16px/1.55 "Noto Sans KR","Malgun Gothic",sans-serif}
+    button,input,textarea,select{font:inherit;color:inherit}
+    button{cursor:pointer}
+    button:disabled{cursor:default;opacity:.52}
+    :focus-visible{outline:2px solid var(--cocoa);outline-offset:3px}
+    a{color:inherit}
+    p,h1,h2,h3{margin:0}
+    i[data-lucide]{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;font-style:normal;line-height:1}
+    .wrap{max-width:1160px;margin:0 auto;padding:0 clamp(14px,4vw,44px)}
+    .masthead{background:var(--paper);border-bottom:1px solid var(--line)}
+    .masthead .wrap{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:60px}
+    .brand{display:inline-flex;align-items:center;gap:7px;text-decoration:none;font-size:21px;font-weight:800;letter-spacing:-.045em;white-space:nowrap}
+    .brand-logo{width:38px;height:38px;flex:none;object-fit:contain;filter:contrast(.87) brightness(1.06) saturate(.95)}
+    .brand-copy{display:grid;gap:2px;line-height:1.1}
+    .brand-team{color:var(--quiet);font-size:11px;font-weight:700;letter-spacing:0}
+    .session{display:flex;justify-content:flex-end;align-items:center;gap:8px;min-width:0}
+    .dept{font-size:13px}
+    .dept{border:1px solid var(--line);border-radius:99px;padding:4px 9px;font-weight:700}
+    .muted{color:var(--quiet)}
+    .nav-wrap{container-type:inline-size;position:relative;z-index:2;padding-top:5px;padding-bottom:5px}
+    .nav-variant,.nav-group,.nav-inline{min-width:0;display:flex;align-items:center;gap:4px;flex-wrap:nowrap}
+    .nav-variant{min-height:40px;padding-block:1px}
+    .nav-group+.nav-group .nav-popover{inset-inline-start:auto;inset-inline-end:0}
+    .nav-link,.nav-trigger,.modebar button{border:1px solid transparent;border-radius:8px;padding:4px 8px;min-height:36px;display:inline-flex;align-items:center;gap:6px;text-decoration:none;font-size:14px;font-weight:700;white-space:nowrap}
+    .nav-link:hover,.nav-trigger:hover,.modebar button:hover{background:var(--blush)}
+    .nav-link[aria-current="page"],.nav-menu[data-current]>.nav-trigger,.modebar button[aria-pressed="true"]{background:var(--coral)}
+    .nav-menu{position:relative;flex:none}
+    .nav-trigger{background:var(--paper);border-color:var(--line);cursor:pointer}
+    .nav-trigger{list-style:none}
+    .nav-trigger::-webkit-details-marker{display:none}
+    .nav-trigger::after{content:"";width:6px;height:6px;border-inline-end:1.5px solid;border-block-end:1.5px solid;transform:rotate(45deg) translateY(-2px);margin-inline:1px 3px}
+    .nav-menu[open]>.nav-trigger::after{transform:rotate(225deg) translateY(-1px)}
+    .nav-popover{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-start:0;display:grid;gap:5px;width:max-content;max-width:calc(100vw - 32px);min-width:134px;padding:6px;border:1px solid var(--line);border-radius:9px;background:var(--paper);box-shadow:0 6px 15px #422a231c}
+    .nav-popover .nav-link{display:flex;min-height:36px}
+    .nav-role-label{padding-inline:2px;font-size:13px;font-weight:700;white-space:nowrap}
+    .nav-role-section{min-width:0;display:flex;align-items:center;margin-inline-start:3px;padding-inline-start:7px;border-inline-start:1px solid var(--line)}
+    [data-nav-layout="role"] .nav-link,
+    [data-nav-layout="role"] .nav-role-section .nav-trigger{position:relative}
+    [data-nav-layout="role"] .nav-link[aria-current="page"],
+    [data-nav-layout="role"] .nav-menu[data-current]>.nav-trigger{background:transparent}
+    [data-nav-layout="role"] .nav-link[aria-current="page"]::before,
+    [data-nav-layout="role"] .nav-menu[data-current]>.nav-trigger::before{content:"";position:absolute;inset:auto 8px 1px;height:3px;border-radius:3px;background:var(--coral)}
+    .nav-compact{display:none}
+    @container (max-width:465px){
+      .nav-role-links{display:none}
+      [data-nav-layout="role"] .nav-compact{display:block}
+    }
+    #content{padding-top:6px;padding-bottom:12px}
+    .screen{min-width:0}
+    .login-card{width:min(100%,440px);margin:clamp(18px,5vh,48px) auto 0}
+    .card.login-card{padding:clamp(16px,4vw,28px);gap:14px}
+    .login-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,38%);align-items:center;gap:8px}
+    .login-heading h1{font:700 clamp(30px,5vw,38px)/1.2 "Gowun Batang","Batang",serif;letter-spacing:-.04em}
+    .login-heading p{margin-top:4px;color:var(--quiet);font-size:14px}
+    .login-mascot-frame{position:relative;aspect-ratio:5 / 4;overflow:hidden}
+    .login-mascot{position:absolute;inset-block-start:50%;inset-inline-start:50%;display:block;width:150%;max-width:none;height:auto;transform:translate(-50%,-50%)}
+    .login-card .notice{margin:0}
+    .login-actions{margin-block:16px 8px}
+    .login-accounts{display:grid;gap:4px;margin:0;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
+    .login-accounts div{display:flex;flex-wrap:wrap;gap:0 8px}
+    .login-accounts dt{font-weight:700}
+    .login-accounts dd{margin:0;color:var(--quiet);overflow-wrap:anywhere}
+    .login-links{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 16px;font-size:13px}
+    .login-link{border:0;background:none;color:var(--cocoa);padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+    .source-card{min-width:0;padding:10px 12px;border:1px solid #CBD5E1;border-radius:9px;font-size:13px;overflow-wrap:anywhere}
+    .source-card strong{display:block;margin-block:4px 2px}
+    #qd-docs .qd-result[data-source="official"],#question-desk-home .desk-evidence[data-source="official"],.source-card[data-source="official"]{background:#FFF;border:1px solid var(--line);border-inline-start:5px solid #1D4ED8}
+    .source-card[data-source="template"]{background:#F8FAFC;border-style:dashed;border-color:#64748B}
+    .source-card[data-source="benchmark"]{background:#FFFBEB;border-style:dashed;border-color:#D97706}
+    .source-badge{display:inline-flex;align-items:center;gap:4px;width:fit-content;max-width:100%;border-radius:5px;padding:2px 6px;font-size:11px;font-weight:800;line-height:1.4}
+    .source-badge[data-source="official"]{background:#1D4ED8;color:#FFF}
+    .source-badge[data-source="template"]{background:#475569;color:#FFF}
+    .source-badge[data-source="benchmark"]{background:#D97706;color:#211100}
+    .source-badge svg{flex:none;width:13px;height:13px}
+    .source-fixed-label{font-weight:700;color:#78350F}
+    .source-banner{padding:10px 12px;background:#FEF3C7;color:#78350F;border-radius:9px;font-size:14px;font-weight:700}
+    .source-banner svg{width:16px;height:16px;vertical-align:text-bottom;margin-inline-end:5px}
+    .source-stack{display:grid;gap:8px;margin-block-start:8px}
+    .source-stack:empty{display:none}
+    .source-notice,.source-conflict{padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--soft);font-size:13px}
+    .source-notice strong,.source-conflict strong{display:block}
+    .screen-head{display:grid;gap:6px;padding:clamp(18px,4vw,34px);background:var(--blush);border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0}
+    .screen-head h1{font:700 clamp(29px,4.5vw,44px)/1.16 "Gowun Batang","Batang",serif;letter-spacing:-.04em;word-break:keep-all;overflow-wrap:anywhere}
+    .screen-head p{color:var(--quiet);font-size:14px}
+    .screen-body{padding:clamp(12px,3vw,26px);background:var(--paper);border:1px solid var(--line);border-radius:0 0 16px 16px}
+    .split{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.25fr);gap:14px;align-items:start}
+    .split > *{min-width:0}
+    .card{display:grid;gap:11px;padding:clamp(12px,2.4vw,20px);border:1px solid var(--line);border-radius:11px;background:var(--paper)}
+    .card h2{font-size:18px}
+    .card h3{font-size:15px}
+    .soft{background:var(--soft)}
+    .stack{display:grid;gap:10px}
+    .row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+    .row-between{justify-content:space-between}
+    .form{display:grid;gap:11px;max-width:580px}
+    .form label,.field-label{display:grid;gap:4px;font-size:14px;font-weight:700}
+    .service-access-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+    .form input:not([type=checkbox]),.form textarea,.form select,.field{width:100%;min-height:43px;border:1px solid var(--line);border-radius:7px;background:var(--paper);padding:7px 9px;font-weight:400;font-size:16px}
+    .form .check-label{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+    .form textarea{resize:vertical}
+    .form small,.small{font-size:13px;color:var(--quiet)}
+    .btn{min-height:42px;padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-size:14px;font-weight:700}
+    .btn-wide,#draft-actions:not(:has(> button:not([hidden]) ~ button:not([hidden]))) > .btn{width:100%}
+    .btn:hover{background:var(--blush)}
+    .btn-primary{border-color:var(--cocoa);background:var(--cocoa);color:var(--blush)}
+    .btn-primary:hover{background:#57392f}
+    .btn-danger{color:var(--red-ink)}
+    .modebar{display:flex;gap:4px;flex-wrap:wrap}
+    .modebar button{min-height:38px;background:var(--paper);border-color:var(--line)}
+    .segmented-control{width:fit-content;max-width:100%;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--blush)}
+    .segmented-control button{min-height:32px;padding:3px 7px;border:0;background:transparent;font-size:13px}
+    .segmented-control button:hover{background:var(--soft)}
+    .segmented-control button[aria-pressed="true"]{background:var(--cocoa);color:var(--blush)}
+    .item-list{display:grid;gap:6px}
+    #suggestion-history strong,.suggestion-request strong{min-width:0;overflow-wrap:anywhere}
+    .item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 7px;align-items:center;text-align:left;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);overflow-wrap:anywhere}
+    .item:hover,.item[aria-pressed="true"]{background:var(--blush)}
+    .item strong{font-size:15px}
+    .item .small{grid-column:1/-1}
+    .badge{display:inline-block;width:fit-content;padding:2px 7px;border-radius:99px;font-size:13px;font-weight:700;white-space:nowrap;background:var(--blush)}
+    .badge.warn{background:var(--amber);color:var(--amber-ink)}
+    .badge.good{background:var(--green);color:var(--green-ink)}
+    .badge.bad{background:var(--red);color:var(--red-ink)}
+    .snapshot{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .snapshot div{padding:7px 8px;background:var(--soft);border-radius:6px;overflow-wrap:anywhere}
+    .snapshot dt{font-size:13px;color:var(--quiet)}
+    .snapshot dd{margin:2px 0 0;font-size:15px}
+    .compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .compare div,.draft-text{padding:9px;background:var(--soft);border-radius:7px;overflow-wrap:anywhere}
+    .compare div:last-child{background:var(--blush)}
+    .compare p{margin-top:4px}
+    .compare p,.draft-text{font-size:15px;white-space:pre-wrap}
+    @media (min-width:681px){.review-overview .split{grid-template-columns:minmax(200px,.7fr) minmax(0,1.7fr)}}
+    .review-detail{gap:14px}
+    .review-detail .snapshot{grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr));gap:0 12px;padding-block:8px;border-block:1px solid var(--line)}
+    .review-detail .snapshot div{padding:5px 0;background:none}
+    .review-heading{align-items:flex-start}
+    .review-heading .small{margin-top:3px}
+    .review-heading .badge{flex:none}
+    .review-versions{display:grid;gap:10px}
+    .review-versions.is-comparison{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .review-version{min-width:0;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--paper)}
+    .review-version h3{margin:0;padding:8px 12px;background:var(--soft);font-size:13px}
+    .review-version.proposed h3{background:var(--blush)}
+    .review-copy{display:grid;gap:10px;padding:12px;overflow-wrap:anywhere;font-size:14px}
+    .review-copy h4{margin:0 0 3px;font-size:14px}
+    .review-copy p{margin:0;white-space:pre-wrap}
+    .review-detail form{border-top:1px solid var(--line);padding-top:12px}
+    @media (max-width:760px){.review-versions.is-comparison{grid-template-columns:1fr}}
+    .state-note{padding:10px;background:var(--blush);border-radius:8px;font-size:14px}
+    .auth-preview{padding:8px;border:1px solid var(--line);border-radius:7px;font-size:13px}
+    .qd-version{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:fit-content;font-size:13px;font-weight:700}
+    .qd-version select{min-height:38px;padding:3px 6px;border:1px solid var(--line);border-radius:7px;background:var(--paper)}
+    #qd-docs #qd-cite-section.qd-uncited{padding:0;border:0;background:transparent}
+    #qd-docs #qd-cite-section.qd-uncited mark{padding:0;background:transparent}
+    .notice{margin-top:10px;font-size:14px;font-weight:700}
+    .notice:empty{display:none}
+    .source-link{display:inline-block;margin:2px 8px 8px;font-size:13px;font-weight:700;text-underline-offset:3px}
+    .setting-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid var(--line);padding-top:8px}
+    .setting-row:first-of-type{border-top:0}
+    .setting-row label{display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px}
+    input[type=checkbox]{inline-size:19.5px;block-size:19.5px;flex:none;accent-color:var(--cocoa);cursor:pointer}
+    .frame-heading:focus{outline:none}
+    #question-desk-home .desk-header,#qd-docs .qd-header{display:none}
+    #question-desk-home .desk-shell,#qd-docs .qd-shell{box-shadow:none}
+    #question-desk-home .desk-hero{padding-block:clamp(15px,3vw,33px)}
+    #question-desk-home .desk-content{gap:clamp(11px,2vw,19px)}
+    #question-desk-home .desk-result{margin-block-end:clamp(12px,2vw,20px)}
+    #question-desk-home .desk-work{gap:10px}
+    #question-desk-home .desk-suggestions{margin-block-start:9px}
+    @media(min-width:575px) and (max-width:690px){
+      #question-desk-home .desk-hero{grid-template-columns:minmax(0,.82fr) minmax(0,1.42fr);gap:12px}
+      #question-desk-home .desk-result-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+    }
+    @media(max-height:760px){
+      .screen-head{padding-block:18px}
+      .screen-body{padding-block:12px}
+      .card{padding-block:11px;gap:8px}
+      .form{gap:7px}
+      #qd-docs .qd-doc-head{padding-block:16px}
+      #qd-docs .qd-detail-grid{padding-block:12px}
+    }
+    @media(min-width:761px) and (max-height:860px){
+      [data-screen="accounts"] .screen-head{gap:4px;padding-block:12px}
+      [data-screen="accounts"] .screen-head h1{font-size:clamp(29px,4vw,38px)}
+      [data-screen="accounts"] .screen-body{padding-block:9px}
+      [data-screen="accounts"] .card{gap:8px;padding-block:9px}
+      #account-detail .snapshot{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+      #account-detail .snapshot div{padding-block:5px}
+      #account-detail .form{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-width:none}
+      #account-detail .form > :nth-child(n+3){grid-column:1/-1}
+      #account-detail .form label{gap:3px}
+      #account-detail .form input,#account-detail .form select{min-height:38px;padding-block:4px}
+      #account-detail .notice{margin-top:0}
+    }
+    @media(max-width:680px){.split,.compare{grid-template-columns:1fr}.dept{display:none}.masthead .wrap{min-height:53px}}
+    @media(max-width:574px) and (max-height:760px){
+      .masthead .wrap{min-height:49px}
+      .nav-wrap{padding-block:3px}
+      #content{padding-top:4px;padding-bottom:8px}
+      #question-desk-home{line-height:1.4}
+      #question-desk-home .desk-hero{padding-block:10px;gap:9px}
+      #question-desk-home .desk-greeting,#question-desk-home .desk-intro .desk-source-intro{display:none}
+      #question-desk-home h1{font-size:clamp(22px,9cqi,29px);margin:0 0 4px}
+      #question-desk-home .desk-intro p{line-height:1.45}
+      #question-desk-home .desk-work{padding:7px;gap:7px}
+      #question-desk-home .desk-suggestions{margin-block-start:6px;gap:3px}
+      #question-desk-home .desk-content{gap:8px}
+      #question-desk-home .desk-result{gap:4px;margin-block-end:9px}
+      #question-desk-home .desk-result-card{gap:5px;padding:7px}
+      #question-desk-home .desk-response{padding:2px 1px;gap:3px}
+    }
+    @media(max-width:410px){.brand{font-size:17px;gap:4px}.brand-logo{width:31px;height:31px}.nav-link,.nav-trigger{font-size:13px}}
+    #work-chat{--chat-right:max(30px,env(safe-area-inset-right));--chat-bottom:max(40px,env(safe-area-inset-bottom));--chat-width:calc(100vw - var(--chat-right) - max(18px,env(safe-area-inset-left)));position:fixed;z-index:20;right:var(--chat-right);bottom:var(--chat-bottom);display:grid;justify-items:end;gap:12px;pointer-events:none}
+    #work-chat>*{pointer-events:auto}
+    #work-chat button{cursor:pointer}
+    #work-chat button:focus-visible,#work-chat input:focus-visible{outline:2px solid var(--cocoa);outline-offset:3px}
+    .work-chat-launcher{display:grid;place-items:center;width:60px;height:60px;padding:0;border:1px solid #de806a;border-radius:50%;background:var(--coral);color:var(--cocoa);box-shadow:0 5px 16px #422a2333}
+    .work-chat-launcher img{width:42px;height:42px;object-fit:contain}
+    .work-chat-launcher span{font-size:29px;line-height:1}
+    .work-chat-hint{width:min(306px,var(--chat-width));padding:12px 15px;background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 5px 20px #422a231f;font-size:14px;line-height:1.55}
+    .work-chat-hint strong{display:flex;align-items:center;gap:6px;margin-bottom:3px;color:var(--quiet)}
+    .work-chat-hint img{width:23px;height:23px;object-fit:contain}
+    .work-chat-panel{display:grid;grid-template-rows:auto minmax(0,1fr) auto;width:min(376px,var(--chat-width));height:min(448px,calc(100dvh - 86px - var(--chat-bottom)));overflow:hidden;border:1px solid var(--line);border-radius:20px;background:var(--page);box-shadow:0 10px 32px #422a2333}
+    .work-chat-head{display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--blush);border-bottom:1px solid var(--line);font-size:17px}
+    .work-chat-head img{width:34px;height:34px;object-fit:contain}
+    .work-chat-log{display:flex;flex-direction:column;gap:12px;overflow:auto;padding:14px;overscroll-behavior:contain}
+    .work-chat-message{display:flex;align-items:flex-start;gap:7px;margin:0;font-size:14px;line-height:1.6}
+    .work-chat-message img{width:28px;height:28px;object-fit:contain}
+    .work-chat-message p{max-width:85%;margin:0;padding:9px 12px;border-radius:12px;background:var(--blush);white-space:pre-line;overflow-wrap:anywhere}
+    .work-chat-message.is-user{justify-content:flex-end}
+    .work-chat-message.is-user p{background:var(--cocoa);color:white}
+    .work-chat-compose{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px;background:var(--paper);border-top:1px solid var(--line)}
+    .work-chat-compose input{min-width:0;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--cocoa);font-size:16px}
+    .work-chat-compose button{display:grid;place-items:center;width:43px;min-height:43px;padding:0;border:1px solid var(--cocoa);border-radius:9px;background:var(--cocoa);color:white}
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="#home"><img class="brand-logo" src="images/question-desk-mascot-logo.png" width="38" height="38" alt=""><span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span></a>
+      <div class="session"><span class="dept">경영운영팀</span><button type="button" class="btn" id="area-switch" hidden>직원 화면</button><button type="button" class="btn" id="logout" hidden>로그아웃</button></div>
+    </div>
+  </header>
+  <nav class="wrap nav-wrap" id="preview-navigation" aria-label="주 메뉴" hidden></nav>
+  <main class="wrap" id="content">
+    <section class="screen card login-card" data-screen="auth">
+      <header class="login-heading">
+        <div><h1 id="auth-title" class="frame-heading" tabindex="-1">로그인</h1><p id="auth-description">사내 계정으로 로그인하세요.</p></div>
+        <div class="login-mascot-frame">
+          <img class="login-mascot" src="images/cozy_1.png" width="1536" height="1024" alt="">
+        </div>
+      </header>
+      <form class="form" id="login-form" data-auth-view="login">
+        <label>사내 이메일 <input id="login-email" type="email" value="employee@example.com" required autocomplete="off"></label>
+        <label>비밀번호 <input name="password" type="password" value="demo-password" required autocomplete="off"></label>
+        <div id="first-login-notice" class="state-note stack" hidden>
+          <strong>관리자 발급 계정 첫 로그인</strong>
+          <p>서비스 이용 전 <a id="first-login-privacy-link" href="#first-login-privacy">개인정보 처리방침</a>을 확인해 주세요.</p>
+          <details id="first-login-privacy" class="auth-preview">
+            <summary>개인정보 처리방침 안내</summary>
+            <p>개인정보 처리에 관한 문의는 사내 담당자에게 연락해 주세요.</p>
+          </details>
+          <div><button id="first-login-continue" class="btn btn-primary btn-wide" type="button">계속</button></div>
+        </div>
+        <div class="row login-actions"><button class="btn btn-primary btn-wide" type="submit">로그인</button></div>
+      </form>
+      <p id="auth-notice" class="notice" data-auth-view="login" aria-live="polite"></p>
+      <dl class="login-accounts" data-auth-view="login" aria-label="역할별 로그인 계정">
+        <div><dt>일반 직원</dt><dd>employee@example.com</dd></div>
+        <div><dt>부서장(팀장)</dt><dd>lead@example.com</dd></div>
+        <div><dt>관리자</dt><dd>admin@example.com</dd></div>
+        <div><dt>내부 운영자(사내 개발자)</dt><dd>operator@example.com</dd></div>
+      </dl>
+      <form class="form" id="signup-form" data-auth-view="signup" hidden>
+        <label>이름 <input name="displayName" required maxlength="40" autocomplete="off"></label>
+        <label>사내 이메일 <input name="email" type="email" required maxlength="100" autocomplete="email"></label>
+        <label>사번 (선택) <input name="employeeId" maxlength="24" autocomplete="off"></label>
+        <label>희망 부서 <select name="department" required><option>경영운영팀</option><option>재무팀</option><option>개발팀</option></select></label>
+        <div class="row"><button class="btn btn-primary btn-wide" id="signup-submit" type="submit">가입 신청</button></div>
+      </form>
+      <div data-auth-view="status" class="stack" hidden>
+        <form class="form" id="application-verification">
+          <label>신청 이메일 <input name="email" type="email" required autocomplete="email"></label>
+          <label>비밀번호 <input name="password" type="password" required autocomplete="current-password"></label>
+          <div class="row"><button class="btn btn-primary btn-wide" type="submit">신청 상태 확인</button></div>
+        </form>
+        <div id="application-status" class="stack" hidden></div>
+      </div>
+      <p id="application-notice" class="notice" aria-live="polite" hidden></p>
+      <nav class="login-links" aria-label="계정 메뉴" hidden>
+        <button type="button" class="login-link" data-auth-mode="login" hidden>로그인으로 돌아가기</button>
+        <button type="button" class="login-link" data-auth-mode="signup">가입 신청</button>
+        <button type="button" class="login-link" data-auth-mode="status">신청 상태 확인</button>
+      </nav>
+    </section>
+    <section class="screen" data-screen="home" hidden><div id="question-desk-home" lang="ko">
+  <div class="desk-shell">
+    <div class="desk-content">
+      <section class="desk-hero" aria-labelledby="desk-title">
+        <div class="desk-intro">
+          <div class="desk-greeting">사내 업무 도우미</div>
+          <h1 id="desk-title" tabindex="-1"><span class="desk-title-line">업무 중에 궁금한 게</span> <span class="desk-title-line">생겼나요<span class="desk-title-accent">?</span></span></h1>
+          <p>사내 규정과 업무 절차를 물어보세요.<span class="desk-source-intro"><br class="desk-line-break"> 답변에 근거가 된 원문도 함께 보여드려요.</span></p>
+        </div>
+        <section class="desk-work" aria-label="사내 지식 검색과 질문">
+          <form class="desk-form" id="desk-composer">
+            <div class="desk-field"><input id="desk-question" required maxlength="300" placeholder="예: 출장비 정산, 영수증은 꼭 필요한가요?" aria-label="질문 또는 문서 검색" aria-describedby="desk-context-label"></div>
+            <div class="desk-context" id="desk-context" hidden>
+              <span id="desk-context-label" role="status"></span>
+              <button class="btn" id="desk-context-clear" type="button" aria-label="질문 기준 삭제">삭제</button>
+            </div>
+            <div class="desk-actions">
+              <button type="submit" class="desk-submit" value="ask">질문하기 <span aria-hidden="true">↗</span></button>
+              <button type="submit" class="btn" value="search">문서 검색 <svg class="desk-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m14.5 14.5 4 4"/></svg></button>
+            </div>
+            <div class="desk-options">
+              <label class="desk-filter"><input id="desk-own" type="checkbox"> 내 부서 문서만 검색</label>
+              <label class="desk-filter"><input id="desk-include-benchmark" type="checkbox"> 외부 사례 포함</label>
+            </div>
+          </form>
+          <details class="expandable-card" id="desk-search-history">
+            <summary>최근 문서 검색</summary>
+            <div class="desk-search-history-body">
+              <p class="small" id="desk-search-history-empty">아직 문서 검색 이력이 없어요.</p>
+              <ul id="desk-search-history-list"></ul>
+            </div>
+          </details>
+          <div class="desk-suggestions" aria-label="경영운영팀 추천 질문">
+            <p>경영운영팀 추천 질문</p>
+            <div class="desk-suggestion-row">
+              <div class="desk-suggestion-chips">
+                <button type="button" data-topic="expense">출장비 정산</button>
+                <button type="button" data-topic="leave">연차 신청</button>
+                <button type="button" data-topic="approval">결재선 확인</button>
+              </div>
+              <button class="btn" id="suggestion-toggle" type="button" aria-haspopup="dialog" aria-controls="suggestion-panel" hidden>변경 요청</button>
+            </div>
+          </div>
+          <dialog class="card" id="suggestion-panel" aria-labelledby="suggestion-heading">
+            <div class="row row-between">
+              <h2 id="suggestion-heading">추천 질문 변경 요청</h2>
+              <button class="btn suggestion-close" type="button" aria-label="닫기"><span aria-hidden="true">×</span></button>
+            </div>
+            <form class="form" id="suggestion-form">
+              <label>변경할 추천 질문 <select name="topic" required autofocus></select></label>
+              <label>새 질문 문구 <input name="proposed" maxlength="80" required placeholder="새 문구를 입력하세요"></label>
+              <div class="row"><button type="submit" class="btn btn-primary">변경 요청 제출</button></div>
+              <p class="notice" id="suggestion-notice" role="status"></p>
+            </form>
+            <details class="expandable-card" id="suggestion-history-details">
+              <summary>우리 부서 요청 내역</summary>
+              <div class="item-list" id="suggestion-history"></div>
+            </details>
+          </dialog>
+        </section>
+      </section>
+      <section class="desk-result" aria-labelledby="desk-result-title" hidden>
+        <div class="desk-result-heading">
+          <h2 id="desk-result-title" tabindex="-1">AI 답변</h2>
+        </div>
+        <div id="desk-source-banner" class="source-banner" role="status" hidden></div>
+        <div class="desk-result-card">
+          <div class="desk-response" aria-live="polite">
+            <p id="desk-result-caption" class="desk-response-caption"></p>
+            <p id="desk-result-copy"></p>
+            <button id="desk-retry" class="btn" type="button" hidden>다시 질문하기</button>
+          </div>
+          <details id="desk-evidence" class="desk-evidence">
+            <summary>
+              <span class="desk-doc-icon"><i data-lucide="file-text" aria-hidden="true">▤</i></span>
+              <span><span id="desk-source-badge"></span><strong id="desk-source-title">출장비 규정 · 제4조</strong></span>
+              <span class="desk-open-label">근거 보기 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 4.5 3 3 3-3"/></svg></span>
+            </summary>
+            <blockquote id="desk-source-excerpt">출장비 정산 신청 시 지출 영수증을 첨부한다.</blockquote>
+            <a class="source-link" id="desk-full-source" href="#document/expense" data-doc-id="expense">원문 상세 보기 <span aria-hidden="true">→</span></a>
+          </details>
+        </div>
+        <div id="desk-related-sources" class="source-stack"></div>
+        <div id="desk-source-notices" class="source-stack"></div>
+        <div id="desk-source-conflicts" class="source-stack"></div>
+        <div class="row"><button type="button" class="btn" id="desk-continue" hidden>이 답변에 추가 질문</button><button type="button" class="btn" id="desk-feedback-open" aria-expanded="false" aria-controls="desk-feedback" hidden>피드백 남기기</button></div>
+        <section id="desk-feedback" class="card" aria-labelledby="desk-feedback-title" hidden>
+          <h3 id="desk-feedback-title">답변 피드백</h3>
+          <form id="desk-feedback-form" class="form">
+            <label>유형 <select name="type"><option>오답 신고</option><option>규정 개정 요청</option></select></label>
+            <label>사유 <textarea name="reason" rows="3" maxlength="500" required></textarea></label>
+            <div class="row"><button class="btn btn-primary" type="submit">제출</button><button class="btn" id="desk-feedback-cancel" type="button">취소</button></div>
+          </form>
+          <p id="desk-feedback-notice" class="notice" role="status"></p>
+        </section>
+      </section>
+      <section id="qd-search-view" aria-labelledby="qd-search-heading" hidden>
+        <div class="qd-results">
+          <div class="qd-results-bar">
+            <div><h2 id="qd-search-heading" tabindex="-1">검색 결과</h2><p id="qd-count" aria-live="polite"></p></div>
+          </div>
+          <ul class="qd-result-list">
+            <li data-doc-row="expense">
+              <button class="qd-result" type="button" data-doc="expense">
+                <span class="qd-doc-icon"><i data-lucide="file-text" aria-hidden="true">▤</i></span>
+                <span class="qd-result-text">
+                  <span class="qd-result-name">출장비 규정 <span class="qd-status">현행</span></span>
+                  <span class="qd-snippet">제4조 비용 정산 · 정산 신청 시 지출 영수증을 첨부한다.</span>
+                  <span class="qd-meta">사내 규정 · 경영운영팀 · 시행 2026.11.16</span>
+                </span>
+                <span class="qd-result-arrow" aria-hidden="true">→</span>
+              </button>
+            </li>
+            <li data-doc-row="guide">
+              <button class="qd-result" type="button" data-doc="guide">
+                <span class="qd-doc-icon"><i data-lucide="list-checks" aria-hidden="true">☷</i></span>
+                <span class="qd-result-text">
+                  <span class="qd-result-name">출장비 정산 업무 가이드</span>
+                  <span class="qd-snippet">정산 신청서 작성, 증빙 첨부, 결재 요청 순서를 안내한다.</span>
+                  <span class="qd-meta">업무 가이드 · 재무팀 · 시행 2026.11.12</span>
+                </span>
+                <span class="qd-result-arrow" aria-hidden="true">→</span>
+              </button>
+            </li>
+            <li data-doc-row="purchase">
+              <button class="qd-result" type="button" data-doc="purchase">
+                <span class="qd-doc-icon"><i data-lucide="file-text" aria-hidden="true">▤</i></span>
+                <span class="qd-result-text">
+                  <span class="qd-result-name">구매 업무 세칙 <span class="qd-status">현행</span></span>
+                  <span class="qd-snippet">제3조 구매 한도 · 부서 세칙의 구매 한도 기준을 확인한다.</span>
+                  <span class="qd-meta">경영운영팀 · 시행 2026.11.16</span>
+                </span>
+                <span class="qd-result-arrow" aria-hidden="true">→</span>
+              </button>
+            </li>
+          </ul>
+          <div class="row qd-empty" hidden>
+            <p id="qd-empty-message" role="status"></p>
+            <button type="button" class="btn" id="qd-clear-filters" hidden>필터 해제</button>
+          </div>
+          <div id="qd-reference-templates" class="source-stack"></div>
+          <div id="qd-benchmark-results" class="source-stack"></div>
+          <div id="qd-source-notices" class="source-stack"></div>
+          <div id="qd-source-conflicts" class="source-stack"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div></section>
+    <section class="screen" data-screen="docs" hidden><div id="qd-docs" lang="ko">
+  <div class="qd-shell">
+    <div class="desk-content">
+      <section id="qd-document-view" aria-labelledby="qd-doc-title">
+        <div class="qd-doc-head">
+          <button type="button" class="qd-back"><i data-lucide="arrow-left" aria-hidden="true">←</i> <span>업무 찾기</span></button>
+          <div class="qd-title-row"><h1 id="qd-doc-title" tabindex="-1">출장비 규정</h1><span id="qd-doc-status" class="qd-status">현행</span></div>
+          <p id="qd-doc-meta" class="qd-meta"></p>
+          <label class="qd-version" id="qd-version-picker" hidden>버전 선택
+            <select id="qd-version"><option value="current">현행 · 2026.11.16</option><option value="previous">이전 · 2026.10.01</option></select>
+          </label>
+        </div>
+        <div class="qd-find" id="qd-find" hidden>
+          <form class="qd-find-form" id="qd-find-form" role="search" aria-label="문서 내 검색">
+            <input class="field" name="query" type="search" required maxlength="300" aria-label="이 문서에서 찾을 내용" placeholder="찾을 단어나 질문을 입력하세요">
+            <button class="btn btn-primary" type="submit">검색</button>
+          </form>
+          <div class="qd-find-result" id="qd-find-result" hidden>
+            <strong id="qd-find-result-title"></strong>
+            <p id="qd-find-message" role="status"></p>
+            <ol id="qd-find-matches" aria-label="관련 조항"></ol>
+          </div>
+        </div>
+        <p id="qd-document-missing" class="qd-empty" hidden>업무 찾기로 돌아가 다른 문서를 선택해 주세요.</p>
+        <div class="qd-detail-grid">
+          <article class="qd-paper" aria-label="문서 본문">
+            <div class="qd-paper-top"><span><i data-lucide="file-text" aria-hidden="true">▤</i> 원문</span></div>
+            <div class="qd-paper-body">
+              <section><h2 id="qd-prior-title"></h2><p id="qd-prior-text"></p></section>
+              <section id="qd-cite-section" tabindex="-1"><h2 id="qd-clause-title"></h2><p><mark id="qd-excerpt"></mark></p><p id="qd-clause-extra"></p></section>
+              <section><h2 id="qd-next-title"></h2><p id="qd-next-text"></p></section>
+            </div>
+          </article>
+          <aside class="qd-side" aria-label="인용 위치와 관련 문서">
+            <section id="qd-citation-panel" class="qd-reference">
+              <h2>인용 위치</h2>
+              <button type="button" class="qd-jump"><i data-lucide="bookmark" aria-hidden="true">▱</i> <span id="qd-jump-name"></span><span class="qd-jump-arrow" aria-hidden="true">↗</span></button>
+            </section>
+            <section class="qd-related">
+              <h2>함께 볼 문서</h2>
+              <button type="button" data-related="form">출장비 정산 신청서 <span aria-hidden="true">→</span></button>
+              <button type="button" data-related="guide">출장비 정산 업무 가이드 <span aria-hidden="true">→</span></button>
+              <button type="button" data-related="expense">출장비 규정 <span aria-hidden="true">→</span></button>
+            </section>
+          </aside>
+        </div>
+      </section>
+    </div>
+  </div>
+</div></section>
+    <section class="screen" data-screen="accounts" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1" id="account-heading">계정·권한 관리</h1><p id="account-description">부서장 검토를 마친 가입 신청을 승인하고 서비스 이용 권한을 지정합니다.</p></header>
+      <div class="screen-body split">
+        <div class="card"><div class="row row-between"><h2 id="account-list-title">계정과 신청</h2><span class="small" id="account-count"></span></div><div class="item-list" id="account-list"></div></div>
+        <div class="card" id="account-detail"></div>
+      </div>
+    </section>
+    <section class="screen review-overview" data-screen="department-review" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1">문서 검토</h1><p>우리 부서 문서를 1차 검토하고 처리 상태를 확인하세요.</p></header>
+      <div class="screen-body split">
+        <div class="card">
+          <div class="row row-between"><h2>1차 검토 대기</h2><span class="small" id="department-review-count"></span></div>
+          <div class="item-list" id="department-review-list"></div>
+          <div class="stack" id="department-review-history" hidden><h3>처리 내역</h3><div class="item-list"></div></div>
+        </div>
+        <div class="card review-detail" id="department-review-detail"></div>
+      </div>
+    </section>
+    <section class="screen" data-screen="review" hidden>
+      <div id="review-overview" class="review-overview">
+        <header class="screen-head"><h1 class="frame-heading" tabindex="-1">문서 검수</h1><p>부서장 1차 검토를 마친 문서를 최종 검수하고 발행합니다.</p></header>
+        <div class="screen-body split">
+          <div class="card">
+            <div class="row row-between"><h2>2차 검수 대기 문서</h2><span class="small" id="review-count"></span></div>
+            <div class="item-list" id="review-list"></div>
+            <div class="stack" id="review-rejected" hidden><h3>반려된 초안</h3><div class="item-list"></div></div>
+          </div>
+          <div class="card review-detail" id="review-detail"></div>
+        </div>
+      </div>
+    </section>
+    <section class="screen" data-screen="writing" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1">문서 작성</h1><p>표준 양식으로 초안을 만들고 부서장 검토에 제출하세요.</p></header>
+      <div class="screen-body split">
+        <div class="card"><h2>표준 양식</h2>
+          <form class="form" id="builder-form">
+            <label>양식 선택 <select id="builder-template"><option value="expense">출장비 규정</option><option value="leave">휴가 운영 규정</option><option value="approval">위임전결 규정</option></select></label>
+            <label>문서 제목 <input id="builder-title" required maxlength="70"></label>
+            <label>핵심 기준 <input id="builder-rule" required maxlength="120"></label>
+            <label>시행일 <input id="builder-date" type="date" value="2026-12-28" required></label>
+            <div class="row"><button class="btn btn-wide" type="submit">초안 생성</button></div>
+          </form>
+          <details class="expandable-card" id="builder-references"><summary>외부 참고 사례</summary><div id="builder-benchmark" class="source-stack"></div></details>
+        </div>
+        <div class="card"><div class="row row-between"><h2>사규 초안</h2><span id="builder-status" class="badge warn">작성 중</span></div>
+          <p id="builder-note" class="small">부서장 1차 검토를 마치면 관리자 문서 검수로 넘어갑니다.</p>
+          <p id="draft-rejection" class="state-note" hidden><strong>반려 사유</strong> <span></span></p>
+          <label class="form"><span class="field-label">초안 본문</span><textarea id="draft-body" rows="6" placeholder="생성된 초안이 여기에 표시됩니다."></textarea></label>
+          <div class="row" id="draft-actions"><button id="draft-submit" class="btn btn-primary" type="button">검수에 제출</button><button id="draft-review" class="btn" type="button" hidden>문서 검수로 이동</button><button id="draft-new" class="btn" type="button" hidden>새 초안</button></div>
+          <p id="builder-notice" class="notice" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+    <section class="screen" data-screen="feedback" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1">피드백 관리</h1><p>AI 답변의 오답 신고와 규정 개정 요청을 확인합니다.</p></header>
+      <div class="screen-body split">
+        <div class="card"><h2>피드백 목록</h2><div class="modebar segmented-control" role="group" aria-label="피드백 상태"><button type="button" data-feedback-filter="all" aria-pressed="false">전체</button><button type="button" data-feedback-filter="open" aria-pressed="true">처리 대기</button></div><div class="item-list" id="feedback-list"></div></div>
+        <div class="card" id="feedback-detail"></div>
+      </div>
+    </section>
+    <section class="screen" data-screen="settings" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1">운영 설정</h1><p>부서 상태, 추천 질문, 현재 지식 패키지를 관리합니다.</p></header>
+      <div class="screen-body split">
+        <section class="card" aria-labelledby="dept-heading">
+          <h2 id="dept-heading">부서 활성 상태</h2><p class="small">비활성 부서는 새 가입 신청에서 선택할 수 없습니다.</p>
+          <div id="department-list"></div>
+        </section>
+        <div class="stack">
+          <section class="card" aria-labelledby="ojt-heading">
+            <div class="row row-between"><h2 id="ojt-heading" tabindex="-1">추천 질문 변경 요청</h2><span class="small" id="ojt-count"></span></div>
+            <div class="item-list" id="ojt-requests"></div>
+            <p class="notice" id="ojt-notice" role="status"></p>
+          </section>
+          <section class="card" aria-labelledby="pack-heading"><h2 id="pack-heading">지식 패키지</h2><p id="current-pack" class="small"></p><form id="pack-form" class="form"><label>적용할 패키지 <select id="pack-select"><option>IT 서비스 팩</option><option>타 업종 팩</option></select></label><div class="row"><button class="btn btn-primary btn-wide" type="submit">패키지 전환</button></div></form></section>
+          <p id="settings-notice" class="notice" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+    <section class="screen" data-screen="diagnostics" hidden>
+      <header class="screen-head"><h1 class="frame-heading" tabindex="-1">문서 점검</h1><p>문서가 검색 결과에 나오지 않는 이유를 확인하세요.</p></header>
+      <div class="screen-body split">
+        <div class="card">
+          <form class="form" id="document-check">
+            <label>점검 대상 <select name="document"></select></label>
+            <label>검색어 <input name="query" required maxlength="100" value="출장비"></label>
+            <label class="check-label"><input name="own" type="checkbox"><span>내 부서 문서만 보기</span></label>
+            <label class="check-label"><input name="external" type="checkbox"><span>외부 사례 포함</span></label>
+            <div class="row"><button class="btn btn-primary btn-wide" type="submit">검색 누락 점검</button></div>
+          </form>
+        </div>
+        <div class="card stack" id="document-check-result" aria-live="polite">
+          <h2>점검 결과</h2><p class="small">시안의 문서와 검색 조건을 기준으로 확인합니다.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <aside id="work-chat" aria-label="업무톡 챗봇" hidden>
+    <div class="work-chat-hint" aria-hidden="true">
+      <strong><img src="images/question-desk-mascot-logo.png" alt="">업무톡</strong>
+      안녕하세요! 업무톡입니다.<br>궁금하신 내용을 편하게 물어보세요.
+    </div>
+    <section id="work-chat-panel" class="work-chat-panel" aria-labelledby="work-chat-title" hidden>
+      <header class="work-chat-head"><img src="images/question-desk-mascot-logo.png" alt=""><strong id="work-chat-title">업무톡</strong></header>
+      <div class="work-chat-log" role="log" aria-label="대화 내용">
+        <div class="work-chat-message">
+          <img src="images/question-desk-mascot-logo.png" alt="업무톡">
+          <p>안녕하세요! 업무톡입니다.<br>궁금하신 내용을 편하게 물어보세요.</p>
+        </div>
+      </div>
+      <form class="work-chat-compose">
+        <input type="text" aria-label="메시지 입력" placeholder="메시지를 입력하세요" maxlength="500" required>
+        <button type="submit" aria-label="메시지 보내기">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14 0m-6-6 6 6-6 6"/></svg>
+        </button>
+      </form>
+    </section>
+    <button class="work-chat-launcher" type="button" aria-label="업무톡 채팅 열기" aria-expanded="false" aria-controls="work-chat-panel">
+      <img src="images/question-desk-mascot-logo.png" alt="">
+      <span aria-hidden="true" hidden>×</span>
+    </button>
+  </aside>
+  <script>
+    const sourceCards = (() => {
+      const template = {
+        source_tier:2, doc_type:"standard_template", title:"공공기관 출장 정산 양식",
+        keywords:"출장 출장비 정산 신청서 공공 표준 양식 제출 지출 증빙 여비", excerpt:"출장 기간, 여비 내역, 첨부 증빙을 작성하는 참고 양식입니다."
+      };
+      const benchmark = {
+        source_tier:2, doc_type:"benchmark_reference", title:"외부 기관 출장비 운영 사례",
+        keywords:"출장 출장비 정산 외부 사례 벤치마크 여비", excerpt:"기관별 출장비 정산 항목과 승인 절차를 비교하는 참고 사례입니다."
+      };
+      const notices = [{
+        type:"discoverable", title:"해외출장 경비 정산 세칙", department:"재무팀",
+        message:"열람이 필요하면 재무팀에 협조전을 제출해 주세요.", keywords:"출장 출장비 경비 정산 해외출장"
+      }];
+      const ontology_graph_meta = {
+        conflicts:[{
+          target_doc_id:"COMMON-002", target_title:"전사 위임전결 규정",
+          clause_pair:"구매 업무 세칙 제3조(구매 한도) ↔ 전사 위임전결 규정 제5조(구매 한도)",
+          priority_rule:"부서 최신 세칙을 우선 적용합니다."
+        }]
+      };
+      const labels = {
+        official:"사내 공식 사규",
+        template:"공공 표준 양식 · 사내 규정 아님",
+        benchmark:"외부 참고 사례 · 사내 규정 아님"
+      };
+      const icons = {
+        template:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+        benchmark:'<path d="M13 5h6v6m0-6-8 8m6 0v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5"/>',
+        warning:'<path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01"/>'
+      };
+      const icon = name => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + '</svg>';
+      function kind(source) {
+        if (source.source_tier === 1 && ["official_policy","ojt_guide"].includes(source.doc_type)) return "official";
+        if (source.source_tier === 2 && source.doc_type === "standard_template") return "template";
+        if (source.source_tier === 2 && source.doc_type === "benchmark_reference") return "benchmark";
+      }
+      function badge(source) {
+        const type = kind(source);
+        return '<span class="source-badge" data-source="' + type + '">' +
+          (icons[type] ? icon(type) : "") + labels[type] + '</span>';
+      }
+      function renderTextCards(container, items, className, content) {
+        container.replaceChildren(...items.map(item => {
+          const card = document.createElement("article");
+          card.className = className;
+          content(card,item);
+          return card;
+        }));
+      }
+      function appendText(card, tag, value, className) {
+        const element = document.createElement(tag);
+        element.textContent = value;
+        if (className) element.className = className;
+        card.append(element);
+      }
+      function renderSources(container, sources, linkToDocument = false) {
+        renderTextCards(container,sources.filter(kind),"source-card",(card,source) => {
+          card.dataset.source = kind(source);
+          card.innerHTML = badge(source);
+          appendText(card,"strong",source.title);
+          appendText(card,"p",source.excerpt);
+          if (kind(source) === "benchmark") appendText(card,"p","타사/타기관 참고 사례입니다","source-fixed-label");
+          if (linkToDocument) {
+            const link = document.createElement("a");
+            link.className = "source-link";
+            link.href = "#document";
+            link.dataset.docId = kind(source) === "template" ? "form" : "benchmark";
+            link.textContent = "원문 보기";
+            card.append(link);
+          }
+        });
+      }
+      function renderNotices(container, items) {
+        renderTextCards(container,items.filter(item => item.type === "discoverable"),"source-notice",(card,item) => {
+          appendText(card,"strong","협조전 안내 · " + item.title);
+          appendText(card,"p","소관 부서 · " + item.department);
+          appendText(card,"p",item.message);
+        });
+      }
+      function renderConflicts(container, sources) {
+        const pairs = sources.flatMap(source => source.ontology_graph_meta?.conflicts ?? []);
+        renderTextCards(container,pairs.filter(pair => pair.target_doc_id && pair.clause_pair),"source-conflict",(card,pair) => {
+          appendText(card,"strong","규정 충돌 · " + pair.target_title);
+          appendText(card,"p",pair.clause_pair);
+          appendText(card,"p",pair.priority_rule);
+        });
+      }
+      function matches(source, query) {
+        return query.trim().toLowerCase().split(/\s+/).filter(Boolean).every(word => source.keywords.includes(word));
+      }
+      function renderHeader(container, header, sources) {
+        container.replaceChildren();
+        container.hidden = !header || sources.some(source => source.source_tier === 1);
+        if (container.hidden) return;
+        container.innerHTML = icon("warning");
+        container.append(header);
+      }
+      return {template,benchmark,notices,ontology_graph_meta,kind,badge,matches,renderSources,renderNotices,renderConflicts,renderHeader};
+    })();
+    sourceCards.renderSources(document.getElementById("builder-benchmark"),[sourceCards.benchmark]);
+  </script>
+  <script>
+    const qaExamples = {
+      expense: {
+        source_tier:1, doc_type:"official_policy",
+        keywords:["출장", "정산", "영수증", "증빙", "경비"],
+        question:"출장비 정산에 어떤 서류가 필요해요?",
+        answer:"출장비 정산 신청서에 지출 영수증을 첨부해 주세요.",
+        document:"출장비 규정 · 제4조",
+        excerpt:"출장비 정산 신청 시 지출 영수증을 첨부한다.",
+        owned:true
+      },
+      leave: {
+        source_tier:1, doc_type:"official_policy",
+        keywords:["연차", "휴가", "근태"],
+        question:"연차는 어디에서 신청하나요?",
+        answer:"그룹웨어의 근태 메뉴에서 휴가 신청서를 작성해 주세요.",
+        document:"복무 규정 · 연차 신청",
+        excerpt:"연차는 그룹웨어 근태 메뉴를 통해 신청한다.",
+        owned:false
+      },
+      approval: {
+        source_tier:1, doc_type:"official_policy",
+        keywords:["결재", "승인", "전결"],
+        question:"품의서를 올릴 때 결재선은 어디서 확인해요?",
+        answer:"위임전결 규정의 업무별 결재 기준표에서 해당 업무의 결재선을 확인해 주세요.",
+        document:"위임전결 규정 · 결재 기준표",
+        excerpt:"업무별 결재권자는 위임전결 기준표에서 정한다.",
+        owned:true
+      },
+      purchase: {
+        source_tier:1, doc_type:"official_policy",
+        keywords:["구매 한도","구매한도"],
+        question:"구매 한도가 어떻게 달라요?",
+        answer:"구매 업무 세칙의 한도와 전사 위임전결 규정의 한도를 함께 확인해 주세요.",
+        document:"구매 업무 세칙 · 제3조",
+        excerpt:"구매 업무의 적용 한도는 부서 세칙 기준을 따른다.",
+        ontology_graph_meta:sourceCards.ontology_graph_meta,
+        owned:true
+      }
+    };
+  function answerFromDocument(query, document, previousText) {
+    if (/다시.{0,8}(말|알려|요약)|요약/.test(query) && previousText) return previousText;
+    if (/잃어|분실|없으면|예외|대체|기한|며칠|언제/.test(query)) {
+      return "확인한 조항에는 질문하신 조건이 명시되어 있지 않아요. 확인된 내용은 다음과 같아요. " + document.excerpt;
+    }
+    if (/대상|누구|범위/.test(query) && document?.prior) return document.prior;
+    if (/절차|순서|어떻게|다음/.test(query) && document?.next) return document.next;
+    if (/첨부|서류|증빙|영수증/.test(query) && document?.extra) return document.excerpt + " " + document.extra;
+    return "이 문서에서 확인한 내용이에요. " + document.excerpt;
+  }
+  function findDeskTopic(query) {
+    return Object.keys(qaExamples).find(key => qaExamples[key].keywords.some(word => query.includes(word)));
+  }
+  (() => {
+    const root = document.getElementById("question-desk-home");
+    const examples = qaExamples;
+    const question = root.querySelector("#desk-question");
+    const includeBenchmark = root.querySelector("#desk-include-benchmark");
+    const banner = root.querySelector("#desk-source-banner");
+    const externalSources = root.querySelector("#desk-related-sources");
+    const qaNotices = root.querySelector("#desk-source-notices");
+    const qaConflicts = root.querySelector("#desk-source-conflicts");
+    const title = root.querySelector("#desk-result-title");
+    const caption = root.querySelector("#desk-result-caption");
+    const copy = root.querySelector("#desk-result-copy");
+    const evidence = root.querySelector("#desk-evidence");
+    const sourceTitle = root.querySelector("#desk-source-title");
+    const sourceExcerpt = root.querySelector("#desk-source-excerpt");
+    const fullSource = root.querySelector("#desk-full-source");
+    const resultPanel = root.querySelector(".desk-result");
+    const retry = root.querySelector("#desk-retry");
+    const composer = root.querySelector("#desk-composer");
+    const submitButtons = composer.querySelectorAll("[type=submit]");
+    const continueButton = root.querySelector("#desk-continue");
+    const chips = [...root.querySelectorAll("[data-topic]")];
+    const feedbackPanel = root.querySelector("#desk-feedback");
+    const feedbackOpen = root.querySelector("#desk-feedback-open");
+    const feedbackForm = root.querySelector("#desk-feedback-form");
+    const feedbackNotice = root.querySelector("#desk-feedback-notice");
+    const simulateFailure = new URLSearchParams(location.search).get("qa") === "fail";
+    const hero = root.querySelector(".desk-hero");
+    const contextBox = root.querySelector("#desk-context");
+    const contextLabel = root.querySelector("#desk-context-label");
+
+    let waiting;
+    let lastAnswer;
+    let answerContext;
+    let context;
+
+    function setContext(next, focus = false) {
+      context = next;
+      contextBox.hidden = !context?.document;
+      contextLabel.textContent = contextBox.hidden ? "" : context.label;
+      if (focus) question.focus();
+    }
+
+    function resetFeedbackForm() {
+      feedbackForm.reset();
+      feedbackNotice.textContent = "";
+      setFeedbackExpanded(false);
+    }
+    function setFeedbackExpanded(expanded) {
+      feedbackPanel.hidden = !expanded;
+      feedbackOpen.setAttribute("aria-expanded",String(expanded));
+    }
+    function setBusy(busy) {
+      question.readOnly = busy;
+      submitButtons.forEach(button => { button.disabled = busy; });
+      includeBenchmark.disabled = busy;
+      composer.querySelector("#desk-own").disabled = busy;
+      composer.querySelector("#desk-context-clear").disabled = busy;
+      chips.forEach(chip => { chip.disabled = busy; });
+      root.querySelectorAll("#desk-search-history-list button").forEach(button => { button.disabled = busy; });
+      question.form.setAttribute("aria-busy",String(busy));
+    }
+    function showResult(answer) {
+      const {query,topic,benchmarkSelected,previous} = answer;
+      const failed = simulateFailure;
+      const asksTemplate = /공공|표준\s*양식/.test(query);
+      const asksBenchmark = /외부\s*사례|벤치마크/.test(query);
+      const externalQuery = asksTemplate || asksBenchmark;
+      const newTopic = externalQuery ? undefined : findDeskTopic(query);
+      const matchId = topic || (previous?.document ? previous.id : newTopic ?? (!externalQuery ? previous?.id : undefined));
+      const selected = matchId && deskDocuments[matchId];
+      const example = matchId && examples[matchId];
+      const match = selected && !selected.restricted && { ...selected,...example,
+        id:matchId,document:example?.document ?? selected.title,excerpt:selected.excerpt };
+      const response = {
+        sources: match ? [match] : [sourceCards.template,...(benchmarkSelected ? [sourceCards.benchmark] : [])]
+          .filter(source => externalQuery
+            ? (source === sourceCards.template ? asksTemplate : asksBenchmark)
+            : sourceCards.matches(source,query)),
+        notices:sourceCards.notices.filter(notice => sourceCards.matches(notice,query))
+      };
+      const external = match?.source_tier === 1 ? [] : response.sources;
+      if (external.length && !failed) {
+        const material = sourceCards.kind(external[0]) === "template" ? "외부 공공 표준 양식" : "타사 참고 사례";
+        response.header = "안내: 사내 공식 규정에 직접 일치하는 조항이 없어, " + material + "을 기준으로 안내합니다.";
+      }
+      sourceCards.renderHeader(banner,response.header,response.sources);
+      if (failed && response.sources.length) {
+        banner.textContent = "답변을 생성하지 못했어요. 관련 원문을 발췌해 보여드려요.";
+        banner.hidden = false;
+      }
+      sourceCards.renderSources(externalSources,external,true);
+      sourceCards.renderNotices(qaNotices,response.notices);
+      sourceCards.renderConflicts(qaConflicts,response.sources);
+      title.textContent = "AI 답변";
+      caption.textContent = query;
+      retry.hidden = response.sources.length > 0;
+      feedbackOpen.hidden = failed || !response.sources.length;
+      answerContext = feedbackOpen.hidden ? undefined : {query,source:match?.document ?? external.map(source => source.title).join(", ")};
+      const official = match?.source_tier === 1;
+      evidence.hidden = fullSource.hidden = !official;
+      evidence.open = Boolean(failed && official);
+      answer.nextContext = !failed && response.sources.length ? {
+        id:match?.id ?? (external[0] === sourceCards.benchmark ? "benchmark" : "form"),
+        label:"이전 질문: " + query,text:"",
+        document:false
+      } : undefined;
+      continueButton.hidden = !answer.nextContext;
+      if (!match) {
+        answer.text = copy.textContent = external[0]?.excerpt ?? (failed
+          ? "답변을 생성하지 못했고 관련 문서도 없어요." : "질문에 답할 수 있는 문서를 찾지 못했어요.");
+      } else {
+        const followUp = previous?.id === matchId;
+        answer.text = copy.textContent = failed ? match.excerpt
+          : followUp ? answerFromDocument(query,match,previous?.text) : match.answer ?? match.excerpt;
+        if (official) {
+          evidence.dataset.source = sourceCards.kind(match);
+          root.querySelector("#desk-source-badge").innerHTML = sourceCards.badge(match);
+          fullSource.dataset.docId = matchId;
+          fullSource.href = "#document/" + encodeURIComponent(matchId);
+          fullSource.setAttribute("aria-label","원문 상세 보기: " + match.document);
+          sourceTitle.textContent = match.document;
+          sourceExcerpt.textContent = match.excerpt;
+        }
+      }
+      if (answer.nextContext) {
+        answer.nextContext.text = answer.text;
+        setContext(previous?.document ? {...previous,text:answer.text} : answer.nextContext);
+      }
+    }
+
+    function renderAnswer() {
+      setBusy(Boolean(waiting));
+      resultPanel.hidden = !lastAnswer;
+      if (waiting) {
+        title.textContent = "AI 답변";
+        caption.textContent = question.value;
+        copy.textContent = "답변을 준비하고 있어요.";
+        banner.hidden = evidence.hidden = retry.hidden = feedbackOpen.hidden = continueButton.hidden = true;
+        [externalSources,qaNotices,qaConflicts].forEach(section => section.replaceChildren());
+      } else if (lastAnswer) {
+        showResult(lastAnswer);
+      }
+    }
+    function submitQuestion(topic) {
+      const query = question.value.trim();
+      if (waiting || !query) return;
+      lastAnswer = {query,topic,benchmarkSelected:includeBenchmark.checked,previous:topic ? undefined : context};
+      answerContext = undefined;
+      resetFeedbackForm();
+      hero.after(resultPanel);
+      waiting = setTimeout(() => {
+        waiting = undefined;
+        renderAnswer();
+      },700);
+      renderAnswer();
+      title.focus();
+    }
+
+    root.addEventListener("desk-document-context",event => {
+      const id = event.detail;
+      const document = deskDocuments[id];
+      if (waiting || !document || document.restricted) return;
+      question.value = "";
+      setContext({id,label:"문서: " + document.title,document:true},true);
+    });
+    composer.querySelector("#desk-context-clear").addEventListener("click",() => setContext(undefined,true));
+    continueButton.addEventListener("click",() => {
+      question.value = "";
+      setContext(lastAnswer.nextContext,true);
+    });
+    for (const chip of chips) {
+      chip.addEventListener("click", () => {
+        if (waiting) return;
+        const topic = chip.dataset.topic;
+        question.value = chip.dataset.question || examples[topic].question;
+        submitQuestion(topic);
+      });
+    }
+    composer.addEventListener("submit",event => {
+      event.preventDefault();
+      if (waiting) return;
+      if (event.submitter?.value === "search") {
+        root.dispatchEvent(new CustomEvent("desk-search",{detail:question.value.trim()}));
+        return;
+      }
+      submitQuestion();
+    });
+    retry.addEventListener("click",() => {
+      question.focus();
+      question.select();
+    });
+    feedbackOpen.addEventListener("click",() => {
+      const expanded = feedbackPanel.hidden;
+      setFeedbackExpanded(expanded);
+      if (expanded) feedbackForm.elements.type.focus();
+    });
+    root.querySelector("#desk-feedback-cancel").addEventListener("click",() => {
+      resetFeedbackForm();
+      feedbackOpen.focus();
+    });
+    feedbackForm.addEventListener("submit",event => {
+      event.preventDefault();
+      if (!answerContext || feedbackPanel.hidden) return;
+      const reason = feedbackForm.elements.reason.value.trim();
+      if (!reason) {
+        feedbackNotice.textContent = "사유를 입력해 주세요.";
+        feedbackForm.elements.reason.focus();
+        return;
+      }
+      root.dispatchEvent(new CustomEvent("desk-feedback-submit", {detail:{
+        ...answerContext,type:feedbackForm.elements.type.value,reason
+      }}));
+      feedbackForm.reset();
+      feedbackNotice.textContent = "피드백을 제출했어요.";
+    });
+    root.addEventListener("desk-session-end",() => {
+      clearTimeout(waiting);
+      waiting = lastAnswer = answerContext = undefined;
+      question.value = "";
+      includeBenchmark.checked = false;
+      resetFeedbackForm();
+      setBusy(false);
+      setContext(undefined);
+      resultPanel.hidden = true;
+    });
+  })();
+</script>
+<script>
+  const deskDocuments = {
+      expense: {
+        source_tier:1, doc_type:"official_policy",
+        title:"출장비 규정", status:"현행", meta:"사내 규정 · 경영운영팀 · 시행 2026.11.16",
+        keywords:"출장비 규정 정산 비용 지출 영수증 증빙 경비", own:true,
+        priorTitle:"제3조 지급 대상", prior:"회사의 승인을 받아 수행한 출장에 적용한다.",
+        clause:"제4조 비용 정산", excerpt:"정산 신청 시 지출 영수증을 첨부한다.",
+        extra:"지출 내역은 출장비 정산 신청서에 기재한다.",
+        nextTitle:"제5조 지급 절차", next:"담당 부서는 첨부 증빙과 신청 내역을 검토한다."
+      },
+      guide: {
+        source_tier:1, doc_type:"ojt_guide",
+        title:"출장비 정산 업무 가이드", status:"", meta:"업무 가이드 · 재무팀 · 시행 2026.11.12",
+        keywords:"출장비 정산 업무 가이드 결재 신청 증빙 절차", own:false,
+        priorTitle:"신청서 작성", prior:"출장 목적과 기간, 지출 내역을 입력한다.",
+        clause:"증빙 첨부", excerpt:"지출 건별 영수증을 첨부한 뒤 신청서를 제출한다.",
+        extra:"첨부 자료와 신청서의 금액이 일치하는지 확인한다.",
+        nextTitle:"결재 요청", next:"지정된 결재선에 따라 담당자에게 신청서를 올린다."
+      },
+      form: {
+        ...sourceCards.template,
+        status:"", meta:"공공 표준 양식 · 참고용",
+        keywords:"출장비 정산 신청서 양식 제출 지출 증빙", own:true,
+        priorTitle:"출장 정보", prior:"출장자, 부서, 출장 목적과 기간을 기재한다.",
+        clause:"지출 및 첨부 내역", excerpt:"항목별 지출 내역과 첨부한 증빙을 기재한다.",
+        extra:"동일 항목의 지출이 여러 건이면 건별로 나누어 작성한다.",
+        nextTitle:"신청 확인", next:"신청자가 작성한 내역을 확인한 뒤 제출한다."
+      },
+      purchase: {
+        source_tier:1, doc_type:"official_policy",
+        title:"구매 업무 세칙", status:"현행", meta:"사내 규정 · 경영운영팀 · 시행 2026.11.16",
+        keywords:"구매 업무 세칙 한도 구매한도", own:true,
+        priorTitle:"제2조 적용 범위", prior:"부서의 업무상 구매에 적용한다.",
+        clause:"제3조 구매 한도", excerpt:"구매 업무의 적용 한도는 부서 세칙 기준을 따른다.",
+        extra:"한도 초과 시 사전 승인을 받는다.",
+        nextTitle:"제4조 증빙", next:"구매 승인 내역과 증빙을 보관한다.",
+        ontology_graph_meta:sourceCards.ontology_graph_meta
+      },
+      leave: {
+        source_tier:1, doc_type:"official_policy", title:"복무 규정", status:"현행", meta:"사내 규정 · 인사팀",
+        keywords:"복무 규정 연차 휴가 근태", own:false, clause:"연차 신청", excerpt:qaExamples.leave.excerpt
+      },
+      approval: {
+        source_tier:1, doc_type:"official_policy", title:"위임전결 규정", status:"현행", meta:"사내 규정 · 경영운영팀",
+        keywords:"위임전결 규정 결재선 승인 기준표", own:true, clause:"결재 기준표", excerpt:qaExamples.approval.excerpt
+      },
+      benchmark: {
+        ...sourceCards.benchmark, meta:"외부 참고 사례",
+        clause:"출장비 정산 절차", excerpt:sourceCards.benchmark.excerpt
+      },
+      "restricted-travel": {
+        restricted:true
+      }
+    };
+  function documentSearchChecks(document,query,own,external) {
+    return {
+      indexed:document.registered !== false && document.indexed !== false,
+      allowed:!document.restricted,
+      scope:!own || (document.source_tier === 1 && Boolean(document.own)),
+      external:document.doc_type !== "benchmark_reference" || external,
+      keyword:sourceCards.matches(document,query)
+    };
+  }
+  function matchesDocument(document,query,own,external) {
+    return Object.values(documentSearchChecks(document,query,own,external)).every(Boolean);
+  }
+  (() => {
+    const root = document.getElementById("qd-docs");
+    const get = selector => root.querySelector(selector);
+
+    const documents = deskDocuments;
+    const previousExpense = {
+      ...documents.expense,
+      status:"이전 버전 — 현행 아님",
+      meta:"사내 규정 · 경영운영팀 · 시행 2026.10.01",
+      excerpt:"정산 신청 시 지출 영수증 사본을 제출한다.",
+      extra:"출장 결과와 지출 내역을 함께 기록한다."
+    };
+    const work = document.getElementById("question-desk-home");
+    const searchView = work.querySelector("#qd-search-view");
+    const search = selector => searchView.querySelector(selector);
+    const query = work.querySelector("#desk-question");
+    const own = work.querySelector("#desk-own");
+    const includeBenchmark = work.querySelector("#desk-include-benchmark");
+    const historyPanel = work.querySelector("#desk-search-history");
+    const historyList = work.querySelector("#desk-search-history-list");
+    const historyEmpty = work.querySelector("#desk-search-history-empty");
+    const historyByAccount = new Map();
+    const maxSearchHistory = 10;
+    let searchHistory = [];
+    let historyKey;
+    const resultList = search(".qd-result-list");
+    for (const id of ["leave","approval"]) {
+      const doc = documents[id];
+      const row = resultList.firstElementChild.cloneNode(true);
+      row.dataset.docRow = id;
+      row.querySelector(".qd-result").dataset.doc = id;
+      row.querySelector(".qd-result-name").textContent = doc.title;
+      row.querySelector(".qd-snippet").textContent = doc.excerpt;
+      row.querySelector(".qd-meta").textContent = doc.meta;
+      resultList.append(row);
+    }
+    const resultRows = [...resultList.children];
+    const relatedButtons = [...root.querySelectorAll("[data-related]")];
+    const citation = get("#qd-cite-section");
+    const version = get("#qd-version");
+    const citationPanel = get("#qd-citation-panel");
+    const title = get("#qd-doc-title");
+    const emptyMessage = search("#qd-empty-message");
+    const clearFilters = search("#qd-clear-filters");
+    const missing = get("#qd-document-missing");
+    const documentBody = get(".qd-detail-grid");
+    const findPanel = get("#qd-find");
+    const findForm = get("#qd-find-form");
+    const findResult = get("#qd-find-result");
+    const findTitle = get("#qd-find-result-title");
+    const findMessage = get("#qd-find-message");
+    const findMatches = get("#qd-find-matches");
+    const documentSections = [...root.querySelectorAll(".qd-paper-body > section")];
+    const simulateFailure = new URLSearchParams(location.search).get("qa") === "fail";
+    let openDocument;
+    let previousDocumentAnswer;
+    const detailFields = {
+      title, meta:get("#qd-doc-meta"), priorTitle:get("#qd-prior-title"), prior:get("#qd-prior-text"),
+      clause:get("#qd-clause-title"), excerpt:get("#qd-excerpt"), extra:get("#qd-clause-extra"),
+      nextTitle:get("#qd-next-title"), next:get("#qd-next-text")
+    };
+    let submittedQuery = "";
+    const normalizeSearchTerm = value => value.trim().replace(/\s+/g," ").toLowerCase();
+    function renderSearchHistory() {
+      historyEmpty.hidden = searchHistory.length > 0;
+      historyList.replaceChildren(...searchHistory.map((entry,index) => {
+        const li = document.createElement("li");
+        const action = document.createElement("button");
+        action.type = "button";
+        action.className = "btn";
+        action.dataset.historyIndex = index;
+        action.textContent = entry.query;
+        action.setAttribute("aria-label",entry.query + " 다시 검색");
+        action.disabled = query.readOnly;
+        li.append(action);
+        return li;
+      }));
+    }
+    function rememberSearch(value) {
+      if (!historyKey) return;
+      const term = normalizeSearchTerm(value);
+      const entry = {query:value,own:own.checked,external:includeBenchmark.checked};
+      searchHistory = [entry,...searchHistory.filter(previous => normalizeSearchTerm(previous.query) !== term)]
+        .slice(0,maxSearchHistory);
+      historyByAccount.set(historyKey,searchHistory);
+      try {
+        sessionStorage.setItem(historyKey,JSON.stringify(searchHistory));
+      } catch {
+        // Keep the history in memory when browser storage is unavailable.
+      }
+      renderSearchHistory();
+    }
+    work.addEventListener("desk-session-start",event => {
+      historyKey = "upmutok.search-history:" + event.detail;
+      searchHistory = historyByAccount.get(historyKey) ?? [];
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(historyKey));
+        if (Array.isArray(saved)) searchHistory = saved.filter(entry =>
+          typeof entry?.query === "string" && entry.query.trim()
+        ).slice(0,maxSearchHistory);
+      } catch {
+        // Use the in-memory history if stored data cannot be read.
+      }
+      renderSearchHistory();
+    });
+    function addDocumentQuestion(parent,id) {
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn qd-ask";
+      action.dataset.askAbout = id;
+      action.setAttribute("aria-label","이 문서에 질문: " + documents[id].title);
+      action.textContent = "이 문서에 질문";
+      parent.append(action);
+    }
+    for (const row of resultRows) {
+      const source = documents[row.dataset.docRow];
+      row.querySelector(".qd-result").dataset.source = sourceCards.kind(source);
+      row.querySelector(".qd-result-name").insertAdjacentHTML("beforebegin",sourceCards.badge(source));
+      const actions = document.createElement("div");
+      addDocumentQuestion(actions,row.dataset.docRow);
+      row.append(actions);
+    }
+    function renderResults() {
+      if (!submittedQuery) return;
+      const response = {
+        results:[],
+        reference_templates:matchesDocument(sourceCards.template,submittedQuery,own.checked,includeBenchmark.checked) ? [sourceCards.template] : [],
+        benchmarks:matchesDocument(sourceCards.benchmark,submittedQuery,own.checked,includeBenchmark.checked) ? [sourceCards.benchmark] : [],
+        notices:sourceCards.notices.filter(notice => sourceCards.matches(notice,submittedQuery))
+      };
+      for (const row of resultRows) {
+        const doc = documents[row.dataset.docRow];
+        const visible = matchesDocument(doc,submittedQuery,own.checked,includeBenchmark.checked);
+        row.hidden = !visible;
+        if (visible) response.results.push(doc);
+      }
+      const total = response.results.length + response.benchmarks.length;
+      const scope = own.checked ? "내 부서" : "열람 가능 전체";
+      search("#qd-count").textContent = "“" + submittedQuery + "” · " + scope + " · " + total + "건";
+      const hasFilters = own.checked || includeBenchmark.checked;
+      search(".qd-empty").hidden = total > 0 || response.reference_templates.length > 0;
+      clearFilters.hidden = !hasFilters;
+      emptyMessage.textContent = hasFilters
+        ? "조건에 맞는 문서가 없어요. 검색어를 바꾸거나 필터를 해제해 보세요."
+        : "조건에 맞는 문서가 없어요. 다른 검색어를 입력해 보세요.";
+      sourceCards.renderSources(search("#qd-reference-templates"),response.reference_templates,true);
+      sourceCards.renderSources(search("#qd-benchmark-results"),response.benchmarks,true);
+      searchView.querySelectorAll(".source-link[data-doc-id]").forEach(link => addDocumentQuestion(link.parentElement,link.dataset.docId));
+      sourceCards.renderNotices(search("#qd-source-notices"),response.notices);
+      sourceCards.renderConflicts(search("#qd-source-conflicts"),response.results);
+    }
+    function renderDocument(doc, highlight) {
+      for (const [field, element] of Object.entries(detailFields)) element.textContent = doc[field] ?? "";
+      const status = get("#qd-doc-status");
+      status.textContent = doc.status;
+      status.hidden = !doc.status;
+      get("#qd-jump-name").textContent = doc.clause;
+      citation.classList.toggle("qd-uncited",!highlight);
+      citationPanel.hidden = !highlight;
+    }
+    function clearDocumentMatches() {
+      findMatches.replaceChildren();
+      documentSections.forEach(section => section.removeAttribute("data-doc-match"));
+    }
+    function resetDocumentResult() {
+      findResult.hidden = true;
+      findMessage.textContent = "";
+      previousDocumentAnswer = undefined;
+      clearDocumentMatches();
+    }
+    function sectionText(section) {
+      return [...section.children].map(child => child.textContent.trim()).filter(Boolean).join(" ");
+    }
+    function addClauseLink(section) {
+      section.setAttribute("data-doc-match","");
+      const item = document.createElement("li");
+      const jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = "btn";
+      jump.textContent = section.querySelector("h2").textContent || "일치하는 위치 보기";
+      jump.addEventListener("click",() => section.focus());
+      item.append(jump);
+      findMatches.append(item);
+    }
+    function searchCurrentDocument(query) {
+      const keyword = query.toLowerCase();
+      const sections = documentSections.filter(section => sectionText(section).toLowerCase().includes(keyword));
+      findTitle.textContent = "본문 검색 결과";
+      findMessage.textContent = sections.length ? "‘" + query + "’ · 일치하는 조항 " + sections.length + "개"
+        : "본문에서 일치하는 내용을 찾지 못했어요. 다른 단어로 검색해 보세요.";
+      sections.forEach(addClauseLink);
+    }
+    function answerCurrentDocument(query) {
+      const repeat = /다시.{0,8}(말|알려|설명)|요약/.test(query) && previousDocumentAnswer;
+      if (repeat) {
+        findTitle.textContent = "이 문서의 답변";
+        findMessage.textContent = repeat.text;
+        addClauseLink(repeat.section);
+        return;
+      }
+      const terms = [...new Set((query.toLowerCase().match(/[가-힣a-z0-9]+/g) ?? [])
+        .map(word => word.replace(/^(.{2,}?)(?:에게|으로|에서|은|는|이|가|을|를|의|도|만)$/,"$1"))
+        .filter(word => word.length >= 2 && !/^(이것|해당|문서|규정|내용|신청|어디|어떻게|무엇|뭔가요|어떤|알려줘|알려주세요)$/.test(word)))];
+      const scopeTerms = /누구|대상|적용 범위/.test(query) ? ["지급 대상","적용 범위"] : [];
+      const ranked = documentSections.map(section => {
+        const text = sectionText(section).toLowerCase();
+        const score = terms.filter(term => text.includes(term)).length +
+          2 * scopeTerms.filter(term => text.includes(term)).length;
+        return {section,text,score};
+      }).sort((left,right) => right.score - left.score);
+      const {section,text,score} = ranked[0];
+      const missingCondition = [
+        [/잃어|분실/,/분실|잃어/],
+        [/예외|없으면|대체/,/예외|대체|없는 경우|없을 때/],
+        [/기한|며칠|언제까지/,/기한|이내|까지|[0-9]+\s*일/],
+        [/얼마|한도가 얼마/,/[0-9]+\s*(?:원|만원|%)/]
+      ].some(([asked,found]) => asked.test(query) && !found.test(text));
+      if (!score || missingCondition) {
+        findTitle.textContent = "문서 근거 없음";
+        findMessage.textContent = "이 문서에서 확인할 수 없습니다.";
+        if (score) addClauseLink(section);
+        return;
+      }
+      const excerpt = [...section.querySelectorAll("p")].map(paragraph => paragraph.textContent.trim()).filter(Boolean).join(" ");
+      findTitle.textContent = simulateFailure ? "관련 원문 발췌" : "이 문서의 답변";
+      findMessage.textContent = simulateFailure ? "답변을 생성하지 못했어요. " + excerpt : excerpt;
+      addClauseLink(section);
+      if (!simulateFailure) previousDocumentAnswer = {text:excerpt,section};
+    }
+    documentSections.forEach(section => { section.tabIndex = -1; });
+    findForm.addEventListener("submit",event => {
+      event.preventDefault();
+      const query = findForm.elements.query.value.trim();
+      if (!openDocument || !query) return;
+      clearDocumentMatches();
+      findResult.hidden = false;
+      const isQuestion = /[?？]|(?:나요|까요|세요|해요|돼요|습니까|인가|인지|말해\s*줘|알려\s*줘|요약)\s*[.!]?$/u.test(query) ||
+        /(?:^|\s)(?:무엇|어떻게|왜|언제|어디서|어디에서|누구)(?:[가-힣]*)(?=\s|$)/u.test(query);
+      if (isQuestion) answerCurrentDocument(query);
+      else searchCurrentDocument(query);
+    });
+    function showDocument(id, focus, origin) {
+      const doc = Object.hasOwn(documents,id) ? documents[id] : undefined;
+      const unavailable = !doc || doc.restricted;
+      version.value = "current";
+      get("#qd-version-picker").hidden = unavailable || id !== "expense";
+      documentBody.hidden = unavailable;
+      missing.hidden = !unavailable;
+      openDocument = unavailable ? undefined : doc;
+      findPanel.hidden = unavailable;
+      findForm.reset();
+      resetDocumentResult();
+      renderDocument(unavailable ? {title:"문서를 찾을 수 없습니다"} : doc,!unavailable);
+      for (const button of relatedButtons) button.hidden = unavailable || button.dataset.related === id;
+      get(".qd-back span").textContent = origin === "ask" ? "답변으로 돌아가기"
+        : origin === "search" ? "검색 결과로 돌아가기" : "업무 찾기";
+      if (focus) title.focus();
+    }
+    version.addEventListener("change", () => {
+      if (get("#qd-version-picker").hidden) return;
+      const current = version.value === "current";
+      openDocument = current ? documents.expense : previousExpense;
+      resetDocumentResult();
+      renderDocument(openDocument,current);
+    });
+    function runSearch(value) {
+      if (!value) return;
+      submittedQuery = value;
+      rememberSearch(value);
+      renderResults();
+      searchView.hidden = false;
+      work.querySelector(".desk-hero").after(searchView);
+      search("#qd-search-heading").focus();
+    }
+    work.addEventListener("desk-search",event => runSearch(event.detail));
+    historyList.addEventListener("click",event => {
+      const button = event.target.closest("[data-history-index]");
+      if (!button || query.readOnly) return;
+      const entry = searchHistory[Number(button.dataset.historyIndex)];
+      if (!entry) return;
+      query.value = entry.query;
+      own.checked = Boolean(entry.own);
+      includeBenchmark.checked = Boolean(entry.external);
+      runSearch(entry.query);
+    });
+    own.addEventListener("change", renderResults);
+    includeBenchmark.addEventListener("change", renderResults);
+    clearFilters.addEventListener("click",() => {
+      own.checked = includeBenchmark.checked = false;
+      renderResults();
+      query.focus();
+    });
+    root.addEventListener("qd-show", event => {
+      const {id,focus,origin} = event.detail;
+      showDocument(id,focus,origin);
+    });
+    work.addEventListener("desk-restore-search",() => {
+      if (submittedQuery) query.value = submittedQuery;
+    });
+    work.addEventListener("desk-session-end",() => {
+      own.checked = false;
+      submittedQuery = "";
+      searchView.hidden = true;
+      historyKey = undefined;
+      searchHistory = [];
+      historyPanel.open = false;
+      renderSearchHistory();
+    });
+    get(".qd-jump").addEventListener("click", () => citation.focus());
+  })();
+</script>
+  <script>
+    "use strict";
+    const get = selector => document.querySelector(selector);
+    const all = selector => [...document.querySelectorAll(selector)];
+    const escapeText = value => String(value ?? "").replace(/[&<>"']/g, character =>
+      ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[character]
+    );
+    const navGroups = {
+      staff: {label:"직원", links:[["home","업무 찾기"]]},
+      lead: {label:"부서장", links:[["home","업무 찾기"],["department-review","문서 검토"],["accounts","가입 신청 검토"]]},
+      admin: {label:"관리자", links:[["accounts","계정·권한"],["writing","문서 작성"],["review","문서 검수"],["feedback","피드백"],["settings","운영 설정"]]},
+      operator: {label:"내부 운영자", links:[["diagnostics","문서 점검"]]}
+    };
+    const navRoot = get("#preview-navigation");
+    const routes = new Set(Object.values(navGroups).flatMap(group => group.links.map(([route]) => route)));
+    const staffRoutes = new Set(["home","document"]);
+    const makeLinks = links => links.map(([route,label]) =>
+      '<a class="nav-link" href="#' + route + '" data-route="' + route + '">' + label + '</a>'
+    ).join("");
+    function renderNavigation(area) {
+      const group = navGroups[area];
+      const label = area === "staff" ? sessionName + "님" : group.label;
+      const links = makeLinks(group.links);
+      navRoot.innerHTML = '<div class="nav-variant" data-nav-layout="role">' +
+          '<div class="nav-group" role="group" aria-label="' + group.label + ' 메뉴">' +
+          '<span class="nav-role-label">' + escapeText(label) + '</span><div class="nav-role-section">' +
+          '<div class="nav-inline nav-role-links">' + links + '</div>' +
+          '<details class="nav-menu nav-compact"><summary class="nav-trigger" aria-label="' + group.label + ' 화면 메뉴">메뉴</summary>' +
+          '<div class="nav-popover">' + links + '</div></details></div></div></div>';
+    }
+    const screens = all("[data-screen]");
+    const docsRoot = get("#qd-docs");
+    const workRoot = get("#question-desk-home");
+    const areaSwitch = get("#area-switch");
+    document.addEventListener("click",event => {
+      for (const menu of navRoot.querySelectorAll(".nav-menu[open]")) {
+        if (!menu.contains(event.target)) menu.open = false;
+      }
+    });
+    document.addEventListener("keydown",event => {
+      if (event.key !== "Escape") return;
+      const open = navRoot.querySelector(".nav-menu[open]");
+      if (open) {
+        open.open = false;
+        open.querySelector("summary").focus();
+      }
+    });
+    const departmentNames = ["경영운영팀","재무팀","개발팀"];
+    const departments = new Map(departmentNames.map(dept => [dept,true]));
+    const recommendationButtons = all("#question-desk-home [data-topic]");
+    const defaultRecommendations = recommendationButtons.map(chip => [
+      chip.dataset.topic,{label:chip.textContent,question:qaExamples[chip.dataset.topic].question}
+    ]);
+    const recommendations = new Map(departmentNames.map(department => [department,new Map(defaultRecommendations)]));
+    const suggestionRequests = [];
+    const roles = [
+      ["EMPLOYEE","AI 질문·문서 검색"],
+      ["NEW_HIRE","입사 안내·업무 절차 확인"],
+      ["DEPT_MANAGER","부서 문서 검토·추천 질문 변경 요청"],
+      ["ADMIN","계정 관리·문서 검수·운영 설정"]
+    ];
+    const grades = ["사원","주임","대리","과장","차장","부장"];
+    const accounts = [
+      {id:"sample",name:"김지민",email:"sample@example.com",requested:"경영운영팀",department:"경영운영팀",role:"NEW_HIRE",status:"1차 검토 대기",employeeId:""},
+      {id:"active",name:"박서윤",email:"staff@example.com",requested:"재무팀",department:"재무팀",grade:"대리",role:"EMPLOYEE",status:"사용 중",employeeId:"EMP-002",firstLogin:true},
+      {id:"lead",name:"정하늘",email:"lead@example.com",requested:"경영운영팀",department:"경영운영팀",grade:"부장",role:"DEPT_MANAGER",status:"사용 중",employeeId:"EMP-003"}
+    ];
+    const reviews = [
+      {id:"pipeline",title:"출장비 규정 개정",reason:"자동 분류 신뢰도 낮음",department:"경영운영팀",access:"전사",date:"2026-12-01",before:"지출 영수증을 제출한다.",after:"정산 신청 시 지출 영수증을 건별로 첨부한다.",status:"1차 검토 대기"}
+    ];
+    const feedback = [
+      {id:"fb-expense",type:"오답 신고",title:"출장비 정산 기한이 달라요",body:"AI 답변과 현행 출장비 규정의 정산 기한이 달라요.",source:"출장비 규정 · 제4조",status:"처리 대기"},
+      {id:"fb-form",type:"개정 요청",title:"정산 신청 양식을 갱신해 주세요",body:"연결된 신청서를 현행 양식으로 바꿔 주세요.",source:"출장비 정산 신청서",status:"처리 대기"}
+    ];
+    const templates = {
+      expense:{title:"출장비 규정",rule:"출장 종료 후 30일 이내 정산 신청",subject:"업무상 출장과 관련한 비용 정산"},
+      leave:{title:"휴가 운영 규정",rule:"휴가 시작 3영업일 전 신청",subject:"임직원의 휴가 신청과 승인"},
+      approval:{title:"위임전결 규정",rule:"업무별 결재 기준표에 따라 승인 요청",subject:"사내 업무의 결재 권한과 절차"}
+    };
+    let selectedAccount = "sample";
+    let selectedReview = "pipeline";
+    let selectedDepartmentReview;
+    let selectedFeedback = "fb-expense";
+    let feedbackFilter = "open";
+    let firstLoginAccount;
+    let sessionRole;
+    let sessionDepartmentLead = false;
+    let sessionDepartment;
+    let verifiedApplicationEmail;
+    let activeAuthMode;
+    let sessionName;
+    let draft = null;
+    let currentPack = "IT 서비스 팩";
+    let docId = "expense";
+    let activeArea;
+    let activeRoute;
+    let lastAdminRoute = "accounts";
+    let documentOrigin;
+    let documentTrigger;
+
+    const badge = value => {
+      const tone = /사용 중|승인|처리 완료/.test(value) && !/대기/.test(value) ? "good" :
+        /차단|거절|반려|종결/.test(value) ? "bad" : "warn";
+      return '<span class="badge ' + tone + '">' + escapeText(value) + '</span>';
+    };
+    const options = values => values.map(value => '<option>' + escapeText(value) + '</option>').join("");
+    const snapshot = entries => '<dl class="snapshot">' + entries.map(([label,value]) =>
+      '<div><dt>' + escapeText(label) + '</dt><dd>' + escapeText(value) + '</dd></div>').join("") + '</dl>';
+    const item = (kind,id,title,status,meta,selected) =>
+      '<button type="button" class="item" data-pick="' + kind + '" data-id="' + id + '" aria-pressed="' + (id === selected) +
+      '"><strong>' + escapeText(title) + '</strong>' + badge(status) + '<span class="small">' + escapeText(meta) + '</span></button>';
+    const button = (name,label,classes = "") => '<button class="btn ' + classes + '" type="submit" name="action" value="' + name + '">' + label + '</button>';
+    const note = (selector,message) => { get(selector).textContent = message; };
+    function canOpen(route) {
+      if (!sessionRole) return false;
+      if (sessionRole === "operator") return route === "diagnostics";
+      if (staffRoutes.has(route)) return true;
+      if (route === "department-review") return sessionDepartmentLead;
+      if (route === "accounts") return sessionDepartmentLead || sessionRole === "admin";
+      return sessionRole === "admin" && navGroups.admin.links.some(([name]) => name === route);
+    }
+    const findAccount = email => accounts.find(record => record.email.toLowerCase() === email);
+
+    function setNavigation(route) {
+      navRoot.querySelectorAll("[data-route]").forEach(link => {
+        if (link.dataset.route === route) link.setAttribute("aria-current","page");
+        else link.removeAttribute("aria-current");
+      });
+      for (const menu of navRoot.querySelectorAll(".nav-menu")) {
+        menu.open = false;
+        menu.toggleAttribute("data-current",Boolean(menu.querySelector('[aria-current="page"]')));
+      }
+    }
+    function show(route, focus = true) {
+      if (route !== "home") suggestionPanel.close();
+      const section = route === "document" ? "docs" : route;
+      const area = sessionRole && (sessionDepartmentLead && (staffRoutes.has(route) || route === "department-review" || route === "accounts")
+        ? "lead" : staffRoutes.has(route) ? "staff" : sessionRole);
+      if (area && area !== activeArea) renderNavigation(area);
+      if (area === "admin") lastAdminRoute = route;
+      activeArea = area;
+      activeRoute = route;
+      for (const screen of screens) screen.hidden = screen.dataset.screen !== section;
+      navRoot.hidden = !sessionRole;
+      get("#work-chat").hidden = route === "auth";
+      get("#logout").hidden = !sessionRole;
+      get(".masthead .dept").hidden = !sessionRole;
+      areaSwitch.hidden = sessionRole !== "admin";
+      areaSwitch.textContent = area === "admin" ? "직원 화면" : "관리자";
+      setNavigation(route === "document" ? "home" : route);
+      if (route === "accounts") renderAccounts();
+      if (route === "department-review") renderDepartmentReview();
+      if (route === "review") renderReview();
+      if (route === "document") {
+        docsRoot.dispatchEvent(new CustomEvent("qd-show", {detail:{id:docId,focus,origin:documentOrigin}}));
+      } else {
+        const heading = get('[data-screen="' + section + '"] h1');
+        if (focus && heading) {
+          heading.tabIndex = -1;
+          heading.focus();
+        }
+      }
+    }
+    function cleanHomeUrl() {
+      return location.href.split("#")[0];
+    }
+    function routeHash(route) {
+      if (route === "home" || route === "auth") return "";
+      return route === "document" ? "#document/" + encodeURIComponent(docId) : "#" + route;
+    }
+    function navigate(route, focus = true) {
+      if (!canOpen(route)) return;
+      const hash = routeHash(route);
+      const state = route === "document" ? {documentOrigin} : null;
+      if (location.hash !== hash) history.pushState(state,"",hash || cleanHomeUrl());
+      show(route,focus);
+    }
+    function returnToWork() {
+      navigate("home",false);
+      if (documentOrigin === "search") workRoot.dispatchEvent(new Event("desk-restore-search"));
+      if (documentTrigger?.getClientRects().length) documentTrigger.focus();
+      else get("#desk-title").focus();
+    }
+    function restoreRoute(focus = true) {
+      let requested = location.hash.slice(1);
+      if (!sessionRole) {
+        const mode = authHashes.get(location.hash) || "login";
+        if (activeRoute !== "auth") show("auth",false);
+        if (mode !== activeAuthMode || location.hash && mode === "login") beginAuthMode(mode,focus);
+        return;
+      }
+      const legacySearch = requested === "search";
+      if (legacySearch) requested = "home";
+      if (requested === "review/draft" || requested === "builder") requested = "writing";
+      if (requested.startsWith("document/")) {
+        try {
+          docId = decodeURIComponent(requested.slice("document/".length));
+        } catch {
+          docId = "";
+        }
+        requested = "document";
+      }
+      let route = "auth";
+      if (sessionRole) {
+        route = canOpen(requested || "home") ? requested || "home" : navGroups[sessionRole].links[0][0];
+      }
+      if (route === "home" && !legacySearch && activeRoute === "document" && documentOrigin) {
+        returnToWork();
+        return;
+      }
+      if (route === "document") {
+        documentOrigin = history.state?.documentOrigin;
+        if (!documentOrigin) documentTrigger = undefined;
+      }
+      const hash = routeHash(route);
+      if (location.hash !== hash) history.replaceState(null,"",hash || cleanHomeUrl());
+      if (route !== activeRoute || route === "document") show(route,focus);
+    }
+    window.addEventListener("popstate", () => restoreRoute());
+    window.addEventListener("hashchange", () => restoreRoute());
+    document.addEventListener("click",event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a[href^="#"]');
+      if (!link || !routes.has(link.hash.slice(1))) return;
+      event.preventDefault();
+      navigate(link.hash.slice(1));
+    });
+    workRoot.addEventListener("click",event => {
+      const ask = event.target.closest("[data-ask-about]");
+      if (ask && canOpen("home")) {
+        workRoot.dispatchEvent(new CustomEvent("desk-document-context",{detail:ask.dataset.askAbout}));
+        return;
+      }
+      const trigger = event.target.closest("[data-doc-id],[data-doc]");
+      if (!trigger || !canOpen("document") || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      documentTrigger = trigger;
+      documentOrigin = trigger.closest("#qd-search-view") ? "search" : "ask";
+      docId = trigger.dataset.docId || trigger.dataset.doc;
+      navigate("document");
+    });
+    docsRoot.addEventListener("click",event => {
+      if (event.target.closest(".qd-back")) returnToWork();
+      const related = event.target.closest("[data-related]");
+      if (related) {
+        docId = related.dataset.related;
+        navigate("document");
+      }
+    });
+    areaSwitch.addEventListener("click",() => {
+      if (sessionRole === "admin") navigate(activeArea === "admin" ? "home" : lastAdminRoute);
+    });
+
+    function activeDepartmentOptions() {
+      return [...departments].filter(([,active]) => active).map(([department]) => department);
+    }
+    const signupForm = get("#signup-form");
+    const verificationForm = get("#application-verification");
+    const statusPanel = get("#application-status");
+    const authViews = all("[data-auth-view]");
+    const authLinks = all("[data-auth-mode]");
+    const authHashes = new Map([["#signup","signup"],["#application-status","status"]]);
+    const authCopy = {
+      login:["로그인","사내 계정으로 로그인하세요."],
+      signup:["가입 신청","사내 이메일과 희망 부서를 입력하세요."],
+      status:["신청 상태 확인","신청에 사용한 이메일과 비밀번호를 입력하세요."]
+    };
+    const demoPassword = "demo-password";
+    const demoRoles = new Map([["employee@example.com","staff"],["admin@example.com","admin"],["operator@example.com","operator"]]);
+    const normalizeEmail = value => value.trim().toLowerCase();
+
+    function showAuthMode(mode, focus = true) {
+      const [title, description] = authCopy[mode];
+      activeAuthMode = mode;
+      const hash = mode === "signup" ? "#signup" : mode === "status" ? "#application-status" : "";
+      if (!sessionRole && location.hash !== hash) history.replaceState(null,"",hash || cleanHomeUrl());
+      note("#auth-title",title);
+      note("#auth-description",mode === "status" && verifiedApplicationEmail ? "가입 신청 처리 상태를 확인하세요." : description);
+      authViews.forEach(view => { view.hidden = view.dataset.authView !== mode; });
+      authLinks.forEach(link => { link.hidden = link.dataset.authMode === mode; });
+      get(".login-links").hidden = mode === "login";
+      get("#application-notice").hidden = mode === "login";
+      verificationForm.hidden = Boolean(verifiedApplicationEmail);
+      statusPanel.hidden = !verifiedApplicationEmail;
+      if (focus) get("#auth-title").focus();
+    }
+    function beginAuthMode(mode, focus = true) {
+      verifiedApplicationEmail = undefined;
+      signupForm.reset();
+      signupForm.elements.email.readOnly = false;
+      note("#signup-submit","가입 신청");
+      renderSignupDepartments();
+      verificationForm.reset();
+      statusPanel.replaceChildren();
+      firstLoginAccount = undefined;
+      firstLoginNotice.hidden = true;
+      get("#first-login-privacy").open = false;
+      note("#auth-notice","");
+      note("#application-notice","");
+      showAuthMode(mode,focus);
+    }
+    function revealApplication(account, message = "") {
+      verifiedApplicationEmail = account.email.toLowerCase();
+      verificationForm.reset();
+      renderApplication(account);
+      showAuthMode("status");
+      note("#application-notice",message);
+    }
+    const applicationStatusLabel = status => status === "1차 검토 대기" ? "검토 대기" : status;
+    function renderApplication(account) {
+      const publicPreview = '<details class="auth-preview"><summary>공개 문서 보기</summary><p><strong>신입 업무 안내</strong></p><p>입사 첫날에는 사내 계정 발급 상태를 확인하고 부서 담당자에게 온보딩 일정을 문의해 주세요.</p></details>';
+      const statusDetails = {
+        "1차 검토 대기": '<p class="state-note">희망 부서의 부서장이 신청을 검토할 예정입니다.</p>' + publicPreview,
+        "2차 승인 대기": '<p class="state-note">부서장 검토가 끝났습니다. 관리자가 최종 승인과 이용 권한을 결정합니다.</p>' + publicPreview,
+        "보완 요청": '<p class="state-note"><strong>보완 사유</strong> ' + escapeText(account.revisionReason || "신청 정보와 희망 부서를 다시 확인해 주세요.") + '</p><div><button type="button" class="btn btn-wide" id="amend-application">신청 정보 수정·재제출</button></div>',
+        "거절": '<p class="state-note">가입 신청이 거절되었습니다. 소속 부서 관리자 또는 사내 계정 담당자에게 문의해 주세요.</p>',
+        "사용 중": '<p class="state-note">가입이 승인되었습니다.</p>',
+        "차단": '<p class="state-note">계정이 차단되었습니다. 사내 계정 담당자에게 문의해 주세요.</p>'
+      };
+      statusPanel.innerHTML = '<div class="row row-between"><h2>가입 신청 상태</h2>' + badge(applicationStatusLabel(account.status)) + '</div>' +
+        snapshot([["신청자",account.name],["희망 부서",account.requested]]) +
+        (statusDetails[account.status] || '');
+    }
+    function renderSignupDepartments() {
+      const select = get('#signup-form [name="department"]');
+      const current = select.value;
+      select.innerHTML = options(activeDepartmentOptions());
+      if (departments.get(current)) select.value = current;
+    }
+    authLinks.forEach(link => link.addEventListener("click", () => beginAuthMode(link.dataset.authMode)));
+    const firstLoginNotice = get("#first-login-notice");
+    const loginEmail = get("#login-email");
+    function openSession(role) {
+      sessionRole = role;
+      const landing = navGroups[sessionRole].links[0][0];
+      get(".brand").href = "#" + landing;
+      navigate(landing);
+    }
+    function finishLogin(email,role) {
+      const account = findAccount(email);
+      sessionName = account?.name ?? "이다온";
+      sessionDepartmentLead = account?.role === "DEPT_MANAGER";
+      selectedDepartmentReview = undefined;
+      sessionDepartment = account?.department ?? departmentNames[0];
+      note(".masthead .dept",sessionDepartment);
+      renderRecommendations();
+      suggestionToggle.hidden = !sessionDepartmentLead;
+      suggestionPanel.close();
+      suggestionHistoryDetails.open = false;
+      suggestionForm.reset();
+      note("#suggestion-notice","");
+      beginAuthMode("login",false);
+      workRoot.dispatchEvent(new CustomEvent("desk-session-start",{detail:email}));
+      openSession(role);
+    }
+    get("#logout").addEventListener("click",() => {
+      workRoot.dispatchEvent(new Event("desk-session-end"));
+      docId = "expense";
+      documentOrigin = documentTrigger = undefined;
+      lastAdminRoute = "accounts";
+      sessionRole = undefined;
+      sessionDepartmentLead = false;
+      suggestionToggle.hidden = true;
+      suggestionPanel.close();
+      sessionDepartment = undefined;
+      sessionName = undefined;
+      navRoot.replaceChildren();
+      beginAuthMode("login",false);
+      get(".brand").href = "#home";
+      history.replaceState(null,"",cleanHomeUrl());
+      show("auth");
+    });
+    loginEmail.addEventListener("input",() => {
+      firstLoginAccount = undefined;
+      firstLoginNotice.hidden = true;
+    });
+    get("#login-form").addEventListener("submit",event => {
+      event.preventDefault();
+      const enteredEmail = normalizeEmail(loginEmail.value);
+      const email = enteredEmail === "demo@example.com" ? "employee@example.com" : enteredEmail;
+      if (event.currentTarget.elements.password.value !== demoPassword) {
+        firstLoginAccount = undefined;
+        firstLoginNotice.hidden = true;
+        note("#auth-notice","비밀번호를 확인해 주세요.");
+        return;
+      }
+      const account = findAccount(email);
+      if (account?.status === "차단") {
+        note("#auth-notice","계정이 차단되었습니다. 사내 계정 담당자에게 문의해 주세요.");
+        return;
+      }
+      if (!account && email === "newhire@example.com") {
+        beginAuthMode("signup");
+        signupForm.elements.email.value = email;
+        return;
+      }
+      if (!account && !demoRoles.has(email)) {
+        note("#auth-notice","입력한 이메일을 확인해 주세요.");
+        return;
+      }
+      if (account && account.status !== "사용 중") {
+        revealApplication(account);
+        return;
+      }
+      if (account?.firstLogin) {
+        firstLoginAccount = account;
+        firstLoginNotice.hidden = false;
+        note("#auth-notice","");
+        get("#first-login-privacy-link").focus();
+        return;
+      }
+      const role = account ? (account.role === "ADMIN" ? "admin" : "staff") : demoRoles.get(email);
+      finishLogin(email,role);
+    });
+    get("#first-login-privacy-link").addEventListener("click",event => {
+      event.preventDefault();
+      const preview = get("#first-login-privacy");
+      preview.open = true;
+      preview.querySelector("summary").focus();
+    });
+    get("#first-login-continue").addEventListener("click",() => {
+      if (!firstLoginAccount || firstLoginAccount.status !== "사용 중") return;
+      const {email,role} = firstLoginAccount;
+      firstLoginAccount.firstLogin = false;
+      firstLoginAccount = undefined;
+      firstLoginNotice.hidden = true;
+      finishLogin(email.toLowerCase(),role === "ADMIN" ? "admin" : "staff");
+    });
+    verificationForm.addEventListener("submit",event => {
+      event.preventDefault();
+      if (sessionRole) return;
+      const {email,password} = verificationForm.elements;
+      const account = findAccount(normalizeEmail(email.value));
+      if (!account || password.value !== demoPassword) {
+        note("#application-notice","이메일과 비밀번호를 확인해 주세요.");
+        return;
+      }
+      revealApplication(account);
+    });
+    signupForm.addEventListener("submit",event => {
+      event.preventDefault();
+      if (sessionRole) return;
+      const input = new FormData(signupForm);
+      const name = String(input.get("displayName")).trim();
+      const department = input.get("department");
+      const email = normalizeEmail(String(input.get("email")));
+      if (!name || !departments.get(department)) {
+        note("#application-notice","이름과 사용 가능한 희망 부서를 입력해 주세요.");
+        return;
+      }
+      let account = findAccount(email);
+      const resubmission = email === verifiedApplicationEmail && account?.status === "보완 요청";
+      if (!resubmission && (account || demoRoles.has(email) || email === "demo@example.com")) {
+        note("#application-notice","이미 등록된 이메일입니다. 신청 상태를 확인해 주세요.");
+        return;
+      }
+      if (!account) {
+        account = {id:"signup-" + accounts.length,email,role:"NEW_HIRE"};
+        accounts.unshift(account);
+      }
+      Object.assign(account,{name,requested:department,department,employeeId:String(input.get("employeeId")).trim(),status:"1차 검토 대기"});
+      delete account.revisionReason;
+      delete account.revisionStage;
+      selectedAccount = account.id;
+      renderAccounts();
+      revealApplication(account,resubmission ? "수정한 신청을 다시 제출했어요." : "가입 신청을 제출했어요.");
+    });
+    statusPanel.addEventListener("click",event => {
+      if (event.target.id !== "amend-application") return;
+      const account = findAccount(verifiedApplicationEmail);
+      if (sessionRole || account?.status !== "보완 요청") return;
+      const {displayName,email,employeeId,department} = signupForm.elements;
+      displayName.value = account.name;
+      email.value = account.email;
+      email.readOnly = true;
+      employeeId.value = account.employeeId;
+      renderSignupDepartments();
+      department.value = departments.get(account.requested) ? account.requested : "";
+      note("#signup-submit","다시 제출");
+      note("#application-notice","");
+      showAuthMode("signup",false);
+      displayName.focus();
+    });
+
+    function visibleAccounts() {
+      if (sessionDepartmentLead) {
+        return accounts.filter(record => record.requested === sessionDepartment && record.status === "1차 검토 대기");
+      }
+      if (sessionRole === "admin") {
+        return accounts.filter(record => record.status !== "1차 검토 대기" && record.revisionStage !== 1);
+      }
+      return [];
+    }
+    function renderAccounts(message = "") {
+      const leadReview = sessionDepartmentLead;
+      const records = visibleAccounts();
+      const account = records.find(record => record.id === selectedAccount) || records[0];
+      selectedAccount = account?.id;
+      const pendingStatus = leadReview ? "1차 검토 대기" : "2차 승인 대기";
+      note("#account-heading",leadReview ? "가입 신청 검토" : "계정·권한 관리");
+      note("#account-description",leadReview ? "우리 부서의 가입 신청을 검토하고 관리자에게 전달합니다." : "부서장 검토를 마친 가입 신청을 승인하고 서비스 이용 권한을 지정합니다.");
+      note("#account-list-title",leadReview ? "우리 부서 가입 신청" : "계정과 신청");
+      note("#account-count",applicationStatusLabel(pendingStatus) + " " + records.filter(record => record.status === pendingStatus).length + "건");
+      get("#account-list").innerHTML = records.map(record => item("account",record.id,record.name,applicationStatusLabel(record.status),record.requested,selectedAccount)).join("") ||
+        '<p class="small">검토할 가입 신청이 없습니다.</p>';
+      const notice = '<p class="notice" aria-live="polite">' + escapeText(message) + '</p>';
+      const detail = get("#account-detail");
+      if (!account) {
+        detail.innerHTML = '<p class="small">신청이 들어오면 내용을 확인할 수 있습니다.</p>' + notice;
+        return;
+      }
+      const summary = '<div class="row row-between"><h2>' + escapeText(account.name) + '</h2>' + badge(applicationStatusLabel(account.status)) + '</div>' +
+        snapshot([["사내 이메일",account.email],["희망 부서",account.requested],["사번",account.employeeId || "미입력"]]);
+      const revisionInput = '<label>보완 요청 사유 <input name="revisionReason" maxlength="160" placeholder="보완 요청 시 입력"></label>';
+      if (leadReview) {
+        detail.innerHTML = summary + '<form class="form" data-account-action>' + revisionInput + '<div class="row">' +
+          button("forward","검토 완료","btn-primary") + button("amend","보완 요청") + '</div></form>' + notice;
+        return;
+      }
+      const isActive = account.status === "사용 중" || account.status === "차단";
+      const canReview = account.status === "2차 승인 대기";
+      const availableDepartments = departmentNames.filter(name => departments.get(name) || account.department === name);
+      detail.innerHTML = summary +
+        '<form class="form" data-account-action><label>부서 <select name="department">' + options(availableDepartments) + '</select></label>' +
+        '<label>직급 <select name="grade">' + options(grades) + '</select></label>' +
+        '<label><span class="service-access-heading"><span id="service-access-label">서비스 이용 권한</span>' +
+        '<span class="small" id="service-access-help">(이 계정으로 어떤 기능까지 쓸 수 있는지 정하는 설정입니다)</span></span>' +
+        '<select name="role" aria-labelledby="service-access-label" aria-describedby="service-access-help">' +
+        roles.map(([value,label]) => '<option value="' + value + '">' + label + '</option>').join("") + '</select></label>' +
+        (canReview ? revisionInput : '') +
+        '<div class="row">' +
+        (canReview ? button("approve","승인","btn-primary") + button("amend","보완 요청") + button("reject","거절","btn-danger") :
+          isActive ? button("save","권한 저장","btn-primary") + (account.status === "차단" ? button("enable","차단 해제") : button("block","계정 차단","btn-danger")) : '') +
+        '</div></form>' + notice;
+      const form = get("[data-account-action]");
+      form.elements.department.value = account.department;
+      form.elements.grade.value = account.grade || grades[0];
+      form.elements.role.value = account.role;
+      if (!canReview && !isActive) {
+        form.elements.department.disabled = true;
+        form.elements.grade.disabled = true;
+        form.elements.role.disabled = true;
+      }
+    }
+    get("#account-detail").addEventListener("submit",event => {
+      event.preventDefault();
+      const account = visibleAccounts().find(record => record.id === selectedAccount);
+      if (activeRoute !== "accounts" || !account) return;
+      const action = event.submitter?.value;
+      const actions = {
+        "1차 검토 대기":["forward","amend"],
+        "2차 승인 대기":["approve","amend","reject"],
+        "사용 중":["save","block"],
+        "차단":["save","enable"]
+      }[account.status];
+      if (!actions?.includes(action)) return;
+      const status = {forward:"2차 승인 대기",approve:"사용 중",amend:"보완 요청",reject:"거절",block:"차단",enable:"사용 중"}[action];
+      if (action === "approve" || action === "save") {
+        account.department = event.target.elements.department.value;
+        account.grade = event.target.elements.grade.value;
+        account.role = event.target.elements.role.value;
+      }
+      if (action === "amend") {
+        const reason = event.target.elements.revisionReason;
+        if (!reason.value.trim()) {
+          note("#account-detail .notice","보완 사유를 입력해 주세요.");
+          reason.focus();
+          return;
+        }
+        account.revisionReason = reason.value.trim();
+        account.revisionStage = sessionDepartmentLead ? 1 : 2;
+      }
+      if (status) account.status = status;
+      if (status || action === "save") {
+        renderAccounts(action === "save" ? "계정 정보를 저장했습니다." : "계정 상태를 ‘" + status + "’으로 변경했습니다.");
+      }
+    });
+
+    function renderReviewVersion(title,text,proposed = false) {
+      const paragraphs = text.trim().split(/\r?\n\s*\r?\n/).map(paragraph => {
+        const [first,...rest] = paragraph.split(/\r?\n/);
+        if (rest.length && /^(?:제\d+조(?:\s|$)|부칙$)/.test(first.trim())) {
+          return '<div><h4>' + escapeText(first) + '</h4><p>' + escapeText(rest.join("\n")) + '</p></div>';
+        }
+        return '<p>' + escapeText(paragraph) + '</p>';
+      }).join("");
+      return '<section class="review-version' + (proposed ? ' proposed' : '') + '"><h3>' + title +
+        '</h3><div class="review-copy">' + paragraphs + '</div></section>';
+    }
+    function reviewDocument(record) {
+      const hasCurrent = Boolean(record.before?.trim());
+      return '<div class="row row-between review-heading"><div><h2>' + escapeText(record.title) + '</h2><p class="small">' +
+        (hasCurrent ? "기존 문서 개정" : "신규 문서") + '</p></div>' + badge(record.status) + '</div>' +
+        snapshot([["검토 사유",record.reason],["시행일",record.date],["주관 부서",record.department],["열람 범위",record.access]]) +
+        '<div class="review-versions' + (hasCurrent ? ' is-comparison' : '') + '">' +
+        (hasCurrent ? renderReviewVersion("현행본",record.before) : '') +
+        renderReviewVersion(hasCurrent ? "변경본" : "제출된 초안",record.after,true) + '</div>' +
+        (record.rejectionReason ? '<p class="state-note"><strong>' +
+          (record.status === "수정 요청" ? "수정 요청 사유" : "반려 사유") +
+          '</strong> ' + escapeText(record.rejectionReason) + '</p>' : '');
+    }
+    function renderDepartmentReview(message = "") {
+      const own = sessionDepartmentLead ? reviews.filter(doc => doc.department === sessionDepartment) : [];
+      const pending = own.filter(doc => doc.status === "1차 검토 대기");
+      const history = own.filter(doc => doc.status !== "1차 검토 대기");
+      const record = own.find(doc => doc.id === selectedDepartmentReview) ?? pending[0] ?? history[0];
+      selectedDepartmentReview = record?.id;
+      const renderItem = doc => item("department-review",doc.id,doc.title,doc.status,doc.date,selectedDepartmentReview);
+      note("#department-review-count",pending.length + "건");
+      get("#department-review-list").innerHTML = pending.map(renderItem).join("") || '<p class="small">1차 검토 대기 문서가 없습니다.</p>';
+      get("#department-review-history").hidden = !history.length;
+      get("#department-review-history .item-list").innerHTML = history.map(renderItem).join("");
+      get("#department-review-detail").innerHTML = record ? reviewDocument(record) +
+        (record.status === "1차 검토 대기" ? '<form class="form">' +
+          '<label>수정 요청 사유 <input name="rejectionReason" maxlength="200" placeholder="수정을 요청할 때 입력해 주세요"></label>' +
+          '<div class="row">' + button("forward","1차 검토 완료","btn-primary") + button("revise","수정 요청") + '</div></form>' : '') +
+        '<p class="notice" aria-live="polite">' + escapeText(message) + '</p>' : '<p>검토할 문서를 선택하세요.</p>';
+    }
+    get("#department-review-detail").addEventListener("submit",event => {
+      event.preventDefault();
+      const record = reviews.find(doc => doc.id === selectedDepartmentReview && doc.department === sessionDepartment);
+      const action = event.submitter?.value;
+      if (!sessionDepartmentLead || activeRoute !== "department-review" || record?.status !== "1차 검토 대기" ||
+        !["forward","revise"].includes(action)) return;
+      if (action === "revise") {
+        const reason = event.target.elements.rejectionReason;
+        if (!reason.value.trim()) {
+          note("#department-review-detail .notice","수정 요청 사유를 입력해 주세요.");
+          reason.focus();
+          return;
+        }
+        record.rejectionReason = reason.value.trim();
+      }
+      record.status = action === "forward" ? "2차 검수 대기" : "수정 요청";
+      renderDepartmentReview(action === "forward" ? "관리자 2차 검수로 보냈어요." : "수정 요청을 보냈어요.");
+      get('[data-pick="department-review"][aria-pressed="true"]')?.focus();
+      if (record === draft) renderDraft();
+    });
+    function renderReview(message = "") {
+      const eligible = reviews.filter(doc => ["2차 검수 대기","반려","승인·발행"].includes(doc.status));
+      const pending = eligible.filter(doc => doc.status === "2차 검수 대기");
+      const record = eligible.find(doc => doc.id === selectedReview) ?? pending[0];
+      selectedReview = record?.id;
+      note("#review-count",pending.length + "건");
+      get("#review-list").innerHTML = pending.map(doc => item("review",doc.id,doc.title,doc.status,doc.reason + " · " + doc.date,selectedReview)).join("") || '<p class="small">2차 검수 대기 문서가 없습니다.</p>';
+      const rejected = draft?.status === "반려";
+      get("#review-rejected").hidden = !rejected;
+      get("#review-rejected .item-list").innerHTML = rejected
+        ? item("review",draft.id,draft.title,draft.status,draft.date,selectedReview)
+        : "";
+      const detail = get("#review-detail");
+      if (!record) {
+        detail.innerHTML = '<p>검수할 문서를 선택하세요.</p>';
+        return;
+      }
+      detail.innerHTML = reviewDocument(record) +
+        (record.status === "2차 검수 대기" ? '<form class="form" data-review-action>' +
+          '<label>반려 사유 <input name="rejectionReason" maxlength="200" placeholder="반려할 때 입력해 주세요"></label>' +
+          '<div class="row">' + button("publish","승인·발행","btn-primary") + button("reject","반려","btn-danger") + '</div></form>' : '') +
+        (record === draft && record.status === "반려" ? '<div><button class="btn" type="button" data-open-builder>초안 수정</button></div>' : '') +
+        '<p class="notice" aria-live="polite">' + escapeText(message) + '</p>';
+    }
+    get("#review-detail").addEventListener("submit",event => {
+      event.preventDefault();
+      const record = reviews.find(entry => entry.id === selectedReview);
+      const action = event.submitter?.value;
+      if (!canOpen("review") || activeRoute !== "review" || record?.status !== "2차 검수 대기" || !["publish","reject"].includes(action)) return;
+      if (action === "reject") {
+        const reason = event.target.elements.rejectionReason;
+        if (!reason.value.trim()) {
+          note("#review-detail .notice","반려 사유를 입력해 주세요.");
+          reason.focus();
+          return;
+        }
+        record.rejectionReason = reason.value.trim();
+      }
+      record.status = action === "publish" ? "승인·발행" : "반려";
+      renderReview("문서를 ‘" + record.status + "’ 상태로 변경했습니다.");
+      if (record === draft) note("#builder-notice", action === "publish" ? "초안이 검수에서 승인되었습니다." : "초안이 반려되었습니다. 본문을 수정해 다시 제출할 수 있습니다.");
+      renderDraft();
+    });
+    get("#review-detail").addEventListener("click",event => {
+      if (event.target.closest("[data-open-builder]")) navigate("writing");
+    });
+
+    function fillTemplate() {
+      const template = templates[get("#builder-template").value];
+      get("#builder-title").value = template.title;
+      get("#builder-rule").value = template.rule;
+    }
+    function renderDraft() {
+      const status = draft?.status || "작성 중";
+      const returned = ["수정 요청","반려"].includes(status);
+      const locked = ["1차 검토 대기","2차 검수 대기","승인·발행"].includes(status);
+      get("#builder-status").outerHTML = badge(status).replace("<span","<span id=\"builder-status\"");
+      get("#draft-body").readOnly = locked;
+      all("#builder-form input, #builder-form select, #builder-form button").forEach(control => { control.disabled = locked; });
+      get("#draft-submit").disabled = locked;
+      get("#draft-submit").textContent = returned ? "부서장 검토에 재제출" : "부서장 검토에 제출";
+      get("#draft-rejection").hidden = !returned || !draft.rejectionReason;
+      note("#draft-rejection strong",status === "수정 요청" ? "수정 요청 사유" : "반려 사유");
+      note("#draft-rejection span",draft?.rejectionReason ?? "");
+      get("#draft-review").hidden = !draft || ["1차 검토 대기","수정 요청"].includes(status);
+      get("#draft-new").hidden = status !== "승인·발행";
+    }
+    get("#builder-template").addEventListener("change",fillTemplate);
+    get("#builder-form").addEventListener("submit",event => {
+      event.preventDefault();
+      const template = templates[get("#builder-template").value];
+      const rule = get("#builder-rule").value.trim();
+      get("#draft-body").value = "제1조 목적\n이 규정은 " + template.subject + "에 필요한 기준과 절차를 정한다.\n\n제2조 적용 기준\n" + rule + ".\n\n부칙\n이 규정은 " + get("#builder-date").value + "부터 시행한다.";
+      note("#builder-notice","초안을 생성했습니다. 제출 전에 문구를 확인해 주세요.");
+    });
+    get("#draft-submit").addEventListener("click",() => {
+      if (!canOpen("writing") || activeRoute !== "writing" || (draft && !["반려","수정 요청"].includes(draft.status))) return;
+      const body = get("#draft-body").value.trim();
+      const title = get("#builder-title").value.trim();
+      const date = get("#builder-date").value;
+      if (!body || !title || !date) {
+        note("#builder-notice","문서 제목, 시행일, 초안 본문을 입력해 주세요.");
+        return;
+      }
+      const resubmission = Boolean(draft);
+      if (!draft) {
+        draft = {id:"draft-" + reviews.length,before:"",department:sessionDepartment,access:"전사",reason:"사규 초안 제출"};
+        reviews.unshift(draft);
+      }
+      Object.assign(draft,{title,date,after:body,status:"1차 검토 대기",reason:resubmission ? "수정한 사규 초안 재제출" : draft.reason});
+      delete draft.rejectionReason;
+      selectedReview = draft.id;
+      note("#builder-notice",resubmission ? "수정한 초안을 부서장 검토에 다시 제출했어요." : "초안을 부서장 검토에 제출했어요.");
+      renderReview();
+      renderDraft();
+    });
+    get("#draft-review").addEventListener("click",() => {
+      if (draft) selectedReview = draft.id;
+      renderReview();
+      navigate("review");
+    });
+    get("#draft-new").addEventListener("click",() => {
+      draft = null;
+      get("#draft-body").value = "";
+      fillTemplate();
+      note("#builder-notice","");
+      renderDraft();
+    });
+
+    get("#question-desk-home").addEventListener("desk-feedback-submit",event => {
+      const {query,source,type,reason} = event.detail;
+      if (!canOpen("home") || !["오답 신고","규정 개정 요청"].includes(type)) return;
+      const id = "fb-submitted-" + feedback.length;
+      feedback.unshift({id,type,title:query,body:reason,source,status:"처리 대기"});
+      selectedFeedback = id;
+      renderFeedback();
+    });
+    function renderFeedback(message = "") {
+      const visible = feedback.filter(record => feedbackFilter === "all" || ["처리 대기","검토 중"].includes(record.status));
+      const record = feedback.find(entry => entry.id === selectedFeedback);
+      all("[data-feedback-filter]").forEach(control => control.setAttribute("aria-pressed",String(control.dataset.feedbackFilter === feedbackFilter)));
+      get("#feedback-list").innerHTML = visible.map(entry => item("feedback",entry.id,entry.title,entry.status,entry.type,selectedFeedback)).join("") || '<p class="small">처리 대기 피드백이 없습니다.</p>';
+      get("#feedback-detail").innerHTML = record ? '<div class="row row-between"><h2>' + escapeText(record.title) + '</h2>' + badge(record.status) + '</div>' +
+        snapshot([["유형",record.type],["관련 문서",record.source]]) + '<p class="state-note">' + escapeText(record.body) + '</p>' +
+        (["처리 대기","검토 중"].includes(record.status) ? '<form class="row" data-feedback-action>' +
+          (record.status === "처리 대기" ? button("start","검토 시작","btn-primary") : '') + button("resolve","처리 완료") + button("dismiss","종결") + '</form>' : '') +
+        '<p class="notice" aria-live="polite">' + escapeText(message) + '</p>' : '<p>피드백을 선택하세요.</p>';
+    }
+    all("[data-feedback-filter]").forEach(control => control.addEventListener("click",() => {
+      feedbackFilter = control.dataset.feedbackFilter;
+      if (feedbackFilter === "open" && !feedback.some(record => record.id === selectedFeedback && ["처리 대기","검토 중"].includes(record.status))) {
+        selectedFeedback = feedback.find(record => ["처리 대기","검토 중"].includes(record.status))?.id;
+      }
+      renderFeedback();
+    }));
+    get("#feedback-detail").addEventListener("submit",event => {
+      event.preventDefault();
+      const record = feedback.find(entry => entry.id === selectedFeedback);
+      const value = {start:"검토 중",resolve:"처리 완료",dismiss:"종결"}[event.submitter?.value];
+      if (!record || !value) return;
+      record.status = value;
+      renderFeedback("피드백을 ‘" + value + "’ 상태로 변경했습니다.");
+    });
+
+    document.addEventListener("click",event => {
+      const control = event.target.closest("[data-pick]");
+      if (!control) return;
+      const {pick,id} = control.dataset;
+      if (pick === "account") { selectedAccount = id; renderAccounts(); }
+      if (pick === "review") { selectedReview = id; renderReview(); }
+      if (pick === "department-review") { selectedDepartmentReview = id; renderDepartmentReview(); }
+      if (pick === "feedback") { selectedFeedback = id; renderFeedback(); }
+      get('[data-pick="' + pick + '"][data-id="' + id + '"]')?.focus();
+    });
+
+    function renderRecommendations() {
+      const group = workRoot.querySelector(".desk-suggestions");
+      const heading = sessionDepartment + " 추천 질문";
+      group.setAttribute("aria-label",heading);
+      group.querySelector("p").textContent = heading;
+      const questions = recommendations.get(sessionDepartment);
+      for (const chip of recommendationButtons) {
+        const question = questions.get(chip.dataset.topic);
+        chip.textContent = question.label;
+        chip.dataset.question = question.question;
+      }
+    }
+    const suggestionToggle = get("#suggestion-toggle");
+    const suggestionPanel = get("#suggestion-panel");
+    const suggestionForm = get("#suggestion-form");
+    const suggestionHistoryDetails = get("#suggestion-history-details");
+    const suggestionList = get("#ojt-requests");
+    suggestionPanel.querySelector(".suggestion-close").addEventListener("click",() => suggestionPanel.close());
+    suggestionToggle.addEventListener("click",() => {
+      if (!sessionDepartmentLead || activeRoute !== "home" || suggestionPanel.open) return;
+      renderSuggestionForm();
+      suggestionPanel.showModal();
+    });
+    function renderSuggestionForm() {
+      const questions = recommendations.get(sessionDepartment);
+      const topic = suggestionForm.elements.topic;
+      const selected = topic.value;
+      topic.replaceChildren(...[...questions].map(([id,question]) => new Option(question.label,id)));
+      if (questions.has(selected)) topic.value = selected;
+      const requests = suggestionRequests.filter(request => request.department === sessionDepartment);
+      get("#suggestion-history").innerHTML = requests.map(request =>
+        '<div class="card"><div class="row row-between"><strong>' + escapeText(request.proposed) + '</strong>' +
+        badge(request.status) + '</div><span class="small">이전 문구 · ' + escapeText(request.current) + '</span></div>'
+      ).join("") || '<p class="small">아직 변경 요청이 없습니다.</p>';
+    }
+    suggestionForm.elements.topic.addEventListener("change",() => {
+      note("#suggestion-notice","");
+    });
+    suggestionForm.addEventListener("submit",event => {
+      event.preventDefault();
+      if (!sessionDepartmentLead || activeRoute !== "home" || !suggestionPanel.open) return;
+      const {topic,proposed} = suggestionForm.elements;
+      const current = recommendations.get(sessionDepartment).get(topic.value);
+      const next = proposed.value.trim();
+      if (!current || !next || next === current.label || next === current.question) {
+        note("#suggestion-notice","현재 질문과 다른 문구를 입력해 주세요.");
+        proposed.focus();
+        return;
+      }
+      if (suggestionRequests.some(request => request.department === sessionDepartment &&
+        request.topic === topic.value && request.status === "검토 대기")) {
+        note("#suggestion-notice","이미 검토 중인 요청이 있어요. 처리 결과를 확인해 주세요.");
+        return;
+      }
+      suggestionRequests.unshift({
+        id:"suggestion-" + (suggestionRequests.length + 1), department:sessionDepartment,
+        requester:sessionName,topic:topic.value,current:current.label,proposed:next,status:"검토 대기"
+      });
+      proposed.value = "";
+      renderSuggestionForm();
+      renderSuggestionRequests();
+      suggestionHistoryDetails.open = true;
+      note("#suggestion-notice","변경 요청을 제출했어요.");
+    });
+    function renderSuggestionRequests() {
+      const pending = suggestionRequests.filter(request => request.status === "검토 대기");
+      note("#ojt-count","검토 대기 " + pending.length + "건");
+      suggestionList.innerHTML = suggestionRequests.map(request =>
+        '<article class="card suggestion-request"><div class="row row-between"><strong>' +
+        escapeText(request.department + " · " + request.requester) + '</strong>' + badge(request.status) + '</div>' +
+        '<div class="compare"><div><h3>이전 문구</h3><p>' + escapeText(request.current) +
+        '</p></div><div><h3>변경 요청 문구</h3><p>' + escapeText(request.proposed) + '</p></div></div>' +
+        (request.status === "검토 대기" ? '<div class="row" data-suggestion-id="' + request.id + '">' +
+          '<button class="btn btn-primary" type="button" data-suggestion-action="승인">승인</button>' +
+          '<button class="btn" type="button" data-suggestion-action="반려">반려</button></div>' : '') +
+        '</article>'
+      ).join("") || '<p class="small">접수된 변경 요청이 없습니다.</p>';
+    }
+    suggestionList.addEventListener("click",event => {
+      const control = event.target.closest("[data-suggestion-action]");
+      if (!control || !canOpen("settings")) return;
+      const request = suggestionRequests.find(entry => entry.id === control.parentElement.dataset.suggestionId);
+      if (!request || request.status !== "검토 대기") return;
+      const action = control.dataset.suggestionAction;
+      if (action === "승인") {
+        recommendations.get(request.department).set(request.topic,{label:request.proposed,question:request.proposed});
+        renderRecommendations();
+      }
+      request.status = action;
+      renderSuggestionRequests();
+      note("#ojt-notice",action === "승인" ? request.department + " 직원 화면에 새 문구를 반영했어요." : "요청을 반려했어요.");
+      get("#ojt-heading").focus();
+    });
+    function renderSettings() {
+      get("#department-list").innerHTML = [...departments].map(([department,active]) =>
+        '<div class="setting-row"><strong>' + escapeText(department) + '</strong><label><input type="checkbox" data-department="' + escapeText(department) +
+        '" aria-label="' + escapeText(department) + ' 활성화"' + (active ? ' checked' : '') + '></label></div>').join("");
+      note("#current-pack","현재 사용 중 · " + currentPack);
+      renderSuggestionRequests();
+    }
+    get("#department-list").addEventListener("change",event => {
+      const department = event.target.dataset.department;
+      if (!department) return;
+      departments.set(department,event.target.checked);
+      renderSettings();
+      renderSignupDepartments();
+      renderAccounts();
+      get('[data-department="' + department + '"]').focus();
+      note("#settings-notice",department + "을(를) " + (departments.get(department) ? "활성화" : "비활성화") + "했습니다.");
+    });
+    get("#pack-form").addEventListener("submit",event => {
+      event.preventDefault();
+      currentPack = get("#pack-select").value;
+      renderSettings();
+      note("#settings-notice","현재 지식 패키지를 ‘" + currentPack + "’으로 설정했습니다.");
+    });
+
+    const checkForm = get("#document-check");
+    const checkResult = get("#document-check-result");
+    const checkDocuments = {
+      ...deskDocuments,
+      form:sourceCards.template,
+      benchmark:sourceCards.benchmark,
+      "restricted-travel":{title:"열람이 제한된 문서",restricted:true,keywords:"출장 출장비 정산"},
+      "index-pending":{title:"색인 대기 문서",indexed:false,keywords:"출장 출장비 정산"},
+      "missing-document":{title:"미등록 문서",registered:false,keywords:"출장 출장비 정산"}
+    };
+    for (const [id,doc] of Object.entries(checkDocuments)) {
+      checkForm.elements.document.add(new Option(doc.title,id));
+    }
+    checkForm.addEventListener("submit",event => {
+      event.preventDefault();
+      if (!canOpen("diagnostics")) return;
+      const input = checkForm.elements;
+      const doc = checkDocuments[input.document.value];
+      const query = input.query.value.trim();
+      if (!doc || !query) {
+        input.query.focus();
+        return;
+      }
+      const checks = documentSearchChecks(doc,query,input.own.checked,input.external.checked);
+      const registered = doc.registered !== false;
+      const checksSummary = [
+        ["문서 등록",registered ? "등록 완료" : "미등록 · 문서 등록 내역 확인"],
+        ["검색 색인",!registered ? "점검 대상 없음" : checks.indexed ? "색인 완료" : "색인 대기 · 색인 처리 상태 확인"],
+        ["열람 권한",checks.allowed ? "열람 가능" : "열람 제한 · 문서 공개 범위 확인"],
+        ["부서 필터",checks.scope ? "통과" : "제외 · 내 부서 필터 적용"],
+        ["외부 사례",checks.external ? "통과" : "제외 · 외부 사례 포함 옵션 꺼짐"],
+        ["검색어 일치",checks.keyword ? "일치" : "불일치 · 등록 키워드 또는 검색어 확인"]
+      ];
+      const included = Object.values(checks).every(Boolean);
+      checkResult.innerHTML = '<div class="row row-between"><h2>점검 결과</h2>' +
+        badge(included ? "표시 가능" : "검색에서 제외") + '</div><p>' + escapeText(doc.title) + '</p>' + snapshot(checksSummary);
+    });
+    get("#logout").addEventListener("click",() => {
+      checkForm.reset();
+      checkResult.innerHTML = '<h2>점검 결과</h2><p class="small">시안의 문서와 검색 조건을 기준으로 확인합니다.</p>';
+    });
+
+    (() => {
+      const chat = get("#work-chat");
+      const launcher = chat.querySelector(".work-chat-launcher");
+      const hint = chat.querySelector(".work-chat-hint");
+      const panel = chat.querySelector(".work-chat-panel");
+      const log = chat.querySelector(".work-chat-log");
+      const greeting = log.firstElementChild;
+      const form = chat.querySelector("form");
+      const input = form.querySelector("input");
+      const mascot = launcher.querySelector("img");
+      const closeMark = launcher.querySelector("span");
+      const simulateFailure = new URLSearchParams(location.search).get("qa") === "fail";
+
+      function setChatOpen(open) {
+        panel.hidden = !open;
+        launcher.setAttribute("aria-expanded",String(open));
+        launcher.setAttribute("aria-label",open ? "업무톡 채팅 닫기" : "업무톡 채팅 열기");
+        mascot.hidden = open;
+        closeMark.hidden = !open;
+        if (open) hint.hidden = true;
+      }
+
+      function appendMessage(message,user) {
+        const row = document.createElement("div");
+        row.className = user ? "work-chat-message is-user" : "work-chat-message";
+        if (!user) {
+          const avatar = mascot.cloneNode();
+          avatar.hidden = false;
+          avatar.alt = "업무톡";
+          row.append(avatar);
+        }
+        const bubble = document.createElement("p");
+        bubble.textContent = message;
+        row.append(bubble);
+        log.append(row);
+      }
+
+      function replyToChat(query) {
+        if (canOpen("home")) {
+          const topic = findDeskTopic(query);
+          const example = qaExamples[topic];
+          const source = deskDocuments[topic];
+          if (example && source && !source.restricted) {
+            const answer = simulateFailure ? "답변을 준비하지 못했어요. 확인한 원문을 보여드려요.\n" + source.excerpt : example.answer;
+            return answer + "\n출처 · " + example.document;
+          }
+          return "챗봇에서 답변을 찾지 못했어요. 업무 찾기에서 질문하거나 관련 문서를 검색해 주세요.";
+        }
+        return "문서가 검색에 나오지 않는 이유는 문서 점검 화면에서 확인할 수 있어요.";
+      }
+
+      launcher.addEventListener("click",() => {
+        const open = panel.hidden;
+        setChatOpen(open);
+        if (open) {
+          input.focus();
+          log.scrollTop = log.scrollHeight;
+        }
+      });
+      chat.addEventListener("keydown",event => {
+        if (event.key !== "Escape" || panel.hidden) return;
+        event.preventDefault();
+        setChatOpen(false);
+        launcher.focus();
+      });
+      form.addEventListener("submit",event => {
+        event.preventDefault();
+        const query = input.value.trim();
+        if (!sessionRole || !query) return;
+        appendMessage(query,true);
+        appendMessage(replyToChat(query),false);
+        form.reset();
+        log.scrollTop = log.scrollHeight;
+        input.focus();
+      });
+
+      function resetChat() {
+        form.reset();
+        log.replaceChildren(greeting);
+        setChatOpen(false);
+      }
+      workRoot.addEventListener("desk-session-start",resetChat);
+      workRoot.addEventListener("desk-session-end",resetChat);
+    })();
+
+    renderAccounts();
+    renderReview();
+    fillTemplate();
+    renderDraft();
+    renderFeedback();
+    renderSettings();
+    restoreRoute(false);
+  </script>
+</body>
+</html>
