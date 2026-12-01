@@ -206,8 +206,7 @@
     [data-nav-layout="role"] .nav-role-section .nav-trigger{position:relative}
     [data-nav-layout="role"] .nav-link[aria-current="page"],
     [data-nav-layout="role"] .nav-menu[data-current]>.nav-trigger{background:transparent}
-    [data-nav-layout="role"] .nav-link[aria-current="page"]::before,
-    [data-nav-layout="role"] .nav-menu[data-current]>.nav-trigger::before{content:"";position:absolute;inset:auto 8px 1px;height:3px;border-radius:3px;background:var(--coral)}
+    [data-nav-layout="role"] .nav-role-links .nav-link[aria-current="page"]::before{content:"";position:absolute;inset:auto 8px 1px;height:3px;border-radius:3px;background:var(--coral)}
     .nav-compact{display:none}
     @container (max-width:465px){
       .nav-role-links{display:none}
@@ -401,6 +400,7 @@
     .work-chat-compose{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px;background:var(--paper);border-top:1px solid var(--line)}
     .work-chat-compose input{min-width:0;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--cocoa);font-size:16px}
     .work-chat-compose button{display:grid;place-items:center;width:43px;min-height:43px;padding:0;border:1px solid var(--cocoa);border-radius:9px;background:var(--cocoa);color:white}
+    @media(max-width:690px){.work-chat-hint{display:none}}
   </style>
 </head>
 <body>
