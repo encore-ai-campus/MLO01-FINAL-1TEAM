@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sudo hostname db01
+sudo install -d -m 0700 /opt/database
+bash infra/database/tests/start-fixture.sh
+db() { docker exec -i --user postgres rag-postgres psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+db -d postgres <<'SQL'
+CREATE ROLE rag_app LOGIN;
+CREATE ROLE rag_pipeline LOGIN;
+CREATE ROLE rag_batch LOGIN;
+CREATE ROLE rag_monitor LOGIN;
+CREATE ROLE rag_admin LOGIN;
+CREATE DATABASE rag_dev;
+CREATE DATABASE rag_v21_ci;
+CREATE DATABASE rag_legacy_restore;
+SQL
+
+# rag_dev is disposable here. Production initialization of this name is blocked.
+db -d rag_dev <db/legacy/init-v1.12.sql
+db -d rag_dev <<'SQL'
+INSERT INTO documents(doc_id,title,doc_type,dept_owner,allowed_depts,updated_at)
+VALUES ('CI-PUBLIC','Fixture','official_policy','COMMON',ARRAY['PUBLIC'],'2026-11-01 09:00'),
+       ('CI-DEPT','Fixture','ojt_guide','HR',ARRAY['HR'],'2026-11-02 09:00');
+INSERT INTO document_versions(doc_id,version_tag,raw_markdown,content_hash)
+SELECT doc_id,'v1.0','synthetic CI body','fixture' FROM documents;
+INSERT INTO chunks(chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
+SELECT doc_id||'::c1',doc_id,version_id,1,'section','synthetic',to_tsvector('simple','synthetic'),
+       array_fill(0.25::real,ARRAY[1024])::halfvec FROM document_versions;
+UPDATE documents d SET current_version_id=v.version_id FROM document_versions v WHERE v.doc_id=d.doc_id;
+SQL
+sudo bash infra/database/deploy-schema.sh --check
+if sudo bash infra/database/deploy-schema.sh --apply rag_dev; then exit 1; fi
+fixture_backup=$(mktemp -d)
+docker exec --user postgres rag-postgres pg_dump -U postgres -Fc rag_dev >"$fixture_backup/legacy.dump"
+(cd "$fixture_backup" && sha256sum legacy.dump > legacy.sha256 && sha256sum -c legacy.sha256)
+db -d rag_legacy_restore -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' -c 'SELECT timescaledb_pre_restore()'
+docker exec -i --user postgres rag-postgres pg_restore -U postgres -d rag_legacy_restore \
+    --exit-on-error --single-transaction <"$fixture_backup/legacy.dump"
+db -d rag_legacy_restore -c 'SELECT timescaledb_post_restore()'
+test "$(db -d rag_legacy_restore -Atc 'SELECT count(*) FROM documents')" = 2
+
+# This applies schema, ACLs and assertions atomically and tests its own empty-db backup.
+sudo bash infra/database/deploy-schema.sh --check rag_v21_ci
+sudo bash infra/database/deploy-schema.sh --apply rag_v21_ci
+db -d rag_v21_ci <infra/database/tests/rehearse-migration.sql
+test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM document')" = 0
+test "$(db -d rag_dev -Atc 'SELECT count(*) FROM documents')" = 2
+echo 'PASS: backup checksum, restore, representative v1.12 to v2.1 mapping and rollback'
+
+db -d rag_v21_ci <<'SQL'
+SET ROLE rag_pipeline;
+INSERT INTO document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash)
+VALUES ('fixture','benchmark','fixture/sample','test');
+INSERT INTO auth_audit_log(action) VALUES ('doc_upload');
+UPDATE document_ingest_queue SET process_status='processing' WHERE doc_lineage_key='fixture';
+RESET ROLE;
+SET ROLE rag_app;
+SELECT process_status FROM document_ingest_queue WHERE doc_lineage_key='fixture';
+INSERT INTO auth_audit_log(action) VALUES ('doc_view');
+RESET ROLE;
+SET ROLE rag_batch;
+SELECT count(*) FROM document_ingest_queue;
+VACUUM (ANALYZE) document_ingest_queue;
+RESET ROLE;
+SQL
+deny() {
+    local role=$1 statement=$2
+    if db -d rag_v21_ci -v VERBOSITY=verbose -c "SET ROLE $role; $statement" >"$fixture_backup/deny.log" 2>&1; then
+        echo "Unexpected permission for $role" >&2; exit 1
+    fi
+    grep -q '42501' "$fixture_backup/deny.log"
+}
+deny rag_pipeline "INSERT INTO auth_audit_log(action) VALUES ('login')"
+deny rag_pipeline "UPDATE document SET dept_owner='COMMON'"
+deny rag_pipeline 'DELETE FROM chunk'
+deny rag_pipeline 'SELECT password_hash FROM user_account'
+deny rag_app "INSERT INTO document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash) VALUES ('x','benchmark','x','x')"
+deny rag_app "INSERT INTO auth_audit_log(action) VALUES ('doc_upload')"
+deny rag_batch 'DELETE FROM document'
+deny rag_batch 'TRUNCATE document_ingest_queue'
+test "$(db -d rag_v21_ci -Atc "SELECT string_agg(action,',' ORDER BY action) FROM auth_audit_log")" = 'doc_upload,doc_view'
+echo 'PASS: service-role allow/deny and audit action policy'

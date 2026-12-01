@@ -1,81 +1,46 @@
-# Database Infrastructure
+# DB 스키마 v2.1
 
-## Components
+관련 작업은 [기획 이슈 #67](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/67)과 [전환 이슈 #74](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/74)에서 추적한다.
 
-- PostgreSQL 17.12
-- pgvector 0.8.7
-- pg_textsearch 1.5.1
-- Docker Compose
-- Timezone: Asia/Seoul
+## 원본과 배포용 파일
 
-## Deployment
+| 파일 | SHA-256 |
+| --- | --- |
+| 전달받은 init_v2.1.sql 원본 | `246f9828945b0c8da742631ec63fd708d4eb01079a9134b218cc587cd650cd0a` |
+| db/init.sql | `79ec7365a34dace6795692218517ac00ac67d45baca29f273c4fa89268db45ac` |
+| db/legacy/init-v1.12.sql | `661b0b2f8af5c9c05eab0ebe5311dea02a5b2dda78f7ccf690a46064fd10e1f1` |
 
-- Target server: DB01
-- Deployment directory: /opt/database
-- Database: rag_dev
-- Container: rag-postgres
-- Persistent volume: rag-postgres-data
+배포용 SQL은 15차 공식 회신 기준 DDL과 서버 초기화에 필요한 기본 데이터를 보존한다. 시연 계정 14개, 해당 감사 로그 시드 및 계정 관련 주석을 제거하고 LF로 정규화했다. 기존 v1.12 파일은 복구 비교와 APP CI의 기존 이미지 검증에 사용한다. 운영 백업은 별도 보안 경로에 보관한다.
 
-## Database accounts
+`document.doc_type=benchmark_reference`는 문서 유형을, `document.knowledge_pack=benchmark`는 검색 팩을, `document_ingest_queue.source_type=benchmark`는 적재 출처를 나타낸다. builder는 별도 큐 출처이며 원문 헤더에서 문서 유형을 결정한다. 회신이 규정한 감사 액션은 원본 DDL의 varchar 형식에서 강제되지 않으므로 스키마 적용과 같은 트랜잭션에서 서비스용 트리거를 설치한다.
 
-- postgres: Local administration
-- rag_app: Application service
-- rag_pipeline: Data pipeline
-- rag_admin: Management workstation
-- rag_monitor: PostgreSQL metrics collection
+## 서비스 권한
 
-## Security
+| 계정 | 신규 스키마 권한 |
+| --- | --- |
+| `rag_app` | API 데이터 조회, 사용자·문서 일부 열 변경, 감사 및 피드백 작성. 큐 읽기 전용. 사용자 비밀번호 필드는 조회에서 제외한다. |
+| `rag_pipeline` | 문서, 버전, 청크, 관계 및 큐의 적재와 지정된 갱신. 부서 소유자 변경 금지. 감사 로그는 정합성 점검용 조회 및 `doc_upload` 작성만 허용한다. |
+| `rag_batch` | 관리 대상 테이블 및 파티션의 조회와 PostgreSQL 17 `MAINTAIN`. 아카이빙 완료 증거와 삭제 범위가 승인되기 전까지 행 삭제 및 파티션 분리 권한을 부여하지 않는다. |
+| `rag_admin`, `rag_monitor` | 기존 역할 속성, 멤버십 및 운영 DB 권한 유지. 신규 DB의 실제 접근은 전환 전 별도로 확인한다. |
 
-- Store actual IP addresses and credentials locally.
-- Never commit the actual .env file.
-- Configure the firewall before publishing the database port.
-- Render and validate pg_hba.conf.template before applying it.
-- Do not remove or reset the existing database volume.
-- Configure TLS before handling sensitive data.
+서비스 롤에 관리자 속성, 소유권, 다른 역할과의 멤버십을 허용하지 않는다. PUBLIC의 관리 대상 테이블 권한과 public 스키마의 CREATE 권한을 제거한다. 감사 로그는 애플리케이션의 역할별 액션을 강제하며, 파티션 직접 쓰기는 허용하지 않는다. 로그인·승인 필드의 쓰기 주체와 배치의 WORM 보관 증명 및 삭제 범위는 통합 전 확정해야 한다.
 
-## Current scope
+## DB01 읽기 전용 점검과 격리 리허설
 
-Container provisioning, role creation, firewall migration, existing-schema
-migration and TLS configuration are separate tasks.
+DB01의 배포 경로는 `/opt/database`, 컨테이너는 `rag-postgres`다. 관리자 권한이 허용되면 원본과 대상 DB를 분리한 상태로 진행한다.
 
-## Initialize an empty application schema on DB01
+DB 컨테이너의 기본 구성은 `compose.yml`, `init-extensions.sql`, `pg_hba.conf.template`에서 관리한다. `.env.example`을 참고해 실제 설정과 인증정보는 서버의 보호된 로컬 파일에 보관한다. 방화벽, HBA, TLS, 컨테이너 볼륨 또는 계정 설정 변경은 이번 전환 작업에 포함하지 않는다.
 
-`deploy-schema.sh` uses the reviewed `db/init.sql` v1.12 and the pinned image
-from `compose.yml`. Run it from a trusted Linux checkout on DB01. It requires
-the running `rag-postgres` container, existing login roles, and local socket
-authentication for PostgreSQL administration inside the container. Each
-invocation uses one host `sudo` invocation.
+1. 신뢰된 Linux 체크아웃에서 `sudo bash infra/database/deploy-schema.sh --check`로 버전, 확장, HBA 파싱 상태, 접속 수, 기존 테이블 개수와 역할 정보를 확인한다. 서비스 연결을 강제로 끊지 않는다.
+2. 별도 승인 아래 기존 `rag_dev`의 읽기 전용 일관 스냅샷을 `pg_dump -Fc`로 생성한다. 운영 역할 속성·멤버십·ACL과 확장 버전은 비밀번호를 제외하여 별도 기록한다. 개인 경로에서 `sha256sum`과 `sha256sum -c`를 실행한다.
+3. 동일 이미지와 preload 설정의 격리 클러스터에서 새 복구 DB를 만든다. TimescaleDB 설치 후 `timescaledb_pre_restore()` → `pg_restore --exit-on-error` → `timescaledb_post_restore()` 순으로 복구한다. 구조, 행 수, 주요 데이터 해시와 ACL을 원본 스냅샷과 비교한다. 장애 시에도 복구 상태를 종료한다.
+4. 별도 격리 데이터베이스 `rag_v21_<식별자>`를 빈 상태로 준비하고 기존 관리자 정책에 따라 검증용 역할을 구성한다. `sudo bash infra/database/deploy-schema.sh --check rag_v21_<식별자>`와 `--apply rag_v21_<식별자>`를 실행한다. 스크립트는 그 DB의 백업과 체크섬을 보존하고 복원 시험 후 DDL, 권한, 검증 SQL을 한 트랜잭션에 적용한다. `rag_dev` 대상 적용은 차단한다.
+5. Database CI는 합성 v1.12 데이터를 사용해 체크섬, 복구, 문서·버전·청크 및 벡터 이관, 롤백, 서비스 역할 허용·거부를 리허설한다. 현장 데이터 전체 변환 검증은 별도 수행한다. 기존 ACL의 대상 구분, 계정 이관, 감사·피드백 보존, 온톨로지 충돌, 누락·중복 검사는 전체 이관 범위에 포함한다.
 
-1. Reserve a maintenance window. Keep APP01 and PIPE01 workloads that access
-   `rag_dev` paused. Run `sudo bash infra/database/deploy-schema.sh --check` to
-   inspect versions, roles, HBA syntax, and connection counts by role and state.
-   Existing application objects require a separate migration. Other client
-   sessions, including idle ones, block deployment.
-2. If `rag_monitor` appears, identify the actual PostgreSQL Exporter supervisor
-   on its host and record whether it is running. The repository's MON01
-   inventory leaves the exporter target unset, so verify the deployed endpoint
-   and unit or Compose service name. If it was running, pause only that exporter
-   with its normal service stop command (`systemctl stop <verified-unit>` or
-   `docker compose stop <verified-service>` from its project). Wait for its DB
-   sessions to close naturally and rerun the read-only check. Pausing Prometheus
-   scrapes alone does not guarantee that pooled database sessions close. If a
-   session remains, hold deployment and identify its owning service.
-3. Run `sudo bash infra/database/deploy-schema.sh --apply` when the maintenance
-   window is ready. The command rechecks the target, backs up `rag_dev` into a
-   private directory under `/opt/database`, verifies the checksum and restores
-   to a temporary DB. It then applies the schema and checked grants for
-   `rag_app` and `rag_pipeline` atomically. Existing `rag_admin` and `rag_monitor`
-   grants are retained.
-4. After success **or failure**, start any previously running exporter that was
-   stopped in step 2 (`systemctl start <verified-unit>` or
-   `docker compose start <verified-service>`). Confirm service status and
-   `pg_up 1` at the configured metrics endpoint. If registered in Prometheus,
-   verify its next scrape is healthy. Resume application clients only after
-   resolving the deployment outcome.
+## 전환과 복구
 
-Before commit, schema and grant failures roll back together. If a connection
-drops at commit or the post-commit check fails, keep writers paused, inspect the
-target read-only, and retain `rag_dev.dump`, its checksum, and the phase logs.
-For recovery after commit, restore the verified dump into a separate database,
-validate it, then arrange an explicit recovery cutover. The script never
-overwrites `rag_dev` during recovery.
+기존 APP01 이미지는 v1.12 복수형 테이블을 사용한다. 새 DB로 연결을 바꾸기 전에 백엔드 PR의 병합 순서와 신규 이미지의 권한별 통합 테스트를 확인한다. 종속 스택은 #55 → #58 → #60 → #62 → #64 → #66 → #68 → #70 → #72 순으로 검토한다. 호환되는 백엔드와 v2.1 스키마의 후보를 같은 CI에서 확인한다.
+
+승인 후 전환 시점에는 작성 클라이언트를 정상적으로 멈추고 최종 스냅샷과 증분 이관 결과를 검증한다. 기존 DB와 이전 이미지 digest를 보존한 채 검증된 새 DB와 이미지의 연결 설정을 전환한다. 승인된 API, 적재 및 모니터링 검증을 통과한 뒤 쓰기를 재개한다.
+
+전환 실패 시 기존 DB와 이미지로 되돌린다. 새 DB에서 이미 쓰기가 발생했다면 재개 전에 해당 변경분을 별도로 보존하고 재처리 또는 역이관 범위를 승인받는다. 커밋 결과가 불명확하면 쓰기를 멈춘 채 DB 상태를 읽기 전용으로 확인하고 백업과 단계별 로그를 보존한다.

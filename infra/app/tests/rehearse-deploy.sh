@@ -27,7 +27,7 @@ for attempt in $(seq 1 60); do
     sleep 2
 done
 db() { docker exec -i --user postgres rag-cd-db psql -X -U postgres -d rag_dev -v ON_ERROR_STOP=1 "$@"; }
-db < db/init.sql
+db < db/legacy/init-v1.12.sql
 db -c "CREATE ROLE rag_app LOGIN PASSWORD 'throwaway-fixture'" \
    -c 'GRANT SELECT ON departments, ontology_concepts, documents, document_versions, chunks TO rag_app'
 "${compose[@]}" up -d --no-build --pull never rag-api
