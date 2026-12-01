@@ -93,6 +93,7 @@ jobs:
           BACKEND_SHA: ${{ matrix.backend.sha }}
           RAG_TEST_DATABASE_URL: postgresql://postgres:isolated-fixture@127.0.0.1:54329/postgres
           RAG_INIT_SQL: ${{ github.workspace }}/db/init.sql
+          RAG_ROLE_SQL: ${{ github.workspace }}/infra/database/schema-v2.1-roles.sql
         run: |
           git fetch --no-tags origin "$BACKEND_SHA"
           git worktree add --detach "$RUNNER_TEMP/backend" FETCH_HEAD
@@ -100,3 +101,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
           pip install -r requirements.txt
           pytest -q tests/integration -ra
+          if [[ "${{ matrix.backend.pr }}" == 72 ]]; then
+            PYTHONPATH="$PWD/apps:$PWD/tests" python "$GITHUB_WORKSPACE/infra/database/tests/verify-backend-service-logins.py"
+          fi
