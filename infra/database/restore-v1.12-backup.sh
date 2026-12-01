@@ -78,7 +78,7 @@ psql_scratch() { run psql -Xw -v ON_ERROR_STOP=1 -U postgres -d rag_legacy_resto
 timescale=false
 if grep -Eq ' EXTENSION - timescaledb[[:space:]]*$' "$report/archive.list"; then
     timescale=true
-    psql_scratch -c 'CREATE EXTENSION timescaledb' -c 'SELECT timescaledb_pre_restore()' >>"$log" 2>&1
+    psql_scratch -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' -c 'SELECT timescaledb_pre_restore()' >>"$log" 2>&1
 fi
 run pg_restore -w -U postgres --exit-on-error --single-transaction --no-owner --no-privileges \
     -d rag_legacy_restore <"$archive" >>"$log" 2>&1

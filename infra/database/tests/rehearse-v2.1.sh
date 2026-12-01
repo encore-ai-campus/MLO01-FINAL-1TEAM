@@ -62,7 +62,7 @@ grep -Fxq 'feedback_entries_with_unknown_chunks|0' "$fixture_backup/source-profi
 echo 'PASS: aggregate migration profile is restricted to the restored database'
 
 # Exercise the same operator tool with the DB01-style bundle on this runner.
-db -d rag_dev -c 'CREATE EXTENSION timescaledb'
+db -d rag_dev -c 'CREATE EXTENSION IF NOT EXISTS timescaledb'
 sudo bash <<'BASH'
 set -euo pipefail
 umask 077
