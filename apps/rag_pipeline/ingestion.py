@@ -21,7 +21,7 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.errors import ApiError
 from rag_shared.processing import read_source
 from rag_shared.source_check import validate_source
-from rag_shared.version_header import FRONTMATTER, parse_source
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
 
 # 본문 크기 상한(파일 + 화면 입력). 받는 도중에 끊고 413. 라우트를 정의할 때 정해져 상수(서버의 본문 상한과 같은 방식).
 # ponytail: 2MiB 는 정제본 가장 큰 문서(수십 KiB)의 넉넉한 배수. 약속서 03E 6절 "파일 크기 상한"이 정해지면 그 값으로
@@ -110,11 +110,19 @@ def _form_meta(form) -> dict[str, Any]:
             value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
         else:
             value = str(form.get(key) or "").strip()
-            if key == "source_tier" and value.isdigit():
+            if key == "source_tier" and INT_TEXT.fullmatch(value):  # `isdigit` 은 "²" 도 참이라 int 가 ValueError(머리말 읽기와 같은 판정)
                 value = int(value)
         if value not in ("", []):
             meta[key] = value
     return meta
+
+
+def _parse(text: str) -> dict[str, Any]:
+    """`parse_source` 의 ValueError 를 `read_source` 와 같이 422 `DATA:FRONTMATTER_PARSE` 로."""
+    try:
+        return parse_source(text)[0]
+    except ValueError:
+        raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
 def _with_header(text: str, form) -> tuple[str, dict[str, Any]]:
@@ -131,13 +139,13 @@ def _with_header(text: str, form) -> tuple[str, dict[str, Any]]:
         given = {k: v for k, v in given.items() if k == "effective_to"}
         if not given:
             return text, {}
-        current = parse_source(text)[0].get("effective_to")
+        current = _parse(text).get("effective_to")
         if current not in ("", None, given["effective_to"]):
             raise _invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
         text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
     else:
         text = "---\n" + "\n".join(_line(k, v) for k, v in given.items()) + "\n---\n" + text
-    parsed = parse_source(text)[0]
+    parsed = _parse(text)
     if bad := [k for k, v in given.items() if parsed.get(k) != v]:
         raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
     return text, given

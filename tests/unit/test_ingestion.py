@@ -146,6 +146,11 @@ def test_new_version_of_an_existing_document(app):
     ({"text": DOC.replace("knowledge_pack: it_service", "knowledge_pack: [it_service, base]")}, ["DATA:INVALID_VALUE:knowledge_pack"]),
     ({"text": DOC.replace("dept_owner: FIN", "dept_owner: [FIN, HR]")}, ["DATA:INVALID_VALUE:dept_owner"]),
     ({"text": DOC.replace("dept_owner: FIN\n", "dept_owner: FIN\nsource_url: http://[::1\n")}, ["DATA:INVALID_VALUE:source_url"]),
+    # 숫자 읽기(`isdigit` 은 "²" 도 참, int 는 아주 긴 숫자를 거절)가 500 이던 화면 입력 경로
+    ({"text": DOC.replace("source_tier: 1", "source_tier: ²"), "effective_to": "2027-01-01"}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "source_tier": "²"}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "source_tier": "9" * 5000}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "title": "제목\nchapter_id: ²\n끝"}, ["DATA:INVALID_VALUE:title"]),  # 줄바꿈으로 키를 끼움
 ])
 def test_rejected_input(app, kw, expect):
     res = upload(app, **kw)
@@ -264,3 +269,13 @@ def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(ap
     next(iter(app.state.intake.jobs.values())).status = "failed"  # 앞의 접수가 끝나면(실패) 다시 올릴 수 있음
     act_as(app, who("DEPT_MANAGER", "FIN"))
     assert upload(app, text, stored=[]).status_code == 202
+
+
+def test_a_header_read_error_after_the_form_is_applied_is_422_not_500(app, monkeypatch):
+    """머리말을 쓰거나 고친 뒤 다시 읽다 ValueError 가 나도(지금은 닿는 입력이 없지만) 500 이 아니라 `DATA:FRONTMATTER_PARSE` 422."""
+    def broken(text):
+        raise ValueError("x")
+    monkeypatch.setattr(ingestion, "parse_source", broken)
+    for kw in ({"text": DOC, "effective_to": "2027-01-01"}, {"text": "본문\n", **FORM}):
+        res = upload(app, **kw)
+        assert res.status_code == 422 and issues(res) == ["DATA:FRONTMATTER_PARSE"], res.text
