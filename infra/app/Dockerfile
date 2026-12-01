@@ -10,8 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# The Dockerfile-specific allowlist includes rag_api and, when present, ui.
-# Copy the existing parent so an API-only checkout does not require apps/ui.
+# Keep optional UI and shared library paths compatible with API-only checkouts.
 COPY apps ./apps
 
 RUN useradd --create-home --uid 10001 appuser
