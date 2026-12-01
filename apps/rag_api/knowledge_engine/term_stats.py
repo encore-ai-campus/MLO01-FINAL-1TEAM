@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from datetime import date
 
-from rag_api.shared.current_version import today_kst
+from rag_shared.current_version import today_kst
 
 # 팩·열람과 관계없이 현행 청크 전체(BM25 통계와 같음). 응답에 내지 않고 판정에만 씀.
 # 한 문장이라 N 과 df 가 같은 스냅샷. 단어가 하나도 없어도 N 을 받도록 청크 수 쪽에 LEFT JOIN
@@ -15,12 +15,12 @@ from rag_api.shared.current_version import today_kst
 TERM_STATS_SQL = """
 SELECT n.total, s.word, s.ndoc
 FROM (SELECT count(*) AS total
-      FROM chunks c JOIN documents d ON d.current_version_id = c.version_id
-                    JOIN document_versions v ON v.version_id = c.version_id
+      FROM chunk c JOIN document d ON d.current_version_id = c.version_id
+                    JOIN document_version v ON v.version_id = c.version_id
       WHERE v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= '{today}'::date)) n
 LEFT JOIN ts_stat($$
-      SELECT c.tsv FROM chunks c JOIN documents d ON d.current_version_id = c.version_id
-                                 JOIN document_versions v ON v.version_id = c.version_id
+      SELECT c.tsv FROM chunk c JOIN document d ON d.current_version_id = c.version_id
+                                 JOIN document_version v ON v.version_id = c.version_id
       WHERE v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= '{today}'::date)$$) s ON TRUE
 """
 

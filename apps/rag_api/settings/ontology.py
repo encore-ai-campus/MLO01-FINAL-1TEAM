@@ -5,12 +5,15 @@ Kiwi 사용자 사전에는 팩과 관계없이 모든 개념을 넣습니다(�
 """
 from dataclasses import dataclass
 
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
-FINGERPRINT_SQL = "SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concepts"
-CONCEPTS_SQL = """
+# 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음).
+# ponytail: 지문은 판·개수라 회수 하나와 승인 하나가 같은 주기에 겹치면 못 알아챔. 사전 관리 API 를 만들 때 변경 시각으로
+LIVE = "WHERE status = 'approved' AND is_active"
+FINGERPRINT_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concept {LIVE}"
+CONCEPTS_SQL = f"""
 SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner
-FROM ontology_concepts ORDER BY concept_id
+FROM ontology_concept {LIVE} ORDER BY concept_id
 """
 
 

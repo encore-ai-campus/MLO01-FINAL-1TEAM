@@ -4,7 +4,7 @@
 """
 from datetime import date, datetime, timedelta, timezone
 
-from rag_api.shared.sql import Sql
+from rag_shared.sql import Sql
 
 # 한국은 1988년 이후 서머타임 없음. "오늘"은 서버 시간대와 관계없이 한국 날짜(검색 API 계획 6절)
 KST = timezone(timedelta(hours=9))

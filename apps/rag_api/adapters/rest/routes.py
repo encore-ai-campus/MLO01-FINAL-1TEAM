@@ -41,10 +41,10 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
 
 @router.get("/documents/{doc_id}")
 async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=64)],
-                       version_tag: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
+                       doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
                        chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
     s = request.app.state
     response.headers["Cache-Control"] = "private, no-store"
-    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, version_tag, chunk_id, ctx, trace_id(request),
+    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, trace_id(request),
                                 ip=client_ip(request))

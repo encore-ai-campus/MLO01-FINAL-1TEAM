@@ -17,8 +17,8 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.version_header import split_header
+from rag_shared.current_version import today_kst
+from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
 HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 봄(닫힘)
@@ -26,40 +26,40 @@ HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(�
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
 SELECT d.title, d.doc_type, d.source_tier, d.dept_owner,
-       lv.version_id, lv.version_tag, lv.effective_from, lv.effective_to,
+       lv.version_id, lv.doc_version, lv.effective_from, lv.effective_to,
        d.last_verified_at, v.created_at AS current_created_at,
        lv.version_id = d.current_version_id AS is_current, left(lv.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {where} AND d.doc_id = {doc_id}
-ORDER BY is_current DESC, lv.effective_from DESC, lv.version_tag DESC
+ORDER BY is_current DESC, lv.effective_from DESC, lv.doc_version DESC
 """
 
 # 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
 VERIFY_SQL = """
 SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
 BODY_SQL = """
 SELECT lv.raw_markdown, c.chunk_id, c.section_path, c.content
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
-                 LEFT JOIN chunks c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
+                 LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
 # 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서만. 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외)
 DENIED_SQL = """
 SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN departments dep ON dep.dept_code = d.dept_owner
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN department dep ON dep.dept_code = d.dept_owner
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
-CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{version_tag}::cNNN(약속서 00 5절)
+CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
 
 
 _pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
@@ -78,7 +78,7 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> Non
         if loop not in _slots:
             _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
         async with _slots[loop]:
-            await audit.try_record(pool, trace_id, "ACL_DENIED", actor, None, detail, ip)
+            await audit.try_record(pool, trace_id, "acl_denied", actor, None, detail, ip)
     task = loop.create_task(write())
     _pending.add(task)
     task.add_done_callback(_pending.discard)
@@ -112,10 +112,10 @@ def not_found() -> ApiError:
 
 
 def parse_chunk_id(chunk_id: str) -> tuple[str, str]:
-    """(doc_id, version_tag). 모양이 틀리면 422."""
+    """(doc_id, doc_version). 모양이 틀리면 422."""
     m = CHUNK_ID.fullmatch(chunk_id)
     if not m:
-        raise ApiError(422, "VALIDATION_FAILED", "chunk_id: {doc_id}::{version_tag}::cNNN 모양이어야 합니다.")
+        raise ApiError(422, "VALIDATION_FAILED", "chunk_id: {doc_id}::{doc_version}::cNNN 모양이어야 합니다.")
     return m[1], m[2]
 
 
@@ -164,16 +164,16 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
     raise not_found()
 
 
-async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules: Rules, doc_id: str, version_tag: str | None,
+async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None,
                chunk_id: str | None, ctx: AuthContext, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
         chunk_doc, chunk_tag = parse_chunk_id(chunk_id)
         if chunk_doc != doc_id:
             raise ApiError(422, "VALIDATION_FAILED", "chunk_id: 경로의 doc_id 와 다른 문서의 조각입니다.")
-        if version_tag is not None and version_tag != chunk_tag:
-            raise ApiError(422, "VALIDATION_FAILED", "chunk_id: version_tag 와 다른 판의 조각입니다.")
-        version_tag = chunk_tag
+        if doc_version is not None and doc_version != chunk_tag:
+            raise ApiError(422, "VALIDATION_FAILED", "chunk_id: doc_version 과 다른 버전의 청크입니다.")
+        doc_version = chunk_tag
 
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     where = acl_predicate(ctx, active_packs(ctx, True), today)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
@@ -184,11 +184,11 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
 
     depts = visible_set(ctx)
     openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts)]  # 문서 문 + 이전 버전 머리말
-    wanted = next((r for r in rows if (r["is_current"] if version_tag is None else r["version_tag"] == version_tag)), None)
+    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "version_tag": wanted["version_tag"], "trace_id": trace_id}, ip)
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -218,9 +218,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     return DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
-        version_id=wanted["version_id"], version_tag=wanted["version_tag"], effective_from=wanted["effective_from"],
+        version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
         effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
         body=body, location=location,
-        versions=[VersionItem(version_id=r["version_id"], version_tag=r["version_tag"], effective_from=r["effective_from"],
+        versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)

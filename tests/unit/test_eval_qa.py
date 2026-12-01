@@ -8,7 +8,7 @@ import yaml
 from eval_qa import REPO, ask, code_files, inspect, judge, outside_repo, overlap, summarize
 from eval_retrieval import load_meta, visible
 
-from rag_api.shared.tokenize import load_dictionary, tokenize_ko
+from rag_shared.tokenize import load_dictionary, tokenize_ko
 
 
 @pytest.fixture(autouse=True, scope="module")

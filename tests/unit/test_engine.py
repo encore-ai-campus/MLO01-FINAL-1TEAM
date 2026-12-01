@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import time
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 CONCEPTS = (
     Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base"),
@@ -38,7 +39,7 @@ def dictionary():
 
 def row(chunk_id, doc_id="D1", tier=1, lexemes=("지결",), **score):
     return {"chunk_id": chunk_id, "section_path": "제1조", "content": "본문", "lexemes": list(lexemes), "doc_id": doc_id,
-            "title": "제목", "version_tag": "v1.0", "doc_type": "official_policy", "source_tier": tier,
+            "title": "제목", "doc_version": "v1.0", "doc_type": "official_policy", "source_tier": tier,
             "dept_owner": "FIN", "effective_from": date(2026, 1, 1), "version_id": "ver-" + doc_id, **score}
 
 D1, D2 = date(2026, 12, 1), date(2026, 12, 2)  # 현행 판 조건의 오늘(시험 데이터에는 종료일이 없어 어느 날이든 같음)
@@ -109,7 +110,7 @@ class FakeChannels:
     def __init__(self, monkeypatch, keyword_rows=(), vector_rows=(), rep_rows=(), **others):
         self.calls = {}
         returns = {"keyword": list(keyword_rows), "vector": list(vector_rows), "representative": list(rep_rows),
-                   "graph_meta": {}, "graph_targets": ({}, {}), "discoverable": [], **others}
+                   "graph_meta": {}, "graph_targets": ({}, {}, {}), "discoverable": [], **others}
         for name, value in returns.items():
             monkeypatch.setattr(channels, name, self._fake(name, value))
 
@@ -150,7 +151,7 @@ def test_retrieve_hybrid(monkeypatch):
     assert where.text.endswith(" AND d.dept_owner = ANY($?::text[]) AND d.doc_type = ANY($?::text[])")
     assert where.args[-2:] == (["FIN"], ["official_policy"])
     assert ch.calls["vector"][0] == where  # 두 채널이 같은 조건
-    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.degraded
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback
     assert [c.concept_id for c in res.matched_concepts] == ["CON-XX-901"]
     assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.dict_version) == (1, 1, "v1.0")
     assert "representative" not in ch.calls  # 확장 꺼짐
@@ -161,10 +162,10 @@ def test_retrieve_hybrid(monkeypatch):
     (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError: EMBED_TIMEOUT_S 0.05초 초과"),
     (Embedder(), cfg(vector_channel_enabled=False), None),
 ])
-def test_retrieve_degraded(monkeypatch, caplog, embedder, config, msg):
+def test_retrieve_is_fallback(monkeypatch, caplog, embedder, config, msg):
     ch = FakeChannels(monkeypatch, [row("A", bm25=1.0)], [row("B", distance=0.2)])
     res = run(KnowledgeEngine(None, embedder, config), RetrievalQuery("지결 기한"))
-    assert res.status.degraded and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
+    assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
     assert "vector" not in ch.calls and [c.chunk_id for c in res.chunks] == ["A"]
     if not config.vector_channel_enabled:
         assert embedder.texts == []
@@ -248,21 +249,21 @@ def test_channels_break_score_ties_by_chunk_id():
     assert [r["chunk_id"] for r in asyncio.run(channels.vector(vec, Sql("TRUE"), [1.0] + [0.0] * 1023, 3))] == ["B", "C", "A"]
 
 
-GRAPH_META = {
+GRAPH_META = {  # channels.build_graph_meta 가 만든 모양(제목·소관 부서·현행 여부는 filter_graph 가 채움)
     "workflow_name": "W", "current_step": 2,
-    "prev_steps": [{"step": 1, "doc_id": "A", "title": "a", "dept_code": "HR", "required_form_id": "OLD", "is_active": False}],
-    "next_steps": [{"step": 3, "doc_id": "B", "title": "b", "dept_code": "FIN", "required_form_id": "F", "is_active": True},
-                   {"step": 4, "doc_id": "HIDDEN", "title": "h", "dept_code": "LGL", "is_active": True}],
-    "conflicts": [{"target_doc_id": "A", "target_title": "a", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "B", "target_title": "b", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "HIDDEN", "target_title": "h", "clause_pair": "x", "priority_rule": "y"}],
+    "prev_steps": [{"step": 1, "doc_id": "A", "required_form_id": "OLD"}],
+    "next_steps": [{"step": 3, "doc_id": "B", "required_form_id": "F"}, {"step": 4, "doc_id": "HIDDEN"}],
+    "conflicts": [{"target_doc_id": "A", "clause_pair": "x", "priority_rule": "y"},
+                  {"target_doc_id": "B", "clause_pair": "x", "priority_rule": "y"},
+                  {"target_doc_id": "HIDDEN", "clause_pair": "x", "priority_rule": "y"}],
 }
 VISIBLE = {"A": True, "B": False, "F": True, "OLD": False}  # 볼 수 있는 문서 → 현행 여부. HIDDEN 은 볼 수 없음
 OWNERS = {"A": "HR", "B": "FIN", "F": "OPS", "OLD": "OPS"}  # 볼 수 있는 문서 → 소관 부서
+GRAPH_TITLES = {"A": "a", "B": "b", "F": "f", "OLD": "old"}  # 볼 수 있는 문서 → 제목
 
 
 def test_filter_graph_drops_invisible_refills_active_adds_source():
-    out = filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS)
+    out = filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS, GRAPH_TITLES)
     assert out == {
         "workflow_name": "W", "current_step": 2,
         # 서식 OLD 는 볼 수 있지만 현행이 아니어서 키만 빠짐
@@ -270,18 +271,42 @@ def test_filter_graph_drops_invisible_refills_active_adds_source():
         # 단계 B 는 현행이 아니어도 볼 수 있어 남음(is_active=false). 서식 F 는 현행이라 남음
         "next_steps": [{"step": 3, "doc_id": "B", "title": "b", "dept_code": "FIN", "required_form_id": "F",
                         "is_active": False, "source_doc_id": "SRC"}],
-        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐. 상대의 소관 부서를 더함(qa R2)
+        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐. 상대 제목과 소관 부서를 더함(qa R2)
         "conflicts": [{"target_doc_id": "A", "target_title": "a", "clause_pair": "x", "priority_rule": "y",
                        "source_doc_id": "SRC", "target_dept_owner": "HR"}],
     }
-    assert GRAPH_META["prev_steps"][0]["is_active"] is False  # 원본은 그대로
-    assert filter_graph("SRC", {"workflow_name": "W"}, {}, {}) == {"workflow_name": "W"}  # 없는 키는 만들지 않음
+    assert "is_active" not in GRAPH_META["prev_steps"][0]  # 원본은 그대로
+    assert filter_graph("SRC", {"workflow_name": "W"}, {}, {}, {}) == {"workflow_name": "W"}  # 없는 키는 만들지 않음
+
+
+def edge(rel, s, o, **cond):
+    return {"relation_type": rel, "subject_key": s, "object_key": o, "cond": json.dumps(cond) if cond else None}
+
+
+def test_build_graph_meta_follows_the_refine_script_rules():
+    """정제 스크립트 precompile_ontology_graph_meta 와 같은 규칙(정제본 179건 대조는 PR 본문):
+    precedes 양방향 넓이 우선, 앞 단계 번호는 가장 먼 앞 기준, 순환은 한 번만, 서식은 단계 문서의 requiresForm."""
+    edges = [edge("precedes", "P2", "P1"), edge("precedes", "P1", "D"), edge("precedes", "X", "D"),
+             edge("precedes", "D", "N1"), edge("precedes", "N1", "D"),  # 순환
+             edge("requiresForm", "N1", "FORM"), edge("conflictsWith", "D", "C", clause_pair="1 ↔ 2", priority_rule="r"),
+             edge("conflictsWith", "OTHER", "D", clause_pair="z", priority_rule="z")]  # 다른 문서의 충돌은 그 문서 것
+    assert channels.build_graph_meta("D", "제목", edges) == {
+        "workflow_name": "제목 연계 절차", "current_step": 3,
+        "prev_steps": [{"step": 1, "doc_id": "P2"}, {"step": 2, "doc_id": "N1", "required_form_id": "FORM"},
+                       {"step": 2, "doc_id": "P1"}, {"step": 2, "doc_id": "X"}],
+        "next_steps": [{"step": 4, "doc_id": "N1", "required_form_id": "FORM"}],
+        "conflicts": [{"target_doc_id": "C", "clause_pair": "1 ↔ 2", "priority_rule": "r"}]}
+    assert channels.build_graph_meta("LONE", "t", edges) is None  # 단계·충돌이 없으면 그래프 없음
+    chain = [edge("precedes", f"S{i}", f"S{i + 1}") for i in range(8)]
+    assert [s["doc_id"] for s in channels.build_graph_meta("S0", "t", chain)["next_steps"]] == ["S1", "S2", "S3", "S4", "S5"]
+    assert channels.build_graph_meta("C", "t", [edge("conflictsWith", "C", "D", clause_pair="p", priority_rule="q")])[
+        "workflow_name"] == ""  # 충돌만 있으면 흐름 이름 없음(정제 스크립트와 같음)
 
 
 def test_procedure_graph_reads_targets_once_without_current_condition(monkeypatch):
-    ch = FakeChannels(monkeypatch, graph_meta={"SRC": GRAPH_META}, graph_targets=(VISIBLE, OWNERS))
+    ch = FakeChannels(monkeypatch, graph_meta={"SRC": GRAPH_META}, graph_targets=(VISIBLE, OWNERS, GRAPH_TITLES))
     items = asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).procedure_graph(["SRC", "NOPE"], HR, today=D1))
-    assert items == [GraphItem("SRC", filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS))]
+    assert items == [GraphItem("SRC", filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS, GRAPH_TITLES))]
     meta_where, (doc_ids,) = ch.calls["graph_meta"]
     assert "current_version_id" in meta_where.text and doc_ids == ["SRC", "NOPE"]  # 요청 문서는 현행·열람 조건
     target_where, (target_ids, target_today) = ch.calls["graph_targets"]

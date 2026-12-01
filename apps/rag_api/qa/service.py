@@ -23,9 +23,9 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
-from rag_api.shared.current_version import today_kst
+from rag_shared.current_version import today_kst
 from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.tokenize import _FULLWIDTH, tokenize_ko
+from rag_shared.tokenize import _FULLWIDTH, tokenize_ko
 
 log = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         # 응답에는 알리지 않음. 쓰지 못해도 답변은 진행(audit.try_record)
         hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else []
         for doc_id in hidden:
-            await audit.try_record(pool, trace_id, "ACL_DENIED", ctx.user_id, None, {"doc_id": doc_id, "trace_id": trace_id}, ip)
+            await audit.try_record(pool, trace_id, "acl_denied", ctx.user_id, None, {"doc_id": doc_id, "trace_id": trace_id}, ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -204,7 +204,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     if lacking and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
         res = await engine.retrieve(RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids), ctx, today=today)
         lacking = term_stats.insufficient(res, tokens, stats, cfg)  # 코사인은 재검색 결과의 벡터 1위
-    status = Status(degraded=res.status.degraded, reason_codes=list(res.status.reason_codes))
+    status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)
 
@@ -217,7 +217,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in evidence],
             notices=await discoverable(),
-            status=Status(degraded=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
+            status=Status(is_fallback=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
 
     if llm is None:
         return await fallback("LLM_UNAVAILABLE")

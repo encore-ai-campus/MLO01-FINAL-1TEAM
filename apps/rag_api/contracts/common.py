@@ -8,6 +8,7 @@ from fastapi import Request
 from pydantic import BaseModel, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
+from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
 
 # 요청의 문자열 입력. PostgreSQL text 는 NUL 을 받지 않아(그대로 넘기면 500) 계약에서 422 로 막음
 PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
@@ -15,16 +16,8 @@ PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
 
 class Status(BaseModel):
     complete: bool = True
-    degraded: bool = False
+    is_fallback: bool = False
     reason_codes: list[str] = []
-
-
-class ApiError(Exception):
-    """기능이 내는 4xx. main 의 처리기가 `{"error": {...}}` 본문으로 바꿈. `extra` 는 `error` 에 더할 필드(원문 403 의 소관 부서 안내, 약속서 00 4.2)."""
-
-    def __init__(self, http_status: int, code: str, message: str, extra: dict | None = None):
-        super().__init__(code)
-        self.http_status, self.code, self.message, self.extra = http_status, code, message, extra or {}
 
 
 _PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),

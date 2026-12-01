@@ -22,9 +22,9 @@ from fakes import FakeLLM
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.db import BM25_DDL
-from rag_api.shared.embedding import EMBED_DIM, embed_text
-from rag_api.shared.tokenize import tsv_source
+from rag_shared.embedding import EMBED_DIM, embed_text
+from rag_shared.source_check import security_level
+from rag_shared.tokenize import tsv_source
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
@@ -33,20 +33,20 @@ DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
 # 메인기획 배포본 init.sql 의 시드와 이메일·부서·역할·상태가 같아 그 판으로 돌려도 겹치지 않음(ON CONFLICT)
 # (이메일, 이름, 희망 부서, 부서, 겸직 부서, 역할, 상태)
 USERS = [
-    ("admin@company.com", "김관리", "COMMON", "COMMON", [], "ADMIN", "ACTIVE"),
-    ("hr@company.com", "이인사", "HR", "HR", [], "DEPT_MANAGER", "ACTIVE"),
-    ("fin@company.com", "박재무", "FIN", "FIN", [], "DEPT_MANAGER", "ACTIVE"),
-    ("lgl@company.com", "최법무", "LGL", "LGL", [], "EMPLOYEE", "ACTIVE"),
-    ("ops.newhire@company.com", "정신입", "OPS", "OPS", [], "NEW_HIRE", "ACTIVE"),
-    ("cx@company.com", "강고객", "CX", "CX", [], "EMPLOYEE", "ACTIVE"),
-    ("pln@company.com", "조기획", "PLN", "PLN", ["SLS"], "EMPLOYEE", "ACTIVE"),
-    ("eng@company.com", "윤개발", "ENG", "ENG", [], "EMPLOYEE", "ACTIVE"),
-    ("inf@company.com", "신보안", "INF", "INF", [], "DEPT_MANAGER", "ACTIVE"),
-    ("sls.newhire@company.com", "한영업", "SLS", "SLS", [], "NEW_HIRE", "ACTIVE"),
-    ("pending@company.com", "서대기", "HR", None, [], "NEW_HIRE", "PENDING"),
-    ("inactive@company.com", "오퇴사", "FIN", "FIN", [], "EMPLOYEE", "INACTIVE"),
-    ("revision@company.com", "박보완", "ENG", None, [], "NEW_HIRE", "REVISION_REQ"),
-    ("rejected@company.com", "최거절", "SLS", None, [], "EMPLOYEE", "REJECTED"),
+    ("admin@company.com", "김관리", "COMMON", "COMMON", [], "admin", "active"),
+    ("hr@company.com", "이인사", "HR", "HR", [], "dept_manager", "active"),
+    ("fin@company.com", "박재무", "FIN", "FIN", [], "dept_manager", "active"),
+    ("lgl@company.com", "최법무", "LGL", "LGL", [], "employee", "active"),
+    ("ops.newhire@company.com", "정신입", "OPS", "OPS", [], "new_hire", "active"),
+    ("cx@company.com", "강고객", "CX", "CX", [], "employee", "active"),
+    ("pln@company.com", "조기획", "PLN", "PLN", ["SLS"], "employee", "active"),
+    ("eng@company.com", "윤개발", "ENG", "ENG", [], "employee", "active"),
+    ("inf@company.com", "신보안", "INF", "INF", [], "dept_manager", "active"),
+    ("sls.newhire@company.com", "한영업", "SLS", "SLS", [], "new_hire", "active"),
+    ("pending@company.com", "서대기", "HR", None, [], "new_hire", "pending"),
+    ("inactive@company.com", "오퇴사", "FIN", "FIN", [], "employee", "inactive"),
+    ("revision@company.com", "박보완", "ENG", None, [], "new_hire", "revision_requested"),
+    ("rejected@company.com", "최거절", "SLS", None, [], "employee", "rejected"),
 ]
 
 def fake_vec(text: str) -> list[float]:
@@ -78,25 +78,35 @@ def chunk_embed_text(doc: dict, section: str, content: str) -> str:
 
 async def _load(conn) -> None:
     for d in DOCS:
+        evidence = None
         await conn.execute(
-            "INSERT INTO documents (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts,"
-            " is_discoverable, ontology_graph_meta) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)",
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts,"
+            " security_level, is_discoverable) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             d["doc_id"], d["title"], d.get("doc_type", "official_policy"), d.get("source_tier", 1), d["pack"],
-            d["dept_owner"], d["allowed_depts"], d.get("discoverable", False), json.dumps(d.get("graph", {})))
+            d["dept_owner"], d["allowed_depts"], security_level(d), d.get("discoverable", False))
         for ver in d["versions"]:
             vid = await conn.fetchval(
-                "INSERT INTO document_versions (doc_id, version_tag, raw_markdown, content_hash, version_status)"
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
                 " VALUES ($1, $2, '-', $3, $4) RETURNING version_id", d["doc_id"], ver["tag"], "0" * 64, ver["status"])
             for i, content in enumerate(ver["chunks"], 1):
                 section = f"제{i}조"
                 await conn.execute(
-                    "INSERT INTO chunks (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                    "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
                     " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)",
                     f"{d['doc_id']}::{ver['tag']}::c{i:03d}", d["doc_id"], vid, i, section, content,
                     tsv_source(d["title"], section, content),
                     str(fake_vec(chunk_embed_text(d, section, content))))
             if ver.get("current"):
-                await conn.execute("UPDATE documents SET current_version_id = $1 WHERE doc_id = $2", vid, d["doc_id"])
+                await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = $2", vid, d["doc_id"])
+                evidence = vid
+        evidence = evidence or vid
+        for rel, sub, obj, *cond in d.get("edges", []):  # 그 문서가 출처인 승인 명제. 근거 판은 현행 판(없으면 마지막 판)
+            await conn.execute(
+                "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name,"
+                " condition_json, source_doc_id, evidence_version_id, security_level, allowed_depts, status)"
+                " VALUES ($1, $2, $2, $3, $3, $4::jsonb, $5, $6, $7, $8, 'approved')",
+                rel, sub, obj, json.dumps(cond[0] if cond else {}, ensure_ascii=False), d["doc_id"], evidence,
+                security_level(d), d["allowed_depts"])
 
 
 @pytest.fixture(scope="session")
@@ -118,14 +128,13 @@ def test_dsn():
         await admin.close()
         conn = await asyncpg.connect(dsn)
         await conn.execute(Path(init_sql).read_text(encoding="utf-8"))
-        await conn.execute(BM25_DDL)
         await conn.executemany(
-            "INSERT INTO users (email, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
+            "INSERT INTO user_account (email, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
             " ON CONFLICT (email) DO NOTHING", USERS)
         for c in CONCEPTS:
             await conn.execute(
-                "INSERT INTO ontology_concepts (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner)"
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner)"
                 " VALUES ($1, $2, $3, $4, $5, $6, $7)", c["concept_id"], c["canonical_term"], c["synonyms"],
                 c["related_doc_ids"], c["description"], c["knowledge_pack"], c.get("dept_owner"))
         ontology._current = None

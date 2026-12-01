@@ -12,30 +12,24 @@ import logging
 from contextlib import asynccontextmanager
 
 import asyncpg
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from starlette.exceptions import HTTPException
+from fastapi import FastAPI
 
 from rag_api.adapters.rest.routes import router
-from rag_api.contracts.common import ApiError, trace_id
+from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
-from rag_api.shared.embedding import OpenAIEmbeddingClient
+from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
+from rag_shared.errors import install_error_handlers
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 라우트를 정의할 때 정해져 설정이 아닌 상수. 더 큰 상한이 필요한 라우트는 라우트에 따로
 MAX_BODY_BYTES = 64 * 1024
-# DB 에 연결하지 못함 → 503(약속서 00 4.3). SQL 오류 등은 500. 풀이 다 차면 시간 제한 없이 기다리고,
-# TimeoutError 는 새 연결을 맺을 때(DB_CONNECT_TIMEOUT_S)만 나며 OSError 하위라 여기서 잡힘.
-# 그래서 다른 시간 초과(LLM 등)를 그 자리에서 잡지 않고 올리면 503 이 됨 — 그런 곳은 직접 잡을 것
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
-DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError)
 
 
 def _warm_up(cfg: Config) -> None:
@@ -94,53 +88,10 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def _error(request: Request, http_status: int, code: str, message: str, headers=None, extra: dict | None = None) -> JSONResponse:
-    headers = {**(headers or {}), "Cache-Control": "no-store"}  # 모든 오류 응답: 요청자마다 다른 판정(원문 403·404 등)이 공유 캐시에 남지 않게
-    if http_status == 401:  # 모든 401 에(RFC 9110 15.5.2, 약속서 00 4.2). 본문은 그대로
-        headers["WWW-Authenticate"] = "Bearer"
-    return JSONResponse({"error": {"code": code, "message": message, "trace_id": trace_id(request), **(extra or {})}},
-                        status_code=http_status, headers=headers)
-
-
 def create_app() -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.include_router(router)
-
-    @app.exception_handler(ApiError)
-    async def api_error(request: Request, exc: ApiError):
-        return _error(request, exc.http_status, exc.code, exc.message, extra=exc.extra)
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_failed(request: Request, exc: RequestValidationError):
-        # 위치와 이유만. 입력값은 넣지 않음
-        message = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-        return _error(request, 422, "VALIDATION_FAILED", message)
-
-    @app.exception_handler(HTTPException)
-    async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405) 등
-        code = "NOT_FOUND" if exc.status_code == 404 else "VALIDATION_FAILED" if exc.status_code < 500 else "INTERNAL_ERROR"
-        return _error(request, exc.status_code, code, str(exc.detail), exc.headers)  # 405 의 Allow 등
-
-    async def db_unavailable(request: Request, exc: Exception):
-        log.error("DB 에 연결하지 못함 trace_id=%s", trace_id(request), exc_info=exc)
-        return _error(request, 503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
-
-    for exc_type in DB_UNAVAILABLE:
-        app.add_exception_handler(exc_type, db_unavailable)
-
-    @app.exception_handler(asyncpg.PostgresError)
-    async def db_error(request: Request, exc: asyncpg.PostgresError):
-        # 클래스·sqlstate·제약 이름만. asyncpg 오류 글의 DETAIL 에는 실패한 행 전체(이메일·해시 등)가 들어 있음.
-        # 연결 장애(DB_UNAVAILABLE)는 더 구체적인 위 처리기가 먼저 받음
-        log.error("처리하지 못한 DB 오류 trace_id=%s %s sqlstate=%s constraint=%s", trace_id(request), type(exc).__name__,
-                  getattr(exc, "sqlstate", None), getattr(exc, "constraint_name", None))
-        return _error(request, 500, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
-
-    @app.exception_handler(Exception)
-    async def unexpected(request: Request, exc: Exception):
-        log.error("처리하지 못한 오류 trace_id=%s", trace_id(request), exc_info=exc)
-        return _error(request, 500, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
-
+    install_error_handlers(app, trace_id)
     return app
 
 

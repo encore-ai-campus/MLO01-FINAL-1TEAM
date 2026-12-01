@@ -12,7 +12,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import current_dict_version, tokenize_ko
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 
@@ -47,10 +47,11 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     return matched, kw, related
 
 
-def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str]) -> dict:
+def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
+                 titles: dict[str, str]) -> dict:
     """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
-    충돌 항목에는 상대의 소관 부서(`owners`)를 target_dept_owner 로 더합니다(qa R2 기준 부서 판정, 응답에는 안 냄).
-    그 밖의 필드는 그대로입니다.
+    단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
+    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
     - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
     - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
       둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
@@ -58,10 +59,12 @@ def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owner
     for key in ("prev_steps", "next_steps"):
         if key in meta:
             out[key] = [{**{k: v for k, v in s.items() if k != "required_form_id" or visible.get(v) is True},
+                         "title": titles[s["doc_id"]], "dept_code": owners[s["doc_id"]],
                          "is_active": visible[s["doc_id"]], "source_doc_id": source_doc_id}
                         for s in meta[key] if s.get("doc_id") in visible]
     if "conflicts" in meta:
-        out["conflicts"] = [{**c, "source_doc_id": source_doc_id, "target_dept_owner": owners[c["target_doc_id"]]}
+        out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
+                             "target_dept_owner": owners[c["target_doc_id"]]}
                             for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
     return out
 
@@ -88,7 +91,7 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
 
     def get(r) -> RetrievedChunk:
         if r["chunk_id"] not in found:
-            doc = DocMeta(r["doc_id"], r["title"], r["version_tag"], r["doc_type"], r["source_tier"],
+            doc = DocMeta(r["doc_id"], r["title"], r["doc_version"], r["doc_type"], r["source_tier"],
                           r["dept_owner"], r["effective_from"], r["version_id"])
             found[r["chunk_id"]] = RetrievedChunk(r["chunk_id"], r["section_path"], r["content"], list(r["lexemes"]),
                                                   doc, matched_tokens=len(kw_tokens & set(r["lexemes"])))
@@ -166,7 +169,7 @@ class KnowledgeEngine:
         return rows
 
     async def _vector(self, text: str, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, degraded)."""
+        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
@@ -236,6 +239,6 @@ class KnowledgeEngine:
         packs = active_packs(ctx, False)
         metas = await channels.graph_meta(self.pool, acl_predicate(ctx, packs, today), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
-        visible, owners = (await channels.graph_targets(self.pool, visible_predicate(ctx, packs), sorted(targets), today)
-                           if targets else ({}, {}))
-        return [GraphItem(d, filter_graph(d, metas[d], visible, owners)) for d in doc_ids if metas.get(d)]
+        visible, owners, titles = (await channels.graph_targets(self.pool, visible_predicate(ctx, packs), sorted(targets), today)
+                                   if targets else ({}, {}, {}))
+        return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

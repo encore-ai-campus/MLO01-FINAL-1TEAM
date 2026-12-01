@@ -14,8 +14,8 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings import ontology
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.tokenize import _normalize
+from rag_shared.current_version import today_kst
+from rag_shared.tokenize import _normalize
 
 TEMPLATE, CASE = "standard_template", "benchmark_reference"  # 사규가 아닌 참고 자료: documents·total 이 아니라 따로(reference_templates·reference_cases)
 
@@ -85,4 +85,4 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
         concepts=[ConceptChip(concept_id=c.concept_id, canonical_term=c.canonical_term)
                   for c in res.matched_concepts] if first else [],
         notices=notices, next_cursor=str(end) if end < len(documents) else None,
-        status=Status(degraded=res.status.degraded, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)
+        status=Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)
