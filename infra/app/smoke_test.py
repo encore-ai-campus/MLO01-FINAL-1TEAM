@@ -27,8 +27,13 @@ def smoke():
     if status != 200 or not isinstance(result.get("total"), int):
         raise RuntimeError("Search verification failed")
     search_state = result.get("status", {})
-    if search_state.get("degraded") and search_state.get("reason_codes") != ["EMBEDDING_UNAVAILABLE"]:
-        raise RuntimeError("Search reported degraded")
+    if not isinstance(search_state, dict):
+        raise RuntimeError("Search status verification failed")
+    flags = [search_state[key] for key in ("is_fallback", "degraded") if key in search_state]
+    if not flags or any(not isinstance(flag, bool) for flag in flags) or flags[0] != flags[-1]:
+        raise RuntimeError("Search fallback status verification failed")
+    if flags[0] and search_state.get("reason_codes") != ["EMBEDDING_UNAVAILABLE"]:
+        raise RuntimeError("Search reported unexpected fallback")
     status, headers, _ = request(QA, {"question": "출장비 정산 방법"})
     if status != 401 or not headers.get("WWW-Authenticate", "").lower().startswith("bearer"):
         raise RuntimeError("Anonymous QA verification failed")
