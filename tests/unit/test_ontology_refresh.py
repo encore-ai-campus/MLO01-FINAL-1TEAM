@@ -6,6 +6,9 @@ from contextlib import asynccontextmanager
 from rag_api import main
 
 
+WAIT_S = 5  # 루프가 안 돌거나 안 끝나는 변형이 무한 대기가 아니라 TimeoutError 로 실패하게
+
+
 class FakePool:
     @asynccontextmanager
     async def acquire(self):
@@ -29,7 +32,7 @@ def run_loop(monkeypatch, reload, ticks, every_s=0.01):
             await task
         except asyncio.CancelledError:
             return task.cancelled()
-    assert asyncio.run(go()) is True  # 취소하면 끝남(앱이 끝날 때 정리)
+    assert asyncio.run(asyncio.wait_for(go(), WAIT_S)) is True  # 취소하면 끝남(앱이 끝날 때 정리). 변형이 멈추지 않고 실패로 드러나게 시간 상한
     return calls
 
 

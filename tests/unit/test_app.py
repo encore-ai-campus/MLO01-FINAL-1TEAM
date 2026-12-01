@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -228,9 +229,11 @@ def startup_runner(monkeypatch, create_app):
             app = create_app()
             async with app.router.lifespan_context(app):
                 app.state.running_tasks = [t.get_coro().__name__ for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+                stopping = time.monotonic()
+            app.state.stop_s = time.monotonic() - stopping  # 시간 상한이 작업을 대신 취소해 주는 변형을 잡으려고 끝나는 데 걸린 시간을 잼
             app.state.leftover_tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             return app
-        return asyncio.run(go())
+        return asyncio.run(asyncio.wait_for(go(), 10))  # 종료 때 작업을 안 취소하는 변형이 멈추지 않고 TimeoutError 로 실패하게
     run.pool_calls = pool_calls
     return run
 
@@ -297,6 +300,7 @@ def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
     app = startup()
     assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 둘(검색 통계·사전 지문)
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
+    assert app.state.stop_s < 2  # 작업을 취소해 두면 바로 끝남(취소를 빼면 아래 시간 상한이 대신 취소할 때까지 걸림)
 
 
 def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):

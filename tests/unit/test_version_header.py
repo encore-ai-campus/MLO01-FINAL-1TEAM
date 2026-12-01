@@ -45,11 +45,14 @@ def test_parse_source_edge_values_follow_the_script_not_yaml():
     assert meta["e"] == 12 and meta["f"] == "x" and meta["g"] == "x#y"
 
 
-def test_only_ascii_digits_up_to_nine_are_read_as_integers_and_nothing_raises():
-    """`isdigit` 뒤 `int` 는 "²" 와 아주 긴 숫자에서 ValueError 였음. 정수가 아닌 숫자 모양은 문자열로 남겨 검사가 값 오류로 돌려줌."""
-    meta, _ = parse_source("---\na: 2\nb: ²\nc: ١\nd: " + "9" * 5000 + "\ne: 123456789\nf: 1234567890\n---\n본문")
-    assert meta["a"] == 2 and meta["e"] == 123456789
-    assert meta["b"] == "²" and meta["c"] == "١" and meta["d"] == "9" * 5000 and meta["f"] == "1234567890"
+def test_ascii_digits_are_integers_whatever_the_length_and_other_digits_stay_text():
+    """`isdigit` 은 "²"·아랍 숫자도 참이라 `int` 가 ValueError 였음. ASCII 숫자만 정수로 읽되 9자리와 10자리를 가르지 않음(정제 스크립트와 같은 읽기).
+    정수 변환 상한(4,300자리)을 넘는 숫자만 ValueError(읽기 오류)."""
+    meta, _ = parse_source("---\na: 2\nb: ²\nc: ١\nd: 123456789\ne: 1234567890\nf: " + "9" * 4300 + "\n---\n본문")
+    assert meta["a"] == 2 and meta["d"] == 123456789 and meta["e"] == 1234567890 and meta["f"] == int("9" * 4300)
+    assert meta["b"] == "²" and meta["c"] == "١"
+    with pytest.raises(ValueError):
+        parse_source("---\na: " + "9" * 5000 + "\n---\n본문")
 
 
 def test_content_hash_formula_and_what_it_ignores():

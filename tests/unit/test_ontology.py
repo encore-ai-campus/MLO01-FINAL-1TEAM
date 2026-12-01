@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 
 from rag_api.settings import ontology
+from rag_shared import tokenize
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 
@@ -66,3 +67,25 @@ def test_load_compare_swap():
     assert asyncio.run(ontology.reload_if_changed(conn)) is True
     assert ontology.current().fingerprint == conn.fingerprint() != d.fingerprint and conn.fetches == 2
     assert tokenize_ko("근태·휴가 근태휴가") == ["근태휴가", "근태휴가"]
+
+
+def test_a_reload_that_changes_only_the_access_scope_does_not_rebuild_kiwi(monkeypatch):
+    """문서 열람 값이 바뀌면 개념의 allowed_depts 만 바뀜: 새 값은 올리되 이벤트 루프를 1초 넘게 막는 Kiwi 재생성은 하지 않음."""
+    built = []
+
+    class CountingKiwi(tokenize.Kiwi):
+        def __init__(self, *a, **k):
+            built.append(1)
+            super().__init__(*a, **k)
+    monkeypatch.setattr(tokenize, "Kiwi", CountingKiwi)
+    ontology._current = None
+    conn = FakeConn([{**row("CON-XX-910", "열람시험개념", ["열람동의어"]), "allowed_depts": ["HR"]}])
+    assert asyncio.run(ontology.reload_if_changed(conn)) is True
+    before = len(built)
+    conn.rows = [{**conn.rows[0], "allowed_depts": ["FIN"], "description": "바뀐 설명", "knowledge_pack": "it_service"}]
+    assert asyncio.run(ontology.reload_if_changed(conn)) is True  # 지문이 바뀌어 새 값이 올라감
+    assert ontology.current().concepts[0].allowed_depts == ("FIN",) and ontology.current().concepts[0].description == "바뀐 설명"
+    assert len(built) == before  # 용어가 그대로라 Kiwi 는 그대로
+    conn.rows = [{**conn.rows[0], "synonyms": ["열람동의어", "새동의어"]}]
+    assert asyncio.run(ontology.reload_if_changed(conn)) is True
+    assert len(built) == before + 1  # 동의어가 바뀌면 다시 만듦

@@ -161,6 +161,11 @@ def test_new_version_of_an_existing_document(app):
     ({"text": "본문\n", **FORM, "source_tier": "²"}, ["DATA:INVALID_VALUE:source_tier"]),
     ({"text": "본문\n", **FORM, "source_tier": "9" * 5000}, ["DATA:INVALID_VALUE:source_tier"]),
     ({"text": "본문\n", **FORM, "title": "제목\nchapter_id: ²\n끝"}, ["DATA:INVALID_VALUE:title"]),  # 줄바꿈으로 키를 끼움
+    # 숫자로만 된 값은 자릿수와 관계없이 같은 판정(정수로 읽혀 문서 ID·source_tier 가 아님), 정수 변환 상한을 넘으면 읽기 오류
+    *(({"text": DOC.replace("doc_id: IT-FIN-008", f"doc_id: {n}")}, ["DATA:INVALID_VALUE:doc_id"]) for n in ("1" * 9, "1" * 10, "1" * 4300)),
+    *(({"text": DOC.replace("source_tier: 1", f"source_tier: {n}")}, ["DATA:INVALID_VALUE:source_tier"]) for n in ("1" * 9, "1" * 10)),
+    ({"text": DOC.replace("doc_id: IT-FIN-008", "doc_id: " + "1" * 5000)}, ["DATA:FRONTMATTER_PARSE"]),
+    ({"text": DOC.replace("source_tier: 1", "source_tier: " + "1" * 5000), "effective_to": "2027-01-01"}, ["DATA:FRONTMATTER_PARSE"]),  # 화면 입력이 있을 때의 다시 읽기
 ])
 def test_rejected_input(app, kw, expect):
     res = upload(app, **kw)
