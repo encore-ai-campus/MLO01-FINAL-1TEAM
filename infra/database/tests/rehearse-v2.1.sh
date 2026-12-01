@@ -20,6 +20,21 @@ SQL
 # Check the seed-only cutover path in the disposable runner before adding
 # business data for the broader migration rehearsal.
 db -d rag_dev <db/legacy/init-v1.12.sql
+sudo bash infra/database/prepare-v2.1-development.sh --check
+if sudo bash infra/database/prepare-v2.1-development.sh --create-dev; then exit 1; fi
+test "$(db -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname='rag_v21_teamdev'")" = 0
+# This container belongs to the disposable runner. Make the named rules that a
+# live administrator would need to approve available only in this fixture.
+hba=$(db -d postgres -Atc 'SHOW hba_file')
+docker exec -i --user postgres rag-postgres sh -c 'cat >> "$1"' sh "$hba" <<'HBA'
+host rag_v21_teamdev rag_app 192.168.0.158/32 scram-sha-256
+host rag_v21_teamdev rag_pipeline 192.168.0.157/32 scram-sha-256
+HBA
+db -d postgres -c 'SELECT pg_reload_conf()'
+sudo bash infra/database/prepare-v2.1-development.sh --create-dev
+test "$(db -d rag_v21_teamdev -Atc 'SELECT count(*) FROM user_account')" = 0
+test "$(db -d rag_dev -Atc "SELECT (to_regclass('public.users') IS NOT NULL AND to_regclass('public.user_account') IS NULL)")" = t
+if sudo bash infra/database/prepare-v2.1-development.sh --create-dev; then exit 1; fi
 sudo bash <<'BASH'
 set -euo pipefail
 umask 077

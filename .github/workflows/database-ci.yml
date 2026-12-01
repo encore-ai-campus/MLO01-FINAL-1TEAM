@@ -55,6 +55,7 @@ jobs:
         run: |
           bash -n infra/database/deploy.sh
           bash -n infra/database/deploy-schema.sh
+          bash -n infra/database/prepare-v2.1-development.sh
 
   rehearse:
     name: Rehearse backup, restore and v2.1 shadow deployment

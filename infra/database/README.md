@@ -6,11 +6,14 @@
 
 | 파일 | SHA-256 |
 | --- | --- |
-| 전달받은 init_v2.1.sql 원본 | `246f9828945b0c8da742631ec63fd708d4eb01079a9134b218cc587cd650cd0a` |
+| 최신 전달 원본 init_v2.1.sql | `90f0f42c7eb6697fd61e4607e41866629e02ad1c99c1645cafda4030fbae0f9` |
+| 이전 전달 원본 init_v2.1.sql | `246f9828945b0c8da742631ec63fd708d4eb01079a9134b218cc587cd650cd0a` |
 | db/init.sql | `79ec7365a34dace6795692218517ac00ac67d45baca29f273c4fa89268db45ac` |
 | db/legacy/init-v1.12.sql | `661b0b2f8af5c9c05eab0ebe5311dea02a5b2dda78f7ccf690a46064fd10e1f1` |
 
 배포용 SQL은 15차 공식 회신 기준 DDL과 서버 초기화에 필요한 기본 데이터를 보존한다. 시연 계정 14개, 해당 감사 로그 시드 및 계정 관련 주석을 제거하고 LF로 정규화했다. 기존 v1.12 파일은 복구 비교와 APP CI의 기존 이미지 검증에 사용한다. 운영 백업은 별도 보안 경로에 보관한다.
+
+2026-12-01 최신 전달 원본과 배포용 SQL을 줄 단위로 대조했다. 차이는 `user_account`의 시연 계정 14행, `auth_audit_log`의 시연 이력 2행 및 주변 설명·공백이다. 저장소에는 배포용 SQL과 해시만 기록한다. 시연 계정이 필요한 경우 승인된 별도 시연 DB에서 담당자가 비공개 입력으로 자격증명을 생성하고 애플리케이션의 승인된 해시·가입 절차를 사용한다.
 
 `document.doc_type=benchmark_reference`는 문서 유형을, `document.knowledge_pack=benchmark`는 검색 팩을, `document_ingest_queue.source_type=benchmark`는 적재 출처를 나타낸다. builder는 별도 큐 출처이며 원문 헤더에서 문서 유형을 결정한다. 회신이 규정한 감사 액션은 원본 DDL의 varchar 형식에서 강제되지 않으므로 스키마 적용과 같은 트랜잭션에서 서비스용 트리거를 설치한다.
 
@@ -61,6 +64,38 @@ DB01 운영자가 완료한 격리 복구에서 백업 SHA-256과 이미지 dige
 ### 승인 후 서비스 전환
 
 기존 APP01 이미지는 v1.12 복수형 테이블을 사용한다. 새 DB로 연결을 바꾸기 전에 백엔드 PR의 병합 순서와 신규 이미지의 권한별 통합 테스트를 확인한다. 종속 스택은 #55 → #58 → #60 → #62 → #64 → #66 → #68 → #70 → #72 순으로 검토한다. 호환되는 백엔드와 v2.1 스키마의 후보를 같은 CI에서 확인한다.
+
+저장소의 v2.1 초기화 파일 병합은 운영 전환과 별개다. APP CI와 v1.12 소비자는 `db/legacy/init-v1.12.sql`을 사용한다. 신규 백엔드 개발은 Database CI가 사용하는 v2.1 격리 실행 구성으로 시작할 수 있다. 팀용 DB01 개발 DB는 기존 서비스 연결과 분리해 준비한다.
+
+### DB01 팀 개발 DB 준비
+
+검토한 커밋을 DB01의 보호된 작업 경로에 배치한 후 `sudo bash infra/database/prepare-v2.1-development.sh --check`를 한 번 실행한다. 운영 DB의 업무 테이블 전체 건수, 역할 속성과 유효 권한, HBA와 현재 연결을 읽기 전용으로 확인한다. 운영 백업을 다시 복원할 필요 없이 기존 섀도 리허설 결과를 재사용할 수 있다.
+
+신규 DB 생성이 승인되고 기존 HBA가 대상 DB와 계정에 대한 승인된 접속을 수용하는 경우에만 `sudo bash infra/database/prepare-v2.1-development.sh --create-dev rag_v21_teamdev`를 실행한다. 이 모드는 같은 읽기 전용 조사를 먼저 실행하고 신규 DB의 공개 접속 권한을 닫은 상태에서 검토된 배포 스크립트로 초기화한다. SQL 검증에 실패한 신규 DB는 접속을 비활성화하여 조사용으로 보존한다. 초기화는 소스 백업의 데이터 복사를 수행하지 않는다.
+
+현재 저장소 HBA 템플릿은 `rag_dev`에만 APP01·PIPE01 접속을 허용한다. 활성 정책이 같으면 새 DB의 별도 접속 정책 승인이 필요하다. 승인 전까지는 Database CI의 격리 PostgreSQL이나 팀원의 로컬 격리 환경을 사용한다. APP01·PIPE01의 기존 환경에 값을 덮어쓰기 전에 후보 프로세스에서 실제 로그인, 검색·적재 및 최소 권한을 검증한다. 개발 DB를 중지할 때는 후보 클라이언트를 정상 종료한 후 관리자에게 해당 DB의 신규 접속 차단을 요청한다.
+
+운영 Docker 호스트와 분리된 개발 환경에서는 아래 명령으로 승인 대기 없이 v2.1을 초기화할 수 있다. 로컬 루프백 `54329`는 테스트 전용이다. 작업 중인 컨테이너가 이미 있는 환경에서는 별도 Docker 환경을 사용한다.
+
+```bash
+bash infra/database/tests/start-fixture.sh
+docker exec -i --user postgres rag-postgres psql -Xw -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+CREATE ROLE rag_app LOGIN;
+CREATE ROLE rag_pipeline LOGIN;
+CREATE ROLE rag_batch LOGIN;
+CREATE ROLE rag_admin LOGIN;
+CREATE ROLE rag_monitor LOGIN;
+CREATE DATABASE rag_v21_local_dev TEMPLATE template0;
+SQL
+{
+  printf 'BEGIN;\n'
+  sed '/^BEGIN;$/d; /^COMMIT;$/d' db/init.sql
+  cat infra/database/schema-v2.1-roles.sql infra/database/schema-v2.1-verify.sql
+  printf '\nCOMMIT;\n'
+} | docker exec -i --user postgres rag-postgres psql -Xw -v ON_ERROR_STOP=1 -U postgres -d rag_v21_local_dev
+```
+
+로컬 애플리케이션으로 접속할 때는 격리 컨테이너의 `psql`에서 `\\password rag_app` 또는 `\\password rag_pipeline`으로 로컬 전용 자격증명을 생성한다. 운영 계정의 자격증명을 복사하지 않는다.
 
 승인 후 전환 시점에는 작성 클라이언트를 정상적으로 멈추고 최종 스냅샷과 증분 이관 결과를 검증한다. 기존 DB와 이전 이미지 digest를 보존한 채 검증된 새 DB와 이미지의 연결 설정을 전환한다. 승인된 API, 적재 및 모니터링 검증을 통과한 뒤 쓰기를 재개한다.
 
