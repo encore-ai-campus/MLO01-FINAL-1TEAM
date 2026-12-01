@@ -65,6 +65,8 @@ GRANT UPDATE (status, allowed_depts) ON ontology_concept TO rag_app;
 
 GRANT SELECT, INSERT ON document_ingest_queue, document, document_version, chunk, law_reference, law_chunk,
     ontology_concept, knowledge_assertion, review_task, data_sync_log, pipeline_checkpoint TO rag_pipeline;
+-- The pipeline loads active department codes at startup for input validation.
+GRANT SELECT (dept_code, is_active) ON department TO rag_pipeline;
 GRANT UPDATE (process_status, error_message, processed_at, version_id) ON document_ingest_queue TO rag_pipeline;
 GRANT UPDATE (title, classification_method, is_admin_review_needed, review_reason, sync_quarter,
               current_version_id) ON document TO rag_pipeline;

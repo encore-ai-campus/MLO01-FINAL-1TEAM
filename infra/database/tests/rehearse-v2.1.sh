@@ -79,6 +79,7 @@ echo 'PASS: backup checksum, restore, all eight synthetic v1.12 table mappings a
 
 db -d rag_v21_ci <<'SQL'
 SET ROLE rag_pipeline;
+SELECT dept_code, is_active FROM department;
 INSERT INTO document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash)
 VALUES ('fixture','benchmark','fixture/sample','test');
 INSERT INTO auth_audit_log(action) VALUES ('doc_upload');
@@ -104,6 +105,8 @@ deny rag_pipeline "INSERT INTO auth_audit_log(action) VALUES ('login')"
 deny rag_pipeline "UPDATE document SET dept_owner='COMMON'"
 deny rag_pipeline 'DELETE FROM chunk'
 deny rag_pipeline 'SELECT password_hash FROM user_account'
+deny rag_pipeline 'SELECT ad_group_name FROM department'
+deny rag_pipeline 'UPDATE department SET is_active=false'
 deny rag_app "INSERT INTO document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash) VALUES ('x','benchmark','x','x')"
 deny rag_app "INSERT INTO auth_audit_log(action) VALUES ('doc_upload')"
 deny rag_batch 'DELETE FROM document'
