@@ -97,7 +97,21 @@ db -d postgres -c 'REVOKE rag_pipeline FROM ci_unprivileged'
 sudo bash infra/database/deploy-schema.sh --apply rag_v21_ci
 test "$(db -d postgres -Atc "SELECT NOT has_database_privilege('ci_unprivileged','rag_v21_ci','CONNECT,TEMP')")" = t
 test "$(db -d postgres -Atc "SELECT has_database_privilege('rag_admin','rag_v21_ci','CONNECT') AND has_database_privilege('rag_monitor','rag_v21_ci','CONNECT')")" = t
-db -d rag_v21_ci <infra/database/tests/rehearse-migration.sql
+if db -d rag_dev <infra/database/reconcile-v1.12-shadow.sql; then exit 1; fi
+{
+    sed '/^ROLLBACK;$/d' infra/database/tests/rehearse-migration.sql
+    cat infra/database/reconcile-v1.12-shadow.sql
+    printf "UPDATE public.document SET title='Intentional fixture mismatch' WHERE doc_id='CI-PUBLIC';\n"
+    cat infra/database/reconcile-v1.12-shadow.sql
+    printf 'ROLLBACK;\n'
+} | db -d rag_v21_ci -qAt >"$fixture_backup/reconciliation.txt"
+for table in audit chunks documents feedback users versions; do
+    grep -Fxq "${table}_missing|0" "$fixture_backup/reconciliation.txt"
+    grep -Fxq "${table}_changed|0" "$fixture_backup/reconciliation.txt"
+done
+grep -Fxq 'documents_changed|1' "$fixture_backup/reconciliation.txt"
+grep -Fxq 'feedback_cited_versions_changed|0' "$fixture_backup/reconciliation.txt"
+echo 'PASS: reconciliation detects value drift even when row counts match'
 test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM document')" = 0
 test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM user_account')" = 0
 test "$(db -d rag_v21_ci -Atc 'SELECT count(*) FROM answer_feedback')" = 0
