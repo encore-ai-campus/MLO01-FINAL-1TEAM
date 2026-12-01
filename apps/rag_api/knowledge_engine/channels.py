@@ -31,6 +31,34 @@ ORDER BY c.embedding <=> {vec}::halfvec
 LIMIT {k}
 """
 
+# 관련 법령(참고, 경계 계약 4.15): 사내 채널과 같은 모양(채널마다 정렬 상위 K, 합치기는 앱). 열람 조건 없음, `{where}` 는 law_current.
+# 행 키는 사내 채널과 같은 이름(chunk_id)이라 keyword·vector 를 같이 씀
+LAW_KEYWORD_SQL = """
+SELECT lc.law_chunk_id AS chunk_id, lc.doc_code, lr.title, lr.law_version, lc.section_path, lc.content, lr.effective_from,
+       -(tsv_to_text(lc.tsv) <@> to_bm25query({q}, 'idx_law_chunk_bm25')) AS bm25
+FROM law_chunk lc JOIN law_reference lr ON lr.law_version_id = lc.law_version_id
+WHERE {where}
+  AND lc.tsv @@ replace(plainto_tsquery('simple', {q})::text, ' & ', ' | ')::tsquery
+ORDER BY tsv_to_text(lc.tsv) <@> to_bm25query({q}, 'idx_law_chunk_bm25')
+LIMIT {k}
+"""
+
+LAW_VECTOR_SQL = """
+SELECT lc.law_chunk_id AS chunk_id, lc.doc_code, lr.title, lr.law_version, lc.section_path, lc.content, lr.effective_from,
+       lc.embedding <=> {vec}::halfvec AS distance
+FROM law_chunk lc JOIN law_reference lr ON lr.law_version_id = lc.law_version_id
+WHERE {where}
+ORDER BY lc.embedding <=> {vec}::halfvec
+LIMIT {k}
+"""
+
+
+def law_current(today: date) -> Sql:
+    """시행 중인 법령 판(경계 계약 4.15 판 고르기): active 이고 시행일 ≤ 오늘, 종료일이 없거나 오늘 이후."""
+    return Sql("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)",
+               (today, today))
+
+
 # 문서마다 대표 청크 하나: 키워드가 가장 잘 맞는 청크, 없으면 첫 청크. 결과는 doc_id 순(DISTINCT ON)
 # 토큰이 하나도 맞지 않으면 `<@>` 가 0 이라 bm25 는 NULL(키워드 점수 없음)
 REPRESENTATIVE_SQL = """
@@ -92,15 +120,15 @@ async def _fetch(pool, template: str, **params) -> list:
     return await pool.fetch(sql, *args)
 
 
-async def keyword(pool, where: Sql, query: str, k: int) -> list:
-    """`query` 는 토큰을 공백으로 이은 글."""
+async def keyword(pool, where: Sql, query: str, k: int, sql: str = KEYWORD_SQL) -> list:
+    """`query` 는 토큰을 공백으로 이은 글. `sql` 은 사내(KEYWORD_SQL) 또는 법령(LAW_KEYWORD_SQL)."""
     # 같은 BM25 는 물리 순서로 나와 다시 적재하면 바뀜 → chunk_id 로 고정(SQL 에 둘째 키를 두면 BM25 인덱스 정렬을 못 탈 수 있음)
     # ponytail: LIMIT k 경계에 걸친 동점 중 무엇이 들어오는지는 여전히 물리 순서. 경계까지 고정하려면 k+여유로 받아 앱에서 자름
-    return sorted(await _fetch(pool, KEYWORD_SQL, where=where, q=query, k=k), key=lambda r: (-r["bm25"], r["chunk_id"]))
+    return sorted(await _fetch(pool, sql, where=where, q=query, k=k), key=lambda r: (-r["bm25"], r["chunk_id"]))
 
 
-async def vector(pool, where: Sql, vec: list[float], k: int) -> list:
-    sql, args = render(VECTOR_SQL, where=where, vec=str(vec), k=k)
+async def vector(pool, where: Sql, vec: list[float], k: int, sql: str = VECTOR_SQL) -> list:
+    sql, args = render(sql, where=where, vec=str(vec), k=k)
     async with pool.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
         rows = await conn.fetch(sql, *args)

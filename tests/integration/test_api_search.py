@@ -1,7 +1,9 @@
 """검색을 HTTP 로(검색 API 계획 4.2). 시드 계정을 요청자로 넣어(requester.py) 검색. 앱은 conftest 의 `api`(가짜 임베더)로 띄움.
 볼 수 있는 문서는 test_retrieve 의 표(시험 문서로 적은 열람 표)를 씀."""
+import json
+
 import pytest
-from conftest import FakeEmbedder
+from conftest import CURRENT_LAWS, FakeEmbedder
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
@@ -132,4 +134,23 @@ def test_concepts_follow_the_requesters_visible_set(api):
         for who, sees in ((None, False), ("fin@company.com", False), ("hr@company.com", True), ("admin@company.com", True)):
             cards, chips = await ids(who, "연봉밴드")
             assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
+    api(run)
+
+
+def test_related_laws_on_the_first_page_only_and_same_for_everyone(api):
+    """관련 법령(참고, 경계 계약 4.15): 같은 검색어면 비로그인·다른 부서 직원이 같은 법령. 사내 결과·건수와 섞이지 않고 다음 쪽은 빈 배열."""
+    async def run(client, conn):
+        seen = []
+        for who in ("anonymous", "fin", "hr"):
+            p1 = (await search(client, REQUESTERS[who][0], query="출장비 정산 기준", limit=1)).json()
+            laws = p1["related_laws"]
+            assert len(laws) == 3 and {(x["doc_code"], x["law_version"]) for x in laws} <= CURRENT_LAWS, who
+            assert all(set(x) == {"doc_code", "title", "law_version", "section_path", "text", "effective_from"} for x in laws), who
+            rest = json.dumps({k: v for k, v in p1.items() if k != "related_laws"}, ensure_ascii=False)
+            assert "LAW-T" not in rest and "시험법" not in rest, who  # documents·total·참고 목록에 없음
+            assert p1["next_cursor"]
+            p2 = (await search(client, REQUESTERS[who][0], query="출장비 정산 기준", limit=1, cursor=p1["next_cursor"])).json()
+            assert p2["related_laws"] == [] and p2["documents"], who
+            seen.append(laws)
+        assert seen[0] == seen[1] == seen[2]
     api(run)

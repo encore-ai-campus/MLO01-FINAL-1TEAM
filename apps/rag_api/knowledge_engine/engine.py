@@ -7,7 +7,7 @@ from functools import lru_cache
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
 from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept,
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
@@ -15,6 +15,7 @@ from rag_api.shared.config import Config
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
+LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
 
 
 @lru_cache(maxsize=4096)
@@ -119,6 +120,21 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
     return sorted(found.values(), key=lambda c: (-round(c.final, 12), c.doc.source_tier != 1, c.chunk_id))[: cfg.result_top_n]
 
 
+def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list[RelatedLaw]:
+    """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령(doc_code)마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건."""
+    score: dict[str, float] = {}
+    rows: dict[str, dict] = {}
+    for ranked in (keyword_rows, vector_rows):
+        for rank, r in enumerate(ranked, 1):
+            score[r["chunk_id"]] = score.get(r["chunk_id"], 0.0) + 1 / (k + rank)
+            rows[r["chunk_id"]] = r
+    best: dict[str, dict] = {}
+    for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
+        best.setdefault(rows[cid]["doc_code"], rows[cid])
+    return [RelatedLaw(r["doc_code"], r["title"], r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
+            for r in list(best.values())[:RELATED_LAWS_MAX]]
+
+
 class KnowledgeEngine:
     def __init__(self, pool, embedder, cfg: Config):
         self.pool, self.embedder, self.cfg = pool, embedder, cfg
@@ -144,8 +160,11 @@ class KnowledgeEngine:
                                              cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
         query = " ".join(t.token for t in kw_tokens)
 
-        keyword_rows, vector_rows = await asyncio.gather(self._keyword(where, query, related),
-                                                         self._vector(q.text, where))
+        # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
+        vec = asyncio.ensure_future(self._embed(q.text))
+        keyword_rows, vector_rows, laws = await asyncio.gather(
+            self._keyword(where, query, related), self._vector(vec, where),
+            self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
         status = Status() if vector_rows is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
         vector_rows = vector_rows or []
         kw_set = {t.token for t in kw_tokens}
@@ -157,7 +176,7 @@ class KnowledgeEngine:
         trace = Trace(dict_version, tuple(kw_tokens), len(keyword_rows), len(vector_rows), len(graph_rows))
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # channels.vector 가 거리순으로 줌
-        return RetrievalResult(chunks, concepts_out, trace, status, top1)
+        return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
     async def _keyword(self, where: Sql, query: str, related: list[str]) -> list:
         if not query:
@@ -169,19 +188,36 @@ class KnowledgeEngine:
             rows += await channels.representative(self.pool, where, missing, query)
         return rows
 
-    async def _vector(self, text: str, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
+    async def _embed(self, text: str) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            vec = await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
+            return await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
             return None
-        return await channels.vector(self.pool, where, vec, self.cfg.vector_top_k)
+
+    async def _vector(self, vec: asyncio.Future, where: Sql) -> list | None:
+        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
+        v = await vec
+        return None if v is None else await channels.vector(self.pool, where, v, self.cfg.vector_top_k)
+
+    async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
+        """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
+        쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음. DB 오류는 사내 찾기와 같이 올라감."""
+        where = channels.law_current(today)
+
+        async def by_vector() -> list:
+            v = await vec
+            return [] if v is None else await channels.vector(self.pool, where, v, LAW_TOP_K, channels.LAW_VECTOR_SQL)
+        keyword_rows, vector_rows = await asyncio.gather(
+            channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
+            by_vector())
+        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars)
 
     async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`where`)을

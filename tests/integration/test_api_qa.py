@@ -4,6 +4,8 @@ import json
 import socket
 
 import pytest
+from conftest import CURRENT_LAWS
+from fakes import FakeLLM
 from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import ALL_EMP
@@ -169,3 +171,18 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
             await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-BENCH-HR'")
             await conn.execute("DELETE FROM document WHERE doc_id = 'T-BENCH-HR'")
     api(run)
+
+
+@pytest.mark.parametrize("insufficient, llm, outcome", [
+    (False, None, "answered"), (True, None, "insufficient_evidence"),
+    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome):
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
+
+    async def run(client, conn):
+        body = (await ask(client, "fin@company.com")).json()
+        assert body["result"] == outcome
+        assert len(body["related_laws"]) == 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
+        rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
+        assert "LAW-T" not in rest and "시험법" not in rest  # 근거·발췌·인용·안내에 없음
+    api(run, llm=llm)

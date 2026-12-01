@@ -491,3 +491,96 @@ def test_engine_entries_require_today_as_a_keyword(call):
     """오늘(경계 계약 4.1)은 부르는 쪽이 요청마다 한 번 계산해 넘김: 기본값이 없어 빠뜨리면 TypeError(조용히 다른 날짜로 가지 않음)."""
     with pytest.raises(TypeError):
         call(KnowledgeEngine(None, Embedder(), cfg()))
+
+
+# --- 관련 법령(참고, 경계 계약 4.15): 사내 찾기와 함께, 같은 임베딩으로, 열람·확장 없이 ----------------------------------------
+
+
+def law(chunk_id, doc_code, **score):
+    return {"chunk_id": chunk_id, "doc_code": doc_code, "title": f"{doc_code} 법", "law_version": "v1", "section_path": f"{chunk_id} 조",
+            "content": "가" * 300, "effective_from": date(2026, 1, 1), **score}
+
+
+class LawChannels:
+    """사내 채널(sql 없이 부름)과 법령 채널(LAW_*_SQL 로 부름)을 나눠 받음. 부른 순서·인자를 남기고, 모두 한 번씩 양보해
+    함께 도는지 보게 함."""
+
+    def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=()):
+        self.calls, self.events = {}, []
+        returns = {("keyword", None): list(kw), ("vector", None): list(vec),
+                   ("keyword", channels.LAW_KEYWORD_SQL): list(law_kw), ("vector", channels.LAW_VECTOR_SQL): list(law_vec)}
+        for name in ("keyword", "vector"):
+            async def f(pool, where, q, k, sql=None, _name=name):
+                key = (_name, sql)
+                label = _name if sql is None else "law_" + _name
+                self.calls[label] = (where, q, k)
+                self.events.append(("start", label))
+                await asyncio.sleep(0.01)
+                self.events.append(("end", label))
+                return returns[key]
+            monkeypatch.setattr(channels, name, f)
+
+        async def representative(pool, where, doc_ids, q):
+            return []
+        monkeypatch.setattr(channels, "representative", representative)
+
+
+def test_fuse_laws_rrf_one_chunk_per_law_top3_without_scores():
+    kw = [law("A1", "LAW-A"), law("B1", "LAW-B"), law("A2", "LAW-A"), law("C1", "LAW-C"), law("D1", "LAW-D")]
+    vec = [law("B1", "LAW-B"), law("A2", "LAW-A"), law("D1", "LAW-D")]
+    out = engine.fuse_laws(kw, vec, 60, 200)
+    # B1: 1/62+1/61, A2: 1/63+1/62, D1: 1/65+1/63, A1: 1/61, C1: 1/64 → 법령마다 가장 높은 조각(A 는 A2), 앞 3건
+    assert [(x.doc_code, x.section_path) for x in out] == [("LAW-B", "B1 조"), ("LAW-A", "A2 조"), ("LAW-D", "D1 조")]
+    assert len(out[0].text) == 200 and out[0].effective_from == date(2026, 1, 1)
+    assert set(vars(out[0])) == {"doc_code", "title", "law_version", "section_path", "text", "effective_from"}  # 점수 필드 없음
+    tie = engine.fuse_laws([law("Z", "LAW-Z"), law("Y", "LAW-Y")], [law("Y", "LAW-Y"), law("Z", "LAW-Z")], 60, 5)
+    assert [x.doc_code for x in tie] == ["LAW-Y", "LAW-Z"]  # 점수가 같으면 조각 ID 순
+
+
+def test_retrieve_finds_laws_alongside_with_one_embedding_and_unexpanded_tokens(monkeypatch):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)],
+                     law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2", distance=0.05)])
+    emb = Embedder()
+    res = run(KnowledgeEngine(None, emb, cfg(ontology_expansion_enabled=True)), RetrievalQuery("지결 올릴 때 영수증은?", with_laws=True))
+    assert emb.texts == ["지결 올릴 때 영수증은?"]  # 임베딩은 한 번(사내·법령이 같이 씀)
+    assert ch.calls["keyword"][1] == "지결 때 영수증 지출결의서 비용정산"  # 사내는 확장
+    assert ch.calls["law_keyword"][1:] == ("지결 때 영수증", engine.LAW_TOP_K)  # 법령은 이번 질의 토큰만(확장 없음)
+    assert ch.calls["law_vector"][1] == emb.embed_query("x") and ch.calls["law_vector"][2] == engine.LAW_TOP_K
+    where = ch.calls["law_keyword"][0]
+    assert ch.calls["law_vector"][0] == where == channels.law_current(D1)  # 판 고르기만, 열람 조건 없음
+    assert "allowed_depts" not in where.text and "knowledge_pack" not in where.text
+    assert [x.doc_code for x in res.related_laws] == ["LAW-1", "LAW-2"]
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and math.isclose(res.vector_top1_cosine, 0.8)  # 사내 결과·코사인에 안 섞임
+    starts = [i for i, (e, _) in enumerate(ch.events) if e == "start"]
+    first_end = next(i for i, (e, _) in enumerate(ch.events) if e == "end")
+    assert len(starts) == 4 and max(starts) < first_end  # 네 채널이 함께 돎(하나가 끝나기 전에 모두 시작)
+
+
+def test_law_current_picks_active_versions_in_force_on_today():
+    where = channels.law_current(D2)
+    assert where.text == ("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)")
+    assert where.args == (D2, D2)
+
+
+@pytest.mark.parametrize("embedder, config", [
+    (Embedder(fail=RuntimeError("down")), cfg()), (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05)),
+    (Embedder(), cfg(vector_channel_enabled=False)),
+])
+def test_laws_fall_back_to_keyword_when_embedding_is_unavailable(monkeypatch, embedder, config):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2")])
+    res = run(KnowledgeEngine(None, embedder, config), RetrievalQuery("지결 기한", with_laws=True))
+    assert "law_vector" not in ch.calls and [x.doc_code for x in res.related_laws] == ["LAW-1"]
+    assert len(embedder.texts) <= 1  # 실패해도 다시 부르지 않음
+
+
+def test_laws_only_when_asked_and_same_for_every_requester(monkeypatch):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")])
+    assert run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한")).related_laws == []
+    assert "law_keyword" not in ch.calls and "law_vector" not in ch.calls  # 묻지 않으면(다음 쪽 등) 찾지 않음
+    anon = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21))
+    seen = []
+    for ctx in (anon, HR):
+        res = asyncio.run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True)).retrieve(
+            RetrievalQuery("지결 기한", with_laws=True), ctx, today=D1))
+        seen.append((ch.calls["law_keyword"], ch.calls["law_vector"], res.related_laws))
+    assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
