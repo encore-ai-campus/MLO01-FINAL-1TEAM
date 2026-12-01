@@ -47,8 +47,16 @@ def _is_date(v: Any) -> bool:
 def _is_url(v: Any) -> bool:
     if not isinstance(v, str):
         return False
-    parts = urlsplit(v)
+    try:
+        parts = urlsplit(v)
+    except ValueError:  # `http://[::1` 처럼 대괄호가 어긋난 주소
+        return False
     return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _one_of(v: Any, allowed: frozenset[str]) -> bool:
+    """목록·정수처럼 해시할 수 없는 값이 와도 예외 없이 거짓(집합 조회는 TypeError)."""
+    return isinstance(v, str) and v in allowed
 
 
 def _str_list(v: Any) -> bool:
@@ -68,7 +76,8 @@ def security_level(meta: Mapping[str, Any]) -> str:
 def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool]) -> tuple[list[str], list[str]]:
     """(오류, 경고). 오류가 하나라도 있으면 그 원본은 받지 않음. `departments` 는 부서 코드 → 활성 여부(`department`).
     오류 코드: `DATA:MISSING_FIELD:{키}`·`DATA:INVALID_VALUE:{키}`·`DATA:ALLOWED_DEPTS`·`DATA:UNKNOWN_DEPT`.
-    경고: 모르는 키 `WARN:UNKNOWN_KEY:{키}`(무시하고 진행)."""
+    경고: 모르는 키 `WARN:UNKNOWN_KEY:{키}`(무시하고 진행).
+    `parse_source` 가 돌려주는 어떤 값(문자열·정수·목록)이 와도 예외를 내지 않고 오류 코드로 돌려줍니다(업로드 입구가 500 이 아니라 422 로 끝나도록)."""
     errors: list[str] = [f"DATA:MISSING_FIELD:{k}" for k in REQUIRED if _blank(meta.get(k))]
     bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
     present = lambda key: not _blank(meta.get(key))  # noqa: E731
@@ -77,15 +86,18 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
         bad("doc_id")
     if present("title") and not (isinstance(meta["title"], str) and len(meta["title"]) <= TITLE_MAX):
         bad("title")
-    if present("doc_type") and meta["doc_type"] not in DOC_TYPES:
+    if present("doc_type") and not _one_of(meta["doc_type"], DOC_TYPES):
         bad("doc_type")
-    if present("knowledge_pack") and meta["knowledge_pack"] not in KNOWLEDGE_PACKS:
+    if present("knowledge_pack") and not _one_of(meta["knowledge_pack"], KNOWLEDGE_PACKS):
         bad("knowledge_pack")
     tier = meta.get("source_tier")
     if present("source_tier") and (isinstance(tier, bool) or tier not in (1, 2)):
         bad("source_tier")
-    if present("dept_owner") and not departments.get(meta["dept_owner"]):  # 없는 코드, 폐지된 코드
-        errors.append("DATA:UNKNOWN_DEPT")
+    if present("dept_owner"):
+        if not isinstance(meta["dept_owner"], str):  # 목록·정수는 부서 코드가 아님
+            bad("dept_owner")
+        elif not departments.get(meta["dept_owner"]):  # 없는 코드, 폐지된 코드
+            errors.append("DATA:UNKNOWN_DEPT")
 
     depts: Any = meta.get("allowed_depts")
     depts_ok = False
@@ -106,7 +118,7 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
             if (level in ("C", "D")) != (whole is not None) or (whole is not None and whole != level):
                 bad("security_level")
 
-    if meta.get("doc_type") in NEEDS_EFFECTIVE_FROM and not present("effective_from"):
+    if _one_of(meta.get("doc_type"), NEEDS_EFFECTIVE_FROM) and not present("effective_from"):
         errors.append("DATA:MISSING_FIELD:effective_from")
     for key in ("effective_from", "effective_to"):
         if present(key) and not _is_date(meta[key]):
