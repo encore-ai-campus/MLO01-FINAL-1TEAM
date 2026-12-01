@@ -1,6 +1,7 @@
 """Run the pinned candidate apps using real logins against the CI container."""
 import asyncio
 import os
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -75,6 +76,17 @@ async def verify():
                 ) == 1
 
     with patch.dict(os.environ, {**settings, "DATABASE_URL": dsn("rag_app", "ci-rag-app")}):
+        check_db = runpy.run_path(os.environ["RAG_VERIFY_DB_SCRIPT"])["check"]
+        with patch.dict(os.environ, {"RAG_DB_CONTRACT": "v2.1", "RAG_DB_NAME": "rag_v21_service_ci"}):
+            await check_db()
+        with patch.dict(os.environ, {"RAG_DB_CONTRACT": "v1.12", "RAG_DB_NAME": "rag_dev"}):
+            try:
+                await check_db()
+            except RuntimeError as exc:
+                if str(exc) != "Unexpected DB identity":
+                    raise
+            else:
+                raise AssertionError("Legacy APP01 preflight accepted the v2.1 database")
         app = api.create_app()
         async with app.router.lifespan_context(app):
             assert await app.state.pool.fetchval("SELECT session_user") == "rag_app"

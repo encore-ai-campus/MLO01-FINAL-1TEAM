@@ -19,6 +19,23 @@ SQL
 
 # Check the seed-only cutover path in the disposable runner before adding
 # business data for the broader migration rehearsal.
+db -d rag_dev <db/legacy/init-v1.12.sql
+sudo bash <<'BASH'
+set -euo pipefail
+umask 077
+backup=$(mktemp -d /opt/database/v21-source-backup.XXXXXXXX)
+docker inspect -f '{{.Image}} {{.State.Status}}' rag-postgres >"$backup/container.txt"
+read -r image state <"$backup/container.txt"
+docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image" >"$backup/image-digests.txt"
+docker exec --user postgres rag-postgres pg_dump -U postgres -Fc rag_dev >"$backup/rag_dev.dump"
+(cd "$backup" && sha256sum rag_dev.dump >rag_dev.dump.sha256)
+bash infra/database/restore-v1.12-backup.sh "$backup" --verify-seeds | tee "$backup/ci-seed-rehearsal.txt"
+grep -Fxq 'ontology_document_links|23' "$backup/ci-seed-rehearsal.txt"
+grep -Fq 'PASS: protected-source seed comparison, isolated target role policy, and read-only live-role inventory' "$backup/ci-seed-rehearsal.txt"
+grep -Fq 'rag_pipeline' "$backup"/restore-test.*/live-role-audit.txt
+test -z "$(docker ps -aq --filter label=org.officemanlab.purpose=database-restore-verification)"
+BASH
+
 db -d rag_legacy_restore <db/legacy/init-v1.12.sql
 db -d rag_v21_seed_ci <db/init.sql
 if db -d rag_dev <infra/database/verify-v1.12-seed-transition.sql; then exit 1; fi
@@ -34,7 +51,6 @@ db -d postgres -c 'DROP DATABASE rag_legacy_restore' -c 'CREATE DATABASE rag_leg
 echo 'PASS: seed-only cutover preserves approved ontology links and their access split'
 
 # rag_dev is disposable here. Production initialization of this name is blocked.
-db -d rag_dev <db/legacy/init-v1.12.sql
 db -d rag_dev <<'SQL'
 INSERT INTO departments(dept_code,default_name,layer_group)
 VALUES ('CI-TEAM','Fixture department','business');

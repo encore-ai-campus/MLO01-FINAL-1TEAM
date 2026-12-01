@@ -63,6 +63,13 @@ loopback OpenAPI, document search and anonymous QA response twice. Search may
 return zero documents. Keyword-only mode with `EMBEDDING_UNAVAILABLE` is valid.
 A replacement uses the existing port, so allow a short interruption.
 
+The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
+rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
+alongside the candidate `DATABASE_URL`. The probe verifies the actual login,
+database, table layout and indexes in a read-only transaction. Follow the
+[DB and APP01 cutover runbook](../database/README.md#전환과-복구)
+when switching the database together with the image.
+
 ## Rollback and history
 
 On a failed switch, the helper restores the previous local image and performs

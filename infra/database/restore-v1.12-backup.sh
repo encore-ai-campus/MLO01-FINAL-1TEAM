@@ -4,8 +4,9 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 
-[[ $# == 1 && $EUID == 0 && $(hostname -s) == db01 ]] || {
-    echo 'Usage on DB01: sudo bash restore-v1.12-backup.sh /opt/database/v21-source-backup.XXXXXXXX' >&2
+[[ $# -ge 1 && $# -le 2 && (${2:-} == '' || ${2:-} == --verify-seeds) &&
+   $EUID == 0 && $(hostname -s) == db01 ]] || {
+    echo 'Usage on DB01: sudo bash restore-v1.12-backup.sh /opt/database/v21-source-backup.XXXXXXXX [--verify-seeds]' >&2
     exit 2
 }
 backup=$1
@@ -20,6 +21,14 @@ done
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 test -s "$root/profile-v1.12-restore.sql"
 test -s "$root/db01-inventory.sql"
+if [[ ${2:-} == --verify-seeds ]]; then
+    init="$root/../../db/init.sql"
+    expected_init=79ec7365a34dace6795692218517ac00ac67d45baca29f273c4fa89268db45ac
+    [[ $(sha256sum "$init" | cut -d' ' -f1) == "$expected_init" ]] || {
+        echo 'Unverified v2.1 initializer.' >&2
+        exit 1
+    }
+fi
 
 exec 9>"$backup/.restore.lock"
 flock -n 9 || { echo 'A restore for this backup is already running.' >&2; exit 1; }
@@ -89,3 +98,29 @@ psql_scratch -f - <"$root/db01-inventory.sql" >"$report/restored-inventory.txt" 
 psql_scratch -qAt -f - <"$root/profile-v1.12-restore.sql" >"$report/source-profile.txt" 2>"$report/profile.log"
 printf 'Archive restored with matching image in a network-isolated scratch container. Ownership and ACL were excluded.\n'
 cat -- "$report/source-profile.txt"
+
+if [[ ${2:-} == --verify-seeds ]]; then
+    # Catalog inspection only and only through the original container.
+    "${docker[@]}" exec -i --user postgres rag-postgres psql -Xw -v ON_ERROR_STOP=1 -U postgres -d rag_dev -f - \
+        <"$root/db01-service-role-audit.sql" >"$report/live-role-audit.txt" 2>"$report/live-role-audit.log"
+
+    # These roles and mutations exist only in the disposable restore container.
+    run psql -Xw -v ON_ERROR_STOP=1 -U postgres -d postgres >>"$log" 2>&1 <<'SQL'
+CREATE ROLE rag_app LOGIN;
+CREATE ROLE rag_pipeline LOGIN;
+CREATE ROLE rag_batch LOGIN;
+CREATE ROLE rag_admin LOGIN;
+CREATE ROLE rag_monitor LOGIN;
+SQL
+    run createdb -w -U postgres --template template0 rag_v21_seed_verify
+    {
+        printf 'BEGIN;\nSET LOCAL search_path = public, pg_catalog;\n'
+        sed '/^BEGIN;$/d; /^COMMIT;$/d' "$init"
+        cat "$root/schema-v2.1-roles.sql" "$root/schema-v2.1-verify.sql"
+        printf '\nCOMMIT;\n'
+    } | run psql -Xw -v ON_ERROR_STOP=1 -U postgres -d rag_v21_seed_verify -f - >>"$log" 2>&1
+    run psql -XwqAt -v ON_ERROR_STOP=1 -U postgres -d rag_v21_seed_verify -f - \
+        <"$root/verify-v1.12-seed-transition.sql" >"$report/seed-transition.txt" 2>>"$log"
+    cat -- "$report/seed-transition.txt"
+    echo 'PASS: protected-source seed comparison, isolated target role policy, and read-only live-role inventory'
+fi
