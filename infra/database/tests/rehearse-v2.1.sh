@@ -13,8 +13,25 @@ CREATE ROLE rag_admin LOGIN;
 CREATE ROLE ci_unprivileged LOGIN;
 CREATE DATABASE rag_dev;
 CREATE DATABASE rag_v21_ci;
+CREATE DATABASE rag_v21_seed_ci;
 CREATE DATABASE rag_legacy_restore;
 SQL
+
+# Check the seed-only cutover path in the disposable runner before adding
+# business data for the broader migration rehearsal.
+db -d rag_legacy_restore <db/legacy/init-v1.12.sql
+db -d rag_v21_seed_ci <db/init.sql
+if db -d rag_dev <infra/database/verify-v1.12-seed-transition.sql; then exit 1; fi
+db -d rag_v21_seed_ci -qAt <infra/database/verify-v1.12-seed-transition.sql > /tmp/v21-seed-check.txt
+grep -Fxq 'departments|10' /tmp/v21-seed-check.txt
+grep -Fxq 'concepts|13' /tmp/v21-seed-check.txt
+grep -Fxq 'ontology_document_links|23' /tmp/v21-seed-check.txt
+db -d rag_v21_seed_ci -c "UPDATE ontology_concept SET related_doc_ids=ARRAY['IT-HR-005'] WHERE concept_id='CON-HR-002B'"
+if db -d rag_v21_seed_ci <infra/database/verify-v1.12-seed-transition.sql; then exit 1; fi
+db -d rag_v21_seed_ci -c "UPDATE ontology_concept SET related_doc_ids=ARRAY['IT-HR-007'] WHERE concept_id='CON-HR-002B'"
+db -d rag_v21_seed_ci <infra/database/verify-v1.12-seed-transition.sql
+db -d postgres -c 'DROP DATABASE rag_legacy_restore' -c 'CREATE DATABASE rag_legacy_restore'
+echo 'PASS: seed-only cutover preserves approved ontology links and their access split'
 
 # rag_dev is disposable here. Production initialization of this name is blocked.
 db -d rag_dev <db/legacy/init-v1.12.sql
