@@ -1,6 +1,6 @@
 # 통합 인프라 모니터링
 
-MON01에서 Prometheus가 메트릭을 수집하고 Grafana가 대시보드 6개를 제공합니다. Prometheus 규칙이 장애를 판정하고 Alertmanager가 알림을 묶어 전송합니다.
+MON01에서 Prometheus가 메트릭을 수집하고 Grafana가 기본 대시보드 6개와 PKI 대시보드를 제공합니다. Prometheus 규칙이 장애를 판정하고 Alertmanager가 알림을 묶어 전송합니다.
 
 ```mermaid
 flowchart LR
@@ -98,3 +98,57 @@ Exporter와 중앙 UI는 인터넷에 공개하지 않는다. 모니터링 워�
 - [Windows Exporter collector](https://github.com/prometheus-community/windows_exporter)
 - [SNMP Exporter](https://github.com/prometheus/snmp_exporter/tree/v0.30.1)
 - [MinIO 메트릭 v3](https://docs.min.io/aistor/operations/monitoring/metrics-and-alerts/metrics-v3/)
+## MON01 PKI monitoring
+
+PKI is opt-in. Start from a reviewed checkout and keep the current working
+runtime release and Compose files for rollback. For the November 27 baseline
+the active release was `runtime/release.lpzMXq` and the recorded other
+rollback release was `runtime/release.vu3UqJ`. Confirm which release is
+mounted on your server before any change. Do not copy runtime files containing
+site settings or secrets into Git.
+
+1. Install the **public certificate only** at
+   `/etc/office-manlab/pki/root-ca.crt` as root, mode 0644, after verifying its
+   fingerprint through an approved source. The optional Compose override
+   mounts just this file into Blackbox. Never copy the CA key or CA database.
+2. Preserve the existing Node Exporter bind address and arguments. Confirm
+   `--collector.textfile` is enabled (required if default collectors are
+   disabled) and the directory is
+   `--collector.textfile.directory=/var/lib/node_exporter/textfile_collector`.
+   On the packaged exporter, inspect the existing `/etc/default/prometheus-node-exporter`
+   and unit, add only the missing flags, and apply that change during an
+   approved maintenance window. The generic installer is for new exporters.
+3. In the reviewed checkout, install the collector and units as root. If the
+   approved CRL URL differs from the collector's default, set `PKI_CRL_URL` in
+   the root-owned `/etc/default/pki-monitor`. Keep the default CA and output paths
+   unless the mount and service sandbox are reviewed together.
+
+   ```sh
+   sudo install -d -o root -g root -m 0755 /var/lib/node_exporter/textfile_collector
+   sudo install -o root -g root -m 0750 pki/collect.sh /usr/local/bin/pki-monitor.sh
+   sudo install -o root -g root -m 0644 pki/pki-monitor.{service,timer} /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl start pki-monitor.service
+   curl -fsS http://127.0.0.1:9100/metrics | grep -E '^pki_|^node_textfile_scrape_error'
+   sudo systemctl enable --now pki-monitor.timer
+   ```
+
+4. In local `site.json`, set `"pki": true` and the verified `web-https`,
+   `pki-crl` and `mon-system` targets while preserving other entries. The base
+   HTTP module probes the CRL path; only `web-https` uses the public Root CA.
+   HTTPS 200 and 404 are accepted at the root during frontend transition.
+   This probes TLS and reachability, so 404 is not evidence that the UI works.
+   CRL download over HTTP is followed by CA signature and validity checks.
+5. Render to a scratch path and inspect the result before deploying. In an
+   approved window run `bash deploy.sh` from the monitoring directory. It
+   validates configs and prints the versioned runtime path. Run
+   `python3 verify.py --runtime <release-directory>`; inspect the seven
+   `pki-alerts` rules and open the provisioned **PKI 상태 및 인증서 만료** dashboard.
+   Check `probe_success` for both endpoints, `pki_crl_valid == 1`, freshness
+   within 15 minutes, and the three expiry values before accepting the release.
+
+If verification fails, redeploy the recorded previous runtime with the
+Compose files that were used for that runtime. Keep the named volumes,
+existing network bindings and secret files. Restore the previous
+`pki-monitor` unit/script and timer state if they were changed. Do not use
+`down -v`. Recheck targets and alerts after rollback.
