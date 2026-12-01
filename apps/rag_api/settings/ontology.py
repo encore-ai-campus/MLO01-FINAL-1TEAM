@@ -20,7 +20,8 @@ FROM ontology_concept
 """
 DICT_VERSION_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept {LIVE}"  # 토큰화가 기록하는 사전 판
 CONCEPTS_SQL = f"""
-SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts
+SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts,
+       security_level, status, is_active
 FROM ontology_concept {LIVE} ORDER BY concept_id
 """
 
@@ -35,6 +36,10 @@ class Concept:
     knowledge_pack: str
     dept_owner: str | None = None  # 해설의 부서(용어 카드 순서, search.md §4). NULL 이면 전사로 봄
     allowed_depts: tuple[str, ...] = ("ALL_EMP",)  # 개념의 열람 대상(v2.1). B급은 부서 목록이라 그 부서만 봄(04 v2.1 "B급 비노출")
+    # 쓰는 조건(경계 계약 2.7)은 rag_shared.concept_access. 올리는 행은 LIVE 라 status·is_active 는 늘 승인·켜짐
+    security_level: str = "C"
+    status: str = "approved"
+    is_active: bool = True
 
 
 @dataclass(frozen=True)
@@ -64,7 +69,8 @@ async def reload_if_changed(conn) -> bool:
         rows = await conn.fetch(CONCEPTS_SQL)
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
-                r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]))
+                r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]),
+                r["security_level"], r["status"], r["is_active"])
         for r in rows
     )
     # ponytail: 용어(대표어·동의어)가 바뀐 교체는 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음).

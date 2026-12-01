@@ -1,8 +1,8 @@
 {
-  "_설명": "통합 시험용 합성 문서. versions[].current 가 true 인 버전을 documents.current_version_id 가 가리킴. 청크 section_path 는 제{i}조. concepts 는 init.sql 시드에 더하는 시험 개념(CON-T-001: 대표 사규가 권한 밖·폐기·다른 팩·없는 문서를 가리킴, CON-XX-901: 용어 카드 통합 시험용 — 동의어 시험약어, dept_owner FIN). discoverable 은 is_discoverable, edges 는 그 문서가 출처인 knowledge_assertion 명제 [관계, 주어, 목적어, 조건](승인·활성, 근거 판은 현행 판. 폐기 문서가 출처인 명제는 그래프 채널이 읽지 않음)",
+  "_설명": "통합 시험용 합성 문서. versions[].current 가 true 인 버전을 documents.current_version_id 가 가리킴. 청크 section_path 는 제{i}조. concepts 는 init.sql 시드에 더하는 시험 개념(CON-T-001: D급(PUBLIC)이라 모든 요청자가 씀, 대표 사규가 권한 밖·폐기·다른 팩·없는 문서를 가리킴, CON-XX-901: 용어 카드 통합 시험용 — C급(ALL_EMP, security_level 이 없으면 C), 동의어 시험약어, dept_owner FIN). discoverable 은 is_discoverable, edges 는 그 문서가 출처인 knowledge_assertion 명제 [관계, 주어, 목적어, 조건](승인·활성, 근거 판은 현행 판. 폐기 문서가 출처인 명제는 그래프 채널이 읽지 않음)",
   "concepts": [
     {"concept_id": "CON-T-001", "canonical_term": "여비규정", "synonyms": ["출장여비"], "knowledge_pack": "base",
-     "description": "시험용 개념",
+     "description": "시험용 개념", "security_level": "D", "allowed_depts": ["PUBLIC"],
      "related_doc_ids": ["T-PUB", "T-ALL", "T-HR", "T-FIN", "T-LGL", "T-ITS", "T-ECO", "T-BENCH", "T-RETIRED", "T-PENDING",
                          "T-REV", "T-BADPTR", "T-HR-SAL", "T-PUB-SAL", "T-EX", "NO-SUCH-DOC"]},
     {"concept_id": "CON-XX-901", "canonical_term": "시험개념어", "synonyms": ["시험약어"], "knowledge_pack": "base", "description": "시험용 개념(용어 카드 시험)", "related_doc_ids": [], "dept_owner": "FIN"}

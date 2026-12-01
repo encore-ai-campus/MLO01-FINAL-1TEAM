@@ -134,9 +134,10 @@ def test_dsn():
             " ON CONFLICT (email) DO NOTHING", USERS)
         for c in CONCEPTS:
             await conn.execute(
-                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner)"
-                " VALUES ($1, $2, $3, $4, $5, $6, $7)", c["concept_id"], c["canonical_term"], c["synonyms"],
-                c["related_doc_ids"], c["description"], c["knowledge_pack"], c.get("dept_owner"))
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner,"
+                " security_level, allowed_depts) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", c["concept_id"], c["canonical_term"],
+                c["synonyms"], c["related_doc_ids"], c["description"], c["knowledge_pack"], c.get("dept_owner"),
+                c.get("security_level", "C"), c.get("allowed_depts", ["ALL_EMP"]))
         ontology._current = None
         await ontology.reload_if_changed(conn)  # init.sql 시드 + 시험 개념으로 사전을 올림
         await _load(conn)

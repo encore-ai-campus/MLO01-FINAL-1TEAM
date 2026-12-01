@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
-from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, sees, visible_predicate
+from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
@@ -23,16 +23,17 @@ def _term_tokens(term: str, fingerprint: str | None) -> tuple[str, ...]:
     return tuple(tokenize_ko(term))
 
 
-def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int
+def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int, limit: int
            ) -> tuple[list[Concept], list[KeywordToken], list[str]]:
     """맞은 개념, 키워드 채널 토큰(출처 포함), 대표 사규 후보 문서.
 
-    개념은 대표어·동의어 중 하나의 토큰이 모두 질의 토큰에 있으면 맞은 것입니다.
+    개념은 대표어·동의어 중 하나의 토큰이 모두 질의 토큰에 있으면 맞은 것입니다. 맞은 개념은 앞에서 `limit` 개까지
+    (04 v2.1 4.3 `LIMIT :expansion_limit`, 개념 칩도 같은 목록). `cap` 은 더하는 토큰 수 상한입니다.
     동의어 확장과 대표 사규는 `enabled` 일 때만(근거 부족 기준값을 확장 없이 쟀음, 계획 3.4 2번).
     """
     qset = set(tokens)
     matched = [c for c in concepts
-               if any((tt := _term_tokens(t, fingerprint)) and set(tt) <= qset for t in (c.canonical_term, *c.synonyms))]
+               if any((tt := _term_tokens(t, fingerprint)) and set(tt) <= qset for t in (c.canonical_term, *c.synonyms))][:limit]
     kw = [KeywordToken(t, "query") for t in tokens]
     related: list[str] = []
     if enabled:
@@ -138,9 +139,9 @@ class KnowledgeEngine:
         dict_version = current_dict_version()
         dictionary = ontology.current()
         tokens = tokenize_ko(q.text)
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs and sees(ctx, c.allowed_depts)]
-        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint,
-                                             cfg.ontology_expansion_enabled, cfg.ontology_expansion_max_tokens)
+        concepts = usable_concepts(ctx, dictionary.concepts, packs)
+        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, cfg.ontology_expansion_enabled,
+                                             cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
         query = " ".join(t.token for t in kw_tokens)
 
         keyword_rows, vector_rows = await asyncio.gather(self._keyword(where, query, related),
@@ -220,10 +221,11 @@ class KnowledgeEngine:
         if hidden is None:
             return []
         dictionary = ontology.current()
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs and sees(ctx, c.allowed_depts)]
+        concepts = usable_concepts(ctx, dictionary.concepts, packs)
         # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
         # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음
-        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens)
+        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens,
+                          self.cfg.ontology_expansion_limit)
         qset = {t.token for t in kw}
         if not qset:
             return []

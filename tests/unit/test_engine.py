@@ -85,23 +85,72 @@ def test_fuse_tie_survives_float_sum_order():
 
 
 def test_expand_off_matches_concept_only():
-    matched, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", False, 20)
+    matched, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", False, 20, 5)
     assert [c.concept_id for c in matched] == ["CON-XX-901"]
     assert kw == [KeywordToken("지결", "query"), KeywordToken("때", "query")] and related == []
 
 
 def test_expand_on_adds_synonyms_with_source_and_cap():
-    _, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", True, 20)
+    _, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", True, 20, 5)
     assert kw[2:] == [KeywordToken("지출결의서", "canonical", "CON-XX-901"),
                       KeywordToken("비용정산", "synonym", "CON-XX-901")]  # 지결은 이미 질의에 있음
     assert related == ["XX-FIN-901", "XX-FIN-902"]
-    _, kw, _ = expand(["지결"], list(CONCEPTS), "v1.0:3", True, 1)
+    _, kw, _ = expand(["지결"], list(CONCEPTS), "v1.0:3", True, 1, 5)
     assert [t.token for t in kw] == ["지결", "지출결의서"]
 
 
 def test_spaced_term_concept_matches():
-    matched, _, _ = expand(["운영배포승인", "절차"], list(CONCEPTS), "v1.0:3", False, 20)
+    matched, _, _ = expand(["운영배포승인", "절차"], list(CONCEPTS), "v1.0:3", False, 20, 5)
     assert [c.concept_id for c in matched] == ["CON-XX-902"]
+
+
+def test_expand_keeps_only_the_first_limit_concepts():
+    """맞은 개념은 앞에서 상한(04 v2.1 4.3 expansion_limit, 기본 5)까지. 확장 토큰·대표 사규도 그 개념에서만."""
+    many = [Concept(f"CON-XX-95{i}", f"용어{i}", ("공통약어",), (f"DOC-{i}",), "설명", "base") for i in range(7)]
+    use_dictionary(many, "v1.0:7")
+    matched, kw, related = expand(["공통약어"], many, "v1.0:7", True, 20, 5)
+    assert [c.concept_id for c in matched] == [f"CON-XX-95{i}" for i in range(5)]
+    assert {t.concept_id for t in kw[1:]} == {f"CON-XX-95{i}" for i in range(5)} and related == [f"DOC-{i}" for i in range(5)]
+    assert len(expand(["공통약어"], many, "v1.0:7", True, 20, 6)[0]) == 6
+
+
+LEVELS = (  # 등급마다 하나(A급은 적재 금지지만 들어와도 쓰지 않는지 봄)
+    Concept("CON-LV-A", "가급기밀", ("가급약어",), ("DOC-A",), "설명", "base", "HR", ("HR",), "A"),
+    Concept("CON-LV-B", "나급인사", ("나급약어",), ("DOC-B",), "설명", "base", "HR", ("HR",), "B"),
+    Concept("CON-LV-C", "다급전사", ("다급약어",), ("DOC-C",), "설명", "base", "FIN", ("ALL_EMP",), "C"),
+    Concept("CON-LV-D", "라급공개", ("라급약어",), ("DOC-D",), "설명", "base", "COMMON", ("PUBLIC",), "D"),
+)
+WHO = {
+    "anonymous": AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
+    "pending": AuthContext(principal_type="user", status="PENDING", dept_code="HR", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
+    "fin": HR.model_copy(update={"dept_code": "FIN"}),
+    "hr": HR,
+    "fin_hr": HR.model_copy(update={"dept_code": "FIN", "extra_depts": ["HR"]}),
+    "admin": HR.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"}),
+}
+USES = {"anonymous": "D", "pending": "D", "fin": "CD", "hr": "BCD", "fin_hr": "BCD", "admin": "BCD"}
+
+
+@pytest.mark.parametrize("who", WHO)
+def test_retrieve_uses_only_concepts_in_the_requesters_visible_set(monkeypatch, who):
+    """경계 계약 2.7: 문서와 같은 열람 집합. 비로그인·승인 전은 D급만(C급 동의어로 확장·개념 칩 없음), 승인 사용자는 C·D 와
+    소속·겸직 부서의 B급, ADMIN 은 B·C·D. A급은 누구에게도 안 씀. 대표 사규 후보도 쓴 개념에서만."""
+    use_dictionary(LEVELS, "v1.0:lv")
+    ch = FakeChannels(monkeypatch, [row("K", bm25=1.0)], [], [])
+    res = run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True, keyword_top_k=0)),
+              RetrievalQuery("가급약어 나급약어 다급약어 라급약어"), WHO[who])
+    used = [c.concept_id[-1] for c in res.matched_concepts]
+    assert used == list(USES[who])
+    assert {t.concept_id[-1] for t in res.trace.keyword_tokens if t.concept_id} == set(USES[who])
+    assert ch.calls["representative"][1][0] == [f"DOC-{x}" for x in USES[who]]
+
+
+def test_discoverable_hints_widen_only_with_usable_concepts(monkeypatch):
+    """존재 공개 안내의 제목 매칭도 같은 함수로 거름: FIN 직원은 B급(HR) 동의어로 넓히지 않음."""
+    use_dictionary(LEVELS, "v1.0:lv")
+    FakeChannels(monkeypatch, discoverable=[{"doc_id": "T", "title": "나급인사 기준", "dept_name": "인사·노무", "dept_owner": "HR"}])
+    hints = lambda ctx: asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).discoverable_hints("나급약어", ctx, today=D1))
+    assert [h.doc_id for h in hints(WHO["hr"])] == ["T"] and hints(WHO["fin"]) == []
 
 
 class FakeChannels:

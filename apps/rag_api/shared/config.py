@@ -23,6 +23,7 @@ class Config:
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
     ontology_expansion_max_tokens: int = 20
+    ontology_expansion_limit: int = 5  # 질의에 맞은 개념 수 상한(04 v2.1 4.3 expansion_limit, 실험표 Exp-2)
     keyword_top_k: int = 20
     vector_top_k: int = 20
     rrf_k: int = 60
@@ -87,7 +88,7 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
-        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens"):  # 동시 0 이면 모든 답변이 슬롯 초과
+        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit"):  # 동시 0 이면 모든 답변이 슬롯 초과
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음

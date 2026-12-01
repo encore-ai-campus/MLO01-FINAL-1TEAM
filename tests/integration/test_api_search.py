@@ -110,9 +110,26 @@ def test_embedding_failure_is_200_is_fallback(api):
 
 def test_term_card_and_concepts_from_test_dictionary(api):
     async def run(client, conn):
-        body = (await search(client, None, query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
+        body = (await search(client, "fin@company.com", query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
         assert body["status"]["is_fallback"] is False
+    api(run)
+
+
+def test_concepts_follow_the_requesters_visible_set(api):
+    """경계 계약 2.7: 개념도 문서와 같은 열람 집합으로 거름. 비로그인·승인 전은 C급(시드 CON-FIN-001 의 동의어 "지결")의
+    용어 카드·개념 칩이 없고 D급(시험 개념 CON-T-001)은 있음. 승인 사용자는 C급을 씀. B급(시드 CON-HR-002B)은 HR·ADMIN 만."""
+    async def run(client, conn):
+        async def ids(email, query):
+            body = (await search(client, email, query=query)).json()
+            return {c["concept_id"] for c in body["term_cards"]}, {c["concept_id"] for c in body["concepts"]}
+        for who in (None, "pending@company.com"):
+            assert await ids(who, "지결") == (set(), set()), who
+            assert await ids(who, "출장여비") == ({"CON-T-001"}, {"CON-T-001"}), who
+        assert await ids("fin@company.com", "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
+        for who, sees in ((None, False), ("fin@company.com", False), ("hr@company.com", True), ("admin@company.com", True)):
+            cards, chips = await ids(who, "연봉밴드")
+            assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
     api(run)
