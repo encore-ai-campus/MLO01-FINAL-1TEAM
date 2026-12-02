@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import socket
 import uuid
 from collections.abc import Sequence
@@ -44,6 +45,7 @@ RETRY_DELAYS_S = (10, 60, 300)  # 일시 오류 간격 · 횟수(§4.6 [제안: 
 PLAN_RETRIES = 3                 # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
 EMBED_BATCH = 32                 # 경계 계약 3.4
 POLL_S = 1.0                     # 할 일이 없을 때 다시 보는 간격
+CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
@@ -399,6 +401,8 @@ class Worker:
         status = await conn.fetchval("SELECT job_status FROM pipeline_job WHERE job_id = $1 FOR UPDATE", job.job_id)
         if status != "processing":
             raise RuntimeError("작업 행이 이미 처리 중이 아님(다른 워커가 이어받음)")
+        if code is not None:  # 진행 상태 API 가 error_message 를 낱말로 나눠 내보내므로 코드가 아닌 낱말은 적지 않음
+            code = " ".join(t for t in code.split() if CODE.fullmatch(t)) or "OPS:UNEXPECTED"
         await conn.execute(
             "INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code, error_message, version_id,"
             " attempt_count, trace_id, started_at) VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10)",

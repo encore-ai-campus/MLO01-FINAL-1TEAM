@@ -550,3 +550,22 @@ def test_older_version_after_a_newer_one_was_skipped_is_superseded(with_pool, to
         return await result(pool, same), await result(pool, old), await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-842'")
     same, old, title = with_pool(go)
     assert same["result_code"] == "SKIP:UNCHANGED" and old["result_code"] == "SKIP:SUPERSEDED" and title == "현행"
+
+
+def test_error_message_keeps_only_codes_so_status_errors_are_codes(with_pool, tok):
+    """§4.6: 결과의 error_message 에는 코드만. 진행 상태의 errors 는 그 낱말들이라, 글이 섞이면 낱말로 쪼개져 API 에 나감(1차 검토 참고 4)."""
+    async def go(pool):
+        s3 = FakeS3()
+        j = await upload(pool, s3, doc("IT-FIN-843"), "IT-FIN-843")
+
+        async def wordy(conn, job, p):
+            raise W.JobError("DATA:EMPTY_BODY 본문이 비어 있습니다 OPS:X")
+        await run_all(pool, make(pool, s3, tok, hooks={"before_publish": wordy}))
+        k = await upload(pool, s3, doc("IT-FIN-844"), "IT-FIN-844")
+
+        async def words_only(conn, job, p):
+            raise W.JobError("DATA: 사람이 읽는 글")
+        await run_all(pool, make(pool, s3, tok, hooks={"before_publish": words_only}))
+        return (await result(pool, j))["error_message"], (await PgIntake(pool).get(j.job_id)).errors, (await result(pool, k))["error_message"]
+    message, errors, only_words = with_pool(go)
+    assert message == "DATA:EMPTY_BODY OPS:X" and errors == ["DATA:EMPTY_BODY", "OPS:X"] and only_words == "OPS:UNEXPECTED"
