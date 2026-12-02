@@ -56,5 +56,12 @@ class LLMClient:
             raise LLMFailed("LLM_UNAVAILABLE", "구조화 출력 없음")
         return parsed
 
+    async def warm_up(self) -> None:
+        """시작 때 한 번: 모델을 올리는 첫 호출(개발 Mac 수 초)이 답변 시간 제한(LLM_TIMEOUT_S)에 걸리지 않게 낱말 하나만 만들게 부름.
+        시간 상한은 LLM_TIMEOUT_S. 예외는 그대로 올려 부르는 쪽(main)이 로그만 남기고 시작함."""
+        async with asyncio.timeout(self.cfg.llm_timeout_s):
+            await self._client.chat.completions.create(model=self.cfg.llm_model, messages=[{"role": "user", "content": "준비"}],
+                                                       max_tokens=1, temperature=0)
+
     async def close(self) -> None:
         await self._client.close()

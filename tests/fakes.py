@@ -52,7 +52,10 @@ class FakeLLM:
     `reply(넘긴 chunk_id 목록)` → LLM 출력 dict(없으면 한 문장이 근거 모두를 인용), `error` 코드면 LLMFailed.
     `cfg` 는 앱이 `LLMClient(cfg)` 처럼 만들 때 받는 자리(쓰지 않음)."""
     def __init__(self, reply=None, error: str | None = None, cfg=None):
-        self.reply, self.error, self.calls = reply, error, []
+        self.reply, self.error, self.calls, self.warmed = reply, error, [], 0
+
+    async def warm_up(self):  # 앱 시작 때 미리 부르기(rag_api.main)
+        self.warmed += 1
 
     async def parse(self, messages, schema):
         self.calls.append(messages)

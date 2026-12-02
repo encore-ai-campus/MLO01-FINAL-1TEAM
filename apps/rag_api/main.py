@@ -45,6 +45,14 @@ def _warm_up(cfg: Config) -> None:
                     extra={"event": "startup.warmup", "code": type(e).__name__})
 
 
+async def _warm_up_llm(llm: LLMClient) -> None:
+    """LLM 미리 부르기. 실패해도 시작(임베딩 미리 부르기와 같음). 예외 글은 남기지 않음: 종류만."""
+    try:
+        await llm.warm_up()
+    except Exception as e:
+        log.warning("LLM 미리 부르기 실패, 그대로 시작: %s", type(e).__name__, extra={"event": "startup.warmup", "code": type(e).__name__})
+
+
 async def _refresh_term_stats(pool, every_s: float) -> None:
     """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패해도 다음 주기에."""
     while True:
@@ -93,8 +101,9 @@ async def lifespan(app: FastAPI):
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
         app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
         app.state.engine = KnowledgeEngine(pool, embedder, cfg)
-        # ponytail: 첫 호출의 모델 올리기(개발 약 6초)를 미리 하지 않음. 첫 답변이 시간 초과로 나오면 임베딩처럼 미리 부름
         app.state.llm = llm = LLMClient(cfg) if cfg.llm_base_url else None
+        if llm:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
+            await _warm_up_llm(llm)
         refreshers = [asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
                       asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))]
         yield
