@@ -22,18 +22,22 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "review_reason")  # 5.1 의 순서
 
 
+INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
+
+
 def _scalar_or_list(raw: str) -> Any:
     val = raw.strip()
     if val.startswith("[") and val.endswith("]"):
         return [item for part in val[1:-1].split(",") if (item := part.strip().strip('"').strip("'"))]
     if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):  # 스크립트 그대로(`"` 한 글자면 빈 값)
         return val[1:-1]
-    return int(val) if val.isdigit() else val
+    return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
 
 def parse_source(text: str) -> tuple[dict[str, Any], str]:
     """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음.
-    YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 숫자는 정수, 그 밖은 문자열(5.2). 머리말이 없으면 ValueError."""
+    YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 ASCII 숫자는 자릿수와 관계없이 정수, 그 밖은 문자열(5.2).
+    머리말이 없거나 숫자가 정수 변환 상한(4,300자리)을 넘으면 ValueError."""
     m = FRONTMATTER.match(text)
     if not m:
         raise ValueError("머리말(---)이 없습니다")
