@@ -498,8 +498,9 @@ def test_engine_entries_require_today_as_a_keyword(call):
 
 
 def law(chunk_id, doc_code, **score):
+    """법령 조각 행. 점수 기본값: 키워드 bm25 1.0(일치), 벡터 거리 0.1(코사인 0.9, 노출 하한 위)."""
     return {"chunk_id": chunk_id, "doc_code": doc_code, "title": f"{doc_code} 법", "law_version": "v1", "section_path": f"{chunk_id} 조",
-            "content": "가" * 300, "effective_from": date(2026, 1, 1), **score}
+            "content": "가" * 300, "effective_from": date(2026, 1, 1), "bm25": 1.0, "distance": 0.1, **score}
 
 
 class LawChannels:
@@ -537,12 +538,12 @@ class LawChannels:
 def test_fuse_laws_rrf_one_chunk_per_law_top3_without_scores():
     kw = [law("A1", "LAW-A"), law("B1", "LAW-B"), law("A2", "LAW-A"), law("C1", "LAW-C"), law("D1", "LAW-D")]
     vec = [law("B1", "LAW-B"), law("A2", "LAW-A"), law("D1", "LAW-D")]
-    out = engine.fuse_laws(kw, vec, 60, 200)
+    out = engine.fuse_laws(kw, vec, 60, 200, 0.21)
     # B1: 1/62+1/61, A2: 1/63+1/62, D1: 1/65+1/63, A1: 1/61, C1: 1/64 → 법령마다 가장 높은 조각(A 는 A2), 앞 3건
     assert [(x.doc_code, x.section_path) for x in out] == [("LAW-B", "B1 조"), ("LAW-A", "A2 조"), ("LAW-D", "D1 조")]
     assert len(out[0].text) == 200 and out[0].effective_from == date(2026, 1, 1)
     assert set(vars(out[0])) == {"doc_code", "title", "law_version", "section_path", "text", "effective_from"}  # 점수 필드 없음
-    tie = engine.fuse_laws([law("Z", "LAW-Z"), law("Y", "LAW-Y")], [law("Y", "LAW-Y"), law("Z", "LAW-Z")], 60, 5)
+    tie = engine.fuse_laws([law("Z", "LAW-Z"), law("Y", "LAW-Y")], [law("Y", "LAW-Y"), law("Z", "LAW-Z")], 60, 5, 0.21)
     assert [x.doc_code for x in tie] == ["LAW-Y", "LAW-Z"]  # 점수가 같으면 조각 ID 순
 
 
@@ -558,7 +559,7 @@ def test_retrieve_finds_laws_alongside_with_one_embedding_and_unexpanded_tokens(
     where = ch.calls["law_keyword"][0]
     assert ch.calls["law_vector"][0] == where == channels.law_current(D1)  # 판 고르기만, 열람 조건 없음
     assert "allowed_depts" not in where.text and "knowledge_pack" not in where.text
-    assert [x.doc_code for x in res.related_laws] == ["LAW-1", "LAW-2"]
+    assert [x.doc_code for x in res.related_laws] == ["LAW-2"]  # 임베딩이 있으면 키워드로만 잡힌 법령(LAW-1)은 노출 안 함(18차 2절 2)
     assert [c.chunk_id for c in res.chunks] == ["A", "B"] and math.isclose(res.vector_top1_cosine, 0.8)  # 사내 결과·코사인에 안 섞임
     starts = [i for i, (e, _) in enumerate(ch.events) if e == "start"]
     first_end = next(i for i, (e, _) in enumerate(ch.events) if e == "end")
@@ -654,11 +655,11 @@ def test_fuse_laws_groups_the_parts_of_one_law_and_drops_the_part_mark_from_the_
     kw = [part("A1", "LAW-API-100-P01", "[법령 원문] 가법 (1/2)"), part("A2", "LAW-API-100-P02", "[법령 원문] 가법 (2/2)"),
           part("B1", "LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시 (1/3)"), part("C1", "LAW-API-300-P01", "[법령 원문] 다법"),
           part("D1", "LAW-API-1000-P01", "[법령 원문] 라법")]
-    out = engine.fuse_laws(kw, [], 60, 200)
+    out = engine.fuse_laws(kw, None, 60, 200, 0.21)  # 키워드만(묶기 · 제목만 봄)
     assert [(x.doc_code, x.title) for x in out] == [("LAW-API-100-P01", "[법령 원문] 가법"), ("LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시"),
                                                     ("LAW-API-300-P01", "[법령 원문] 다법")]
     # 뒷부분이 더 잘 맞으면 그 부분의 코드 · 조각이 나옴. 코드 끝 숫자만 같은 다른 법령(100 ↔ 1000)은 따로
-    out = engine.fuse_laws([kw[1], kw[0], kw[4]], [], 60, 200)
+    out = engine.fuse_laws([kw[1], kw[0], kw[4]], None, 60, 200, 0.21)
     assert [(x.doc_code, x.section_path) for x in out] == [("LAW-API-100-P02", "A2 조"), ("LAW-API-1000-P01", "D1 조")]
 
 
@@ -681,3 +682,34 @@ def test_channels_use_their_own_top_k(monkeypatch):
     run(KnowledgeEngine(None, Embedder(), cfg(keyword_top_k=7, vector_top_k=9)), RetrievalQuery("지결 기한", with_laws=True))
     assert (ch.calls["keyword"][2], ch.calls["vector"][2]) == (7, 9)
     assert (ch.calls["law_keyword"][2], ch.calls["law_vector"][2]) == (engine.LAW_TOP_K, engine.LAW_TOP_K) == (15, 15)
+
+
+def test_fuse_laws_shows_only_laws_with_a_vector_chunk_at_or_above_the_floor():
+    """관련 법령 노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 하한 이상인 조각이 있는 법령만, 순서는 RRF.
+    키워드로만 잡힌 법령 · 하한 아래 법령은 빠지고, 넘는 법령이 없으면 빈 목록. 경계: 하한과 같으면 나옴, 바로 아래면 빠짐."""
+    kw = [law("A1", "LAW-A"), law("B1", "LAW-B"), law("C1", "LAW-C")]
+    vec = [law("B1", "LAW-B", distance=0.75), law("C1", "LAW-C", distance=0.7500001), law("D1", "LAW-D", distance=0.5)]
+    assert [x.doc_code for x in engine.fuse_laws(kw, vec, 60, 200, 0.25)] == ["LAW-B", "LAW-D"]  # 1-0.75 = 0.25 정확히(같으면 나옴)
+    assert engine.fuse_laws(kw, [law("X", "LAW-X", distance=0.99)], 60, 200, 0.25) == []  # 관련 없는 질의: 넘는 법령 없음
+    assert engine.fuse_laws(kw, [], 60, 200, 0.25) == []  # 벡터 채널은 돌았지만 후보가 없으면 키워드만으로 내지 않음
+    # 기본값 0.21 둘레(1 - 거리 는 소수 계산이라 0.21 정확히는 만들 수 없어 바로 위 · 아래로)
+    near = [law("U", "LAW-U", distance=0.789), law("V", "LAW-V", distance=0.791)]  # 코사인 0.211 · 0.209
+    assert [x.doc_code for x in engine.fuse_laws([], near, 60, 200, 0.21)] == ["LAW-U"]
+    # 나눈 파일(-Pnn): 한 부분이라도 하한 위면 그 법령은 후보, 칸은 RRF 가 가장 높은 부분
+    parts = [law("P1", "LAW-API-9-P01", distance=0.95), law("P2", "LAW-API-9-P02", distance=0.3)]
+    assert [x.doc_code for x in engine.fuse_laws([parts[0]], parts, 60, 200, 0.21)] == ["LAW-API-9-P01"]
+
+
+def test_fuse_laws_without_embedding_shows_only_keyword_matches():
+    """임베딩이 없어 벡터 채널을 못 돌면(None) 키워드 일치 점수 > 0 인 법령만."""
+    kw = [law("A1", "LAW-A", bm25=2.0), law("B1", "LAW-B", bm25=0.0), law("C1", "LAW-C", bm25=None)]
+    assert [x.doc_code for x in engine.fuse_laws(kw, None, 60, 200, 0.21)] == ["LAW-A"]
+    assert engine.fuse_laws([], None, 60, 200, 0.21) == []
+
+
+def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor(monkeypatch):
+    """노출 하한은 새 설정 없이 근거 부족 판정의 INSUFFICIENT_COSINE_MIN 을 함께 씀."""
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L1", "LAW-1", distance=0.6)])
+    q = RetrievalQuery("지결 기한", with_laws=True)
+    assert [x.doc_code for x in run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.3)), q).related_laws] == ["LAW-1"]
+    assert run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.5)), q).related_laws == []  # 코사인 0.4 < 0.5

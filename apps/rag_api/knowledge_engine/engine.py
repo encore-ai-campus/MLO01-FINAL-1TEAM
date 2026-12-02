@@ -137,10 +137,17 @@ async def gather_or_cancel(*aws):
         raise
 
 
-def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list[RelatedLaw]:
+def fuse_laws(keyword_rows: list, vector_rows: list | None, k: int, chars: int, min_cosine: float) -> list[RelatedLaw]:
     """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건.
     법령은 doc_code 끝 -Pnn 을 뗀 값으로 묶음(나눈 파일이 여러 칸을 차지하지 않게, 백엔드 결정). 응답 doc_code 는 맞은 부분 값 그대로,
-    제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠)."""
+    제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠).
+    노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 `min_cosine` 이상인 조각이 하나라도 있는 법령만. 임베딩이 없어
+    벡터 채널을 못 돌면(`vector_rows` None) 키워드 일치 점수(bm25) > 0 인 법령만. 넘는 법령이 없으면 빈 목록. 순서는 RRF 그대로."""
+    if vector_rows is None:
+        shown = {LAW_PART.sub("", r["doc_code"]) for r in keyword_rows if (r["bm25"] or 0) > 0}
+        vector_rows = []
+    else:  # 근거 부족 판정의 코사인과 같은 계산(1 - 거리, 기준보다 작으면 뺌)
+        shown = {LAW_PART.sub("", r["doc_code"]) for r in vector_rows if not 1 - r["distance"] < min_cosine}
     score: dict[str, float] = {}
     rows: dict[str, dict] = {}
     for ranked in (keyword_rows, vector_rows):
@@ -149,7 +156,8 @@ def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list
             rows[r["chunk_id"]] = r
     best: dict[str, dict] = {}
     for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
-        best.setdefault(LAW_PART.sub("", rows[cid]["doc_code"]), rows[cid])
+        if (law := LAW_PART.sub("", rows[cid]["doc_code"])) in shown:
+            best.setdefault(law, rows[cid])
     return [RelatedLaw(r["doc_code"], TITLE_PART.sub("", r["title"]), r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
@@ -244,7 +252,7 @@ class KnowledgeEngine:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})
             return []
-        return fuse_laws(keyword_rows, vector_rows or [], self.cfg.rrf_k, self.cfg.snippet_chars)
+        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
 
     async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`where`)을

@@ -192,7 +192,7 @@ def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insu
         body = r.json()
         assert r.status_code == 200 and body["result"] == outcome
         laws = {(x["doc_code"], x["law_version"]) for x in body["related_laws"]}
-        assert (len(body["related_laws"]) == 3 and laws <= CURRENT_LAWS) if law_tables else body["related_laws"] == []
+        assert (1 <= len(body["related_laws"]) <= 3 and laws <= CURRENT_LAWS) if law_tables else body["related_laws"] == []  # 노출 하한(18차 2절 2)을 넘는 법령만
         rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
         assert "LAW-T" not in rest and "시험법" not in rest
     api(run, llm=llm)
@@ -202,5 +202,5 @@ def test_related_laws_also_when_documents_are_picked(api):
     async def run(client, conn):
         body = (await ask(client, "fin@company.com", doc_ids=["T-FIN"])).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
-        assert len(body["related_laws"]) == 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
+        assert 1 <= len(body["related_laws"]) <= 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
     api(run)

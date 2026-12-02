@@ -357,3 +357,17 @@ def test_law_channels_return_the_best_match_first(with_pool, query, want):
 
     kw, vec = with_pool(run)
     assert [r["chunk_id"] for r in kw] == [want] and [r["chunk_id"] for r in vec] == [want]
+
+
+@pytest.mark.parametrize("embedder", [FakeEmbedder(), FakeEmbedder(fail=RuntimeError("down"))], ids=["vector", "keyword_only"])
+def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
+    """관련 법령 노출 하한(18차 회신 2절 2): 관련 없는 질문은 벡터 코사인이 하한 아래 · 키워드 일치도 없어 빈 목록.
+    관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
+    async def run(pool):
+        eng = KnowledgeEngine(pool, embedder, cfg())
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        return far, near
+    far, near = with_pool(run)
+    assert far.related_laws == []
+    assert near.related_laws and {(x.doc_code, x.law_version) for x in near.related_laws} <= CURRENT_LAWS
