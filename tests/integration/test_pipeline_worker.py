@@ -326,14 +326,15 @@ def test_claim_waits_for_earlier_job_of_the_same_lineage_and_skips_locked_lineag
         async with pool.acquire() as holder, pool.acquire() as conn:
             await holder.execute("SELECT pg_advisory_lock(4, hashtext('IT-FIN-824'))")
             got = await w.claim(conn)
+            partial = await conn.fetchval(ADVISORY)  # 작업 잠금만 잡고 계보 잠금을 못 잡은 경우 작업 잠금을 풂
             await holder.execute("SELECT pg_advisory_unlock(4, hashtext('IT-FIN-824'))")
             if got:
                 await pool.execute("UPDATE pipeline_job SET job_status = 'pending' WHERE job_id = $1", got.job_id)
                 await w.release(conn, got)
         await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key IN ('IT-FIN-823', 'IT-FIN-824')")
-        return got, second, other
-    got, second, other = with_pool(go)
-    assert got is None  # 둘째는 첫째를 기다리고, IT-FIN-824 는 계보 잠금이 잡혀 있음
+        return got, partial
+    got, partial = with_pool(go)
+    assert got is None and partial == 0  # 둘째는 첫째를 기다리고, IT-FIN-824 는 계보 잠금이 잡혀 있음
 
 
 def test_processing_job_without_a_live_owner_is_taken_over(with_pool, tok):
@@ -593,6 +594,25 @@ def test_error_message_keeps_only_codes_so_status_errors_are_codes(with_pool, to
 
 
 ADVISORY = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+
+
+def test_run_once_leaves_no_session_lock_behind(with_pool, tok):
+    """한 작업이 끝나면(게시 · 실패 · 다시 시도 모두) 전용 연결의 작업 잠금(2) · 계보 잠금(4) · 임베딩 몫(3)이 남지 않음(2차 검토 참고 1)."""
+    async def go(pool):
+        s3 = FakeS3()
+        await upload(pool, s3, doc("IT-FIN-845"), "IT-FIN-845")
+        await upload(pool, s3, doc("IT-FIN-846", body=""), "IT-FIN-846")
+        out = []
+        async with pool.acquire() as conn:
+            w = make(pool, s3, tok)
+            while await w.run_once(conn):
+                out.append(await conn.fetchval(ADVISORY))
+            k = await upload(pool, s3, doc("IT-FIN-847"), "IT-FIN-847")
+            await make(pool, s3, tok, CountingEmbedder(fail=openai.APITimeoutError(request=None))).run_once(conn)
+            out.append(await conn.fetchval(ADVISORY))
+            await pool.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(k.job_id))
+        return out
+    assert with_pool(go) == [0, 0, 0]
 
 
 def test_job_without_intake_record_fails_and_does_not_keep_locks(with_pool, tok):
