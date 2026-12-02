@@ -15,7 +15,7 @@ import sys
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from smoke_test import smoke, wait_healthy
+from smoke_test import SmokeCheckError, smoke, wait_healthy
 
 REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
 IMAGE = "ghcr.io/encore-ai-campus/mlo01-final-1team/rag-api"
@@ -157,7 +157,7 @@ class Runtime:
                           '{{.RestartCount}}', "rag-api"], capture=True).split()
         if (len(found) not in (4, 5) or found[0] != "app" or found[2] != "true"
                 or not DIGEST.fullmatch(found[1]) or (len(found) == 5 and found[3] != "healthy")):
-            raise RuntimeError("RAG container is not running as the expected Compose service")
+            raise SmokeCheckError("RAG container is not running as the expected Compose service")
         return found[1], int(found[-1])
 
     def preserve(self):
@@ -192,10 +192,10 @@ class Runtime:
             image, restart = self.live()
             binding = self.run(["docker", "port", "rag-api", "8000/tcp"], capture=True)
             if image != target["image_id"] or binding != "127.0.0.1:8000":
-                raise RuntimeError("Unexpected running image or port binding")
+                raise SmokeCheckError("Unexpected running image or port binding")
             if last_restart is not None and restart != last_restart:
                 last_restart = restart
-                raise RuntimeError("Container restarted during verification")
+                raise SmokeCheckError("Container restarted during verification")
             last_restart = restart
             smoke()
 

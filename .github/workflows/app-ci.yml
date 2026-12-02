@@ -9,7 +9,11 @@ on:
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
@@ -20,7 +24,11 @@ on:
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
 
 permissions:
@@ -47,4 +55,17 @@ jobs:
         run: python3 -m unittest discover -s infra/app/tests -v
 
       - name: Rehearse with disposable PostgreSQL and RAG containers
-        run: bash infra/app/tests/rehearse-deploy.sh
+        run: |
+          # The image's startup query identifies its RAG schema during the v2.1 transition.
+          ontology=apps/rag_api/settings/ontology.py
+          if grep -Eq 'FROM ontology_concept\b' "$ontology"; then
+            bash infra/app/tests/rehearse-deploy.sh v2.1
+          elif grep -Eq 'FROM ontology_concepts\b' "$ontology"; then
+            bash infra/app/tests/rehearse-deploy.sh v1.12
+          else
+            echo "Cannot identify the RAG schema used by the startup query" >&2
+            exit 1
+          fi
+          if [[ -f apps/rag_api/auth/login.py || -f infra/database/v2.2/login.sql ]]; then
+            bash infra/app/tests/rehearse-deploy.sh v2.2
+          fi
