@@ -41,7 +41,9 @@ def psql(container, database, sql, *, stderr=None):
 
 
 def pg_tool(container, tool, *args, **kwargs):
-    return run(DOCKER + ["exec", "-i", "--user", "postgres", container, tool, "-w",
+    return run(DOCKER + ["exec", "-i", "--user", "postgres",
+                         "-e", "PGOPTIONS=-c TimeZone=UTC -c DateStyle=ISO,YMD",
+                         container, tool, "-w",
                          "-U", "postgres", *args], timeout=900, **kwargs)
 
 
@@ -140,9 +142,21 @@ SET search_path = pg_catalog, public;
 """
 
 
+VARCHAR_LITERAL = rb"'(?:[^']|'')*'::character varying"
+VARCHAR_ANY = re.compile(rb"ANY \(\(ARRAY\[(" + VARCHAR_LITERAL +
+                         rb"(?:, " + VARCHAR_LITERAL + rb")*)\]\)::text\[\]\)")
+
+
 def schema_dump(container, database):
     dump = pg_tool(container, "pg_dump", "--schema-only", "--create", database)
-    return [line for line in dump.splitlines(keepends=True)
+
+    def normalize_any(match):
+        # PG 17 can deparse the same constant array cast element-by-element
+        # after a restore. Keep every value and cast in the comparison.
+        elements = re.findall(VARCHAR_LITERAL, match[1])
+        return b"ANY (ARRAY[" + b", ".join(b"(" + element + b")::text" for element in elements) + b"])"
+
+    return [VARCHAR_ANY.sub(normalize_any, line) for line in dump.splitlines(keepends=True)
             if not line.startswith((b"\\restrict ", b"\\unrestrict "))]
 
 
