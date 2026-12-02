@@ -63,6 +63,11 @@ loopback OpenAPI, document search and anonymous QA response twice. Search may
 return zero documents. Keyword-only mode with `EMBEDDING_UNAVAILABLE` is valid.
 A replacement uses the existing port, so allow a short interruption.
 
+For local troubleshooting, `curl -fsS http://127.0.0.1:8000/health` checks
+whether the candidate app can handle HTTP requests. The endpoint reports
+process liveness only. The deployment smoke checks above still verify API and
+database readiness and support rolling back to images without `/health`.
+
 The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
 rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
 alongside the candidate `DATABASE_URL`. The probe verifies the actual login,
