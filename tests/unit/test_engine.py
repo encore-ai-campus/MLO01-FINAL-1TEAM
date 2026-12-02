@@ -503,7 +503,7 @@ def law(chunk_id, doc_code, **score):
 
 
 class LawChannels:
-    """사내 채널(sql 없이 부름)과 법령 채널(LAW_*_SQL 로 부름)을 나눠 받음. 부른 순서·인자를 남기고, 모두 한 번씩 양보해
+    """사내 채널(sql 없이 또는 사내 SQL 로 부름)과 법령 채널(LAW_*_SQL 로 부름)을 나눠 받음. 부른 순서·인자를 남기고, 모두 한 번씩 양보해
     함께 도는지 보게 함. `fail` 은 이름 → 그 채널이 낼 예외, `delay` 는 이름 → 기다리는 초(기본 0.01)."""
 
     def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=(), fail=None, delay=None):
@@ -512,8 +512,9 @@ class LawChannels:
                    ("keyword", channels.LAW_KEYWORD_SQL): list(law_kw), ("vector", channels.LAW_VECTOR_SQL): list(law_vec)}
         for name in ("keyword", "vector"):
             async def f(pool, where, q, k, sql=None, _name=name):
-                key = (_name, sql)
-                label = _name if sql is None else "law_" + _name
+                internal = sql in (None, channels.KEYWORD_SQL, channels.VECTOR_SQL)
+                key = (_name, None if internal else sql)
+                label = _name if internal else "law_" + _name
                 self.calls[label] = (where, q, k)
                 self.events.append(("start", label))
                 try:

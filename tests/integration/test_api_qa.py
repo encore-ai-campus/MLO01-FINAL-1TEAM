@@ -173,34 +173,28 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
     api(run)
 
 
+@pytest.mark.parametrize("law_tables", [True, False])
 @pytest.mark.parametrize("insufficient, llm, outcome", [
     (False, None, "answered"), (True, None, "insufficient_evidence"),
     (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
-def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome):
+def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
+    """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
     monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
 
     async def run(client, conn):
-        body = (await ask(client, "fin@company.com")).json()
-        assert body["result"] == outcome
-        assert len(body["related_laws"]) == 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
-        rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
-        assert "LAW-T" not in rest and "시험법" not in rest  # 근거·발췌·인용·안내에 없음
-    api(run, llm=llm)
-
-
-@pytest.mark.parametrize("insufficient, llm, outcome", [
-    (False, None, "answered"), (True, None, "insufficient_evidence"),
-    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
-def test_every_result_is_200_without_law_tables(api, monkeypatch, insufficient, llm, outcome):
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
-
-    async def run(client, conn):
-        await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
+        if not law_tables:
+            await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
         try:
             r = await ask(client, "fin@company.com")
-            assert r.status_code == 200 and r.json()["result"] == outcome and r.json()["related_laws"] == []
         finally:
-            await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+            if not law_tables:
+                await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+        body = r.json()
+        assert r.status_code == 200 and body["result"] == outcome
+        laws = {(x["doc_code"], x["law_version"]) for x in body["related_laws"]}
+        assert (len(body["related_laws"]) == 3 and laws <= CURRENT_LAWS) if law_tables else body["related_laws"] == []
+        rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
+        assert "LAW-T" not in rest and "시험법" not in rest
     api(run, llm=llm)
 
 

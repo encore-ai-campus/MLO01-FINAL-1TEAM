@@ -820,14 +820,15 @@ def with_law(res):
     return dataclasses.replace(res, related_laws=[LAW])
 
 
+@pytest.mark.parametrize("picked", [(), ("A",)])  # 고른 문서(doc_ids, 5-13)는 사내 근거만 좁힘. 법령은 그대로 붙음
 @pytest.mark.parametrize("lexemes, llm, outcome", [
     (("정산",), FakeLLM(), "answered"), ((), FakeLLM(), "insufficient_evidence"),
     (("정산",), None, "fallback_excerpts"), (("정산",), FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
-def test_related_laws_on_every_result_and_never_in_evidence_or_prompt(lexemes, llm, outcome):
-    engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])))
-    r = ask(engine, llm=llm)
+def test_related_laws_on_every_result_and_never_in_evidence_or_prompt(lexemes, llm, outcome, picked):
+    engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
+    r = ask(engine, llm=llm, doc_ids=list(picked))
     assert r.result == outcome and [x.model_dump() for x in r.related_laws] == [LAW_OUT]
-    assert engine.queries[0].with_laws
+    assert engine.queries[0].with_laws and engine.queries[0].doc_ids == picked
     body = r.model_dump_json(exclude={"related_laws"})
     assert "LAW-API" not in body and "근로기준법" not in body  # 근거·발췌·인용·안내에 없음
     assert not any(LAW.text in m["content"] or LAW.doc_code in m["content"] for call in (llm.calls if llm else []) for m in call)  # LLM 입력에 없음
@@ -846,13 +847,3 @@ def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searche
     assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
     assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
     assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []
-
-
-@pytest.mark.parametrize("lexemes, llm, outcome", [
-    (("정산",), FakeLLM(), "answered"), ((), FakeLLM(), "insufficient_evidence"), (("정산",), None, "fallback_excerpts")])
-def test_related_laws_also_when_documents_are_picked(lexemes, llm, outcome):
-    """고른 문서(doc_ids, 5-13)는 사내 근거만 좁힘. 법령은 같은 질문으로 따로 찾아 세 result 에 붙음."""
-    engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
-    r = ask(engine, llm=llm, doc_ids=["A"])
-    assert r.result == outcome and engine.queries[0].doc_ids == ("A",) and engine.queries[0].with_laws
-    assert [x.model_dump() for x in r.related_laws] == [LAW_OUT]

@@ -183,7 +183,7 @@ class KnowledgeEngine:
         vec = asyncio.ensure_future(self._embed(q.text))
         try:
             keyword_rows, vector_rows, laws = await gather_or_cancel(
-                self._keyword(where, query, related), self._vector(vec, where),
+                self._keyword(where, query, related), self._vector(vec, where, cfg.vector_top_k),
                 self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
@@ -223,29 +223,26 @@ class KnowledgeEngine:
                         extra={"event": "search.fallback", "code": type(e).__name__})
             return None
 
-    async def _vector(self, vec: asyncio.Future, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, is_fallback). 같은 임베딩을 법령 찾기와 같이 기다리므로 shield(한쪽 취소가 임베딩을 취소하지 않게)."""
+    async def _vector(self, vec: asyncio.Future, where: Sql, k: int, sql: str = channels.VECTOR_SQL) -> list | None:
+        """사내·법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 둘이 같은 임베딩을 기다리므로 shield: 법령 쪽이 취소돼도(DB 오류)
+        사내 쪽이 쓰는 임베딩은 남김. 임베딩 자체의 취소는 retrieve 가 함."""
         v = await asyncio.shield(vec)
-        return None if v is None else await channels.vector(self.pool, where, v, self.cfg.vector_top_k)
+        return None if v is None else await channels.vector(self.pool, where, v, k, sql)
 
     async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
         쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
         참고 칸이라 법령 SQL 의 DB 오류(표·색인·권한 없음 등)는 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정). 그 밖의 예외는 올림."""
         where = channels.law_current(today)
-
-        async def by_vector() -> list:
-            v = await asyncio.shield(vec)  # 법령 쪽이 취소돼도 사내 벡터 채널이 쓰는 임베딩은 남김
-            return [] if v is None else await channels.vector(self.pool, where, v, LAW_TOP_K, channels.LAW_VECTOR_SQL)
         try:
             keyword_rows, vector_rows = await gather_or_cancel(
                 channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
-                by_vector())
+                self._vector(vec, where, LAW_TOP_K, channels.LAW_VECTOR_SQL))
         except asyncpg.PostgresError as e:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})
             return []
-        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars)
+        return fuse_laws(keyword_rows, vector_rows or [], self.cfg.rrf_k, self.cfg.snippet_chars)
 
     async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`where`)을
