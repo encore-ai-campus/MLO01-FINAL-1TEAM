@@ -85,4 +85,4 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
         concepts=[ConceptChip(concept_id=c.concept_id, canonical_term=c.canonical_term)
                   for c in res.matched_concepts] if first else [],
         notices=notices, next_cursor=str(end) if end < len(documents) else None,
-        status=Status(degraded=res.status.degraded, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)
+        status=Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)
