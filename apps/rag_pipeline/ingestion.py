@@ -207,7 +207,7 @@ class PgIntake:
 
     async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
         """접수 확정. 일시 오류면 다시 씀. 앞 시도가 커밋됐는데 응답만 잃었으면 같은 `intake_id` 가 있어 성공으로 봄.
-        다 실패하면 작업 행이 `reserved` 로 남아 대조(§5)가 S3 와 견줘 확정하거나 포기함."""
+        다 실패하면 503(§3.2). 작업 행이 `reserved` 로 남아 대조(§5)가 S3 와 견줘 확정하거나 포기함."""
         for delay in (*RETRY_DELAYS_S, None):
             try:
                 return await self._record(job, source_type, detail, ip)
@@ -218,7 +218,7 @@ class PgIntake:
                 raise
             except TRANSIENT:
                 if delay is None:
-                    raise
+                    raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
                 await asyncio.sleep(delay)
 
     async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None) -> None:

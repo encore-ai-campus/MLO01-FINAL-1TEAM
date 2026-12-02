@@ -5,6 +5,7 @@ import json
 import uuid
 from datetime import UTC, datetime
 
+import asyncpg
 import boto3
 import pytest
 from asgi_client import request
@@ -491,3 +492,22 @@ def test_sync_quarter_is_korean_time_year_and_quarter():
     assert [ingestion.quarter(datetime(*d, tzinfo=UTC)) for d in [(2026, 1, 1, 0), (2026, 3, 31, 14, 59), (2026, 3, 31, 15, 0),
                                                                     (2026, 12, 31, 14, 59), (2026, 12, 31, 15, 0)]] == [
         "2026-Q1", "2026-Q1", "2026-Q2", "2026-Q4", "2027-Q1"]
+
+
+@pytest.mark.parametrize("exc", [asyncpg.SerializationError("x"), asyncpg.DeadlockDetectedError("x"), asyncpg.InterfaceError("x"),
+                                 ConnectionResetError()])
+def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeypatch, exc):
+    """접수 확정의 일시 오류: 같은 요청 안에서 다시 쓰고(§3.2), 그래도 실패하면 503(SERVICE_UNAVAILABLE). 500 이 아님."""
+    import asyncio
+    calls = []
+
+    async def fail(*_):
+        calls.append(1)
+        raise exc
+    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+    intake = ingestion.PgIntake(None)
+    monkeypatch.setattr(intake, "_record", fail)
+    job = Job(str(uuid.uuid4()), str(uuid.UUID(int=1)), "IT-FIN-010", "s3://raw/IT-FIN-010.md", "ver-1", "ab", str(uuid.uuid4()))
+    with pytest.raises(ingestion.ApiError) as e:
+        asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))
+    assert (e.value.http_status, e.value.code, len(calls)) == (503, "SERVICE_UNAVAILABLE", 4)
