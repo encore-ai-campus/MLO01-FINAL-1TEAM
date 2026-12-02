@@ -519,10 +519,10 @@ def test_resident_loop_processes_jobs_and_survives_a_bad_one(with_pool, tok, tes
         b = await upload(pool, s3, doc("IT-FIN-841"), "IT-FIN-841")
         boom = []
 
-        async def once(conn, job, p):
+        async def once(conn, job, p):  # 첫 작업은 처리 중에 이어받긴 것처럼: 끝내기가 RuntimeError 로 run_once 밖까지 나감
             if not boom:
                 boom.append(job.lineage)
-                raise RuntimeError("작업 하나의 예외")
+                await pool.execute("UPDATE pipeline_job SET job_status = 'pending' WHERE job_id = $1", job.job_id)
         w, stop = make(pool, s3, tok, hooks={"before_publish": once}), asyncio.Event()
         task = asyncio.create_task(w.loop(test_dsn, stop))
         for _ in range(100):
@@ -533,5 +533,20 @@ def test_resident_loop_processes_jobs_and_survives_a_bad_one(with_pool, tok, tes
         await asyncio.wait_for(task, 5)
         return await result(pool, a), await result(pool, b)
     a, b = with_pool(go)
-    assert sorted([a["outcome"], b["outcome"]]) == ["done", "failed"]
-    assert "OPS:UNEXPECTED" in (a["result_code"], b["result_code"])
+    assert (a["outcome"], b["outcome"]) == ("done", "done")  # 이어받긴 작업도 다시 가져와 끝냄
+
+
+def test_older_version_after_a_newer_one_was_skipped_is_superseded(with_pool, tok):
+    """더 새 판이 건너뛰어진 경우(skipped)도 '이미 처리됨'(§4.4 ⑤-3). 현행과 같은 내용의 새 판이 건너뛰어진 뒤 늦게 온 옛 판이 현행을 덮지 않음."""
+    async def go(pool):
+        s3 = FakeS3()
+        await upload(pool, s3, doc("IT-FIN-842", title="현행"), "IT-FIN-842")
+        w = make(pool, s3, tok)
+        await run_all(pool, w)
+        old = await upload(pool, s3, doc("IT-FIN-842", title="옛 판"), "IT-FIN-842")
+        same = await upload(pool, s3, doc("IT-FIN-842", title="현행"), "IT-FIN-842")
+        await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
+        await run_all(pool, w)
+        return await result(pool, same), await result(pool, old), await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-842'")
+    same, old, title = with_pool(go)
+    assert same["result_code"] == "SKIP:UNCHANGED" and old["result_code"] == "SKIP:SUPERSEDED" and title == "현행"
