@@ -15,13 +15,49 @@ jobs:
     timeout-minutes: 2
 
     steps:
-      - name: Send Discord test message
+      - name: Send mapped user notification
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          GH_ACTOR: ${{ github.actor }}
+
         run: |
-          curl --fail --silent --show-error \
-            --max-time 15 \
-            -X POST \
-            -H "Content-Type: application/json" \
-            -d '{"content":"GitHub Actions integration test successful!","allowed_mentions":{"parse":[]}}' \
-            "$DISCORD_WEBHOOK_URL"
+          python3 <<'PY'
+          import os
+          import re
+          import json
+          import urllib.request
+          import urllib.error
+
+          webhook = os.environ["DISCORD_WEBHOOK_URL"]
+          actor = os.environ["GH_ACTOR"]
+
+          user_map = json.loads(os.environ["DISCORD_USER_MAP"])
+          discord_id = user_map.get(actor)
+
+          if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
+              raise SystemExit("Valid Discord user mapping not found.")
+
+          payload = {
+              "content": f"<@{discord_id}> GitHub 계정 매핑 테스트 성공!",
+              "allowed_mentions": {
+                  "parse": [],
+                  "users": [discord_id]
+              }
+          }
+
+          request = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  print(f"Discord API response: {response.status}")
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"Discord HTTP error: {error.code}") from None
+          except (urllib.error.URLError, TimeoutError):
+              raise SystemExit("Discord connection failed.") from None
+          PY
