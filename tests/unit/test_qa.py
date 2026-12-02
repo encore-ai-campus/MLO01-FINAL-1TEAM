@@ -244,7 +244,8 @@ def test_insufficient_response(caplog):
     assert (other.notices, other.suggested_questions, other.status.is_fallback) == ([], [], False)  # 부서 없음·개인 조회 아님
 
 
-@pytest.mark.parametrize("question", ["내 남은 연차 며칠이야?", NEG_PERSONAL[0], "잔여 휴가 일수 알려줘"])
+@pytest.mark.parametrize("question", ["내 남은 연차 며칠이야?", "제 잔여 휴가 확인해 주세요", "내 남은 연차 알려줘", NEG_PERSONAL[0], "남은 연차 며칠 남았어?",
+                                      "내 계정 기준 올해 남은 정확한 연차 일수와 미사용 휴가 날짜를 조회해줘."])  # 마지막은 Golden QA v2 GQA-NEG-002 원문
 def test_personal_numeric_question_is_insufficient_without_retrieve_or_llm(enough, question):
     """개인 수치(내 남은 연차)는 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고 근거 부족 + 그룹웨어 안내(QA 기준서 3.1 ④).
     R3 를 통과하는 근거가 있어도(enough) 마찬가지."""
@@ -252,6 +253,16 @@ def test_personal_numeric_question_is_insufficient_without_retrieve_or_llm(enoug
     r = ask(engine, llm=llm, question=question)
     assert r.result == "insufficient_evidence" and engine.queries == [] and llm.calls == [] and r.related_laws == []
     assert [n.kind for n in r.notices] == ["personal_data_guide"] and "연차" in r.notices[0].text
+
+
+@pytest.mark.parametrize("question", ["퇴직 시 남은 연차휴가는 어떻게 정산하나요?", "남은 연차는 다음 해로 이월되나요?",
+                                      "잔여 연차 수당은 어떻게 계산하나요?", "남은 휴가 일수 보상은?", "남은 연차 확인 방법은?",
+                                      "직장 내 남은 연차 규정은?"])  # 문장 중간의 "내"는 본인 지칭이 아님
+def test_rule_questions_about_remaining_leave_are_answered(enough, question):
+    """남은 · 잔여 연차 · 휴가를 묻더라도 본인 지칭 · 조회 말이 없으면 규정 질문: 찾아서 답함(4단계 검토 P2-1)."""
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    r = ask(engine, llm=llm, question=question)
+    assert r.result == "answered" and len(engine.queries) == 1 and len(llm.calls) == 1, question
 
 
 def test_rule_question_with_my_is_still_answered(enough):
