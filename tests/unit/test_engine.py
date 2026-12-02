@@ -639,3 +639,18 @@ def test_law_db_error_does_not_cancel_the_internal_vector_channel(monkeypatch):
     res = run(KnowledgeEngine(None, Embedder(sleep=0.05), cfg()), RetrievalQuery("지결 기한", with_laws=True))
     assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback and res.related_laws == []
     assert "law_vector" not in {label for e, label in ch.events if e == "start"}
+
+
+def test_fuse_laws_groups_the_parts_of_one_law_and_drops_the_part_mark_from_the_title():
+    """나눈 파일(-P01·-P02)이 함께 맞아도 법령 한 칸, 남은 칸은 다른 법령. doc_code 는 맞은 부분 그대로, 제목은 끝 (n/m) 만 뗌."""
+    def part(cid, code, title):
+        return {**law(cid, code), "title": title}
+    kw = [part("A1", "LAW-API-100-P01", "[법령 원문] 가법 (1/2)"), part("A2", "LAW-API-100-P02", "[법령 원문] 가법 (2/2)"),
+          part("B1", "LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시 (1/3)"), part("C1", "LAW-API-300-P01", "[법령 원문] 다법"),
+          part("D1", "LAW-API-1000-P01", "[법령 원문] 라법")]
+    out = engine.fuse_laws(kw, [], 60, 200)
+    assert [(x.doc_code, x.title) for x in out] == [("LAW-API-100-P01", "[법령 원문] 가법"), ("LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시"),
+                                                    ("LAW-API-300-P01", "[법령 원문] 다법")]
+    # 뒷부분이 더 잘 맞으면 그 부분의 코드 · 조각이 나옴. 코드 끝 숫자만 같은 다른 법령(100 ↔ 1000)은 따로
+    out = engine.fuse_laws([kw[1], kw[0], kw[4]], [], 60, 200)
+    assert [(x.doc_code, x.section_path) for x in out] == [("LAW-API-100-P02", "A2 조"), ("LAW-API-1000-P01", "D1 조")]

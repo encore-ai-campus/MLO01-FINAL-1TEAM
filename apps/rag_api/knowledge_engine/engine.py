@@ -1,6 +1,7 @@
 """찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6)."""
 import asyncio
 import logging
+import re
 from datetime import date
 from functools import lru_cache
 
@@ -18,6 +19,8 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
+# 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
+LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
 
 @lru_cache(maxsize=4096)
@@ -135,7 +138,9 @@ async def gather_or_cancel(*aws):
 
 
 def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list[RelatedLaw]:
-    """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령(doc_code)마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건."""
+    """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건.
+    법령은 doc_code 끝 -Pnn 을 뗀 값으로 묶음(나눈 파일이 여러 칸을 차지하지 않게, 백엔드 결정). 응답 doc_code 는 맞은 부분 값 그대로,
+    제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠)."""
     score: dict[str, float] = {}
     rows: dict[str, dict] = {}
     for ranked in (keyword_rows, vector_rows):
@@ -144,8 +149,8 @@ def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list
             rows[r["chunk_id"]] = r
     best: dict[str, dict] = {}
     for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
-        best.setdefault(rows[cid]["doc_code"], rows[cid])
-    return [RelatedLaw(r["doc_code"], r["title"], r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
+        best.setdefault(LAW_PART.sub("", rows[cid]["doc_code"]), rows[cid])
+    return [RelatedLaw(r["doc_code"], TITLE_PART.sub("", r["title"]), r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
 
