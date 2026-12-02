@@ -68,6 +68,14 @@ whether the candidate app can handle HTTP requests. The endpoint reports
 process liveness only. The deployment smoke checks above still verify API and
 database readiness and support rolling back to images without `/health`.
 
+MON01 already has an `app-health` Blackbox HTTP check. Use it for the existing
+gateway availability probe and keep DB exporter and functional smoke checks
+separate. APP01's local listener is loopback-only. The existing APP01 upstream
+proxy accepts WEB01, and WEB01 selectively publishes routes. Confirm the
+approved path and certificate before pointing MON01 at `/health`. Do not publish
+the loopback service or broaden the upstream allowlist to reuse this endpoint.
+In Prometheus, verify the HTTP probe's `probe_success` as well as scrape `up`.
+
 The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
 rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
 alongside the candidate `DATABASE_URL`. The probe verifies the actual login,
