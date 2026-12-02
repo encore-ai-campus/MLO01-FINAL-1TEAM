@@ -5,6 +5,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 
+import asyncpg
 import pytest
 
 from rag_api.auth.context import AuthContext
@@ -503,9 +504,9 @@ def law(chunk_id, doc_code, **score):
 
 class LawChannels:
     """사내 채널(sql 없이 부름)과 법령 채널(LAW_*_SQL 로 부름)을 나눠 받음. 부른 순서·인자를 남기고, 모두 한 번씩 양보해
-    함께 도는지 보게 함."""
+    함께 도는지 보게 함. `fail` 은 이름 → 그 채널이 낼 예외, `delay` 는 이름 → 기다리는 초(기본 0.01)."""
 
-    def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=()):
+    def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=(), fail=None, delay=None):
         self.calls, self.events = {}, []
         returns = {("keyword", None): list(kw), ("vector", None): list(vec),
                    ("keyword", channels.LAW_KEYWORD_SQL): list(law_kw), ("vector", channels.LAW_VECTOR_SQL): list(law_vec)}
@@ -515,7 +516,14 @@ class LawChannels:
                 label = _name if sql is None else "law_" + _name
                 self.calls[label] = (where, q, k)
                 self.events.append(("start", label))
-                await asyncio.sleep(0.01)
+                try:
+                    await asyncio.sleep((delay or {}).get(label, 0.01))
+                except asyncio.CancelledError:
+                    self.events.append(("cancelled", label))
+                    raise
+                if label in (fail or {}):
+                    self.events.append(("raise", label))
+                    raise fail[label]
                 self.events.append(("end", label))
                 return returns[key]
             monkeypatch.setattr(channels, name, f)
@@ -584,3 +592,22 @@ def test_laws_only_when_asked_and_same_for_every_requester(monkeypatch):
             RetrievalQuery("지결 기한", with_laws=True), ctx, today=D1))
         seen.append((ch.calls["law_keyword"], ch.calls["law_vector"], res.related_laws))
     assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
+
+
+@pytest.mark.parametrize("failing", ["law_keyword", "law_vector"])
+def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(monkeypatch, caplog, failing):
+    """법령은 참고 칸: 법령 SQL 의 DB 오류(예: 커밋된 init.sql 에 law 표 없음)는 빈 목록으로, 사내 결과·상태는 그대로(백엔드 결정)."""
+    err = asyncpg.exceptions.UndefinedTableError('relation "law_chunk" does not exist')
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_kw=[law("L1", "LAW-1")],
+                law_vec=[law("L2", "LAW-2")], fail={failing: err})
+    res = run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert res.related_laws == [] and [c.chunk_id for c in res.chunks] == ["A", "B"]
+    assert res.status == engine.Status()  # 새 reason_code 없음
+    assert [(r.getMessage(), r.code) for r in caplog.records] == [("관련 법령 찾기 실패, 빈 목록으로: UndefinedTableError", "UndefinedTableError")]
+    assert "law_chunk" not in caplog.text  # 예외 글은 남기지 않음
+
+
+def test_law_non_db_error_is_not_swallowed(monkeypatch):
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], fail={"law_keyword": RuntimeError("코드 오류")})
+    with pytest.raises(RuntimeError):
+        run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))

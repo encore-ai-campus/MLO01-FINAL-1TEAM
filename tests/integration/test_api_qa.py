@@ -186,3 +186,19 @@ def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insu
         rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
         assert "LAW-T" not in rest and "시험법" not in rest  # 근거·발췌·인용·안내에 없음
     api(run, llm=llm)
+
+
+@pytest.mark.parametrize("insufficient, llm, outcome", [
+    (False, None, "answered"), (True, None, "insufficient_evidence"),
+    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+def test_every_result_is_200_without_law_tables(api, monkeypatch, insufficient, llm, outcome):
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
+
+    async def run(client, conn):
+        await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
+        try:
+            r = await ask(client, "fin@company.com")
+            assert r.status_code == 200 and r.json()["result"] == outcome and r.json()["related_laws"] == []
+        finally:
+            await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+    api(run, llm=llm)

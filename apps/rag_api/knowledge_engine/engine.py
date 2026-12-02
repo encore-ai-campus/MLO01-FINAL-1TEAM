@@ -4,6 +4,8 @@ import logging
 from datetime import date
 from functools import lru_cache
 
+import asyncpg
+
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
 from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
@@ -208,15 +210,21 @@ class KnowledgeEngine:
 
     async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
-        쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음. DB 오류는 사내 찾기와 같이 올라감."""
+        쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
+        참고 칸이라 법령 SQL 의 DB 오류(표·색인·권한 없음 등)는 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정). 그 밖의 예외는 올림."""
         where = channels.law_current(today)
 
         async def by_vector() -> list:
             v = await vec
             return [] if v is None else await channels.vector(self.pool, where, v, LAW_TOP_K, channels.LAW_VECTOR_SQL)
-        keyword_rows, vector_rows = await asyncio.gather(
-            channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
-            by_vector())
+        try:
+            keyword_rows, vector_rows = await asyncio.gather(
+                channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
+                by_vector())
+        except asyncpg.PostgresError as e:
+            # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
+            log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})
+            return []
         return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars)
 
     async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:

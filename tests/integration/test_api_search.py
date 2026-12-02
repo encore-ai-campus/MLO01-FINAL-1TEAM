@@ -154,3 +154,17 @@ def test_related_laws_on_the_first_page_only_and_same_for_everyone(api):
             seen.append(laws)
         assert seen[0] == seen[1] == seen[2]
     api(run)
+
+
+def test_search_is_200_without_law_tables(api):
+    """법령 표가 없는 DB(커밋된 db/init.sql)여도 검색은 200, 사내 결과는 그대로, related_laws 는 빈 배열(백엔드 결정)."""
+    async def run(client, conn):
+        await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
+        try:
+            r = await search(client, "fin@company.com", query="출장비 정산 기준")
+            body = r.json()
+            assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
+            assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
+        finally:
+            await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+    api(run)
