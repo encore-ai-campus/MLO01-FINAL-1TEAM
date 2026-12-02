@@ -35,7 +35,7 @@ class Analysis:
     procedure: bool         # 절차 질문 → graph_hybrid
     personal_lookup: bool   # 개인·실시간 조회 → 근거 부족 응답의 그룹웨어 안내에만 씀
     case_status: bool       # 특정 건의 처리 현황 조회 → 찾지 않고 근거 부족 + 그룹웨어 안내
-    personal_numeric: bool  # 개인 수치(5-12) → 답변의 personal_data_guide(2단계)
+    personal_numeric: bool  # 개인 수치(5-12, 내 남은 연차) → 찾지 않고 근거 부족 + 그룹웨어 안내(QA 기준서 3.1 ④)
     depts: tuple[str, ...]  # 질의가 지목한 부서(R2 기준 부서, 2단계)
 
 
@@ -160,7 +160,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름."""
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     analysis = analyze(req.question, rules, qa_depts.name_parts)
-    # 개인·실시간 조회(근거 부족 응답)·개인 수치(답변)의 그룹웨어 안내. 메뉴별 처음 맞는 것, 없으면 일반 문구
+    # 개인·실시간 조회·처리 현황·개인 수치의 근거 부족 응답에 붙이는 그룹웨어 안내. 메뉴별 처음 맞는 것, 없으면 일반 문구
     guide = next((t for p, t in rules.groupware_guides if p.search(req.question)), rules.groupware_guide_default)
     # 관련 법령(참고, 경계 계약 4.15): 이번 질문으로 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
     laws: list = []
@@ -173,7 +173,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     async def insufficient(status: Status) -> InsufficientEvidence:
         """근거 부족 응답(03B 3.4): R3 문구 + 존재 공개 안내 + (개인·실시간 조회면) 그룹웨어 안내 + 주 부서 OJT 질문."""
         notices = await discoverable()
-        if analysis.personal_lookup or analysis.case_status:
+        if analysis.personal_lookup or analysis.case_status or analysis.personal_numeric:
             notices.append(GuideNotice(kind="personal_data_guide", text=guide))
         return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
                                     suggested_questions=qa_depts.ojt_questions.get(ctx.dept_code or "", []),
@@ -192,9 +192,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
             return await insufficient(Status())
         doc_ids = tuple(visible)
 
-    # 특정 건의 처리 현황은 규정 문서에 없음: 찾지 않고 근거 부족(R3 앞, 백엔드 결정). ponytail: 같은 질문에 규정 질문이
-    # 함께 들어 있어도(…처리 상태와 환불 기한은?) 막음. 그런 질문이 나오면 패턴을 좁히거나 규정 부분만 다시 찾음
-    if analysis.case_status:
+    # 특정 건의 처리 현황(백엔드 결정)과 개인 수치(QA 기준서 3.1 ④, 내 남은 연차)는 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고
+    # 근거 부족 + 그룹웨어 안내. 넓은 개인 조회 패턴("내 ~")은 막지 않음(내 연차 신청은 며칠 전에? 는 규정 질문).
+    # ponytail: 같은 질문에 규정 질문이 함께 들어 있어도(…처리 상태와 환불 기한은?) 막음. 그런 질문이 나오면 패턴을 좁히거나 규정 부분만 다시 찾음
+    if analysis.case_status or analysis.personal_numeric:
         return await insufficient(Status())
     strategy = "graph_hybrid" if analysis.procedure else "hybrid"
     stats, cfg = term_stats.current(), engine.cfg
@@ -258,8 +259,6 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
                 for d in by_doc.values() if version_badge(d.effective_from, today)]
     if any(d.dept_owner in rules.legal_disclaimer_depts for d in by_doc.values()):
         notices.append(GuideNotice(kind="legal_disclaimer", text=rules.legal_disclaimer))
-    if analysis.personal_numeric:
-        notices.append(GuideNotice(kind="personal_data_guide", text=guide))
     # ponytail: 응답 카드는 인용된 문서의 conflicts 만 읽음. 충돌이 COMMON 쪽에만 적히면 부서 세칙만 인용될 때 카드가 안 나옴.
     # 지금 데이터는 양쪽에 적힘
     cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))

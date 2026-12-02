@@ -231,16 +231,34 @@ def test_no_retry_when_first_is_enough():
 def test_insufficient_response(caplog):
     hint = DiscoverHint("XX-HR-901", "급여 내규", "인사·노무(기본)", "HR")
     engine = FakeEngine(result([chunk("A", lexemes=())], is_fallback=True), hints=[hint])
-    r = ask(engine, question="내 남은 연차 며칠이야?")
+    r = ask(engine, question="내 연차 사용 내역 보여줘")  # 개인 조회(넓은 패턴): 찾은 뒤 근거 부족이면 안내를 붙임
     assert r.result == "insufficient_evidence" and r.message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "급여 내규", "dept_owner": "HR", "dept_name": "인사·노무",
          "text": RULES.cooperation_request.format(dept_name="인사·노무")},
-        {"kind": "personal_data_guide", "text": "개인별 잔여 연차 일수는 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
+        {"kind": "personal_data_guide", "text": "개인별 근태·휴가 일정은 조회할 수 없습니다. 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
     assert r.suggested_questions == ["법인카드는 언제까지 정산하나요?"]  # 요청자 주 부서
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     other = ask(FakeEngine(result([])), ctx=user(dept=None), question="회사 근처 점심 맛집")
     assert (other.notices, other.suggested_questions, other.status.is_fallback) == ([], [], False)  # 부서 없음·개인 조회 아님
+
+
+@pytest.mark.parametrize("question", ["내 남은 연차 며칠이야?", NEG_PERSONAL[0], "잔여 휴가 일수 알려줘"])
+def test_personal_numeric_question_is_insufficient_without_retrieve_or_llm(enough, question):
+    """개인 수치(내 남은 연차)는 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고 근거 부족 + 그룹웨어 안내(QA 기준서 3.1 ④).
+    R3 를 통과하는 근거가 있어도(enough) 마찬가지."""
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    r = ask(engine, llm=llm, question=question)
+    assert r.result == "insufficient_evidence" and engine.queries == [] and llm.calls == [] and r.related_laws == []
+    assert [n.kind for n in r.notices] == ["personal_data_guide"] and "연차" in r.notices[0].text
+
+
+def test_rule_question_with_my_is_still_answered(enough):
+    """넓은 개인 조회 패턴("내 ~")만 맞는 규정 질문은 그대로 찾아 답함."""
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    r = ask(engine, llm=llm, question="내 연차 신청은 며칠 전에 해야 해?")
+    assert r.result == "answered" and len(engine.queries) == 1 and len(llm.calls) == 1
+    assert "personal_data_guide" not in [n.kind for n in r.notices]
 
 
 CASE_STATUS = [NEG_PERSONAL[3], "B씨 환불 건 처리 상태 알려줘", "제가 올린 지출결의서 진행 현황은?",  # 특정 건의 현황 자체
@@ -478,16 +496,15 @@ def test_citation_limit_is_evidence_sent_not_search_result(enough):
     assert [e.doc_id for e in r.evidence] == ["D5"]
 
 
-def test_notices_scheduled_disclaimer_personal(enough):
+def test_notices_scheduled_and_disclaimer(enough):
     later = date(2026, 11, 23)
     engine = FakeEngine(result([chunk("P0", effective=later), chunk("P0", 2, effective=later), chunk("H0", 3, dept="LGL"),
                                 chunk("P1", 4, effective=TODAY)]))
-    r = ask(engine, llm=FakeLLM(), question="내 남은 연차 정산")
+    r = ask(engine, llm=FakeLLM(), question="연차 정산")
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "scheduled_revision", "doc_id": "P0", "effective_from": later,
          "text": "[안내] 본 규정은 2026-11-23 시행 예정인 개정판 기준입니다."},  # 문서마다 하나, 오늘 시행(P1)은 아님
-        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer},
-        {"kind": "personal_data_guide", "text": "개인별 잔여 연차 일수는 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
+        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer}]  # 개인 수치 안내는 답변에 붙지 않음(찾지 않고 근거 부족)
     assert [e.version_badge for e in r.evidence] == ["scheduled", "scheduled", None, None]
     r = ask(engine, llm=FakeLLM(sentences(("답.", [4]))))  # 인용한 문서만 봄
     assert r.notices == []
