@@ -20,7 +20,8 @@ def request(path, data=None, *, headers=None):
     req = Request(BASE + path, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urlopen(req, timeout=5) as response:
-            return response.status, response.headers, json.load(response)
+            body = None if response.status == 204 else json.load(response)
+            return response.status, response.headers, body
     except HTTPError as error:
         return error.code, error.headers, None
     except URLError as error:

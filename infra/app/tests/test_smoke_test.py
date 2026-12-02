@@ -39,6 +39,15 @@ class SearchSmokeTest(unittest.TestCase):
         with patch.object(smoke_test, "request", side_effect=[(200, {}, {"paths": paths}), *[challenge] * 3]):
             smoke_test.smoke()
 
+    def test_logout_accepts_no_content(self):
+        with patch.object(smoke_test, "urlopen") as urlopen:
+            response = urlopen.return_value.__enter__.return_value
+            response.status = 204
+            status, _, body = smoke_test.request("/api/v1/auth/logout", {})
+        self.assertEqual(urlopen.call_args.args[0].get_method(), "POST")
+        self.assertEqual(status, 204)
+        self.assertIsNone(body)
+
     def test_timeout_reports_safe_check_details(self):
         for error, expected in (
             (smoke_test.SmokeCheckError("Search verification failed (HTTP 503)"), "HTTP 503"),
