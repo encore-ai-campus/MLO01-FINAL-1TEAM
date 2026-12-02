@@ -63,9 +63,13 @@ BEGIN
 END;
 $verify$;
 SQL
+cat >"$plan/99991230_02_add_fixture_index.sql" <<'SQL'
+CREATE INDEX db_cicd_fixture_note_idx ON public.db_cicd_fixture(note);
+SQL
 apply
 apply
-test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
+test "$(psql_fixture -d "$db" -c "SELECT to_regclass('public.db_cicd_fixture_note_idx') IS NOT NULL")" = t
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
 for backup in "$state"/backup-*; do
     (cd "$backup" && sha256sum -c before.dump.sha256)
@@ -88,6 +92,6 @@ failed_backup=$(tail -n 1 "$state/recovery-required")
 grep -F 'Migration modified or removed existing application data' "$failed_backup/deploy.log"
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
 test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
-test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
 if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
 test -z "$(docker ps -aq --filter name=db-cd-restore-)"

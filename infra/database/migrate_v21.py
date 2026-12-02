@@ -213,14 +213,12 @@ def batch_sql(plan, history, layout, fingerprint, sha):
     layout_arg = sql_literal(layout) + "::jsonb"
     expected_rows = sql_literal(fingerprint) + "::jsonb"
     expected_history = sql_literal(json.dumps(history)) + "::jsonb"
-    migrations = []
+    payloads = []
+    history_rows = []
     for version, (name, digest, content) in plan.items():
-        encoded = base64.b64encode(content).decode("ascii")
+        payloads.append(sql_literal(base64.b64encode(content).decode("ascii")))
         values = ", ".join(map(sql_literal, (version, name, digest, sha)))
-        migrations.append(f"""
-SELECT pg_temp.run_migration('{encoded}');
-INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha) VALUES ({values});
-""")
+        history_rows.append(f"({values})")
     return SESSION + f"""
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -256,21 +254,32 @@ CREATE TABLE IF NOT EXISTS db_release.migration_history (
 );
 DO $history$
 BEGIN
+    IF (SELECT nspowner FROM pg_namespace WHERE nspname='db_release') <> 'postgres'::regrole
+       OR (SELECT relowner FROM pg_class WHERE oid='db_release.migration_history'::regclass) <> 'postgres'::regrole
+       OR has_schema_privilege('rag_db_migrator','db_release','USAGE,CREATE') THEN
+        RAISE EXCEPTION 'Migration history must stay under the administrator role';
+    END IF;
     IF (SELECT coalesce(jsonb_object_agg(version, jsonb_build_array(filename, checksum)), '{{}}')
         FROM db_release.migration_history) IS DISTINCT FROM {expected_history} THEN
         RAISE EXCEPTION 'Migration history changed concurrently';
     END IF;
 END;
 $history$;
-CREATE FUNCTION pg_temp.run_migration(payload text) RETURNS void
+CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $migration$
+DECLARE payload text;
 BEGIN
-    EXECUTE convert_from(decode(payload, 'base64'), 'UTF8');
+    FOREACH payload IN ARRAY payloads LOOP
+        EXECUTE convert_from(decode(payload, 'base64'), 'UTF8');
+    END LOOP;
 END;
 $migration$;
-ALTER FUNCTION pg_temp.run_migration(text) OWNER TO rag_db_migrator;
-REVOKE ALL ON FUNCTION pg_temp.run_migration(text) FROM PUBLIC;
-{"".join(migrations)}
+ALTER FUNCTION pg_temp.run_migrations(text[]) OWNER TO rag_db_migrator;
+REVOKE ALL ON FUNCTION pg_temp.run_migrations(text[]) FROM PUBLIC;
+SELECT pg_temp.run_migrations(ARRAY[{", ".join(payloads)}]::text[]);
+DROP FUNCTION pg_temp.run_migrations(text[]);
+INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha)
+VALUES {", ".join(history_rows)};
 SET CONSTRAINTS ALL IMMEDIATE;
 {VERIFY}
 DO $after$
