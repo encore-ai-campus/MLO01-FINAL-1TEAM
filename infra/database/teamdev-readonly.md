@@ -106,6 +106,7 @@ sudo docker exec -u postgres rag-postgres psql -X -v ON_ERROR_STOP=1 -d postgres
 - 방화벽 서비스 영구 스크립트 반영 및 서비스 활성 상태 확인. 실제 서버 재부팅 후 복원 시험은 미실시.
 - 역할 LOGIN 및 CONNECTION LIMIT 12 확인.
 - 승인된 PC 4대의 원격 접속 성공은 운영자/팀원 회신 기준. 각 클라이언트의 전체 SQL 검증 출력은 별도로 수집하지 않음.
+- 팀원 주소 정정에 따라 이전 주소의 HBA 및 실행 중인 방화벽 규칙을 제거하고 영구 설정을 교체했다. 이전 주소의 잔존 DB 세션 0건 및 최종 승인 주소의 접속 성공을 확인했다(접속 성공은 회신 기준).
 - DB 접속/종료 로그는 비활성 상태로 확인됨. 로그 정책과 TLS는 별도 개선 과제.
 
 재검증은 승인된 PC의 pgAdmin Query Tool에서 수행한다.
