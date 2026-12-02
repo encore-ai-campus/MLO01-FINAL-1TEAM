@@ -4,6 +4,13 @@ on:
   pull_request:
     branches:
       - main
+      - dev
+    paths:
+      - 'infra/monitoring/**'
+      - '.github/workflows/monitoring-ci.yml'
+  push:
+    branches:
+      - 'infra/mon01-*'
   workflow_dispatch:
 
 permissions:
@@ -39,3 +46,6 @@ jobs:
 
       - name: CI completed
         run: echo "Monitoring CI validation passed"
+
+      - name: Verify PKI collector, configuration and alerts
+        run: bash infra/monitoring/tests/test-pki.sh
