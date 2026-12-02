@@ -673,3 +673,11 @@ def test_a_failing_channel_also_stops_the_embedding_wait(monkeypatch, caplog):
         await asyncio.sleep(0.3)  # 임베딩 스레드가 끝나 실패할 때까지
     asyncio.run(go())
     assert not [r for r in caplog.records if r.getMessage().startswith("임베딩 실패")]
+
+
+def test_channels_use_their_own_top_k(monkeypatch):
+    """사내 키워드·벡터는 설정의 K, 법령 채널은 LAW_TOP_K(15). 서로 바뀌지 않음."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)])
+    run(KnowledgeEngine(None, Embedder(), cfg(keyword_top_k=7, vector_top_k=9)), RetrievalQuery("지결 기한", with_laws=True))
+    assert (ch.calls["keyword"][2], ch.calls["vector"][2]) == (7, 9)
+    assert (ch.calls["law_keyword"][2], ch.calls["law_vector"][2]) == (engine.LAW_TOP_K, engine.LAW_TOP_K) == (15, 15)
