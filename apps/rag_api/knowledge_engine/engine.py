@@ -122,6 +122,18 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
     return sorted(found.values(), key=lambda c: (-round(c.final, 12), c.doc.source_tier != 1, c.chunk_id))[: cfg.result_top_n]
 
 
+async def gather_or_cancel(*aws):
+    """asyncio.gather 와 같되, 하나가 실패하면 나머지를 취소하고 그 예외를 그대로 올림(남은 채널 질의가 끝까지 돌지 않게).
+    TaskGroup 은 ExceptionGroup 으로 싸서 DB 오류 처리기(503·500 구분)와 맞지 않아 쓰지 않음."""
+    tasks = [asyncio.ensure_future(a) for a in aws]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        raise
+
+
 def fuse_laws(keyword_rows: list, vector_rows: list, k: int, chars: int) -> list[RelatedLaw]:
     """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령(doc_code)마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건."""
     score: dict[str, float] = {}
@@ -164,9 +176,12 @@ class KnowledgeEngine:
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         vec = asyncio.ensure_future(self._embed(q.text))
-        keyword_rows, vector_rows, laws = await asyncio.gather(
-            self._keyword(where, query, related), self._vector(vec, where),
-            self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
+        try:
+            keyword_rows, vector_rows, laws = await gather_or_cancel(
+                self._keyword(where, query, related), self._vector(vec, where),
+                self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
+        finally:
+            vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
         status = Status() if vector_rows is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
         vector_rows = vector_rows or []
         kw_set = {t.token for t in kw_tokens}
@@ -204,8 +219,8 @@ class KnowledgeEngine:
             return None
 
     async def _vector(self, vec: asyncio.Future, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
-        v = await vec
+        """임베딩을 못 쓰면 None(키워드만, is_fallback). 같은 임베딩을 법령 찾기와 같이 기다리므로 shield(한쪽 취소가 임베딩을 취소하지 않게)."""
+        v = await asyncio.shield(vec)
         return None if v is None else await channels.vector(self.pool, where, v, self.cfg.vector_top_k)
 
     async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
@@ -215,10 +230,10 @@ class KnowledgeEngine:
         where = channels.law_current(today)
 
         async def by_vector() -> list:
-            v = await vec
+            v = await asyncio.shield(vec)  # 법령 쪽이 취소돼도 사내 벡터 채널이 쓰는 임베딩은 남김
             return [] if v is None else await channels.vector(self.pool, where, v, LAW_TOP_K, channels.LAW_VECTOR_SQL)
         try:
-            keyword_rows, vector_rows = await asyncio.gather(
+            keyword_rows, vector_rows = await gather_or_cancel(
                 channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
                 by_vector())
         except asyncpg.PostgresError as e:

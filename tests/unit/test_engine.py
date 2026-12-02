@@ -611,3 +611,31 @@ def test_law_non_db_error_is_not_swallowed(monkeypatch):
     LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], fail={"law_keyword": RuntimeError("코드 오류")})
     with pytest.raises(RuntimeError):
         run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+
+
+@pytest.mark.parametrize("failing", ["keyword", "law_keyword"])
+def test_a_failing_channel_cancels_the_others_and_raises_its_own_error(monkeypatch, failing):
+    """사내 채널이 실패하면(DB 오류) 남은 채널·임베딩 기다림을 취소하고 그 예외를 그대로 올림(DB 오류 처리기가 503·500 을 가름).
+    법령 채널이 DB 오류가 아닌 예외로 실패해도 같음. 임베딩 뒤에 시작하는 벡터 채널들은 새로 시작되지 않음."""
+    err = asyncpg.exceptions.UndefinedTableError("x") if failing == "keyword" else RuntimeError("코드 오류")
+    ch = LawChannels(monkeypatch, fail={failing: err}, delay={"keyword": 0.2, "law_keyword": 0.2, failing: 0})
+    eng = KnowledgeEngine(None, Embedder(sleep=0.05), cfg())
+
+    async def go():
+        with pytest.raises(type(err)):
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True), HR, today=D1)
+        await asyncio.sleep(0.4)  # 남은 작업이 돌았다면 그동안 사건이 남음
+    asyncio.run(go())
+    started = {label for e, label in ch.events if e == "start"}
+    assert "vector" not in started and "law_vector" not in started  # 임베딩이 끝나도 벡터 채널은 시작되지 않음
+    assert not [label for e, label in ch.events if e == "end"]  # 다른 채널은 끝까지 돌지 않고 취소됨
+    assert {label for e, label in ch.events if e == "cancelled"} == started - {failing}
+
+
+def test_law_db_error_does_not_cancel_the_internal_vector_channel(monkeypatch):
+    """법령 키워드의 DB 오류로 법령 벡터가 취소돼도, 같은 임베딩을 기다리는 사내 벡터 채널은 끝까지 돎(shield)."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)],
+                     fail={"law_keyword": asyncpg.exceptions.UndefinedTableError("x")}, delay={"law_keyword": 0})
+    res = run(KnowledgeEngine(None, Embedder(sleep=0.05), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback and res.related_laws == []
+    assert "law_vector" not in {label for e, label in ch.events if e == "start"}
