@@ -77,7 +77,7 @@ class Job:
     job_id: str
     uploader: str | None  # 접수 기록이 없는 작업 결과(abandoned)는 모름 → 관리자만 봄
     doc_id: str
-    object_key: str | None
+    object_uri: str | None  # 접수 기록의 object_uri: `s3://<원천 버킷>/{doc_id}.md`(v2.2 DDL 176행 단일 키 규약)
     object_version: str | None  # 원천 버킷의 객체 버전(versionId). 버전 관리를 끈 저장소면 None
     sha256: str | None
     intake_id: str | None = None
@@ -94,7 +94,7 @@ class Job:
     def view(self) -> dict[str, Any]:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
         out = asdict(self)
-        for k in ("uploader", "object_key", "object_version", "sha256", "intake_id"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id"):
             del out[k]
         return out
 
@@ -226,7 +226,7 @@ class PgIntake:
             await conn.execute(
                 "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
                 " object_version_id, file_hash, uploaded_by, trace_id) VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9)",
-                uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_key, job.object_version,
+                uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
                 job.sha256, uuid.UUID(job.uploader), job.trace_id)
             done = await conn.execute("UPDATE pipeline_job SET job_status = 'pending', intake_id = $2"
                                       " WHERE job_id = $1 AND job_status = 'reserved'", uuid.UUID(job.job_id), uuid.UUID(job.intake_id))
@@ -434,7 +434,8 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
         if isinstance(e, RuntimeError):
             raise
         raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
-    job = Job(job_id, uploader, doc_id, key, object_version, sha, intake_id, warnings=warnings, trace_id=tid)
+    job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
+              warnings=warnings, trace_id=tid)
     detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
               "sha256": sha, "reason": str(form.get("reason") or "")[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
     await intake.record_intake(job, source_type=SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"]), detail=detail,

@@ -11,7 +11,7 @@ FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
 
 
 def job(uploader, doc_id="IT-FIN-901", key=None) -> Job:
-    return Job(str(uuid.uuid4()), str(uploader), doc_id, key or f"{doc_id}.md", "ver-1", "ab" * 32, str(uuid.uuid4()), trace_id="adm-1")
+    return Job(str(uuid.uuid4()), str(uploader), doc_id, key or f"s3://raw/{doc_id}.md", "ver-1", "ab" * 32, str(uuid.uuid4()), trace_id="adm-1")
 
 
 async def accepted(intake: PgIntake, j: Job, ip=None) -> None:
@@ -43,7 +43,7 @@ def test_confirm_writes_intake_job_pending_and_doc_upload_together(with_pool):
     assert (r_row["job_status"], r_row["job_type"], r_row["intake_id"], r_row["doc_lineage_key"]) == ("reserved", "ingest", None, "IT-FIN-901")
     assert r_view is None  # 예약 중에는 job_id 를 아직 돌려주지 않아 조회되지 않음(§3.3)
     assert (i["kind"], i["via"], i["doc_lineage_key"], i["source_type"], i["object_uri"], i["object_version_id"], i["file_hash"]) == (
-        "ingest", "upload", "IT-FIN-901", "official_policy", "IT-FIN-901.md", "ver-1", "ab" * 32)
+        "ingest", "upload", "IT-FIN-901", "official_policy", "s3://raw/IT-FIN-901.md", "ver-1", "ab" * 32)
     assert i["uploaded_by"] == uploader and i["trace_id"] == "adm-1" and i["sync_quarter"].startswith("20")
     assert (q["job_status"], str(q["intake_id"])) == ("pending", str(i["intake_id"]))
     assert a["actor_user_id"] == uploader and a["ip_address"] == "10.0.0.1" and json.loads(a["detail_json"])["trace_id"] == "adm-1"

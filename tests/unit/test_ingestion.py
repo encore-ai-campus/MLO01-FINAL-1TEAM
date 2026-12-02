@@ -102,8 +102,8 @@ def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
     job = app.state.intake.jobs[body["job_id"]]
     # 메타데이터는 대조용 접수 기록 ID · 올린 사람만. 사유는 감사에만(16차 2절 #7, pipeline.md §9)
     assert put["Metadata"] == {"intake_id": job.intake_id, "uploaded_by": str(uuid.UUID(int=1))} and job.intake_id != job.job_id
-    assert (job.object_key, job.object_version, job.sha256, job.doc_id) == (
-        "IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
+    assert (job.object_uri, job.object_version, job.sha256, job.doc_id) == (
+        "s3://raw/IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
 
 
 def test_form_fields_become_the_header(app):
@@ -297,7 +297,7 @@ def test_status_shows_only_contract_fields(app):
     job = add_job(app)
     body = request(app, "GET", f"{URL}/{job.job_id}").json()
     assert body["status"] == "accepted" and body["job_id"] == job.job_id
-    assert not {"uploader", "object_key", "object_version", "sha256"} & set(body)
+    assert not {"uploader", "object_uri", "object_version", "sha256", "intake_id"} & set(body)
 
 
 def test_status_of_someone_elses_job_is_404(app):
