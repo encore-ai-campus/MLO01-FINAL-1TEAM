@@ -66,7 +66,7 @@ def ver(version_id, doc_id, status="active"):
 
 
 def test_pair_versions_matches_the_old_file_row_to_the_leftover_version():
-    """IT-OPS-013 모양: 문서 행 둘(현행·구버전 파일, 구버전은 current_version_id 빈 값), 버전 둘."""
+    """IT-TST-001 모양: 문서 행 둘(현행·구버전 파일, 구버전은 current_version_id 빈 값), 버전 둘."""
     docs = [doc("D1", "v-1"), doc("D2", "v-2new", "new.md"), doc("D2", "", "old.md")]
     versions = [ver("v-1", "D1"), ver("v-2new", "D2"), ver("v-2old", "D2", "archived")]
     pairs = pair_versions(docs, versions)
@@ -161,7 +161,7 @@ def test_embed_cache_of_another_model_or_without_a_model_line_is_refused(tmp_pat
         EmbedCache(str(old), "m1")  # 모델 줄이 없는 캐시
 
 
-# --- 입력 맞추기(Inputs) 전체 경로: IT-OPS-013 모양의 합성 입력(문서 2개·행 3·판 3, 법령 조각 1) ---
+# --- 입력 맞추기(Inputs) 전체 경로: IT-TST-001 모양의 합성 입력(문서 2개·행 3·판 3, 법령 조각 1) ---
 def _row(doc_id, current, path, title):
     return {"doc_id": doc_id, "title": title, "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
             "dept_owner": "HR", "security_level": "C", "allowed_depts": ["ALL_EMP"], "classification_method": "manual_frontmatter",
