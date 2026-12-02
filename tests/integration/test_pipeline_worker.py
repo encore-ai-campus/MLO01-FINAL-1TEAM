@@ -648,3 +648,18 @@ def test_claim_releases_session_locks_when_a_step_after_locking_fails(with_pool,
         return err, locks, status, await result(pool, j)
     err, locks, status, r = with_pool(go)
     assert err and locks == 0 and status == "pending" and r["outcome"] == "done"
+
+
+def test_new_version_of_an_abandoned_document_clears_the_abandoned_mark(with_pool, tok):
+    """경계 계약 4.5 · 16차 4절 #7: 버린 문서(is_abandoned)도 같은 문서 ID 의 새 판이 게시되면 is_abandoned = false · abandoned_at = NULL."""
+    async def go(pool):
+        s3 = FakeS3()
+        await upload(pool, s3, doc("IT-FIN-850"), "IT-FIN-850")
+        w = make(pool, s3, tok)
+        await run_all(pool, w)
+        await pool.execute("UPDATE document SET is_abandoned = TRUE, abandoned_at = now() WHERE doc_id = 'IT-FIN-850'")
+        await upload(pool, s3, doc("IT-FIN-850", title="다시 다듬은 판"), "IT-FIN-850")
+        await run_all(pool, w)
+        return await pool.fetchrow("SELECT is_abandoned, abandoned_at, title FROM document WHERE doc_id = 'IT-FIN-850'")
+    d = with_pool(go)
+    assert (d["is_abandoned"], d["abandoned_at"], d["title"]) == (False, None, "다시 다듬은 판")
