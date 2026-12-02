@@ -44,7 +44,7 @@ def tiny_tokenizer_sha256() -> str:
     return hashlib.sha256(Path(tiny_tokenizer_path()).read_bytes()).hexdigest()
 
 
-SENT_CHUNK = re.compile(r'<evidence chunk_id="([^"]*)">')  # 프롬프트에 넘긴 근거의 chunk_id(qa/service.py messages)
+SENT_CHUNK = re.compile(r"^- chunk_id: (\S+) \|", re.M)  # 프롬프트에 넘긴 근거의 chunk_id(qa/service.py messages)
 
 
 class FakeLLM:

@@ -30,7 +30,6 @@ def test_packaged_rules_load():
     assert r.scheduled_revision_notice.format(effective_from="2027-01-01") == "[안내] 본 규정은 2027-01-01 시행 예정인 개정판 기준입니다."
     assert r.legal_disclaimer == ("※ 본 답변은 사내 규정 원문에 기반한 안내이며 최종 법적·노무적 유권해석은 인사/법무 담당 부서의 "
                                   "확인이 필요합니다.") and r.legal_disclaimer_depts == ("HR", "LGL")
-    assert "{priority_rule}" in r.conflict_instruction
 
 
 @pytest.mark.parametrize("text", ["", "- a\n", "other: 1\n"])
@@ -42,7 +41,7 @@ def test_not_a_mapping_or_missing_keys_fails(tmp_path, text):
 
 
 @pytest.mark.parametrize("key", ["cooperation_request", "procedure_patterns", "groupware_guides", "legal_disclaimer_depts",
-                                 "conflict_instruction"])
+                                 "standard_template_header"])
 def test_each_key_required(tmp_path, key):
     with pytest.raises(ValueError, match=f"없는 키 \\['{key}'\\]"):
         values.load(rules_file(tmp_path, drop=(key,)))
@@ -63,8 +62,7 @@ def test_each_key_required(tmp_path, key):
     ({"standard_template_header": "양식({name})"}, "standard_template_header: 문구를 채울 수 없음"),
     ({"benchmark_reference_header": "사례({name})"}, "benchmark_reference_header: 문구를 채울 수 없음"),
     ({"benchmark_reference_header": 3}, "benchmark_reference_header: 문자열이 아님"),
-    ({"scheduled_revision_notice": "{effective_from:%Y}"}, "scheduled_revision_notice: 문구를 채울 수 없음"),
-    ({"conflict_instruction": "{a} {b} {rule}"}, "conflict_instruction: 문구를 채울 수 없음")])
+    ({"scheduled_revision_notice": "{effective_from:%Y}"}, "scheduled_revision_notice: 문구를 채울 수 없음")])
 def test_bad_values_fail_at_load(tmp_path, override, error):
     with pytest.raises(ValueError, match=error):
         values.load(rules_file(tmp_path, **override))
