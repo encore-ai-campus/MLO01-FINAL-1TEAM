@@ -32,3 +32,21 @@ class SearchSmokeTest(unittest.TestCase):
             with self.subTest(status=status):
                 with self.assertRaisesRegex(RuntimeError, "fallback status"):
                     self.check_response(status)
+
+    def test_login_enabled_checks_anonymous_search_session_and_qa(self):
+        paths = {path: {} for path in (smoke_test.SEARCH, smoke_test.QA, smoke_test.AUTH_LOGIN, smoke_test.AUTH_ME)}
+        challenge = (401, {"WWW-Authenticate": "Bearer"}, None)
+        with patch.object(smoke_test, "request", side_effect=[(200, {}, {"paths": paths}), *[challenge] * 3]):
+            smoke_test.smoke()
+
+    def test_timeout_reports_safe_check_details(self):
+        for error, expected in (
+            (smoke_test.SmokeCheckError("Search verification failed (HTTP 503)"), "HTTP 503"),
+            (RuntimeError("private details"), "RuntimeError"),
+        ):
+            with self.subTest(expected=expected), patch.object(
+                smoke_test.time, "monotonic", side_effect=[0, 0, 2]
+            ), patch.object(smoke_test.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, expected) as caught:
+                    smoke_test.wait_healthy(lambda: (_ for _ in ()).throw(error), timeout=1)
+                self.assertNotIn("private details", str(caught.exception))
