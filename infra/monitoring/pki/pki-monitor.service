@@ -1,0 +1,14 @@
+[Unit]
+Description=Collect public PKI status for Node Exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pki-monitor.sh
+EnvironmentFile=-/etc/default/pki-monitor
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/node_exporter/textfile_collector
+TimeoutStartSec=40
