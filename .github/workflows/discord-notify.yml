@@ -1,25 +1,26 @@
 name: Discord Notification
 
 on:
-  push:
+  pull_request:
     branches:
-      - feature/discord-integration
-    paths:
-      - '.github/workflows/discord-notify.yml'
+      - dev
+    types:
+      - assigned
+      - review_requested
 
 permissions: {}
 
 jobs:
-  discord-test:
+  discord-notify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
 
     steps:
-      - name: Send mapped user notification
+      - name: Send Discord notification
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
-          GH_ACTOR: ${{ github.actor }}
 
         run: |
           python3 <<'PY'
@@ -30,16 +31,58 @@ jobs:
           import urllib.error
 
           webhook = os.environ["DISCORD_WEBHOOK_URL"]
-          actor = os.environ["GH_ACTOR"]
-
           user_map = json.loads(os.environ["DISCORD_USER_MAP"])
-          discord_id = user_map.get(actor)
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+
+          action = event["action"]
+          pr = event["pull_request"]
+          number = pr["number"]
+          url = pr["html_url"]
+
+          if action == "assigned":
+              target = event.get("assignee") or {}
+              message = "PR 담당자로 배정되었습니다."
+
+          elif action == "review_requested":
+              target = event.get("requested_reviewer") or {}
+              message = "PR 코드 리뷰가 요청되었습니다."
+
+          else:
+              raise SystemExit(0)
+
+          login = target.get("login", "")
+          discord_id = user_map.get(login)
 
           if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
-              raise SystemExit("Valid Discord user mapping not found.")
+              print("No Discord user mapping. Notification skipped.")
+              raise SystemExit(0)
 
           payload = {
-              "content": f"<@{discord_id}> GitHub 계정 매핑 테스트 성공!",
+              "content": f"<@{discord_id}> {message}",
+              "embeds": [
+                  {
+                      "title": f"Pull Request #{number}",
+                      "url": url,
+                      "color": 8997370,
+                      "fields": [
+                          {
+                              "name": "담당자",
+                              "value": login,
+                              "inline": True
+                          },
+                          {
+                              "name": "대상 브랜치",
+                              "value": pr["base"]["ref"],
+                              "inline": True
+                          }
+                      ],
+                      "footer": {
+                          "text": "TEAM1 GitHub Notifications"
+                      }
+                  }
+              ],
               "allowed_mentions": {
                   "parse": [],
                   "users": [discord_id]
@@ -50,10 +93,10 @@ jobs:
               webhook,
               data=json.dumps(payload).encode("utf-8"),
               headers={
-                "Content-Type": "application/json",
-                "User-Agent": "TEAM1-GitHub-Notifications/1.0"
-            },
-            method="POST"
+                  "Content-Type": "application/json",
+                  "User-Agent": "TEAM1-GitHub-Notifications/1.0"
+              },
+              method="POST"
           )
 
           try:
