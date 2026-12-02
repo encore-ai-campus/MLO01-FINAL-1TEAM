@@ -5,18 +5,22 @@ on:
     branches: [main, dev]
     paths:
       - 'apps/rag_api/**'
+      - 'apps/rag_shared/**'
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
     branches: [dev, 'infra/app-*']
     paths:
       - 'apps/rag_api/**'
+      - 'apps/rag_shared/**'
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/app-ci.yml'
 
 permissions:

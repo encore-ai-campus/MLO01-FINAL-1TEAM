@@ -1,4 +1,5 @@
 {
+  "pki": false,
   "targets": {
     "fw-system": null,
     "fw-interfaces": null,
@@ -7,6 +8,8 @@
     "dc-ldap": null,
     "web-system": null,
     "web-http": null,
+    "web-https": null,
+    "pki-crl": null,
     "web-metrics": null,
     "app-system": null,
     "app-health": null,
