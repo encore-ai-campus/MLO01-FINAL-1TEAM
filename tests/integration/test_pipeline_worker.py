@@ -590,3 +590,41 @@ def test_error_message_keeps_only_codes_so_status_errors_are_codes(with_pool, to
         return (await result(pool, j))["error_message"], (await PgIntake(pool).get(j.job_id)).errors, (await result(pool, k))["error_message"]
     message, errors, only_words = with_pool(go)
     assert message == "DATA:EMPTY_BODY OPS:X" and errors == ["DATA:EMPTY_BODY", "OPS:X"] and only_words == "OPS:UNEXPECTED"
+
+
+ADVISORY = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+
+
+def test_job_without_intake_record_fails_and_does_not_keep_locks(with_pool, tok):
+    """접수 기록이 없는 ingest 작업(있으면 안 되는 행): 가져오기에서 예외로 멈추지 않고 OPS:INTAKE_MISSING 으로 끝냄. 잠금이 남지 않음(2차 검토 P2-2)."""
+    async def go(pool):
+        jid = await pool.fetchval("INSERT INTO pipeline_job (job_type, doc_lineage_key) VALUES ('ingest', 'IT-FIN-848') RETURNING job_id")
+        async with pool.acquire() as conn:
+            did = await make(pool, FakeS3(), tok).run_once(conn)
+            locks = await conn.fetchval(ADVISORY)
+        r = await pool.fetchrow("SELECT outcome, result_code, intake_id FROM pipeline_job_result WHERE job_id = $1", jid)
+        return did, locks, r, await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE job_id = $1", jid)
+    did, locks, r, left = with_pool(go)
+    assert did and locks == 0 and left == 0 and (r["outcome"], r["result_code"], r["intake_id"]) == ("failed", "OPS:INTAKE_MISSING", None)
+
+
+def test_claim_releases_session_locks_when_a_step_after_locking_fails(with_pool, tok, monkeypatch):
+    """잠금을 잡은 뒤 단계(processing 으로 바꾸기 · 작업 읽기)에서 예외가 나면 두 잠금을 풀고 작업은 pending 그대로(2차 검토 P2-2)."""
+    async def go(pool):
+        s3 = FakeS3()
+        j = await upload(pool, s3, doc("IT-FIN-849"), "IT-FIN-849")
+        monkeypatch.setattr(W, "JOB_SQL", "SELECT 1 / 0 WHERE $1::uuid IS NOT NULL")
+        async with pool.acquire() as conn:
+            try:
+                await make(pool, s3, tok).claim(conn)
+            except asyncpg.DivisionByZeroError:
+                err = True
+            else:
+                err = False
+            locks = await conn.fetchval(ADVISORY)
+        status = await pool.fetchval("SELECT job_status FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))
+        monkeypatch.undo()
+        await run_all(pool, make(pool, s3, tok))
+        return err, locks, status, await result(pool, j)
+    err, locks, status, r = with_pool(go)
+    assert err and locks == 0 and status == "pending" and r["outcome"] == "done"

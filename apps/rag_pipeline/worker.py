@@ -58,7 +58,7 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by
-FROM pipeline_job j JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""
+FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 # 사전(경계 계약 2.6): tsv 를 자르기 전에 게시 트랜잭션 안에서 승인 · 켜진 개념을 올림(서버 settings/ontology.py 와 같은 조건)
 CONCEPT_TERMS_SQL = "SELECT canonical_term, synonyms FROM ontology_concept WHERE status = 'approved' AND is_active ORDER BY concept_id"
@@ -83,10 +83,10 @@ class Claimed:
     lineage: str
     attempt_count: int
     trace_id: str | None
-    intake_id: uuid.UUID
-    object_uri: str  # s3://<원천 버킷>/{doc_id}.md(v2.2 DDL 단일 키 규약)
-    object_version: str
-    file_hash: str
+    intake_id: uuid.UUID | None  # 접수 기록이 없는 ingest 작업(있으면 안 됨)은 None → OPS:INTAKE_MISSING
+    object_uri: str | None  # s3://<원천 버킷>/{doc_id}.md(v2.2 DDL 단일 키 규약)
+    object_version: str | None
+    file_hash: str | None
     uploaded_by: uuid.UUID | None
     started_at: datetime = field(default_factory=lambda: datetime.now(KST))
 
@@ -184,26 +184,37 @@ class Worker:
     async def claim(self, conn) -> Claimed | None:
         tried: list[uuid.UUID] = []
         for _ in range(20):
-            async with conn.transaction():
-                row = await conn.fetchrow(CLAIM_SQL, tried)
-                if row is None:
-                    return None
-                jid, lineage = row["job_id"], row["doc_lineage_key"]
-                got_job = await conn.fetchval("SELECT pg_try_advisory_lock(2, hashtext($1))", str(jid))
-                got_line = got_job and await conn.fetchval("SELECT pg_try_advisory_lock(4, hashtext($1))", lineage)
-                if got_job and got_line:
-                    await conn.execute("UPDATE pipeline_job SET job_status = 'processing', locked_at = now(), locked_by = $2"
-                                       " WHERE job_id = $1", jid, self.name)
-                    r = await conn.fetchrow(JOB_SQL, jid)
-                    return Claimed(jid, lineage, r["attempt_count"], r["trace_id"], r["intake_id"], r["object_uri"],
-                                   r["object_version_id"], r["file_hash"], r["uploaded_by"])
-                if got_job:
-                    await conn.execute("SELECT pg_advisory_unlock(2, hashtext($1))", str(jid))
-                tried.append(jid)
+            held: list[tuple[int, str]] = []  # 잡은 세션 잠금. 이 아래에서 예외가 나면 트랜잭션을 닫은 뒤 풂(세션 잠금은 되돌림으로 풀리지 않음)
+            try:
+                async with conn.transaction():
+                    row = await conn.fetchrow(CLAIM_SQL, tried)
+                    if row is None:
+                        return None
+                    jid, lineage = row["job_id"], row["doc_lineage_key"]
+                    for kind, key in ((2, str(jid)), (4, lineage)):
+                        if not await conn.fetchval("SELECT pg_try_advisory_lock($1, hashtext($2))", kind, key):
+                            break
+                        held.append((kind, key))
+                    if len(held) == 2:
+                        await conn.execute("UPDATE pipeline_job SET job_status = 'processing', locked_at = now(), locked_by = $2"
+                                           " WHERE job_id = $1", jid, self.name)
+                        r = await conn.fetchrow(JOB_SQL, jid)
+                        return Claimed(jid, lineage, r["attempt_count"], r["trace_id"], r["intake_id"], r["object_uri"],
+                                       r["object_version_id"], r["file_hash"], r["uploaded_by"])
+            except BaseException:
+                await self._unlock(conn, held)
+                raise
+            await self._unlock(conn, held)
+            tried.append(jid)
         return None
 
+    async def _unlock(self, conn, held: Sequence[tuple[int, str]]) -> None:
+        if held and not conn.is_closed():
+            for kind, key in held:
+                await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", kind, key)
+
     async def release(self, conn, job: Claimed) -> None:
-        await conn.execute("SELECT pg_advisory_unlock(2, hashtext($1)), pg_advisory_unlock(4, hashtext($2))", str(job.job_id), job.lineage)
+        await self._unlock(conn, [(2, str(job.job_id)), (4, job.lineage)])
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
@@ -238,6 +249,8 @@ class Worker:
 
     async def _process(self, conn, job: Claimed) -> tuple[str, str | None, Any] | None:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
+        if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
+            raise JobError("OPS:INTAKE_MISSING")
         text, order = await self._read(job)
         source = read_source(text)
         doc_id = source.meta.get("doc_id") if source.has_header else None
