@@ -12,6 +12,7 @@ APP_INPUTS = {
     ".dockerignore",
     "requirements.txt",
     "infra/app/Dockerfile",
+    "infra/app/Dockerfile.dockerignore",
 }
 DB_FIXTURES = {
     "db/init.sql",

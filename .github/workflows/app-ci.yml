@@ -18,6 +18,8 @@ on:
   push:
     branches: [dev, 'infra/app-*']
     paths:
+      # Scope also decides which validation runs on pushes.
+      - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
       - 'apps/ui/**'
