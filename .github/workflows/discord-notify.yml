@@ -39,6 +39,7 @@ jobs:
           action = event["action"]
           pr = event["pull_request"]
           number = pr["number"]
+          title = pr["title"]
           url = pr["html_url"]
 
           if action == "assigned":
@@ -53,7 +54,10 @@ jobs:
               raise SystemExit(0)
 
           login = target.get("login", "")
-          discord_id = user_map.get(login)
+          user = user_map.get(login, {})
+          
+          discord_id = user.get("discord_id")
+          display_name = user.get("name", login)
 
           if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
               print("No Discord user mapping. Notification skipped.")
@@ -63,13 +67,13 @@ jobs:
               "content": f"<@{discord_id}> {message}",
               "embeds": [
                   {
-                      "title": f"Pull Request #{number}",
+                      "title": f"PR #{number} | {title}"[:256],
                       "url": url,
                       "color": 8997370,
                       "fields": [
                           {
                               "name": "담당자",
-                              "value": login,
+                              "value": f"{display_name} ({login})",
                               "inline": True
                           },
                           {
