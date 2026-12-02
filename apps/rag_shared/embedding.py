@@ -9,7 +9,7 @@ import unicodedata
 from openai import OpenAI
 from tokenizers import Tokenizer
 
-from rag_api.shared.embed_tokens import count_embed_tokens
+from rag_shared.embed_tokens import count_embed_tokens
 
 EMBED_DIM = 1024  # chunks.embedding HALFVEC(1024). 모델 출력 2,048 의 앞부분(MRL)
 

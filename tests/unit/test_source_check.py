@@ -1,8 +1,8 @@
 """입력 검사(경계 계약 5.4, W1-R4-03A 4.1 오류 코드)."""
 import pytest
 
-from rag_api.shared.source_check import KNOWN_KEYS, security_level, validate_source
-from rag_api.shared.version_header import parse_source
+from rag_shared.source_check import KNOWN_KEYS, security_level, validate_source
+from rag_shared.version_header import parse_source
 
 DEPTS = {"COMMON": True, "HR": True, "FIN": True, "OLD": False}  # OLD: 폐지된 부서
 SRC = """---

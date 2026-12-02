@@ -24,7 +24,7 @@ from rag_api.qa import service
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import load_dictionary, tokenize_ko
+from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
 from fakes import FakeLLM
 from test_llm import SECRET, completion, empty_body, mock_llm

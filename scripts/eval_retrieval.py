@@ -33,9 +33,9 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.embedding import OpenAIEmbeddingClient
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.current_version import today_kst
+from rag_shared.embedding import OpenAIEmbeddingClient
+from rag_shared.tokenize import tokenize_ko
 
 NOW = datetime(2026, 11, 21)
 

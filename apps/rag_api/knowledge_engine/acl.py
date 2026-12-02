@@ -8,8 +8,8 @@
 from datetime import date
 
 from rag_api.auth.context import AuthContext
-from rag_api.shared.current_version import current_predicate
-from rag_api.shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
+from rag_shared.current_version import current_predicate
+from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
 
 
 def visible_set(ctx: AuthContext) -> list[str] | None:

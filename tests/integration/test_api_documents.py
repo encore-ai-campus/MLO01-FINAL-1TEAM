@@ -25,7 +25,7 @@ from requester import headers, install
 
 from rag_api.documents.service import drain
 from rag_api.rules import values
-from rag_api.shared.tokenize import tsv_source
+from rag_shared.tokenize import tsv_source
 
 COOPERATION = values.load().cooperation_request
 WHO = {"anonymous": None, "pending": "pending@company.com", "revision": "revision@company.com", "rejected": "rejected@company.com",

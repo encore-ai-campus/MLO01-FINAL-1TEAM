@@ -17,8 +17,8 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.version_header import split_header
+from rag_shared.current_version import today_kst
+from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
 HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 봄(닫힘)

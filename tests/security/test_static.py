@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
+SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
 KE = APP / "knowledge_engine"
 SEARCH = APP / "search"  # 검색도 생성 LLM 0건(search.md, 검색 API 계획 3.4)
 DOCUMENTS = APP / "documents"  # 원문 보기도 생성 LLM 0건(원문보기 구현계획 6절)
@@ -13,8 +14,9 @@ LLM_MODULES = re.compile(r"^(openai|anthropic|vllm|ollama|litellm|langchain\w*|g
 
 
 def trees(*roots):
-    for f in sorted(f for root in roots or (APP,) for f in root.rglob("*.py")):
-        yield str(f.relative_to(APP)), ast.parse(f.read_text(encoding="utf-8"))
+    for f in sorted(f for root in roots or (APP, SHARED) for f in root.rglob("*.py")):
+        name = f.relative_to(APP) if f.is_relative_to(APP) else f.relative_to(APP.parent)  # 공용은 rag_shared/...
+        yield str(name), ast.parse(f.read_text(encoding="utf-8"))
 
 
 # `{where}`(acl.py 의 열람 조각) 대신 다른 조각을 쓰거나 조각이 없는 SQL. 이름 → 있어야 할 자리(None 은 없음)

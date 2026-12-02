@@ -14,8 +14,8 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings import ontology
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.tokenize import _normalize
+from rag_shared.current_version import today_kst
+from rag_shared.tokenize import _normalize
 
 TEMPLATE, CASE = "standard_template", "benchmark_reference"  # 사규가 아닌 참고 자료: documents·total 이 아니라 따로(reference_templates·reference_cases)
 

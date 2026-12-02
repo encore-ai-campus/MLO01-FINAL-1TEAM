@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rag_api.shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
+from rag_shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
 
 SRC = """---
 doc_id: IT-FIN-008

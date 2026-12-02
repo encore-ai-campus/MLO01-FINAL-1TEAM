@@ -1,6 +1,6 @@
 import pytest
 
-from rag_api.shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tokenize_ko, tsv_source
+from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tokenize_ko, tsv_source
 
 # 경계 계약 2.5 의 사전
 DICT_25 = [ConceptTerm(t) for t in ["지결", "영수증처리", "계약서 사전검토", "반차", "비용정산", "e-러닝"]]

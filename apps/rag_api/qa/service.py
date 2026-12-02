@@ -23,9 +23,9 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
-from rag_api.shared.current_version import today_kst
+from rag_shared.current_version import today_kst
 from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.tokenize import _FULLWIDTH, tokenize_ko
+from rag_shared.tokenize import _FULLWIDTH, tokenize_ko
 
 log = logging.getLogger(__name__)
 

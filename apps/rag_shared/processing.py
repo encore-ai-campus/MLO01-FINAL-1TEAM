@@ -10,10 +10,10 @@ from typing import Any, Literal
 
 from tokenizers import Tokenizer
 
-from rag_api.shared.chunking import EMBED_MAX_TOKENS, Chunk, chunk_markdown
-from rag_api.shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
-from rag_api.shared.source_check import validate_source
-from rag_api.shared.version_header import content_hash, parse_source, version_id
+from rag_shared.chunking import EMBED_MAX_TOKENS, Chunk, chunk_markdown
+from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
+from rag_shared.source_check import validate_source
+from rag_shared.version_header import content_hash, parse_source, version_id
 
 BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
