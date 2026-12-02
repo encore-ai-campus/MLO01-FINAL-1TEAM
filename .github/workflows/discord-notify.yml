@@ -1,0 +1,27 @@
+name: Discord Notification
+
+on:
+  push:
+    branches:
+      - feature/discord-integration
+    paths:
+      - '.github/workflows/discord-notify.yml'
+
+permissions: {}
+
+jobs:
+  discord-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Send Discord test message
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          curl --fail --silent --show-error \
+            --max-time 15 \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"content":"GitHub Actions integration test successful!","allowed_mentions":{"parse":[]}}' \
+            "$DISCORD_WEBHOOK_URL"
