@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -38,6 +39,9 @@ UPLOADERS = ("ADMIN", "DEPT_MANAGER")  # 11차 회신 3번
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to")
+# 머리말 없는 새 문서의 문서 ID 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
+ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
+FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값의 개인정보(15차 1절 2번): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만. 머리말은 내용 해시에 들어가 가리지 않음
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
@@ -106,15 +110,20 @@ def _conflict() -> ApiError:
 
 
 class MemoryIntake:
-    """시험용 접수 기록(메모리). 운영은 `PgIntake`."""
+    """시험용 접수 기록(메모리). 운영은 `PgIntake`. `doc_ids` 는 자동 채번이 피할 이미 있는 문서 ID."""
 
-    def __init__(self) -> None:
+    def __init__(self, doc_ids=()) -> None:
         self.jobs: dict[str, Job] = {}  # 접수 확정된 작업
         self.reserved: dict[str, str] = {}  # job_id → 문서 ID
         self.abandoned: dict[str, tuple[str, str]] = {}  # job_id → (문서 ID, 결과 코드)
+        self.doc_ids = set(doc_ids)
 
     async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
                       assign: str | None = None) -> str:
+        if assign:
+            used = [*self.doc_ids, *self.reserved.values(), *(j.doc_id for j in self.jobs.values()),
+                    *(d for d, _ in self.abandoned.values())]
+            doc_id = f"{assign}{max((int(k[len(assign):]) for k in used if k.startswith(assign) and k[len(assign):].isascii() and k[len(assign):].isdigit()), default=0) + 1:03d}"
         if new_doc and (doc_id in self.reserved.values() or any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())):
             raise _conflict()
         self.reserved[job_id] = doc_id
@@ -130,6 +139,13 @@ class MemoryIntake:
     async def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
 
+
+# 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
+NEXT_NUMBER_SQL = """
+SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
+    SELECT doc_id AS k FROM document UNION ALL SELECT doc_lineage_key FROM document_intake
+    UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
+WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
@@ -167,8 +183,12 @@ class PgIntake:
 
     async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
                       assign: str | None = None) -> str:
-        """작업 행을 `reserved` 로 넣고 문서 ID 를 돌려줌."""
+        """작업 행을 `reserved` 로 넣고 문서 ID 를 돌려줌. `assign`(`IT-FIN-` 같은 접두사)이면 같은 트랜잭션에서 순번을 매김.
+        순번 잠금(6)을 커밋까지 쥐고 예약 행을 넣으므로, 다음 업로드는 이 예약을 보고 다음 번호를 받음."""
         async with self.pool.acquire() as conn, conn.transaction():
+            if assign:
+                await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", assign)
+                doc_id = f"{assign}{int(await conn.fetchval(NEXT_NUMBER_SQL, assign)):03d}"
             await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", doc_id)
             if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
                 raise _conflict()
@@ -252,10 +272,12 @@ def _line(key: str, value: Any) -> str:
     return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
 
 
-def _form_meta(form) -> dict[str, Any]:
-    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음."""
-    meta: dict[str, Any] = {}
+def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
+    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
+    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
     for key in FORM_KEYS:
+        if key in meta:
+            continue
         if key == "allowed_depts":
             value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
         else:
@@ -276,10 +298,10 @@ def _parse(text: str) -> dict[str, Any]:
         raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
-def _with_header(text: str, form) -> tuple[str, dict[str, Any]]:
+def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
-    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음."""
-    given = _form_meta(form)
+    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
+    given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
         raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
@@ -375,7 +397,13 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
         raw = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
         raise _invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
-    text, given = _with_header(raw, form)
+    assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
+    if mode == "new" and not raw.startswith("---"):
+        if target and not FORM_DOC_ID.fullmatch(target):
+            raise _invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
+        if not target:
+            assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
+    text, given = _with_header(raw, form, assign and assign + "000")
     source = read_source(text)
     if source.parse_error:
         raise _invalid([source.parse_error])
@@ -391,10 +419,12 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
-    existing = await request.app.state.lookup_doc(meta["doc_id"])
+    existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
     _check_access(ctx, mode, meta, existing)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
-    doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid)
+    doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
+    if assign:  # 매긴 ID 로 머리말을 다시 씀(검사한 값과 문서 ID 만 다름)
+        text, given = _with_header(raw, form, doc_id)
     data = text.encode("utf-8") if given else await _original(file)
     key = f"{doc_id}.md"
     try:

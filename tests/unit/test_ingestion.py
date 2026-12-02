@@ -41,7 +41,7 @@ def app():
     app.state.cfg = Config("x", "base,it_service", "raw")
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
     app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
-    app.state.intake = MemoryIntake()
+    app.state.intake = MemoryIntake(docs)
     act_as(app, who())
     return app
 
@@ -121,6 +121,43 @@ def test_every_document_type_goes_to_one_key_doc_id_md(app):
     form.pop("effective_from")
     assert upload(app, "양식 본문\n", stored=stored, **form).status_code == 202
     assert stored[0]["Key"] == "IT-FIN-009.md"
+
+
+# --- 문서 ID 자동 채번(명세 v0.5 2절) ---------------------------------------------------------------------------
+
+def test_headerless_new_document_gets_the_next_number_of_its_prefix_and_department(app):
+    """`{접두사}-{소관 부서}-{순번}`: 같은 접두사의 가장 큰 번호 + 1, 세 자리. 처리 중인(문서 표에 아직 없는) 번호도 피함."""
+    form = {k: v for k, v in FORM.items() if k != "doc_id"}
+    got = []
+    for doc_type, extra in [("official_policy", {}), ("official_policy", {}), ("ojt_guide", {}),
+                            ("standard_template", {"source_tier": "2"}), ("benchmark_reference", {"source_tier": "2"})]:
+        stored: list = []
+        res = upload(app, "# 본문\n\n내용.\n", stored=stored, **{**form, "doc_type": doc_type, **extra})
+        assert res.status_code == 202, res.text
+        meta = parse_source(stored[0]["Body"].decode())[0]
+        assert meta["doc_id"] == res.json()["doc_id"] and stored[0]["Key"] == f"{meta['doc_id']}.md"
+        assert app.state.intake.jobs[res.json()["job_id"]].doc_id == meta["doc_id"]
+        got.append(meta["doc_id"])
+    assert got == ["IT-FIN-009", "IT-FIN-010", "IT-FIN-011", "STD-FIN-001", "BM-FIN-001"]  # IT-FIN-008 이 이미 있음
+    act_as(app, who("DEPT_MANAGER", "HR"))
+    res = upload(app, "본문\n", stored=[], **{**form, "dept_owner": "HR", "allowed_depts": "HR"})
+    assert res.json()["doc_id"] == "IT-HR-003"  # IT-HR-001 · 002 가 있음
+
+
+def test_number_goes_to_four_digits_after_999(app):
+    app.state.intake.doc_ids.add("IT-FIN-999")
+    res = upload(app, "본문\n", stored=[], **{k: v for k, v in FORM.items() if k != "doc_id"})
+    assert res.json()["doc_id"] == "IT-FIN-1000"
+
+
+@pytest.mark.parametrize("doc_id", ["it-fin-031", "IT-FIN-31", "XX-FIN-031", "IT-FIN-031a", "IT-FIN-０３１"])
+def test_doc_id_typed_for_a_headerless_new_document_must_have_the_form(app, doc_id):
+    res = upload(app, "본문\n", **{**FORM, "doc_id": doc_id})
+    assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:doc_id"]
+
+
+def test_typed_doc_id_that_exists_is_409(app):
+    assert upload(app, "본문\n", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 409
 
 
 def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):

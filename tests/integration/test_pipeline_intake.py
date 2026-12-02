@@ -165,3 +165,19 @@ def test_concurrent_new_documents_with_the_same_id_take_one_reservation(with_poo
     codes, n = with_pool(go)
     assert codes == [202, 409, 409, 409, 409, 409] and n == 2
 
+
+def test_doc_id_numbering_is_unique_under_concurrent_uploads_and_skips_unpublished_ids(with_pool):
+    """자동 채번(명세 v0.5 2절): 동시 업로드에서 같은 번호가 나지 않음. 게시 전(작업 · 접수 기록 · 결과)의 번호와 문서 표의 번호를 모두 피함."""
+    async def go(pool):
+        uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
+        await pool.execute("INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome) VALUES ($1, 'ingest', 'IT-QQ-004',"
+                           " 'abandoned')", uuid.uuid4())
+        await pool.execute("INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome) VALUES ($1, 'ingest', 'IT-QQ-0x9',"
+                           " 'abandoned')", uuid.uuid4())
+        got = await asyncio.gather(*(intake.reserve(str(uuid.uuid4()), "IT-QQ-000", uploader=uploader, new_doc=True, trace_id="adm-1",
+                                                    assign="IT-QQ-") for _ in range(8)))
+        other = await intake.reserve(str(uuid.uuid4()), "STD-QQ-000", uploader=uploader, new_doc=True, trace_id="adm-1", assign="STD-QQ-")
+        await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key LIKE 'IT-QQ-%' OR doc_lineage_key LIKE 'STD-QQ-%'")
+        return sorted(got), other
+    got, other = with_pool(go)
+    assert got == [f"IT-QQ-{n:03d}" for n in range(5, 13)] and other == "STD-QQ-001"
