@@ -595,16 +595,21 @@ def test_laws_only_when_asked_and_same_for_every_requester(monkeypatch):
     assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
 
 
+@pytest.mark.parametrize("err", [
+    asyncpg.exceptions.UndefinedTableError('relation "law_chunk" does not exist'),  # 표 없음(커밋된 init.sql)
+    asyncpg.InterfaceError("cannot call Transaction.__aexit__(): the underlying connection is closed (law_chunk)"),  # 질의 도중 끊김
+    ConnectionRefusedError("law_chunk 연결 거부"),  # 새 연결 실패(OSError)
+], ids=lambda e: type(e).__name__)
 @pytest.mark.parametrize("failing", ["law_keyword", "law_vector"])
-def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(monkeypatch, caplog, failing):
-    """법령은 참고 칸: 법령 SQL 의 DB 오류(예: 커밋된 init.sql 에 law 표 없음)는 빈 목록으로, 사내 결과·상태는 그대로(백엔드 결정)."""
-    err = asyncpg.exceptions.UndefinedTableError('relation "law_chunk" does not exist')
+def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(monkeypatch, caplog, failing, err):
+    """법령은 참고 칸: 법령 찾기만의 DB 오류는 빈 목록으로, 사내 결과·상태는 그대로(백엔드 결정, search_documents.md 5절)."""
     LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_kw=[law("L1", "LAW-1")],
                 law_vec=[law("L2", "LAW-2")], fail={failing: err})
     res = run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
     assert res.related_laws == [] and [c.chunk_id for c in res.chunks] == ["A", "B"]
     assert res.status == engine.Status()  # 새 reason_code 없음
-    assert [(r.getMessage(), r.code) for r in caplog.records] == [("관련 법령 찾기 실패, 빈 목록으로: UndefinedTableError", "UndefinedTableError")]
+    name = type(err).__name__
+    assert [(r.getMessage(), r.code) for r in caplog.records] == [(f"관련 법령 찾기 실패, 빈 목록으로: {name}", name)]
     assert "law_chunk" not in caplog.text  # 예외 글은 남기지 않음
 
 
