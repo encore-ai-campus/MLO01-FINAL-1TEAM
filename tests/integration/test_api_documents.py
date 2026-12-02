@@ -183,7 +183,7 @@ def title_leaks(text: str, visible: set[str], only_other_than: str = "") -> set[
 def test_open_matrix_status_audit_and_no_leak(api):
     async def run(client, conn):
         for who in WHO:
-            actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM user_account WHERE email = $1", WHO[who])
+            actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = $1", WHO[who])
             for doc_id in [*DOC_TABLE, "V-NOPE"]:
                 r = await open_doc(client, who, doc_id)
                 label = f"{who} {doc_id}"
