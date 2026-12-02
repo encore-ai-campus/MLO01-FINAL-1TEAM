@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - dev
+  merge_group:
 
 permissions:
   contents: read
@@ -18,28 +19,46 @@ jobs:
     name: RAG 시험
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      app_image: ${{ steps.scope.outputs.app_image }}
 
     steps:
       - name: 저장소 가져오기
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 변경 범위 판정
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          python3 -m unittest discover -s .github/scripts -v
+          python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
 
       - name: Python 3.14 설치
+        if: steps.scope.outputs.rag_ci == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
           cache: pip
 
       - name: 의존성 설치
+        if: steps.scope.outputs.rag_ci == 'true'
         run: pip install -r requirements.txt
 
       # 쪼개기 시험이 쓰는 KURE-v3 토크나이저. 모델 파일이라 저장소에 두지 않고 고정 판을 받음(경계 계약 3.4)
       - name: 토크나이저 캐시
+        if: steps.scope.outputs.rag_ci == 'true'
         uses: actions/cache@v4
         with:
           path: ~/kure-v3
           key: kure-v3-tokenizer-5b0494e8
 
       - name: 토크나이저 받기
+        if: steps.scope.outputs.rag_ci == 'true'
         run: |
           mkdir -p ~/kure-v3
           [ -f ~/kure-v3/tokenizer.json ] || curl -fsSL -o ~/kure-v3/tokenizer.json \
@@ -47,12 +66,13 @@ jobs:
           echo "EMBED_TOKENIZER_PATH=$HOME/kure-v3/tokenizer.json" >> "$GITHUB_ENV"
 
       - name: 시험 (DB 없이, unit·security)
+        if: steps.scope.outputs.rag_ci == 'true'
         run: pytest -q
 
   publish-app:
     name: Publish tested RAG image
     needs: unit-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.unit-test.outputs.app_image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
