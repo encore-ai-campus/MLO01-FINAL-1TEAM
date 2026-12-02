@@ -202,3 +202,11 @@ def test_every_result_is_200_without_law_tables(api, monkeypatch, insufficient, 
         finally:
             await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
     api(run, llm=llm)
+
+
+def test_related_laws_also_when_documents_are_picked(api):
+    async def run(client, conn):
+        body = (await ask(client, "fin@company.com", doc_ids=["T-FIN"])).json()
+        assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
+        assert len(body["related_laws"]) == 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
+    api(run)

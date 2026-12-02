@@ -4,7 +4,7 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from conftest import BOUNDARY_DAY, CURRENT_LAWS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from conftest import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
@@ -303,7 +303,9 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
     assert len(laws) == 3 and len({x.doc_code for x in laws}) == 3  # 법령마다 하나, 최대 3건(시행 중인 법령은 넷)
     assert {(x.doc_code, x.law_version) for x in laws} <= CURRENT_LAWS  # 시행 전·끝난 판·active 아닌 판은 없음
     assert all(out[who].related_laws == laws for who in out)  # 누구에게나 같음
-    assert all(not c.chunk_id.startswith("LAW-") for res in out.values() for c in res.chunks)  # 사내 결과에 안 섞임
+    law_ids = {f"{code}::{ver}::c{i:03d}" for code, ver, *_, chunks in LAWS for i in range(1, len(chunks) + 1)}
+    # 사내 결과에 안 섞임. "LAW-" 접두로 보지 않음: 실데이터에는 doc_id 가 LAW- 로 시작하는 사내 표준 양식이 있음(LAW-COMMON-016 등)
+    assert all(c.chunk_id not in law_ids and c.doc.doc_id not in {code for code, *_ in LAWS} for res in out.values() for c in res.chunks)
     assert plain.related_laws == []
     assert down.status.is_fallback and len(down.related_laws) == 3  # 임베딩 장애: 키워드만으로
     assert {(x.doc_code, x.law_version) for x in down.related_laws} <= CURRENT_LAWS
@@ -341,3 +343,17 @@ def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
     kw, vec, res = with_pool(run)
     assert {r["doc_code"] for r in kw} & bound == {r["doc_code"] for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
     assert {x.doc_code for x in res.related_laws} & bound <= {"LAW-T-101", "LAW-T-102"}
+
+
+@pytest.mark.parametrize("query, want", [("경계표지 을", "LAW-T-102::v1::c001"), ("경계표지 갑", "LAW-T-101::v1::c001")])
+def test_law_channels_return_the_best_match_first(with_pool, query, want):
+    """채널마다 정렬 상위 k(ORDER BY … LIMIT k). k=1 이면 가장 잘 맞는 조각 하나: 정렬이 빠지면 아무 조각이나 옴."""
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 1, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 1, channels.LAW_VECTOR_SQL)
+        return kw, vec
+
+    kw, vec = with_pool(run)
+    assert [r["chunk_id"] for r in kw] == [want] and [r["chunk_id"] for r in vec] == [want]

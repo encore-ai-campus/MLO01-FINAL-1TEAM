@@ -846,3 +846,13 @@ def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searche
     assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
     assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
     assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []
+
+
+@pytest.mark.parametrize("lexemes, llm, outcome", [
+    (("정산",), FakeLLM(), "answered"), ((), FakeLLM(), "insufficient_evidence"), (("정산",), None, "fallback_excerpts")])
+def test_related_laws_also_when_documents_are_picked(lexemes, llm, outcome):
+    """고른 문서(doc_ids, 5-13)는 사내 근거만 좁힘. 법령은 같은 질문으로 따로 찾아 세 result 에 붙음."""
+    engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
+    r = ask(engine, llm=llm, doc_ids=["A"])
+    assert r.result == outcome and engine.queries[0].doc_ids == ("A",) and engine.queries[0].with_laws
+    assert [x.model_dump() for x in r.related_laws] == [LAW_OUT]
