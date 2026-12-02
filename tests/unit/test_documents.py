@@ -711,6 +711,21 @@ def test_http_422_never_reaches_db(app, path):
     assert r.headers["cache-control"] == "no-store"  # 오류 응답은 전부 no-store(main.py)
 
 
+@pytest.mark.parametrize("query, status", [("version_tag=v1.0", 422), ("version_tag=", 422),
+                                           ("doc_version=v1.0&version_tag=v1.0", 422), ("version_tag=v1.0&doc_version=v1.0", 422),
+                                           ("doc_version=v1.0", 200)])
+def test_http_legacy_version_tag_is_rejected_not_ignored(app, query, status):
+    """구형 이름 version_tag 는 혼자든 doc_version 과 함께든 422(별칭 없음, 백엔드 결정 2026-12-02). 무시하면 특정 판 요청이
+    현행 판 조회로 바뀜(#55 리뷰). 새 이름만이면 지금처럼."""
+    r = get(app, f"/api/v1/documents/D?{query}")
+    assert r.status_code == status
+    if status == 422:
+        assert r.json()["error"]["code"] == "VALIDATION_FAILED" and "version_tag" in r.json()["error"]["message"]
+        assert app.state.pool.sqls == [] and r.headers["cache-control"] == "no-store"
+    else:
+        assert r.json()["doc_version"] == "v1.0"
+
+
 def test_every_error_response_is_no_store_and_success_keeps_private_no_store(app):
     app.state.pool = Pool(denied=denied(True))
     for path, status in (("/api/v1/documents/HR-1", 404), ("/api/v1/documents/D?chunk_id=bad", 422), ("/api/v1/nowhere", 404)):

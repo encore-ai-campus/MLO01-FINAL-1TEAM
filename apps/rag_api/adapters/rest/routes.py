@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import PgText, trace_id
+from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import DocumentResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import SearchRequest, SearchResponse
@@ -40,6 +40,9 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: A
                        doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
                        chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
+    # 구형 이름 version_tag 는 별칭 없이 거부(백엔드 결정 2026-12-02, #55 리뷰): 모르는 쿼리로 무시하면 특정 판 요청이 현행 판 조회로 바뀜
+    if "version_tag" in request.query_params:
+        raise ApiError(422, "VALIDATION_FAILED", "query.version_tag: 쓰지 않는 이름입니다. doc_version 을 쓰세요.")
     s = request.app.state
     response.headers["Cache-Control"] = "private, no-store"
     return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, trace_id(request),

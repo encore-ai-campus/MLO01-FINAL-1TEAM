@@ -101,9 +101,9 @@ async def lifespan(app: FastAPI):
     finally:
         for task in refreshers:
             task.cancel()
-        for task in refreshers:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        # 작업마다 suppress(CancelledError) 로 기다리면 바깥 취소(종료 시간 상한)를 삼키고 남은 작업을 끝없이 기다림.
+        # gather 는 바깥 취소를 모든 작업에 전하고, 작업 쪽 CancelledError 는 값으로 받음
+        await asyncio.gather(*refreshers, return_exceptions=True)
         if llm:
             await llm.close()
         with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게

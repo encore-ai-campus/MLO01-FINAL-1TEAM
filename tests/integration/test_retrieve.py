@@ -11,6 +11,7 @@ from rag_api.knowledge_engine import channels, term_stats
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
+from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.tokenize import tokenize_ko
 
@@ -171,6 +172,9 @@ def test_embedding_failure_degrades_to_keyword(with_pool):
 def test_dictionary_loaded_from_db(test_dsn):
     # init.sql 시드 사전(계약서 사전검토)이 DB 에서 올라와 띄어쓰기 든 용어를 붙임
     assert tokenize_ko("계약서 사전검토 요청") == ["계약서사전검토", "요청"]
+    # 개념은 concept_id 순(확장 개념 수 상한이 앞에서 몇 개를 남길지 이 순서로 정함)
+    ids = [c.concept_id for c in ontology.current().concepts]
+    assert len(ids) > 5 and ids == sorted(ids)
 
 
 # --- 3단계: 협업 그래프·그래프 채널·존재 공개 안내·검색 통계 ---
