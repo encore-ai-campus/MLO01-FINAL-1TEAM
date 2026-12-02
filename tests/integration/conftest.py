@@ -30,8 +30,8 @@ FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.j
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
 
 # 시험 계정: 저장소 init.sql 은 시연 계정 시드를 뺐으므로(로그인 정보 노출 방지) 시험이 직접 넣음. 비밀번호 없음.
-# 메인기획 배포본 init.sql 의 시드와 이메일·부서·역할·상태가 같아 그 판으로 돌려도 겹치지 않음(ON CONFLICT)
-# (이메일, 이름, 희망 부서, 부서, 겸직 부서, 역할, 상태)
+# 로그인 ID 는 옛 이메일 모양 그대로 둠(v2.2 부터 로그인은 login_id 필수 · email 선택). 메인기획 배포본 시드(다른 ID)와 따로 들어감
+# (로그인 ID, 이름, 희망 부서, 부서, 겸직 부서, 역할, 상태)
 USERS = [
     ("admin@company.com", "김관리", "COMMON", "COMMON", [], "admin", "active"),
     ("hr@company.com", "이인사", "HR", "HR", [], "dept_manager", "active"),
@@ -129,9 +129,9 @@ def test_dsn():
         conn = await asyncpg.connect(dsn)
         await conn.execute(Path(init_sql).read_text(encoding="utf-8"))
         await conn.executemany(
-            "INSERT INTO user_account (email, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
+            "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
-            " ON CONFLICT (email) DO NOTHING", USERS)
+            " ON CONFLICT (login_id) DO NOTHING", USERS)
         for c in CONCEPTS:
             await conn.execute(
                 "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner,"

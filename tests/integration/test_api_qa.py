@@ -83,7 +83,7 @@ def test_insufficient_evidence_with_ojt_questions(api):
 
 def test_doc_ids_narrow_to_visible_selected_docs(api):
     async def run(client, conn):
-        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE email = 'fin@company.com'")
+        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'")
         before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
         body = (await ask(client, "fin@company.com", doc_ids=["T-HR", "T-FIN", "없는-문서", "T-LGL-ECO", "T-LGL-OLD", "T-LGL-BAD",
                                                               "T-ECO", "T-BADPTR", "T-BENCH"])).json()
