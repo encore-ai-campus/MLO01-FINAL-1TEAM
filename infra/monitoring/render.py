@@ -128,8 +128,11 @@ def render(output, site):
     entries = defaults["checks"]
     overrides = site.get("targets", {})
     known = {entry["check"] for entry in entries}
-    if set(overrides) - known or set(site) - {"targets", "dns"}:
+    if set(overrides) - known or set(site) - {"targets", "dns", "pki"}:
         raise ValueError("unknown site setting or check")
+    pki = site.get("pki", False)
+    if not isinstance(pki, bool):
+        raise ValueError("pki must be a boolean")
     for entry in entries:
         job = entry["job"]
         target = overrides.get(entry["check"], entry["target"])
@@ -138,6 +141,14 @@ def render(output, site):
                 job not in {"tcp", "dns", "snmp", "internal"} and isinstance(target, str) and "://" in target
             ))
         entry["target"] = target
+    pki_targets = {entry["check"]: entry["target"] for entry in entries
+                   if entry["check"] in {"web-https", "pki-crl"}}
+    if any(pki_targets.values()) and not pki:
+        raise ValueError("PKI targets require pki=true")
+    if pki and (not (pki_targets["web-https"] or "").startswith("https://")
+                or not pki_targets["pki-crl"]
+                or not any(e["check"] == "mon-system" and e["target"] for e in entries)):
+        raise ValueError("PKI requires HTTPS, CRL and MON01 textfile targets")
 
     modules = {
         "http_health": {"prober": "http", "timeout": "5s",
@@ -145,6 +156,15 @@ def render(output, site):
         "tcp_connect": {"prober": "tcp", "timeout": "5s",
                         "tcp": {"preferred_ip_protocol": "ip4"}},
     }
+    if pki:
+        modules["office_https"] = {
+            "prober": "http", "timeout": "5s",
+            "http": {"preferred_ip_protocol": "ip4", "follow_redirects": False,
+                     "body_size_limit": "1MB", "valid_status_codes": [200, 404],
+                     "fail_if_not_ssl": True,
+                     "tls_config": {"ca_file": "/etc/pki/office-manlab/root-ca.crt",
+                                    "insecure_skip_verify": False}},
+        }
     if any(entry["target"] and entry["job"] == "dns" for entry in entries):
         dns = defaults["dns"] | site.get("dns", {})
         name = dns["name"]
@@ -172,10 +192,21 @@ def render(output, site):
         active = [entry for entry in entries if entry["job"] == job and entry["target"]]
         write_json(output / "targets", f"{job}.json", [target_group(entry) for entry in active])
         if active:
-            jobs.append(scrape(job))
+            scrape_config = scrape(job)
+            if pki and job == "http":
+                scrape_config["relabel_configs"].append({
+                    "source_labels": ["check"], "regex": "web-https",
+                    "target_label": "__param_module", "replacement": "office_https",
+                })
+            if pki and job == "linux":
+                scrape_config["metric_relabel_configs"][0]["regex"] += (
+                    "|pki_crl_(valid|expiry_timestamp_seconds)|pki_root_ca_expiry_timestamp_seconds"
+                    "|pki_last_check_timestamp_seconds|node_textfile_scrape_error"
+                )
+            jobs.append(scrape_config)
     config = {
         "global": {"scrape_interval": "60s", "scrape_timeout": "8s", "evaluation_interval": "30s"},
-        "rule_files": ["expected.yml", "rules.yml"],
+        "rule_files": ["expected.yml", "rules.yml"] + (["pki-rules.yml"] if pki else []),
         "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["127.0.0.1:9093"]}]}]},
         "scrape_configs": jobs,
     }
@@ -183,6 +214,8 @@ def render(output, site):
     write_json(output, "expected.yml", {"groups": [{"name": "inventory", "rules": expected(entries)}]})
     write_json(output, "blackbox.yml", {"modules": modules})
     shutil.copyfile(ROOT / "rules.yml", output / "rules.yml")
+    if pki:
+        shutil.copyfile(ROOT / "pki-rules.yml", output / "pki-rules.yml")
 
     if (ROOT / "secrets" / "alert-webhook-url").is_file():
         write_json(output, "alertmanager.yml", {

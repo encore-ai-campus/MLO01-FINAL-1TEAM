@@ -1,0 +1,86 @@
+{
+  "groups": [
+    {
+      "name": "pki-alerts",
+      "rules": [
+        {
+          "alert": "PKIEndpointUnavailable",
+          "expr": "((monitoring:check_state{check=~\"web-https|pki-crl\"} < 1) and on (server, check) (monitoring:expected{check=~\"web-https|pki-crl\"} == 1)) or on (server, check) ((monitoring:expected{check=~\"web-https|pki-crl\"} == 1) unless on (server, check) monitoring:check_state)",
+          "for": "3m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "설정된 PKI 점검에서 실패하거나 수집 데이터가 없습니다."
+          }
+        },
+        {
+          "alert": "TLSCertificateExpiring",
+          "expr": "probe_ssl_earliest_cert_expiry{check=\"web-https\"} - time() < 30 * 86400",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "HTTPS 체인 인증서 만료까지 30일 미만입니다."
+          }
+        },
+        {
+          "alert": "RootCAExpiring",
+          "expr": "pki_root_ca_expiry_timestamp_seconds{check=\"mon-system\"} - time() < 90 * 86400",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Root CA 만료까지 90일 미만입니다."
+          }
+        },
+        {
+          "alert": "CRLExpiring",
+          "expr": "pki_crl_expiry_timestamp_seconds{check=\"mon-system\"} - time() < 7 * 86400",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "CRL 만료까지 7일 미만입니다."
+          }
+        },
+        {
+          "alert": "CRLInvalid",
+          "expr": "pki_crl_valid{check=\"mon-system\"} == 0",
+          "for": "1m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "CRL 다운로드, 서명 또는 유효기간 검증에 실패했습니다."
+          }
+        },
+        {
+          "alert": "PKICollectorStale",
+          "expr": "time() - pki_last_check_timestamp_seconds{check=\"mon-system\"} > 900 or absent(pki_last_check_timestamp_seconds{check=\"mon-system\"})",
+          "for": "1m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "PKI 수집 결과가 없거나 마지막 점검이 15분 이상 지났습니다."
+          }
+        },
+        {
+          "alert": "PKITextfileError",
+          "expr": "node_textfile_scrape_error{check=\"mon-system\"} != 0",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Node Exporter 텍스트파일 수집에 실패했습니다."
+          }
+        }
+      ]
+    }
+  ]
+}
