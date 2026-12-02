@@ -66,7 +66,7 @@ HTTP 404 is expected until the frontend is deployed.
 ## Operational Limitations
 
 - CRL renewal is currently manual.
-- CRL expiration monitoring is not yet configured.
+- CRL expiration monitoring is configured on MON01. See [MON01 PKI monitoring](../monitoring/README.md#mon01-pki-monitoring).
 - CA backup and recovery procedures require further implementation.
 - Public domain ownership has not been verified.
 - Internal WEB01-to-APP01 traffic still uses HTTP.

@@ -48,6 +48,20 @@
       "job": "http",
       "reported_ip": null,
       "target": null
+      },
+      {
+        "check": "web-https",
+        "server": "WEB01",
+        "job": "http",
+        "reported_ip": null,
+        "target": null
+      },
+      {
+        "check": "pki-crl",
+        "server": "WEB01",
+        "job": "http",
+        "reported_ip": null,
+        "target": null
     },
     {
       "check": "web-metrics",
