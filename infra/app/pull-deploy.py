@@ -320,5 +320,5 @@ if __name__ == "__main__":
         main()
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         # Network and JSON exceptions can carry response details; log only their type.
-        print(str(error) if type(error) is RuntimeError else type(error).__name__, file=sys.stderr)
+        print(str(error) if type(error) in (RuntimeError, SmokeCheckError) else type(error).__name__, file=sys.stderr)
         sys.exit(1)

@@ -39,7 +39,7 @@ def smoke_with_fixture_login():
         raise SmokeCheckError(f"Fixture session verification failed (HTTP {status})")
     status, _, result = request(SEARCH, {"query": "출장비"}, headers=headers)
     verify_search(status, result)
-    status, _, _ = request("/api/v1/auth/logout", headers=headers)
+    status, _, _ = request("/api/v1/auth/logout", {}, headers=headers)
     if status != 204:
         raise SmokeCheckError(f"Fixture logout failed (HTTP {status})")
 
