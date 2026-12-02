@@ -4,7 +4,7 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from conftest import CURRENT_LAWS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from conftest import BOUNDARY_DAY, CURRENT_LAWS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
@@ -319,5 +319,25 @@ def test_law_channels_see_only_versions_in_force(with_pool):
 
     kw, vec = with_pool(run)
     want = {"LAW-T-001::v2::c001", "LAW-T-001::v2::c002", "LAW-T-005::v1::c001", "LAW-T-006::v1::c001", "LAW-T-007::v1::c001"}
-    assert {r["chunk_id"] for r in kw} == want and {r["chunk_id"] for r in vec} == want
+    assert {r["chunk_id"] for r in kw} == want  # 키워드는 검색어가 든 조각만
+    assert {r["chunk_id"] for r in vec} == want | {"LAW-T-102::v1::c001", "LAW-T-104::v1::c001"}  # 벡터는 시행 중인 조각 전부(k=100)
     assert all({"bm25", "law_version", "effective_from"} <= set(r.keys()) for r in kw)
+
+
+@pytest.mark.parametrize("query", ["경계표지", "경계표지 병", "경계표지 정"])
+def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
+    """판 고르기의 경계(경계 계약 4.15): 오늘 시행(LAW-T-101)·오늘 종료(102)는 나오고, 내일 시행(103)·어제 종료(104)는 안 나옴.
+    "병"·"정" 질의는 빠져야 할 판이 벡터로 가장 가까워, 법령 찾기의 키워드·벡터 어느 쪽이 판 조건을 빠뜨려도 결과에 들어옴."""
+    bound = {"LAW-T-101", "LAW-T-102", "LAW-T-103", "LAW-T-104"}
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 100, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 100, channels.LAW_VECTOR_SQL)
+        res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+            RetrievalQuery(query, with_laws=True), REQUESTERS["anonymous"], today=BOUNDARY_DAY)
+        return kw, vec, res
+
+    kw, vec, res = with_pool(run)
+    assert {r["doc_code"] for r in kw} & bound == {r["doc_code"] for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
+    assert {x.doc_code for x in res.related_laws} & bound <= {"LAW-T-101", "LAW-T-102"}
