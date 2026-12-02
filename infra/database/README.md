@@ -1,5 +1,7 @@
 # DB 스키마 v2.1
 
+팀 개발 DB의 이후 변경은 [Database CI/CD](db-cicd.md)의 버전별 SQL 절차를 따른다.
+
 관련 작업은 [기획 이슈 #67](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/67)과 [전환 이슈 #74](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/74)에서 추적한다.
 
 ## 원본과 배포용 파일

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+work=$(mktemp -d)
+plan="$work/plan"
+state="$work/state"
+mkdir "$plan"
+db=rag_v21_teamdev
+container="db-cd-fixture-$$-$RANDOM"
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+cleanup() {
+    status=$?
+    if [[ $status != 0 ]]; then
+        find "$state" -name deploy.log -exec tail -n 30 {} + 2>/dev/null || true
+    fi
+    docker rm -fv "$container" >/dev/null 2>&1 || true
+    rm -rf -- "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+bash infra/database/tests/start-fixture.sh "$container" --no-publish
+psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 "$@"; }
+psql_fixture -d postgres <<'SQL'
+CREATE ROLE rag_app LOGIN;
+CREATE ROLE rag_pipeline LOGIN;
+CREATE ROLE rag_batch LOGIN;
+CREATE ROLE rag_admin LOGIN;
+CREATE ROLE rag_monitor LOGIN;
+CREATE ROLE rag_db_migrator NOLOGIN;
+CREATE DATABASE rag_v21_teamdev TEMPLATE template0;
+SQL
+{
+    cat db/init.sql infra/database/schema-v2.1-roles.sql
+    printf '\n'
+} | psql_fixture -d "$db"
+psql_fixture -d "$db" <<'SQL'
+GRANT USAGE, CREATE ON SCHEMA public TO rag_db_migrator;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO rag_db_migrator;
+ALTER TABLE public.document OWNER TO rag_db_migrator;
+ALTER TABLE public.department OWNER TO rag_db_migrator;
+CREATE TABLE public.db_cicd_fixture (id integer PRIMARY KEY, payload text NOT NULL);
+INSERT INTO public.db_cicd_fixture VALUES (1, 'pre-existing data');
+ALTER TABLE public.db_cicd_fixture OWNER TO rag_db_migrator;
+SQL
+if [[ -d infra/database/migrations/v2.1 ]]; then
+    cp infra/database/migrations/v2.1/*.sql "$plan/"
+fi
+apply() { python3 infra/database/migrate_v21.py --fixture "$plan" --state "$state" --container "$container"; }
+apply
+applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
+base_count=0
+if [[ $applied_before == t ]]; then
+    base_count=$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')
+fi
+cat >"$plan/99991230_01_add_fixture_note.sql" <<'SQL'
+ALTER TABLE public.db_cicd_fixture ADD COLUMN note text;
+DO $verify$
+BEGIN
+    IF NOT EXISTS (SELECT FROM public.db_cicd_fixture WHERE id=1 AND payload='pre-existing data')
+       OR current_user <> 'rag_db_migrator' THEN
+        RAISE EXCEPTION 'Unexpected fixture, data or migration identity';
+    END IF;
+END;
+$verify$;
+SQL
+apply
+apply
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"
+test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
+printf '\n-- edited\n' >>"$plan/99991230_01_add_fixture_note.sql"
+if apply; then echo 'Edited historical migration was accepted'; exit 1; fi
+sed -i '$d' "$plan/99991230_01_add_fixture_note.sql"
+sed -i '$d' "$plan/99991230_01_add_fixture_note.sql"
+cat >"$plan/99991231_01_mutates_existing_data.sql" <<'SQL'
+ALTER TABLE public.db_cicd_fixture ADD COLUMN must_roll_back integer;
+UPDATE public.db_cicd_fixture SET payload='changed';
+SQL
+if apply; then echo 'Data-changing migration was accepted'; exit 1; fi
+test -s "$state/recovery-required"
+test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
+test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"
+if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
+test -z "$(docker ps -aq --filter name=db-cd-restore-)"

@@ -1,5 +1,8 @@
 # Database Schema Migrations
 
+Add new v2.1 changes under `v2.1/` following the [Database CI/CD guide](../db-cicd.md).
+The historical v1.12 migration below remains outside the v2.1 migration ledger.
+
 ## 20261126_01 - Review reason and rejected status
 
 - Applied date: 2026-11-26 (KST)
