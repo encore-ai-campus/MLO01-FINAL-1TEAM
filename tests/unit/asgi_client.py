@@ -1,5 +1,6 @@
 """단위 시험 공용 도우미: 앱을 lifespan 없이 ASGI 로 부름(ASGITransport 는 lifespan 을 돌리지 않아 상태는 시험이
-app.state 에 직접 둠). conftest 가 아닌 것은 `from conftest import` 가 integration/conftest 와 이름이 겹쳐서."""
+app.state 에 직접 둠). conftest 가 아닌 것은 tests/unit · tests/integration 두 conftest 가 같은 모듈 이름 `conftest` 를 써서
+`from conftest import` 가 어느 쪽을 가져갈지 수집 순서에 달리기 때문(통합 쪽 공용 값은 integration/integration_common.py)."""
 import asyncio
 
 import httpx

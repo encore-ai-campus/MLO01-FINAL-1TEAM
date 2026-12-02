@@ -7,11 +7,8 @@ DB 에 `enable_seqscan`·`enable_sort` 를 끄고 `hnsw.ef_search = 1` 을 걸�
 import asyncio
 import dataclasses
 import json
-import math
 import os
-import unicodedata
 import uuid
-import zlib
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,15 +17,13 @@ import asyncpg
 import httpx
 import pytest
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
+from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_shared.embedding import EMBED_DIM, embed_text
+from rag_shared.embedding import embed_text
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
-
-FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
-DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
 
 # 시험 계정: 저장소 init.sql 은 시연 계정 시드를 뺐으므로(로그인 정보 노출 방지) 시험이 직접 넣음. 비밀번호 없음.
 # 로그인 ID 는 옛 이메일 모양 그대로 둠(v2.2 부터 로그인은 login_id 필수 · email 선택). 메인기획 배포본 시드(다른 ID)와 따로 들어감
@@ -49,55 +44,6 @@ USERS = [
     ("revision@company.com", "박보완", "ENG", None, [], "new_hire", "revision_requested"),
     ("rejected@company.com", "최거절", "SLS", None, [], "employee", "rejected"),
 ]
-
-# 관련 법령(참고, 경계 계약 4.15) 합성 판: (법령 코드, 판, 상태, 시행일, 종료일, 조각들). 모두 "출장비 정산" 이 들어 있어
-# 판 고르기가 없으면 다 나옴. 시행 중인 것은 LAW-T-001 v2(조각 둘)·005·006·007 → 법령마다 하나, 최대 3건
-LAWS = [
-    ("LAW-T-001", "v2", "active", "2026-01-01", None, ["출장비 정산 기준은 실비로 한다", "출장비 정산 기한은 귀임 후 14일로 한다"]),
-    ("LAW-T-001", "v1", "active", "2020-01-01", "2025-12-31", ["출장비 정산 끝난 판 조문"]),  # 끝난 판
-    ("LAW-T-003", "v1", "active", "2030-01-01", None, ["출장비 정산 시행 전 조문"]),         # 시행 전 판
-    ("LAW-T-004", "v1", "repealed", "2020-01-01", None, ["출장비 정산 폐지된 조문"]),         # active 아님
-    ("LAW-T-002", "v1", "scheduled", "2026-01-01", None, ["출장비 정산 예정 조문"]),          # active 아님(날짜는 시행 중)
-    ("LAW-T-005", "v1", "active", "2026-01-01", "2030-12-31", ["출장비 정산 증빙 조문"]),
-    ("LAW-T-006", "v1", "active", "2025-06-01", None, ["출장비 정산 회계 조문"]),
-    ("LAW-T-007", "v1", "active", "2024-01-01", None, ["출장비 정산 세무 조문"]),
-    # 판 경계(BOUNDARY_DAY 에 오늘 시행·오늘 종료는 시행 중, 내일 시행·어제 종료는 아님). 시험이 today=BOUNDARY_DAY 로 부름
-    ("LAW-T-101", "v1", "active", "2031-03-10", None, ["경계표지 갑"]),
-    ("LAW-T-102", "v1", "active", "2020-01-01", "2031-03-10", ["경계표지 을"]),
-    ("LAW-T-103", "v1", "active", "2031-03-11", None, ["경계표지 병"]),
-    ("LAW-T-104", "v1", "active", "2020-01-01", "2031-03-09", ["경계표지 정"]),
-]
-BOUNDARY_DAY = date(2031, 3, 10)
-# 시험의 오늘(2026-11-25 · 실제 날짜, BOUNDARY_DAY 전)에 시행 중인 (법령 코드, 판). 경계 행 102·104 는 2031년까지라 여기에 듦
-CURRENT_LAWS = {("LAW-T-001", "v2"), ("LAW-T-005", "v1"), ("LAW-T-006", "v1"), ("LAW-T-007", "v1"), ("LAW-T-102", "v1"), ("LAW-T-104", "v1")}
-
-
-def fake_vec(text: str) -> list[float]:
-    """글자로 정해지는 가짜 단위 벡터: 공백 뺀 글자 두 개씩을 1,024 칸에 셈."""
-    s = "".join(unicodedata.normalize("NFC", text).lower().split())
-    v = [0.0] * EMBED_DIM
-    for a, b in zip(s, s[1:]):
-        v[zlib.crc32((a + b).encode()) % EMBED_DIM] += 1.0
-    n = math.hypot(*v) or 1.0
-    return [x / n for x in v]
-
-
-class FakeEmbedder:
-    def __init__(self, fail: Exception | None = None):
-        self.fail = fail
-
-    def embed_query(self, text: str) -> list[float]:
-        if self.fail:
-            raise self.fail
-        return fake_vec(text)
-
-    def embed_passages(self, texts: list[str]) -> list[list[float]]:
-        return [fake_vec(t) for t in texts]
-
-
-def chunk_embed_text(doc: dict, section: str, content: str) -> str:
-    return embed_text(doc["title"], None, None, section, content)
-
 
 async def _load(conn) -> None:
     for d in DOCS:

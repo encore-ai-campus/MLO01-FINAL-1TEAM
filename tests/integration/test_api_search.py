@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import CURRENT_LAWS, FakeEmbedder
+from integration_common import CURRENT_LAWS, FakeEmbedder
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 

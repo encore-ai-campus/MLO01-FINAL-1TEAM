@@ -12,7 +12,7 @@ import asyncpg
 import openai
 import pytest
 from botocore.exceptions import ClientError
-from conftest import FakeEmbedder
+from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
 from requester import headers, install
 
