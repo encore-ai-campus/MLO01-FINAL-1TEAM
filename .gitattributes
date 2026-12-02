@@ -1,0 +1,6 @@
+/db/init.sql text eol=lf
+/db/legacy/init-v1.12.sql text eol=lf
+/infra/database/*.sql text eol=lf
+/infra/database/*.sh text eol=lf
+/infra/database/tests/*.sql text eol=lf
+/infra/database/tests/*.sh text eol=lf

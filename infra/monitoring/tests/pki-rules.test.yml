@@ -1,0 +1,153 @@
+{
+  "rule_files": [
+    "../pki-rules.yml"
+  ],
+  "evaluation_interval": "30s",
+  "tests": [
+    {
+      "interval": "30s",
+      "input_series": [
+        {
+          "series": "monitoring:expected{server=\"WEB01\",check=\"web-https\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "monitoring:check_state{server=\"WEB01\",check=\"web-https\"}",
+          "values": "-1+0x15"
+        },
+        {
+          "series": "monitoring:expected{server=\"WEB01\",check=\"pki-crl\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "monitoring:expected{server=\"LAB\",check=\"web-https\"}",
+          "values": "0+0x15"
+        },
+        {
+          "series": "monitoring:check_state{server=\"LAB\",check=\"web-https\"}",
+          "values": "-2+0x15"
+        },
+        {
+          "series": "probe_ssl_earliest_cert_expiry{check=\"web-https\"}",
+          "values": "1000+0x15"
+        },
+        {
+          "series": "pki_root_ca_expiry_timestamp_seconds{check=\"mon-system\"}",
+          "values": "1000+0x15"
+        },
+        {
+          "series": "pki_crl_expiry_timestamp_seconds{check=\"mon-system\"}",
+          "values": "1000+0x15"
+        },
+        {
+          "series": "pki_crl_valid{check=\"mon-system\"}",
+          "values": "0+0x15"
+        },
+        {
+          "series": "pki_last_check_timestamp_seconds{check=\"mon-system\"}",
+          "values": "-2000+0x15"
+        },
+        {
+          "series": "node_textfile_scrape_error{check=\"mon-system\"}",
+          "values": "1+0x15"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "count by (alertname) (ALERTS{alertstate=\"firing\"})",
+          "eval_time": "7m",
+          "exp_samples": [
+            {
+              "labels": "{alertname=\"PKIEndpointUnavailable\"}",
+              "value": 2
+            },
+            {
+              "labels": "{alertname=\"TLSCertificateExpiring\"}",
+              "value": 1
+            },
+            {
+              "labels": "{alertname=\"RootCAExpiring\"}",
+              "value": 1
+            },
+            {
+              "labels": "{alertname=\"CRLExpiring\"}",
+              "value": 1
+            },
+            {
+              "labels": "{alertname=\"CRLInvalid\"}",
+              "value": 1
+            },
+            {
+              "labels": "{alertname=\"PKICollectorStale\"}",
+              "value": 1
+            },
+            {
+              "labels": "{alertname=\"PKITextfileError\"}",
+              "value": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "interval": "30s",
+      "input_series": [
+        {
+          "series": "monitoring:expected{server=\"WEB01\",check=\"web-https\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "monitoring:check_state{server=\"WEB01\",check=\"web-https\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "probe_ssl_earliest_cert_expiry{check=\"web-https\"}",
+          "values": "8640000+0x15"
+        },
+        {
+          "series": "pki_root_ca_expiry_timestamp_seconds{check=\"mon-system\"}",
+          "values": "8640000+0x15"
+        },
+        {
+          "series": "pki_crl_expiry_timestamp_seconds{check=\"mon-system\"}",
+          "values": "8640000+0x15"
+        },
+        {
+          "series": "pki_crl_valid{check=\"mon-system\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "pki_last_check_timestamp_seconds{check=\"mon-system\"}",
+          "values": "0+30x15"
+        },
+        {
+          "series": "node_textfile_scrape_error{check=\"mon-system\"}",
+          "values": "0+0x15"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "ALERTS{alertstate=\"firing\"}",
+          "eval_time": "7m",
+          "exp_samples": []
+        }
+      ]
+    },
+    {
+      "interval": "30s",
+      "input_series": [],
+      "promql_expr_test": [
+        {
+          "expr": "count by (alertname) (ALERTS{alertstate=\"firing\"})",
+          "eval_time": "3m",
+          "exp_samples": [
+            {
+              "labels": "{alertname=\"PKICollectorStale\"}",
+              "value": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
