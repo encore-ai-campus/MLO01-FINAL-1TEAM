@@ -9,6 +9,7 @@ on:
       - ready_for_review
       - assigned
       - review_requested
+      - closed
 
   pull_request_review:
     types:
@@ -20,7 +21,9 @@ jobs:
   discord-notify:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'dev'
+      github.event.pull_request.base.ref == 'dev' &&
+      (github.event.action != 'closed' ||
+      github.event.pull_request.merged == true)
 
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -90,6 +93,12 @@ jobs:
               color = 3447003
               event_name = "리뷰 요청"
 
+          elif action == "closed":
+              target = pr["user"]
+              message = "PR이 정상적으로 병합되었습니다."
+              color = 10181046
+              event_name = "머지 완료"
+
           elif action == "submitted":
               review = event["review"]
               target = pr["user"]
@@ -138,7 +147,6 @@ jobs:
                   {
                       "title": f"PR #{number} | {title}"[:256],
                       "url": url,
-                      "description": body,
                       "color": color,
                       "fields": [
                           {
@@ -170,6 +178,11 @@ jobs:
                               "name": "대상 브랜치",
                               "value": pr["base"]["ref"][:256],
                               "inline": True
+                          },
+                          {
+                              "name": "본문",
+                              "value": body[:1000],
+                              "inline": False
                           }
                       ],
                       "footer": {
