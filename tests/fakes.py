@@ -2,6 +2,7 @@
 import atexit
 import functools
 import hashlib
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -43,9 +44,12 @@ def tiny_tokenizer_sha256() -> str:
     return hashlib.sha256(Path(tiny_tokenizer_path()).read_bytes()).hexdigest()
 
 
+SENT_CHUNK = re.compile(r'<evidence chunk_id="([^"]*)">')  # 프롬프트에 넘긴 근거의 chunk_id(qa/service.py messages)
+
+
 class FakeLLM:
     """답변 LLM 대신(실제 LLM 서버에 닿지 않게). 받은 messages 를 calls 에 남김.
-    `reply(근거 수)` → LLM 출력 dict(없으면 한 문장이 근거 모두를 인용), `error` 코드면 LLMFailed.
+    `reply(넘긴 chunk_id 목록)` → LLM 출력 dict(없으면 한 문장이 근거 모두를 인용), `error` 코드면 LLMFailed.
     `cfg` 는 앱이 `LLMClient(cfg)` 처럼 만들 때 받는 자리(쓰지 않음)."""
     def __init__(self, reply=None, error: str | None = None, cfg=None):
         self.reply, self.error, self.calls = reply, error, []
@@ -54,9 +58,9 @@ class FakeLLM:
         self.calls.append(messages)
         if self.error:
             raise LLMFailed(self.error, "가짜")
-        n = messages[1]["content"].count('<evidence id="E')
-        return schema.model_validate(self.reply(n) if self.reply else
-                                     {"answerable": True, "sentences": [{"text": "답.", "citations": list(range(1, n + 1))}]})
+        ids = SENT_CHUNK.findall(messages[1]["content"])
+        return schema.model_validate(self.reply(ids) if self.reply else
+                                     {"status": "answered", "answer": [{"text": "답.", "citations": ids}]})
 
     async def close(self):
         pass

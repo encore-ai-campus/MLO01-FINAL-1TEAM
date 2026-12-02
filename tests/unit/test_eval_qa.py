@@ -18,7 +18,7 @@ def dictionary():
 
 def row(id, behavior="answer_with_citation", result="answered", kind="main", **kw):
     base = {"key": f"{kind}:{id}", "kind": kind, "id": id, "behavior": behavior, "result": result, "latency_s": 1.0,
-            "llm": {"answerable": True, "citations": [[1]]}, "benchmark": False, "r3_insufficient": False, "top5": [],
+            "llm": {"answerable": True, "citations": [["Q::v1::c1"]]}, "benchmark": False, "r3_insufficient": False, "top5": [],
             "leaks": [], "non_current": [], "correct": True}
     return {**base, **kw}
 
@@ -94,7 +94,7 @@ def test_inspect_checks_against_sent_evidence_not_response():
     res = NS(chunks=[chunk("S", 2), chunk("P", 1), chunk("H", 1, 2)])  # 상위 2(S·P)를 1순위 먼저 LLM 에. H 는 상위 밖
     case = {"expected_doc_ids": ["S"]}
     tags = {"S": "v1", "P": "v1", "H": "v1"}
-    llm = {"answerable": True, "citations": [[1], [], [9]]}
+    llm = {"answerable": True, "citations": [["P::v1::c1"], [], ["H::v1::c2"]]}  # 둘째는 인용 없음, 셋째는 넘기지 않은 청크
     ok = inspect(case, answered("P::v1::c1"), res, llm, 2, lambda d: d != "X", tags, {})
     assert (ok["sent"], ok["outside_sent"], ok["leaks"]) == (["P::v1::c1", "S::v1::c1"], 0, [])
     assert (ok["dropped"], ok["drop_reasons"]) == (2, {"no_citation": 1, "out_of_range": 1})
