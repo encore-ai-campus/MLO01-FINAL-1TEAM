@@ -83,3 +83,8 @@ def test_same_terms_and_version_do_not_rebuild_kiwi_but_a_changed_term_or_versio
     load_dictionary([*DICT_25, ConceptTerm("연차", ("휴가",))], "t-2.6")  # 판이 바뀜
     assert len(built) == 2
     assert current_dict_version() == "t-2.6"
+    # 띄어쓰기만 바뀐 용어: 붙여 쓴 단어(words)는 같고 접기 패턴(spaced)만 달라도 다시 만듦(3차 내부 검토 P2)
+    load_dictionary([*DICT_25, ConceptTerm("근태 휴가", ())], "t-2.6")
+    assert len(built) == 3 and tokenize_ko("근태 휴가 신청") == ["근태휴가", "신청"]
+    load_dictionary([*DICT_25, ConceptTerm("근태휴가", ())], "t-2.6")
+    assert len(built) == 4 and tokenize_ko("근태 휴가 신청") != ["근태휴가", "신청"]  # 옛 접기 패턴이 남지 않음
