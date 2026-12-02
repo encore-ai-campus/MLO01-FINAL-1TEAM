@@ -284,3 +284,35 @@ def test_a_header_read_error_after_the_form_is_applied_is_422_not_500(app, monke
     for kw in ({"text": DOC, "effective_to": "2027-01-01"}, {"text": "본문\n", **FORM}):
         res = upload(app, **kw)
         assert res.status_code == 422 and issues(res) == ["DATA:FRONTMATTER_PARSE"], res.text
+
+
+def test_times_in_responses_are_korean_time(app):
+    """밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절, 서비스 시간대는 Asia/Seoul 하나)."""
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[])
+    body = request(app, "GET", f"{URL}/{res.json()['job_id']}").json()
+    assert body["accepted_at"].endswith("+09:00"), body["accepted_at"]
+
+
+def test_pipeline_db_connections_use_korean_time(monkeypatch):
+    """DB 연결의 시간대도 Asia/Seoul(rag_api 와 같음): 설치의 DB 기본 시간대가 빠져도 시간대 없는 값을 한국 시각으로 읽고 씀."""
+    import asyncio
+
+    from fastapi import FastAPI
+
+    from rag_pipeline import main
+    seen = {}
+
+    async def create_pool(*args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("여기서 멈춤")
+    monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
+    monkeypatch.setenv("ACTIVE_PACKS", "base,it_service")
+    monkeypatch.setenv("RAW_BUCKET", "raw")
+
+    async def start():
+        async with main.lifespan(FastAPI()):
+            pass
+    with pytest.raises(RuntimeError, match="여기서 멈춤"):
+        asyncio.run(start())
+    assert seen["server_settings"] == {"timezone": "Asia/Seoul"}
