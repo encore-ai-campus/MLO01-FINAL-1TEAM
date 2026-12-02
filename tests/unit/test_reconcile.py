@@ -27,3 +27,12 @@ def test_reappearing_after_delete_is_added_again():
 def test_unversioned_store_compares_by_key():
     assert diff_sources([O("a.md", None)], [R("a.md", None)]) == ([], [])
     assert diff_sources([O("a.md", None)], []) == ([O("a.md", None)], [])
+
+
+def test_current_version_back_to_an_older_registered_one_is_added():
+    """버킷의 현재 판이 예전에 등록했던 판(v1)으로 돌아감(더 새 판 v2 가 지워짐) → 마지막 활성 판(v2)과 다르니 후보(#66 리뷰,
+    백엔드 결정: PG 를 버킷에 다시 맞춤). 마지막 활성 판과 같으면 후보 아님."""
+    rows = [R("a.md", "v1"), R("a.md", "v2")]
+    assert diff_sources([O("a.md", "v1")], rows) == ([O("a.md", "v1")], [])
+    assert diff_sources([O("a.md", "v2")], rows) == ([], [])
+    assert diff_sources([O("a.md", "v2")], [*rows, R("a.md", "v1")]) == ([O("a.md", "v2")], [])  # 다시 맞춘 뒤 또 바뀜
