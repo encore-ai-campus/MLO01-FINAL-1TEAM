@@ -67,6 +67,13 @@ apply
 apply
 test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
+for backup in "$state"/backup-*; do
+    (cd "$backup" && sha256sum -c before.dump.sha256)
+done
+(
+    flock -x 9
+    if apply; then echo 'An overlapping deploy was accepted'; exit 1; fi
+) 9>"$state/deploy.lock"
 printf '\n-- edited\n' >>"$plan/99991230_01_add_fixture_note.sql"
 if apply; then echo 'Edited historical migration was accepted'; exit 1; fi
 sed -i '$d' "$plan/99991230_01_add_fixture_note.sql"
@@ -77,6 +84,8 @@ UPDATE public.db_cicd_fixture SET payload='changed';
 SQL
 if apply; then echo 'Data-changing migration was accepted'; exit 1; fi
 test -s "$state/recovery-required"
+failed_backup=$(tail -n 1 "$state/recovery-required")
+grep -F 'Migration modified or removed existing application data' "$failed_backup/deploy.log"
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
 test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
 test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 1))"

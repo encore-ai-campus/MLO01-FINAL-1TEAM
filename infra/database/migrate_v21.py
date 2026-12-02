@@ -18,7 +18,7 @@ from uuid import uuid4
 HERE = Path(__file__).resolve().parent
 MIGRATIONS = "infra/database/migrations/v2.1"
 NAME = re.compile(r"([0-9]{8}_[0-9]{2})_[a-z0-9_]+\.sql")
-IMAGE = "timescale/timescaledb-ha:pg17@sha256:c72b4cb8aaa0a52c0870c2b0a48173c595ee9bef0f3d8f92c3f546c69fef3567"
+IMAGE = "timescale/timescaledb-ha@sha256:c72b4cb8aaa0a52c0870c2b0a48173c595ee9bef0f3d8f92c3f546c69fef3567"
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 VERIFY = (HERE / "migration-verify.sql").read_text(encoding="utf-8")
 MAX_SQL_BYTES = 256 * 1024
@@ -283,8 +283,8 @@ def apply(container, database, state, plan, sha):
             print("No pending migrations")
             return
         image_id = run(DOCKER + ["inspect", "-f", "{{.Image}}", container]).decode().strip()
-        image = run(DOCKER + ["image", "inspect", "-f", "{{json .RepoDigests}}", image_id])
-        if IMAGE not in json.loads(image):
+        reviewed_id = run(DOCKER + ["image", "inspect", "-f", "{{.Id}}", IMAGE]).decode().strip()
+        if image_id != reviewed_id:
             raise RuntimeError("Running container does not match the reviewed image")
         backup = Path(tempfile.mkdtemp(prefix="backup-", dir=state))
         print(f"Release {sha}; private backup and logs: {backup}", flush=True)
