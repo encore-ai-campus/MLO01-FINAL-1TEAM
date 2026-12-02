@@ -16,7 +16,6 @@ class Rules:
     insufficient_message: str                         # R3 근거 부족 문구
     personal_lookup_patterns: tuple[re.Pattern, ...]  # 개인·실시간 조회(본인 지칭·특정인·실시간 시점)
     case_status_patterns: tuple[re.Pattern, ...]      # 특정 건의 처리 현황 조회 → 근거 부족(LLM 안 부름)
-    personal_numeric_patterns: tuple[re.Pattern, ...]  # 개인 수치(5-12)
     procedure_patterns: tuple[re.Pattern, ...]        # 절차 질문 → graph_hybrid
     groupware_guides: tuple[tuple[re.Pattern, str], ...]  # 개인·실시간 조회의 메뉴별 그룹웨어 안내
     groupware_guide_default: str                      # 맞는 메뉴가 없을 때
@@ -76,7 +75,6 @@ def load(path: str | Path = "") -> Rules:
                  insufficient_message=text("insufficient_message"),
                  personal_lookup_patterns=pats("personal_lookup_patterns"),
                  case_status_patterns=pats("case_status_patterns"),
-                 personal_numeric_patterns=pats("personal_numeric_patterns"),
                  procedure_patterns=pats("procedure_patterns"),
                  groupware_guides=tuple(guides), groupware_guide_default=text("groupware_guide_default"),
                  standard_template_header=text("standard_template_header", ("title",)),

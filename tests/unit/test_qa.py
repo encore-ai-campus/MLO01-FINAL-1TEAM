@@ -175,7 +175,6 @@ def test_analyzer_patterns():
     assert all(analyze(q).personal_lookup for q in NEG_PERSONAL)
     assert not any(analyze(q).personal_lookup or analyze(q).procedure for q in ANSWERABLE)
     assert all(analyze(q).procedure for q in STEPS)
-    assert analyze(NEG_PERSONAL[0]).personal_numeric and not analyze(NEG_PERSONAL[1]).personal_numeric
     # 지목 부서: 이름 조각 뒤에 부서·팀·세칙
     assert analyze("영업부서 세칙과 전사 공통 기준에서 견적 할인율이 다르면 어느 쪽을 따르나요?").depts == ("SLS",)
     assert analyze("인사팀과 재무 세칙을 비교해줘").depts == ("HR", "FIN")
@@ -244,22 +243,19 @@ def test_insufficient_response(caplog):
     assert (other.notices, other.suggested_questions, other.status.is_fallback) == ([], [], False)  # 부서 없음·개인 조회 아님
 
 
-@pytest.mark.parametrize("question", ["내 남은 연차 며칠이야?", "제 잔여 휴가 확인해 주세요", "내 남은 연차 알려줘", NEG_PERSONAL[0], "남은 연차 며칠 남았어?",
-                                      "제 계정으로 올해 남은 연차 일수와 아직 안 쓴 휴가 날짜를 확인해 줘."])  # 마지막은 Golden QA v2 GQA-NEG-002 와 같은 뜻의 다른 문장(평가 문항 원문은 시험에 두지 않음)
-def test_personal_numeric_question_is_insufficient_without_retrieve_or_llm(enough, question):
-    """개인 수치(내 남은 연차)는 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고 근거 부족 + 그룹웨어 안내(QA 기준서 3.1 ④).
-    R3 를 통과하는 근거가 있어도(enough) 마찬가지."""
+def test_personal_numeric_question_goes_through_normal_flow(enough):
+    """개인 수치(내 남은 연차, QA 기준서 3.1 ④)도 앞막음 없이 보통 흐름(찾기 → 근거 부족 판정 → LLM)으로 감.
+    판별 방식은 메인기획 회신 뒤 보완(service.answer 의 앞막음 자리 shortcut)."""
     engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
-    r = ask(engine, llm=llm, question=question)
-    assert r.result == "insufficient_evidence" and engine.queries == [] and llm.calls == [] and r.related_laws == []
-    assert [n.kind for n in r.notices] == ["personal_data_guide"] and "연차" in r.notices[0].text
+    r = ask(engine, llm=llm, question="내 남은 연차 며칠이야?")
+    assert len(engine.queries) == 1 and len(llm.calls) == 1 and r.result == "answered"
 
 
 @pytest.mark.parametrize("question", ["퇴직 시 남은 연차휴가는 어떻게 정산하나요?", "남은 연차는 다음 해로 이월되나요?",
                                       "잔여 연차 수당은 어떻게 계산하나요?", "남은 휴가 일수 보상은?", "남은 연차 확인 방법은?",
                                       "직장 내 남은 연차 규정은?"])  # 문장 중간의 "내"는 본인 지칭이 아님
 def test_rule_questions_about_remaining_leave_are_answered(enough, question):
-    """남은 · 잔여 연차 · 휴가를 묻더라도 본인 지칭 · 조회 말이 없으면 규정 질문: 찾아서 답함(4단계 검토 P2-1)."""
+    """남은 · 잔여 연차 · 휴가를 묻는 규정 질문은 찾아서 답함(4단계 검토 P2-1)."""
     engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
     r = ask(engine, llm=llm, question=question)
     assert r.result == "answered" and len(engine.queries) == 1 and len(llm.calls) == 1, question
@@ -518,7 +514,7 @@ def test_notices_scheduled_and_disclaimer(enough):
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "scheduled_revision", "doc_id": "P0", "effective_from": later,
          "text": "[안내] 본 규정은 2026-11-23 시행 예정인 개정판 기준입니다."},  # 문서마다 하나, 오늘 시행(P1)은 아님
-        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer}]  # 개인 수치 안내는 답변에 붙지 않음(찾지 않고 근거 부족)
+        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer}]  # 그룹웨어 안내는 답변에 붙지 않음(근거 부족 응답에만)
     assert [e.version_badge for e in r.evidence] == ["scheduled", "scheduled", None, None]
     r = ask(engine, llm=FakeLLM(sentences(("답.", [4]))))  # 인용한 문서만 봄
     assert r.notices == []
