@@ -484,3 +484,10 @@ def test_pipeline_db_connections_use_korean_time(monkeypatch):
     with pytest.raises(RuntimeError, match="여기서 멈춤"):
         asyncio.run(start())
     assert seen["server_settings"] == {"timezone": "Asia/Seoul"}
+
+
+def test_sync_quarter_is_korean_time_year_and_quarter():
+    """접수 기록의 sync_quarter 는 한국 시각 기준(16차 3절 #7). UTC 3월 31일 밤은 한국 4월 1일."""
+    assert [ingestion.quarter(datetime(*d, tzinfo=UTC)) for d in [(2026, 1, 1, 0), (2026, 3, 31, 14, 59), (2026, 3, 31, 15, 0),
+                                                                    (2026, 12, 31, 14, 59), (2026, 12, 31, 15, 0)]] == [
+        "2026-Q1", "2026-Q1", "2026-Q2", "2026-Q4", "2027-Q1"]

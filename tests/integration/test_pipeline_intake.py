@@ -181,3 +181,21 @@ def test_doc_id_numbering_is_unique_under_concurrent_uploads_and_skips_unpublish
         return sorted(got), other
     got, other = with_pool(go)
     assert got == [f"IT-QQ-{n:03d}" for n in range(5, 13)] and other == "STD-QQ-001"
+
+
+def test_confirm_after_the_reservation_is_gone_writes_nothing(with_pool):
+    """대조가 오래된 reserved 를 포기한 뒤 늦게 온 확정: 접수 기록 · 감사를 남기지 않고 오류(500)."""
+    async def go(pool):
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
+        j = job(uploader, "IT-FIN-908")
+        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
+        await intake.abandon(j.job_id, j.doc_id, "OPS:RAW_PUT_FAILED", "adm-1")
+        try:
+            await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id}, ip=None)
+        except RuntimeError:
+            err = True
+        else:
+            err = False
+        return err, await pool.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key = 'IT-FIN-908'"), \
+            await pool.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'intake_id' = $1", j.intake_id)
+    assert with_pool(go) == (True, 0, 0)
