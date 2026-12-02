@@ -94,13 +94,14 @@ def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
     body = res.json()
     assert body["status"] == "accepted" and body["status_url"] == f"{URL}/{body['job_id']}"
     assert body["events_url"] == f"{URL}/{body['job_id']}/events" and body["warnings"] == []
+    assert body["doc_id"] == "IT-FIN-010" and body["trace_id"].startswith("adm-")
     put = stored[0]
     data = DOC.replace("IT-FIN-008", "IT-FIN-010").encode()
     assert (put["Bucket"], put["Key"], put["Body"]) == ("raw", "IT-FIN-010.md", data)  # 올린 바이트 그대로
     assert put["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(data).digest()).decode()
-    # 메타데이터는 대조용 raw_id · 올린 사람만. 사유는 이벤트 로그에만(pipeline.md §9)
-    assert put["Metadata"] == {"raw_id": body["job_id"], "uploader": str(uuid.UUID(int=1))}
     job = app.state.intake.jobs[body["job_id"]]
+    # 메타데이터는 대조용 접수 기록 ID · 올린 사람만. 사유는 감사에만(16차 2절 #7, pipeline.md §9)
+    assert put["Metadata"] == {"intake_id": job.intake_id, "uploaded_by": str(uuid.UUID(int=1))} and job.intake_id != job.job_id
     assert (job.object_key, job.object_version, job.sha256, job.doc_id) == (
         "IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
 
@@ -113,12 +114,25 @@ def test_form_fields_become_the_header(app):
     assert {k: meta[k] for k in expect} == expect and body == "# 외주 대금\n\n본문."
 
 
-def test_standard_template_goes_under_its_prefix(app):
+def test_every_document_type_goes_to_one_key_doc_id_md(app):
+    """원천 키는 `{doc_id}.md` 하나(16차 3절 #10, 옛 standard/·benchmark/ 접두사 폐지)."""
     stored: list = []
     form = {**FORM, "doc_type": "standard_template", "source_tier": "2"}
     form.pop("effective_from")
     assert upload(app, "양식 본문\n", stored=stored, **form).status_code == 202
-    assert stored[0]["Key"] == "standard/IT-FIN-009.md"
+    assert stored[0]["Key"] == "IT-FIN-009.md"
+
+
+def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
+    """S3 저장 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
+    with Stubber(app.state.s3) as stub:
+        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
+                      data={"mode": "new"})
+    assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert app.state.intake.jobs == {} and app.state.intake.reserved == {}
+    assert list(app.state.intake.abandoned.values()) == [("IT-FIN-010", "OPS:RAW_PUT_FAILED")]
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202  # 다시 올릴 수 있음
 
 
 def test_effective_to_is_written_into_an_existing_header(app):
@@ -331,8 +345,8 @@ def test_intake_gets_source_type_and_audit_detail(app):
     assert res.status_code == 202, res.text
     source_type, detail, _ = seen[0]
     assert source_type == "benchmark"  # benchmark_reference → benchmark(15차 2절 5번)
-    assert detail["raw_id"] == res.json()["job_id"] and detail["doc_id"] == "IT-FIN-010"
-    assert detail["object_key"] == "benchmark/IT-FIN-010.md" and detail["reason"] == "분기 개정"
+    assert detail["intake_id"] == app.state.intake.jobs[res.json()["job_id"]].intake_id and detail["doc_id"] == "IT-FIN-010"
+    assert detail["object_key"] == "IT-FIN-010.md" and detail["reason"] == "분기 개정"
     assert detail["trace_id"].startswith("adm-") and detail["mode"] == "new"
 
 

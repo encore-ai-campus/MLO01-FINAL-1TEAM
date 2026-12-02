@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
         versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
         if versioning != "Enabled":
             raise RuntimeError(f"원천 버킷 {cfg.raw_bucket} 의 버전 관리가 켜져 있지 않습니다(Status={versioning})")
-        app.state.intake = ingestion.PgIntake(pool)  # 큐 + doc_upload (DB 계정 rag_pipeline)
+        app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         yield
     finally:
         await pool.close()

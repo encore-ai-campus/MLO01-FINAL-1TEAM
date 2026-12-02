@@ -1,85 +1,167 @@
-"""통합 적재 API 의 접수 기록(`PgIntake`)이 실제 스키마(15차 판)에서 큐 한 행 + `doc_upload` 를 한 트랜잭션으로 쓰고, 진행 상태를 큐에서 읽음."""
+"""통합 적재 API 의 접수(`PgIntake`)가 v2.2 세 표(작업 · 접수 기록 · 작업 결과, 16차 3절)에서 예약 → 확정 · 포기를 하고,
+진행 상태를 작업 → 결과 → 판 순서로 읽음(pipeline.md §3.1 9~11 · §3.2 · §3.3)."""
+import asyncio
 import json
 import uuid
 
 from rag_pipeline.ingestion import Job, PgIntake
+from rag_shared.errors import ApiError
+
+FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
 
 
 def job(uploader, doc_id="IT-FIN-901", key=None) -> Job:
-    return Job(str(uuid.uuid4()), str(uploader), doc_id, key or f"{doc_id}.md", "ver-1", "ab" * 32)
+    return Job(str(uuid.uuid4()), str(uploader), doc_id, key or f"{doc_id}.md", "ver-1", "ab" * 32, str(uuid.uuid4()), trace_id="adm-1")
 
 
-def test_record_intake_writes_queue_row_and_doc_upload_together(with_pool):
+async def accepted(intake: PgIntake, j: Job, ip=None) -> None:
+    await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id)
+    await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id, "trace_id": j.trace_id}, ip=ip)
+
+
+def test_confirm_writes_intake_job_pending_and_doc_upload_together(with_pool):
     async def go(pool):
-        uploader = await pool.fetchval("SELECT user_id FROM user_account WHERE status = 'active' ORDER BY email LIMIT 1")
+        uploader = await pool.fetchval(FIN)
         intake, j = PgIntake(pool), job(uploader)
-        await intake.record_intake(j, source_type="official_policy", detail={"raw_id": j.job_id, "trace_id": "adm-1"}, ip="10.0.0.1")
-        q = await pool.fetchrow("SELECT * FROM document_ingest_queue WHERE raw_id = $1", uuid.UUID(j.job_id))
-        a = await pool.fetchrow("SELECT * FROM auth_audit_log WHERE action = 'doc_upload' AND detail_json->>'raw_id' = $1", j.job_id)
-        pending = await intake.pending_new(j.doc_id), await intake.pending_new("IT-FIN-999")
+        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
+        reserved = await pool.fetchrow("SELECT * FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id)), await intake.get(j.job_id)
+        await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id, "trace_id": "adm-1"},
+                                   ip="10.0.0.1")
+        i = await pool.fetchrow("SELECT * FROM document_intake WHERE intake_id = $1", uuid.UUID(j.intake_id))
+        q = await pool.fetchrow("SELECT * FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))
+        a = await pool.fetchrow("SELECT * FROM auth_audit_log WHERE action = 'doc_upload' AND detail_json->>'intake_id' = $1", j.intake_id)
         got = await intake.get(j.job_id)
-        await pool.execute("UPDATE document_ingest_queue SET process_status = 'failed', error_message = 'DATA:EMPTY_BODY TEMP:EMBED',"
-                           " processed_at = NOW() WHERE raw_id = $1", uuid.UUID(j.job_id))
+        await pool.execute("UPDATE pipeline_job SET job_status = 'processing' WHERE job_id = $1", uuid.UUID(j.job_id))
+        processing = await intake.get(j.job_id)
+        await pool.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))
+        await pool.execute("INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code, error_message,"
+                           " trace_id) VALUES ($1, 'ingest', $2, $3, 'failed', 'DATA:EMPTY_BODY', 'DATA:EMPTY_BODY TEMP:EMBED', 'adm-1')",
+                           uuid.UUID(j.job_id), uuid.UUID(j.intake_id), j.doc_id)
         failed = await intake.get(j.job_id)
-        return uploader, q, a, pending, got, failed, await intake.get(str(uuid.uuid4())), await intake.get("not-a-uuid")
-    uploader, q, a, pending, got, failed, missing, bad = with_pool(go)
-    assert (q["doc_lineage_key"], q["source_type"], q["object_uri"], q["object_version_id"], q["file_hash"]) == (
-        "IT-FIN-901", "official_policy", "IT-FIN-901.md", "ver-1", "ab" * 32)
-    assert q["uploaded_by"] == uploader and q["process_status"] == "pending"  # 15차 3절
+        return uploader, reserved, i, q, a, got, processing, failed, await intake.get(str(uuid.uuid4())), await intake.get("not-a-uuid")
+    uploader, (r_row, r_view), i, q, a, got, processing, failed, missing, bad = with_pool(go)
+    assert (r_row["job_status"], r_row["job_type"], r_row["intake_id"], r_row["doc_lineage_key"]) == ("reserved", "ingest", None, "IT-FIN-901")
+    assert r_view is None  # 예약 중에는 job_id 를 아직 돌려주지 않아 조회되지 않음(§3.3)
+    assert (i["kind"], i["via"], i["doc_lineage_key"], i["source_type"], i["object_uri"], i["object_version_id"], i["file_hash"]) == (
+        "ingest", "upload", "IT-FIN-901", "official_policy", "IT-FIN-901.md", "ver-1", "ab" * 32)
+    assert i["uploaded_by"] == uploader and i["trace_id"] == "adm-1" and i["sync_quarter"].startswith("20")
+    assert (q["job_status"], str(q["intake_id"])) == ("pending", str(i["intake_id"]))
     assert a["actor_user_id"] == uploader and a["ip_address"] == "10.0.0.1" and json.loads(a["detail_json"])["trace_id"] == "adm-1"
-    assert pending == (True, False)
-    assert (got.status, got.uploader, got.doc_id, got.queue_position) == ("accepted", str(uploader), "IT-FIN-901", 0)
+    assert (got.status, got.uploader, got.doc_id, got.queue_position, got.trace_id) == ("accepted", str(uploader), "IT-FIN-901", 0, "adm-1")
+    assert processing.status == "processing" and processing.queue_position is None
     assert (failed.status, failed.errors, failed.queue_position) == ("failed", ["DATA:EMPTY_BODY", "TEMP:EMBED"], None)
     assert failed.finished_at is not None and missing is None and bad is None
     assert got.accepted_at.endswith("+09:00") and failed.finished_at.endswith("+09:00")  # DB 의 UTC 값을 한국 시간으로 냄
 
 
-def test_queue_row_is_rolled_back_when_doc_upload_fails(with_pool):
-    """감사 없는 접수가 남지 않음(같은 트랜잭션). 감사 쓰기를 실패시키려고 IP 를 열 길이(64)보다 길게."""
+def test_queue_position_counts_pending_jobs_ahead(with_pool):
     async def go(pool):
-        uploader = await pool.fetchval("SELECT user_id FROM user_account WHERE status = 'active' ORDER BY email LIMIT 1")
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
+        jobs = [job(uploader, f"IT-FIN-91{n}") for n in range(3)]
+        for j in jobs:
+            await accepted(intake, j)
+        out = [(await intake.get(j.job_id)).queue_position for j in jobs]
+        await pool.execute("DELETE FROM pipeline_job WHERE job_id = ANY($1::uuid[])", [uuid.UUID(j.job_id) for j in jobs])
+        return out
+    first, second, third = with_pool(go)
+    assert second == first + 1 and third == first + 2
+
+
+def test_intake_and_pending_are_rolled_back_when_doc_upload_fails(with_pool):
+    """감사 없는 접수가 남지 않음(같은 트랜잭션). 감사 쓰기를 실패시키려고 IP 를 열 길이(64)보다 길게. 작업은 reserved 로 남아 대조가 맡음."""
+    async def go(pool):
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
         j = job(uploader, "IT-FIN-902")
+        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
         try:
-            await PgIntake(pool).record_intake(j, source_type="official_policy", detail={}, ip="x" * 65)
+            await intake.record_intake(j, source_type="official_policy", detail={}, ip="x" * 65)
         except Exception as e:
             err = type(e).__name__
         else:
             err = None
-        return err, await pool.fetchval("SELECT count(*) FROM document_ingest_queue WHERE doc_lineage_key = 'IT-FIN-902'")
-    err, rows = with_pool(go)
-    assert err is not None and rows == 0
+        return (err, await pool.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key = 'IT-FIN-902'"),
+                await pool.fetchval("SELECT job_status FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id)))
+    err, intakes, status = with_pool(go)
+    assert err is not None and intakes == 0 and status == "reserved"
 
 
-def test_status_follows_version_state_including_rejected(with_pool):
-    """끝난 접수의 진행 상태는 판의 지금 상태: 검수 대기 → 반려되면 rejected, 게시 뒤 대체돼도 published(pipeline.md §3.3)."""
+def test_status_of_a_done_job_follows_version_state_and_other_outcomes(with_pool):
+    """끝난 작업의 진행 상태는 판의 지금 상태: 검수 대기 → 반려되면 rejected, 게시 뒤 대체돼도 published. skipped · abandoned(§3.3)."""
     async def go(pool):
-        uploader = await pool.fetchval("SELECT user_id FROM user_account WHERE status = 'active' ORDER BY email LIMIT 1")
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
         v = await pool.fetchrow("SELECT version_id, version_status FROM document_version LIMIT 1")
-        intake, j = PgIntake(pool), job(uploader, "IT-FIN-903")
-        await intake.record_intake(j, source_type="official_policy", detail={"raw_id": j.job_id}, ip=None)
-        await pool.execute("UPDATE document_ingest_queue SET process_status = 'processed', version_id = $2, processed_at = NOW()"
-                           " WHERE raw_id = $1", uuid.UUID(j.job_id), v["version_id"])
+        j = job(uploader, "IT-FIN-903")
+        await accepted(intake, j)
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute("INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, version_id)"
+                               " VALUES ($1, 'ingest', $2, $3, 'done', $4)", uuid.UUID(j.job_id), uuid.UUID(j.intake_id), j.doc_id,
+                               v["version_id"])
+            await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))
         out = {}
         for state in ("pending_review", "rejected", "archived", "active"):
             await pool.execute("UPDATE document_version SET version_status = $2 WHERE version_id = $1", v["version_id"], state)
-            out[state] = (await intake.get(j.job_id)).status
+            got = await intake.get(j.job_id)
+            out[state] = got.status
         await pool.execute("UPDATE document_version SET version_status = $2 WHERE version_id = $1", v["version_id"], v["version_status"])
-        # 반려된 신규 문서를 03:00 정리가 지우면 큐 version_id 가 NULL(ON DELETE SET NULL) — 경계 계약 v2.1 4.13
-        await pool.execute("UPDATE document_ingest_queue SET version_id = NULL WHERE raw_id = $1", uuid.UUID(j.job_id))
-        out["purged"] = (await intake.get(j.job_id)).status
-        return out
-    out = with_pool(go)
+        s = job(uploader, "IT-FIN-905")
+        await accepted(intake, s)
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute("INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code)"
+                               " VALUES ($1, 'ingest', $2, $3, 'skipped', 'SKIP:SUPERSEDED')", uuid.UUID(s.job_id), uuid.UUID(s.intake_id),
+                               s.doc_id)
+            await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(s.job_id))
+        out["skipped"] = ((await intake.get(s.job_id)).status, (await intake.get(s.job_id)).errors)
+        return out, got
+    out, got = with_pool(go)
     assert out == {"pending_review": "pending_review", "rejected": "rejected", "archived": "published", "active": "published",
-                   "purged": "rejected"}
+                   "skipped": ("skipped", [])}
+    assert got.doc_version is not None and got.version_id is not None and got.uploader is not None
+
+
+def test_abandon_leaves_an_abandoned_result_and_no_job(with_pool):
+    """S3 저장 실패(§3.1 10): 결과 abandoned + 작업 행 지움. 조회는 관리자만(올린 사람 기록 없음), failed + 결과 코드."""
+    async def go(pool):
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
+        j = job(uploader, "IT-FIN-906")
+        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-9")
+        await intake.abandon(j.job_id, j.doc_id, "OPS:RAW_PUT_FAILED", "adm-9")
+        r = await pool.fetchrow("SELECT * FROM pipeline_job_result WHERE job_id = $1", uuid.UUID(j.job_id))
+        left = await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))
+        return r, left, await intake.get(j.job_id)
+    r, left, got = with_pool(go)
+    assert (r["outcome"], r["result_code"], r["doc_lineage_key"], r["intake_id"], r["trace_id"]) == (
+        "abandoned", "OPS:RAW_PUT_FAILED", "IT-FIN-906", None, "adm-9")
+    assert left == 0 and (got.status, got.errors, got.uploader) == ("failed", ["OPS:RAW_PUT_FAILED"], None)
 
 
 def test_record_intake_treats_lost_commit_reply_as_done(with_pool):
-    """앞 시도가 커밋됐는데 응답을 잃은 경우: 같은 raw_id 로 다시 쓰면 유일 제약에 걸리지만 이미 있으므로 성공."""
+    """앞 시도가 커밋됐는데 응답을 잃은 경우: 같은 intake_id 로 다시 쓰면 유일 제약에 걸리지만 이미 있으므로 성공."""
     async def go(pool):
-        uploader = await pool.fetchval("SELECT user_id FROM user_account WHERE status = 'active' ORDER BY email LIMIT 1")
-        intake, j = PgIntake(pool), job(uploader, "IT-FIN-904")
-        await intake.record_intake(j, source_type="official_policy", detail={"raw_id": j.job_id}, ip=None)
-        await intake.record_intake(j, source_type="official_policy", detail={"raw_id": j.job_id}, ip=None)
-        return await pool.fetchval("SELECT count(*) FROM document_ingest_queue WHERE raw_id = $1", uuid.UUID(j.job_id))
-    assert with_pool(go) == 1
+        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
+        j = job(uploader, "IT-FIN-904")
+        await accepted(intake, j)
+        await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id}, ip=None)
+        return (await pool.fetchval("SELECT count(*) FROM document_intake WHERE intake_id = $1", uuid.UUID(j.intake_id)),
+                await pool.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'intake_id' = $1", j.intake_id))
+    assert with_pool(go) == (1, 1)
+
+
+def test_concurrent_new_documents_with_the_same_id_take_one_reservation(with_pool):
+    """같은 문서 ID 의 새 문서 동시 접수(T5 입구): 계보 키 잠금으로 하나만 예약, 나머지 409. 새 판(new_doc=False)은 막지 않음."""
+    async def go(pool):
+        uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
+
+        async def one():
+            try:
+                await intake.reserve(str(uuid.uuid4()), "IT-FIN-907", uploader=uploader, new_doc=True, trace_id="adm-1")
+                return 202
+            except ApiError as e:
+                return e.http_status
+        codes = await asyncio.gather(*(one() for _ in range(6)))
+        await intake.reserve(str(uuid.uuid4()), "IT-FIN-907", uploader=uploader, new_doc=False, trace_id="adm-1")
+        n = await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-907'")
+        await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-907'")
+        return sorted(codes), n
+    codes, n = with_pool(go)
+    assert codes == [202, 409, 409, 409, 409, 409] and n == 2
 
