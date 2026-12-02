@@ -3,18 +3,24 @@
 시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 규칙 문구(rules.yaml), DB 풀, 온톨로지 사전, 부서 표,
 qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언트(한 번 미리 부름), KnowledgeEngine,
 답변 LLM 클라이언트(LLM_BASE_URL 이 비면 None, qa 가 대체 응답).
-인증은 이 앱에 없습니다: 모든 요청이 비로그인이고, 인증 모듈이 `dependency_overrides` 로 요청자 정보를 바꿔 끼웁니다(auth/context.py).
+AUTH_PUBLIC_ORIGIN을 설정하면 로그인과 세션 검증을 연결합니다.
 백엔드가 내는 4xx·5xx 는 모두 `{"error": {"code", "message", "trace_id"}}` 입니다(약속서 00 4절).
 """
 import asyncio
 import contextlib
 import logging
+import os
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 import asyncpg
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from rag_api.adapters.rest.routes import router
+from rag_api.auth.login import LoginService
+from rag_api.auth import routes as login_routes
+from rag_shared.auth_context import get_auth_context
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
@@ -60,7 +66,7 @@ async def lifespan(app: FastAPI):
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
-    refresher = llm = None
+    refresher = llm = auth_pool = None
     try:
         async with pool.acquire() as conn:
             # ponytail: 사전은 시작 때 한 번. 주기 다시 읽기(settings.ontology)는 사전 관리 기능을 만들 때
@@ -75,8 +81,15 @@ async def lifespan(app: FastAPI):
         # ponytail: 첫 호출의 모델 올리기(개발 약 6초)를 미리 하지 않음. 첫 답변이 시간 초과로 나오면 임베딩처럼 미리 부름
         app.state.llm = llm = LLMClient(cfg) if cfg.llm_base_url else None
         refresher = asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s))
+        if app.state.login_origin:
+            auth_pool = await asyncpg.create_pool(os.environ["AUTH_DATABASE_URL"], min_size=1,
+                                                  max_size=cfg.db_pool_size,
+                                                  timeout=cfg.db_connect_timeout_s)
+            app.state.login_service = LoginService(auth_pool, app.state.login_hmac_key)
         yield
     finally:
+        if auth_pool:
+            await auth_pool.close()
         if refresher:
             refresher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -90,6 +103,18 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
+    app.state.login_origin = os.environ.get("AUTH_PUBLIC_ORIGIN", "").rstrip("/")
+    if app.state.login_origin:
+        origin = urlsplit(app.state.login_origin)
+        secret = os.environ.get("AUTH_HMAC_KEY", "").encode()
+        if (origin.scheme != "https" or not origin.netloc or origin.username or origin.password
+                or origin.path or origin.query or origin.fragment or len(secret) < 32
+                or not os.environ.get("AUTH_DATABASE_URL")):
+            raise RuntimeError("Invalid AUTH_PUBLIC_ORIGIN, AUTH_HMAC_KEY or AUTH_DATABASE_URL")
+        app.state.login_hmac_key = secret
+        app.dependency_overrides[get_auth_context] = login_routes.authenticated_context
+        app.include_router(login_routes.router)
+        app.mount("/login-assets", StaticFiles(directory=login_routes.ASSETS), name="login-assets")
     app.include_router(router)
     install_error_handlers(app, trace_id)
     return app

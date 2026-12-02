@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>업무톡</title>
+  <link rel="stylesheet" href="/login-assets/ui.css">
+  <script src="/login-assets/home.js" defer></script>
+</head>
+<body>
+  <header class="masthead"><div class="wrap row">
+    <strong>업무톡</strong><span id="identity"></span>
+    <button class="btn" id="logout" type="button">로그아웃</button>
+  </div></header>
+  <main class="wrap" id="work-area" hidden>
+    <h1>업무톡</h1>
+    <button class="btn btn-primary" type="button" id="chat-toggle" aria-expanded="false" aria-controls="chat-panel">업무톡 채팅 열기</button>
+    <section class="card" id="chat-panel" hidden>
+      <h2>업무톡 챗봇</h2>
+      <form id="ask" class="form">
+        <label>질문 <input name="question" required maxlength="500"></label>
+        <button type="submit" class="btn btn-primary">보내기</button>
+      </form>
+      <p id="answer" role="status"></p>
+    </section>
+    <p id="notice" role="status"></p>
+  </main>
+</body>
+</html>

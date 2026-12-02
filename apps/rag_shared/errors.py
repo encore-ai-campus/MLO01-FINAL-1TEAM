@@ -35,7 +35,10 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
-        return _error(request, exc.http_status, exc.code, exc.message, extra=exc.extra)
+        headers = None
+        if exc.http_status == 429 and "retry_after" in exc.extra:
+            headers = {"Retry-After": str(exc.extra["retry_after"])}
+        return _error(request, exc.http_status, exc.code, exc.message, headers=headers, extra=exc.extra)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(request: Request, exc: RequestValidationError):
