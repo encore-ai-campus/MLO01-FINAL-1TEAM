@@ -245,7 +245,7 @@ def test_insufficient_response(caplog):
 
 
 @pytest.mark.parametrize("question", ["내 남은 연차 며칠이야?", "제 잔여 휴가 확인해 주세요", "내 남은 연차 알려줘", NEG_PERSONAL[0], "남은 연차 며칠 남았어?",
-                                      "내 계정 기준 올해 남은 정확한 연차 일수와 미사용 휴가 날짜를 조회해줘."])  # 마지막은 Golden QA v2 GQA-NEG-002 원문
+                                      "제 계정으로 올해 남은 연차 일수와 아직 안 쓴 휴가 날짜를 확인해 줘."])  # 마지막은 Golden QA v2 GQA-NEG-002 와 같은 뜻의 다른 문장(평가 문항 원문은 시험에 두지 않음)
 def test_personal_numeric_question_is_insufficient_without_retrieve_or_llm(enough, question):
     """개인 수치(내 남은 연차)는 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고 근거 부족 + 그룹웨어 안내(QA 기준서 3.1 ④).
     R3 를 통과하는 근거가 있어도(enough) 마찬가지."""
