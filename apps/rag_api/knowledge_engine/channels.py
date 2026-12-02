@@ -127,10 +127,13 @@ async def keyword(pool, where: Sql, query: str, k: int, sql: str = KEYWORD_SQL) 
     return sorted(await _fetch(pool, sql, where=where, q=query, k=k), key=lambda r: (-r["bm25"], r["chunk_id"]))
 
 
-async def vector(pool, where: Sql, vec: list[float], k: int, sql: str = VECTOR_SQL) -> list:
+async def vector(pool, where: Sql, vec: list[float], k: int, sql: str = VECTOR_SQL, ef_search: int | None = None) -> list:
+    """`ef_search` 를 주면 이 트랜잭션에만 HNSW 후보 폭을 넓힘(SET LOCAL). 없으면 서버 기본(40)."""
     sql, args = render(sql, where=where, vec=str(vec), k=k)
     async with pool.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+        if ef_search is not None:
+            await conn.execute(f"SET LOCAL hnsw.ef_search = {int(ef_search)}")  # SET 은 값 자리를 못 받아 정수로만 넣음
         rows = await conn.fetch(sql, *args)
     return sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))  # relaxed_order 는 순서가 조금 어긋날 수 있음. 동점은 chunk_id(LIMIT 경계 동점은 키워드와 같은 한계)
 

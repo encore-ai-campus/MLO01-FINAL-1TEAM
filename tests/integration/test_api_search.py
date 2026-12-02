@@ -176,11 +176,11 @@ def test_search_is_200_when_the_law_query_connection_drops(api, monkeypatch):
     법령만 실패한 것이라 검색은 200, related_laws 는 빈 배열, 사내 결과는 그대로(search_documents.md 5절)."""
     real = channels.vector
 
-    async def vector(pool, where, vec, k, sql=channels.VECTOR_SQL):
+    async def vector(pool, where, vec, k, sql=channels.VECTOR_SQL, ef_search=None):
         if sql == channels.LAW_VECTOR_SQL:
             async with pool.acquire() as conn, conn.transaction(readonly=True):
                 await conn.execute("SELECT pg_terminate_backend(pg_backend_pid())")
-        return await real(pool, where, vec, k, sql)
+        return await real(pool, where, vec, k, sql, ef_search)
     monkeypatch.setattr(channels, "vector", vector)
 
     async def run(client, conn):

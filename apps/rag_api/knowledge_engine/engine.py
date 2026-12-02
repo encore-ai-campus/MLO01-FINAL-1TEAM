@@ -19,6 +19,9 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
+# 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
+# 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로
+LAW_EF_SEARCH = 200
 # 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
 LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
@@ -231,11 +234,12 @@ class KnowledgeEngine:
                         extra={"event": "search.fallback", "code": type(e).__name__})
             return None
 
-    async def _vector(self, vec: asyncio.Future, where: Sql, k: int, sql: str = channels.VECTOR_SQL) -> list | None:
+    async def _vector(self, vec: asyncio.Future, where: Sql, k: int, sql: str = channels.VECTOR_SQL,
+                      ef_search: int | None = None) -> list | None:
         """사내·법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 둘이 같은 임베딩을 기다리므로 shield: 법령 쪽이 취소돼도(DB 오류)
         사내 쪽이 쓰는 임베딩은 남김. 임베딩 자체의 취소는 retrieve 가 함."""
         v = await asyncio.shield(vec)
-        return None if v is None else await channels.vector(self.pool, where, v, k, sql)
+        return None if v is None else await channels.vector(self.pool, where, v, k, sql, ef_search)
 
     async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
@@ -247,7 +251,7 @@ class KnowledgeEngine:
         try:
             keyword_rows, vector_rows = await gather_or_cancel(
                 channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
-                self._vector(vec, where, LAW_TOP_K, channels.LAW_VECTOR_SQL))
+                self._vector(vec, where, LAW_TOP_K, channels.LAW_VECTOR_SQL, LAW_EF_SEARCH))
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as e:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})

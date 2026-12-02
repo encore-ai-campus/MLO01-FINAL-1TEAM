@@ -508,15 +508,16 @@ class LawChannels:
     함께 도는지 보게 함. `fail` 은 이름 → 그 채널이 낼 예외, `delay` 는 이름 → 기다리는 초(기본 0.01)."""
 
     def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=(), fail=None, delay=None):
-        self.calls, self.events = {}, []
+        self.calls, self.events, self.ef = {}, [], {}
         returns = {("keyword", None): list(kw), ("vector", None): list(vec),
                    ("keyword", channels.LAW_KEYWORD_SQL): list(law_kw), ("vector", channels.LAW_VECTOR_SQL): list(law_vec)}
         for name in ("keyword", "vector"):
-            async def f(pool, where, q, k, sql=None, _name=name):
+            async def f(pool, where, q, k, sql=None, ef_search=None, _name=name):
                 internal = sql in (None, channels.KEYWORD_SQL, channels.VECTOR_SQL)
                 key = (_name, None if internal else sql)
                 label = _name if internal else "law_" + _name
                 self.calls[label] = (where, q, k)
+                self.ef[label] = ef_search
                 self.events.append(("start", label))
                 try:
                     await asyncio.sleep((delay or {}).get(label, 0.01))
@@ -713,3 +714,20 @@ def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor(monkeypatch):
     q = RetrievalQuery("지결 기한", with_laws=True)
     assert [x.doc_code for x in run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.3)), q).related_laws] == ["LAW-1"]
     assert run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.5)), q).related_laws == []  # 코사인 0.4 < 0.5
+
+
+def test_vector_channel_widens_hnsw_only_when_asked():
+    """ef_search 를 주면 같은 트랜잭션에 SET LOCAL 로만 넓힘(다른 요청 · 사내 채널에 번지지 않음). 주지 않으면 서버 기본."""
+    pool = FakePool([])
+    asyncio.run(channels.vector(pool, Sql("TRUE"), [1.0] + [0.0] * 1023, 15, channels.LAW_VECTOR_SQL, 200))
+    assert pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'", "SET LOCAL hnsw.ef_search = 200"]
+    pool = FakePool([])
+    asyncio.run(channels.vector(pool, Sql("TRUE"), [1.0] + [0.0] * 1023, 20))
+    assert pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'"]
+
+
+def test_only_the_law_vector_channel_uses_the_wider_hnsw_search(monkeypatch):
+    """법령 벡터 채널만 LAW_EF_SEARCH(200). 사내 벡터 채널 · 키워드 채널은 그대로(18차 반영 뒤 백엔드 결정)."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_vec=[law("L1", "LAW-1")])
+    run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert ch.ef == {"keyword": None, "vector": None, "law_keyword": None, "law_vector": 200} and engine.LAW_EF_SEARCH == 200
