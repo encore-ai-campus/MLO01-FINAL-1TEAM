@@ -11,7 +11,7 @@ import hashlib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Any
 
@@ -23,6 +23,7 @@ from starlette.datastructures import UploadFile
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.processing import read_source
 from rag_shared.source_check import validate_source
@@ -80,7 +81,7 @@ class Job:
     queue_position: int | None = None
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    accepted_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    accepted_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())  # 밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절)
     finished_at: str | None = None
 
     def view(self) -> dict[str, Any]:

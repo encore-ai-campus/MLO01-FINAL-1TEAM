@@ -43,7 +43,8 @@ async def lifespan(app: FastAPI):
     cfg = Config.from_env()
     pack = active_pack(cfg.active_packs)  # 틀리면 DB 에 붙기 전에 멈춤
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4)
+    # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
+    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
         rows = await pool.fetch("SELECT dept_code, is_active FROM department")
