@@ -177,8 +177,9 @@ class PgIntake:
         return Job(str(row["raw_id"]), str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"],
                    row["object_version_id"], row["file_hash"], status=status, doc_version=row["doc_version"],
                    version_id=str(row["version_id"]) if row["version_id"] else None, queue_position=row["ahead"],
-                   errors=(row["error_message"] or "").split(), accepted_at=row["ingested_at"].isoformat(),
-                   finished_at=row["processed_at"].isoformat() if row["processed_at"] else None)
+                   errors=(row["error_message"] or "").split(), accepted_at=row["ingested_at"].astimezone(KST).isoformat(),
+                   finished_at=row["processed_at"].astimezone(KST).isoformat() if row["processed_at"] else None)
+        # asyncpg 는 TIMESTAMPTZ 를 연결 시간대와 관계없이 UTC 로 돌려줌 → 밖으로 낼 때 한국 시간 +09:00(api/common.md 5절)
 
 
 def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:

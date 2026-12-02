@@ -16,6 +16,7 @@ def test_one_json_line_with_common_fields():
     out = line(event="qa.fallback", trace_id="req-1", code="LLM_TIMEOUT", user_id="nope")
     assert out["level"] == "warning" and out["app"] == "rag_api" and out["msg"] == "LLM 실패 TIMEOUT"
     assert (out["event"], out["trace_id"], out["code"]) == ("qa.fallback", "req-1", "LLM_TIMEOUT")
+    assert out["ts"].endswith("+09:00"), out["ts"]  # 한국 시간(서비스 시간대 Asia/Seoul 하나)
     assert "user_id" not in out  # 정한 필드만(사용자는 이벤트 로그에서 trace_id 로)
 
 

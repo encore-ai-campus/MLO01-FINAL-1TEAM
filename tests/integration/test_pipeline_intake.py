@@ -31,6 +31,7 @@ def test_record_intake_writes_queue_row_and_doc_upload_together(with_pool):
     assert (got.status, got.uploader, got.doc_id, got.queue_position) == ("accepted", str(uploader), "IT-FIN-901", 0)
     assert (failed.status, failed.errors, failed.queue_position) == ("failed", ["DATA:EMPTY_BODY", "TEMP:EMBED"], None)
     assert failed.finished_at is not None and missing is None and bad is None
+    assert got.accepted_at.endswith("+09:00") and failed.finished_at.endswith("+09:00")  # DB 의 UTC 값을 한국 시간으로 냄
 
 
 def test_queue_row_is_rolled_back_when_doc_upload_fails(with_pool):

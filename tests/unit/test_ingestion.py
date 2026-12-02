@@ -423,6 +423,9 @@ def test_pipeline_db_connections_use_korean_time(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
     monkeypatch.setenv("ACTIVE_PACKS", "base,it_service")
     monkeypatch.setenv("RAW_BUCKET", "raw")
+    from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256  # 시작은 토크나이저 확인 뒤에 DB 에 붙음(실제 판 없이)
+    monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", tiny_tokenizer_sha256())
 
     async def start():
         async with main.lifespan(FastAPI()):

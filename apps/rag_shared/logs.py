@@ -8,7 +8,9 @@ import json
 import logging
 import sys
 import traceback
-from datetime import UTC, datetime
+from datetime import datetime
+
+from rag_shared.current_version import KST
 
 FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code")
 
@@ -19,7 +21,8 @@ class JsonFormatter(logging.Formatter):
         self.app = app
 
     def format(self, record: logging.LogRecord) -> str:
-        out = {"ts": datetime.fromtimestamp(record.created, UTC).isoformat(), "level": record.levelname.lower(),
+        # ts 는 한국 시간 +09:00(서비스 시간대 Asia/Seoul 하나, architecture.md 운영 로그)
+        out = {"ts": datetime.fromtimestamp(record.created, KST).isoformat(), "level": record.levelname.lower(),
                "app": self.app, "logger": record.name, "msg": record.getMessage()}
         out |= {k: getattr(record, k) for k in FIELDS if hasattr(record, k)}
         if record.exc_info and record.exc_info[1] is not None:
