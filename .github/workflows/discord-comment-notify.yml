@@ -1,0 +1,209 @@
+
+name: Discord PR Comment Notification
+
+on:
+  issue_comment:
+    types:
+      - created
+
+permissions:
+  pull-requests: read
+
+jobs:
+  discord-comment:
+    if: >-
+      github.event.issue.pull_request != null &&
+      github.event.comment.user.type == 'User'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Send PR comment notification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+
+        run: |
+          python3 <<'PY'
+          import os
+          import re
+          import json
+          import urllib.request
+          import urllib.error
+
+          webhook = os.environ["DISCORD_WEBHOOK_URL"]
+          user_map = json.loads(os.environ["DISCORD_USER_MAP"])
+          manager = os.environ["PR_MANAGER"]
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+
+          issue = event["issue"]
+          comment = event["comment"]
+          number = int(issue["number"])
+          sender = comment["user"]["login"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+
+          if sender not in user_map:
+              print("Unregistered sender. Notification skipped.")
+              raise SystemExit(0)
+
+          if comment.get("author_association") not in {
+              "OWNER", "MEMBER", "COLLABORATOR"
+          }:
+              print("External sender. Notification skipped.")
+              raise SystemExit(0)
+
+          api = os.environ["GITHUB_API_URL"]
+          pr_endpoint = f"{api}/repos/{repository}/pulls/{number}"
+
+          def github_get(url):
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "TEAM1-GitHub-Notifications"
+                  }
+              )
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  return json.load(response)
+
+          pr = github_get(pr_endpoint)
+
+          # Only internal pull requests targeting dev
+          if (
+              (pr["head"].get("repo") or {}).get("full_name") != repository
+              or pr["base"]["ref"] != "dev"
+          ):
+              print("PR outside notification scope.")
+              raise SystemExit(0)
+
+          author = pr["user"]["login"]
+
+          # Resolve notification recipient
+          if sender == author:
+              target = manager
+          elif sender == manager:
+              target = author
+          else:
+              reviewers = {
+                  reviewer["login"]
+                  for reviewer in pr.get("requested_reviewers", [])
+              }
+
+              page = 1
+
+              while sender not in reviewers:
+                  reviews = github_get(
+                      f"{pr_endpoint}/reviews?per_page=100&page={page}"
+                  )
+
+                  reviewers.update(
+                      review["user"]["login"]
+                      for review in reviews
+                      if review.get("user")
+                  )
+
+                  if len(reviews) < 100:
+                      break
+
+                  page += 1
+
+              if sender not in reviewers:
+                  print("Sender is not a PR reviewer.")
+                  raise SystemExit(0)
+
+              target = author
+
+          if target == sender:
+              print("Self notification skipped.")
+              raise SystemExit(0)
+
+          recipient = user_map.get(target, {})
+          discord_id = recipient.get("discord_id")
+
+          if not isinstance(discord_id, str) or not re.fullmatch(
+              r"[0-9]{17,20}", discord_id
+          ):
+              print("No Discord user mapping. Notification skipped.")
+              raise SystemExit(0)
+
+          sender_name = user_map[sender].get("name", sender)
+          target_name = recipient.get("name", target)
+          body = comment.get("body") or "댓글 내용이 없습니다."
+
+          if len(body) > 3500:
+              body = body[:3500] + "\n\n... (GitHub에서 확인)"
+
+          payload = {
+              "content": f"<@{discord_id}> PR에 새로운 댓글이 등록되었습니다.",
+              "embeds": [
+                  {
+                      "title": f"PR #{number} | {pr['title']}"[:256],
+                      "url": comment["html_url"],
+                      "description": body,
+                      "color": 10181046,
+                      "fields": [
+                          {
+                              "name": "이벤트",
+                              "value": "PR 일반 댓글",
+                              "inline": False
+                          },
+                          {
+                              "name": "댓글 작성자",
+                              "value": f"{sender_name} ({sender})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "알림 대상",
+                              "value": f"{target_name} ({target})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "소스 브랜치",
+                              "value": pr["head"]["ref"][:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "대상 브랜치",
+                              "value": pr["base"]["ref"][:256],
+                              "inline": True
+                          }
+                      ],
+                      "footer": {
+                          "text": "TEAM1 GitHub Notifications"
+                      }
+                  }
+              ],
+              "allowed_mentions": {
+                  "parse": [],
+                  "users": [discord_id]
+              }
+          }
+
+          request = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "TEAM1-GitHub-Notifications/1.0"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  print(f"Discord API response: {response.status}")
+
+          except urllib.error.HTTPError as error:
+              raise SystemExit(
+                  f"Discord HTTP error: {error.code}"
+              ) from None
+
+          except (urllib.error.URLError, TimeoutError):
+              raise SystemExit("Discord connection failed.") from None
+          PY
