@@ -11,7 +11,7 @@ unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 cleanup() {
     status=$?
     if [[ $status != 0 ]]; then
-        find "$state" -name deploy.log -exec tail -n 30 {} + 2>/dev/null || true
+        find "$state" -name deploy.log -exec tail -n 100 {} + 2>/dev/null || true
     fi
     docker rm -fv "$container" >/dev/null 2>&1 || true
     rm -rf -- "$work"

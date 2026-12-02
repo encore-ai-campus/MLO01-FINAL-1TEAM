@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from difflib import diff_bytes, unified_diff
 import fcntl
 import hashlib
 import json
@@ -141,7 +142,7 @@ SET search_path = pg_catalog, public;
 
 def schema_dump(container, database):
     dump = pg_tool(container, "pg_dump", "--schema-only", "--create", database)
-    return [line for line in dump.splitlines()
+    return [line for line in dump.splitlines(keepends=True)
             if not line.startswith((b"\\restrict ", b"\\unrestrict "))]
 
 
@@ -180,7 +181,11 @@ def offline_restore(container, database, backup, log):
         with archive.open("rb") as stream:
             pg_tool(scratch, "pg_restore", "--create", "--exit-on-error", "-d", "postgres",
                     stdin=stream, stdout=log, stderr=log)
-        if schema_dump(container, database) != schema_dump(scratch, database):
+        source_schema = schema_dump(container, database)
+        restored_schema = schema_dump(scratch, database)
+        if source_schema != restored_schema:
+            log.writelines(diff_bytes(unified_diff, source_schema, restored_schema,
+                                      fromfile=b"source schema", tofile=b"restored schema"))
             raise RuntimeError("Restored schema, ownership or database/object ACL differs")
         psql(scratch, database, SESSION + VERIFY, stderr=log)
         layout = psql(scratch, database, LAYOUT, stderr=log)
