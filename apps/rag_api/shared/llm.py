@@ -43,7 +43,7 @@ class LLMClient:
             async with asyncio.timeout(cfg.llm_timeout_s):  # 전체 시간 상한(httpx 시간 제한은 단계마다라)
                 r = await self._client.chat.completions.parse(
                     model=cfg.llm_model, messages=messages, response_format=schema,  # type: ignore[arg-type]
-                    temperature=cfg.llm_temperature, max_tokens=cfg.llm_max_tokens,
+                    temperature=cfg.llm_temperature, top_p=cfg.llm_top_p, max_tokens=cfg.llm_max_tokens,
                     reasoning_effort=cfg.llm_reasoning_effort or openai.omit)  # type: ignore[arg-type]  빈 값이면 안 보냄
             parsed = r.choices[0].message.parsed
         except (TimeoutError, openai.APITimeoutError) as e:

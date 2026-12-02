@@ -59,9 +59,10 @@ class Config:
     llm_base_url: str = ""
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
-    llm_timeout_s: float = 30.0  # 개발 Mac 실측으로 맞춤. 운영 값은 분석 과제 2
-    llm_max_tokens: int = 600
+    llm_timeout_s: float = 20.0  # QA 기준서(2026-12-01) 4절 권장 기본값. 넘으면 대체 응답. 운영 값은 분석 과제 2
+    llm_max_tokens: int = 1024  # 기준서 4절
     llm_temperature: float = 0.0
+    llm_top_p: float = 0.9  # 기준서 4절
     llm_reasoning_effort: str = "none"  # 생각 모드 끄기. 빈 값이면 보내지 않음
     llm_max_concurrency: int = 1  # 프로세스당 동시 LLM 호출 수. LLM 서버가 실제로 동시에 처리하는 수에 맞춤
     llm_slot_wait_s: float = 2.0  # 자리가 안 나면 LLM_SATURATED 대체 응답. 백엔드 임시값(15-03)
@@ -88,6 +89,8 @@ class Config:
             raise ValueError("LLM_MODEL: LLM_BASE_URL 이 있으면 모델 이름이 있어야 합니다")
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
+        if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
+            raise ValueError(f"LLM_TOP_P: 0 보다 크고 1 이하여야 합니다 ({self.llm_top_p})")
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
