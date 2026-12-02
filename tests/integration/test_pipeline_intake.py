@@ -199,3 +199,16 @@ def test_confirm_after_the_reservation_is_gone_writes_nothing(with_pool):
         return err, await pool.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key = 'IT-FIN-908'"), \
             await pool.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'intake_id' = $1", j.intake_id)
     assert with_pool(go) == (True, 0, 0)
+
+
+def test_numbering_skips_ids_kept_only_in_the_intake_ledger(with_pool):
+    """작업 결과는 90일 뒤 지워짐. 그 뒤에도 실패 · 포기한 번호를 다시 쓰지 않는 근거는 접수 기록(영구 원장)뿐."""
+    async def go(pool):
+        uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
+        j = job(uploader, "IT-RR-007")
+        await accepted(intake, j)
+        await pool.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id))  # 처리 끝 + 결과 행은 보관 기간이 지나 지워짐
+        got = await intake.reserve(str(uuid.uuid4()), "IT-RR-000", uploader=uploader, new_doc=True, trace_id="adm-1", assign="IT-RR-")
+        await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key LIKE 'IT-RR-%'")
+        return got
+    assert with_pool(go) == "IT-RR-008"
