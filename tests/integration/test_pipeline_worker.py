@@ -73,6 +73,27 @@ def tok():
     return load_tokenizer(real_tokenizer_path())
 
 
+MINE = "IT-FIN-8%"  # 이 파일이 만드는 문서 · 계보
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _own_rows(test_dsn):
+    """세션 DB 를 다른 시험과 나눠 씀: 앞 시험이 남긴 작업은 워커가 가져가지 않게 비우고, 끝나면 이 파일이 만든 문서 · 판 · 조각 · 엣지 ·
+    접수 기록 · 결과를 지워 뒤 시험(검색 셈 등)에 섞이지 않게 함."""
+    async def sql(*stmts):
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            for q in stmts:
+                await conn.execute(q, *(() if "$1" not in q else (MINE,)))
+        finally:
+            await conn.close()
+    asyncio.run(sql("DELETE FROM pipeline_job"))
+    yield
+    asyncio.run(sql("DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
+                    "DELETE FROM pipeline_job_result WHERE doc_lineage_key LIKE $1", "DELETE FROM document WHERE doc_id LIKE $1",
+                    "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
+
+
 async def upload(pool, s3: FakeS3, text: str, doc_id: str) -> Job:
     """업로드 접수(B1 의 PgIntake)와 같은 길: 예약 → S3 판 → 확정."""
     uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
