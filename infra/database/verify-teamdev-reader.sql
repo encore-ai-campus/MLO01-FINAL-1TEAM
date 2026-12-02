@@ -36,9 +36,10 @@ BEGIN
         RAISE EXCEPTION 'Reader has direct application table or column privileges';
     END IF;
     IF EXISTS (
-        SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname IN ('public','teamdev_read') AND c.relkind='S'
-          AND has_sequence_privilege(reader,c.oid,'USAGE,SELECT,UPDATE')
+        SELECT FROM pg_sequence s JOIN pg_class c ON c.oid=s.seqrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname IN ('public','teamdev_read')
+          AND has_sequence_privilege(reader,s.seqrelid,'USAGE,SELECT,UPDATE')
     ) OR EXISTS (
         SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
         WHERE f.prosecdef AND n.nspname IN ('public','teamdev_read')
