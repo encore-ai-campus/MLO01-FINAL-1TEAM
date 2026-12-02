@@ -22,6 +22,8 @@ def test_reappearing_after_delete_is_added_again():
     assert diff_sources([O("a.md", "v1")], rows) == ([O("a.md", "v1")], [])  # 지움 표시를 걷어 낸 같은 판
     assert diff_sources([O("a.md", "v2")], rows) == ([O("a.md", "v2")], [])  # 다시 올린 새 판
     assert diff_sources([O("a.md", "v2")], [*rows, R("a.md", "v2")]) == ([], [])  # 다시 등록한 뒤
+    # 지움 행이 같은 판을 적어 두었어도(판이 같아도) 마지막 행이 지움이면 다시 나타난 것으로 봄
+    assert diff_sources([O("a.md", "v1")], [R("a.md", "v1"), R("a.md", "v1", is_deleted=True)]) == ([O("a.md", "v1")], [])
 
 
 def test_unversioned_store_compares_by_key():
