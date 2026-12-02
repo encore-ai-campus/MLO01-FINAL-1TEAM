@@ -654,3 +654,16 @@ def test_fuse_laws_groups_the_parts_of_one_law_and_drops_the_part_mark_from_the_
     # 뒷부분이 더 잘 맞으면 그 부분의 코드 · 조각이 나옴. 코드 끝 숫자만 같은 다른 법령(100 ↔ 1000)은 따로
     out = engine.fuse_laws([kw[1], kw[0], kw[4]], [], 60, 200)
     assert [(x.doc_code, x.section_path) for x in out] == [("LAW-API-100-P02", "A2 조"), ("LAW-API-1000-P01", "D1 조")]
+
+
+def test_a_failing_channel_also_stops_the_embedding_wait(monkeypatch, caplog):
+    """채널이 먼저 실패하면 임베딩 기다림도 취소: 그 뒤 임베딩이 실패해도 끝난 요청의 로그('임베딩 실패')가 남지 않음."""
+    LawChannels(monkeypatch, fail={"keyword": asyncpg.exceptions.UndefinedTableError("x")}, delay={"keyword": 0})
+    eng = KnowledgeEngine(None, Embedder(sleep=0.1, fail=RuntimeError("down")), cfg())
+
+    async def go():
+        with pytest.raises(asyncpg.exceptions.UndefinedTableError):
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True), HR, today=D1)
+        await asyncio.sleep(0.3)  # 임베딩 스레드가 끝나 실패할 때까지
+    asyncio.run(go())
+    assert not [r for r in caplog.records if r.getMessage().startswith("임베딩 실패")]
