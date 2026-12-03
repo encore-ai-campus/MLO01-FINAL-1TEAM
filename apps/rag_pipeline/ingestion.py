@@ -495,7 +495,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
     403: "ROLE_REQUIRED: 관리자·부서 관리자가 아님, 부서 관리자가 자기 부서가 아닌 문서를 올림 · "
          "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
     404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
-    409: "CONFLICT: mode=new 인데 그 문서 ID 가 이미 있음",
+    409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중임",
     413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
     429: None,

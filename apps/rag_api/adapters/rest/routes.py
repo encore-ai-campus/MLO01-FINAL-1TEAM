@@ -25,7 +25,7 @@ Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 �
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
              responses=error_responses({401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(검색은 비로그인도 됨)", 413: None,
-                                        422: "VALIDATION_FAILED: 입력 형식이 틀림(query 200자 초과 등)",
+                                        422: "VALIDATION_FAILED: 검색 입력 형식 또는 요청 스키마의 제한을 위반함",
                                         429: None, 500: None, 503: None}))
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
@@ -38,7 +38,7 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
              responses=error_responses({401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                                                      "ACCOUNT_INACTIVE: 막힌 계정",
-                                        413: None, 422: "VALIDATION_FAILED: 입력 형식이 틀림(question 500자 초과 등)",
+                                        413: None, 422: "VALIDATION_FAILED: 질문 입력 형식 또는 요청 스키마의 제한을 위반함",
                                         429: None, 500: None, 503: None}))
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""

@@ -203,3 +203,44 @@ def test_body_limits_from_yaml_reach_both_http_routes(tmp_path, upload_limit, up
     env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit, search_limit_default=7, search_query_max_chars=8)
     result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
     assert json.loads(result.stdout) == [422, 413, 422, 200, 7, 7, upload_status, upload_limit]
+
+
+
+def test_small_yaml_limits_match_live_422_and_swagger(tmp_path):
+    code = dedent("""
+        import asyncio
+        import json
+        from datetime import UTC, datetime
+
+        import httpx
+
+        from rag_api.main import create_app
+        from rag_pipeline.main import create_app as create_pipeline
+        from rag_shared.auth_context import AuthContext, get_auth_context
+
+        async def run():
+            app = create_app()
+
+            async def requester():
+                return AuthContext(principal_type="user", status="ACTIVE", role="EMPLOYEE", active_pack="it_service",
+                                   snapshot_at=datetime.now(UTC))
+
+            app.dependency_overrides[get_auth_context] = requester
+            api = app.openapi()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for path, model, field, size in (("/api/v1/search/documents", "SearchRequest", "query", 8),
+                                                 ("/api/v1/qa/answers", "QARequest", "question", 32)):
+                    assert api["components"]["schemas"][model]["properties"][field]["maxLength"] == size
+                    description = api["paths"][path]["post"]["responses"]["422"]["description"]
+                    assert "200" not in description and "500" not in description
+                    response = await client.post(path, json={field: "x" * (size + 1)})
+                    assert response.status_code == 422
+                    assert response.json()["error"]["code"] == "VALIDATION_FAILED"
+                    assert field in response.json()["error"]["message"]
+            conflict = create_pipeline().openapi()["paths"]["/admin/v1/ingestion/uploads"]["post"]["responses"]["409"]
+            assert "이미 등록" in conflict["description"] and "처리 중" in conflict["description"]
+
+        asyncio.run(run())
+    """)
+    subprocess.run([sys.executable, "-B", "-c", code], env=limits_env(tmp_path, search_query_max_chars=8,
+                                                                     qa_question_max_chars=32), check=True)
