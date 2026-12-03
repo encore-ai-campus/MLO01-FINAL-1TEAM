@@ -16,18 +16,19 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.current_version import KST
-from rag_shared.errors import ApiError
+from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.processing import read_source
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
@@ -97,6 +98,41 @@ class Job:
         for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id"):
             del out[k]
         return out
+
+
+# 응답 모델(Swagger · 응답 검사). 필드 순서는 지금 내는 JSON 순서 그대로(약속서 03E 3 · 4.1 · 5절)
+class Accepted(BaseModel):
+    job_id: str
+    status: Literal["accepted"]
+    doc_id: str
+    status_url: str
+    events_url: str
+    warnings: list[str]
+    trace_id: str
+
+
+class JobView(BaseModel):
+    """Job.view() 와 같은 필드 · 순서. trace_id 는 그 작업을 접수한 요청의 값(DB 열은 null 을 허용)."""
+    job_id: str
+    doc_id: str
+    status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
+    doc_version: str | None
+    version_id: str | None
+    queue_position: int | None
+    errors: list[str]
+    warnings: list[str]
+    accepted_at: str
+    finished_at: str | None
+    trace_id: str | None
+
+
+class IssuesDetail(ErrorDetail):
+    """입력 · 머리말 검사 오류의 `error`: 공통 필드 + 경계 계약 5.4 오류 코드 목록(약속서 03E 5절)."""
+    issues: list[str] = []
+
+
+class IssuesError(BaseModel):
+    error: IssuesDetail
 
 
 def quarter(now: datetime) -> str:
@@ -382,8 +418,19 @@ async def _uploader(ctx: Annotated[AuthContext, Depends(require_active)]) -> Aut
 Uploader = Annotated[AuthContext, Depends(_uploader)]
 
 
-@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES)
-async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
+@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", responses=error_responses({
+    400: ("VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이 있음", IssuesError),
+    401: None,
+    403: "ROLE_REQUIRED: 관리자·부서 관리자가 아님, 부서 관리자가 자기 부서가 아닌 문서를 올림 · "
+         "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
+    404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
+    409: "CONFLICT: mode=new 인데 그 문서 ID 가 이미 있음",
+    413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
+    422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
+    500: None,
+    503: "SERVICE_UNAVAILABLE: 원본 저장소(S3)에 넣지 못함(접수하지 않음, 다시 올리면 됨)",
+}))
+async def upload(request: Request, ctx: Uploader) -> Accepted:
     """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(FORM_KEYS)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
@@ -462,12 +509,30 @@ async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
 OwnJob = Annotated[Job, Depends(_own_job)]
 
 
-@router.get("/{job_id}")
-async def job_status(job: OwnJob) -> dict[str, Any]:
+JOB_ERRORS = error_responses({
+    401: None,
+    403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
+    404: "NOT_FOUND: 없는 job_id, 남의 job_id, 90일 지난 job_id",
+    422: None, 500: None, 503: None})
+
+
+@router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
+async def job_status(job: OwnJob) -> JobView:
     return job.view()
 
 
-@router.get("/{job_id}/events", response_class=EventSourceResponse)
+# SSE 한 건의 모양(OpenAPI 3.2 itemSchema). data 는 조회(4.1)와 같은 본문의 JSON
+SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
+    "event": {"const": "status"},
+    "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "#/components/schemas/JobView"}}}}
+
+
+@router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
+    200: {"description": "상태가 바뀔 때마다 `event: status` 와 진행 상태 조회(4.1)와 같은 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
+          "content": {"text/event-stream": {"itemSchema": SSE_ITEM}}},
+    # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
+    **{k: {"description": v["description"], "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}}
+       for k, v in JOB_ERRORS.items()}})
 async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
