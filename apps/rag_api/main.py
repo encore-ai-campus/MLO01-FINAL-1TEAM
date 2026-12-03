@@ -21,12 +21,14 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
-from rag_api.shared.config import Config, request_limit
+from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
 from rag_shared import logs
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.limit_settings import request_limit, settings_path, startup_settings
+from rag_shared.rate_limits import create_limiter, watch_settings
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
@@ -92,6 +94,9 @@ async def lifespan(app: FastAPI):
     refreshers: list[asyncio.Task] = []
     llm = None
     try:
+        app.state.rate_limiter = await create_limiter(pool, publisher=True)
+        if app.state.rate_limiter is not None:
+            refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             dept_names, app.state.qa_departments = await departments.load(conn, pack)
@@ -104,8 +109,8 @@ async def lifespan(app: FastAPI):
         app.state.llm = llm = LLMClient(cfg) if cfg.llm_base_url else None
         if llm:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
-        refreshers = [asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
-                      asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))]
+        refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
+                           asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))))
         yield
     finally:
         for task in refreshers:

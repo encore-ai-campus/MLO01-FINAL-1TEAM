@@ -10,7 +10,6 @@ import asyncio
 import base64
 import contextlib
 import hashlib
-import os
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -30,18 +29,14 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
+from rag_shared.limit_settings import request_limit
 from rag_shared.processing import read_source
+from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
 
-# 본문 크기 상한(파일 + 화면 입력). 받는 도중에 끊고 413. 라우트를 정의할 때 정해져, 설정값 UPLOAD_MAX_BYTES 를 모듈을 불러올 때
-# (서버 시작) 읽음 — 바꾸면 재시작. 기본 2MiB 는 정제본 가장 큰 문서(수십 KiB)의 넉넉한 배수(약속서 03E 6절 상한이 정해지면 그 값으로)
-try:
-    MAX_UPLOAD_BYTES = int(os.environ.get("UPLOAD_MAX_BYTES", str(2 * 1024 * 1024)))
-except ValueError as exc:
-    raise ValueError("UPLOAD_MAX_BYTES: 1 이상의 정수여야 합니다.") from exc
-if MAX_UPLOAD_BYTES < 1:
-    raise ValueError(f"UPLOAD_MAX_BYTES: 1 이상이어야 합니다 ({MAX_UPLOAD_BYTES})")
+# 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
+MAX_UPLOAD_BYTES = request_limit("upload_max_bytes")
 UPLOADERS = ("ADMIN", "DEPT_MANAGER")  # 11차 회신 3번
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
@@ -469,6 +464,7 @@ async def _deny(request: Request, ctx: AuthContext, detail: dict[str, Any]) -> N
 
 
 async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    await check_upload_context(request, ctx)
     try:
         return await _uploader(ctx)
     except ApiError as e:
@@ -502,6 +498,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
     409: "CONFLICT: mode=new 인데 그 문서 ID 가 이미 있음",
     413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
+    429: None,
     500: None,
     503: "SERVICE_UNAVAILABLE: 원본 S3 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. "
          "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다.",
@@ -555,6 +552,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": e.http_status, "reason": e.reason, "actor_role": ctx.role.lower(),
         })
         raise
+    await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
     if assign:  # 매긴 ID 로 머리말을 다시 씀(검사한 값과 문서 ID 만 다름)

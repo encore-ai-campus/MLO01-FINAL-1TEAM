@@ -22,7 +22,7 @@ CODES = {
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
-                        422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+                        422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("GET", UPLOADS + "/{job_id}"): {200: [], 401: ["UNAUTHENTICATED"], 404: ["NOT_FOUND"], 500: ["INTERNAL_ERROR"],
                                      503: ["SERVICE_UNAVAILABLE"]},
     ("GET", UPLOADS + "/{job_id}/events"): {200: [], 401: ["UNAUTHENTICATED"], 404: ["NOT_FOUND"], 500: ["INTERNAL_ERROR"],
@@ -145,6 +145,11 @@ def test_headers_are_documented():
             for op in item.values():
                 if "401" in op["responses"]:
                     assert "WWW-Authenticate" in op["responses"]["401"]["headers"]
+    for (method, path), codes in CODES.items():
+        documented = spec_of(path)["paths"][path][method.lower()]["responses"]
+        assert ("429" in documented) == (429 in codes)
+        if 429 in codes:
+            assert documented["429"]["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 1}
     sse = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["headers"]
     assert set(sse) == {"Cache-Control", "X-Accel-Buffering"}
 

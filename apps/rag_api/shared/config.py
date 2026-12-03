@@ -73,22 +73,6 @@ class Config:
     db_pool_size: int = 10  # 프로세스당 DB 연결 수(min=max, asyncpg 기본과 같음). 워커 수 × 이 값 ≤ max_connections 로 설치마다 맞춤
     embed_warmup_timeout_s: float = 3.0  # 시작 때 임베딩 미리 부르기 상한. 모델 올리기 약 1초, 시작을 오래 막지 않게
     rules_path: str = ""  # 메인기획 문구·패턴 파일. 빈 값이면 패키지 안 rules/rules.yaml
-    # 요청 입력 한도(약속서 00 4.2 · 03A · 03B · 03D, adapters.md §1). 요청 모델 · 경로 인자 · Swagger 가 모듈을 불러올 때(서버 시작)
-    # `request_limit` 로 읽음 — 바꾸면 재시작. 넘으면 413(본문) · 422(나머지)
-    max_body_bytes: int = 64 * 1024        # 요청 본문(JSON). 받는 도중에 끊음
-    search_query_max_chars: int = 200      # 검색어(앞뒤 공백을 지우고 셈)
-    search_dept_filter_max_items: int = 10
-    dept_code_max_chars: int = 16          # 검색 dept_filter 항목
-    search_doc_types_max_items: int = 4
-    search_limit_default: int = 10
-    search_limit_max: int = 30
-    search_cursor_max_chars: int = 64
-    qa_question_max_chars: int = 500       # 질문(앞뒤 공백을 지우고 셈)
-    qa_previous_query_max_chars: int = 500
-    qa_doc_ids_max_items: int = 10
-    doc_id_max_chars: int = 64             # 답변 doc_ids 항목 · 원문 보기 경로(document.doc_id VARCHAR(64))
-    doc_version_max_chars: int = 32        # 원문 보기 doc_version
-    chunk_id_max_chars: int = 128          # 원문 보기 chunk_id
 
     def __post_init__(self):
         # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)
@@ -110,11 +94,9 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
-        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit", *LIMITS):  # 동시 0 이면 모든 답변이 슬롯 초과
+        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit"):  # 동시 0 이면 모든 답변이 슬롯 초과
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
-        if self.search_limit_default > self.search_limit_max:
-            raise ValueError(f"SEARCH_LIMIT_DEFAULT: SEARCH_LIMIT_MAX({self.search_limit_max}) 이하여야 합니다 ({self.search_limit_default})")
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음
         if self.proximity_boost_enabled:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
@@ -144,18 +126,3 @@ def _parse(name: str, raw: str, typ: type):
             raise ValueError(f"{name}: true 또는 false 여야 합니다 ({raw!r})")
         return raw.lower() == "true"
     return typ(raw)
-
-
-LIMITS = ("max_body_bytes", "search_query_max_chars", "search_dept_filter_max_items", "dept_code_max_chars", "search_doc_types_max_items",
-          "search_limit_default", "search_limit_max", "search_cursor_max_chars", "qa_question_max_chars", "qa_previous_query_max_chars",
-          "qa_doc_ids_max_items", "doc_id_max_chars", "doc_version_max_chars", "chunk_id_max_chars")  # 요청 입력 한도(request_limit)
-
-
-def request_limit(name: str, env: Mapping[str, str] = os.environ) -> int:
-    """요청 입력 한도 하나. 요청 모델 · 경로 인자는 모듈을 불러올 때 정해져 lifespan 의 `Config.from_env` 보다 먼저 같은 환경 변수를 읽음
-    (DATABASE_URL 없이도 되게 그 값만). 기본값은 Config 필드 값, 검사는 Config 와 같음(1 이상)."""
-    raw = env.get(name.upper())
-    value = next(f.default for f in fields(Config) if f.name == name) if raw is None else _parse(name.upper(), raw, int)
-    if value < 1:
-        raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({value})")
-    return value

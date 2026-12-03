@@ -33,7 +33,7 @@ COMMON_ERRORS = {
     401: "UNAUTHENTICATED: 로그인이 필요한 기능에 토큰이 없음, 또는 토큰이 만료·위조됨",
     413: "본문이 너무 큼. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: "VALIDATION_FAILED: 입력 형식이 틀림",
-    429: "RATE_LIMITED: 호출 한도를 넘음(서버 구현은 아직)",
+    429: "RATE_LIMITED: 분당 또는 일일 호출 한도를 넘음",
     500: "INTERNAL_ERROR: 예상하지 못한 서버 오류",
     503: "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
 }
@@ -49,6 +49,9 @@ def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) 
         out[status] = {"description": desc, "model": model}
         if status == 401:  # RFC 9110 15.5.2(약속서 00 4.2)
             out[401]["headers"] = {"WWW-Authenticate": {"description": "Bearer", "schema": {"type": "string"}}}
+        if status == 429:
+            out[429]["headers"] = {"Retry-After": {"description": "걸린 한도가 모두 풀릴 때까지 남은 초",
+                                                  "schema": {"type": "integer", "minimum": 1}}}
         if status == 413:
             out[413]["content"] = {"text/plain": {"schema": {"type": "string"}}}
     return out
@@ -57,9 +60,11 @@ def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) 
 class ApiError(Exception):
     """기능이 내는 4xx. 앱의 처리기가 `{"error": {...}}` 본문으로 바꿈. `extra` 는 `error` 에 더할 필드(원문 403 의 소관 부서 안내, 약속서 00 4.2)."""
 
-    def __init__(self, http_status: int, code: str, message: str, extra: dict | None = None):
+    def __init__(self, http_status: int, code: str, message: str, extra: dict | None = None,
+                 *, headers: dict[str, str] | None = None):
         super().__init__(code)
         self.http_status, self.code, self.message, self.extra = http_status, code, message, extra or {}
+        self.headers = headers
 
 
 def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> None:
@@ -74,7 +79,7 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
-        return _error(request, exc.http_status, exc.code, exc.message, extra=exc.extra)
+        return _error(request, exc.http_status, exc.code, exc.message, headers=exc.headers, extra=exc.extra)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(request: Request, exc: RequestValidationError):

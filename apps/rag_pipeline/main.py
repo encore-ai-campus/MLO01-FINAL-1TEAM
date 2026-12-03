@@ -16,6 +16,8 @@ from rag_pipeline import ingestion
 from rag_shared import logs
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.limit_settings import request_limit
+from rag_shared.rate_limits import create_limiter
 from rag_shared.packs import active_pack
 
 
@@ -57,6 +59,7 @@ async def lifespan(app: FastAPI):
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
+        app.state.rate_limiter = await create_limiter(pool, publisher=False)
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
         rows = await pool.fetch("SELECT dept_code, is_active FROM department")
         app.state.cfg, app.state.active_pack = cfg, pack
@@ -74,7 +77,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=64 * 1024)  # 업로드 라우트만 더 큼
+    app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
     generate = app.openapi

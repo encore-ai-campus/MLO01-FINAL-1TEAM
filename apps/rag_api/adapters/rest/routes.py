@@ -13,7 +13,8 @@ from rag_api.contracts.search import SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.qa import service as qa
 from rag_api.search import service as search
-from rag_api.shared.config import request_limit
+from rag_shared.limit_settings import request_limit
+from rag_shared.rate_limits import enforce
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 
@@ -29,7 +30,9 @@ Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 �
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
     s = request.app.state
-    return await search.search_documents(s.engine, s.departments, s.rules, body, ctx, trace_id(request))
+    tid = trace_id(request)
+    await enforce(request, ctx, "search", tid)
+    return await search.search_documents(s.engine, s.departments, s.rules, body, ctx, tid)
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
@@ -40,7 +43,9 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""
     s = request.app.state
-    return await qa.answer(s.engine, s.llm, s.rules, s.departments, s.qa_departments, body, ctx, trace_id(request),
+    tid = trace_id(request)
+    await enforce(request, ctx, "qa", tid)
+    return await qa.answer(s.engine, s.llm, s.rules, s.departments, s.qa_departments, body, ctx, tid,
                            pool=s.pool, ip=client_ip(request))
 
 
@@ -61,5 +66,7 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: A
         raise ApiError(422, "VALIDATION_FAILED", "query.version_tag: 쓰지 않는 이름입니다. doc_version 을 쓰세요.")
     s = request.app.state
     response.headers["Cache-Control"] = "private, no-store"
-    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, trace_id(request),
+    tid = trace_id(request)
+    await enforce(request, ctx, "document", tid)
+    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, tid,
                                 ip=client_ip(request))

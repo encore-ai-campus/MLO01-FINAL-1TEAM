@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from rag_api.shared.config import LIMITS, Config, request_limit
+import yaml
+
+from rag_api.shared.config import Config
+from rag_shared.limit_settings import DEFAULT_PATH, RequestLimits, request_limit, startup_settings
 
 
 def test_defaults_and_env():
@@ -86,36 +89,49 @@ def test_verify_interval_defaults_and_env():
 
 # --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
 
-def test_request_limits_default_to_the_values_in_code_before_and_read_env():
-    assert {n: request_limit(n, {}) for n in LIMITS} == {
-        "max_body_bytes": 65536, "search_query_max_chars": 200, "search_dept_filter_max_items": 10, "dept_code_max_chars": 16,
-        "search_doc_types_max_items": 4, "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
-        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10, "doc_id_max_chars": 64,
-        "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
-    assert request_limit("search_limit_max", {"SEARCH_LIMIT_MAX": "50"}) == 50
-    assert Config.from_env({"DATABASE_URL": "x", "SEARCH_LIMIT_MAX": "50"}).search_limit_max == 50
+def test_request_limit_defaults_match_existing_contract():
+    assert startup_settings().request.model_dump() == {
+        "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
+        "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
+        "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
+        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
+        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
 
 
-@pytest.mark.parametrize("env", [{"QA_QUESTION_MAX_CHARS": "0"}, {"DOC_ID_MAX_CHARS": "-1"}, {"SEARCH_LIMIT_DEFAULT": "31"}])
-def test_bad_request_limits_stop_the_start(env):
-    with pytest.raises(ValueError):
-        Config.from_env({"DATABASE_URL": "x", **env})
-    name = next(iter(env)).lower()
-    if int(env[name.upper()]) < 1:
-        with pytest.raises(ValueError):
-            request_limit(name, env)
+def limits_env(tmp_path, **limits):
+    data = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    data["request"].update(limits)
+    path = tmp_path / "limits.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps"), "RAG_API_LIMITS_FILE": str(path)}
 
 
-def test_request_limits_reach_validation_and_swagger_at_start():
-    """한도는 모듈을 불러올 때 정해짐: 새 프로세스에 환경 변수를 주고 앱의 Swagger 와 요청 모델이 그 값을 따르는지."""
+@pytest.mark.parametrize("name", RequestLimits.model_fields)
+def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, name):
+    monkeypatch.setenv(name.upper(), "")
+    startup_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match=name.upper()):
+            request_limit(name)
+    finally:
+        startup_settings.cache_clear()
+
+
+@pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
+                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"}])
+def test_invalid_request_limit_file_stops_import(tmp_path, limits):
+    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and next(iter(limits)) in result.stderr
+
+
+def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
     code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
             "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
             "print(json.dumps([s['SearchRequest']['properties']['limit']['maximum'], s['QARequest']['properties']['question']['maxLength'], "
             "d['paths']['/api/v1/documents/{doc_id}']['get']['parameters'][0]['schema']['maxLength'], "
             "SearchRequest(query='q', limit=50).limit, ingestion.MAX_UPLOAD_BYTES]))")
-    root = Path(__file__).parents[2]
-    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "SEARCH_LIMIT_MAX": "50", "QA_QUESTION_MAX_CHARS": "700",
-           "DOC_ID_MAX_CHARS": "80", "UPLOAD_MAX_BYTES": "4096"}
+    env = limits_env(tmp_path, search_limit_max=50, qa_question_max_chars=700, doc_id_max_chars=80, upload_max_bytes=4096)
     out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == [50, 700, 80, 50, 4096]
 
@@ -135,12 +151,23 @@ _BODY_LIMIT_PROBE = dedent("""
     async def run():
         api = create_api()
         api.state.active_pack = "it_service"
+        api.state.engine = api.state.departments = api.state.rules = None
+
+        async def search(engine, departments, rules, body, ctx, trace_id):
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"limit": body.limit})
+
+        from rag_api.adapters.rest import routes
+        routes.search.search_documents = search
+        swagger_default = api.openapi()["components"]["schemas"]["SearchRequest"]["properties"]["limit"]["default"]
         api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:
             path = "/api/v1/search/documents"
             short = await client.post(path, json={"query": ""})
             content = b'{"query": ""}' + b" " * 2048
             large = await client.post(path, content=content, headers={"Content-Type": "application/json"})
+            invalid = await client.post(path, json={"query": "a" * 9})
+            defaulted = await client.post(path, json={"query": "a" * 8})
 
         pipeline = create_pipeline()
         async def uploader():
@@ -152,27 +179,15 @@ _BODY_LIMIT_PROBE = dedent("""
         async with httpx.AsyncClient(transport=pipeline_transport, base_url="http://test") as client:
             path = "/admin/v1/ingestion/uploads"
             upload = await client.post(path, data={"mode": "new"}, files={"file": ("wrong.txt", b"x" * 5000)})
-        print(json.dumps([short.status_code, large.status_code, upload.status_code, MAX_UPLOAD_BYTES]))
+        print(json.dumps([short.status_code, large.status_code, invalid.status_code, defaulted.status_code,
+                          defaulted.json()["limit"], swagger_default, upload.status_code, MAX_UPLOAD_BYTES]))
 
     asyncio.run(run())
 """)
 
 
-@pytest.mark.parametrize("upload_limit, upload_status, limit", [(None, 422, 2 * 1024 * 1024), ("4096", 413, 4096)])
-def test_body_size_environment_reaches_both_http_routes(upload_limit, upload_status, limit):
-    root = Path(__file__).parents[2]
-    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "MAX_BODY_BYTES": "1024"}
-    if upload_limit is None:
-        env.pop("UPLOAD_MAX_BYTES", None)
-    else:
-        env["UPLOAD_MAX_BYTES"] = upload_limit
+@pytest.mark.parametrize("upload_limit, upload_status", [(2097152, 422), (4096, 413)])
+def test_body_limits_from_yaml_reach_both_http_routes(tmp_path, upload_limit, upload_status):
+    env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit, search_limit_default=7, search_query_max_chars=8)
     result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == [422, 413, upload_status, limit]
-
-
-@pytest.mark.parametrize("value", ["", "2.5", "0", "-1"])
-def test_invalid_upload_limit_stops_app_import(value):
-    root = Path(__file__).parents[2]
-    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "UPLOAD_MAX_BYTES": value}
-    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=env, capture_output=True, text=True)
-    assert result.returncode == 1 and "ValueError: UPLOAD_MAX_BYTES:" in result.stderr
+    assert json.loads(result.stdout) == [422, 413, 422, 200, 7, 7, upload_status, upload_limit]

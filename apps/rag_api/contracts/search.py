@@ -6,13 +6,13 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints
 
 from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
-from rag_api.shared.config import request_limit
+from rag_shared.limit_settings import request_limit
 
 DocType = Literal[DOC_TYPES]  # 약속서 00 5절
 
 
 class SearchRequest(BaseModel):
-    # 한도는 설정값(Config 의 같은 이름, 서버 시작 때 읽음)
+    # 한도는 공용 YAML에서 서버 시작 때 읽음
     query: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars"))]  # 앞뒤 공백은 지우고 셈
     dept_filter: list[Annotated[PgText, Field(max_length=request_limit("dept_code_max_chars"))]] = Field(
         default=[], max_length=request_limit("search_dept_filter_max_items"))  # 입력 한도(adapters.md §1)
