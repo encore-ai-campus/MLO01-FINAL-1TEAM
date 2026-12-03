@@ -21,7 +21,7 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
-from rag_api.shared.config import Config
+from rag_api.shared.config import Config, request_limit
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
 from rag_shared import logs
@@ -29,8 +29,8 @@ from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 
 log = logging.getLogger(__name__)
-# 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 라우트를 정의할 때 정해져 설정이 아닌 상수. 더 큰 상한이 필요한 라우트는 라우트에 따로
-MAX_BODY_BYTES = 64 * 1024
+# 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
+MAX_BODY_BYTES = request_limit("max_body_bytes")
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
 
 

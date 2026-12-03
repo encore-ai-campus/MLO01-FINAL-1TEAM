@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import os
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -33,9 +34,11 @@ from rag_shared.processing import read_source
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
 
-# 본문 크기 상한(파일 + 화면 입력). 받는 도중에 끊고 413. 라우트를 정의할 때 정해져 상수(서버의 본문 상한과 같은 방식).
-# ponytail: 2MiB 는 정제본 가장 큰 문서(수십 KiB)의 넉넉한 배수. 약속서 03E 6절 "파일 크기 상한"이 정해지면 그 값으로
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+# 본문 크기 상한(파일 + 화면 입력). 받는 도중에 끊고 413. 라우트를 정의할 때 정해져, 설정값 UPLOAD_MAX_BYTES 를 모듈을 불러올 때
+# (서버 시작) 읽음 — 바꾸면 재시작. 기본 2MiB 는 정제본 가장 큰 문서(수십 KiB)의 넉넉한 배수(약속서 03E 6절 상한이 정해지면 그 값으로)
+MAX_UPLOAD_BYTES = int(os.environ.get("UPLOAD_MAX_BYTES") or 2 * 1024 * 1024)
+if MAX_UPLOAD_BYTES < 1:
+    raise ValueError(f"UPLOAD_MAX_BYTES: 1 이상이어야 합니다 ({MAX_UPLOAD_BYTES})")
 UPLOADERS = ("ADMIN", "DEPT_MANAGER")  # 11차 회신 3번
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",

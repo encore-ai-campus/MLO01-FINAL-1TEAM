@@ -6,12 +6,14 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints
 
 from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
+from rag_api.shared.config import request_limit
 
 
 class QARequest(BaseModel):
-    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]  # 앞뒤 공백은 지우고 셈
-    doc_ids: list[Annotated[PgText, Field(max_length=64)]] = Field(default=[], max_length=10)  # documents.doc_id VARCHAR(64)
-    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    # 한도는 설정값(Config 의 같은 이름, 서버 시작 때 읽음)
+    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("qa_question_max_chars"))]  # 앞뒤 공백은 지우고 셈
+    doc_ids: list[Annotated[PgText, Field(max_length=request_limit("doc_id_max_chars"))]] = Field(default=[], max_length=request_limit("qa_doc_ids_max_items"))
+    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=request_limit("qa_previous_query_max_chars"))] | None = None
 
 
 class GuideNotice(BaseModel):

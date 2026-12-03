@@ -1,6 +1,12 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
-from rag_api.shared.config import Config
+from rag_api.shared.config import LIMITS, Config, request_limit
 
 
 def test_defaults_and_env():
@@ -75,3 +81,39 @@ def test_verify_interval_defaults_and_env():
                          "VERIFY_LONG_INTERVAL_CHAPTERS": " ch01, ch02 ,,"})
     assert (c.verify_interval_months, c.verify_long_interval_months, c.long_interval_chapters) == (3, 1, ("ch01", "ch02"))
     assert Config(database_url="x", verify_long_interval_chapters="").long_interval_chapters == ()  # 비우면 긴 주기 없음
+
+
+# --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
+
+def test_request_limits_default_to_the_values_in_code_before_and_read_env():
+    assert {n: request_limit(n, {}) for n in LIMITS} == {
+        "max_body_bytes": 65536, "search_query_max_chars": 200, "search_dept_filter_max_items": 10, "dept_code_max_chars": 16,
+        "search_doc_types_max_items": 4, "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
+        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10, "doc_id_max_chars": 64,
+        "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
+    assert request_limit("search_limit_max", {"SEARCH_LIMIT_MAX": "50"}) == 50
+    assert Config.from_env({"DATABASE_URL": "x", "SEARCH_LIMIT_MAX": "50"}).search_limit_max == 50
+
+
+@pytest.mark.parametrize("env", [{"QA_QUESTION_MAX_CHARS": "0"}, {"DOC_ID_MAX_CHARS": "-1"}, {"SEARCH_LIMIT_DEFAULT": "31"}])
+def test_bad_request_limits_stop_the_start(env):
+    with pytest.raises(ValueError):
+        Config.from_env({"DATABASE_URL": "x", **env})
+    name = next(iter(env)).lower()
+    if int(env[name.upper()]) < 1:
+        with pytest.raises(ValueError):
+            request_limit(name, env)
+
+
+def test_request_limits_reach_validation_and_swagger_at_start():
+    """한도는 모듈을 불러올 때 정해짐: 새 프로세스에 환경 변수를 주고 앱의 Swagger 와 요청 모델이 그 값을 따르는지."""
+    code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
+            "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
+            "print(json.dumps([s['SearchRequest']['properties']['limit']['maximum'], s['QARequest']['properties']['question']['maxLength'], "
+            "d['paths']['/api/v1/documents/{doc_id}']['get']['parameters'][0]['schema']['maxLength'], "
+            "SearchRequest(query='q', limit=50).limit, ingestion.MAX_UPLOAD_BYTES]))")
+    root = Path(__file__).parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "SEARCH_LIMIT_MAX": "50", "QA_QUESTION_MAX_CHARS": "700",
+           "DOC_ID_MAX_CHARS": "80", "UPLOAD_MAX_BYTES": "4096"}
+    out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [50, 700, 80, 50, 4096]

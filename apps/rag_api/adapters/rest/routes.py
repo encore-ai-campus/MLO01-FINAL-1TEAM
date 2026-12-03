@@ -13,6 +13,7 @@ from rag_api.contracts.search import SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.qa import service as qa
 from rag_api.search import service as search
+from rag_api.shared.config import request_limit
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 
@@ -50,9 +51,9 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
                      "볼 수 없는 이전 버전",
                 422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",
                 429: None, 500: None, 503: None}))
-async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=64)],
-                       doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
-                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None) -> DocumentResponse:
+async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))],
+                       doc_version: Annotated[PgText, Query(min_length=1, max_length=request_limit("doc_version_max_chars"))] | None = None,
+                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=request_limit("chunk_id_max_chars"))] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
     # 구형 이름 version_tag 는 별칭 없이 거부(백엔드 결정 2026-12-02, #55 리뷰): 모르는 쿼리로 무시하면 특정 판 요청이 현행 판 조회로 바뀜
     if "version_tag" in request.query_params:
