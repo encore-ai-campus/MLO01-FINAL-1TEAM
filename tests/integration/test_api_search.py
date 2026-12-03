@@ -9,6 +9,7 @@ from test_retrieve import ALL_EMP, PUBLIC
 
 from rag_api.knowledge_engine import channels
 from rag_api.rules import values
+from rag_api.settings import ontology
 from rag_shared.source_check import security_level
 
 COOPERATION_REQUEST = values.load().cooperation_request
@@ -118,6 +119,46 @@ def test_term_card_and_concepts_from_test_dictionary(api):
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
         assert body["status"]["is_fallback"] is False
+    api(run)
+
+
+def test_term_card_owners_are_grouped_by_actual_departments(api):
+    legacy = "CON-OWNER-002"
+    rows = [("CON-OWNER-001", "COMMON"), (legacy, None), ("CON-OWNER-003", "CX"),
+            ("CON-OWNER-004", "PLN"), ("CON-OWNER-005", "SLS")]
+
+    async def run(client, conn):
+        ids = [cid for cid, _ in rows]
+        admin = "admin@company.com"
+        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", admin)
+        try:
+            await conn.executemany(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, dept_owner, description, knowledge_pack,"
+                " security_level, allowed_depts, status, is_active)"
+                " VALUES ($1, '정렬시험어', $2, '시험', 'base', 'D', ARRAY['PUBLIC'], 'approved', TRUE)", rows)
+            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", admin)
+            fingerprint = await conn.fetchval(ontology.FINGERPRINT_SQL)
+            assert await ontology.reload_if_changed(conn)
+            assert ontology.current().fingerprint == fingerprint
+            assert not await ontology.reload_if_changed(conn)
+
+            expected = {
+                None: [0, 1, 2, 3, 4],
+                "pln@company.com": [3, 4, 0, 1, 2],
+                admin: [4, 0, 1, 2, 3],
+            }
+            for login, order in expected.items():
+                response = await search(client, login, query="정렬시험어")
+                assert response.status_code == 200
+                cards = response.json()["term_cards"]
+                assert [(c["concept_id"], c["dept_owner"]) for c in cards] == [
+                    (rows[i][0], rows[i][1] or "COMMON") for i in order]
+            assert await conn.fetchval("SELECT dept_owner FROM ontology_concept WHERE concept_id = $1", legacy) is None
+        finally:
+            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", admin, previous)
+            await conn.execute("DELETE FROM ontology_concept WHERE concept_id = ANY($1::text[])", ids)
+            await ontology.reload_if_changed(conn)
+
     api(run)
 
 

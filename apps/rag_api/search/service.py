@@ -54,8 +54,8 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
         if hit:
             cards.append(TermCard(concept_id=c.concept_id, canonical_term=c.canonical_term, definition=c.description,
                                   matched_text=hit, dept_owner=c.dept_owner))
-    mine = {ctx.dept_code, *ctx.extra_depts} - {None} if ctx.status == "ACTIVE" else set()
-    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner not in (None, "COMMON"), t.concept_id))
+    mine = {ctx.dept_code, *ctx.extra_depts} - {None, "COMMON"} if ctx.status == "ACTIVE" else set()
+    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != "COMMON", t.concept_id))
 
 
 async def search_documents(engine: KnowledgeEngine, departments: dict[str, str], rules: Rules, req: SearchRequest,

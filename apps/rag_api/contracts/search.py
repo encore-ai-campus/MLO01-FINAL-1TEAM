@@ -47,7 +47,7 @@ class TermCard(BaseModel):
     canonical_term: str
     definition: str
     matched_text: str
-    dept_owner: str | None
+    dept_owner: str
 
 
 class ConceptChip(BaseModel):

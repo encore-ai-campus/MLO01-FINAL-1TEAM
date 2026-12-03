@@ -19,9 +19,9 @@ from rag_api.shared.config import Config
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 CONCEPTS = (
-    Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base"),
-    Concept("CON-XX-902", "운영 배포 승인", ("릴리즈승인",), ("XX-ENG-901",), "설명", "it_service"),
-    Concept("CON-XX-921", "반품 처리", ("환불처리",), ("EC-001",), "설명", "ecommerce"),
+    Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base", "COMMON"),
+    Concept("CON-XX-902", "운영 배포 승인", ("릴리즈승인",), ("XX-ENG-901",), "설명", "it_service", "COMMON"),
+    Concept("CON-XX-921", "반품 처리", ("환불처리",), ("EC-001",), "설명", "ecommerce", "COMMON"),
 )
 HR = AuthContext(principal_type="user", status="ACTIVE", dept_code="HR", role="EMPLOYEE", active_pack="it_service",
                  snapshot_at=datetime(2026, 11, 21))
@@ -107,7 +107,7 @@ def test_spaced_term_concept_matches():
 
 # 맞는 개념 7개(concept_id 순). 6번째(CON-XX-965)만 연봉 → 급여(검토 재현 probe_chip.py)
 SEVEN = tuple(Concept(f"CON-XX-96{i}", "급여" if i == 5 else f"용어{i}", ("연봉",) if i == 5 else ("공통약어",), (f"DOC-{i}",),
-                      "설명", "base") for i in range(7))
+                      "설명", "base", "COMMON") for i in range(7))
 
 
 def test_expand_limit_applies_to_expansion_only():
@@ -286,7 +286,7 @@ def test_title_tokens_retokenized_when_fingerprint_changes(monkeypatch):
     FakeChannels(monkeypatch, discoverable=[{"doc_id": "K", "title": title, "dept_name": "인프라", "dept_owner": "INF"}])
     hints = lambda: [h.doc_id for h in asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).discoverable_hints("협조전", HR, today=D1))]
     assert hints() == ["K"]  # 질의·제목 모두 협조·전
-    use_dictionary(CONCEPTS + (Concept("CON-XX-904", "협조전", ("업무협조전",), (), "설명", "base"),), "v1.0:4")
+    use_dictionary(CONCEPTS + (Concept("CON-XX-904", "협조전", ("업무협조전",), (), "설명", "base", "COMMON"),), "v1.0:4")
     assert hints() == ["K"]  # 질의가 협조전 한 토큰. 제목도 다시 잘라야 맞음
 
 

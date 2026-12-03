@@ -173,6 +173,10 @@ class Inputs:
         self.versions = load_yaml(data / "document_versions_v2.yaml")
         self.chunks = load_yaml(data / "chunks_v2.yaml")
         self.concepts = load_yaml(data / "ontology_concepts_v2.yaml")
+        for concept in self.concepts:
+            owner = concept.get("dept_owner")
+            if not isinstance(owner, str) or not owner.strip():
+                raise ValueError(f"개념 {concept['concept_id']}: dept_owner에 부서 코드가 필요합니다.")
         self.laws = load_jsonl(data / "law_reference_v2_1.jsonl")
         self.law_chunks = load_jsonl(data / "law_chunk_v2_1.jsonl")
         self.conflicts = conflict_rows(load_yaml(conflicts_path)["conflicts"])
@@ -328,7 +332,7 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
             " related_doc_ids, description, knowledge_pack, source_type, source_doc_id, security_level, allowed_depts, status, is_active)"
             " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
             [(c["concept_id"], c["dict_version"], c["schema_version"], c["canonical_term"], c["synonyms"], c["term_type"],
-              blank(c["dept_owner"]), c["related_doc_ids"], c["description"], c["knowledge_pack"], c["source_type"],
+              c["dept_owner"], c["related_doc_ids"], c["description"], c["knowledge_pack"], c["source_type"],
               blank(c["source_doc_id"]), c["security_level"], c["allowed_depts"], c["status"], c["is_active"]) for c in inp.concepts])
         await conn.executemany("UPDATE ontology_concept SET parent_concept_id = $1 WHERE concept_id = $2",
                                [(c["parent_concept_id"], c["concept_id"]) for c in inp.concepts if c["parent_concept_id"]])

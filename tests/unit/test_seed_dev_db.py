@@ -197,11 +197,11 @@ def write_inputs(root, edit=lambda files: None):
                                       _version("vb2", "T-B-002", "v1.0", "active", "나 새 본문\n둘째 줄"),
                                       _version("vb1", "T-B-002", "v0.9", "archived", "나 옛 본문")],  # 구버전이 뒤
         "chunks_v2.yaml": [_chunk("T-A-001", "v1.0", "va1", "가 규정", "가 본문"), _chunk("T-B-002", "v1.0", "vb2", "나 규정", "나 새 본문")],
-        "ontology_concepts_v2.yaml": [{"concept_id": "CON-T-1", "canonical_term": "가나다라", "synonyms": [], "dict_version": "v9",
+        "ontology_concepts_v2.yaml": [{"concept_id": "CON-T-1", "dept_owner": "COMMON", "canonical_term": "가나다라", "synonyms": [], "dict_version": "v9",
                                        "status": "approved", "is_active": True},
-                                      {"concept_id": "CON-T-2", "canonical_term": "마바사아", "synonyms": [], "dict_version": "v8",
+                                      {"concept_id": "CON-T-2", "dept_owner": "HR", "canonical_term": "마바사아", "synonyms": [], "dict_version": "v8",
                                        "status": "candidate", "is_active": True},
-                                      {"concept_id": "CON-T-3", "canonical_term": "자차카타", "synonyms": [], "dict_version": "v7",
+                                      {"concept_id": "CON-T-3", "dept_owner": "FIN", "canonical_term": "자차카타", "synonyms": [], "dict_version": "v7",
                                        "status": "approved", "is_active": False}],
         "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법"}],
         "law_chunk_v2_1.jsonl": [{"law_chunk_id": "LAW-T::v1.0::c001", "law_version_id": "lv1", "section_path": "제1조 (목적 | 정의)",
@@ -230,6 +230,7 @@ def write_inputs(root, edit=lambda files: None):
 
 def test_inputs_pick_current_rows_and_build_texts(tmp_path):
     inp = Inputs(*write_inputs(tmp_path))
+    assert [c["dept_owner"] for c in inp.concepts] == ["COMMON", "HR", "FIN"]
     assert list(inp.doc_rows) == ["T-A-001", "T-B-002"] and inp.doc_rows["T-B-002"]["relative_path"] == "refined_docs/b.md"
     assert {d: h["version_id"] for d, h in inp.head.items()} == {"T-A-001": "va1", "T-B-002": "vb2"}  # 구버전 판이 뒤에 와도 현행
     old_meta, old_body = split_header(inp.raw["vb1"])
@@ -241,6 +242,17 @@ def test_inputs_pick_current_rows_and_build_texts(tmp_path):
     assert inp.law_texts == ["[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"]
     assert [(r[0], r[1], r[3]) for r in graph_edges(inp.head, inp.conflicts)] == [
         ("precedes", "T-A-001", "T-B-002"), ("conflictsWith", "T-A-001", "T-B-002"), ("conflictsWith", "T-B-002", "T-A-001")]
+
+
+@pytest.mark.parametrize("owner", [{}, {"dept_owner": None}, {"dept_owner": ""}, {"dept_owner": " \t"}])
+def test_concept_owner_must_be_present_before_seeding(tmp_path, owner):
+    def edit(files):
+        concept = files["ontology_concepts_v2.yaml"][0]
+        del concept["dept_owner"]
+        concept.update(owner)
+
+    with pytest.raises(ValueError, match="CON-T-1.*dept_owner"):
+        Inputs(*write_inputs(tmp_path, edit))
 
 
 def _set(name, i, **kw):
