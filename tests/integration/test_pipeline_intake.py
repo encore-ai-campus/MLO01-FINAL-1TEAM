@@ -3,8 +3,16 @@
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, Mock
 
-from rag_pipeline.ingestion import Job, PgIntake
+import httpx
+import pytest
+from openapi_check import check
+
+from rag_pipeline.ingestion import Job, PgIntake, pg_lookup
+from rag_pipeline.main import create_app
+from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 
 FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
@@ -218,11 +226,84 @@ def test_acl_denied_is_written_to_the_audit_log(with_pool):
     """올리기 권한 거부(16차 2절 #1)는 감사 `acl_denied` 한 줄. 상태를 바꾸지 않는 기록이라 실패해도 예외를 올리지 않음."""
     async def go(pool):
         uploader = await pool.fetchval(FIN)
-        detail = {"doc_id": "IT-HR-002", "mode": "new_version", "code": "NOT_FOUND", "trace_id": f"adm-{uuid.uuid4().hex}"}
+        detail = {"via": "upload", "doc_id": "IT-HR-002", "mode": "new_version", "http_status": 404,
+                  "reason": "not_found", "actor_role": "dept_manager", "trace_id": f"adm-{uuid.uuid4().hex}"}
         await PgIntake(pool).acl_denied(uploader, detail, "10.0.0.1", detail["trace_id"])
         row = await pool.fetchrow("SELECT * FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'trace_id' = $1",
                                   detail["trace_id"])
         return uploader, row
     uploader, row = with_pool(go)
     assert row["actor_user_id"] == uploader and row["ip_address"] == "10.0.0.1"
-    assert json.loads(row["detail_json"])["code"] == "NOT_FOUND"
+    assert json.loads(row["detail_json"])["reason"] == "not_found"
+
+
+@pytest.mark.parametrize("mode, status, reason", [("new", 403, "dept_forbidden"), ("new_version", 404, "not_found")])
+def test_upload_denial_is_unchanged_when_pgintake_cannot_write_audit(with_pool, caplog, mode, status, reason):
+    doc_id = "IT-HR-999"
+    markdown = f"""---
+doc_id: {doc_id}
+title: 합성 문서
+doc_type: official_policy
+source_tier: 1
+knowledge_pack: it_service
+dept_owner: HR
+allowed_depts: [HR]
+effective_from: "2026-12-01"
+---
+시험 본문
+"""
+
+    async def go(pool):
+        ctx = AuthContext(principal_type="user", user_id=await pool.fetchval(FIN), status="ACTIVE",
+                          dept_code="FIN", role="DEPT_MANAGER", active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+        async def actor():
+            return ctx
+
+        app = create_app()
+        app.dependency_overrides[get_auth_context] = actor
+        intake = PgIntake(pool)
+        intake.reserve = AsyncMock(wraps=intake.reserve)
+        intake.record_intake = AsyncMock(wraps=intake.record_intake)
+        app.state.intake = intake
+        app.state.s3 = Mock()
+        app.state.departments = {"FIN": True, "HR": True}
+        app.state.lookup_doc = pg_lookup(pool)
+
+        async def upload(ip):
+            transport = httpx.ASGITransport(app=app, client=(ip, 12345), raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post("/admin/v1/ingestion/uploads", data={"mode": mode, "doc_id": doc_id},
+                                             files={"file": ("test.md", markdown, "text/markdown")})
+            check(app, response)
+            return response
+
+        recorded = await upload("127.0.0.1")
+        failed = await upload("x" * 65)  # auth_audit_log.ip_address의 열 길이 제한으로 실제 INSERT 실패
+        recorded_tid = recorded.json()["error"]["trace_id"]
+        failed_tid = failed.json()["error"]["trace_id"]
+        try:
+            assert recorded.status_code == failed.status_code == status
+            assert recorded.content.replace(recorded_tid.encode(), failed_tid.encode()) == failed.content
+            assert dict(recorded.headers) == dict(failed.headers)
+            rows = await pool.fetch(
+                "SELECT actor_user_id, detail_json FROM auth_audit_log"
+                " WHERE action = 'acl_denied' AND detail_json->>'trace_id' = ANY($1::text[])",
+                [recorded_tid, failed_tid])
+            assert len(rows) == 1 and rows[0]["actor_user_id"] == ctx.user_id
+            assert json.loads(rows[0]["detail_json"]) == {
+                "via": "upload", "doc_id": doc_id, "mode": mode, "http_status": status, "reason": reason,
+                "trace_id": recorded_tid, "actor_role": "dept_manager",
+            }
+            intake.reserve.assert_not_called()
+            intake.record_intake.assert_not_called()
+            app.state.s3.put_object.assert_not_called()
+            assert not await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE doc_lineage_key = $1", doc_id)
+            assert not await pool.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key = $1", doc_id)
+            return failed_tid
+        finally:
+            await pool.execute("DELETE FROM auth_audit_log WHERE detail_json->>'trace_id' = $1", recorded_tid)
+
+    failed_tid = with_pool(go)
+    failures = [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+    assert [(r.trace_id, r.code) for r in failures] == [(failed_tid, "StringDataRightTruncationError")]

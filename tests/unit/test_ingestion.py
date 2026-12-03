@@ -279,9 +279,46 @@ def test_access(app, ctx, kw, status):
         assert res.json()["error"]["message"] == "소관 부서를 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다."
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
     # 올리기의 403 · 문서에 대한 404 만 감사 acl_denied(16차 2절 #1 · 4절 #2)
-    expect = [{"doc_id": (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0], "mode": kw.get("mode", "new"),
-               "code": res.json()["error"]["code"], "trace_id": res.json()["error"]["trace_id"]}]
+    doc_id = (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0]
+    reason = "dept_forbidden" if status == 403 else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
+    expect = [{"via": "upload", "doc_id": doc_id, "mode": kw.get("mode", "new"), "http_status": status,
+               "reason": reason, "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}]
     assert app.state.intake.denied == (expect if status in (403, 404) else [])
+
+
+def test_hidden_a_grade_and_other_missing_documents_return_the_same_404(app):
+    shapes = []
+    requests = [("ADMIN", "IT-LGL-001", "LGL", "grade_a_denied"),
+                ("DEPT_MANAGER", "IT-LGL-001", "LGL", "grade_a_denied"),
+                ("DEPT_MANAGER", "IT-HR-002", "HR", "not_found"),
+                ("DEPT_MANAGER", "IT-HR-999", "HR", "not_found")]
+    for role, doc_id, dept, reason in requests:
+        act_as(app, who(role))
+        text = DOC.replace("IT-FIN-008", doc_id).replace("dept_owner: FIN", f"dept_owner: {dept}")
+        text = text.replace("allowed_depts: [FIN]", f"allowed_depts: [{dept}]")
+        res = upload(app, text, mode="new_version", doc_id=doc_id, reason="시험용 업로드 사유")
+        trace = res.json()["error"]["trace_id"]
+        assert res.status_code == 404 and res.json()["error"]["code"] == "NOT_FOUND"
+        shapes.append((res.content.replace(trace.encode(), b"trace"), dict(res.headers)))
+        assert app.state.intake.denied[-1] == {
+            "via": "upload", "doc_id": doc_id, "mode": "new_version", "http_status": 404,
+            "reason": reason, "actor_role": role.lower(), "trace_id": trace,
+        }
+    assert shapes == [shapes[0]] * len(requests)
+    assert len(app.state.intake.denied) == len(requests)
+    assert not app.state.intake.jobs and not app.state.intake.reserved
+
+
+def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
+    act_as(app, who("DEPT_MANAGER", "HR"))
+    fields = {key: value for key, value in FORM.items() if key != "doc_id"}
+    res = upload(app, "시험 문서", **fields)
+    assert res.status_code == 403
+    assert app.state.intake.denied == [{
+        "via": "upload", "doc_id": None, "mode": "new", "http_status": 403, "reason": "dept_forbidden",
+        "actor_role": "dept_manager", "trace_id": res.json()["error"]["trace_id"],
+    }]
+    assert not app.state.intake.jobs and not app.state.intake.reserved
 
 
 def test_admin_uploads_a_grade_new_version_when_own_or_extra_dept_is_allowed(app):

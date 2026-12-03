@@ -409,6 +409,15 @@ async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: 
     return res["VersionId"], digest.hexdigest()
 
 
+class _UploadDenied(ApiError):
+    """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
+
+    def __init__(self, status: int, code: str, message: str,
+                 reason: Literal["dept_forbidden", "grade_a_denied", "not_found"]):
+        super().__init__(status, code, message)
+        self.reason = reason
+
+
 def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: DocInfo | None) -> None:
     """409·404·403·422. 부서 관리자는 소관 부서가 자기 부서인 문서만(새 버전은 기존 문서와 새 머리말 둘 다).
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
@@ -419,11 +428,13 @@ def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: D
         if ctx.role != "ADMIN":
             sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
             if not existing or not sees & set(existing.allowed_depts):
-                raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
+                reason = "grade_a_denied" if existing and existing.security_level == "A" else "not_found"
+                raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
             if existing.dept_owner != ctx.dept_code:
-                raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
+                raise _UploadDenied(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.", "dept_forbidden")
         elif not existing or (existing.security_level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(existing.allowed_depts)):
-            raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
+            reason = "grade_a_denied" if existing else "not_found"
+            raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
         changed = []  # 관리자도. 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈
         if meta["dept_owner"] != existing.dept_owner:
             changed.append("DATA:DEPT_OWNER_CHANGED")
@@ -434,7 +445,7 @@ def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: D
             what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
             raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if ctx.role != "ADMIN" and meta["dept_owner"] != ctx.dept_code:
-        raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
+        raise _UploadDenied(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.", "dept_forbidden")
 
 
 async def _uploader(ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
@@ -446,17 +457,17 @@ async def _uploader(ctx: Annotated[AuthContext, Depends(require_active)]) -> Aut
 Uploader = Annotated[AuthContext, Depends(_uploader)]
 
 
-async def _deny(request: Request, ctx: AuthContext, e: ApiError, doc_id: str | None, mode: str | None) -> None:
-    """올리기의 권한 거부(403 · 문서에 대한 404)를 감사 `acl_denied` 에 남김(16차 2절 #1). 쓰지 못해도 응답은 그대로."""
-    await request.app.state.intake.acl_denied(ctx.user_id, {"doc_id": doc_id, "mode": mode, "code": e.code, "trace_id": trace_id(request)},
-                                              audit.client_ip(request), trace_id(request))
+async def _deny(request: Request, ctx: AuthContext, detail: dict[str, Any]) -> None:
+    """올리기 권한 거부를 감사에 남깁니다(16차 2절 #1)."""
+    tid = trace_id(request)
+    await request.app.state.intake.acl_denied(ctx.user_id, {**detail, "trace_id": tid}, audit.client_ip(request), tid)
 
 
 async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
     try:
         return await _uploader(ctx)
     except ApiError as e:
-        await _deny(request, ctx, e, None, None)
+        await _deny(request, ctx, {"doc_id": None, "mode": None, "code": e.code})
         raise
 
 
@@ -530,9 +541,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
     try:
         _check_access(ctx, mode, meta, existing)
-    except ApiError as e:
-        if e.http_status in (403, 404):
-            await _deny(request, ctx, e, meta["doc_id"], mode)
+    except _UploadDenied as e:
+        await _deny(request, ctx, {
+            "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
+            "http_status": e.http_status, "reason": e.reason, "actor_role": ctx.role.lower(),
+        })
         raise
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
