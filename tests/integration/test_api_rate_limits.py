@@ -310,11 +310,16 @@ def test_versioned_reload_is_shared_and_preserves_live_usage(tmp_path, monkeypat
                 assert (await reader.verify()).daily_reset == (await writer.verify()).daily_reset == "07:00"
                 blocked, _ = await reader.consume("search", user(), None)
                 assert blocked.retry_at == state["usage"]["search"]["day"][0]
-                path.write_text("rate: [invalid")
+                invalid = yaml.safe_dump(sample(5, enabled=False).model_dump(mode="json"))
+                invalid = invalid.replace("  enabled: false\n", "  enabled: false\n  enabled: true\n")
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(invalid)
+                temporary.replace(path)
                 async with asyncio.timeout(2):
                     while not any(getattr(r, "event", None) == "rate_limit.reload_failed" for r in caplog.records):
                         await asyncio.sleep(0.03)
                 assert await api.fetchval("SELECT version FROM api_rate.policy") == 4
+                assert (await reader.verify()).enabled
                 exemption = {"user_id": str(FIN), "purpose": "demo",
                              "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat()}
                 install(sample(5, burst=1, day=1, exemptions=[exemption]))
@@ -430,7 +435,7 @@ def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
 def test_lock_crosses_existing_windows_and_cleanup_rechecks_live_row():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_batch") as batch:
-            policy = sample(burst=1, day=1, timeout_ms=2000)
+            policy = sample(burst=1, day=1, timeout_ms=2000, policy_sync_timeout_ms=2500)
             limiter = rate.RateLimiter(api, KEY, policy.rate)
             await limiter.publish(policy)
             await limiter.consume("search", user(), None)
@@ -491,6 +496,16 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             # Admissions are charged even when the downstream service fails.
             monkeypatch.setattr(routes.search, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
+            api_tasks, pipeline_tasks = [], []
+
+            def track(tasks):
+                async def watch(limiter):
+                    tasks.append(asyncio.current_task())
+                    await rate.watch_policy(limiter)
+                return watch
+
+            monkeypatch.setattr(api_main, "watch_policy", track(api_tasks))
+            monkeypatch.setattr(pipeline_main, "watch_policy", track(pipeline_tasks))
             api = app_state(api_main.create_app(), None)
             pipe = app_state(pipeline_main.create_app(), None)
             async with api.router.lifespan_context(api):
@@ -508,5 +523,119 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
                         distinct = await second.post(SEARCH, json={"query": "test"}, headers=anon)
                         assert distinct.status_code == 503 and distinct.json()["error"]["message"] == "downstream fixture"
                         assert routes.search.search_documents.await_count == 2
+                    changed = sample(3, timeout_ms=700, burst=1, day=1)
+                    temporary = path.with_suffix(".tmp")
+                    temporary.write_text(yaml.safe_dump(changed.model_dump(mode="json")))
+                    temporary.replace(path)
+                    async with asyncio.timeout(4):
+                        while pipe.state.rate_limiter.timeout_ms != 700:
+                            await asyncio.sleep(0.05)
+                    assert api.state.rate_limiter.timeout_ms == 700
+                assert len(pipeline_tasks) == 1 and pipeline_tasks[0].cancelled()
+            assert len(api_tasks) == 1 and api_tasks[0].cancelled()
+
+    asyncio.run(run())
+
+
+
+class DelayedPool:
+    def __init__(self, pool, delay):
+        self.pool = pool
+        self.delay = delay
+        self.pending = 0
+
+    @asynccontextmanager
+    async def acquire(self):
+        self.pending += 1
+        try:
+            await asyncio.sleep(self.delay)
+            async with self.pool.acquire() as conn:
+                yield conn
+        finally:
+            self.pending -= 1
+
+
+@pytest.mark.parametrize("reader_role", ["rag_app", "rag_pipeline"])
+def test_budget_refresh_is_independent_of_successful_requests(reader_role, caplog):
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as publisher, role_pool(db, reader_role) as reader:
+            initial = sample(burst=1, day=1, timeout_ms=30, policy_sync_timeout_ms=700)
+            writer = rate.RateLimiter(publisher, KEY, initial.rate)
+            await writer.publish(initial)
+            consumer = rate.RateLimiter(DelayedPool(reader, 0.12), KEY, initial.rate)
+            with pytest.raises(TimeoutError):
+                await consumer.consume("search", user(), None)
+            assert consumer.timeout_ms == 30
+            assert await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
+
+            changed = sample(3, burst=1, day=1, timeout_ms=500, policy_sync_timeout_ms=700)
+            await writer.publish(changed)
+            task = asyncio.create_task(rate.watch_policy(consumer))
+            try:
+                async with asyncio.timeout(3):
+                    while consumer.timeout_ms != 500:
+                        await asyncio.sleep(0.02)
+                consumer._observe(initial.version, initial.rate)
+                assert consumer.timeout_ms == 500  # a late old read cannot roll back the budget
+                first, _ = await consumer.consume("search", user(), None)
+                second, _ = await consumer.consume("search", user(), None)
+                assert first.retry_after is None and second.retry_after > 0
+                assert await db.owner.fetchval(
+                    "SELECT (state->'usage'->'search'->'day'->>1)::int FROM api_rate.counter") == 1
+
+                consumer.pool.delay = 10  # a policy refresh must exit its pool acquisition before trying again
+                async with asyncio.timeout(3):
+                    while not any(getattr(r, "event", None) == "rate_limit.sync_failed" for r in caplog.records):
+                        await asyncio.sleep(0.02)
+                assert consumer.pool.pending == 0 and consumer.timeout_ms == 500
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled() and consumer.pool.pending == 0
+
+    asyncio.run(run())
+
+
+def test_alert_history_is_shared_across_policy_versions():
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
+            initial = sample(burst=1, day=1, alert_count=2, alert_cooldown_seconds=1, alert_window_seconds=1)
+            writer = rate.RateLimiter(api, KEY, initial.rate)
+            reader = rate.RateLimiter(pipe, KEY, initial.rate)
+            await writer.publish(initial)
+            assert (await writer.consume("search", user(), None))[0].retry_after is None
+            denials = [(await reader.consume("search", user(), None))[0] for _ in range(4)]
+            assert [decision.repeated_alert for decision in denials] == [False, True, False, False]
+            assert await api.fetchval("SELECT jsonb_array_length(state->'denials') FROM api_rate.counter") == 4
+            await asyncio.sleep(1.05)  # prior cooldown and observation window expire
+            await writer.publish(sample(3, burst=1, day=1, alert_count=5, alert_cooldown_seconds=1,
+                                        alert_window_seconds=300))
+            fifth, _ = await reader.consume("search", user(), None)
+            assert fifth.retry_after > 0 and fifth.repeated_alert
+
+    asyncio.run(run())
+
+
+
+def test_publish_replaces_legacy_policy_without_rewriting_existing_window_pairs():
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
+            initial = sample(1, burst=1, day=1)
+            writer = rate.RateLimiter(api, KEY, initial.rate)
+            reader = rate.RateLimiter(pipe, KEY, initial.rate)
+            await writer.publish(initial)
+            assert (await writer.consume("document", user(), None))[0].retry_after is None
+            before = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))
+            await db.owner.execute(
+                "UPDATE api_rate.policy SET settings = settings - ARRAY['policy_sync_timeout_ms',"
+                " 'alert_history_seconds', 'alert_history_max_events']::text[] WHERE singleton")
+
+            await writer.publish(sample(2, burst=1, day=1))
+            after_publish = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))
+            assert after_publish == before
+            blocked, _ = await reader.consume("document", user(), None)
+            assert blocked.retry_after > 0 and not blocked.daily_alert
+            persisted = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))
+            assert persisted["usage"]["document"] == before["usage"]["document"]
 
     asyncio.run(run())

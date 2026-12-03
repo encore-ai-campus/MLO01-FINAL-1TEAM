@@ -4,6 +4,7 @@
 로그인 판정은 인증 모듈(보안 담당)이 `dependency_overrides[get_auth_context]` 로 끼웁니다. 끼우지 않으면 늘 비로그인이라 401.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from rag_shared import logs
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
-from rag_shared.rate_limits import create_limiter
+from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.packs import active_pack
 
 
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
+    refresh = None
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
@@ -71,8 +73,13 @@ async def lifespan(app: FastAPI):
         if versioning != "Enabled":
             raise RuntimeError(f"원천 버킷 {cfg.raw_bucket} 의 버전 관리가 켜져 있지 않습니다(Status={versioning})")
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
+        if app.state.rate_limiter is not None:
+            refresh = asyncio.create_task(watch_policy(app.state.rate_limiter))
         yield
     finally:
+        if refresh is not None:
+            refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
         await pool.close()
 
 

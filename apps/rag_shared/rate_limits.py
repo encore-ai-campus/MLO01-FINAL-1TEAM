@@ -4,14 +4,12 @@ import hashlib
 import hmac
 import json
 import logging
-import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import lru_cache
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 import asyncpg
 from fastapi import Request
@@ -20,6 +18,7 @@ from yaml import YAMLError
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.rate_accounting import Decision, account, retention_deadline
 from rag_shared.limit_settings import (
     DEFAULT_PATH, Feature, LimitSettings, RatePolicy, rate_key, read_settings, settings_path, startup_settings,
 )
@@ -83,69 +82,6 @@ def identify(ctx: AuthContext, host: str | None) -> Subject:
     raise PolicyUnavailable("invalid authentication context or unavailable client address")
 
 
-def daily_end(now: datetime, policy: RatePolicy) -> datetime:
-    zone = ZoneInfo(policy.timezone)
-    local = now.astimezone(zone)
-    reset = datetime.combine(local.date(), policy.reset_time, zone)
-    if reset.timestamp() <= now.timestamp():
-        reset = datetime.combine(local.date() + timedelta(days=1), policy.reset_time, zone)
-    return reset
-
-
-def deadline_window(data: dict, field: str, now: float, end: float) -> list:
-    window = data.get(field)
-    if window is None or window[0] <= now:
-        window = data[field] = [end, 0]
-    return window
-
-
-@dataclass(frozen=True)
-class Decision:
-    retry_at: float | None = None
-    retry_after: int | None = None
-    daily_alert: bool = False
-    repeated_alert: bool = False
-
-
-def account(state: dict, feature: Feature, subject: Subject, policy: RatePolicy, now: datetime) -> Decision:
-    """Mutate locked state. A live window keeps its original deadline and usage."""
-    tick = now.timestamp()
-    quota = policy.limits[subject.profile][feature]
-    usage = state.setdefault("usage", {}).setdefault(feature, {})
-    minute_end = (math.floor(tick / policy.minute_seconds) + 1) * policy.minute_seconds
-    minute = deadline_window(usage, "minute", tick, minute_end)
-    day = deadline_window(usage, "day", tick, daily_end(now, policy).timestamp())
-    expired = [window[0] for window, limit in ((minute, quota.minute), (day, quota.day)) if window[1] >= limit]
-    if not expired:
-        minute[1] += 1
-        day[1] += 1
-
-    daily_alert = feature == "document" and day[1] >= quota.day and usage.get("day_alert_end") != day[0]
-    if daily_alert:
-        usage["day_alert_end"] = day[0]
-    if not expired:
-        return Decision(daily_alert=daily_alert)
-
-    horizon = tick - policy.alert_window_seconds
-    recent = [value for value in state.get("denials", []) if value >= horizon]
-    recent.append(tick)
-    state["denials"] = recent[-policy.alert_count:]
-    repeated = len(recent) >= policy.alert_count and tick >= state.get("alert_after", 0)
-    if repeated:
-        state["alert_after"] = tick + policy.alert_cooldown_seconds
-    retry_at = max(expired)
-    return Decision(retry_at, math.ceil(retry_at - tick), daily_alert, repeated)
-
-
-def retention_deadline(state: dict, policy: RatePolicy, now: datetime) -> datetime:
-    deadlines = [now.timestamp(), state.get("alert_after", 0)]
-    if denials := state.get("denials"):
-        deadlines.append(denials[-1] + policy.alert_window_seconds)
-    for usage in state["usage"].values():
-        deadlines.extend((usage["minute"][0], usage["day"][0]))
-    return datetime.fromtimestamp(max(deadlines), KST)
-
-
 @lru_cache(maxsize=16)
 def decode_policy(raw: str) -> RatePolicy:
     return RatePolicy.model_validate_json(raw)
@@ -161,6 +97,17 @@ class RateLimiter:
         self.key = key
         self.fingerprint = hashlib.sha256(key).hexdigest() if key else None
         self.timeout_ms = initial.timeout_ms
+        self.policy_sync_timeout_ms = initial.policy_sync_timeout_ms
+        self.reload_seconds = initial.reload_seconds
+        self._policy_version = 0
+
+    def _observe(self, version: int, policy: RatePolicy) -> None:
+        # An in-flight transaction may finish reading an older snapshot after a refresh.
+        if version >= self._policy_version:
+            self._policy_version = version
+            self.timeout_ms = policy.timeout_ms
+            self.policy_sync_timeout_ms = policy.policy_sync_timeout_ms
+            self.reload_seconds = policy.reload_seconds
 
     def _check_key(self, row, enabled: bool) -> None:
         if enabled and (not self.key or row["key_fingerprint"] != self.fingerprint):
@@ -171,7 +118,7 @@ class RateLimiter:
         policy = settings.rate
         digest = hashlib.sha256(json.dumps(settings.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
         payload = policy.model_dump_json()
-        async with asyncio.timeout(policy.timeout_ms / 1000):
+        async with asyncio.timeout(policy.policy_sync_timeout_ms / 1000):
             async with self.pool.acquire() as conn, conn.transaction():
                 await conn.execute(
                     "INSERT INTO api_rate.policy (singleton,version,digest,settings) VALUES (true,$1,$2,$3)"
@@ -188,7 +135,7 @@ class RateLimiter:
                     await conn.execute(
                         "UPDATE api_rate.policy SET version=$1,digest=$2,settings=$3,key_fingerprint=$4 WHERE singleton",
                         settings.version, digest, payload, fingerprint)
-        self.timeout_ms = policy.timeout_ms
+        self._observe(settings.version, policy)
 
     async def _read(self, conn) -> tuple[RatePolicy, asyncpg.Record]:
         row = await conn.fetchrow(READ_POLICY)
@@ -198,12 +145,12 @@ class RateLimiter:
         return policy, row
 
     async def verify(self) -> RatePolicy:
-        async with asyncio.timeout(self.timeout_ms / 1000):
+        async with asyncio.timeout(self.policy_sync_timeout_ms / 1000):
             async with self.pool.acquire() as conn:
                 policy, row = await self._read(conn)
                 self._check_key(row, policy.enabled)
-                self.timeout_ms = policy.timeout_ms
-                return policy
+        self._observe(row["version"], policy)
+        return policy
 
     async def check_invalid_upload_context(self, ctx: AuthContext) -> None:
         if ctx.principal_type == "user" and user_profile(ctx) is None:
@@ -217,7 +164,7 @@ class RateLimiter:
         async with asyncio.timeout_at(started + self.timeout_ms / 1000) as budget:
             async with self.pool.acquire() as conn, conn.transaction():
                 policy, row = await self._read(conn)
-                self.timeout_ms = policy.timeout_ms
+                self._observe(row["version"], policy)
                 budget.reschedule(started + policy.timeout_ms / 1000)
                 if loop.time() >= budget.when():
                     raise TimeoutError("rate-limit budget elapsed")
@@ -234,7 +181,7 @@ class RateLimiter:
                 key = hmac.digest(self.key, f"{subject.kind}:{subject.identifier}".encode(), "sha256").hex()
                 state = json.loads(await conn.fetchval(LOCK_COUNTER, key))
                 now = await conn.fetchval("SELECT clock_timestamp()")  # after locking this subject
-                decision = account(state, feature, subject, policy, now)
+                decision = account(state, feature, subject.profile, policy, now)
                 await conn.execute(WRITE_COUNTER, key, json.dumps(state), now, retention_deadline(state, policy, now))
                 return decision, subject
 
@@ -248,7 +195,7 @@ async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
     path = settings_path()
     limiter = RateLimiter(pool, rate_key(), initial.rate)
     if path == DEFAULT_PATH and not initial.rate.enabled:
-        async with asyncio.timeout(initial.rate.timeout_ms / 1000):
+        async with asyncio.timeout(initial.rate.policy_sync_timeout_ms / 1000):
             table = await pool.fetchval("SELECT to_regclass('api_rate.policy')")
         if table is None:
             return None  # bundled disabled installation before the D1 migration
@@ -259,6 +206,17 @@ async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
             log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
     await limiter.verify()
     return limiter
+
+
+async def watch_policy(limiter: RateLimiter) -> None:
+    """Refresh the admission budget independently of requests and never retry a charge."""
+    while True:
+        await asyncio.sleep(limiter.reload_seconds)
+        try:
+            await limiter.verify()
+        except STORE_FAILURES as exc:
+            log.warning("공용 호출 한도 설정 확인 실패",
+                        extra={"event": "rate_limit.sync_failed", "code": type(exc).__name__})
 
 
 async def watch_settings(limiter: RateLimiter, path: Path, initial: LimitSettings) -> None:

@@ -9,12 +9,13 @@ from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings, read_settings
 from rag_shared.logs import JsonFormatter
-from rag_shared.rate_limits import PolicyUnavailable, Subject, account, daily_end, identify, retention_deadline
+from rag_shared.rate_accounting import account, daily_end, retention_deadline
+from rag_shared.rate_limits import PolicyUnavailable, identify
 
 SETTINGS = read_settings(DEFAULT_PATH)
 POLICY = SETTINGS.rate
-FIN = Subject("user", "employee", "test")
-MANAGER = Subject("user", "manager", "test")
+FIN = "employee"
+MANAGER = "manager"
 BEFORE_RESET = datetime(2026, 12, 3, 5, 59, 59, tzinfo=KST)
 
 
@@ -105,12 +106,38 @@ def test_repeated_denials_combine_features_and_respect_cooldown():
     {"timezone": "Invalid/Zone"}, {"daily_reset": "6am"}, {"minute_seconds": 0},
     {"exemptions": [{"user_id": str(UUID(int=1)), "purpose": "demo"}]},
     {"features": {"search": True}}, {"alert_count": False},
+    {"policy_sync_timeout_ms": 100}, {"alert_history_seconds": 200}, {"alert_history_max_events": 4},
 ])
 def test_invalid_rate_policy_rejected(change):
     data = SETTINGS.model_dump(mode="json")
     data["rate"].update(change)
     with pytest.raises(ValidationError):
         LimitSettings.model_validate(data)
+
+
+def test_history_survives_threshold_increase_after_cooldown():
+    now = BEFORE_RESET.replace(hour=12, minute=0, second=0)
+    policy = POLICY.model_copy(update={"alert_count": 2, "alert_cooldown_seconds": 3})
+    state = {"usage": {"search": {"minute": [now.timestamp() + 60, 400], "day": [now.timestamp() + 3600, 2000]}}}
+    alerts = [account(state, "search", FIN, policy, now + timedelta(seconds=n)).repeated_alert for n in range(4)]
+    assert alerts == [False, True, False, False]
+    assert len(state["denials"]) == 4
+    larger = policy.model_copy(update={"alert_count": 5})
+    assert account(state, "search", FIN, larger, now + timedelta(seconds=4)).repeated_alert
+
+
+def test_history_survives_observation_expansion_and_obeys_both_storage_bounds():
+    now = BEFORE_RESET.replace(hour=12, minute=0, second=0)
+    tick = now.timestamp()
+    policy = POLICY.model_copy(update={"alert_count": 3, "alert_window_seconds": 1, "alert_history_seconds": 10,
+                                       "alert_history_max_events": 4})
+    state = {"usage": {"search": {"minute": [tick + 60, 400], "day": [tick + 60, 2000]}}}
+    for seconds in (0, 2, 4, 6, 8):
+        assert not account(state, "search", FIN, policy, now + timedelta(seconds=seconds)).repeated_alert
+    assert state["denials"] == [tick + 2, tick + 4, tick + 6, tick + 8]
+    larger = policy.model_copy(update={"alert_window_seconds": 10})
+    assert account(state, "search", FIN, larger, now + timedelta(seconds=15)).repeated_alert
+    assert state["denials"] == [tick + 6, tick + 8, tick + 15]
 
 
 def test_json_logging_serializes_public_diagnostics_only():

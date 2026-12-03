@@ -28,7 +28,7 @@ from rag_shared import logs
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
-from rag_shared.rate_limits import create_limiter, watch_settings
+from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
@@ -96,6 +96,7 @@ async def lifespan(app: FastAPI):
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=True)
         if app.state.rate_limiter is not None:
+            refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
