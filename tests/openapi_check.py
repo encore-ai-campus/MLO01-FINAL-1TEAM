@@ -76,8 +76,8 @@ def sse_items(text: str) -> list[dict]:
     return items
 
 
-def problems(spec: dict, method: str, path: str, status: int, content_type: str, body: bytes) -> list[str]:
-    """응답 하나가 문서와 어긋나는 곳들. 명세 목록에 없는 경로면 빈 목록."""
+def problems(spec: dict, method: str, path: str, status: int, content_type: str, body: bytes, headers=()) -> list[str]:
+    """응답 하나가 문서와 어긋나는 곳들. 명세 목록에 없는 경로면 빈 목록. `headers` 는 응답 머리글 이름들(문서의 headers 가 다 있는지)."""
     op = _operation(spec, method, path)
     if op is None:
         return []
@@ -89,6 +89,8 @@ def problems(spec: dict, method: str, path: str, status: int, content_type: str,
         return [f"{method} {path} {status}: 본문 종류 {media} 가 문서({sorted(doc.get('content', {}))})와 다름"]
     content = doc["content"][media]
     where = f"{method} {path} {status}"
+    if missing := [h for h in doc.get("headers", {}) if h.lower() not in {n.lower() for n in headers}]:
+        return [f"{where}: 문서의 머리글 {missing} 가 응답에 없음"]
     if media == "application/json":
         return [f"{where} {e}" for e in errors(content["schema"], json.loads(body), spec)]
     if media == "text/event-stream":
@@ -106,5 +108,5 @@ def check(app, response) -> None:
     """httpx 응답을 그 앱의 OpenAPI 로 검사해 어긋나면 AssertionError."""
     req = response.request
     found = problems(app.openapi(), req.method, req.url.path, response.status_code, response.headers.get("content-type", ""),
-                     response.content)
+                     response.content, response.headers.keys())
     assert not found, "\n".join(found)

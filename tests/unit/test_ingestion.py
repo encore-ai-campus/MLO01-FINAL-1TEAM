@@ -331,10 +331,12 @@ def add_job(app, uploader=1, status="accepted") -> Job:
     return job
 
 
-def test_status_shows_only_contract_fields(app):
-    job = add_job(app)
+@pytest.mark.parametrize("status", ["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"])
+def test_status_shows_only_contract_fields(app, status):
+    """진행 상태 7가지(약속서 03E 4절)가 모두 응답 모델(JobView)을 지나 200 으로 나감(값 목록 밖이면 500)."""
+    job = add_job(app, status=status)
     body = request(app, "GET", f"{URL}/{job.job_id}").json()
-    assert body["status"] == "accepted" and body["job_id"] == job.job_id
+    assert body["status"] == status and body["job_id"] == job.job_id
     assert not {"uploader", "object_uri", "object_version", "sha256", "intake_id"} & set(body)
 
 
