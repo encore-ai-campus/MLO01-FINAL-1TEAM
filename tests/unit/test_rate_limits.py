@@ -157,6 +157,36 @@ def test_history_survives_observation_expansion_and_obeys_both_storage_bounds():
     assert state["denials"] == [tick + 6, tick + 8, tick + 15]
 
 
+def test_admission_prunes_expired_history_before_policy_expands():
+    now = BEFORE_RESET.replace(hour=12, minute=0, second=0)
+    quota = POLICY.limits["employee"]["search"].model_copy(update={"minute": 1})
+    policy = POLICY.model_copy(update={"limits": {"employee": {"search": quota}}, "alert_count": 2,
+                                       "alert_history_seconds": 60, "alert_window_seconds": 60})
+    state = {}
+    assert account(state, "search", FIN, policy, now).retry_after is None
+    assert account(state, "search", FIN, policy, now).retry_after == 60
+    assert account(state, "search", FIN, policy, now + timedelta(seconds=61)).retry_after is None
+    assert not state["denials"]
+
+    expanded = policy.model_copy(update={"alert_history_seconds": 120, "alert_window_seconds": 120})
+    blocked = account(state, "search", FIN, expanded, now + timedelta(seconds=80))
+    assert blocked.retry_after == 40 and not blocked.repeated_alert
+
+
+def test_admission_preserves_only_latest_valid_denials_without_adding_one():
+    now = BEFORE_RESET.replace(hour=12, minute=0, second=0)
+    tick = now.timestamp()
+    state = {"denials": [tick - 61, tick - 60, tick - 59, tick - 58]}
+    policy = POLICY.model_copy(update={"alert_history_seconds": 60, "alert_window_seconds": 60,
+                                       "alert_history_max_events": 2, "alert_count": 2})
+    assert account(state, "search", FIN, policy, now).retry_after is None
+    assert state["denials"] == [tick - 59, tick - 58]
+    larger = policy.model_copy(update={"alert_history_max_events": 3, "alert_count": 3})
+    quota = larger.limits[FIN]["search"].model_copy(update={"minute": 1})
+    larger = larger.model_copy(update={"limits": {FIN: {"search": quota}}})
+    assert account(state, "search", FIN, larger, now + timedelta(seconds=1)).repeated_alert
+
+
 def test_json_logging_serializes_public_diagnostics_only():
     record = logging.LogRecord("test", logging.WARNING, __file__, 1, "limited", (), None)
     record.event, record.trace_id = "rate_limit.blocked", "doc-test"

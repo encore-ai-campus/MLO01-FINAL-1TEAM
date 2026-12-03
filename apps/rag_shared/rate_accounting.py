@@ -39,13 +39,7 @@ def daily_end(now: datetime, policy: RatePolicy) -> datetime:
     return reset
 
 
-def record_denial(state: dict, policy: RatePolicy, now: float) -> bool:
-    keep_since = now - policy.alert_history_seconds
-    history = [value for value in state.get("denials", []) if value >= keep_since]
-    history.append(now)
-    history = history[-policy.alert_history_max_events:]
-    state["denials"] = history
-
+def repeated_denial_alert(state: dict, policy: RatePolicy, now: float, history: list[float]) -> bool:
     window_start = now - policy.alert_window_seconds
     if len(history) < policy.alert_count or history[-policy.alert_count] < window_start or now < state.get("alert_after", 0):
         return False
@@ -67,6 +61,14 @@ def account(state: dict, feature: Feature, profile: str, policy: RatePolicy, now
         day.count += 1
     usage.update(minute=minute.as_pair(), day=day.as_pair())
 
+    history = state.get("denials", [])
+    if blocked_until:
+        history = [*history, tick]
+    if history:
+        keep_since = tick - policy.alert_history_seconds
+        history = [value for value in history if value >= keep_since][-policy.alert_history_max_events:]
+        state["denials"] = history
+
     daily_alert = feature == "document" and day.count >= quota.day and usage.get("day_alert_end") != day.end
     if daily_alert:
         usage["day_alert_end"] = day.end
@@ -74,7 +76,7 @@ def account(state: dict, feature: Feature, profile: str, policy: RatePolicy, now
         return Decision(daily_alert=daily_alert)
 
     retry_at = max(blocked_until)
-    repeated = record_denial(state, policy, tick)
+    repeated = repeated_denial_alert(state, policy, tick, history)
     return Decision(retry_at, math.ceil(retry_at - tick), daily_alert, repeated)
 
 
