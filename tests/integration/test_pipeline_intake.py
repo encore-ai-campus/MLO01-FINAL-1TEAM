@@ -6,10 +6,12 @@ import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
+import asyncpg
 import httpx
 import pytest
 from openapi_check import check
 
+from rag_pipeline import ingestion
 from rag_pipeline.ingestion import Job, PgIntake, pg_lookup
 from rag_pipeline.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -80,6 +82,7 @@ def test_intake_and_pending_are_rolled_back_when_doc_upload_fails(with_pool):
     async def go(pool):
         uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
         j = job(uploader, "IT-FIN-902")
+        j.warnings = ["WARN:UNKNOWN_KEY:redacted"]
         await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
         try:
             await intake.record_intake(j, source_type="official_policy", detail={}, ip="x" * 65)
@@ -99,7 +102,11 @@ def test_status_of_a_done_job_follows_version_state_and_other_outcomes(with_pool
         uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
         v = await pool.fetchrow("SELECT version_id, version_status FROM document_version LIMIT 1")
         j = job(uploader, "IT-FIN-903")
+        j.warnings = ["WARN:UNKNOWN_KEY:redacted"]
         await accepted(intake, j)
+        assert (await intake.get(j.job_id)).warnings == j.warnings
+        await pool.execute("UPDATE pipeline_job SET job_status = 'processing' WHERE job_id = $1", uuid.UUID(j.job_id))
+        assert (await intake.get(j.job_id)).warnings == j.warnings
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute("INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, version_id)"
                                " VALUES ($1, 'ingest', $2, $3, 'done', $4)", uuid.UUID(j.job_id), uuid.UUID(j.intake_id), j.doc_id,
@@ -110,15 +117,22 @@ def test_status_of_a_done_job_follows_version_state_and_other_outcomes(with_pool
             await pool.execute("UPDATE document_version SET version_status = $2 WHERE version_id = $1", v["version_id"], state)
             got = await intake.get(j.job_id)
             out[state] = got.status
+            assert got.warnings == j.warnings
         await pool.execute("UPDATE document_version SET version_status = $2 WHERE version_id = $1", v["version_id"], v["version_status"])
         s = job(uploader, "IT-FIN-905")
+        s.warnings = ["WARN:PII_IN_REASON:phone_number"]
         await accepted(intake, s)
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute("INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code)"
                                " VALUES ($1, 'ingest', $2, $3, 'skipped', 'SKIP:SUPERSEDED')", uuid.UUID(s.job_id), uuid.UUID(s.intake_id),
                                s.doc_id)
             await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(s.job_id))
-        out["skipped"] = ((await intake.get(s.job_id)).status, (await intake.get(s.job_id)).errors)
+        skipped = await intake.get(s.job_id)
+        assert skipped.warnings == s.warnings
+        out["skipped"] = (skipped.status, skipped.errors)
+        await pool.execute("UPDATE pipeline_job_result SET outcome = 'failed' WHERE job_id = $1", uuid.UUID(s.job_id))
+        failed = await intake.get(s.job_id)
+        assert failed.status == "failed" and failed.warnings == s.warnings
         return out, got
     out, got = with_pool(go)
     assert out == {"pending_review": "pending_review", "rejected": "rejected", "archived": "published", "active": "published",
@@ -139,19 +153,66 @@ def test_abandon_leaves_an_abandoned_result_and_no_job(with_pool):
     r, left, got = with_pool(go)
     assert (r["outcome"], r["result_code"], r["doc_lineage_key"], r["intake_id"], r["trace_id"]) == (
         "abandoned", "OPS:RAW_PUT_FAILED", "IT-FIN-906", None, "adm-9")
-    assert left == 0 and (got.status, got.errors, got.uploader) == ("failed", ["OPS:RAW_PUT_FAILED"], None)
+    assert left == 0 and (got.status, got.errors, got.uploader, got.warnings) == ("failed", ["OPS:RAW_PUT_FAILED"], None, [])
 
 
-def test_record_intake_treats_lost_commit_reply_as_done(with_pool):
-    """앞 시도가 커밋됐는데 응답을 잃은 경우: 같은 intake_id 로 다시 쓰면 유일 제약에 걸리지만 이미 있으므로 성공."""
+@pytest.mark.parametrize("case, expected_calls, stored, http_status", [
+    ("before_commit", 2, True, None),
+    ("lost_reply", 2, True, None),
+    ("exhausted", 4, False, 503),
+    ("last_reply_lost", 4, True, 503),
+])
+def test_record_intake_retries_the_same_warnings(with_pool, monkeypatch, case, expected_calls, stored, http_status):
+    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+
     async def go(pool):
-        uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
-        j = job(uploader, "IT-FIN-904")
-        await accepted(intake, j)
-        await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id}, ip=None)
-        return (await pool.fetchval("SELECT count(*) FROM document_intake WHERE intake_id = $1", uuid.UUID(j.intake_id)),
-                await pool.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'intake_id' = $1", j.intake_id))
-    assert with_pool(go) == (1, 1)
+        uploader = await pool.fetchval(FIN)
+        intake = PgIntake(pool)
+        j = job(uploader, f"IT-FIN-D2-{case}")
+        warnings = ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number"]
+        j.warnings = warnings.copy()
+        await intake.reserve(j.job_id, j.doc_id, uploader=uploader, new_doc=True, trace_id="adm-1")
+        record = intake._record
+        audit_record = ingestion.audit.record
+        calls = []
+
+        async def audit_with_failure(*args):
+            if case == "before_commit" and len(calls) == 1:
+                raise asyncpg.SerializationError("합성 일시 오류")
+            await audit_record(*args)
+
+        monkeypatch.setattr(ingestion.audit, "record", audit_with_failure)
+
+        async def record_with_failure(job, *args):
+            calls.append((job.intake_id, job.warnings.copy()))
+            attempt = len(calls)
+            if case == "exhausted" or (case == "last_reply_lost" and attempt < 4):
+                raise asyncpg.SerializationError("합성 일시 오류")
+            await record(job, *args)
+            if (case == "lost_reply" and attempt == 1) or case == "last_reply_lost":
+                raise ConnectionResetError("합성 커밋 응답 유실")
+
+        monkeypatch.setattr(intake, "_record", record_with_failure)
+        try:
+            await intake.record_intake(j, source_type="official_policy",
+                                       detail={"intake_id": j.intake_id, "warnings": len(warnings)}, ip=None)
+        except ApiError as exc:
+            assert exc.http_status == http_status == 503 and exc.code == "SERVICE_UNAVAILABLE"
+        else:
+            assert http_status is None
+
+        assert calls == [(j.intake_id, warnings)] * expected_calls
+        assert await pool.fetchval("SELECT warnings FROM document_intake WHERE intake_id = $1", uuid.UUID(j.intake_id)) == (
+            warnings if stored else None)
+        assert await pool.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'intake_id' = $1", j.intake_id) == int(stored)
+        view = await intake.get(j.job_id)
+        if stored:
+            assert view.status == "accepted" and view.warnings == warnings
+        else:
+            assert view is None
+            assert await pool.fetchval("SELECT job_status FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id)) == "reserved"
+
+    with_pool(go)
 
 
 def test_concurrent_new_documents_with_the_same_id_take_one_reservation(with_pool):

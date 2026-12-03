@@ -123,6 +123,16 @@ def test_unreachable_422_is_not_documented_for_status_and_events():
         assert "422" not in PIPELINE["paths"][path]["get"]["responses"]
 
 
+def test_upload_and_status_document_the_same_warning_array_type():
+    models = PIPELINE["components"]["schemas"]
+    for name in ("Accepted", "JobView"):
+        schema = models[name]
+        assert "warnings" in schema["required"]
+        warnings = schema["properties"]["warnings"]
+        assert (warnings["type"], warnings["items"]["type"]) == ("array", "string")
+    assert "WARN:UNKNOWN_KEY:redacted" in models["Accepted"]["properties"]["warnings"]["description"]
+
+
 def test_headers_are_documented():
     """401 의 WWW-Authenticate(RFC 9110), SSE 의 Cache-Control · X-Accel-Buffering(약속서 03E 4.2). 실제 응답은 검사기가 봄."""
     for spec in (API, PIPELINE):

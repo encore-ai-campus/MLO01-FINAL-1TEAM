@@ -402,6 +402,8 @@ def test_status_of_someone_elses_job_is_404(app):
 
 def test_events_send_each_change_and_close_on_final(app, monkeypatch):
     job = add_job(app)
+    job.warnings = ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number"]
+    initial = request(app, "GET", f"{URL}/{job.job_id}").json()
     monkeypatch.setattr(ingestion, "POLL_S", 0)
     real_get, calls = app.state.intake.get, []
 
@@ -415,6 +417,8 @@ def test_events_send_each_change_and_close_on_final(app, monkeypatch):
     assert res.headers["x-accel-buffering"] == "no"  # 웹 앞단(nginx)이 모아 보내지 않게
     events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
     assert [e["status"] for e in events] == ["accepted", "processing", "published"]
+    assert events[0] == initial
+    assert all(e["warnings"] == job.warnings for e in events)
     assert res.text.count("event: status") == 3
 
 

@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
 from rag_shared import audit
@@ -115,7 +115,7 @@ class Accepted(BaseModel):
     doc_id: str
     status_url: str
     events_url: str
-    warnings: list[str]
+    warnings: list[str] = Field(description="접수 시 확정한 경고 코드. 모르는 머리말 키는 WARN:UNKNOWN_KEY:redacted로 표시합니다.")
     trace_id: str
 
 
@@ -128,7 +128,7 @@ class JobView(BaseModel):
     version_id: str | None
     queue_position: int | None
     errors: list[str]
-    warnings: list[str]
+    warnings: list[str] = Field(description="접수 원장에 저장된 경고 코드. 저장된 경고가 없으면 빈 배열입니다.")
     accepted_at: str
     finished_at: str | None
     trace_id: str | None
@@ -197,7 +197,7 @@ WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id,
+       i.file_hash, i.intake_id, i.warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
        END AS ahead
@@ -206,7 +206,7 @@ WHERE j.job_id = $1"""
 
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
-       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
+       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at, i.warnings,
        v.doc_version, v.version_status
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
@@ -273,9 +273,10 @@ class PgIntake:
         async with self.pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
-                " object_version_id, file_hash, uploaded_by, trace_id) VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9)",
+                " object_version_id, file_hash, uploaded_by, trace_id, warnings)"
+                " VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, uuid.UUID(job.uploader), job.trace_id)
+                job.sha256, uuid.UUID(job.uploader), job.trace_id, job.warnings)
             done = await conn.execute("UPDATE pipeline_job SET job_status = 'pending', intake_id = $2"
                                       " WHERE job_id = $1 AND job_status = 'reserved'", uuid.UUID(job.job_id), uuid.UUID(job.intake_id))
             if done != "UPDATE 1":  # 대조가 이미 포기함(10분 넘게 걸림). 되돌리고 500
@@ -297,7 +298,7 @@ class PgIntake:
                 return None
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
-                       queue_position=row["ahead"], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
+                       queue_position=row["ahead"], warnings=row["warnings"] or [], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
         row = await self.pool.fetchrow(RESULT_SQL, jid)
         if not row:
             return None  # 없거나 90일 보관이 지남
@@ -538,6 +539,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         where = "머리말 글 값" if pii_block else "업로드 사유"
         raise ApiError(400, "VALIDATION_FAILED", f"{where}에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
                        {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
+    # 접수 원장에는 업로드 파일에서 읽은 키 이름을 남기지 않습니다.
+    warnings = ["WARN:UNKNOWN_KEY:redacted" if code.startswith("WARN:UNKNOWN_KEY:") else code for code in warnings]
     warnings = [*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)]
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
@@ -612,7 +615,7 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
 
 
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
-    200: {"description": "상태가 바뀔 때마다 `event: status` 와 진행 상태 조회(4.1)와 같은 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
+    200: {"description": "상태가 바뀔 때마다 `event: status` 와 접수 경고를 포함한 진행 상태 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
           "content": {"text/event-stream": {"itemSchema": SSE_ITEM}},
           "headers": {"Cache-Control": {"description": "no-cache", "schema": _TEXT},  # 웹 앞단(nginx)이 모아 보내지 않게(4.2)
                       "X-Accel-Buffering": {"description": "no", "schema": _TEXT}}},
