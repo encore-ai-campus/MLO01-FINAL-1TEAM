@@ -95,11 +95,11 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
     api(run)
 
 
-def test_embedding_failure_is_200_degraded(api):
+def test_embedding_failure_is_200_is_fallback(api):
     async def run(client, conn):
         r = await search(client, "fin@company.com", query="출장비 정산 기준")
         body = r.json()
-        assert r.status_code == 200 and body["status"] == {"complete": True, "degraded": True,
+        assert r.status_code == 200 and body["status"] == {"complete": True, "is_fallback": True,
                                                            "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
         assert body["documents"]  # 키워드 채널만으로 찾음
     api(run, embedder=FakeEmbedder(fail=ConnectionError("임베딩 서버 없음")))
@@ -111,5 +111,5 @@ def test_term_card_and_concepts_from_test_dictionary(api):
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
-        assert body["status"]["degraded"] is False
+        assert body["status"]["is_fallback"] is False
     api(run)

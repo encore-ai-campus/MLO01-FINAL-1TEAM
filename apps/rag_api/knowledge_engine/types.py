@@ -19,7 +19,7 @@ class RetrievalQuery:
 class DocMeta:
     doc_id: str
     title: str
-    version_tag: str
+    doc_version: str
     doc_type: str
     source_tier: int
     dept_owner: str
@@ -72,7 +72,7 @@ class Trace:
 
 @dataclass(frozen=True)
 class Status:
-    degraded: bool = False
+    is_fallback: bool = False
     reason_codes: tuple[str, ...] = ()
 
 
@@ -83,7 +83,7 @@ class RetrievalResult:
     trace: Trace
     status: Status
     # 벡터 채널 1위 청크의 코사인(근거 부족 판정, qa.md §2). 합친 결과 밖으로 밀려도 남도록 따로 둠.
-    # 벡터 채널을 안 돌았거나(degraded) 후보가 없으면 None. 점수 원값이라 응답에 내지 않습니다(설계 §2.2)
+    # 벡터 채널을 안 돌았거나(is_fallback) 후보가 없으면 None. 점수 원값이라 응답에 내지 않습니다(설계 §2.2)
     vector_top1_cosine: float | None = None
 
 

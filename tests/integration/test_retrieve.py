@@ -12,7 +12,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.tokenize import tokenize_ko
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)  # 현행 판 조건의 오늘(시험 문서는 종료일이 없어 어느 날이든 같음)
@@ -80,7 +80,7 @@ def test_no_chunk_outside_acl(with_pool, who, include_benchmark):
     # 벡터: 상한이 커서 볼 수 있는 현행 청크 전부, 그 밖은 0건
     assert {r["chunk_id"] for r in vec} == set(allowed)
     assert {c.chunk_id for c in res.chunks} <= set(allowed) and res.chunks
-    assert not res.status.degraded
+    assert not res.status.is_fallback
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
@@ -163,7 +163,7 @@ def test_embedding_failure_degrades_to_keyword(with_pool):
         return await eng.retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
 
     res = with_pool(run)
-    assert res.status.degraded and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
+    assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
     assert res.chunks and all(c.cosine is None and c.bm25 is not None for c in res.chunks)
     assert {c.doc.doc_id for c in res.chunks} <= VISIBLE["hr"]
 

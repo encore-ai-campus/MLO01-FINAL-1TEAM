@@ -14,7 +14,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 CONCEPTS = (
     Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base"),
@@ -150,7 +150,7 @@ def test_retrieve_hybrid(monkeypatch):
     assert where.text.endswith(" AND d.dept_owner = ANY($?::text[]) AND d.doc_type = ANY($?::text[])")
     assert where.args[-2:] == (["FIN"], ["official_policy"])
     assert ch.calls["vector"][0] == where  # 두 채널이 같은 조건
-    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.degraded
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback
     assert [c.concept_id for c in res.matched_concepts] == ["CON-XX-901"]
     assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.dict_version) == (1, 1, "v1.0")
     assert "representative" not in ch.calls  # 확장 꺼짐
@@ -161,10 +161,10 @@ def test_retrieve_hybrid(monkeypatch):
     (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError: EMBED_TIMEOUT_S 0.05초 초과"),
     (Embedder(), cfg(vector_channel_enabled=False), None),
 ])
-def test_retrieve_degraded(monkeypatch, caplog, embedder, config, msg):
+def test_retrieve_is_fallback(monkeypatch, caplog, embedder, config, msg):
     ch = FakeChannels(monkeypatch, [row("A", bm25=1.0)], [row("B", distance=0.2)])
     res = run(KnowledgeEngine(None, embedder, config), RetrievalQuery("지결 기한"))
-    assert res.status.degraded and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
+    assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
     assert "vector" not in ch.calls and [c.chunk_id for c in res.chunks] == ["A"]
     if not config.vector_channel_enabled:
         assert embedder.texts == []

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rag_api.shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
+from rag_shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
 
 SRC = """---
 doc_id: IT-FIN-008
@@ -45,6 +45,16 @@ def test_parse_source_edge_values_follow_the_script_not_yaml():
     assert meta["e"] == 12 and meta["f"] == "x" and meta["g"] == "x#y"
 
 
+def test_ascii_digits_are_integers_whatever_the_length_and_other_digits_stay_text():
+    """`isdigit` 은 "²"·아랍 숫자도 참이라 `int` 가 ValueError 였음. ASCII 숫자만 정수로 읽되 9자리와 10자리를 가르지 않음(정제 스크립트와 같은 읽기).
+    정수 변환 상한(4,300자리)을 넘는 숫자만 ValueError(읽기 오류)."""
+    meta, _ = parse_source("---\na: 2\nb: ²\nc: ١\nd: 123456789\ne: 1234567890\nf: " + "9" * 4300 + "\n---\n본문")
+    assert meta["a"] == 2 and meta["d"] == 123456789 and meta["e"] == 1234567890 and meta["f"] == int("9" * 4300)
+    assert meta["b"] == "²" and meta["c"] == "١"
+    with pytest.raises(ValueError):
+        parse_source("---\na: " + "9" * 5000 + "\n---\n본문")
+
+
 def test_content_hash_formula_and_what_it_ignores():
     meta, body = parse_source(SRC)
     h = content_hash(meta, body)
@@ -53,7 +63,7 @@ def test_content_hash_formula_and_what_it_ignores():
     assert h == hashlib.sha256((json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                                 + "\n---\n" + body).encode()).hexdigest()
     assert content_hash({**meta, "allowed_depts": ["PLN", "FIN", "HR"]}, body) == h  # 목록 순서
-    assert content_hash({**meta, "version_tag": "v9.9", "confidence_score": 0.1, "empty": "x"}, body) == h  # 해시 키가 아님
+    assert content_hash({**meta, "doc_version": "v9.9", "version_tag": "v9.9", "confidence_score": 0.1, "empty": "x"}, body) == h  # 해시 키가 아님
     assert content_hash({**meta, "required_form_id": "STD-FIN-001"}, body) != h  # 17번째 키
     assert content_hash(meta, body + " ") != h
     assert len(HASH_META_KEYS) == 17
@@ -93,3 +103,12 @@ def test_render_header_round_trips_through_split_header():
                           "confidence_score", "review_reason"]  # 5.1 의 키·순서 고정
     assert {k: head[k] for k in meta if k in head} == {k: v for k, v in meta.items() if k != "not_a_header_key"}
     assert head["doc_type"] is None and body == "# 제목\n본문"
+
+
+def test_parse_source_turns_old_version_key_into_doc_version_once():
+    """COMPAT(version_tag): 입구에서 옛 키를 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신 ②). 호환을 지울 때 이 시험도 지움."""
+    old, _ = parse_source(SRC)  # 옛 키만
+    new, _ = parse_source(SRC.replace("version_tag: v1.2", "doc_version: v1.2"))
+    assert old == new and old["doc_version"] == "v1.2" and "version_tag" not in old
+    both, _ = parse_source(SRC.replace("version_tag: v1.2", "doc_version: v2.0\nversion_tag: v1.2"))
+    assert both["doc_version"] == "v2.0"  # 둘 다 있으면 새 키

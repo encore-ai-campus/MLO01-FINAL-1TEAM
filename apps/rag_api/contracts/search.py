@@ -33,7 +33,7 @@ class DocumentHit(BaseModel):
     doc_type: str
     source_tier: int
     version_id: UUID
-    version_tag: str
+    doc_version: str
     effective_from: date
     version_badge: Literal["scheduled", "unverified"] | None
     snippets: list[Snippet]
