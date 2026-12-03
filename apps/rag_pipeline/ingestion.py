@@ -430,8 +430,9 @@ def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: D
         level = meta.get("security_level")  # 적지 않은 등급은 문서 값을 이어받음(워커가 문서 값으로 씀)
         if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (level not in (None, "") and str(level) != existing.security_level):
             changed.append("DATA:ACL_CHANGED")
-        if changed:
-            raise _invalid(changed, "소관 부서 · 열람 값을 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
+        if changed:  # 소관 부서만이면 전과 같은 문구
+            what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
+            raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if ctx.role != "ADMIN" and meta["dept_owner"] != ctx.dept_code:
         raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
 

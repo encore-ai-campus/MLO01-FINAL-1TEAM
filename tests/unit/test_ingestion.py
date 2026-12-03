@@ -274,8 +274,9 @@ def test_access(app, ctx, kw, status):
     act_as(app, ctx)
     res = upload(app, **kw)
     assert res.status_code == status, res.text
-    if status == 422:
+    if status == 422:  # 문구는 입구 규칙(ACL_CHANGED) 전과 같음
         assert issues(res) == ["DATA:DEPT_OWNER_CHANGED"]
+        assert res.json()["error"]["message"] == "소관 부서를 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다."
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
     # 올리기의 403 · 문서에 대한 404 만 감사 acl_denied(16차 2절 #1 · 4절 #2)
     expect = [{"doc_id": (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0], "mode": kw.get("mode", "new"),
@@ -301,6 +302,7 @@ def test_new_version_cannot_change_access_values(app, change, expect):
     """새 판의 열람 값이 문서의 지금 값과 다르면 422 DATA:ACL_CHANGED(관리자도, 16차 4절 #8). 열람 값은 관리 화면에서만 바꿈."""
     res = upload(app, DOC.replace(*change), mode="new_version", doc_id="IT-FIN-008")
     assert res.status_code == 422 and issues(res) == expect, res.text
+    assert res.json()["error"]["message"] == ("열람 값을" if len(expect) == 1 else "소관 부서·열람 값을") + " 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다."
     assert app.state.intake.denied == []
 
 
