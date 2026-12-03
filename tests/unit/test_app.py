@@ -42,6 +42,14 @@ def user(status="ACTIVE", role="EMPLOYEE", principal="user") -> AuthContext:
                        dept_code="FIN", role=role if principal == "user" else None, active_pack="it_service", snapshot_at=NOW)
 
 
+def test_health_checks_http_liveness_without_database_or_runtime_details(app):
+    response = request(app, "GET", "/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert response.headers["cache-control"] == "no-store"
+    assert "/health" not in app.openapi()["paths"]
+
+
 # --- 기본 요청자와 require_active(인증 경계 2절) ------------------------------------------------------------------
 
 def test_default_requester_is_always_anonymous(app):
