@@ -175,9 +175,12 @@ class RateLimiter:
                 subject = identify(ctx, host)
                 if feature not in policy.limits[subject.profile]:
                     raise PolicyUnavailable("route admitted an unexpected subject")
-                if subject.kind == "user" and any(entry.user_id == ctx.user_id for entry in policy.exemptions):
-                    if policy.exempt(ctx.user_id, await conn.fetchval("SELECT clock_timestamp()")):
-                        return Decision(), subject
+                if subject.kind == "user":
+                    exemption = next((entry for entry in policy.exemptions if entry.user_id == ctx.user_id), None)
+                    if exemption is not None:
+                        now = await conn.fetchval("SELECT clock_timestamp()")
+                        if exemption.expires_at is None or exemption.expires_at > now:
+                            return Decision(), subject
 
                 key = hmac.digest(self.key, f"{subject.kind}:{subject.identifier}".encode(), "sha256").hex()
                 state = json.loads(await conn.fetchval(LOCK_COUNTER, key))

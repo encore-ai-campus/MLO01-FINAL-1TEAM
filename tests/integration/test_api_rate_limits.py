@@ -411,6 +411,55 @@ class LoseCommitResponse:
             raise ConnectionResetError("synthetic lost commit response")
 
 
+def test_exemption_uses_db_time_and_preserves_counter_on_clock_failure(monkeypatch):
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            clock_reads = 0
+            fail_clock = False
+            original = asyncpg.pool.PoolConnectionProxy.fetchval
+
+            async def fetchval(conn, query, *args, **kwargs):
+                nonlocal clock_reads
+                if query == "SELECT clock_timestamp()":
+                    clock_reads += 1
+                    if fail_clock:
+                        raise asyncpg.PostgresConnectionError("synthetic clock read failure")
+                    return await original(conn, "SELECT $1::timestamptz", NOW)
+                return await original(conn, query, *args, **kwargs)
+
+            monkeypatch.setattr(asyncpg.pool.PoolConnectionProxy, "fetchval", fetchval)
+            exemption = {"user_id": str(FIN), "purpose": "smoke"}
+            policy = sample(burst=1, day=1, exemptions=[exemption])
+            limiter = rate.RateLimiter(pool, KEY, policy)
+            await limiter.publish(policy)
+            assert (await limiter.consume("search", user(), None))[0].retry_after is None
+            assert clock_reads == 1 and await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
+
+            fail_clock = True
+            app = app_state(api_main.create_app(), limiter)
+            async with http(app) as client:
+                result = await client.post(SEARCH, json={"query": "x"})
+                assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+            assert clock_reads == 2 and await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
+
+            fail_clock = False
+            await limiter.publish(sample(3, burst=1, day=1,
+                                         exemptions=[{**exemption, "expires_at": NOW + timedelta(microseconds=1)}]))
+            assert (await limiter.consume("search", user(), None))[0].retry_after is None
+            assert clock_reads == 3 and await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
+            await limiter.publish(sample(4, burst=1, day=1, exemptions=[{**exemption, "expires_at": NOW}]))
+            assert (await limiter.consume("search", user(), None))[0].retry_after is None
+            assert clock_reads == 5
+            assert (await limiter.consume("search", user(), None))[0].retry_after > 0
+            assert clock_reads == 7
+            assert (await limiter.consume("search", user(HR), None))[0].retry_after is None
+            assert clock_reads == 8
+            counts = await db.owner.fetch("SELECT (state->'usage'->'search'->'day'->>1)::int AS used FROM api_rate.counter")
+            assert [row["used"] for row in counts] == [1, 1]
+
+    asyncio.run(run())
+
+
 def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:

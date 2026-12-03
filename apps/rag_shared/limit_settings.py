@@ -1,7 +1,7 @@
 """Single operator file for startup request limits and published rate policy."""
 import os
 import re
-from datetime import datetime, time
+from datetime import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -105,10 +105,6 @@ class RatePolicy(SettingsModel):
         if self.idle_retention_seconds < max(self.alert_history_seconds, self.alert_cooldown_seconds):
             raise ValueError("idle_retention_seconds must cover alert history and cooldown")
         return self
-
-    def exempt(self, user_id: UUID, now: datetime) -> bool:
-        return any(entry.user_id == user_id and (entry.expires_at is None or entry.expires_at > now)
-                   for entry in self.exemptions)
 
     @property
     def reset_time(self) -> time:
