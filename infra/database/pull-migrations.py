@@ -9,8 +9,9 @@ import stat
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run
+from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run, verify_identity
 from release_policy import verify_release
+from deployment_status import safe_publish
 
 
 REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
@@ -85,6 +86,44 @@ def approved_merge(sha):
 
 def status(event, **fields):
     print(json.dumps({"event": event, "database": DATABASE, **fields}, sort_keys=True), flush=True)
+    safe_publish(ROOT, event, fields)
+
+
+def enroll_file(path):
+    info = path.lstat()
+    if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        raise RuntimeError("Expected private root-owned database identity enrollment")
+    value = json.loads(path.read_text())
+    if (set(value) != {"database", "oid", "system_identifier"} or value["database"] != DATABASE
+            or type(value["oid"]) is not int or value["oid"] < 1
+            or not re.fullmatch(r"[0-9]{1,20}", value["system_identifier"])):
+        raise RuntimeError("Invalid database identity enrollment")
+    return value
+
+
+def fetch_dev(repository):
+    git = ["git", "-C", str(repository)]
+    trusted_ref = "refs/remotes/origin/dev"
+    refs = run(git + ["for-each-ref", "--format=%(objectname)", trusted_ref]).decode().splitlines()
+    previous = refs[0] if refs else "0" * 40
+    run(git + ["fetch", "--no-tags", f"https://github.com/{REPO}.git", "refs/heads/dev"])
+    candidate = run(git + ["rev-parse", "FETCH_HEAD^{commit}"]).decode().strip()
+    if refs:
+        run(git + ["merge-base", "--is-ancestor", previous, candidate])
+    run(git + ["update-ref", trusted_ref, candidate, previous])
+    return candidate
+
+
+def inventory(plan, dev_sha):
+    history = json.loads(psql(CONTAINER, DATABASE, "BEGIN READ ONLY;\n" + VERIFY + HISTORY + "COMMIT;\n"))
+    last_success = None
+    if history:
+        last_success = psql(CONTAINER, DATABASE,
+                            "BEGIN READ ONLY; SELECT max(applied_at) FROM db_release.migration_history; COMMIT;")
+    changes = pending(plan, history)
+    status("migration_inventory", baseline="v2.1", applied_versions=list(history), pending_versions=list(changes),
+           last_success=last_success, dev_commit=dev_sha)
+    return changes
 
 
 def main():
@@ -97,25 +136,22 @@ def main():
         raise SystemExit("Expected a private administrator-owned enable file")
     if enabled.read_text() != "rag_v21_teamdev\n":
         raise SystemExit("Invalid development target in enable file")
+    identity = enroll_file(ROOT / "target.json")
+    verify_identity(CONTAINER, DATABASE, identity)
     repository = ROOT / "repo.git"
     git = ["git", "-C", str(repository)]
-    run(git + ["fetch", "--no-tags", f"https://github.com/{REPO}.git",
-               "refs/heads/dev:refs/remotes/origin/dev"])
-    dev_sha = run(git + ["rev-parse", "refs/remotes/origin/dev"]).decode().strip()
+    dev_sha = fetch_dev(repository)
     plan = git_plan(repository, dev_sha)
     if (ROOT / "state" / "recovery-required").exists():
         raise RuntimeError("Recovery hold is active")
-    history = json.loads(psql(CONTAINER, DATABASE, "BEGIN READ ONLY;\n" + VERIFY + HISTORY + "COMMIT;\n"))
-    last_success = None
-    if history:
-        last_success = psql(CONTAINER, DATABASE,
-                            "BEGIN READ ONLY; SELECT max(applied_at) FROM db_release.migration_history; COMMIT;")
-    changes = pending(plan, history)
-    status("migration_inventory", baseline="v2.1", applied_versions=list(history), pending_versions=list(changes),
-           last_success=last_success, dev_commit=dev_sha)
+    changes = inventory(plan, dev_sha)
     if not changes:
         return
-    verify_release(changes)
+    try:
+        verify_release(changes)
+    except ValueError as error:
+        status("migration_blocked", reason=str(error), commit=dev_sha)
+        return
     if not protected_dev():
         raise RuntimeError("The required dev ruleset could not be verified")
     sha = run(git + ["log", "-1", "--first-parent", "--format=%H", dev_sha, "--", MIGRATIONS]).decode().strip()
@@ -132,7 +168,8 @@ def main():
     if not hooks.is_file() or hooks.is_symlink() or hooks.stat().st_uid != 0 or hooks.stat().st_mode & 0o022:
         raise RuntimeError("Reviewed DB01 service checks for APP01 and PIPE01 must be provisioned")
     status("migration_start", commit=sha, ci_run=ci_run, cd_run=cd_run)
-    apply(CONTAINER, DATABASE, ROOT / "state", plan, sha, service_checks=hooks)
+    apply(CONTAINER, DATABASE, ROOT / "state", plan, sha, service_checks=hooks, identity=identity)
+    inventory(plan, dev_sha)
     status("migration_success", commit=sha)
 
 
@@ -140,6 +177,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        status("migration_failed", error_type=type(exc).__name__,
-               recovery_required=(ROOT / "state" / "recovery-required").exists())
+        recovery = (ROOT / "state" / "recovery-required").exists()
+        status("recovery_required" if recovery else "migration_failed", error_type=type(exc).__name__,
+               recovery_required=recovery)
         raise

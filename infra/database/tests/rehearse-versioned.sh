@@ -118,3 +118,5 @@ test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_hist
 touch "$state/recovery-required"
 if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
 test -z "$(docker ps -aq --filter name=db-cd-restore-)"
+rm "$state/recovery-required" "$plan/99991231_01_mutates_existing_data.sql"
+PYTHONPATH=infra/database python3 infra/database/tests/verify_deployment_safety.py "$container" "$state" "$plan"

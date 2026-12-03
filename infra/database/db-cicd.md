@@ -27,6 +27,8 @@
 - GitHub의 `dev`에 활성 ruleset을 적용한다. PR 승인 최소 1명, 승인 후 변경 재검토, 강제 push와 브랜치 삭제 금지, 필수 검사 `Verify versioned DB migrations`를 설정한다. 가능한 경우 검사를 GitHub Actions 앱으로 고정하고 bypass 권한을 제거한다. DB SQL·워크플로·설치 파일은 DBA 및 인프라 담당자가 검토한다. Pull 서비스는 필수 보호 규칙과 검증 job 결과를 확인한다.
 - 기존 개발 DB가 v2.1 기준과 일치하는지 확인한다. 초기 배포 전 대상 DB의 세션·권한·전체 업무 데이터 규모와 백업 용량을 점검한다. 관리자가 `NOLOGIN`이며 멤버십이나 관리자 권한이 없는 `rag_db_migrator`와 대상 DB에서만 필요한 공개 스키마·객체 권한 및 소유권을 구성하고 검증한다. 운영 DB의 객체 소유권과 서비스 설정은 운영 승인 절차로 관리한다.
 - 검토한 SHA에서 `migrate_v21.py`, `migration-verify.sql`, `pull-migrations.py`, `release_policy.py`를 root 소유 `/opt/database/db-cd/bin/`에 설치한다. 상위 디렉터리는 root 전용으로 유지한다. `/opt/database/db-cd/repo.git`에 빈 bare 저장소를 만들고 `state/`에 백업 용량을 확보한다. PostgreSQL 17의 검토된 이미지와 Python 3.11 이상을 사용한다. 양쪽 서비스가 준비되면 root 소유 `bin/service-checks`를 설치한다. 첫 인수는 `preflight`, `pause`, `verify`, `resume`이고 다음은 대상 DB와 커밋 SHA다. `pause`는 팀 DB 비검증 쓰기를 정지하고, `verify`는 제한을 유지한 상태로 서비스 계정의 접수 및 게시를 검증한다. `resume`은 중복 실행해도 안전해야 한다. 커밋 상태나 서비스 검사가 불확실하면 복구 표식을 유지하고 기존 백업으로 별도 격리 복원부터 수행한다.
+- 같은 설치 SHA의 `deployment_status.py`도 함께 설치한다. v2.1 스키마와 검토된 컨테이너 이미지를 확인한 후, 해당 DB에서 `migrate_v21.TARGET_IDENTITY`를 읽어 `/opt/database/db-cd/target.json`에 root 소유 mode 0600으로 등록한다. 논리 복원이나 DB 재생성으로 식별 값이 달라지면 운영자가 스키마·백업·대상을 확인한 뒤 다시 등록한다. Pull 서비스는 설치된 코드를 실행하고, 보호 브랜치에서는 Git 객체에서 마이그레이션 SQL만 읽는다. 서버가 마지막으로 확인한 `dev`를 조상으로 포함하지 않는 새 참조는 차단한다.
+- 배포 역할은 클러스터에서 `NOLOGIN NOINHERIT` 및 관리자 권한 없는 상태로 구성한다. 팀 DB의 `public` 스키마에만 `USAGE, CREATE`를 부여한다. 기존 테이블의 소유권이나 서비스 계정의 권한은 개별 마이그레이션 검토에서 확정한다. 인증 스키마와 다른 DB에 이 역할을 직접 허용하는 권한은 부여하지 않는다. 클러스터의 기존 `PUBLIC` 연결 정책은 각 DB에 그대로 적용되고 이 역할은 직접 로그인할 수 없다.
 - 별도 승인 기록과 복구 담당자를 확인한 뒤 systemd 서비스와 타이머를 설치한다. `/opt/database/db-cd/enabled`에 줄바꿈을 포함한 `rag_v21_teamdev` 한 줄을 mode 0600으로 기록하고 타이머를 활성화한다. 설치의 검토 SHA를 보관하고 서비스 코드는 관리자 검토 때만 교체한다. GitHub API가 일시적으로 불가하면 검증 가능한 다음 주기에 다시 조회한다.
 
 ## 백업, 검증, 복구
@@ -36,3 +38,9 @@
 - SQL과 이력 기록, 스키마·권한 검사, 기존 행 대조를 한 트랜잭션으로 처리한다. 연결을 새로 열어 적용 이력과 서비스 권한을 재검증한다. PostgreSQL 세션 잠금, 호스트 락과 GitHub 작업 직렬화를 사용한다. DBA 수동 작업도 타이머를 먼저 일시 정지하고 진행한다.
 - 실패 또는 커밋 응답 유실 시 `state/recovery-required`를 유지한다. DBA는 타이머를 일시 정지한 상태로 해당 SHA, 백업 체크섬, 전후 이력, 로그, 적용된 객체를 확인한다. 전체 롤백을 확인하거나 이미 커밋된 상태의 검증을 완료한 뒤에만 표식을 제거한다. 커밋 후 복원이 필요하면 해당 백업을 별도 격리 DB에 먼저 복구하고, 백업 이후 변경분을 보존한 뒤 승인된 연결 전환 또는 선행 보정 SQL을 수행한다.
 - 팀 DB 확장·역할·계정·네트워크 변경 및 운영 복원은 각각 승인된 절차를 따른다. 백업·로그는 공개 워크플로에 업로드하지 않는다.
+
+## DB01 상태 지표와 알림
+
+- 기존 DB01 node exporter에 `--collector.textfile --collector.textfile.directory=/var/lib/prometheus/node-exporter`를 추가한다. 기존 바인딩과 수집 옵션을 유지한다. MON01 Prometheus에서 `teamdev_db_schema_info`, `teamdev_db_migration_last_success`(Unix 초, 기록 없음은 0), `teamdev_db_migration_pending`, `teamdev_db_migration_failed`, `teamdev_db_migration_blocked`, `teamdev_db_migration_recovery_required`를 조회한다.
+- Discord 수신이 승인된 기존 채널의 웹훅을 DB01의 root 전용 파일에 별도로 제공한다. systemd 서비스 drop-in의 `LoadCredential=discord-teamdev:/root-only/path`로 연결한다. Pull 서비스는 성공·실패·차단·복구 필요 이벤트를 해당 채널에 보낼 수 있다. 기존 PR 알림 워크플로는 별도로 동작한다. 웹훅 URL을 저장소나 로그에 적지 않는다.
+- 복구를 확인하고 알림을 기록하려면 타이머가 중지된 상태에서 비공개 복구 기록과 마이그레이션 이력을 먼저 대조한다. 복구 표식을 정리한 이후에만 검토된 코드의 `deployment_status.publish`에 `recovery_verified`를 전달한다. 다음 정기 실행에서 DB 버전과 대기 목록이 다시 수집되는지 확인한다.

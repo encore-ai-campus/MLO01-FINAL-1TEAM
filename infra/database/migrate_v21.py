@@ -94,6 +94,19 @@ SELECT '{}';
 \\endif
 """
 
+TARGET_IDENTITY = """
+SELECT json_build_object('database', current_database(), 'oid', d.oid,
+                         'system_identifier', s.system_identifier::text)
+  FROM pg_database d CROSS JOIN pg_control_system() s
+ WHERE d.datname = current_database() AND NOT pg_is_in_recovery();
+"""
+
+
+def verify_identity(container, database, expected):
+    observed = psql(container, database, "BEGIN READ ONLY;\n" + TARGET_IDENTITY + "COMMIT;")
+    if not observed or json.loads(observed) != expected:
+        raise RuntimeError("Database identity does not match the enrolled target")
+
 # The same function inspects an isolated restore and the equivalent live rows.
 # Projections stay fixed when additive migrations introduce columns.
 FINGERPRINT = """
@@ -213,7 +226,7 @@ def offline_restore(container, database, backup, log, changes, history, sha):
         run(DOCKER + ["rm", "-fv", scratch], stdout=log, stderr=log)
 
 
-def batch_sql(plan, history, layout, fingerprint, sha):
+def batch_sql(plan, history, layout, fingerprint, sha, identity=None):
     layout_arg = sql_literal(layout) + "::jsonb"
     expected_rows = sql_literal(fingerprint) + "::jsonb"
     expected_history = sql_literal(json.dumps(history)) + "::jsonb"
@@ -223,8 +236,21 @@ def batch_sql(plan, history, layout, fingerprint, sha):
         payloads.append(sql_literal(base64.b64encode(content).decode("ascii")))
         values = ", ".join(map(sql_literal, (version, name, digest, sha)))
         history_rows.append(f"({values})")
+    identity_guard = ""
+    if identity is not None:
+        expected = sql_literal(json.dumps(identity))
+        identity_guard = f"""
+DO $identity$
+BEGIN
+    IF ({TARGET_IDENTITY.strip().removesuffix(';')})::jsonb IS DISTINCT FROM {expected}::jsonb THEN
+        RAISE EXCEPTION 'Database identity changed before deployment';
+    END IF;
+END;
+$identity$;
+"""
     return SESSION + f"""
 BEGIN;
+{identity_guard}
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '180s';
 DO $lock$
@@ -310,7 +336,7 @@ COMMIT;
 """
 
 
-def apply(container, database, state, plan, sha, *, service_checks=None):
+def apply(container, database, state, plan, sha, *, service_checks=None, identity=None):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or database != "rag_v21_teamdev":
         raise ValueError("Use the v2.1 team development database and a full release SHA")
     state.mkdir(mode=0o700, exist_ok=True)
@@ -319,6 +345,8 @@ def apply(container, database, state, plan, sha, *, service_checks=None):
     os.umask(0o077)
     with (state / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if identity is not None:
+            verify_identity(container, database, identity)
         marker = state / "recovery-required"
         if marker.exists():
             raise RuntimeError("Previous attempt requires administrator review; see recovery-required")
@@ -362,7 +390,7 @@ def apply(container, database, state, plan, sha, *, service_checks=None):
                 check("pause")
                 layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha)
                 apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha,
-                            backup, marker, log, check)
+                            backup, marker, log, check, identity)
             except Exception:
                 if not marker.exists():
                     check("resume")
@@ -370,7 +398,7 @@ def apply(container, database, state, plan, sha, *, service_checks=None):
         print(f"Applied and verified {len(changes)} migration(s)")
 
 
-def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log, check):
+def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log, check, identity):
     # A disconnect during COMMIT can be ambiguous. Leave a durable marker
     # until fresh DB and service checks verify the release.
     with marker.open("x") as handle:
@@ -380,7 +408,9 @@ def apply_batch(container, database, state, plan, changes, history, layout, fing
     state_fd = os.open(state, os.O_DIRECTORY)
     try:
         os.fsync(state_fd)
-        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
+        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha, identity), stderr=log)
+        if identity is not None:
+            verify_identity(container, database, identity)
         applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +
                                    VERIFY + HISTORY + "COMMIT;\n", stderr=log))
         if pending(plan, applied):
