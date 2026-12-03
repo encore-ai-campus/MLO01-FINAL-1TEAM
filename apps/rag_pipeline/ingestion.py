@@ -309,7 +309,8 @@ class PgIntake:
         errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
-                   version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
+                   version_id=_str(row["version_id"]), errors=errors, warnings=row["warnings"] or [],
+                   accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), trace_id=row["trace_id"])
 
 

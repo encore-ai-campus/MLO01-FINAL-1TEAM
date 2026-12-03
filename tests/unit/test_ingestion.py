@@ -182,9 +182,20 @@ def test_effective_to_is_written_into_an_existing_header(app):
     assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:effective_to"]
 
 
-def test_unknown_header_key_is_a_warning(app):
-    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\n---\n#"), stored=[])
-    assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:owner_note"]
+def test_unknown_header_keys_are_redacted_in_each_warning_and_the_job_is_accepted(app):
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\nother_note: y\n---\n#")
+    stored = []
+    res = upload(app, text, stored=stored)
+    assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:redacted"] * 2
+    assert app.state.intake.jobs[res.json()["job_id"]].warnings == res.json()["warnings"]
+    assert stored[0]["Body"] == text.encode()
+
+
+def test_unknown_header_key_does_not_override_required_field_validation(app):
+    text = DOC.replace('title: "지출결의서 작성 매뉴얼"', "owner_note: x")
+    res = upload(app, text)
+    assert res.status_code == 422 and issues(res) == ["DATA:MISSING_FIELD:title"]
+    assert not app.state.intake.jobs and not app.state.intake.reserved
 
 
 def test_new_version_of_an_existing_document(app):
