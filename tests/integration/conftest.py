@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
+import openapi_check
 import pytest
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
@@ -176,7 +177,11 @@ def api(test_dsn, monkeypatch):
             app = main.create_app()
             async with main.lifespan(app):
                 transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
+                async def conforms(res):  # 모든 응답이 그 경로의 OpenAPI 응답 문서와 맞는지(Swagger = 실제)
+                    await res.aread()
+                    openapi_check.check(app, res)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test", event_hooks={"response": [conforms]}) as client:
                     conn = await asyncpg.connect(test_dsn)
                     try:
                         return await fn(client, conn)
