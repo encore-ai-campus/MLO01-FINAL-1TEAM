@@ -1,0 +1,41 @@
+version: 1
+request:
+  max_body_bytes: 65536
+  search_query_max_chars: 200
+  search_dept_filter_max_items: 10
+  dept_code_max_chars: 16
+  search_doc_types_max_items: 4
+  search_limit_default: 10
+  search_limit_max: 30
+  search_cursor_max_chars: 64
+  qa_question_max_chars: 500
+  qa_previous_query_max_chars: 500
+  qa_doc_ids_max_items: 10
+  doc_id_max_chars: 64
+  doc_version_max_chars: 32
+  chunk_id_max_chars: 128
+  upload_max_bytes: 2097152
+rate:
+  enabled: false
+  features:
+    search: true
+    qa: true
+    document: true
+    upload: true
+  limits:
+    employee: {search: {minute: 60, day: 1000}, qa: {minute: 10, day: 150}, document: {minute: 30, day: 200}}
+    manager: {search: {minute: 120, day: 2000}, qa: {minute: 10, day: 150}, document: {minute: 60, day: 400}, upload: {minute: 10, day: 100}}
+    pending: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
+    rejected: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
+    anonymous: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
+    system: {search: {minute: 300, day: 5000}, document: {minute: 120, day: 1000}}
+  minute_seconds: 60
+  timezone: Asia/Seoul
+  daily_reset: "06:00"
+  exemptions: []
+  alert_count: 5
+  alert_window_seconds: 300
+  alert_cooldown_seconds: 300
+  timeout_ms: 500
+  reload_seconds: 1
+  idle_retention_seconds: 172800
