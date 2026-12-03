@@ -21,7 +21,8 @@ router = APIRouter(prefix="/ui", include_in_schema=False, default_response_class
 
 def render(request: Request, name: str, data: dict | None = None, status_code: int = 200):
     partial = request.headers.get("HX-Request") == "true" and name.startswith("partials/")
-    context = {"fragment": name, **(data or {})}
+    context = {"fragment": name, "departments": getattr(request.app.state, "departments", {}),
+               **(data or {})}
     headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
@@ -36,8 +37,8 @@ def error_panel(request: Request, exc: ApiError):
 
 
 @router.get("", name="ui-home")
-async def home(request: Request):
-    return render(request, "live.html")
+async def home(request: Request, ctx: Ctx):
+    return render(request, "live.html", {"account_dept": ctx.dept_code})
 
 
 @router.get("/demo", name="ui-demo")
@@ -48,9 +49,11 @@ async def demo(request: Request):
 @router.post("/search", name="ui-search")
 async def search_panel(request: Request, ctx: Ctx):
     try:
+        ctx = await require_active(ctx)
         async with request.form() as fields:
             body = SearchRequest(
                 query=fields.get("query", ""),
+                dept_filter=[code for code in fields.getlist("dept_filter") if code],
                 include_benchmark=fields.get("include_benchmark") == "true",
                 cursor=fields.get("cursor"),
             )
@@ -60,7 +63,8 @@ async def search_panel(request: Request, ctx: Ctx):
     except ApiError as exc:
         return error_panel(request, exc)
     return render(request, "partials/search.html", {"result": result, "query": body.query,
-                                                   "include_benchmark": body.include_benchmark})
+                                                   "include_benchmark": body.include_benchmark,
+                                                   "dept_filter": body.dept_filter, "account_dept": ctx.dept_code})
 
 
 @router.post("/qa", name="ui-qa")
@@ -83,11 +87,12 @@ async def document_panel(
     response: Response,
     ctx: Ctx,
     doc_id: Annotated[PgText, Path(min_length=1, max_length=64)],
-    version_tag: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
+    doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
     chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None,
 ):
     try:
-        result = await get_document(request, response, ctx, doc_id, version_tag, chunk_id)
+        ctx = await require_active(ctx)
+        result = await get_document(request, response, ctx, doc_id, doc_version, chunk_id)
     except ApiError as exc:
         return error_panel(request, exc)
     match = result.location.text if result.location and result.location.found else None

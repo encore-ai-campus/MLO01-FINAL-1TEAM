@@ -10,11 +10,12 @@
   {%- endif -%}
 {%- endmacro %}
 
-{% macro document_link(source, chunk_id=None) -%}
+{% macro document_link(source, chunk_id=None, label=None) -%}
   {% set href = request.url_for('ui-document', doc_id=source.doc_id) %}
-  {% if source.version_tag is defined %}{% set href = href.include_query_params(version_tag=source.version_tag) %}{% endif %}
+  {% set version = source.doc_version|default(source.version_tag)|default(none) %}
+  {% if version %}{% set href = href.include_query_params(doc_version=version) %}{% endif %}
   {% if chunk_id %}{% set href = href.include_query_params(chunk_id=chunk_id) %}{% endif %}
-  <a class="source-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#ui-result" hx-sync="#ui-result:replace">{{ source.title }}</a>
+  <a class="source-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#ui-result" hx-sync="#ui-result:replace">{{ label or source.title }}</a>
 {%- endmacro %}
 
 {% macro notices(items) -%}
