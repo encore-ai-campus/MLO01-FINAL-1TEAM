@@ -525,6 +525,36 @@ def test_lock_crosses_existing_windows_and_cleanup_rechecks_live_row():
     asyncio.run(run())
 
 
+def test_request_waiting_on_cleanup_recreates_counter_and_charges_once():
+    async def run():
+        async with (isolated_db() as db, role_pool(db, "rag_app", max_size=1) as api,
+                    role_pool(db, "rag_batch") as batch):
+            policy = sample(burst=1, day=1, timeout_ms=2000, policy_sync_timeout_ms=2500)
+            limiter = rate.RateLimiter(api, KEY, policy)
+            await limiter.publish(policy)
+            await limiter.consume("search", user(), None)
+            await db.owner.execute(
+                "UPDATE api_rate.counter SET last_seen=clock_timestamp()-interval '3 days',retain_until=clock_timestamp()")
+            api_pid = await api.fetchval("SELECT pg_backend_pid()")
+
+            async with asyncio.TaskGroup() as requests:
+                async with batch.acquire() as cleanup, cleanup.transaction():
+                    assert await cleanup.fetchval("SELECT api_rate.purge_expired_counters()") == 1
+                    cleanup_pid = cleanup.get_server_pid()
+                    request = requests.create_task(limiter.consume("search", user(), None))
+                    async with asyncio.timeout(1):
+                        while not await db.owner.fetchval("SELECT $1 = ANY(pg_blocking_pids($2))", cleanup_pid, api_pid):
+                            await asyncio.sleep(0.01)
+            decision, _ = request.result()
+            assert decision.retry_after is None
+            rows = await api.fetch("SELECT state FROM api_rate.counter")
+            assert len(rows) == 1
+            usage = json.loads(rows[0]["state"])["usage"]["search"]
+            assert usage["minute"][1] == usage["day"][1] == 1
+
+    asyncio.run(run())
+
+
 
 def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tmp_path):
     async def run():

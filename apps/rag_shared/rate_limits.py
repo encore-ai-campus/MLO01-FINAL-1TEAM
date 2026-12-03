@@ -33,7 +33,8 @@ ROUTES: dict[Feature, str] = {
 ROLES = {"EMPLOYEE": "employee", "NEW_HIRE": "employee", "DEPT_MANAGER": "manager", "ADMIN": "manager"}
 PUBLIC_STATUS = {"PENDING": "pending", "REVISION_REQ": "pending", "REJECTED": "rejected"}
 READ_POLICY = "SELECT version, digest, settings, key_fingerprint FROM api_rate.policy WHERE singleton"
-LOCK_COUNTER = """
+LOCK_COUNTER = "SELECT state FROM api_rate.counter WHERE subject_key = $1 FOR UPDATE"
+UPSERT_COUNTER = """
 INSERT INTO api_rate.counter (subject_key) VALUES ($1)
 ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETURNING state
 """
@@ -183,7 +184,10 @@ class RateLimiter:
                             return Decision(), subject
 
                 key = hmac.digest(self.key, f"{subject.kind}:{subject.identifier}".encode(), "sha256").hex()
-                state = json.loads(await conn.fetchval(LOCK_COUNTER, key))
+                stored = await conn.fetchval(LOCK_COUNTER, key)
+                if stored is None:
+                    stored = await conn.fetchval(UPSERT_COUNTER, key)
+                state = json.loads(stored)
                 now = await conn.fetchval("SELECT clock_timestamp()")  # after locking this subject
                 decision = account(state, feature, subject.profile, policy, now)
                 await conn.execute(WRITE_COUNTER, key, json.dumps(state), now, retention_deadline(state, policy, now))
