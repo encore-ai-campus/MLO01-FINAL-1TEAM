@@ -106,3 +106,19 @@ jobs:
           if [[ "${{ matrix.backend.pr }}" == 72 ]]; then
             PYTHONPATH="$PWD/apps:$PWD/tests" python "$GITHUB_WORKSPACE/infra/database/tests/verify-backend-service-logins.py"
           fi
+
+  teamdev-reader:
+    name: Team development reader and certificate profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate candidate scripts and certificate profile
+        run: |
+          bash -n infra/database/tests/rehearse-teamdev-reader.sh
+          bash -n infra/database/tests/verify-teamdev-cert-profile.sh
+          bash infra/database/tests/verify-teamdev-cert-profile.sh
+      - name: Start isolated PostgreSQL
+        run: bash infra/database/tests/start-fixture.sh
+      - name: Verify narrow access with a real fixture login
+        run: bash infra/database/tests/rehearse-teamdev-reader.sh
