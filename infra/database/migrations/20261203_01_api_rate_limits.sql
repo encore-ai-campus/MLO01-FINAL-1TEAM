@@ -25,8 +25,8 @@ AS $$
     WITH removed AS (
         DELETE FROM api_rate.counter AS c USING api_rate.policy AS p
         WHERE p.singleton AND c.retain_until <= statement_timestamp()
-          AND c.last_seen + make_interval(secs => (p.settings->>'idle_retention_seconds')::double precision)
-              <= statement_timestamp()
+          AND c.last_seen <= statement_timestamp()
+              - make_interval(secs => (p.settings->>'idle_retention_seconds')::double precision)
         RETURNING 1
     )
     SELECT count(*) FROM removed
