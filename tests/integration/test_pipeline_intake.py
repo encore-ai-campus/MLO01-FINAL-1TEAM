@@ -212,3 +212,17 @@ def test_numbering_skips_ids_kept_only_in_the_intake_ledger(with_pool):
         await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key LIKE 'IT-RR-%'")
         return got
     assert with_pool(go) == "IT-RR-008"
+
+
+def test_acl_denied_is_written_to_the_audit_log(with_pool):
+    """올리기 권한 거부(16차 2절 #1)는 감사 `acl_denied` 한 줄. 상태를 바꾸지 않는 기록이라 실패해도 예외를 올리지 않음."""
+    async def go(pool):
+        uploader = await pool.fetchval(FIN)
+        detail = {"doc_id": "IT-HR-002", "mode": "new_version", "code": "NOT_FOUND", "trace_id": f"adm-{uuid.uuid4().hex}"}
+        await PgIntake(pool).acl_denied(uploader, detail, "10.0.0.1", detail["trace_id"])
+        row = await pool.fetchrow("SELECT * FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'trace_id' = $1",
+                                  detail["trace_id"])
+        return uploader, row
+    uploader, row = with_pool(go)
+    assert row["actor_user_id"] == uploader and row["ip_address"] == "10.0.0.1"
+    assert json.loads(row["detail_json"])["code"] == "NOT_FOUND"

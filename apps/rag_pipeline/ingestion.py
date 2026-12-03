@@ -44,9 +44,10 @@ FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "ch
 ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
-# 머리말 글 값의 개인정보(15차 1절 2번): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만. 머리말은 내용 해시에 들어가 가리지 않음
+# 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
+# 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
-HEADER_PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number", "card_number",
+PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number", "card_number",
                               "account_number"})
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
@@ -71,6 +72,7 @@ class DocInfo:
     """이미 있는 문서의 권한 판정에 쓰는 값."""
     dept_owner: str
     allowed_depts: tuple[str, ...]
+    security_level: str
 
 
 @dataclass
@@ -153,6 +155,7 @@ class MemoryIntake:
         self.reserved: dict[str, str] = {}  # job_id → 문서 ID
         self.abandoned: dict[str, tuple[str, str]] = {}  # job_id → (문서 ID, 결과 코드)
         self.doc_ids = set(doc_ids)
+        self.denied: list[dict[str, Any]] = []  # acl_denied 감사 detail
 
     async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
                       assign: str | None = None) -> str:
@@ -174,6 +177,9 @@ class MemoryIntake:
 
     async def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
+
+    async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
+        self.denied.append(detail)
 
 
 # 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
@@ -270,6 +276,10 @@ class PgIntake:
                 raise RuntimeError("예약한 작업 행이 없습니다")
             await audit.record(conn, "doc_upload", uuid.UUID(job.uploader), None, detail, ip)
 
+    async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
+        """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""
+        await audit.try_record(self.pool, trace_id, "acl_denied", actor, None, detail, ip)
+
     async def get(self, job_id: str) -> Job | None:
         """작업(진행 중) → 작업 결과(끝남) → 판 순서로 읽음(§3.3). `reserved` 는 아직 `job_id` 를 돌려주기 전이라 없는 것으로 봄."""
         try:
@@ -360,18 +370,25 @@ def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[
     return text, given
 
 
+def pii(text: str) -> tuple[str, list[str], list[str]]:
+    """(가린 글, 막을 종류, 경고 종류). 본문 마스킹과 같은 탐지(머리말 글 값 · 업로드 사유)."""
+    masked, counts = mask_pii(cleanse(text))
+    found = [kind for kind, n in counts.items() if n]
+    return masked, [k for k in found if k in PII_BLOCK], [k for k in found if k not in PII_BLOCK]
+
+
 def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. 본문 마스킹과 같은 탐지를 머리말 글 값에 씀."""
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`."""
     block, warn = [], []
     for key in HEADER_TEXT_KEYS:
         value = meta.get(key)
         text = " ".join(value) if isinstance(value, list) else value
         if not text:
             continue
-        for kind, n in mask_pii(cleanse(str(text)))[1].items():
-            if n:
-                (block if kind in HEADER_PII_BLOCK else warn).append(f"PII_IN_HEADER:{key}:{kind}")
-    return [f"DATA:{c}" for c in block], [f"WARN:{c}" for c in warn]
+        _, b, w = pii(str(text))
+        block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
+        warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
+    return block, warn
 
 
 async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str) -> tuple[str | None, str]:
@@ -391,7 +408,8 @@ async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: 
 
 def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: DocInfo | None) -> None:
     """409·404·403·422. 부서 관리자는 소관 부서가 자기 부서인 문서만(새 버전은 기존 문서와 새 머리말 둘 다).
-    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄."""
+    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
+    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄. 새 판의 소관 부서 · 열람 값은 문서 값과 같아야 함."""
     if mode == "new" and existing:
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version":
@@ -401,10 +419,16 @@ def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: D
                 raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
             if existing.dept_owner != ctx.dept_code:
                 raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
-        elif not existing:
+        elif not existing or (existing.security_level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(existing.allowed_depts)):
             raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
-        if meta["dept_owner"] != existing.dept_owner:  # 관리자도. 소관 부서는 관리 화면에서 먼저 바꿈(15차 2절 3번)
-            raise _invalid(["DATA:DEPT_OWNER_CHANGED"], "소관 부서를 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
+        changed = []  # 관리자도. 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈
+        if meta["dept_owner"] != existing.dept_owner:
+            changed.append("DATA:DEPT_OWNER_CHANGED")
+        level = meta.get("security_level")  # 적지 않은 등급은 문서 값을 이어받음(워커가 문서 값으로 씀)
+        if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (level not in (None, "") and str(level) != existing.security_level):
+            changed.append("DATA:ACL_CHANGED")
+        if changed:
+            raise _invalid(changed, "소관 부서 · 열람 값을 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if ctx.role != "ADMIN" and meta["dept_owner"] != ctx.dept_code:
         raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
 
@@ -416,6 +440,20 @@ async def _uploader(ctx: Annotated[AuthContext, Depends(require_active)]) -> Aut
 
 
 Uploader = Annotated[AuthContext, Depends(_uploader)]
+
+
+async def _deny(request: Request, ctx: AuthContext, e: ApiError, doc_id: str | None, mode: str | None) -> None:
+    """올리기의 권한 거부(403 · 문서에 대한 404)를 감사 `acl_denied` 에 남김(16차 2절 #1). 쓰지 못해도 응답은 그대로."""
+    await request.app.state.intake.acl_denied(ctx.user_id, {"doc_id": doc_id, "mode": mode, "code": e.code, "trace_id": trace_id(request)},
+                                              audit.client_ip(request), trace_id(request))
+
+
+async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    try:
+        return await _uploader(ctx)
+    except ApiError as e:
+        await _deny(request, ctx, e, None, None)
+        raise
 
 
 @router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", responses=error_responses({
@@ -430,7 +468,7 @@ Uploader = Annotated[AuthContext, Depends(_uploader)]
     500: None,
     503: "SERVICE_UNAVAILABLE: 원본 저장소(S3)에 넣지 못함(접수하지 않음, 다시 올리면 됨)",
 }))
-async def upload(request: Request, ctx: Uploader) -> Accepted:
+async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
     """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(FORM_KEYS)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
@@ -459,15 +497,22 @@ async def upload(request: Request, ctx: Uploader) -> Accepted:
         raise _invalid(errors)
     meta = source.meta
     pii_block, pii_warn = header_pii(meta)
-    if pii_block:
-        raise ApiError(400, "VALIDATION_FAILED", "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
-                       {"issues": pii_block})
-    warnings = [*warnings, *pii_warn]
+    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""))  # 감사에 넣기 전에 거름(16차 2절 #7)
+    if pii_block or reason_block:
+        where = "머리말 글 값" if pii_block else "업로드 사유"
+        raise ApiError(400, "VALIDATION_FAILED", f"{where}에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
+                       {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
+    warnings = [*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)]
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
     existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
-    _check_access(ctx, mode, meta, existing)
+    try:
+        _check_access(ctx, mode, meta, existing)
+    except ApiError as e:
+        if e.http_status in (403, 404):
+            await _deny(request, ctx, e, meta["doc_id"], mode)
+        raise
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
     if assign:  # 매긴 ID 로 머리말을 다시 씀(검사한 값과 문서 ID 만 다름)
@@ -484,7 +529,7 @@ async def upload(request: Request, ctx: Uploader) -> Accepted:
     job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
               warnings=warnings, trace_id=tid)
     detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
-              "sha256": sha, "reason": str(form.get("reason") or "")[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
+              "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
     await intake.record_intake(job, source_type=SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"]), detail=detail,
                                ip=audit.client_ip(request))
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
@@ -554,6 +599,6 @@ LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 def pg_lookup(pool) -> LookupDoc:
     """이미 있는 문서의 소관 부서·허용 부서(PostgreSQL). 이름 바꾸기 PR(R)에서 테이블 이름을 `document` 로."""
     async def lookup(doc_id: str) -> DocInfo | None:
-        row = await pool.fetchrow("SELECT dept_owner, allowed_depts FROM document WHERE doc_id = $1", doc_id)
-        return DocInfo(row["dept_owner"], tuple(row["allowed_depts"])) if row else None
+        row = await pool.fetchrow("SELECT dept_owner, allowed_depts, security_level FROM document WHERE doc_id = $1", doc_id)
+        return DocInfo(row["dept_owner"], tuple(row["allowed_depts"]), row["security_level"]) if row else None
     return lookup
