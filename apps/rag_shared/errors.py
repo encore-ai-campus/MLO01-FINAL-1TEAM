@@ -47,6 +47,8 @@ def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) 
     for status, spec in codes.items():
         desc, model = spec if isinstance(spec, tuple) else (spec or COMMON_ERRORS[status], ErrorBody)
         out[status] = {"description": desc, "model": model}
+        if status == 401:  # RFC 9110 15.5.2(약속서 00 4.2)
+            out[401]["headers"] = {"WWW-Authenticate": {"description": "Bearer", "schema": {"type": "string"}}}
         if status == 413:
             out[413]["content"] = {"text/plain": {"schema": {"type": "string"}}}
     return out

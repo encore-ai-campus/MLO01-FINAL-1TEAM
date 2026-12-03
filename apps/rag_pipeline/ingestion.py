@@ -459,7 +459,24 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
         raise
 
 
-@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", responses=error_responses({
+_TEXT = {"type": "string"}
+# 올리기 요청 본문(약속서 03E 2절). 본문을 직접 읽어(request.form) FastAPI 가 모르므로 Swagger 에 손으로 적음
+UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file", "mode"], "properties": {
+        "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
+        "mode": {"type": "string", "enum": ["new", "new_version"]},
+        "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
+        "reason": {"type": "string", "description": "올리는 까닭. 앞 200자만 업로드 기록에. 주민·외국인등록·여권·운전면허·카드·계좌번호 "
+                                                   "모양이면 400, 연락처·급여 모양은 가리고 경고"},
+        "effective_to": {"type": "string", "format": "date", "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"},
+        # 아래는 파일에 머리말이 없을 때만(있는데 보내면 422). 뜻 · 허용 값은 경계 계약 5.4
+        "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)}, "knowledge_pack": _TEXT, "dept_owner": _TEXT,
+        "allowed_depts": {"type": "array", "items": _TEXT, "description": "같은 이름으로 여러 번 또는 쉼표로 이음(FIN,HR)"},
+        "source_tier": {"type": "integer", "enum": [1, 2]}, "security_level": {"type": "string", "enum": ["A", "B", "C", "D"]},
+        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT}}}}}}
+
+
+@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
     400: ("VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 관리자·부서 관리자가 아님, 부서 관리자가 자기 부서가 아닌 문서를 올림 · "
@@ -557,11 +574,12 @@ async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
 OwnJob = Annotated[Job, Depends(_own_job)]
 
 
-JOB_ERRORS = error_responses({
+JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
     403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
     404: "NOT_FOUND: 없는 job_id, 남의 job_id, 90일 지난 job_id",
-    422: None, 500: None, 503: None})
+    500: None, 503: None})
+JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", "/admin/v1/ingestion/uploads/{job_id}/events")
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
@@ -577,10 +595,12 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
 
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
     200: {"description": "상태가 바뀔 때마다 `event: status` 와 진행 상태 조회(4.1)와 같은 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
-          "content": {"text/event-stream": {"itemSchema": SSE_ITEM}}},
+          "content": {"text/event-stream": {"itemSchema": SSE_ITEM}},
+          "headers": {"Cache-Control": {"description": "no-cache", "schema": _TEXT},  # 웹 앞단(nginx)이 모아 보내지 않게(4.2)
+                      "X-Accel-Buffering": {"description": "no", "schema": _TEXT}}},
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
-    **{k: {"description": v["description"], "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}}
-       for k, v in JOB_ERRORS.items()}})
+    **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
+           "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
 async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""

@@ -77,6 +77,14 @@ def create_app() -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=64 * 1024)  # 업로드 라우트만 더 큼
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
+    generate = app.openapi
+
+    def openapi() -> dict:  # 조회 · SSE 는 경로 인자뿐이라 나올 수 없는 422 를 FastAPI 가 기본으로 적음 → 뺌
+        schema = generate()
+        for path in ingestion.JOB_PATHS:
+            schema["paths"][path]["get"]["responses"].pop("422", None)
+        return schema
+    app.openapi = openapi
     return app
 
 

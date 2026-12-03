@@ -23,7 +23,8 @@ Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 �
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
-             responses=error_responses({401: None, 413: None, 422: "VALIDATION_FAILED: 입력 형식이 틀림(query 200자 초과 등)",
+             responses=error_responses({401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(검색은 비로그인도 됨)", 413: None,
+                                        422: "VALIDATION_FAILED: 입력 형식이 틀림(query 200자 초과 등)",
                                         429: None, 500: None, 503: None}))
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
@@ -45,7 +46,7 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
 
 @router.get("/documents/{doc_id}", summary="원문 보기",
             responses=error_responses({
-                401: None,
+                401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
                 403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임", AclDenied),
                 404: "NOT_FOUND: 없는 문서·없는 판, 볼 수 없는 문서 중 존재 공개가 아닌 것, 비로그인·승인 전 계정이 볼 수 없는 문서, "
                      "볼 수 없는 이전 버전",
