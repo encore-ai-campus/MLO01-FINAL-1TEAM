@@ -1,3 +1,4 @@
+from textwrap import dedent
 import json
 import os
 import subprocess
@@ -117,3 +118,61 @@ def test_request_limits_reach_validation_and_swagger_at_start():
            "DOC_ID_MAX_CHARS": "80", "UPLOAD_MAX_BYTES": "4096"}
     out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == [50, 700, 80, 50, 4096]
+
+
+_BODY_LIMIT_PROBE = dedent("""
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+
+    import httpx
+
+    from rag_api.main import create_app as create_api
+    from rag_pipeline.ingestion import MAX_UPLOAD_BYTES
+    from rag_pipeline.main import create_app as create_pipeline
+    from rag_shared.auth_context import AuthContext, get_auth_context
+
+    async def run():
+        api = create_api()
+        api.state.active_pack = "it_service"
+        api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:
+            path = "/api/v1/search/documents"
+            short = await client.post(path, json={"query": ""})
+            content = b'{"query": ""}' + b" " * 2048
+            large = await client.post(path, content=content, headers={"Content-Type": "application/json"})
+
+        pipeline = create_pipeline()
+        async def uploader():
+            return AuthContext(principal_type="user", status="ACTIVE", role="ADMIN", active_pack="it_service",
+                               snapshot_at=datetime.now(UTC))
+
+        pipeline.dependency_overrides[get_auth_context] = uploader
+        pipeline_transport = httpx.ASGITransport(app=pipeline, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=pipeline_transport, base_url="http://test") as client:
+            path = "/admin/v1/ingestion/uploads"
+            upload = await client.post(path, data={"mode": "new"}, files={"file": ("wrong.txt", b"x" * 5000)})
+        print(json.dumps([short.status_code, large.status_code, upload.status_code, MAX_UPLOAD_BYTES]))
+
+    asyncio.run(run())
+""")
+
+
+@pytest.mark.parametrize("upload_limit, upload_status, limit", [(None, 422, 2 * 1024 * 1024), ("4096", 413, 4096)])
+def test_body_size_environment_reaches_both_http_routes(upload_limit, upload_status, limit):
+    root = Path(__file__).parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "MAX_BODY_BYTES": "1024"}
+    if upload_limit is None:
+        env.pop("UPLOAD_MAX_BYTES", None)
+    else:
+        env["UPLOAD_MAX_BYTES"] = upload_limit
+    result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [422, 413, upload_status, limit]
+
+
+@pytest.mark.parametrize("value", ["", "2.5", "0", "-1"])
+def test_invalid_upload_limit_stops_app_import(value):
+    root = Path(__file__).parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root / "apps"), "UPLOAD_MAX_BYTES": value}
+    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=env, capture_output=True, text=True)
+    assert result.returncode == 1 and "ValueError: UPLOAD_MAX_BYTES:" in result.stderr
