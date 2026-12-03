@@ -48,6 +48,12 @@ GitHub는 소스코드 버전 관리와 개발 협업을 중심으로 운영합�
 
 기술 스택과 실행 환경이 확정되면 설치 및 실행 방법을 추가할 예정입니다.
 
+## 인프라 인수인계
+
+- [서버 및 가상화 인프라](infra/docs/servers-and-virtualization.md)
+- [네트워크 및 OPNsense 방화벽](infra/docs/network-and-opnsense.md)
+- [시스템 보안 및 접근 제어](infra/docs/system-security-and-access.md)
+
 ## 보안 유의사항
 
 - API Key, Password, Token 등 민감정보는 저장소에 등록하지 않습니다.
