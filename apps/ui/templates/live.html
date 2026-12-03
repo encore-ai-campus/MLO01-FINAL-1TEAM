@@ -9,7 +9,17 @@
       <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
       <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
     </a>
-    <a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>
+    <div class="session">
+      {% if session_urls %}
+      <div id="ui-session" class="session" data-login="{{ session_urls.login }}"
+           data-me="{{ session_urls.me }}" data-logout="{{ session_urls.logout }}">
+        <span class="dept" id="ui-session-name" hidden></span>
+        <button class="btn" type="button" id="ui-session-logout" hidden>로그아웃</button>
+        <span id="ui-session-notice" role="status"></span>
+      </div>
+      {% endif %}
+      <a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>
+    </div>
   </div>
 </header>
 <main class="wrap" id="content">
@@ -55,12 +65,17 @@
             </form>
           </div>
           <div id="desk-ask-panel">
-            <form class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
-                  hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-indicator="#qa-wait">
+            <form id="desk-qa-form" class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
+                  hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-indicator="#qa-wait" hx-disabled-elt="find button[type=submit]">
               <label for="desk-question">무엇이 궁금하세요?</label>
               <div class="desk-field">
-                <input id="desk-question" name="question" maxlength="500" placeholder="출장비 정산에 어떤 서류가 필요해요?" required>
+                <input id="desk-question" name="question" maxlength="500" value="{{ question|default('') }}" placeholder="출장비 정산에 어떤 서류가 필요해요?" required>
                 <button type="submit" class="desk-submit">질문하기 <span aria-hidden="true">↗</span></button>
+              </div>
+              <input type="hidden" name="doc_ids" id="desk-qa-document">
+              <div id="desk-qa-scope" class="desk-filter" hidden>
+                <span id="desk-qa-scope-title"></span>
+                <button type="button" class="btn" id="desk-qa-scope-clear">선택 해제</button>
               </div>
               <p class="ui-wait" id="qa-wait" role="status">답변을 준비하고 있어요.</p>
             </form>
