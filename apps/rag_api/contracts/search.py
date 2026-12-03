@@ -5,10 +5,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
+from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
 from rag_api.shared.config import request_limit
 
-DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]  # 약속서 00 5절
+DocType = Literal[DOC_TYPES]  # 약속서 00 5절
 
 
 class SearchRequest(BaseModel):
@@ -33,8 +33,8 @@ class DocumentHit(BaseModel):
     title: str
     dept_owner: str
     dept_name: str
-    doc_type: str
-    source_tier: int
+    doc_type: DocTypeOut
+    source_tier: SourceTier
     version_id: UUID
     doc_version: str
     effective_from: date

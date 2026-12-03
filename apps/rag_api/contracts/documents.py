@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from rag_api.contracts.common import DocTypeOut, SourceTier
 from rag_api.contracts.qa import ConflictClause
 from rag_shared.errors import ErrorDetail
 
@@ -48,8 +49,8 @@ class Workflow(BaseModel):
 class DocumentResponse(BaseModel):
     doc_id: str
     title: str
-    doc_type: str
-    source_tier: int
+    doc_type: DocTypeOut
+    source_tier: SourceTier
     dept_owner: str
     dept_name: str
     version_id: UUID
