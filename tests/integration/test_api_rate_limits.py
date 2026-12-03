@@ -556,6 +556,33 @@ def test_request_waiting_on_cleanup_recreates_counter_and_charges_once():
 
 
 
+def test_cleanup_preserves_legacy_results_when_retention_cutoff_underflows():
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_batch") as batch:
+            policy = sample(idle_retention_seconds=1_000_000_000_000)
+            limiter = rate.RateLimiter(api, KEY, policy)
+            await limiter.publish(policy)
+            await db.owner.execute(
+                "INSERT INTO api_rate.counter(subject_key,last_seen,retain_until) VALUES ('ordinary',$1,'-infinity')", NOW)
+            assert await batch.fetchval("SELECT api_rate.purge_expired_counters()") == 0
+            assert await db.owner.fetchval("SELECT subject_key FROM api_rate.counter") == "ordinary"
+
+            await db.owner.execute(
+                "INSERT INTO api_rate.counter(subject_key,last_seen,retain_until) VALUES ('expired','-infinity','-infinity')")
+            assert await batch.fetchval("SELECT api_rate.purge_expired_counters()") == 1
+            assert await db.owner.fetchval("SELECT array_agg(subject_key) FROM api_rate.counter") == ["ordinary"]
+
+            # An unrepresentable interval must be evaluated only for a deletion candidate.
+            await limiter.publish(sample(3, idle_retention_seconds=10**18))
+            await db.owner.execute("UPDATE api_rate.counter SET retain_until='infinity'")
+            assert await batch.fetchval("SELECT api_rate.purge_expired_counters()") == 0
+            await db.owner.execute("UPDATE api_rate.counter SET retain_until='-infinity'")
+            with pytest.raises(asyncpg.DatetimeFieldOverflowError):
+                await batch.fetchval("SELECT api_rate.purge_expired_counters()")
+
+    asyncio.run(run())
+
+
 def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tmp_path):
     async def run():
         async with isolated_db() as db:
