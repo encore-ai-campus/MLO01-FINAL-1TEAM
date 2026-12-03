@@ -12,6 +12,9 @@
       <article class="source-card" data-source="{{ kind }}">
         {{ cards.source_badge(kind) }}
         <strong>{{ cards.document_link(hit) }}</strong>
+        {% if kind in ("official", "template") %}
+          <button type="button" class="btn" data-ask-doc="{{ hit.doc_id }}" data-doc-title="{{ hit.title }}" hidden>이 문서로 질문</button>
+        {% endif %}
         <p class="small">{{ hit.dept_name }} · 시행 {{ hit.effective_from }}{% if hit.version_badge == 'scheduled' %} · 시행 예정{% elif hit.version_badge == 'unverified' %} · 검증 필요{% endif %}</p>
         {% for snippet in hit.snippets %}
           <p>{{ snippet.text }}</p>

@@ -1,12 +1,13 @@
 from datetime import UTC, datetime
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from rag_api.adapters.rest import ui
 from rag_api.auth.context import AuthContext, get_auth_context
 from rag_api.contracts.common import ApiError, DiscoverableNotice, Status
 from rag_api.contracts.documents import DocumentResponse
-from rag_api.contracts.qa import Answered
+from rag_api.contracts.qa import Answered, InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app
 
@@ -75,6 +76,7 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
                            snapshot_at=datetime.now(UTC))
 
     async def answer(body, request, ctx):
+        assert body.question == "양식" and body.doc_ids == ["FORM"]
         return Answered(
             header="외부 자료를 기준으로 안내합니다.", answer=[{"text": "해당 양식을 참고하세요.", "citations": ["c1"]}],
             evidence=[{"chunk_id": "c1", "doc_id": "FORM", "title": "양식", "dept_owner": "HR", "dept_name": "인사팀",
@@ -87,7 +89,7 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
     monkeypatch.setattr(ui, "qa_answers", answer)
     client = make_client()
     client.app.dependency_overrides[get_auth_context] = active_user
-    response = client.post("/ui/qa", data={"question": "양식"}, headers=HTMX)
+    response = client.post("/ui/qa", data={"question": "양식", "doc_ids": "FORM"}, headers=HTMX)
     assert response.is_success
     assert 'class="source-banner"' in response.text and "외부 자료 · 사내 규정 아님" in response.text
     assert 'href="#evidence-1"' in response.text and "chunk_id=c1" in response.text
@@ -117,3 +119,70 @@ def test_document_access_denial_displays_cooperation_guide(monkeypatch):
     response = make_client(signed_in=True).get("/ui/documents/TRAVEL", headers=HTMX)
     assert response.status_code == 403
     assert "인사팀" in response.text and "협조전을 제출해 주세요." in response.text
+
+
+def test_qa_shows_suggestions_and_ignores_empty_document_selection(monkeypatch):
+    async def answer(body, request, ctx):
+        assert body.doc_ids == []
+        return InsufficientEvidence(
+            message="근거가 부족합니다.", notices=[], suggested_questions=["연차는 어떻게 신청하나요?"],
+            status=Status(), trace_id="test",
+        )
+
+    monkeypatch.setattr(ui, "qa_answers", answer)
+    response = make_client(signed_in=True).post("/ui/qa", data={"question": "연차", "doc_ids": ""})
+    assert response.is_success
+    assert 'data-qa-suggestion="연차는 어떻게 신청하나요?"' in response.text
+    assert 'name="question" maxlength="500" value="연차"' in response.text
+
+
+def test_main_screen_uses_registered_session_routes():
+    client = make_client()
+
+    @client.app.get("/login", name="page")
+    def login_page():
+        return {}
+
+    @client.app.get("/api/v1/auth/me", name="me")
+    def auth_me():
+        return {}
+
+    @client.app.post("/api/v1/auth/logout", name="logout", status_code=204)
+    def auth_logout():
+        return None
+
+    home = client.get("/ui")
+    assert 'data-me="/api/v1/auth/me"' in home.text
+    assert 'data-logout="/api/v1/auth/logout"' in home.text
+    denied = client.post("/ui/qa", data={"question": "연차"}, headers=HTMX)
+    assert denied.status_code == 204 and denied.headers["HX-Redirect"] == "/login"
+    direct = client.get("/ui/documents/TRAVEL", follow_redirects=False)
+    assert direct.status_code == 303 and direct.headers["location"] == "/login"
+
+
+    def expired_session():
+        raise ApiError(401, "UNAUTHENTICATED", "세션이 만료됐습니다.")
+
+    client.app.dependency_overrides[get_auth_context] = expired_session
+    expired = client.get("/ui", follow_redirects=False)
+    assert expired.status_code == 303 and expired.headers["location"] == "/login"
+
+
+def test_root_redirects_to_existing_main_screen():
+    response = make_client().get("/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/ui"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_mount_ui_preserves_a_registered_root_page():
+    app = FastAPI()
+
+    @app.get("/")
+    def existing_root():
+        return {"page": "existing"}
+
+    ui.mount_ui(app)
+    client = TestClient(app)
+    assert client.get("/").json() == {"page": "existing"}
+    assert sum(getattr(route, "path", None) == "/" for route in app.routes) == 1
