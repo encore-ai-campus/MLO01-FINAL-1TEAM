@@ -13,15 +13,22 @@ from rag_api.main import create_app
 HTMX = {"HX-Request": "true"}
 
 
-def make_client():
+def make_client(*, signed_in=False):
     app = create_app()
     app.state.active_pack = "test"
+    app.state.departments = {"HR": "인사팀"}
+    if signed_in:
+        app.dependency_overrides[get_auth_context] = lambda: AuthContext(
+            principal_type="user", status="ACTIVE", dept_code="HR", active_pack="test",
+            snapshot_at=datetime.now(UTC),
+        )
     return TestClient(app)
 
 
 def test_ui_pages_and_assets():
     client = make_client()
     assert 'hx-post="http://testserver/ui/search"' in client.get("/ui").text
+    assert 'name="dept_filter"' in client.get("/ui").text
     assert 'id="login-form"' in client.get("/ui/demo").text
     assert client.get("/ui/static/js/htmx.min.js").is_success
     assert client.get("/ui/static/images/question-desk-favicon.png").is_success
@@ -29,20 +36,30 @@ def test_ui_pages_and_assets():
 
 def test_search_partial_displays_notice_with_no_matches(monkeypatch):
     async def search(body, request, ctx):
-        assert body.include_benchmark
-        assert ctx.principal_type == "anonymous"
+        assert body.include_benchmark and body.dept_filter == ["HR"]
+        assert ctx.status == "ACTIVE"
         return SearchResponse(total=0, active_pack="test", documents=[], reference_templates=[],
-                              term_cards=[], concepts=[], next_cursor=None, status=Status(), trace_id="test",
+                              term_cards=[], concepts=[], next_cursor="next", status=Status(), trace_id="test",
                               notices=[DiscoverableNotice(kind="discoverable", title="<문서>", dept_owner="HR",
                                                           dept_name="인사팀", text="협조전 제출")])
 
     monkeypatch.setattr(ui, "search_documents", search)
-    client = make_client()
-    response = client.post("/ui/search", data={"query": "출장", "include_benchmark": "true"}, headers=HTMX)
+    client = make_client(signed_in=True)
+    response = client.post("/ui/search", data={"query": "출장", "dept_filter": "HR", "include_benchmark": "true"}, headers=HTMX)
     assert response.is_success
     assert response.headers["X-Upmutok-Fragment"] == "true"
     assert "0건" in response.text and "협조전 제출" in response.text
     assert "&lt;문서&gt;" in response.text
+    assert 'name="dept_filter" value="HR"' in response.text
+    assert 'name="cursor" value="next"' in response.text
+    fallback = client.post("/ui/search", data={"query": "출장", "dept_filter": "HR", "include_benchmark": "true"})
+    assert 'id="ui-result"' in fallback.text and "협조전 제출" in fallback.text
+
+
+def test_search_and_document_require_login():
+    client = make_client()
+    assert client.post("/ui/search", data={"query": "출장"}, headers=HTMX).status_code == 401
+    assert client.get("/ui/documents/TRAVEL", headers=HTMX).status_code == 401
 
 
 def test_qa_keeps_approval_gate():
@@ -78,7 +95,7 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
 
 def test_document_highlights_citation_as_text(monkeypatch):
     async def document(request, response, ctx, doc_id, version_tag, chunk_id):
-        assert doc_id == "TRAVEL" and chunk_id == "c1"
+        assert (doc_id, version_tag, chunk_id) == ("TRAVEL", "v1", "c1")
         return DocumentResponse(doc_id=doc_id, title="출장비 규정", doc_type="official_policy", source_tier=1,
                                 dept_owner="HR", dept_name="인사팀", version_id="1d78f4dc-51c0-4449-a786-bde813339735",
                                 version_tag="v1", effective_from="2026-11-24", effective_to=None, is_current=True,
@@ -86,7 +103,7 @@ def test_document_highlights_citation_as_text(monkeypatch):
                                 location={"chunk_id": chunk_id, "found": True, "section_path": "제3조", "text": "<증빙>"})
 
     monkeypatch.setattr(ui, "get_document", document)
-    response = make_client().get("/ui/documents/TRAVEL?chunk_id=c1", headers=HTMX)
+    response = make_client(signed_in=True).get("/ui/documents/TRAVEL?doc_version=v1&chunk_id=c1", headers=HTMX)
     assert response.is_success
     assert '<mark id="ui-citation" tabindex="-1">&lt;증빙&gt;</mark>' in response.text
 
@@ -97,6 +114,6 @@ def test_document_access_denial_displays_cooperation_guide(monkeypatch):
                        {"dept_name": "인사팀", "text": "협조전을 제출해 주세요."})
 
     monkeypatch.setattr(ui, "get_document", document)
-    response = make_client().get("/ui/documents/TRAVEL", headers=HTMX)
+    response = make_client(signed_in=True).get("/ui/documents/TRAVEL", headers=HTMX)
     assert response.status_code == 403
     assert "인사팀" in response.text and "협조전을 제출해 주세요." in response.text
