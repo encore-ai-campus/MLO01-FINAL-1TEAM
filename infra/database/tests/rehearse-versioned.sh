@@ -8,6 +8,19 @@ db=rag_v21_teamdev
 container="db-cd-fixture-$$-$RANDOM"
 unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 
+PYTHONPATH=infra/database python3 - <<'PY'
+from migrate_v21 import read_plan
+from release_policy import verify_release
+
+candidate = read_plan({"20261203_01_rag_v23.sql": b"SELECT 1;\n"})
+try:
+    verify_release(candidate)
+except ValueError as error:
+    assert "Release held" in str(error)
+else:
+    raise AssertionError("Incompatible v2.3 was accepted for release")
+PY
+
 cleanup() {
     status=$?
     if [[ $status != 0 ]]; then
@@ -41,12 +54,20 @@ ALTER TABLE public.department OWNER TO rag_db_migrator;
 CREATE TABLE public.db_cicd_fixture (id integer PRIMARY KEY, payload text NOT NULL);
 INSERT INTO public.db_cicd_fixture VALUES (1, 'pre-existing data');
 ALTER TABLE public.db_cicd_fixture OWNER TO rag_db_migrator;
+CREATE SCHEMA upmutok_auth;
+CREATE TABLE upmutok_auth.db_cicd_identity (id integer PRIMARY KEY, handle text NOT NULL);
+INSERT INTO upmutok_auth.db_cicd_identity VALUES (1, 'isolated-identity');
 SQL
 if [[ -d infra/database/migrations/v2.1 ]]; then
     cp infra/database/migrations/v2.1/*.sql "$plan/"
 fi
 apply() { python3 infra/database/migrate_v21.py --fixture "$plan" --state "$state" --container "$container"; }
 apply
+for migration in "$plan"/*.sql; do
+    [[ -f "$migration" ]] || continue
+    name=${migration##*/}
+    bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
+done
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
 base_count=0
 if [[ $applied_before == t ]]; then
@@ -69,6 +90,8 @@ SQL
 apply
 apply
 test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
+test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM db_release.migration_history WHERE duration_ms >= 0 AND result='success'")" = "$((base_count + 2))"
+test "$(psql_fixture -d "$db" -c 'SELECT handle FROM upmutok_auth.db_cicd_identity')" = isolated-identity
 test "$(psql_fixture -d "$db" -c "SELECT to_regclass('public.db_cicd_fixture_note_idx') IS NOT NULL")" = t
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
 for backup in "$state"/backup-*; do
@@ -87,11 +110,11 @@ ALTER TABLE public.db_cicd_fixture ADD COLUMN must_roll_back integer;
 UPDATE public.db_cicd_fixture SET payload='changed';
 SQL
 if apply; then echo 'Data-changing migration was accepted'; exit 1; fi
-test -s "$state/recovery-required"
-failed_backup=$(tail -n 1 "$state/recovery-required")
-grep -F 'Migration modified or removed existing application data' "$failed_backup/deploy.log"
+test ! -e "$state/recovery-required"
+grep -Fl 'Migration modified or removed existing application data' "$state"/backup-*/deploy.log
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
 test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
 test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
+touch "$state/recovery-required"
 if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
 test -z "$(docker ps -aq --filter name=db-cd-restore-)"

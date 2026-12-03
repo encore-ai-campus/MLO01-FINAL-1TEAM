@@ -47,3 +47,22 @@ BEGIN
     END IF;
 END;
 $verify$;
+
+DO $definers$
+BEGIN
+    IF EXISTS (
+        SELECT FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_roles owner ON owner.oid = p.proowner
+        WHERE p.prosecdef AND n.nspname IN ('public', 'upmutok_auth')
+          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+                          AND d.objid = p.oid AND d.deptype = 'e')
+          AND (owner.rolcanlogin OR owner.rolsuper OR owner.rolbypassrls OR owner.rolcreaterole
+               OR NOT coalesce('search_path=pg_catalog, pg_temp' = ANY(p.proconfig), false)
+               OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                          WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'))
+    ) THEN
+        RAISE EXCEPTION 'Unsafe application SECURITY DEFINER owner, search_path or PUBLIC grant';
+    END IF;
+END;
+$definers$;

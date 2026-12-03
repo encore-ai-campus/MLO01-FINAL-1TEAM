@@ -108,7 +108,7 @@ BEGIN
         EXECUTE format(
             'SELECT md5(coalesce(string_agg(hash, %L ORDER BY hash), %L)) '
             'FROM (SELECT md5(to_jsonb(row_data)::text) AS hash '
-            'FROM (SELECT %s FROM public.%I) row_data) rows',
+            'FROM (SELECT %s FROM %s) row_data) rows',
             '', '', item.value, item.key) INTO value;
         result := result || jsonb_build_object(item.key, value);
     END LOOP;
@@ -118,17 +118,19 @@ $body$;
 """
 
 LAYOUT = """
-SELECT coalesce(jsonb_object_agg(relname, columns), '{}')
+SELECT coalesce(jsonb_object_agg(relation, columns), '{}')
 FROM (
-    SELECT c.relname, string_agg(quote_ident(a.attname), ',' ORDER BY a.attnum) AS columns
-    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
-    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p')
+    SELECT format('%I.%I', n.nspname, c.relname) AS relation,
+           string_agg(quote_ident(a.attname), ',' ORDER BY a.attnum) AS columns
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    JOIN pg_attribute a ON a.attrelid = c.oid
+    WHERE n.nspname IN ('public','upmutok_auth') AND c.relkind IN ('r','p')
       AND NOT c.relispartition AND a.attnum > 0 AND NOT a.attisdropped
       AND NOT EXISTS (
         SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
           AND d.objid = c.oid AND d.deptype = 'e'
       )
-    GROUP BY c.relname
+    GROUP BY n.nspname, c.relname
 ) app_tables
 """
 
@@ -160,7 +162,7 @@ def schema_dump(container, database):
             if not line.startswith((b"\\restrict ", b"\\unrestrict "))]
 
 
-def offline_restore(container, database, backup, log):
+def offline_restore(container, database, backup, log, changes, history, sha):
     archive = backup / "before.dump"
     with archive.open("wb") as stream:
         pg_tool(container, "pg_dump", "-Fc", database, stdout=stream, stderr=log)
@@ -203,8 +205,10 @@ def offline_restore(container, database, backup, log):
             raise RuntimeError("Restored schema, ownership or database/object ACL differs")
         psql(scratch, database, SESSION + VERIFY, stderr=log)
         layout = psql(scratch, database, LAYOUT, stderr=log)
-        return layout, psql(scratch, database, SESSION + FINGERPRINT +
-                            f"SELECT pg_temp.fingerprint({sql_literal(layout)}::jsonb);", stderr=log)
+        fingerprint = psql(scratch, database, SESSION + FINGERPRINT +
+                           f"SELECT pg_temp.fingerprint({sql_literal(layout)}::jsonb);", stderr=log)
+        psql(scratch, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
+        return layout, fingerprint
     finally:
         run(DOCKER + ["rm", "-fv", scratch], stdout=log, stderr=log)
 
@@ -230,7 +234,7 @@ BEGIN
         RAISE EXCEPTION 'Another database deployment holds the lock';
     END IF;
     FOR table_name IN SELECT jsonb_object_keys({layout_arg}) ORDER BY 1 LOOP
-        EXECUTE format('LOCK TABLE public.%I IN SHARE MODE', table_name);
+        EXECUTE format('LOCK TABLE %s IN SHARE MODE', table_name);
     END LOOP;
 END;
 $lock$;
@@ -252,6 +256,8 @@ CREATE TABLE IF NOT EXISTS db_release.migration_history (
     commit_sha text NOT NULL CHECK (commit_sha ~ '^[0-9a-f]{{40}}$'),
     applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+ALTER TABLE db_release.migration_history ADD COLUMN IF NOT EXISTS duration_ms bigint CHECK (duration_ms >= 0);
+ALTER TABLE db_release.migration_history ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT 'success' CHECK (result = 'success');
 DO $history$
 BEGIN
     IF (SELECT nspowner FROM pg_namespace WHERE nspname='db_release') <> 'postgres'::regrole
@@ -265,21 +271,32 @@ BEGIN
     END IF;
 END;
 $history$;
-CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $migration$
-DECLARE payload text;
+CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS bigint[]
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $migration$
+DECLARE
+    payload text;
+    started timestamptz;
+    elapsed bigint[] := ARRAY[]::bigint[];
 BEGIN
     FOREACH payload IN ARRAY payloads LOOP
+        started := clock_timestamp();
         EXECUTE convert_from(decode(payload, 'base64'), 'UTF8');
+        elapsed := array_append(elapsed, (extract(epoch FROM clock_timestamp() - started) * 1000)::bigint);
     END LOOP;
+    RETURN elapsed;
 END;
 $migration$;
 ALTER FUNCTION pg_temp.run_migrations(text[]) OWNER TO rag_db_migrator;
 REVOKE ALL ON FUNCTION pg_temp.run_migrations(text[]) FROM PUBLIC;
-SELECT pg_temp.run_migrations(ARRAY[{", ".join(payloads)}]::text[]);
+WITH timing AS MATERIALIZED (
+    SELECT pg_temp.run_migrations(ARRAY[{", ".join(payloads)}]::text[]) AS elapsed
+), release AS (
+    SELECT *, row_number() OVER (ORDER BY version) AS ordinal
+    FROM (VALUES {", ".join(history_rows)}) AS items(version, filename, checksum, commit_sha)
+)
+INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha, duration_ms)
+SELECT version, filename, checksum, commit_sha, elapsed[ordinal::integer] FROM release CROSS JOIN timing;
 DROP FUNCTION pg_temp.run_migrations(text[]);
-INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha)
-VALUES {", ".join(history_rows)};
 SET CONSTRAINTS ALL IMMEDIATE;
 {VERIFY}
 DO $after$
@@ -293,7 +310,7 @@ COMMIT;
 """
 
 
-def apply(container, database, state, plan, sha):
+def apply(container, database, state, plan, sha, *, service_checks=None):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or database != "rag_v21_teamdev":
         raise ValueError("Use the v2.1 team development database and a full release SHA")
     state.mkdir(mode=0o700, exist_ok=True)
@@ -327,32 +344,53 @@ def apply(container, database, state, plan, sha):
                        )
                        OR EXISTS (SELECT FROM pg_auth_members
                                   WHERE member = 'rag_db_migrator'::regrole OR roleid = 'rag_db_migrator'::regrole)
-                       OR has_schema_privilege('rag_db_migrator','public','CREATE') IS NOT TRUE THEN
+                       OR has_schema_privilege('rag_db_migrator','public','CREATE') IS NOT TRUE
+                       OR EXISTS (SELECT FROM pg_namespace
+                                  WHERE nspname = 'upmutok_auth' AND
+                                        has_schema_privilege('rag_db_migrator', oid, 'CREATE')) THEN
                         RAISE EXCEPTION 'Unapproved Timescale extension or unsafe migration role';
                     END IF;
                 END;
                 $gate$;
             """, stderr=log)
-            layout, fingerprint = offline_restore(container, database, backup, log)
-            # A disconnect during COMMIT can be ambiguous. Leave a durable marker
-            # until a fresh connection verifies both the contract and history.
-            with marker.open("x") as handle:
-                handle.write(f"{sha}\n{backup}\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            state_fd = os.open(state, os.O_DIRECTORY)
+            def check(mode):
+                if service_checks is not None:
+                    run([str(service_checks), mode, database, sha], stdout=log, stderr=log)
+
+            check("preflight")
             try:
-                os.fsync(state_fd)
-                psql(container, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
-                applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +
-                                           VERIFY + HISTORY + "COMMIT;\n", stderr=log))
-                if pending(plan, applied):
-                    raise RuntimeError("Post-commit migration history is incomplete")
-                marker.unlink()
-                os.fsync(state_fd)
-            finally:
-                os.close(state_fd)
+                check("pause")
+                layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha)
+                apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha,
+                            backup, marker, log, check)
+            except Exception:
+                if not marker.exists():
+                    check("resume")
+                raise
         print(f"Applied and verified {len(changes)} migration(s)")
+
+
+def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log, check):
+    # A disconnect during COMMIT can be ambiguous. Leave a durable marker
+    # until fresh DB and service checks verify the release.
+    with marker.open("x") as handle:
+        handle.write(f"{sha}\n{backup}\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    state_fd = os.open(state, os.O_DIRECTORY)
+    try:
+        os.fsync(state_fd)
+        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
+        applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +
+                                   VERIFY + HISTORY + "COMMIT;\n", stderr=log))
+        if pending(plan, applied):
+            raise RuntimeError("Post-commit migration history is incomplete")
+        check("verify")
+        check("resume")
+        marker.unlink()
+        os.fsync(state_fd)
+    finally:
+        os.close(state_fd)
 
 
 def main():
