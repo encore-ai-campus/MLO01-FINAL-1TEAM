@@ -52,6 +52,7 @@ def test_spec_status_and_error_codes_are_in_openapi(route):
         assert "원본 S3 저장에 실패" in description
         assert "일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다" in description
         assert "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다" in description
+        assert "호출 한도를 확인하지 못한 경우" in description
 
 
 @pytest.mark.parametrize("route", sorted(CODES))
