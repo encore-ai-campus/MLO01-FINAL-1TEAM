@@ -12,7 +12,7 @@
 
 {% macro document_link(source, chunk_id=None) -%}
   {% set href = request.url_for('ui-document', doc_id=source.doc_id) %}
-  {% if source.version_tag is defined %}{% set href = href.include_query_params(version_tag=source.version_tag) %}{% endif %}
+  {% if source.doc_version is defined %}{% set href = href.include_query_params(doc_version=source.doc_version) %}{% endif %}
   {% if chunk_id %}{% set href = href.include_query_params(chunk_id=chunk_id) %}{% endif %}
   <a class="source-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#ui-result" hx-sync="#ui-result:replace">{{ source.title }}</a>
 {%- endmacro %}

@@ -26,7 +26,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
-from rag_api.shared.embedding import OpenAIEmbeddingClient
+from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
 
 log = logging.getLogger(__name__)

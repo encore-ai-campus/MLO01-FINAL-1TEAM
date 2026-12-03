@@ -35,7 +35,7 @@ def test_answered_within_acl_per_requester(api):
             r = await ask(client, email)
             body = r.json()
             assert r.status_code == 200 and body["result"] == "answered", who
-            assert body["status"] == {"complete": True, "degraded": False, "reason_codes": []}, who
+            assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}, who
             docs = {e["doc_id"] for e in body["evidence"]}
             assert docs and docs <= visible, who  # 근거에 볼 수 없는 문서 0건
             assert all(e["chunk_id"].split("::")[0] == e["doc_id"] for e in body["evidence"]), who
@@ -51,7 +51,7 @@ def test_no_llm_address_is_stage1_fallback(api, monkeypatch):
     async def run(client, conn):
         body = (await ask(client, "fin@company.com")).json()
         assert body["result"] == "fallback_excerpts"
-        assert body["status"] == {"complete": True, "degraded": True, "reason_codes": ["LLM_UNAVAILABLE"]}
+        assert body["status"] == {"complete": True, "is_fallback": True, "reason_codes": ["LLM_UNAVAILABLE"]}
         assert {e["doc_id"] for e in body["excerpts"]} <= REQUESTERS["fin"][1]
     api(run)
 
@@ -67,7 +67,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
         async def run(client, conn):
             r = await ask(client, "fin@company.com")
             assert r.status_code == 200 and r.json()["result"] == "fallback_excerpts"
-            assert r.json()["status"] == {"complete": True, "degraded": True, "reason_codes": ["LLM_TIMEOUT"]}
+            assert r.json()["status"] == {"complete": True, "is_fallback": True, "reason_codes": ["LLM_TIMEOUT"]}
         api(run, llm=LLMClient)
 
 
@@ -77,7 +77,7 @@ def test_insufficient_evidence_with_ojt_questions(api):
         ojt = json.loads(await conn.fetchval("SELECT ojt_questions::text FROM departments WHERE dept_code = 'FIN'"))
         assert body["result"] == "insufficient_evidence" and body["message"] == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
         assert body["suggested_questions"] == ojt and ojt  # 요청자 주 부서(FIN)의 OJT 추천 질문
-        assert body["status"]["degraded"] is False
+        assert body["status"]["is_fallback"] is False
     api(run)
 
 

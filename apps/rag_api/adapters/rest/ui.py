@@ -83,11 +83,11 @@ async def document_panel(
     response: Response,
     ctx: Ctx,
     doc_id: Annotated[PgText, Path(min_length=1, max_length=64)],
-    version_tag: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
+    doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
     chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None,
 ):
     try:
-        result = await get_document(request, response, ctx, doc_id, version_tag, chunk_id)
+        result = await get_document(request, response, ctx, doc_id, doc_version, chunk_id)
     except ApiError as exc:
         return error_panel(request, exc)
     match = result.location.text if result.location and result.location.found else None

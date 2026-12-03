@@ -1,0 +1,9 @@
+services:
+  blackbox:
+    volumes:
+      - type: bind
+        source: /etc/office-manlab/pki/root-ca.crt
+        target: /etc/pki/office-manlab/root-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false

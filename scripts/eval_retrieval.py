@@ -33,8 +33,9 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.embedding import OpenAIEmbeddingClient
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.current_version import today_kst
+from rag_shared.embedding import OpenAIEmbeddingClient
+from rag_shared.tokenize import tokenize_ko
 
 NOW = datetime(2026, 11, 21)
 
@@ -96,6 +97,7 @@ async def main(out: Path) -> None:
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
     pool, engine = await open_engine(cfg)
     stats = term_stats.current()
+    today = today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
 
     rows = []
     for case in cases:
@@ -104,7 +106,7 @@ async def main(out: Path) -> None:
                "pack": ctx.active_pack, "expected": case["expected_doc_ids"]}
         for strategy in ("hybrid", "graph_hybrid"):
             t = time.perf_counter()
-            res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx)
+            res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
             ms = (time.perf_counter() - t) * 1000
             docs = doc_order([c.chunk_id for c in res.chunks])
             key = "" if strategy == "hybrid" else "graph_"
@@ -117,7 +119,7 @@ async def main(out: Path) -> None:
             coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
             cosine = res.vector_top1_cosine
             row.update(
-                latency_ms=round(ms, 1), degraded=res.status.degraded, chunks=len(res.chunks),
+                latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
                 leaks=sum(not visible(meta, case, c.doc.doc_id) for c in res.chunks),
                 # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
                 non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
@@ -125,7 +127,7 @@ async def main(out: Path) -> None:
                 cosine=None if cosine is None else round(cosine, 3),
                 insufficient=term_stats.insufficient(res, tokens, stats, cfg))  # qa 와 같은 판정 함수
         if case["id"] == "GQA-ACL-003":
-            row["discoverable_hints"] = [h.doc_id for h in await engine.discoverable_hints(case["query"], ctx)]
+            row["discoverable_hints"] = [h.doc_id for h in await engine.discoverable_hints(case["query"], ctx, today=today)]
         rows.append(row)
     await pool.close()
 
@@ -147,7 +149,7 @@ async def main(out: Path) -> None:
         "unreachable": [r["id"] for r in ev if r not in reach],
         "reachable_misses": [r["id"] for r in reach if r["recall5"] < 1],
         "latency_ms": {"p50": lat[len(lat) // 2], "p95": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "max": lat[-1]},
-        "degraded": sum(r["degraded"] for r in rows),
+        "is_fallback": sum(r["is_fallback"] for r in rows),
         "leaks": sum(r["leaks"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),

@@ -16,8 +16,8 @@
       </p>
     {% endfor %}
     {% for evidence in result.evidence %}
-      {% set kind = 'official' if evidence.source_tier == 1 else 'external' %}
-      <article id="evidence-{{ loop.index }}" class="source-card" data-source="{{ 'official' if kind == 'official' else 'template' }}">
+      {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(evidence.doc_type, "external") %}
+      <article id="evidence-{{ loop.index }}" class="source-card" data-source="{{ 'template' if kind == 'external' else kind }}">
         {{ cards.source_badge(kind) }}
         <strong>[{{ loop.index }}] {{ evidence.clause_label }}</strong>
         <p>{{ evidence.text }}</p>

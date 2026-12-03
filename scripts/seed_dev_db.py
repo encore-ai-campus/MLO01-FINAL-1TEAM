@@ -7,19 +7,20 @@
 - init.sql v1.11 에 BM25 DDL 이 없어 계약 2.6 의 DDL(`shared.db.BM25_DDL`)을 더 돌립니다.
 - 원문(raw_markdown)은 정제 원문(documents.yaml 의 `relative_path`, rag_ready 의 부모 폴더 기준)의 본문에 경계 계약 5.1 모양의 버전 머리말을 붙여 넣습니다
   (원문 보기·이전 버전 열람 판정이 읽음). 개념 태그(concept_ids)는 빈 배열로 둡니다.
-- Ollama /v1 은 truncate 를 넘기지 않아 num_ctx 를 넘는 입력은 조용히 잘릴 수 있습니다(지금 데이터는 최대 679 토큰).
+- Ollama /v1 은 truncate 를 넘기지 않아 num_ctx 를 넘는 입력은 조용히 잘릴 수 있습니다. 그래서 넣기 전에 KURE-v3 토크나이저로 길이를 세고,
+  EMBED_MAX_TOKENS 를 넘는 조각 수를 경고로 남깁니다(경계 계약 3.4).
 
 환경 변수
 - DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_dev). 같은 서버의 postgres DB 로 붙어 만듭니다
 - RAG_INIT_SQL: init.sql 경로
 - RAG_DATA_DIR: 정제본 rag_ready 폴더(documents.yaml 등이 있는 곳)
-- EMBED_BASE_URL·EMBED_MODEL 등: shared.config
+- EMBED_TOKENIZER_PATH: KURE-v3 tokenizer.json 경로(필수. 없으면 DB 에 붙기 전에 멈춤)
+- EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
 사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset]   (--reset: 같은 이름의 DB 를 지우고 다시 만듦)
 """
 import asyncio
 import os
-import re
 import sys
 import time
 from datetime import date
@@ -32,8 +33,10 @@ import yaml
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.db import BM25_DDL
-from rag_api.shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_api.shared.tokenize import current_dict_version, tsv_source
+from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.tokenize import current_dict_version, tsv_source
+from rag_shared.version_header import FRONTMATTER, render_header
 
 BATCH = 32          # 계약 3.4 파이프라인 묶음
 EMBED_TIMEOUT_S = 30  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름)
@@ -41,12 +44,6 @@ EMBED_TIMEOUT_S = 30  # 계약 3.4 파이프라인 시간 제한(서버 질의�
 
 def load_yaml(path: Path) -> list[dict]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-
-FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n(.*)\Z", re.S)
-HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-               "allowed_depts", "effective_from", "source_org", "source_url", "classification_method", "confidence_score",
-               "review_reason")  # 경계 계약 5.1 의 순서
 
 
 def read_body(path: Path) -> str:
@@ -64,11 +61,9 @@ def read_bodies(root: Path, docs: list[dict]) -> list[str]:
 def render_raw(row: dict, body: str) -> str:
     """`document_versions.raw_markdown`: 5.1 모양 머리말 + 본문. 머리말 값은 documents.yaml 의 그 버전 행(이전 판은 그 판의 allowed_depts).
     개발용이라 신뢰도·검수 사유는 고정값(수동 머리말 1.0, 없음)."""
-    meta = {k: (row.get(k) or None) if k in ("source_org", "source_url") else row.get(k) for k in HEADER_KEYS}
-    meta["confidence_score"] = 1.0 if row["classification_method"] == "manual_frontmatter" else None
-    meta["review_reason"] = None
-    head = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False, default_flow_style=None, width=10**6)
-    return f"---\n{head}---\n{body}"
+    meta = {**row, "source_org": row.get("source_org") or None, "source_url": row.get("source_url") or None, "review_reason": None,
+            "confidence_score": 1.0 if row["classification_method"] == "manual_frontmatter" else None}
+    return render_header(meta) + body
 
 
 async def create_db(dsn: str, reset: bool) -> None:
@@ -92,6 +87,7 @@ async def main(reset: bool) -> None:
     # 판마다 documents.yaml 의 relative_path(rag_ready 의 부모 기준)로 원문을 읽음. 없으면 DB 에 붙기 전에 FileNotFoundError 로 멈춤
     bodies = read_bodies(data.parent, docs)
     chunks = load_yaml(data / "chunks.yaml") + load_yaml(data / "chunks_archived.yaml")
+    tok = load_tokenizer(cfg.embed_tokenizer_path)  # 없으면 DB 에 붙기 전에 FileNotFoundError
     t0 = time.monotonic()
 
     await create_db(cfg.database_url, reset)
@@ -102,7 +98,8 @@ async def main(reset: bool) -> None:
         await ontology.reload_if_changed(conn)  # tsv 를 init.sql 온톨로지 사전으로 자름
 
         # 임베딩: 정제본 embed_text 와 같은 shared.embed_text(끝 줄바꿈은 뗌, 계약 5.3)
-        client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key)
+        client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key,
+                                       tokenizer=tok, max_tokens=cfg.embed_max_tokens)
         texts = [embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"],
                             c["content"].rstrip("\n")) for c in chunks]
         t1 = time.monotonic()

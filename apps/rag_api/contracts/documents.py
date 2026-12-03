@@ -11,7 +11,7 @@ from rag_api.contracts.qa import ConflictClause
 class VersionItem(BaseModel):
     """버전 선택기 항목. 요청자가 열 수 있는 판만."""
     version_id: UUID
-    version_tag: str
+    doc_version: str
     effective_from: date
     effective_to: date | None
     is_current: bool
@@ -52,11 +52,11 @@ class DocumentResponse(BaseModel):
     dept_owner: str
     dept_name: str
     version_id: UUID
-    version_tag: str
+    doc_version: str
     effective_from: date
     effective_to: date | None
     is_current: bool
-    version_badge: Literal["scheduled", "previous"] | None
+    version_badge: Literal["scheduled", "previous", "unverified"] | None
     body: str
     location: Location | None
     versions: list[VersionItem]

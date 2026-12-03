@@ -55,6 +55,25 @@ def test_no_document_outside_acl_per_requester(api):
     api(run)
 
 
+def test_benchmark_reference_is_listed_as_a_reference_only_when_asked(api):
+    """T-BENCH(외부 참고 사례, benchmark 팩, PUBLIC): include_benchmark 일 때만 나오고, documents·total·reference_templates 가 아니라 reference_cases 로."""
+    async def run(client, conn):
+        q = "공공기관 출장비 정산 기준 참고 자료"
+        off = (await search(client, None, query=q)).json()
+        on = (await search(client, None, query=q, include_benchmark=True)).json()
+        only = (await search(client, None, query=q, include_benchmark=True, doc_types=["official_policy"])).json()
+        ids = lambda r, key: {d["doc_id"] for d in r[key]}  # noqa: E731
+        assert off["reference_cases"] == [] and "T-BENCH" not in ids(off, "documents") | ids(off, "reference_templates")  # 요청하지 않으면 어디에도 없음
+        assert ids(on, "reference_cases") == {"T-BENCH"} and {d["doc_type"] for d in on["reference_cases"]} == {"benchmark_reference"}
+        assert "T-BENCH" not in ids(on, "documents") | ids(on, "reference_templates")
+        assert ids(on, "documents") == ids(off, "documents") and on["total"] == off["total"] == len(ids(off, "documents"))
+        assert on["reference_templates"] == off["reference_templates"]  # 켜도 표준 양식 목록은 그대로
+        assert {d["doc_type"] for d in on["reference_templates"]} <= {"standard_template"}
+        assert ids(only, "reference_cases") == {"T-BENCH"}  # 유형을 사규로 좁혀도 참고 목록들은 따로 옴
+        assert {d["doc_type"] for d in only["documents"]} == {"official_policy"} and "T-BENCH" not in ids(only, "documents")
+    api(run)
+
+
 @pytest.mark.parametrize("who, dept_filter, query, notices", [
     ("fin", ["HR"], "인사 규정", ["T-HR"]),       # ACTIVE 비ADMIN·0건 → 볼 수 없는 존재 공개 문서
     ("hr", ["FIN"], "재무 규정", ["T-FIN"]),
@@ -76,11 +95,11 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
     api(run)
 
 
-def test_embedding_failure_is_200_degraded(api):
+def test_embedding_failure_is_200_is_fallback(api):
     async def run(client, conn):
         r = await search(client, "fin@company.com", query="출장비 정산 기준")
         body = r.json()
-        assert r.status_code == 200 and body["status"] == {"complete": True, "degraded": True,
+        assert r.status_code == 200 and body["status"] == {"complete": True, "is_fallback": True,
                                                            "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
         assert body["documents"]  # 키워드 채널만으로 찾음
     api(run, embedder=FakeEmbedder(fail=ConnectionError("임베딩 서버 없음")))
@@ -92,5 +111,5 @@ def test_term_card_and_concepts_from_test_dictionary(api):
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
-        assert body["status"]["degraded"] is False
+        assert body["status"]["is_fallback"] is False
     api(run)

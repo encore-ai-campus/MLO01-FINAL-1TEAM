@@ -31,7 +31,7 @@ def test_search_partial_displays_notice_with_no_matches(monkeypatch):
     async def search(body, request, ctx):
         assert body.include_benchmark
         assert ctx.principal_type == "anonymous"
-        return SearchResponse(total=0, active_pack="test", documents=[], reference_templates=[],
+        return SearchResponse(total=0, active_pack="test", documents=[], reference_templates=[], reference_cases=[],
                               term_cards=[], concepts=[], next_cursor=None, status=Status(), trace_id="test",
                               notices=[DiscoverableNotice(kind="discoverable", title="<문서>", dept_owner="HR",
                                                           dept_name="인사팀", text="협조전 제출")])
@@ -62,8 +62,8 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
             header="외부 자료를 기준으로 안내합니다.", answer=[{"text": "해당 양식을 참고하세요.", "citations": ["c1"]}],
             evidence=[{"chunk_id": "c1", "doc_id": "FORM", "title": "양식", "dept_owner": "HR", "dept_name": "인사팀",
                        "section_path": "표준 양식", "clause_label": "표준 양식", "text": "양식 본문",
-                       "source_tier": 2, "source_badge": None, "version_id": "1d78f4dc-51c0-4449-a786-bde813339735",
-                       "version_tag": "v1", "effective_from": "2026-11-24", "version_badge": None}],
+                       "doc_type": "standard_template", "source_tier": 2, "source_badge": None, "version_id": "1d78f4dc-51c0-4449-a786-bde813339735",
+                       "doc_version": "v1", "effective_from": "2026-11-24", "version_badge": None}],
             conflict_clauses=[], notices=[], status=Status(), trace_id="test",
         )
 
@@ -72,21 +72,21 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
     client.app.dependency_overrides[get_auth_context] = active_user
     response = client.post("/ui/qa", data={"question": "양식"}, headers=HTMX)
     assert response.is_success
-    assert 'class="source-banner"' in response.text and "외부 자료 · 사내 규정 아님" in response.text
+    assert 'class="source-banner"' in response.text and "공공 표준 양식 · 사내 규정 아님" in response.text
     assert 'href="#evidence-1"' in response.text and "chunk_id=c1" in response.text
 
 
 def test_document_highlights_citation_as_text(monkeypatch):
-    async def document(request, response, ctx, doc_id, version_tag, chunk_id):
-        assert doc_id == "TRAVEL" and chunk_id == "c1"
+    async def document(request, response, ctx, doc_id, doc_version, chunk_id):
+        assert (doc_id, doc_version, chunk_id) == ("TRAVEL", "v1", "c1")
         return DocumentResponse(doc_id=doc_id, title="출장비 규정", doc_type="official_policy", source_tier=1,
                                 dept_owner="HR", dept_name="인사팀", version_id="1d78f4dc-51c0-4449-a786-bde813339735",
-                                version_tag="v1", effective_from="2026-11-24", effective_to=None, is_current=True,
+                                doc_version="v1", effective_from="2026-11-24", effective_to=None, is_current=True,
                                 version_badge=None, body="제3조 <증빙> 제출", versions=[], workflow=None, trace_id="test",
                                 location={"chunk_id": chunk_id, "found": True, "section_path": "제3조", "text": "<증빙>"})
 
     monkeypatch.setattr(ui, "get_document", document)
-    response = make_client().get("/ui/documents/TRAVEL?chunk_id=c1", headers=HTMX)
+    response = make_client().get("/ui/documents/TRAVEL?doc_version=v1&chunk_id=c1", headers=HTMX)
     assert response.is_success
     assert '<mark id="ui-citation" tabindex="-1">&lt;증빙&gt;</mark>' in response.text
 
@@ -100,3 +100,26 @@ def test_document_access_denial_displays_cooperation_guide(monkeypatch):
     response = make_client().get("/ui/documents/TRAVEL", headers=HTMX)
     assert response.status_code == 403
     assert "인사팀" in response.text and "협조전을 제출해 주세요." in response.text
+
+
+def test_search_displays_external_case_when_it_is_the_only_match(monkeypatch):
+    async def search(body, request, ctx):
+        assert body.include_benchmark
+        return SearchResponse(
+            total=1, active_pack="test", documents=[], reference_templates=[],
+            reference_cases=[{
+                "doc_id": "EXT", "title": "외부 출장 사례", "dept_owner": "HR", "dept_name": "인사팀",
+                "doc_type": "benchmark_reference", "source_tier": 2,
+                "version_id": "1d78f4dc-51c0-4449-a786-bde813339735", "doc_version": "v2",
+                "effective_from": "2026-11-24", "version_badge": "unverified",
+                "snippets": [{"chunk_id": "c1", "section_path": "제1조", "text": "외부 사례 근거"}],
+            }],
+            term_cards=[], concepts=[], notices=[], next_cursor=None, status=Status(), trace_id="test",
+        )
+
+    monkeypatch.setattr(ui, "search_documents", search)
+    response = make_client().post("/ui/search", data={"query": "출장", "include_benchmark": "true"}, headers=HTMX)
+    assert response.is_success
+    assert "외부 출장 사례" in response.text and "외부 참고 사례 · 사내 규정 아님" in response.text
+    assert "검증 필요" in response.text and "조건에 맞는 문서가 없어요." not in response.text
+    assert "/ui/documents/EXT?doc_version=v2&amp;chunk_id=c1" in response.text

@@ -16,8 +16,9 @@ from rag_api.rules import values
 from rag_api.search import service
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
+from rag_shared import current_version
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 from asgi_client import post
 
 TODAY = date(2026, 11, 22)
@@ -29,25 +30,31 @@ HR_USER = AuthContext(principal_type="user", user_id=uuid.UUID(int=1), status="A
 
 
 def chunk(doc_id, n, doc_type="official_policy", effective=date(2026, 1, 1), content=None, dept="FIN"):
-    meta = DocMeta(doc_id, f"{doc_id} 제목", "v1.0", doc_type, 2 if doc_type == "standard_template" else 1, dept,
+    meta = DocMeta(doc_id, f"{doc_id} 제목", "v1.0", doc_type, 2 if doc_type in ("standard_template", "benchmark_reference") else 1, dept,
                    effective, uuid.uuid5(uuid.NAMESPACE_URL, doc_id))
     return RetrievedChunk(f"{doc_id}::v1.0::c{n:03d}", f"제{n}조", content or f"{doc_id} 본문 {n}", [], meta,
                           bm25=3.2, cosine=0.8, rrf=0.03, final=0.036)
 
 
 class FakeEngine:
-    def __init__(self, chunks, hints=(), degraded=False, matched=()):
+    def __init__(self, chunks, hints=(), is_fallback=False, matched=()):
         self.cfg = Config(database_url="x")
-        self.chunks, self.hints, self.degraded, self.matched = chunks, list(hints), degraded, list(matched)
-        self.queries, self.hint_calls = [], 0
+        self.chunks, self.hints, self.is_fallback, self.matched = chunks, list(hints), is_fallback, list(matched)
+        self.queries, self.hint_calls, self.todays, self.stale = [], 0, [], set()
 
-    async def retrieve(self, q, ctx):
+    async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
-        status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.degraded else Status()
+        self.todays.append(today)
+        status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.is_fallback else Status()
         return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9)
 
-    async def discoverable_hints(self, q, ctx):
+    async def unverified_doc_ids(self, doc_ids, ctx, *, today):
+        self.todays.append(today)
+        return self.stale & set(doc_ids)
+
+    async def discoverable_hints(self, q, ctx, *, today):
         self.hint_calls += 1
+        self.todays.append(today)
         return self.hints
 
 
@@ -65,6 +72,27 @@ def dictionary():
 def search(engine, ctx=ANON, today: date | None = TODAY, rules=values.load(), **req):
     return asyncio.run(service.search_documents(engine, DEPTS, rules, SearchRequest(**{"query": "정산 기준", **req}),
                                                 ctx, "srch-test", today))
+
+
+def test_one_today_goes_to_the_engine_calls_and_the_badges():
+    """요청마다 한 번 정한 오늘을 찾기·존재 공개 안내(현행 판 조건)와 배지가 같이 씀. 오늘을 안 주면 서비스가 한국 날짜로 한 번 정함."""
+    engine = FakeEngine([chunk("A", 1, effective=date(2026, 11, 23))])
+    r = search(engine)
+    assert engine.todays == [TODAY, TODAY, TODAY] and r.documents[0].version_badge == "scheduled"
+    engine = FakeEngine([])
+    search(engine, today=None)
+    assert len(engine.todays) == 3 and len(set(engine.todays)) == 1 and isinstance(engine.todays[0], date)
+
+
+def test_unverified_badge_for_stale_docs_everywhere_and_scheduled_wins():
+    """낡은 문서(엔진이 가려 줌)는 문서·표준 양식·외부 사례 어느 쪽에 나와도 unverified. 시행 예정이면 scheduled 가 앞섬(4.11)."""
+    chunks = [chunk("A", 1), chunk("B", 1, effective=date(2026, 11, 23)), chunk("C", 1), chunk("STD", 1, "standard_template"),
+              chunk("BM", 1, "benchmark_reference")]
+    engine = FakeEngine(chunks)
+    engine.stale = {"A", "B", "STD", "BM"}
+    r = search(engine, include_benchmark=True)
+    assert {d.doc_id: d.version_badge for d in r.documents} == {"A": "unverified", "B": "scheduled", "C": None}
+    assert [(d.doc_id, d.version_badge) for d in r.reference_templates + r.reference_cases] == [("STD", "unverified"), ("BM", "unverified")]
 
 
 def test_group_order_snippets_and_badge():
@@ -90,7 +118,7 @@ def test_badge_uses_korean_date(monkeypatch, utc, badges):
         @classmethod
         def now(cls, tz=None):
             return utc.astimezone(tz)
-    monkeypatch.setattr(service, "datetime", Frozen)
+    monkeypatch.setattr(current_version, "datetime", Frozen)  # 한국 날짜 계산은 shared.current_version.today_kst 한 곳
     engine = FakeEngine([chunk("A", 1, effective=date(2026, 11, 23)), chunk("B", 1, effective=date(2026, 11, 24))])
     r = search(engine, today=None)  # 오늘을 주지 않으면 서비스가 정함
     assert [d.version_badge for d in r.documents] == badges
@@ -103,9 +131,36 @@ def test_templates_separate_max_5_and_not_counted():
     assert [d.doc_id for d in r.documents] == ["A", "B"] and r.total == 2
 
 
+def test_benchmark_references_go_to_their_own_list_with_their_own_cap_so_templates_are_not_pushed_out():
+    """외부 참고 사례(benchmark_reference)는 documents·total·reference_templates 에 섞이지 않고 reference_cases 로, 순위대로 따로 상한(5)까지."""
+    cases = [chunk(f"BM-{i}", 1, "benchmark_reference") for i in range(7)]
+    chunks = [chunk("A", 1), *cases[:6], chunk("STD-0", 1, "standard_template"), chunk("B", 1), chunk("STD-1", 1, "standard_template"),
+              cases[6]]  # 외부 사례가 양식보다 앞서 많이 있어도
+    r = search(FakeEngine(chunks), include_benchmark=True)
+    assert [d.doc_id for d in r.documents] == ["A", "B"] and r.total == 2
+    assert [t.doc_id for t in r.reference_templates] == ["STD-0", "STD-1"]  # 양식은 밀리지 않음
+    assert [t.doc_id for t in r.reference_cases] == [f"BM-{i}" for i in range(5)]  # 사례는 순위대로 5건까지(BM-5·6 은 상한 밖)
+    assert {t.doc_type for t in r.reference_templates} == {"standard_template"} and {t.doc_type for t in r.reference_cases} == {"benchmark_reference"}
+
+
+def test_without_benchmark_the_response_is_the_same_and_reference_cases_is_empty():
+    chunks = [chunk("A", 1), chunk("STD-0", 1, "standard_template"), chunk("B", 1)]
+    r = search(FakeEngine(chunks))  # include_benchmark 기본 false: 엔진은 외부 사례를 주지 않음
+    assert (r.reference_cases, [d.doc_id for d in r.reference_templates], [d.doc_id for d in r.documents]) == ([], ["STD-0"], ["A", "B"])
+
+
+def test_benchmark_references_do_not_shift_pages_or_totals():
+    chunks = [chunk(f"D{i:02d}", 1) for i in range(12)] + [chunk("BM", 1, "benchmark_reference")]
+    p1 = search(FakeEngine(chunks), limit=10, include_benchmark=True)
+    p2 = search(FakeEngine(chunks), limit=10, include_benchmark=True, cursor=p1.next_cursor)
+    assert (p1.total, len(p1.documents), p1.next_cursor, [d.doc_id for d in p1.reference_templates]) == (12, 10, "10", [])
+    assert [d.doc_id for d in p1.reference_cases] == ["BM"]
+    assert ([d.doc_id for d in p2.documents], p2.next_cursor, p2.reference_templates, p2.reference_cases) == (["D10", "D11"], None, [], [])  # 둘째 쪽엔 없음
+
+
 @pytest.mark.parametrize("doc_types, sent", [
-    ([], ()), (["official_policy"], ("official_policy", "standard_template")),
-    (["standard_template", "ojt_guide"], ("standard_template", "ojt_guide"))])
+    ([], ()), (["official_policy"], ("official_policy", "standard_template", "benchmark_reference")),
+    (["standard_template", "ojt_guide"], ("standard_template", "ojt_guide", "benchmark_reference"))])
 def test_doc_types_always_include_templates(doc_types, sent):
     engine = FakeEngine([])
     search(engine, doc_types=doc_types, dept_filter=["FIN"], include_benchmark=True)
@@ -122,7 +177,7 @@ def test_cursor_pages():
     assert p1.reference_templates and p1.term_cards and p1.concepts and p1.next_cursor
     p2 = search(engine, query="정산", limit=10, cursor=p1.next_cursor)
     assert [d.doc_id for d in p2.documents] == [f"D{i:02d}" for i in range(10, 20)] and p2.total == 25
-    assert (p2.reference_templates, p2.term_cards, p2.concepts, p2.notices) == ([], [], [], [])  # 첫 쪽에만
+    assert (p2.reference_templates, p2.reference_cases, p2.term_cards, p2.concepts, p2.notices) == ([], [], [], [], [])  # 첫 쪽에만
     p3 = search(engine, query="정산", limit=10, cursor=p2.next_cursor)
     assert [d.doc_id for d in p3.documents] == [f"D{i:02d}" for i in range(20, 25)] and p3.next_cursor is None
     assert len(engine.queries) == 3  # 쪽마다 다시 찾음
@@ -176,9 +231,9 @@ def test_notices_on_first_page_with_or_without_documents():
 
 
 def test_status_concepts_and_no_scores():
-    engine = FakeEngine([chunk("A", 1)], degraded=True, matched=[MatchedConcept("CON-XX-901", "지출결의서", ("지결",), "설명")])
+    engine = FakeEngine([chunk("A", 1)], is_fallback=True, matched=[MatchedConcept("CON-XX-901", "지출결의서", ("지결",), "설명")])
     r = search(engine)
-    assert r.status.model_dump() == {"complete": True, "degraded": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
+    assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     assert [c.model_dump() for c in r.concepts] == [{"concept_id": "CON-XX-901", "canonical_term": "지출결의서"}]
     text = r.model_dump_json()
     assert not any(k in text for k in ("bm25", "cosine", "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
@@ -199,12 +254,12 @@ SEARCH = "/api/v1/search/documents"
 def test_route_anonymous_and_response_shape(app):
     r = post(app, SEARCH, {"query": "정산 기준"})
     body = r.json()
-    assert r.status_code == 200 and list(body) == ["total", "active_pack", "documents", "reference_templates", "term_cards",
+    assert r.status_code == 200 and list(body) == ["total", "active_pack", "documents", "reference_templates", "reference_cases", "term_cards",
                                                    "concepts", "notices", "next_cursor", "status", "trace_id"]
     assert body["trace_id"].startswith("srch-") and body["documents"][0]["doc_id"] == "A"
     assert post(app, SEARCH, {"query": "정산", "pack": "ecommerce"}).json()["active_pack"] == "it_service"  # 팩은 요청으로 받지 않음
     assert set(body["documents"][0]) == {"doc_id", "title", "dept_owner", "dept_name", "doc_type", "source_tier", "version_id",
-                                         "version_tag", "effective_from", "version_badge", "snippets"}
+                                         "doc_version", "effective_from", "version_badge", "snippets"}
 
 
 @pytest.mark.parametrize("body", [

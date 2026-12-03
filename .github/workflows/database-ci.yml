@@ -7,13 +7,18 @@ on:
       - dev
     paths:
       - 'infra/database/**'
+      - 'db/init.sql'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/database-ci.yml'
 
   push:
     branches:
       - dev
+      - 'infra/**'
     paths:
       - 'infra/database/**'
+      - 'db/init.sql'
+      - 'db/legacy/init-v1.12.sql'
       - '.github/workflows/database-ci.yml'
 
 permissions:
@@ -47,7 +52,57 @@ jobs:
             config --quiet
 
       - name: Validate deployment script
-        run: bash -n infra/database/deploy.sh
+        run: |
+          bash -n infra/database/deploy.sh
+          bash -n infra/database/deploy-schema.sh
+          bash -n infra/database/prepare-v2.1-development.sh
 
-      - name: CI completed
-        run: echo "Database configuration validation passed"
+  rehearse:
+    name: Rehearse backup, restore and v2.1 shadow deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rehearse against the pinned DB container
+        run: bash infra/database/tests/rehearse-v2.1.sh
+      - name: Print isolated failure diagnostics
+        if: failure()
+        run: sudo find /opt/database -name 'apply.log' -exec tail -n 15 {} +
+
+  backend:
+    name: v2.1 integration PR #${{ matrix.backend.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - {pr: 68, sha: 2af8f972e86b9c3af36ad977081b817819443737}
+          - {pr: 70, sha: bf85a5d6a9c48c30bcfb468d19d3086de4fcf6b5}
+          - {pr: 72, sha: b63efc327073cec2c55fe7bddc67e726a84df6ef}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Start pinned PostgreSQL
+        run: bash infra/database/tests/start-fixture.sh
+      - name: Verify backend snapshots against the 15th-reply schema
+        env:
+          BACKEND_SHA: ${{ matrix.backend.sha }}
+          RAG_TEST_DATABASE_URL: postgresql://postgres:isolated-fixture@127.0.0.1:54329/postgres
+          RAG_INIT_SQL: ${{ github.workspace }}/db/init.sql
+          RAG_ROLE_SQL: ${{ github.workspace }}/infra/database/schema-v2.1-roles.sql
+          RAG_VERIFY_DB_SCRIPT: ${{ github.workspace }}/infra/app/verify_database.py
+        run: |
+          git fetch --no-tags origin "$BACKEND_SHA"
+          git worktree add --detach "$RUNNER_TEMP/backend" FETCH_HEAD
+          cd "$RUNNER_TEMP/backend"
+          test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
+          pip install -r requirements.txt
+          pytest -q tests/integration -ra
+          if [[ "${{ matrix.backend.pr }}" == 72 ]]; then
+            PYTHONPATH="$PWD/apps:$PWD/tests" python "$GITHUB_WORKSPACE/infra/database/tests/verify-backend-service-logins.py"
+          fi
