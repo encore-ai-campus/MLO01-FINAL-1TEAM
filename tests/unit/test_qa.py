@@ -245,7 +245,7 @@ def test_insufficient_response(caplog):
 
 def test_personal_numeric_question_goes_through_normal_flow(enough):
     """개인 수치(내 남은 연차, QA 기준서 3.1 ④)도 앞막음 없이 보통 흐름(찾기 → 근거 부족 판정 → LLM)으로 감.
-    판별 방식은 메인기획 회신 뒤 보완(service.answer 의 앞막음 자리 shortcut)."""
+    지금 방식 유지(메인기획 확인 2026-12-03), 판별 방식은 추후 보완 예정(service.answer 의 앞막음 자리 shortcut)."""
     engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
     r = ask(engine, llm=llm, question="내 남은 연차 며칠이야?")
     assert len(engine.queries) == 1 and len(llm.calls) == 1 and r.result == "answered"

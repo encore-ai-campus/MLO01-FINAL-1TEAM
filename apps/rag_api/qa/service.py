@@ -237,7 +237,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 특정 건의 처리 현황(백엔드 결정)은 규정 문서에 답이 없음: 찾지 않고 LLM 도 부르지 않고
     # 근거 부족 + 그룹웨어 안내. 넓은 개인 조회 패턴("내 ~")은 막지 않음(내 연차 신청은 며칠 전에? 는 규정 질문).
     # ponytail: 같은 질문에 규정 질문이 함께 들어 있어도(…처리 상태와 환불 기한은?) 막음. 그런 질문이 나오면 패턴을 좁히거나 규정 부분만 다시 찾음
-    # shortcut: 개인 수치(5-12, QA 기준서 3.1 ④)는 앞막음 없이 보통 흐름으로 감, 판별 방식(검색 전 분류기 등)은 메인기획 회신 뒤 보완
+    # shortcut: 개인 수치(5-12, QA 기준서 3.1 ④)는 앞막음 없이 보통 흐름으로 감, 지금 방식 유지(메인기획 확인 2026-12-03, 관련 규정 안내로 충분): 판별 방식(검색 전 분류기 등)은 추후 보완 예정
     if analysis.case_status:
         return await insufficient(Status())
     strategy = "graph_hybrid" if analysis.procedure else "hybrid"
