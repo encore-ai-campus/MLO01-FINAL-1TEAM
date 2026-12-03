@@ -6,6 +6,7 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException
 
 log = logging.getLogger(__name__)
@@ -13,6 +14,42 @@ log = logging.getLogger(__name__)
 # TimeoutError 는 새 연결을 맺을 때(DB_CONNECT_TIMEOUT_S)만 나며 OSError 하위라 여기서 잡힘.
 # 그래서 다른 시간 초과(LLM 등)를 그 자리에서 잡지 않고 올리면 503 이 됨 — 그런 곳은 직접 잡을 것
 DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError)
+
+
+class ErrorDetail(BaseModel):
+    """오류 본문의 `error`(약속서 00 4.2). API 에 따라 필드가 더해짐(원문 403 의 소관 부서 안내, 적재 API 의 `issues` 등)."""
+    model_config = ConfigDict(extra="allow")
+    code: str
+    message: str
+    trace_id: str
+
+
+class ErrorBody(BaseModel):
+    error: ErrorDetail
+
+
+# 공통 오류의 설명(약속서 00 4.2 · 4.3 문구를 짧게). 경로는 `error_responses` 에 자기 문구만 덮어씀
+COMMON_ERRORS = {
+    401: "UNAUTHENTICATED: 로그인이 필요한 기능에 토큰이 없음, 또는 토큰이 만료·위조됨",
+    413: "본문이 너무 큼. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
+    422: "VALIDATION_FAILED: 입력 형식이 틀림",
+    429: "RATE_LIMITED: 호출 한도를 넘음(서버 구현은 아직)",
+    500: "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+    503: "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
+}
+
+
+def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) -> dict[int, dict]:
+    """라우트 `responses=` 용 오류 응답 문서(Swagger). 값이 None 이면 COMMON_ERRORS 문구, 문자열이면 그 문구,
+    (문구, 모델)이면 본문 모델도 바꿈. 본문은 공통 오류 모양(ErrorBody). 413 은 Content-Length 로 미리 끊으면 서버 기본 글
+    (text/plain), 청크 전송을 받다가 끊으면 공통 오류 모양(code 는 VALIDATION_FAILED)이라 둘 다 적음."""
+    out = {}
+    for status, spec in codes.items():
+        desc, model = spec if isinstance(spec, tuple) else (spec or COMMON_ERRORS[status], ErrorBody)
+        out[status] = {"description": desc, "model": model}
+        if status == 413:
+            out[413]["content"] = {"text/plain": {"schema": {"type": "string"}}}
+    return out
 
 
 class ApiError(Exception):

@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from rag_api.contracts.qa import ConflictClause
+from rag_shared.errors import ErrorDetail
 
 
 class VersionItem(BaseModel):
@@ -62,3 +63,14 @@ class DocumentResponse(BaseModel):
     versions: list[VersionItem]
     workflow: Workflow | None
     trace_id: str
+
+
+class AclDeniedDetail(ErrorDetail):
+    """원문 403 ACL_DENIED 의 `error`: 공통 필드 + 소관 부서 · 협조전 문구(documents_view.md 4절, 약속서 00 4.2)."""
+    dept_owner: str
+    dept_name: str
+    text: str
+
+
+class AclDenied(BaseModel):
+    error: AclDeniedDetail
