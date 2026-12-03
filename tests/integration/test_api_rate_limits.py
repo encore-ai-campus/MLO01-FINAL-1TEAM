@@ -48,9 +48,10 @@ def user(uid=FIN, role="DEPT_MANAGER", status="ACTIVE", dept="FIN"):
                        active_pack="it_service", snapshot_at=NOW)
 
 
-def sample(version=2, burst=2, day=50, enabled=True, **changes):
+def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000, **changes):
     data = yaml.safe_load(DEFAULT_PATH.read_bytes())
     data["version"] = version
+    data["policy_sync_timeout_ms"] = policy_sync_timeout_ms
     for profile in data["rate"]["limits"].values():
         for name in profile:
             profile[name] = {"minute": burst, "day": day}
@@ -161,9 +162,9 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             data = sample(minute_seconds=3600).model_dump(mode="json")
             data["rate"]["limits"]["manager"]["document"]["day"] = 2
             policy = LimitSettings.model_validate(data)
-            first = rate.RateLimiter(pool, KEY, policy.rate)
-            second = rate.RateLimiter(other_pool, KEY, policy.rate)
-            pipeline = rate.RateLimiter(pipeline_pool, KEY, policy.rate)
+            first = rate.RateLimiter(pool, KEY, policy)
+            second = rate.RateLimiter(other_pool, KEY, policy)
+            pipeline = rate.RateLimiter(pipeline_pool, KEY, policy)
             await first.publish(policy)
             assert (await pipeline.verify()).enabled
 
@@ -331,15 +332,23 @@ def test_versioned_reload_is_shared_and_preserves_live_usage(tmp_path, monkeypat
                 install(sample(6, burst=1, day=1, exemptions=[expiry]))
                 await version(6)
                 assert (await reader.consume("search", user(), None))[0].retry_after >= 1
+                log_start = len(caplog.records)
+                install(sample(7, timeout_ms=700, policy_sync_timeout_ms=1300))
+                async with asyncio.timeout(2):
+                    while not any(getattr(r, "event", None) == "rate_limit.reload_failed"
+                                  for r in caplog.records[log_start:]):
+                        await asyncio.sleep(0.03)
+                assert await api.fetchval("SELECT version FROM api_rate.policy") == 6
+                assert writer.policy_sync_timeout_ms == reader.policy_sync_timeout_ms == 1000
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-            other_key = rate.RateLimiter(pipe, b"!" * 32, initial.rate)
+            other_key = rate.RateLimiter(pipe, b"!" * 32, initial)
             with pytest.raises(rate.PolicyUnavailable, match="fingerprint"):
                 await other_key.consume("search", user(HR), None)
             with pytest.raises(rate.PolicyUnavailable, match="fingerprint"):
-                await rate.RateLimiter(api, b"!" * 32, initial.rate).publish(sample(7))
+                await rate.RateLimiter(api, b"!" * 32, initial).publish(sample(7))
             assert await api.fetchval("SELECT version FROM api_rate.policy") == 6
             keys = await api.fetch("SELECT subject_key FROM api_rate.counter")
             assert len(keys) == 1 and len(keys[0]["subject_key"]) == 64 and str(FIN) not in keys[0]["subject_key"]
@@ -351,7 +360,7 @@ def test_pipeline_and_api_use_the_same_keys_but_distinct_feature_budgets():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
             policy = sample(burst=1, day=1, minute_seconds=3600)
-            a, b = (rate.RateLimiter(pool, KEY, policy.rate) for pool in (api, pipe))
+            a, b = (rate.RateLimiter(pool, KEY, policy) for pool in (api, pipe))
             await a.publish(policy)
             public = AuthContext(principal_type="anonymous", active_pack="base", snapshot_at=NOW)
             system = AuthContext(principal_type="system", active_pack="base", snapshot_at=NOW)
@@ -406,7 +415,7 @@ def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             policy = sample(burst=3, timeout_ms=100)
-            real = rate.RateLimiter(pool, KEY, policy.rate)
+            real = rate.RateLimiter(pool, KEY, policy)
             await real.publish(policy)
             app = app_state(api_main.create_app(), real)
             app.state.engine = app.state.rules = app.state.departments = None
@@ -420,10 +429,10 @@ def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
                     result = await asyncio.wait_for(client.post(SEARCH, json={"query": "x"}), 2)
                     assert result.status_code == 503
                 wrapper = LoseCommitResponse(pool)
-                app.state.rate_limiter = rate.RateLimiter(wrapper, KEY, policy.rate)
+                app.state.rate_limiter = rate.RateLimiter(wrapper, KEY, policy)
                 result = await client.post(SEARCH, json={"query": "x"})
                 assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-                app.state.rate_limiter = rate.RateLimiter(pool, b"x" * 32, policy.rate)
+                app.state.rate_limiter = rate.RateLimiter(pool, b"x" * 32, policy)
                 assert (await client.post(SEARCH, json={"query": "x"})).status_code == 503
             persisted = json.loads(await pool.fetchval("SELECT state FROM api_rate.counter"))
             assert persisted["usage"]["search"]["day"][1] == 2 and wrapper.commits == 1
@@ -436,7 +445,7 @@ def test_lock_crosses_existing_windows_and_cleanup_rechecks_live_row():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_batch") as batch:
             policy = sample(burst=1, day=1, timeout_ms=2000, policy_sync_timeout_ms=2500)
-            limiter = rate.RateLimiter(api, KEY, policy.rate)
+            limiter = rate.RateLimiter(api, KEY, policy)
             await limiter.publish(policy)
             await limiter.consume("search", user(), None)
             owner = db.owner
@@ -560,14 +569,17 @@ def test_budget_refresh_is_independent_of_successful_requests(reader_role, caplo
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as publisher, role_pool(db, reader_role) as reader:
             initial = sample(burst=1, day=1, timeout_ms=30, policy_sync_timeout_ms=700)
-            writer = rate.RateLimiter(publisher, KEY, initial.rate)
+            writer = rate.RateLimiter(publisher, KEY, initial)
             await writer.publish(initial)
-            consumer = rate.RateLimiter(DelayedPool(reader, 0.12), KEY, initial.rate)
+            consumer = rate.RateLimiter(DelayedPool(reader, 0.12), KEY, initial)
             with pytest.raises(TimeoutError):
                 await consumer.consume("search", user(), None)
             assert consumer.timeout_ms == 30
             assert await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
 
+            with pytest.raises(rate.PolicyRejected, match="fixed at startup"):
+                await writer.publish(sample(3, timeout_ms=500, policy_sync_timeout_ms=1000))
+            assert await db.owner.fetchval("SELECT version FROM api_rate.policy") == initial.version
             changed = sample(3, burst=1, day=1, timeout_ms=500, policy_sync_timeout_ms=700)
             await writer.publish(changed)
             task = asyncio.create_task(rate.watch_policy(consumer))
@@ -577,6 +589,8 @@ def test_budget_refresh_is_independent_of_successful_requests(reader_role, caplo
                         await asyncio.sleep(0.02)
                 consumer._observe(initial.version, initial.rate)
                 assert consumer.timeout_ms == 500  # a late old read cannot roll back the budget
+                assert consumer.policy_sync_timeout_ms == 700
+                assert not await db.owner.fetchval("SELECT settings ? 'policy_sync_timeout_ms' FROM api_rate.policy")
                 first, _ = await consumer.consume("search", user(), None)
                 second, _ = await consumer.consume("search", user(), None)
                 assert first.retry_after is None and second.retry_after > 0
@@ -600,8 +614,8 @@ def test_alert_history_is_shared_across_policy_versions():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
             initial = sample(burst=1, day=1, alert_count=2, alert_cooldown_seconds=1, alert_window_seconds=1)
-            writer = rate.RateLimiter(api, KEY, initial.rate)
-            reader = rate.RateLimiter(pipe, KEY, initial.rate)
+            writer = rate.RateLimiter(api, KEY, initial)
+            reader = rate.RateLimiter(pipe, KEY, initial)
             await writer.publish(initial)
             assert (await writer.consume("search", user(), None))[0].retry_after is None
             denials = [(await reader.consume("search", user(), None))[0] for _ in range(4)]
@@ -621,14 +635,14 @@ def test_publish_replaces_legacy_policy_without_rewriting_existing_window_pairs(
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
             initial = sample(1, burst=1, day=1)
-            writer = rate.RateLimiter(api, KEY, initial.rate)
-            reader = rate.RateLimiter(pipe, KEY, initial.rate)
+            writer = rate.RateLimiter(api, KEY, initial)
+            reader = rate.RateLimiter(pipe, KEY, initial)
             await writer.publish(initial)
             assert (await writer.consume("document", user(), None))[0].retry_after is None
             before = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))
             await db.owner.execute(
-                "UPDATE api_rate.policy SET settings = settings - ARRAY['policy_sync_timeout_ms',"
-                " 'alert_history_seconds', 'alert_history_max_events']::text[] WHERE singleton")
+                "UPDATE api_rate.policy SET settings = settings -"
+                " ARRAY['alert_history_seconds', 'alert_history_max_events']::text[] WHERE singleton")
 
             await writer.publish(sample(2, burst=1, day=1))
             after_publish = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))

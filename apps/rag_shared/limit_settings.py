@@ -85,7 +85,6 @@ class RatePolicy(SettingsModel):
     alert_history_seconds: Positive
     alert_history_max_events: Positive
     timeout_ms: Positive
-    policy_sync_timeout_ms: Positive
     reload_seconds: Positive
     idle_retention_seconds: Positive
 
@@ -105,8 +104,6 @@ class RatePolicy(SettingsModel):
             raise ValueError("the alert window and count must fit within the history bounds")
         if self.idle_retention_seconds < max(self.alert_history_seconds, self.alert_cooldown_seconds):
             raise ValueError("idle_retention_seconds must cover alert history and cooldown")
-        if self.policy_sync_timeout_ms < self.timeout_ms:
-            raise ValueError("policy_sync_timeout_ms must cover timeout_ms")
         return self
 
     def exempt(self, user_id: UUID, now: datetime) -> bool:
@@ -120,8 +117,16 @@ class RatePolicy(SettingsModel):
 
 class LimitSettings(SettingsModel):
     version: Positive
+    # Bootstrap and refresh must be able to recover from a short admission budget.
+    policy_sync_timeout_ms: Annotated[StrictInt, Field(ge=250)]
     request: RequestLimits
     rate: RatePolicy
+
+    @model_validator(mode="after")
+    def check_sync_budget(self):
+        if self.policy_sync_timeout_ms < self.rate.timeout_ms:
+            raise ValueError("policy_sync_timeout_ms must cover rate.timeout_ms")
+        return self
 
 
 def settings_path() -> Path:

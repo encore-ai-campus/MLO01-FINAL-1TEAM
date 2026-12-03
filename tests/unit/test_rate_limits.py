@@ -106,12 +106,21 @@ def test_repeated_denials_combine_features_and_respect_cooldown():
     {"timezone": "Invalid/Zone"}, {"daily_reset": "6am"}, {"minute_seconds": 0},
     {"exemptions": [{"user_id": str(UUID(int=1)), "purpose": "demo"}]},
     {"features": {"search": True}}, {"alert_count": False},
-    {"policy_sync_timeout_ms": 100}, {"alert_history_seconds": 200}, {"alert_history_max_events": 4},
+    {"alert_history_seconds": 200}, {"alert_history_max_events": 4},
 ])
 def test_invalid_rate_policy_rejected(change):
     data = SETTINGS.model_dump(mode="json")
     data["rate"].update(change)
     with pytest.raises(ValidationError):
+        LimitSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("sync, admission", [(30, 30), (250, 500)])
+def test_startup_policy_budget_has_an_independent_minimum_and_covers_admission(sync, admission):
+    data = SETTINGS.model_dump(mode="json")
+    data["policy_sync_timeout_ms"] = sync
+    data["rate"]["timeout_ms"] = admission
+    with pytest.raises(ValidationError, match="policy_sync_timeout_ms"):
         LimitSettings.model_validate(data)
 
 

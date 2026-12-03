@@ -92,13 +92,13 @@ def unavailable() -> ApiError:
 
 
 class RateLimiter:
-    def __init__(self, pool, key: bytes | None, initial: RatePolicy):
+    def __init__(self, pool, key: bytes | None, initial: LimitSettings):
         self.pool = pool
         self.key = key
         self.fingerprint = hashlib.sha256(key).hexdigest() if key else None
-        self.timeout_ms = initial.timeout_ms
+        self.timeout_ms = initial.rate.timeout_ms
         self.policy_sync_timeout_ms = initial.policy_sync_timeout_ms
-        self.reload_seconds = initial.reload_seconds
+        self.reload_seconds = initial.rate.reload_seconds
         self._policy_version = 0
 
     def _observe(self, version: int, policy: RatePolicy) -> None:
@@ -106,7 +106,6 @@ class RateLimiter:
         if version >= self._policy_version:
             self._policy_version = version
             self.timeout_ms = policy.timeout_ms
-            self.policy_sync_timeout_ms = policy.policy_sync_timeout_ms
             self.reload_seconds = policy.reload_seconds
 
     def _check_key(self, row, enabled: bool) -> None:
@@ -115,10 +114,12 @@ class RateLimiter:
 
     async def publish(self, settings: LimitSettings) -> None:
         """Compare and publish atomically; a disabled policy retains the registered key."""
+        if settings.policy_sync_timeout_ms != self.policy_sync_timeout_ms:
+            raise PolicyRejected("policy_sync_timeout_ms is fixed at startup")
         policy = settings.rate
         digest = hashlib.sha256(json.dumps(settings.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
         payload = policy.model_dump_json()
-        async with asyncio.timeout(policy.policy_sync_timeout_ms / 1000):
+        async with asyncio.timeout(self.policy_sync_timeout_ms / 1000):
             async with self.pool.acquire() as conn, conn.transaction():
                 await conn.execute(
                     "INSERT INTO api_rate.policy (singleton,version,digest,settings) VALUES (true,$1,$2,$3)"
@@ -193,9 +194,9 @@ RELOAD_FAILURES = (*STORE_FAILURES, YAMLError)
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
     initial = startup_settings()
     path = settings_path()
-    limiter = RateLimiter(pool, rate_key(), initial.rate)
+    limiter = RateLimiter(pool, rate_key(), initial)
     if path == DEFAULT_PATH and not initial.rate.enabled:
-        async with asyncio.timeout(initial.rate.policy_sync_timeout_ms / 1000):
+        async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
             table = await pool.fetchval("SELECT to_regclass('api_rate.policy')")
         if table is None:
             return None  # bundled disabled installation before the D1 migration

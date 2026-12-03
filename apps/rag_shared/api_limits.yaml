@@ -1,4 +1,6 @@
 version: 2
+# Startup-only bound for reading and publishing policy, independent of admission.
+policy_sync_timeout_ms: 1000
 request:
   max_body_bytes: 65536
   search_query_max_chars: 200
@@ -40,7 +42,5 @@ rate:
   alert_history_seconds: 3600
   alert_history_max_events: 256
   timeout_ms: 500
-  # Bound policy publication and refresh even when admission has a shorter budget.
-  policy_sync_timeout_ms: 1000
   reload_seconds: 1
   idle_retention_seconds: 172800
