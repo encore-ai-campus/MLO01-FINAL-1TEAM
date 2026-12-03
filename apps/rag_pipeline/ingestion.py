@@ -27,7 +27,7 @@ from starlette.datastructures import UploadFile
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import cleanse, mask_pii
-from rag_shared.current_version import KST
+from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.limit_settings import request_limit
 from rag_shared.processing import read_source
@@ -136,12 +136,6 @@ class IssuesDetail(ErrorDetail):
 
 class IssuesError(BaseModel):
     error: IssuesDetail
-
-
-def quarter(now: datetime) -> str:
-    """접수 기록의 `sync_quarter`: 한국 시각 기준 `YYYY-Qn`(16차 3절 #7)."""
-    now = now.astimezone(KST)
-    return f"{now.year}-Q{(now.month - 1) // 3 + 1}"
 
 
 def _conflict() -> ApiError:

@@ -29,9 +29,9 @@ import boto3
 import openai
 from botocore.exceptions import BotoCoreError, ClientError
 
-from rag_pipeline.ingestion import quarter
+from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.current_version import KST, today_kst
+from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Previous, Processed, process_document, read_source
 from rag_shared.rule_edges import rule_edges
@@ -475,7 +475,6 @@ class Worker:
 
 
 async def main() -> None:
-    from rag_pipeline.main import Config  # 같은 환경 변수
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()

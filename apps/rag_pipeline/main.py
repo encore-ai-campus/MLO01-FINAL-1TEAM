@@ -5,50 +5,20 @@
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
 import asyncio
-import os
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 
 import asyncpg
 import boto3
 from fastapi import FastAPI
 
 from rag_pipeline import ingestion
+from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
+from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.packs import active_pack
-
-
-@dataclass(frozen=True)
-class Config:
-    """환경 변수(이름은 필드 이름의 대문자). 원천 버킷 접근 키는 boto3 가 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 에서 읽음."""
-    database_url: str
-    active_packs: str
-    raw_bucket: str                  # 원천 버킷 이름
-    s3_endpoint_url: str | None = None  # RustFS 등. 비우면 AWS S3
-    kms_key_id: str | None = None    # 운영 S3 의 SSE-KMS 키. RustFS 시험은 비움
-    embed_tokenizer_path: str = ""   # 임베딩 토크나이저 파일. 없으면 시작하지 않음(계약 3.4)
-    embed_tokenizer_sha256: str = KURE_V3_TOKENIZER_SHA256  # 그 파일의 기대 SHA-256. 다르면 시작하지 않음
-    # 문서 처리 워커(rag_pipeline.worker)만 씀
-    embed_base_url: str = "http://localhost:11434/v1"  # OpenAI 호환 임베딩 런타임(경계 계약 3.1)
-    embed_model: str = "nlpai-lab/KURE-v3"
-    embed_api_key: str = "unused"
-    embed_timeout_s: float = 30.0    # 파이프라인 묶음 시간 제한(경계 계약 3.4)
-    worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
-    embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
-
-    @classmethod
-    def from_env(cls) -> "Config":
-        e = os.environ.get
-        return cls(os.environ["DATABASE_URL"], os.environ["ACTIVE_PACKS"], os.environ["RAW_BUCKET"],
-                   e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
-                   e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
-                   e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
-                   float(e("PIPELINE_EMBED_TIMEOUT_S", cls.embed_timeout_s)), int(e("WORKER_CONCURRENCY", cls.worker_concurrency)),
-                   int(e("EMBED_SLOTS", cls.embed_slots)))
 
 
 @asynccontextmanager

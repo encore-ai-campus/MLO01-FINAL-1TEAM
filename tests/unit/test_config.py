@@ -137,6 +137,36 @@ def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
     assert result.returncode == 1 and "duplicate mapping key" in result.stderr
 
 
+def test_document_worker_starts_without_http_limits_file(tmp_path):
+    env = limits_env(tmp_path)
+    Path(env["RAG_API_LIMITS_FILE"]).unlink()
+    env.update(DATABASE_URL="postgresql://fixture", ACTIVE_PACKS="base,it_service", RAW_BUCKET="raw",
+               WORKER_CONCURRENCY="1", EMBED_TOKENIZER_PATH="tokenizer-fixture")
+    code = dedent("""
+        import asyncio
+        import sys
+        from unittest.mock import AsyncMock, patch
+        from rag_pipeline import worker
+
+        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"), patch.object(worker.boto3, "client"),
+              patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
+              patch.object(worker, "Worker") as task):
+            connect.return_value.close = AsyncMock()
+            task.return_value.loop = AsyncMock()
+            asyncio.run(worker.main())
+            assert connect.await_args.args == ("postgresql://fixture",)
+            task.return_value.loop.assert_awaited_once()
+            connect.return_value.close.assert_awaited_once()
+        assert not {"rag_pipeline.main", "rag_pipeline.ingestion", "rag_shared.limit_settings"} & sys.modules.keys()
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    for module in ("rag_api.main", "rag_pipeline.main"):
+        result = subprocess.run([sys.executable, "-B", "-c", f"import {module}"], env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 1 and "FileNotFoundError" in result.stderr
+
+
 def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
     code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
             "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
