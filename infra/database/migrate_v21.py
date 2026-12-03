@@ -95,7 +95,7 @@ SELECT '{}';
 """
 
 TARGET_IDENTITY = """
-SELECT json_build_object('database', current_database(), 'oid', d.oid,
+SELECT json_build_object('database', current_database(), 'oid', d.oid::bigint,
                          'system_identifier', s.system_identifier::text)
   FROM pg_database d CROSS JOIN pg_control_system() s
  WHERE d.datname = current_database() AND NOT pg_is_in_recovery();
