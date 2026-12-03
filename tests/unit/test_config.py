@@ -125,6 +125,18 @@ def test_invalid_request_limit_file_stops_import(tmp_path, limits):
     assert result.returncode == 1 and next(iter(limits)) in result.stderr
 
 
+@pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
+def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
+    env = limits_env(tmp_path)
+    path = Path(env["RAG_API_LIMITS_FILE"])
+    original = path.read_text()
+    edited = original + fragment if nest == "root" else original.replace("  enabled: false\n", "  enabled: false\n" + fragment)
+    path.write_text(edited)
+    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and "duplicate mapping key" in result.stderr
+
+
 def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
     code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
             "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "

@@ -9,6 +9,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
@@ -80,7 +82,10 @@ class RatePolicy(SettingsModel):
     alert_count: Positive
     alert_window_seconds: Positive
     alert_cooldown_seconds: Positive
+    alert_history_seconds: Positive
+    alert_history_max_events: Positive
     timeout_ms: Positive
+    policy_sync_timeout_ms: Positive
     reload_seconds: Positive
     idle_retention_seconds: Positive
 
@@ -96,8 +101,12 @@ class RatePolicy(SettingsModel):
             raise ValueError("timezone must name an installed IANA zone") from exc
         if len({exemption.user_id for exemption in self.exemptions}) != len(self.exemptions):
             raise ValueError("duplicate exemption user_id")
-        if self.idle_retention_seconds < max(self.alert_window_seconds, self.alert_cooldown_seconds):
-            raise ValueError("idle_retention_seconds must cover both alert intervals")
+        if self.alert_window_seconds > self.alert_history_seconds or self.alert_count > self.alert_history_max_events:
+            raise ValueError("the alert window and count must fit within the history bounds")
+        if self.idle_retention_seconds < max(self.alert_history_seconds, self.alert_cooldown_seconds):
+            raise ValueError("idle_retention_seconds must cover alert history and cooldown")
+        if self.policy_sync_timeout_ms < self.timeout_ms:
+            raise ValueError("policy_sync_timeout_ms must cover timeout_ms")
         return self
 
     def exempt(self, user_id: UUID, now: datetime) -> bool:
@@ -119,8 +128,27 @@ def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """An operator mapping must specify each key exactly once."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, MappingNode):
+            self.flatten_mapping(node)
+            keys = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str):
+                    raise ConstructorError("while loading the API limits file", node.start_mark,
+                                           "mapping keys must be strings", key_node.start_mark)
+                if key in keys:
+                    raise ConstructorError("while loading the API limits file", node.start_mark,
+                                           "duplicate mapping key", key_node.start_mark)
+                keys.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def read_settings(path: Path) -> LimitSettings:
-    return LimitSettings.model_validate(yaml.safe_load(path.read_bytes()))
+    return LimitSettings.model_validate(yaml.load(path.read_bytes(), Loader=UniqueKeyLoader))
 
 
 @lru_cache(maxsize=1)

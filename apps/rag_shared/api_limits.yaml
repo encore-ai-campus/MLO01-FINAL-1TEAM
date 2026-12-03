@@ -1,4 +1,4 @@
-version: 1
+version: 2
 request:
   max_body_bytes: 65536
   search_query_max_chars: 200
@@ -36,6 +36,11 @@ rate:
   alert_count: 5
   alert_window_seconds: 300
   alert_cooldown_seconds: 300
+  # Keep a bounded history independent of the current alert threshold and window.
+  alert_history_seconds: 3600
+  alert_history_max_events: 256
   timeout_ms: 500
+  # Bound policy publication and refresh even when admission has a shorter budget.
+  policy_sync_timeout_ms: 1000
   reload_seconds: 1
   idle_retention_seconds: 172800
