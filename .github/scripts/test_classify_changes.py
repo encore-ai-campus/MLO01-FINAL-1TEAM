@@ -1,11 +1,19 @@
 from pathlib import Path
 from unittest import TestCase
 
-from classify_changes import SCOPES, changed_paths, classify
+from classify_changes import SCOPES, changed_paths, classify, database_changed
 
 
 class ChangeScopeTests(TestCase):
     root = Path(__file__).resolve().parents[2]
+
+    def test_database_scope_includes_sql_test_and_ci_inputs(self):
+        for path in ("db/new.sql", "infra/database/migrations/20261203_01_example.sql",
+                     "infra/database/tests/rehearse-v2.1.sh", "infra/app/verify_database.py",
+                     ".github/scripts/classify_changes.py", ".github/workflows/database-ci.yml"):
+            with self.subTest(path=path):
+                self.assertTrue(database_changed([path]))
+        self.assertFalse(database_changed(["README.md", ".plane-sync-integration-89.txt"]))
 
     def test_docs_discord_database_policy_and_monitoring_do_not_publish(self):
         for path in ("README.md", "apps/rag_api/README.md", "infra/app/README.md",
