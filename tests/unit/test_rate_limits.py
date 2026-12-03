@@ -115,13 +115,21 @@ def test_invalid_rate_policy_rejected(change):
         LimitSettings.model_validate(data)
 
 
-@pytest.mark.parametrize("sync, admission", [(30, 30), (250, 500)])
-def test_startup_policy_budget_has_an_independent_minimum_and_covers_admission(sync, admission):
+@pytest.mark.parametrize("sync", [0, -1, False, 30.0, "30", 29])
+def test_startup_policy_budget_rejects_invalid_values_or_smaller_budget(sync):
+    data = SETTINGS.model_dump(mode="json")
+    data["policy_sync_timeout_ms"] = sync
+    data["rate"]["timeout_ms"] = 30
+    with pytest.raises(ValidationError, match="policy_sync_timeout_ms"):
+        LimitSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("sync, admission", [(1, 1), (30, 30), (200, 30)])
+def test_startup_policy_budget_accepts_positive_values_covering_admission(sync, admission):
     data = SETTINGS.model_dump(mode="json")
     data["policy_sync_timeout_ms"] = sync
     data["rate"]["timeout_ms"] = admission
-    with pytest.raises(ValidationError, match="policy_sync_timeout_ms"):
-        LimitSettings.model_validate(data)
+    assert LimitSettings.model_validate(data).policy_sync_timeout_ms == sync
 
 
 def test_history_survives_threshold_increase_after_cooldown():

@@ -118,7 +118,7 @@ class RatePolicy(SettingsModel):
 class LimitSettings(SettingsModel):
     version: Positive
     # Bootstrap and refresh must be able to recover from a short admission budget.
-    policy_sync_timeout_ms: Annotated[StrictInt, Field(ge=250)]
+    policy_sync_timeout_ms: Positive
     request: RequestLimits
     rate: RatePolicy
 

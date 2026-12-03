@@ -108,8 +108,8 @@ class Database:
 
 
 @asynccontextmanager
-async def role_pool(db, role):
-    async with asyncpg.create_pool(db.dsn(role), min_size=1, max_size=12) as pool:
+async def role_pool(db, role, *, max_size=12):
+    async with asyncpg.create_pool(db.dsn(role), min_size=1, max_size=max_size) as pool:
         assert await pool.fetchval("SELECT session_user") == role
         yield pool
 
@@ -547,49 +547,57 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
 
 
 
-class DelayedPool:
-    def __init__(self, pool, delay):
+class ObservedPool:
+    def __init__(self, pool):
         self.pool = pool
-        self.delay = delay
-        self.pending = 0
+        self.acquiring = asyncio.Event()
 
     @asynccontextmanager
     async def acquire(self):
-        self.pending += 1
-        try:
-            await asyncio.sleep(self.delay)
-            async with self.pool.acquire() as conn:
-                yield conn
-        finally:
-            self.pending -= 1
+        self.acquiring.set()
+        async with self.pool.acquire() as conn:
+            yield conn
 
 
 @pytest.mark.parametrize("reader_role", ["rag_app", "rag_pipeline"])
-def test_budget_refresh_is_independent_of_successful_requests(reader_role, caplog):
+@pytest.mark.parametrize("sync_ms, new_admission_ms", [(700, 500), (200, 180)])
+def test_budget_refresh_is_independent_of_successful_requests(reader_role, sync_ms, new_admission_ms, caplog):
     async def run():
-        async with isolated_db() as db, role_pool(db, "rag_app") as publisher, role_pool(db, reader_role) as reader:
-            initial = sample(burst=1, day=1, timeout_ms=30, policy_sync_timeout_ms=700)
+        async with (isolated_db() as db, role_pool(db, "rag_app") as publisher,
+                    role_pool(db, reader_role, max_size=1) as reader):
+            initial = sample(burst=1, day=1, timeout_ms=30, policy_sync_timeout_ms=sync_ms)
             writer = rate.RateLimiter(publisher, KEY, initial)
             await writer.publish(initial)
-            consumer = rate.RateLimiter(DelayedPool(reader, 0.12), KEY, initial)
-            with pytest.raises(TimeoutError):
-                await consumer.consume("search", user(), None)
+            observed = ObservedPool(reader)
+            consumer = rate.RateLimiter(observed, KEY, initial)
+            async with reader.acquire():
+                with pytest.raises(TimeoutError):
+                    await consumer.consume("search", user(), None)
             assert consumer.timeout_ms == 30
             assert await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
 
             with pytest.raises(rate.PolicyRejected, match="fixed at startup"):
                 await writer.publish(sample(3, timeout_ms=500, policy_sync_timeout_ms=1000))
             assert await db.owner.fetchval("SELECT version FROM api_rate.policy") == initial.version
-            changed = sample(3, burst=1, day=1, timeout_ms=500, policy_sync_timeout_ms=700)
+            changed = sample(3, burst=1, day=1, timeout_ms=new_admission_ms, policy_sync_timeout_ms=sync_ms)
             await writer.publish(changed)
-            task = asyncio.create_task(rate.watch_policy(consumer))
+            observed.acquiring.clear()
+            task = None
             try:
+                async with reader.acquire():
+                    task = asyncio.create_task(rate.watch_policy(consumer))
+                    async with asyncio.timeout(3):
+                        await observed.acquiring.wait()
+                    await asyncio.sleep(0.12)
+                    assert consumer.timeout_ms == 30
                 async with asyncio.timeout(3):
-                    while consumer.timeout_ms != 500:
+                    while consumer.timeout_ms != new_admission_ms:
                         await asyncio.sleep(0.02)
+                assert not any(getattr(r, "event", None) == "rate_limit.sync_failed" for r in caplog.records)
                 consumer._observe(initial.version, initial.rate)
-                assert consumer.timeout_ms == 500  # a late old read cannot roll back the budget
-                assert consumer.policy_sync_timeout_ms == 700
+                assert consumer.timeout_ms == new_admission_ms  # a late old read cannot roll back the budget
+                assert consumer.policy_sync_timeout_ms == sync_ms
+                assert await db.owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
                 assert not await db.owner.fetchval("SELECT settings ? 'policy_sync_timeout_ms' FROM api_rate.policy")
                 first, _ = await consumer.consume("search", user(), None)
                 second, _ = await consumer.consume("search", user(), None)
@@ -597,15 +605,16 @@ def test_budget_refresh_is_independent_of_successful_requests(reader_role, caplo
                 assert await db.owner.fetchval(
                     "SELECT (state->'usage'->'search'->'day'->>1)::int FROM api_rate.counter") == 1
 
-                consumer.pool.delay = 10  # a policy refresh must exit its pool acquisition before trying again
-                async with asyncio.timeout(3):
-                    while not any(getattr(r, "event", None) == "rate_limit.sync_failed" for r in caplog.records):
-                        await asyncio.sleep(0.02)
-                assert consumer.pool.pending == 0 and consumer.timeout_ms == 500
+                async with reader.acquire():
+                    async with asyncio.timeout(3):
+                        while not any(getattr(r, "event", None) == "rate_limit.sync_failed" for r in caplog.records):
+                            await asyncio.sleep(0.02)
+                assert consumer.timeout_ms == new_admission_ms
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            assert task.cancelled() and consumer.pool.pending == 0
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled() and reader.get_idle_size() == 1
 
     asyncio.run(run())
 
