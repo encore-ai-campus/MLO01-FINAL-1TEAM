@@ -7,6 +7,7 @@ import pytest
 from asgi_client import post
 from openapi_check import SPEC, errors, problems, sse_items
 
+from rag_api.contracts.search import DocumentHit
 from rag_api.main import create_app as create_api_app
 from rag_pipeline.ingestion import Job, JobView
 from rag_pipeline.main import create_app as create_pipeline_app
@@ -147,6 +148,45 @@ def test_value_lists_from_the_spec_are_shown_in_swagger():
         assert s[model]["properties"]["source_tier"]["enum"] == [1, 2]
     assert s["Excerpt"]["properties"]["doc_type"]["enum"] and s["Status"]["properties"]["reason_codes"]["items"]["enum"] == [
         "EMBEDDING_UNAVAILABLE", "LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"]
+
+
+def test_term_card_requires_a_string_owner_in_swagger():
+    schema = API["components"]["schemas"]["TermCard"]
+    assert "dept_owner" in schema["required"]
+    assert schema["properties"]["dept_owner"]["type"] == "string"
+    assert "anyOf" not in schema["properties"]["dept_owner"]
+
+
+def test_document_hit_does_not_validate_against_the_swagger_enum():
+    hit = DocumentHit(doc_id="TEST-1", title="시험", dept_owner="FIN", dept_name="재무",
+                      doc_type="future_doc_type", source_tier=1, version_id=uuid.UUID(int=1),
+                      doc_version="v1.0", effective_from="2026-12-01", version_badge=None, snippets=[])
+    assert hit.model_dump()["doc_type"] == "future_doc_type"
+
+
+def test_pipeline_openapi_references_resolve_after_removing_unused_components():
+    def references(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "$ref":
+                    yield value
+                else:
+                    yield from references(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from references(value)
+
+    models = PIPELINE["components"]["schemas"]
+    assert not {"HTTPValidationError", "ValidationError"} & models.keys()
+    for ref in references(PIPELINE):
+        assert ref.startswith("#/")
+        target = PIPELINE
+        for segment in ref[2:].split("/"):
+            target = target[segment.replace("~1", "/").replace("~0", "~")]
+    schema = PIPELINE["paths"][UPLOADS]["post"]["responses"]["422"]["content"]["application/json"]["schema"]
+    assert schema == {"$ref": "#/components/schemas/IssuesError"}
+    detail = models["IssuesDetail"]["properties"]["issues"]
+    assert (detail["type"], detail["items"]["type"]) == ("array", "string")
 
 
 def test_acl_denied_403_needs_the_department_fields():

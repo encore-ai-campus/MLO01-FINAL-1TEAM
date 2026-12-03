@@ -83,6 +83,9 @@ def create_app() -> FastAPI:
         schema = generate()
         for path in ingestion.JOB_PATHS:
             schema["paths"][path]["get"]["responses"].pop("422", None)
+        models = schema["components"]["schemas"]
+        models.pop("HTTPValidationError", None)
+        models.pop("ValidationError", None)
         return schema
     app.openapi = openapi
     return app
