@@ -1,7 +1,9 @@
 """The WEB process talks to APP exclusively through its HTTP API."""
 import asyncio
 import json
+import logging
 import re
+from time import monotonic
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 
@@ -11,6 +13,7 @@ from fastapi import Request
 SESSION_COOKIE = "__Host-upmutok_session"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 TRACE_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}")
+log = logging.getLogger("uvicorn.error")
 
 
 @dataclass
@@ -51,10 +54,14 @@ async def call(request: Request, method: str, path: str, *, deadline=95, **kwarg
     if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
         headers["Cookie"] = f"{SESSION_COOKIE}={session}"
 
+    status = None
+    trace = None
+    started = monotonic()
     try:
         async with asyncio.timeout(deadline), request.app.state.api.stream(
             method, path, headers=headers, **kwargs,
         ) as response:
+            status = response.status_code
             if response.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
                 raise invalid_response()
             data = bytearray()
@@ -63,13 +70,21 @@ async def call(request: Request, method: str, path: str, *, deadline=95, **kwarg
                     raise invalid_response()
                 data.extend(part)
             payload = json.loads(data)
-            status = response.status_code
+            if isinstance(payload, dict):
+                error = payload.get("error")
+                trace = error.get("trace_id") if isinstance(error, dict) else payload.get("trace_id")
     except (TimeoutError, httpx.TimeoutException):
         raise ApiFailure(504, "API_TIMEOUT", "응답 시간이 초과되었습니다. 잠시 뒤 다시 시도해 주세요.") from None
     except (httpx.RequestError, httpx.InvalidURL):
         raise ApiFailure(503, "API_UNAVAILABLE", "서버에 연결할 수 없습니다. 잠시 뒤 다시 시도해 주세요.") from None
     except (ValueError, RecursionError):
         raise invalid_response() from None
+    finally:
+        safe_trace = trace if isinstance(trace, str) and TRACE_ID.fullmatch(trace) else "-"
+        route = request.scope.get("route")
+        log.info("web_upstream route=%s status=%s duration_ms=%.1f request_id=%s app_trace_id=%s",
+                 getattr(route, "name", "-"), status or "-", (monotonic() - started) * 1000,
+                 request.state.request_id, safe_trace)
 
     if not isinstance(payload, dict):
         raise invalid_response()

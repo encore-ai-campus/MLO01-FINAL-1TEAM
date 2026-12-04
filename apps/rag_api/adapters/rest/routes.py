@@ -24,7 +24,7 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-@router.get("/ui/context")
+@router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | None]:
     """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"

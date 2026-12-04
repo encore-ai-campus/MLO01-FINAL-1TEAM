@@ -53,8 +53,11 @@ async def render_result(request, name, data):
 def check_origin(request: Request) -> None:
     origin = request.headers.get("Origin")
     if origin is None:
-        referer = urlsplit(request.headers.get("Referer", ""))
-        origin = f"{referer.scheme}://{referer.netloc}"
+        try:
+            referer = urlsplit(request.headers.get("Referer", ""))
+            origin = f"{referer.scheme}://{referer.netloc}"
+        except ValueError:
+            origin = None
     if origin != request.app.state.public_origin:
         raise ApiFailure(403, "CSRF_REJECTED", "이 페이지에서 다시 요청해 주세요.")
     if request.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
@@ -64,7 +67,7 @@ def check_origin(request: Request) -> None:
 def configured_origin(value):
     url = urlsplit(value)
     if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
-            or url.path not in ("", "/") or url.query or url.fragment):
+            or url.path not in ("", "/") or url.query or url.fragment or url.port == 0):
         raise ValueError("Configure an HTTP(S) origin without a path or credentials")
     return f"{url.scheme}://{url.netloc}"
 
