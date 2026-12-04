@@ -136,6 +136,85 @@ def test_archive_request_limits_use_the_app_startup_file(tmp_path):
     assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
 
 
+@pytest.mark.parametrize("legacy_is_default", [True, False])
+def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
+    legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    legacy["version"] = 2
+    for key in ("archive_limit_default", "archive_limit_max"):
+        del legacy["request"][key]
+    del legacy["rate"]["features"]["archive"]
+    for profile in ("employee", "manager"):
+        del legacy["rate"]["limits"][profile]["archive"]
+    path = tmp_path / "legacy.yaml"
+    path.write_text(yaml.safe_dump(legacy))
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps")}
+    if legacy_is_default:
+        env.pop("RAG_API_LIMITS_FILE", None)
+    else:
+        env["RAG_API_LIMITS_FILE"] = str(path)
+    script = dedent("""
+        import asyncio
+        import sys
+        from datetime import UTC, datetime
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+        from uuid import UUID
+        import httpx
+        import yaml
+        from rag_shared import limit_settings
+
+        legacy = Path(sys.argv[1])
+        unavailable = sys.argv[2] == "True"
+        if unavailable:
+            limit_settings.DEFAULT_PATH = legacy
+
+        from rag_api.adapters.rest import routes
+        from rag_api.contracts.common import Status
+        from rag_api.contracts.search import ArchiveSearchResponse
+        from rag_api.main import create_app
+        from rag_shared.auth_context import AuthContext, get_auth_context
+
+        assert limit_settings.startup_settings().publication_data() == yaml.safe_load(legacy.read_bytes())
+        app = create_app()
+        spec = app.openapi()
+        for name in ("search/documents", "qa/answers", "documents/{doc_id}"):
+            assert "/api/v1/" + name in spec["paths"]
+        limit = spec["components"]["schemas"]["ArchiveSearchRequest"]["properties"]["limit"]
+        assert (limit.get("default"), limit.get("maximum")) == ((None, None) if unavailable else (20, 50))
+
+        async def auth():
+            return AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE",
+                               role="EMPLOYEE", active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+        app.dependency_overrides[get_auth_context] = auth
+        routes.enforce = AsyncMock()
+        routes.archive.search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        app.state.pool = object()
+        app.state.cfg = type("Config", (), {"snippet_chars": 200})()
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                result = await client.post("/api/v1/search/archive", json={"query": "archive"})
+                if unavailable:
+                    assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    assert result.json()["error"]["trace_id"].startswith("arch-")
+                    routes.enforce.assert_not_awaited()
+                    routes.archive.search.assert_not_awaited()
+                else:
+                    assert result.status_code == 200
+                    assert routes.archive.search.await_args.args[1].limit == 20
+                    too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
+                    assert too_many.status_code == 422
+                    routes.enforce.assert_awaited_once()
+                    routes.archive.search.assert_awaited_once()
+
+        asyncio.run(run())
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(path), str(legacy_is_default)],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
 def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
     env = limits_env(tmp_path)

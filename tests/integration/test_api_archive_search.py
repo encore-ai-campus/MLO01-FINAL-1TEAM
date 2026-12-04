@@ -26,6 +26,10 @@ PATH = "/api/v1/search/archive"
 TERM = "자료추적기록"
 FUZZY = "정밀비용배분"
 LATIN = "allocationprocess"
+BOUNDARY_CASES = (
+    ("AX-BOUNDARY-LATIN", "abcdefg", "xbcdefgh", "abcde"),
+    ("AX-BOUNDARY-KOREAN", "가나다라마바사", "아나다라마바사홍", "가나다라마"),
+)
 FIN = headers("fin@company.com")
 HR = headers("hr@company.com")
 ADMIN = headers("admin@company.com")
@@ -86,6 +90,8 @@ def archive_docs(test_dsn):
                 "머리말 뒤 첫 장 무관한 글. " * 100 + f" <script> <p> {FUZZY}을 {LATIN}ing 처리합니다. & 기한까지 제출",
                 extra="note: " + "원천 기록 참고 자료 메모 " * 180 + "\n",
             ))
+            for doc_id, _, early, late in BOUNDARY_CASES:
+                await add_document(conn, doc_id, archived=front(f"{early} {late}"))
         finally:
             await conn.close()
 
@@ -178,6 +184,23 @@ def test_archive_ties_and_late_trigram_excerpt_share_the_database_operator(api, 
         assert "<script>" not in snippet and "<p>" not in snippet
         if output := os.environ.get("RAG_ARCHIVE_EXPLAIN_OUT"):
             await capture_plan(conn, query, Path(output))
+
+    api(run)
+
+
+def test_archive_trigram_excerpt_does_not_create_word_boundaries(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        for doc_id, query, early, late in BOUNDARY_CASES:
+            if not await conn.fetchval("SELECT cardinality(show_trgm($1))", query):
+                continue  # The generic C locale has no Korean trigrams.
+            checks = await conn.fetchrow(
+                "SELECT $2::text %> $1::text, left($2, length($2) - 1) %> $1::text, $3::text %> $1::text", query, early, late,
+            )
+            assert tuple(checks) == (False, True, True)
+            hit, = (await find(client, query=query, doc_id=doc_id))["results"]
+            assert hit["snippet"] == f"{early} <mark>{late}</mark>"
 
     api(run)
 

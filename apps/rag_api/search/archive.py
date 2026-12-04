@@ -1,4 +1,6 @@
 """Search the text of readable versions independently of chunk retention."""
+import json
+import re
 from datetime import date
 from html import escape
 from uuid import uuid4
@@ -52,31 +54,39 @@ FROM unnest($1::text[]) WITH ORDINALITY AS input(body, n)
 ORDER BY n
 """
 
-# Narrow each passing body to a passing prefix and then a passing suffix. Keep the
-# last passing endpoint because a cut through a word can change its boundary trigrams.
+TRIGRAM_WORD_CHARS_SQL = """
+SELECT string_agg(ch, '')
+FROM unnest($1::text[]) AS chars(ch)
+WHERE cardinality(show_trgm(ch)) > 0
+"""
+
+# Binary-search among whole-word ends, then among whole-word starts.
 TRIGRAM_SPANS_SQL = """
 WITH RECURSIVE inputs AS MATERIALIZED (
-    SELECT n, body, length(body) AS size
+    SELECT n, body, starts, ends
     FROM unnest($1::text[]) WITH ORDINALITY AS input(body, n)
+    JOIN jsonb_to_recordset($3::jsonb) AS bounds(n bigint, starts int[], ends int[]) USING (n)
 ), prefixes AS (
-    SELECT n, 1 AS lo, size AS hi FROM inputs
+    SELECT n, 1 AS lo, cardinality(ends) AS hi FROM inputs WHERE cardinality(ends) > 0
     UNION ALL
     SELECT n, CASE WHEN fits THEN lo ELSE mid + 1 END, CASE WHEN fits THEN mid ELSE hi END
     FROM prefixes JOIN inputs USING (n)
     CROSS JOIN LATERAL (SELECT (lo + hi) / 2 AS mid) cut
-    CROSS JOIN LATERAL (SELECT left(body, mid) %> $2::text AS fits) matched
+    CROSS JOIN LATERAL (SELECT left(body, ends[mid]) %> $2::text AS fits) matched
     WHERE lo < hi
 ), suffixes AS (
-    SELECT n, hi AS finish, 1 AS lo, hi
+    SELECT n, hi AS last_word, 1 AS lo, hi
     FROM prefixes WHERE lo = hi
     UNION ALL
-    SELECT n, finish, CASE WHEN fits THEN mid ELSE lo END, CASE WHEN fits THEN hi ELSE mid - 1 END
+    SELECT n, last_word, CASE WHEN fits THEN mid ELSE lo END, CASE WHEN fits THEN hi ELSE mid - 1 END
     FROM suffixes JOIN inputs USING (n)
     CROSS JOIN LATERAL (SELECT (lo + hi + 1) / 2 AS mid) cut
-    CROSS JOIN LATERAL (SELECT substr(body, mid, finish - mid + 1) %> $2::text AS fits) matched
+    CROSS JOIN LATERAL (SELECT substr(body, starts[mid], ends[last_word] - starts[mid] + 1) %> $2::text AS fits) matched
     WHERE lo < hi
 )
-SELECT lo AS first, finish AS last FROM suffixes WHERE lo = hi ORDER BY n
+SELECT starts[lo] AS first, ends[last_word] AS last
+FROM inputs LEFT JOIN suffixes ON suffixes.n = inputs.n AND lo = hi
+ORDER BY inputs.n
 """
 
 
@@ -121,9 +131,22 @@ async def full_text_snippets(conn, bodies: list[str], query: str) -> list[str]:
 async def trigram_snippets(conn, bodies: list[str], query: str, snippet_chars: int) -> list[str]:
     if not bodies:
         return []
-    spans = await conn.fetch(TRIGRAM_SPANS_SQL, bodies, query)
+    # pg_trgm classifies words with the server's character rules, which can differ from Python or an ICU collation.
+    chars = await conn.fetchval(TRIGRAM_WORD_CHARS_SQL, list(set().union(*bodies)))
+    word = re.compile(f"[{re.escape(chars)}]+") if chars else None
+    bounds = []
+    for n, body in enumerate(bodies, 1):
+        starts, ends = [], []
+        for match in word.finditer(body) if word else ():
+            starts.append(match.start() + 1)
+            ends.append(match.end())
+        bounds.append({"n": n, "starts": starts, "ends": ends})
+    spans = await conn.fetch(TRIGRAM_SPANS_SQL, bodies, query, json.dumps(bounds))
     snippets = []
     for body, span in zip(bodies, spans, strict=True):
+        if span["first"] is None:
+            snippets.append(escape(body[:snippet_chars]) + ("…" if len(body) > snippet_chars else ""))
+            continue
         start, end = span["first"] - 1, span["last"]
         context = max(0, snippet_chars - (end - start))
         left, right = max(0, start - context // 2), min(len(body), end + (context + 1) // 2)

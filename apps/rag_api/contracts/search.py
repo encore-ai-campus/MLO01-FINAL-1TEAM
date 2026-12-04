@@ -13,6 +13,8 @@ DocType = Literal[DOC_TYPES]  # 약속서 00 5절
 SearchQuery = Annotated[
     PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars")),
 ]
+ARCHIVE_LIMIT_DEFAULT = request_limit("archive_limit_default", required=False)
+ARCHIVE_LIMIT_MAX = request_limit("archive_limit_max", required=False)
 
 
 class SearchRequest(BaseModel):
@@ -78,7 +80,9 @@ class ArchiveSearchRequest(BaseModel):
     query: SearchQuery
     as_of_date: date | None = None
     doc_id: Annotated[PgText, Field(min_length=1, max_length=request_limit("doc_id_max_chars"))] | None = None
-    limit: StrictInt = Field(default=request_limit("archive_limit_default"), ge=1, le=request_limit("archive_limit_max"))
+    limit: StrictInt = Field(ge=1)
+    if ARCHIVE_LIMIT_DEFAULT is not None:
+        limit = Field(default=ARCHIVE_LIMIT_DEFAULT, ge=1, le=ARCHIVE_LIMIT_MAX)
 
     @field_validator("as_of_date", mode="before")
     @classmethod

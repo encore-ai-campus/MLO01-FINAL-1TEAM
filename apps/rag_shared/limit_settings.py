@@ -179,11 +179,11 @@ def bundled_request_limits(path: Path) -> RequestLimits:
     return read_settings(path).request
 
 
-def request_limit(name: str) -> int:
+def request_limit(name: str, *, required: bool = True) -> int | None:
     value = getattr(startup_settings().request, name)
     if value is None:
         value = getattr(bundled_request_limits(DEFAULT_PATH), name)
-        if value is None:
+        if value is None and required:
             raise ValueError(f"Missing bundled request limit {name}")
     return value
 

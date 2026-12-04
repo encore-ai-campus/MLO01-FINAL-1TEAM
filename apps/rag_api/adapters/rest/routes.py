@@ -9,7 +9,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
 from rag_api.contracts.qa import QARequest, QAResponse
-from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
+from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.qa import service as qa
 from rag_api.search import archive, service as search
@@ -29,7 +29,10 @@ async def require_archive_user(ctx: Ctx) -> AuthContext:
             raise context.unauthenticated()
         if (ctx.principal_type == "user" and isinstance(ctx.status, str)
                 and (ctx.status != "ACTIVE" or isinstance(ctx.role, str)) and user_profile(ctx) is not None):
-            return await context.require_active(ctx)
+            actor = await context.require_active(ctx)
+            if ARCHIVE_LIMIT_DEFAULT is None:
+                raise ApiError(503, "SERVICE_UNAVAILABLE", "이전 자료 검색의 요청 한도 설정을 확인하지 못했습니다.")
+            return actor
     raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
 
 
