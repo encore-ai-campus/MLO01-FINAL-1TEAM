@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# The legacy migration is part of db/init.sql and is never replayed as v2.1.
+legacy=infra/database/migrations/20261126_01_review_reason.sql
+if [[ "$(git hash-object "$legacy")" != c9894f252c58ef3e64e21efc1367e5f9007d7c85 ]]; then
+    echo '::error::The archived v1.12 migration is immutable; add a new migration.'
+    exit 1
+fi
+
 work=$(mktemp -d)
 plan="$work/plan"
 state="$work/state"
@@ -12,13 +20,14 @@ PYTHONPATH=infra/database python3 - <<'PY'
 from migrate_v21 import read_plan
 from release_policy import verify_release
 
-candidate = read_plan({"20261203_01_rag_v23.sql": b"SELECT 1;\n"})
-try:
-    verify_release(candidate)
-except ValueError as error:
-    assert "Release held" in str(error)
-else:
-    raise AssertionError("Incompatible v2.3 was accepted for release")
+for name in ("20261202_01_rag_v22.sql", "20261203_01_rag_v23.sql", "20261204_01_rag_v23.sql"):
+    candidate = read_plan({name: b"SELECT 1;\n"})
+    try:
+        verify_release(candidate)
+    except ValueError as error:
+        assert "Release held" in str(error)
+    else:
+        raise AssertionError(f"Incompatible migration accepted for release: {name}")
 PY
 
 cleanup() {

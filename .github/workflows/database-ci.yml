@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - dev
+  merge_group:
   push:
     branches:
       - dev
@@ -29,18 +30,26 @@ jobs:
       - name: Determine database scope
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
-          python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
+          python3 -m unittest discover -s infra/database/tests -p test_classify_database_changes.py
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD" --new-ref
+          else
+            python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
+          fi
       - name: Validate migration history and release contracts
         if: steps.scope.outputs.database == 'true'
         id: plan
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
-          if [[ "$BASE" =~ ^0+$ ]]; then BASE=$(git merge-base origin/dev "$HEAD"); fi
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git merge-base origin/dev "$HEAD")
+          fi
           python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD"
 
   validate:
@@ -53,6 +62,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Check required files
         run: |
@@ -85,6 +96,8 @@ jobs:
     if: needs.changes.outputs.database == 'true'
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Rehearse against the pinned DB container
         run: bash infra/database/tests/rehearse-v2.1.sh
       - name: Print isolated failure diagnostics
@@ -156,11 +169,18 @@ jobs:
         env:
           SCOPE: ${{ needs.changes.outputs.database }}
           CLASSIFICATION: ${{ needs.changes.result }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          VALIDATION: ${{ needs.validate.result }}
+          REHEARSAL: ${{ needs.rehearse.result }}
+          MIGRATIONS: ${{ needs.migrations.result }}
+          BACKEND: ${{ needs.backend.result }}
         run: |
-          test "$CLASSIFICATION" = success
-          case "$SCOPE" in
-            false) echo 'No database inputs changed';;
-            true) for result in $RESULTS; do test "$result" = success || exit 1; done;;
-            *) exit 1;;
+          set -euo pipefail
+          if [[ "$CLASSIFICATION" != success ]]; then
+            echo '::error::Database change scope or migration plan could not be verified.'
+            exit 1
+          fi
+          case "$SCOPE:$VALIDATION:$REHEARSAL:$MIGRATIONS:$BACKEND" in
+            true:success:success:success:success) echo 'Database migration checks passed.' ;;
+            false:skipped:skipped:skipped:skipped) echo 'No database inputs changed.' ;;
+            *) echo '::error::Database verification incomplete or failed.'; exit 1 ;;
           esac
