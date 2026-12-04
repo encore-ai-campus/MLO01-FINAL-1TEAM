@@ -48,9 +48,10 @@ def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=
 
 
 class Pool:
-    """VERSIONS_SQL → versions, BODY_SQL → bodies[version_id], DENIED_SQL → denied. 감사 INSERT 는 audit 에."""
-    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False):
+    """판 목록·본문·거부 조회 결과를 공급하고 감사 INSERT 를 모읍니다."""
+    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False, admin_target=None):
         self.versions, self.bodies, self.denied, self.chunk = list(versions), bodies or {}, denied, chunk
+        self.admin_target = admin_target
         self.audit, self.audit_fail, self.sqls, self.args = [], audit_fail, [], []
 
     async def fetch(self, sql, *args):
@@ -64,6 +65,8 @@ class Pool:
         self.args.append(args)
         if "is_discoverable" in sql:
             return self.denied
+        if "d.security_level = 'A'" in sql:
+            return self.admin_target
         version_id = args[-2]  # 값은 where 의 값들, doc_id, version_id, chunk_id 순
         return self.bodies.get(version_id) and {**self.bodies[version_id], **(self.chunk or {"chunk_id": None, "section_path": None, "content": None})}
 
@@ -304,6 +307,8 @@ def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
     pool = Pool([cur, old], body_for(cur, old))
     e = error(pool, c=ADMIN, doc_version="v1.0")  # ADMIN(FIN): 머리말 HR 만
     assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+    assert json.loads(pool.audit[0][3]) == {"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test",
+                                          "actor_role": "admin", "reason": "grade_a_denied", "via": "archive_view"}
     assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
     assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="LGL", extra=["HR"]), doc_version="v1.0").doc_version == "v1.0"
     listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
@@ -411,7 +416,7 @@ def test_department_label_of_active_pack_wins_in_403():
 
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
-        await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", "doc-test", None, TODAY)
+        await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", None, "doc-test", None, TODAY)
     await service.drain()
     return e.value
 
@@ -431,11 +436,32 @@ def test_not_discoverable_is_404_same_body_as_missing_and_audited():
     assert len(hidden.audit) == 1 and missing.audit == []  # 없는 문서는 거짓 기록이라 안 남김
 
 
-def test_admin_never_denied_and_no_denied_lookup():
-    pool = Pool(denied=denied())
-    e = error(pool, c=ADMIN, doc_id="HR-1")
-    assert e.code == "NOT_FOUND" and pool.audit == []
-    assert all("is_discoverable" not in s for s in pool.sqls)  # ADMIN 은 거부 판정 SQL 을 부르지 않음
+@pytest.mark.parametrize("tag, is_current, head, via", [
+    (None, True, None, "direct_view"),
+    ("v2.0", True, None, "direct_view"),
+    ("v1.0", False, A_HEAD.format("HR"), "archive_view"),
+    ("v0.9", False, HEAD.format("HR"), "archive_view"),
+    ("v0.8", False, A_HEAD.format("HR").replace("security_level: A", "security_level: B"), None),
+    ("v0.7", False, "읽을 수 없는 머리말", None),
+])
+def test_admin_denial_requires_an_a_grade_target(tag, is_current, head, via):
+    pool = Pool(admin_target={"doc_version": tag or "v2.0", "is_current": is_current, "head": head})
+    missing = Pool()
+    blocked = error(pool, c=ADMIN, doc_id="HR-1", doc_version=tag)
+    absent = error(missing, c=ADMIN, doc_id="HR-1", doc_version=tag)
+    assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
+    assert missing.audit == []
+    assert all("is_discoverable" not in sql and "SELECT lv.raw_markdown" not in sql for sql in pool.sqls)
+    assert (tag, TODAY, ["FIN"]) == (pool.args[-1][-2], pool.args[-1][0], pool.args[-1][-3])
+    if via is None:
+        assert pool.audit == []
+    else:
+        expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "admin", "reason": "grade_a_denied", "via": via}
+        if not is_current:
+            expected["doc_version"] = tag
+        assert len(pool.audit) == 1
+        action, actor, target, detail, ip = pool.audit[0]
+        assert (action, actor, target, json.loads(detail), ip) == ("acl_denied", UID, None, expected, "10.0.0.1")
 
 
 def test_audit_failure_does_not_change_response(caplog):
@@ -453,39 +479,41 @@ def test_audit_detail_has_no_title_or_body():
     assert "제목" not in str(pool.audit) and "인사" not in str(pool.audit)
 
 
-@pytest.mark.parametrize("level, audited", [("A", True), ("B", True), ("C", False), ("D", False)])
-def test_successful_view_of_a_or_b_document_records_doc_view(level, audited):
-    """성공한 A·B급 원문 보기만 doc_view 한 줄(14차 회신 2절 4번): 문서 ID·판·trace_id. 제목·본문·검색어는 없음.
-    이전 판을 열어도 문서의 지금 등급으로 봄."""
+@pytest.mark.parametrize("level", ["A", "B", "C", "D"])
+def test_successful_view_records_only_the_approved_doc_view_fields(level):
     cur, old = version("v2.0", current=True, level=level), version("v1.0", level=level)
-    for tag, expected_version in ((None, "v2.0"), ("v1.0", "v1.0")):
+    for tag, target, via in ((None, cur, "current"), ("v1.0", old, "archive")):
         pool = Pool([cur, old], body_for(cur, old))
         view(pool, doc_version=tag)
-        assert pool.audit == ([("doc_view", UID, None, json.dumps({"doc_id": "D", "doc_version": expected_version,
-                                                                    "trace_id": "doc-test"}), "10.0.0.1")] if audited else [])
+        assert len(pool.audit) == 1
+        action, actor, subject, detail, ip = pool.audit[0]
+        assert (action, actor, subject, ip) == ("doc_view", UID, None, "10.0.0.1")
+        assert json.loads(detail) == {"doc_id": "D", "version_id": str(target["version_id"]),
+                                      "doc_version": target["doc_version"], "security_level": level,
+                                      "via": via, "trace_id": "doc-test"}
 
 
-@pytest.mark.parametrize("doc_level, head, audited", [
-    ("C", A_HEAD.format("ALL_EMP"), True),    # 지금은 C급이어도 그 판 머리말이 A → 남김
-    ("C", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: B\n---\n", True),
-    ("A", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", False),  # 지금은 A여도 그 판은 C → 안 남김
-    ("B", HEAD.format("ALL_EMP"), True),      # 머리말에 등급 없음 → 문서 등급
-    ("C", HEAD.format("ALL_EMP"), False),
-    ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", True),  # A~D 밖 → 문서 등급
+@pytest.mark.parametrize("doc_level, head, expected", [
+    ("C", A_HEAD.format("ALL_EMP"), "A"),
+    ("C", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: B\n---\n", "B"),
+    ("A", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", "C"),
+    ("B", HEAD.format("ALL_EMP"), "B"),      # 머리말에 등급 없음 → 문서 등급
+    ("C", HEAD.format("ALL_EMP"), "C"),
+    ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", "B"),  # A~D 밖 → 문서 등급
 ])
-def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, audited):
+def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, expected):
     """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
     cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
     pool = Pool([cur, old], body_for(cur, old))
     view(pool, c=ctx(role="ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
-    assert [a[0] for a in pool.audit] == (["doc_view"] if audited else [])
+    assert [json.loads(a[3])["security_level"] for a in pool.audit] == [expected]
 
 
 def test_doc_view_of_the_current_version_ignores_its_header_level():
     cur = version("v2.0", current=True, level="C", head=A_HEAD.format("ALL_EMP"))
     pool = Pool([cur], body_for(cur))
     view(pool)
-    assert pool.audit == []  # 현행은 문서의 지금 등급(C)
+    assert [json.loads(a[3])["security_level"] for a in pool.audit] == ["C"]
 
 
 def test_doc_view_audit_failure_does_not_change_response(caplog):
@@ -530,6 +558,28 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
     for kind, status in (("doc", 403), ("version", 404)):
         err, rows = asyncio.run(go(FIN, kind))
         assert err.http_status == status and [r[0] for r in rows] == ["acl_denied"], kind
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_success_and_admin_a_denial_return_before_audit_insert(denied):
+    async def go():
+        cur = version("v1.0", current=True)
+        pool = (SlowAuditPool(admin_target={"is_current": True}) if denied else
+                SlowAuditPool([cur], body_for(cur)))
+        pool.release = asyncio.Event()
+        call = service.view(Engine(), pool, DEPTS, RULES, "D", None, None, ADMIN, "doc-test", ip=None, today=TODAY)
+        if denied:
+            with pytest.raises(ApiError) as error:
+                await asyncio.wait_for(call, 1)
+            assert error.value.http_status == 404
+        else:
+            assert (await asyncio.wait_for(call, 1)).doc_id == "D"
+        await asyncio.sleep(0)
+        assert pool.started == 1 and pool.audit == []
+        pool.release.set()
+        await service.drain()
+        assert [row[0] for row in pool.audit] == ["acl_denied" if denied else "doc_view"]
+    asyncio.run(go())
 
 
 def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():

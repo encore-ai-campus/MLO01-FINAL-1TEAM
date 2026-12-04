@@ -18,7 +18,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
-from rag_shared.current_version import today_kst
+from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
@@ -61,6 +61,17 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
+# 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회.
+ADMIN_DENIED_SQL = """
+SELECT lv.doc_version, lv.version_id = v.version_id AS is_current,
+       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head}) END AS head
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
+WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text[])
+  AND d.security_level = 'A' AND NOT (d.allowed_depts && {own}::text[])
+  AND lv.doc_version = coalesce({doc_version}::varchar, v.doc_version)
+"""
+
 CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
 
 
@@ -69,7 +80,7 @@ _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루
 
 
 def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
-    """감사(`acl_denied`, 성공한 A·B급 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
+    """감사(`acl_denied`, 성공한 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
     앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
@@ -160,15 +171,36 @@ def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] =
             and bool(set(allowed) & set(own_depts if depts is None else depts)))
 
 
-async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, trace_id: str,
+def _is_grade_a_archive(head: str, doc_level: str) -> bool:
+    meta = split_header(head)[0]
+    return bool(meta) and version_level(meta, doc_level) == "A"
+
+
+def _audit_admin_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, trace_id: str, ip: str | None) -> None:
+    detail = {"doc_id": doc_id, "trace_id": trace_id, "actor_role": "admin", "reason": "grade_a_denied",
+              "via": "direct_view" if doc_version is None else "archive_view"}
+    if doc_version is not None:
+        detail["doc_version"] = doc_version
+    audit_later(pool, trace_id, ctx.user_id, detail, ip)
+
+
+async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
-    denied = denied_predicate(ctx, active_packs(ctx, True), today)  # ADMIN 은 None
-    row = None
-    if denied is not None:
-        sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id)
-        row = await pool.fetchrow(sql, *args)
+    packs = active_packs(ctx, True)
+    denied = denied_predicate(ctx, packs, today)  # ACTIVE ADMIN 은 None
+    if denied is None:
+        own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
+        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, own=own,
+                           doc_version=doc_version, head=HEAD_CHARS)
+        target = await pool.fetchrow(sql, *args)
+        if target is not None and (target["is_current"] or _is_grade_a_archive(target["head"], "A")):
+            _audit_admin_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], trace_id, ip)
+        raise not_found()
+
+    sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id)
+    row = await pool.fetchrow(sql, *args)
     if row is None:
         raise not_found()
     audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "trace_id": trace_id}, ip)
@@ -195,7 +227,7 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, ctx, departments, rules, doc_id, trace_id, ip, today)
+        await _deny(pool, ctx, departments, rules, doc_id, doc_version, trace_id, ip, today)
 
     depts = visible_set(ctx)
     own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
@@ -204,7 +236,10 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
+        if depts is None and _is_grade_a_archive(wanted["head"], wanted["security_level"]):
+            _audit_admin_denial(pool, ctx, doc_id, wanted["doc_version"], trace_id, ip)
+        else:
+            audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -230,13 +265,8 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
-    # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 현행은 문서의 지금 등급, 이전 판은 그 판 머리말의 등급(없으면 문서 등급, 계약 5.1·4.14). 검색어·질문은 남기지 않음
-    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
-    if level in ("A", "B"):
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
-                    ip, action="doc_view")
     owner: str = wanted["dept_owner"]
-    return DocumentResponse(
+    response = DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
         version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
@@ -245,3 +275,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
+    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
+    audit_later(pool, trace_id, ctx.user_id, {
+        "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
+        "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,
+    }, ip, action="doc_view")
+    return response

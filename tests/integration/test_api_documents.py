@@ -468,38 +468,70 @@ def test_fixture_old_version_without_header_is_closed_for_everyone_including_adm
     api(run)
 
 
-# --- 14차 회신 2절: ADMIN 의 A급 차단, 성공한 A·B급 원문 보기 감사 -------------------------------------------------------
+# --- 16차 회신: ADMIN의 소속 밖 A급 직접 지목 및 성공한 원문 보기 감사 -------------------------------------
 
 async def doc_views(conn, trace_id):
     await drain()
-    return [r["doc"] for r in await conn.fetch("SELECT detail_json->>'doc_id' AS doc FROM auth_audit_log"
-                                                " WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1", trace_id)]
+    return await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS detail, ip_address FROM auth_audit_log"
+                            " WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1", trace_id)
 
 
-def test_successful_view_of_b_document_records_doc_view_only(api):
+def test_doc_view_fields_and_anonymous_address(api):
     async def run(client, conn):
-        for who, doc_id, logged in (("hr", "V-HR2", True), ("hr", "V-PUB", False), ("hr", "V-ALL", False), ("fin", "V-HR2", False)):
-            r = await open_doc(client, who, doc_id)
-            trace = r.json().get("trace_id") or r.json()["error"]["trace_id"]
-            assert (await doc_views(conn, trace)) == ([doc_id] if logged else []), (who, doc_id)  # fin 은 못 열어 doc_view 없음
+        for who, doc_id, level, params, via in (
+            ("hr", "V-HR2", "B", {}, "current"),
+            ("hr", "V-ALL", "C", {}, "current"),
+            ("anonymous", "V-PUB", "D", {}, "current"),
+            ("anonymous", "V-PUB", "D", {"doc_version": "v1.0"}, "archive"),
+        ):
+            r = await open_doc(client, who, doc_id, **params)
+            assert r.status_code == 200
+            body = r.json()
+            trace = body["trace_id"]
+            actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM user_account WHERE login_id=$1", WHO[who])
+            row, = await doc_views(conn, trace)
+            assert (row["actor_user_id"], row["target_user_id"], row["ip_address"]) == (actor, None, "127.0.0.1")
+            assert json.loads(row["detail"]) == {"doc_id": doc_id, "version_id": body["version_id"], "doc_version": body["doc_version"],
+                                                 "security_level": level, "via": via, "trace_id": trace}
+        blocked = await open_doc(client, "fin", "V-HR2")
+        assert blocked.status_code == 404 and not await doc_views(conn, blocked.json()["error"]["trace_id"])
     api(run)
 
 
 def test_admin_cannot_see_a_grade_outside_own_departments(api):
-    """V-HR2 를 잠시 A급(허용 HR)으로: COMMON ADMIN 은 원문 404·감사 없음, 검색에도 안 나옴. HR 은 그대로 열고 doc_view 가 남음."""
     async def run(client, conn):
-        await conn.execute("UPDATE document SET security_level = 'A' WHERE doc_id = 'V-HR2'")
+        await conn.execute("UPDATE document SET security_level = 'A', is_discoverable = false WHERE doc_id = 'V-NARROW'")
         try:
-            r = await open_doc(client, "admin", "V-HR2")
-            assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
-            assert await audit_rows(conn, r.json()["error"]["trace_id"]) == []  # ADMIN 의 A급 직접 열기 감사는 메인기획 확인 대기
-            found = await client.post("/api/v1/search/documents", json={"query": "제목#V-HR2 조항 본문", "limit": 30},
+            missing = await open_doc(client, "admin", "V-NOPE")
+            missing_body = missing.json()["error"]
+            assert missing.status_code == 404 and not await audit_rows(conn, missing_body["trace_id"])
+            admin = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id=$1", WHO["admin"])
+            for params, detail in (
+                ({}, {"via": "direct_view"}),
+                ({"doc_version": "v1.0"}, {"via": "archive_view", "doc_version": "v1.0"}),
+                ({"doc_version": "v9.9"}, None),
+            ):
+                blocked = await open_doc(client, "admin", "V-NARROW", **params)
+                body = blocked.json()["error"]
+                trace = body["trace_id"]
+                assert blocked.status_code == 404 and body == {**missing_body, "trace_id": trace}
+                rows = await audit_rows(conn, trace)
+                if detail is None:
+                    assert rows == []
+                else:
+                    row, = rows
+                    assert row["actor_user_id"] == admin and row["target_user_id"] is None
+                    assert json.loads(row["detail"]) == {"doc_id": "V-NARROW", "trace_id": trace, "actor_role": "admin",
+                                                         "reason": "grade_a_denied", **detail}
+            found = await client.post("/api/v1/search/documents", json={"query": "제목#V-NARROW 조항 본문", "limit": 30},
                                       headers=headers(WHO["admin"]))
-            assert "V-HR2" not in {d["doc_id"] for d in found.json()["documents"]}
-            r = await open_doc(client, "hr", "V-HR2")
-            assert r.status_code == 200 and await doc_views(conn, r.json()["trace_id"]) == ["V-HR2"]
-            r = await open_doc(client, "admin", "V-ALL")  # A급이 아닌 문서는 그대로
+            assert "V-NARROW" not in {d["doc_id"] for d in found.json()["documents"]}
+            r = await open_doc(client, "hr", "V-NARROW")
+            assert r.status_code == 200
+            row, = await doc_views(conn, r.json()["trace_id"])
+            assert json.loads(row["detail"])["security_level"] == "A"
+            r = await open_doc(client, "admin", "V-ALL")
             assert r.status_code == 200
         finally:
-            await conn.execute("UPDATE document SET security_level = 'B' WHERE doc_id = 'V-HR2'")
+            await conn.execute("UPDATE document SET security_level = 'B', is_discoverable = true WHERE doc_id = 'V-NARROW'")
     api(run)
