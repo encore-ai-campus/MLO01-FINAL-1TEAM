@@ -130,12 +130,13 @@ def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
     return W.Worker(pool, s3, embedder or CountingEmbedder(), tok, **kw)
 
 
-@pytest.mark.parametrize(("doc_id", "body", "limit", "reason"), [
-    ("IT-FIN-851", "## 재무 장\n" + "다" * 600, 128, None),
-    ("IT-FIN-852", f"## {'나' * 1100}\n| 값 |\n|---|\n| {'다' * 4096} |", 1024, "DATA:EMBED_TOKEN_LIMIT"),
-    ("IT-FIN-853", "".join(f"## 장 {i}\n본문.\n" for i in range(1000)), 1024, "DATA:TOO_MANY_CHUNKS"),
+@pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [
+    ("IT-FIN-851", "## 재무 장\n" + "다" * 600, 128, None, None),
+    ("IT-FIN-852", f"## {'나' * 1100}\n| 값 |\n|---|\n| {'다' * 4096} |", 1024, "DATA:EMBED_TOKEN_LIMIT", None),
+    ("IT-FIN-853", "".join(f"## 장 {i}\n본문.\n" for i in range(1000)), 1024, "DATA:TOO_MANY_CHUNKS", None),
+    ("IT-FIN-854", f"## {'나' * 1001}\n켰다가나{'다' * 6}", 1024, None, ["켰다", "가", "나다"] + ["다"] * 5),
 ])
-def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc_id, body, limit, reason):
+def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc_id, body, limit, reason, expected_chunks):
     async def go(pool):
         s3 = FakeS3()
         app = create_app()
@@ -148,7 +149,8 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
         app.state.intake = PgIntake(pool)
         app.state.s3 = s3
         warning = ["WARN:UNKNOWN_KEY:redacted"]
-        source = doc(doc_id, body=body, extra="extra_field: synthetic\n").encode()
+        source = doc(doc_id, title="시험 규정", body=body,
+                     extra="chapter_id: ch01\nchapter_name: 시험 장\nextra_field: synthetic\n").encode()
         published = []
 
         async def before_publish(conn, job, processed):
@@ -192,7 +194,11 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
             assert (row["outcome"], row["result_code"]) == ("done", None) and published == [str(row["version_id"])]
             passages = [text for call in w.embedder.calls for text in call]
             assert len(passages) > 1 and max(len(tok.encode("passage: " + text).ids) for text in passages) <= limit
-            assert await pool.fetchval("SELECT count(*) FROM chunk WHERE version_id = $1", row["version_id"]) == len(passages)
+            stored = await pool.fetch("SELECT content FROM chunk WHERE version_id = $1 ORDER BY chunk_index", row["version_id"])
+            assert len(stored) == len(passages)
+            if expected_chunks is not None:
+                assert [chunk["content"] for chunk in stored] == expected_chunks
+                assert [len(tok.encode("passage: " + text).ids) for text in passages] == [limit] * len(stored)
 
     with_pool(go)
 

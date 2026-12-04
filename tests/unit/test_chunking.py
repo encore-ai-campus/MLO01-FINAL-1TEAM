@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
+from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, _fit_cut, chunk_markdown
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 
@@ -284,22 +284,45 @@ def test_exact_limit_fits_without_the_provisional_numbered_header():
     assert check_passages([chunk]) == [1024]
 
 
+@pytest.mark.parametrize("word", ["켰다", "섰다", "빨리"])
+@pytest.mark.parametrize(("chapter", "limit"), [("나" * 1001, 1024), ("장", 24)])
+def test_repair_finds_a_standalone_bpe_prefix_between_offsets(word, chapter, limit):
+    body = word + "가나" + "다" * 6
+    numbered = embed_text(META["title"], META["chapter_id"], META["chapter_name"], f"{chapter} (분할 1/2)", "")
+    assert count_embed_tokens(TOK, numbered + word[0]) == limit + 1
+    assert count_embed_tokens(TOK, numbered + word) == limit
+    cs = chunk_markdown(META, f"## {chapter}\n{body}", TOK, max_tokens=limit)
+    assert [c.content for c in cs] == [word, "가", "나다"] + ["다"] * 5
+    assert check_passages(cs, cap=limit) == [limit] * len(cs)
+
+
+class CountedTokenizer:
+    def __init__(self):
+        self.sizes = []
+
+    def __getattr__(self, name):
+        return getattr(TOK, name)
+
+    def encode(self, text, *args, **kwargs):
+        self.sizes.append(len(text))
+        return TOK.encode(text, *args, **kwargs)
+
+
+def test_no_fitting_bpe_prefix_does_not_reencode_the_long_tail():
+    heading = "나" * 1001 + " (분할 1/2)"
+    header = embed_text(META["title"], META["chapter_id"], META["chapter_name"], heading, "")
+    body = "🍒" + "다" * 16_000
+    counted = CountedTokenizer()
+    assert _fit_cut(body, lambda text: header + text, counted, 1024) == 0
+    assert len(counted.sizes) <= 6
+    assert max(counted.sizes) < 2_000
+
+
 @pytest.mark.parametrize(("heading_size", "cell_size", "max_calls", "max_characters"), [
     (1100, 4096, 3, 4_000),
     (900, 16_000, 1200, 1_300_000),
 ])
 def test_long_table_limits_tokenizer_work(heading_size, cell_size, max_calls, max_characters):
-    class CountedTokenizer:
-        def __init__(self):
-            self.sizes = []
-
-        def __getattr__(self, name):
-            return getattr(TOK, name)
-
-        def encode(self, text, *args, **kwargs):
-            self.sizes.append(len(text))
-            return TOK.encode(text, *args, **kwargs)
-
     head, row = "| 값 |\n|---|\n", f"| {'다' * cell_size} |"
     body = f"## {'나' * heading_size}\n{head}{row}"
     counted = CountedTokenizer()

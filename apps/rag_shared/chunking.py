@@ -309,11 +309,18 @@ def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_token
                 else:
                     high = middle - 1
     if not best:
-        # A BPE token can span more than one character even if the first character alone does not fit.
-        first_token_end = next((end - origin for _, end in encoded.offsets if end >= origin + first), first)
+        ends = (end - origin for _, end in encoded.offsets if end >= origin + first)
+        first_token_end = next(ends, first)
         if first_token_end != first and (cut := fitting(first_token_end)):
             return cut
-        return fitting(first)
+        if cut := fitting(first):
+            return cut
+        # A standalone prefix can merge across the sample's first token boundary.
+        next_token_end = next((end for end in ends if end > first_token_end), first_token_end)
+        for position in range(first + 1, min(next_token_end, last - 1) + 1):
+            if position != first_token_end and not text[position - 1].isspace() and (cut := fitting(position)):
+                return cut
+        return 0
 
     # Keep the original split preferences within the fitting prefix.
     line = text.rfind("\n", 0, best + 1)
