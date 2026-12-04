@@ -43,7 +43,7 @@ class LLMClient:
             async with asyncio.timeout(cfg.llm_timeout_s):  # 전체 시간 상한(httpx 시간 제한은 단계마다라)
                 r = await self._client.chat.completions.parse(
                     model=cfg.llm_model, messages=messages, response_format=schema,  # type: ignore[arg-type]
-                    temperature=cfg.llm_temperature, max_tokens=cfg.llm_max_tokens,
+                    temperature=cfg.llm_temperature, top_p=cfg.llm_top_p, max_tokens=cfg.llm_max_tokens,
                     reasoning_effort=cfg.llm_reasoning_effort or openai.omit)  # type: ignore[arg-type]  빈 값이면 안 보냄
             parsed = r.choices[0].message.parsed
         except (TimeoutError, openai.APITimeoutError) as e:
@@ -55,6 +55,13 @@ class LLMClient:
         if parsed is None:  # 거절(refusal) 등으로 구조화 출력이 없음
             raise LLMFailed("LLM_UNAVAILABLE", "구조화 출력 없음")
         return parsed
+
+    async def warm_up(self) -> None:
+        """시작 때 한 번: 모델을 올리는 첫 호출(개발 Mac 수 초)이 답변 시간 제한(LLM_TIMEOUT_S)에 걸리지 않게 낱말 하나만 만들게 부름.
+        시간 상한은 LLM_TIMEOUT_S. 예외는 그대로 올려 부르는 쪽(main)이 로그만 남기고 시작함."""
+        async with asyncio.timeout(self.cfg.llm_timeout_s):
+            await self._client.chat.completions.create(model=self.cfg.llm_model, messages=[{"role": "user", "content": "준비"}],
+                                                       max_tokens=1, temperature=0)
 
     async def close(self) -> None:
         await self._client.close()

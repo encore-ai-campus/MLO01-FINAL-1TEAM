@@ -15,12 +15,12 @@ from rag_shared.current_version import today_kst
 TERM_STATS_SQL = """
 SELECT n.total, s.word, s.ndoc
 FROM (SELECT count(*) AS total
-      FROM chunks c JOIN documents d ON d.current_version_id = c.version_id
-                    JOIN document_versions v ON v.version_id = c.version_id
+      FROM chunk c JOIN document d ON d.current_version_id = c.version_id
+                    JOIN document_version v ON v.version_id = c.version_id
       WHERE v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= '{today}'::date)) n
 LEFT JOIN ts_stat($$
-      SELECT c.tsv FROM chunks c JOIN documents d ON d.current_version_id = c.version_id
-                                 JOIN document_versions v ON v.version_id = c.version_id
+      SELECT c.tsv FROM chunk c JOIN document d ON d.current_version_id = c.version_id
+                                 JOIN document_version v ON v.version_id = c.version_id
       WHERE v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= '{today}'::date)$$) s ON TRUE
 """
 

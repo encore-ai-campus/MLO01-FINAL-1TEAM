@@ -19,15 +19,15 @@ def days_ago(n: int) -> datetime:
 async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None):
     """현행 판의 게시 시각·시행일·머리말과 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
     old = await conn.fetchrow("SELECT d.last_verified_at, v.created_at, v.effective_from, v.raw_markdown, v.version_id"
-                              " FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
-    await conn.execute("UPDATE documents SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
-    await conn.execute("UPDATE document_versions SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
+                              " FROM document d JOIN document_version v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
+    await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
+    await conn.execute("UPDATE document_version SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
                        " raw_markdown = coalesce($4, raw_markdown) WHERE version_id = $1", old["version_id"], published, effective_from, head)
     try:
         yield
     finally:
-        await conn.execute("UPDATE documents SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
-        await conn.execute("UPDATE document_versions SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
+        await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
+        await conn.execute("UPDATE document_version SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
                            old["version_id"], old["created_at"], old["effective_from"], old["raw_markdown"])
 
 
@@ -72,12 +72,12 @@ def test_long_interval_chapter_reads_the_current_versions_header(api):
         async with aged(conn, verified=days_ago(214), published=days_ago(214), head="머리말 없는 본문"):  # 장을 못 읽으면 짧은 주기
             assert await badges(client, email) == ("unverified",) * 3
         # 공식 사규(official_policy)만: ch01 이어도 다른 종류는 6개월
-        await conn.execute("UPDATE documents SET doc_type = 'ojt_guide' WHERE doc_id = 'T-ALL'")
+        await conn.execute("UPDATE document SET doc_type = 'ojt_guide' WHERE doc_id = 'T-ALL'")
         try:
             async with aged(conn, verified=days_ago(214), published=days_ago(214), head=HEAD.format("ch01")):
                 assert await badges(client, email) == ("unverified",) * 3
         finally:
-            await conn.execute("UPDATE documents SET doc_type = 'official_policy' WHERE doc_id = 'T-ALL'")
+            await conn.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = 'T-ALL'")
     api(run)
 
 

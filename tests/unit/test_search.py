@@ -9,7 +9,7 @@ import pytest
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, MatchedConcept, RetrievalResult, RetrievedChunk,
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, MatchedConcept, RelatedLaw, RetrievalResult, RetrievedChunk,
                                             Status, Trace)
 from rag_api.main import create_app
 from rag_api.rules import values
@@ -37,16 +37,17 @@ def chunk(doc_id, n, doc_type="official_policy", effective=date(2026, 1, 1), con
 
 
 class FakeEngine:
-    def __init__(self, chunks, hints=(), is_fallback=False, matched=()):
+    def __init__(self, chunks, hints=(), is_fallback=False, matched=(), laws=()):
         self.cfg = Config(database_url="x")
         self.chunks, self.hints, self.is_fallback, self.matched = chunks, list(hints), is_fallback, list(matched)
+        self.laws = list(laws)  # 엔진처럼 with_laws 일 때만 돌려줌
         self.queries, self.hint_calls, self.todays, self.stale = [], 0, [], set()
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
         self.todays.append(today)
         status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.is_fallback else Status()
-        return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9)
+        return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9, self.laws if q.with_laws else [])
 
     async def unverified_doc_ids(self, doc_ids, ctx, *, today):
         self.todays.append(today)
@@ -61,9 +62,10 @@ class FakeEngine:
 @pytest.fixture(autouse=True, scope="module")
 def dictionary():
     concepts = (Concept("CON-XX-901", "지출결의서", ("지결", "NDA 검토"), (), "돈을 쓰기 전 결재", "base", "FIN"),
-                Concept("CON-XX-913", "정산", (), (), "전사 정산 해설", "base", "COMMON"),
-                Concept("CON-XX-912", "정산", (), (), "인사 정산 해설", "base", "HR"),
-                Concept("CON-XX-911", "정산서", ("정산",), (), "재무 정산 해설", "base", "FIN"),
+                # 정산 개념은 D급(PUBLIC)이라 비로그인도 씀. 지출결의서(CON-XX-901)는 C급이라 승인 사용자만
+                Concept("CON-XX-913", "정산", (), (), "전사 정산 해설", "base", "COMMON", ("PUBLIC",), "D"),
+                Concept("CON-XX-912", "정산", (), (), "인사 정산 해설", "base", "HR", ("PUBLIC",), "D"),
+                Concept("CON-XX-911", "정산서", ("정산",), (), "재무 정산 해설", "base", "FIN", ("PUBLIC",), "D"),
                 Concept("CON-XX-921", "지결", (), (), "다른 팩", "ecommerce", "CX"))
     load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], "v1.0")
     ontology._current = OntologyDictionary("v1.0:5", concepts)
@@ -199,16 +201,32 @@ def test_cursor_past_end_and_exact_multiple(app):
 def test_term_cards_exact_match_and_order():
     engine = FakeEngine([chunk("A", 1)])
     cards = lambda q, ctx=ANON: [(c.concept_id, c.matched_text) for c in search(engine, ctx, query=q).term_cards]
-    assert cards("지결") == [("CON-XX-901", "지결")]  # 동의어. ecommerce 팩 개념은 활성 팩 밖
-    assert cards(" 지결 ") == cards("지결") and cards("ＮＤＡ　검토") == cards("nda검토") == [("CON-XX-901", "NDA 검토")]
-    assert cards("지결 기한") == cards("지출") == []  # 검색어 전체가 같을 때만
+    fin = HR_USER.model_copy(update={"dept_code": "FIN"})
+    assert cards("지결", fin) == [("CON-XX-901", "지결")]  # 동의어. ecommerce 팩 개념은 활성 팩 밖
+    assert cards(" 지결 ", fin) == cards("지결", fin) and cards("ＮＤＡ　검토", fin) == cards("nda검토", fin) == [("CON-XX-901", "NDA 검토")]
+    assert cards("지결 기한", fin) == cards("지출", fin) == []  # 검색어 전체가 같을 때만
     # 비로그인: 전사 먼저, 그다음 부서 해설(concept_id 순). HR 직원: 자기 부서 먼저, 그다음 전사
     assert cards("정산") == [("CON-XX-913", "정산"), ("CON-XX-911", "정산"), ("CON-XX-912", "정산")]
     assert cards("정산", HR_USER) == [("CON-XX-912", "정산"), ("CON-XX-913", "정산"), ("CON-XX-911", "정산")]
     pending = HR_USER.model_copy(update={"status": "PENDING"})  # 승인 전은 부서가 있어도 전사 먼저
     assert cards("정산", pending) == cards("정산")
-    card = search(engine, query="지결").term_cards[0]
+    card = search(engine, fin, query="지결").term_cards[0]
     assert (card.canonical_term, card.definition, card.dept_owner) == ("지출결의서", "돈을 쓰기 전 결재", "FIN")
+
+
+def test_b_grade_concept_card_only_for_its_departments(monkeypatch):
+    """B급 개념(허용 부서가 부서 목록)은 그 부서·ADMIN 에게만(04 v2.1 "B급 비노출"). C급은 승인 사용자만, D급은 모두(경계 계약 2.7)."""
+    b = Concept("CON-XX-990", "성과연봉표", (), (), "인사 기밀 해설", "base", "HR", ("HR",), "B")
+    monkeypatch.setattr(ontology, "_current", OntologyDictionary("v1.0:6", (*ontology.current().concepts, b)))
+    seen = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="성과연봉표").term_cards]
+    fin = HR_USER.model_copy(update={"dept_code": "FIN"})
+    admin = HR_USER.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"})
+    assert (seen(HR_USER), seen(admin), seen(fin), seen(ANON)) == (["CON-XX-990"], ["CON-XX-990"], [], [])
+    assert seen(fin.model_copy(update={"extra_depts": ["HR"]})) == ["CON-XX-990"]  # 겸직 부서도
+    c_cards = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="지결").term_cards]
+    pending = HR_USER.model_copy(update={"status": "PENDING"})
+    assert (c_cards(ANON), c_cards(pending), c_cards(fin), c_cards(admin)) == ([], [], ["CON-XX-901"], ["CON-XX-901"])  # C급
+    assert [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ANON, query="정산서").term_cards] == ["CON-XX-911"]  # D급
 
 
 def test_notices_on_first_page_with_or_without_documents():
@@ -228,6 +246,20 @@ def test_notices_on_first_page_with_or_without_documents():
     assert "T-HR" not in p1.model_dump_json() and engine.hint_calls == 1
     p2 = search(engine, ctx=HR_USER, limit=1, cursor=p1.next_cursor)
     assert [d.doc_id for d in p2.documents] == ["B"] and p2.notices == [] and engine.hint_calls == 1  # 첫 쪽에만
+
+
+LAW = RelatedLaw("LAW-API-001", "근로기준법", "v1", "제17조", "사용자는 근로계약을 체결할 때에", date(2026, 1, 1))
+
+
+def test_related_laws_first_page_only_and_apart_from_documents():
+    engine = FakeEngine([chunk(f"D{i:02d}", 1) for i in range(12)], laws=[LAW])
+    p1 = search(engine, limit=10)
+    assert [x.model_dump() for x in p1.related_laws] == [{"doc_code": "LAW-API-001", "title": "근로기준법", "law_version": "v1",
+                                                          "section_path": "제17조", "text": "사용자는 근로계약을 체결할 때에",
+                                                          "effective_from": date(2026, 1, 1)}]  # 점수 필드 없음
+    assert p1.total == 12 and all(d.doc_id.startswith("D") for d in p1.documents)  # 사내 결과·건수에 안 섞임
+    p2 = search(engine, limit=10, cursor=p1.next_cursor)
+    assert p2.related_laws == [] and [q.with_laws for q in engine.queries] == [True, False]  # 다음 쪽은 찾지도 않음
 
 
 def test_status_concepts_and_no_scores():
@@ -255,7 +287,7 @@ def test_route_anonymous_and_response_shape(app):
     r = post(app, SEARCH, {"query": "정산 기준"})
     body = r.json()
     assert r.status_code == 200 and list(body) == ["total", "active_pack", "documents", "reference_templates", "reference_cases", "term_cards",
-                                                   "concepts", "notices", "next_cursor", "status", "trace_id"]
+                                                   "concepts", "notices", "related_laws", "next_cursor", "status", "trace_id"]
     assert body["trace_id"].startswith("srch-") and body["documents"][0]["doc_id"] == "A"
     assert post(app, SEARCH, {"query": "정산", "pack": "ecommerce"}).json()["active_pack"] == "it_service"  # 팩은 요청으로 받지 않음
     assert set(body["documents"][0]) == {"doc_id", "title", "dept_owner", "dept_name", "doc_type", "source_tier", "version_id",
