@@ -25,37 +25,37 @@ HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(�
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
-SELECT d.title, d.doc_type, d.source_tier, d.dept_owner,
-       lv.version_id, lv.version_tag, lv.effective_from, lv.effective_to,
+SELECT d.title, d.doc_type, d.source_tier, d.dept_owner, d.security_level,
+       lv.version_id, lv.doc_version, lv.effective_from, lv.effective_to,
        d.last_verified_at, v.created_at AS current_created_at,
        lv.version_id = d.current_version_id AS is_current, left(lv.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {where} AND d.doc_id = {doc_id}
-ORDER BY is_current DESC, lv.effective_from DESC, lv.version_tag DESC
+ORDER BY is_current DESC, lv.effective_from DESC, lv.doc_version DESC
 """
 
 # 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
 VERIFY_SQL = """
 SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
 BODY_SQL = """
 SELECT lv.raw_markdown, c.chunk_id, c.section_path, c.content
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
-                 LEFT JOIN chunks c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
+                 LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
 # 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서만. 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외)
 DENIED_SQL = """
 SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN departments dep ON dep.dept_code = d.dept_owner
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN department dep ON dep.dept_code = d.dept_owner
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
@@ -66,8 +66,8 @@ _pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
 
-def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> None:
-    """감사 ACL_DENIED 를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
+def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
+    """감사(`acl_denied`, 성공한 A·B급 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
     앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
@@ -78,7 +78,7 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> Non
         if loop not in _slots:
             _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
         async with _slots[loop]:
-            await audit.try_record(pool, trace_id, "ACL_DENIED", actor, None, detail, ip)
+            await audit.try_record(pool, trace_id, action, actor, None, detail, ip)
     task = loop.create_task(write())
     _pending.add(task)
     task.add_done_callback(_pending.discard)
@@ -184,11 +184,11 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
 
     depts = visible_set(ctx)
     openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts)]  # 문서 문 + 이전 버전 머리말
-    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["version_tag"] == doc_version)), None)
+    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["version_tag"], "trace_id": trace_id}, ip)
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -214,13 +214,16 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
+    if wanted["security_level"] in ("A", "B"):  # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 검색어·질문은 남기지 않음
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
+                    ip, action="doc_view")
     owner: str = wanted["dept_owner"]
     return DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
-        version_id=wanted["version_id"], doc_version=wanted["version_tag"], effective_from=wanted["effective_from"],
+        version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
         effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
         body=body, location=location,
-        versions=[VersionItem(version_id=r["version_id"], doc_version=r["version_tag"], effective_from=r["effective_from"],
+        versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)

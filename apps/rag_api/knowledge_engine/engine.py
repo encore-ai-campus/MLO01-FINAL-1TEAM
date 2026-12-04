@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
-from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, visible_predicate
+from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
@@ -23,12 +23,13 @@ def _term_tokens(term: str, fingerprint: str | None) -> tuple[str, ...]:
     return tuple(tokenize_ko(term))
 
 
-def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int
+def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, enabled: bool, cap: int, limit: int | None
            ) -> tuple[list[Concept], list[KeywordToken], list[str]]:
-    """맞은 개념, 키워드 채널 토큰(출처 포함), 대표 사규 후보 문서.
+    """맞은 개념(전부, 개념 칩), 키워드 채널 토큰(출처 포함), 대표 사규 후보 문서.
 
     개념은 대표어·동의어 중 하나의 토큰이 모두 질의 토큰에 있으면 맞은 것입니다.
-    동의어 확장과 대표 사규는 `enabled` 일 때만(근거 부족 기준값을 확장 없이 쟀음, 계획 3.4 2번).
+    동의어 확장과 대표 사규는 `enabled` 일 때만(근거 부족 기준값을 확장 없이 쟀음, 계획 3.4 2번), 맞은 개념 중 앞 `limit` 개에서만
+    (04 v2.1 4.3 `LIMIT :expansion_limit`, None 이면 모두). `cap` 은 더하는 토큰 수 상한입니다.
     """
     qset = set(tokens)
     matched = [c for c in concepts
@@ -37,7 +38,7 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     related: list[str] = []
     if enabled:
         seen = set(tokens)
-        for c in matched:
+        for c in matched[:limit]:
             for i, term in enumerate((c.canonical_term, *c.synonyms)):
                 for t in _term_tokens(term, fingerprint):
                     if t not in seen and len(kw) - len(tokens) < cap:
@@ -47,10 +48,11 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     return matched, kw, related
 
 
-def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str]) -> dict:
+def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
+                 titles: dict[str, str]) -> dict:
     """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
-    충돌 항목에는 상대의 소관 부서(`owners`)를 target_dept_owner 로 더합니다(qa R2 기준 부서 판정, 응답에는 안 냄).
-    그 밖의 필드는 그대로입니다.
+    단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
+    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
     - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
     - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
       둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
@@ -58,10 +60,12 @@ def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owner
     for key in ("prev_steps", "next_steps"):
         if key in meta:
             out[key] = [{**{k: v for k, v in s.items() if k != "required_form_id" or visible.get(v) is True},
+                         "title": titles[s["doc_id"]], "dept_code": owners[s["doc_id"]],
                          "is_active": visible[s["doc_id"]], "source_doc_id": source_doc_id}
                         for s in meta[key] if s.get("doc_id") in visible]
     if "conflicts" in meta:
-        out["conflicts"] = [{**c, "source_doc_id": source_doc_id, "target_dept_owner": owners[c["target_doc_id"]]}
+        out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
+                             "target_dept_owner": owners[c["target_doc_id"]]}
                             for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
     return out
 
@@ -88,7 +92,7 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
 
     def get(r) -> RetrievedChunk:
         if r["chunk_id"] not in found:
-            doc = DocMeta(r["doc_id"], r["title"], r["version_tag"], r["doc_type"], r["source_tier"],
+            doc = DocMeta(r["doc_id"], r["title"], r["doc_version"], r["doc_type"], r["source_tier"],
                           r["dept_owner"], r["effective_from"], r["version_id"])
             found[r["chunk_id"]] = RetrievedChunk(r["chunk_id"], r["section_path"], r["content"], list(r["lexemes"]),
                                                   doc, matched_tokens=len(kw_tokens & set(r["lexemes"])))
@@ -135,9 +139,9 @@ class KnowledgeEngine:
         dict_version = current_dict_version()
         dictionary = ontology.current()
         tokens = tokenize_ko(q.text)
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs]
-        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint,
-                                             cfg.ontology_expansion_enabled, cfg.ontology_expansion_max_tokens)
+        concepts = usable_concepts(ctx, dictionary.concepts, packs)
+        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, cfg.ontology_expansion_enabled,
+                                             cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
         query = " ".join(t.token for t in kw_tokens)
 
         keyword_rows, vector_rows = await asyncio.gather(self._keyword(where, query, related),
@@ -217,10 +221,11 @@ class KnowledgeEngine:
         if hidden is None:
             return []
         dictionary = ontology.current()
-        concepts = [c for c in dictionary.concepts if c.knowledge_pack in packs]
+        concepts = usable_concepts(ctx, dictionary.concepts, packs)
         # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
-        # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음
-        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens)
+        # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음. 개념 수 상한도 찾기에만 걸고
+        # 여기서는 맞은 개념 모두로 넓힘(안내 재현율을 낮출 이유가 없음)
+        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens, None)
         qset = {t.token for t in kw}
         if not qset:
             return []
@@ -236,6 +241,6 @@ class KnowledgeEngine:
         packs = active_packs(ctx, False)
         metas = await channels.graph_meta(self.pool, acl_predicate(ctx, packs, today), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
-        visible, owners = (await channels.graph_targets(self.pool, visible_predicate(ctx, packs), sorted(targets), today)
-                           if targets else ({}, {}))
-        return [GraphItem(d, filter_graph(d, metas[d], visible, owners)) for d in doc_ids if metas.get(d)]
+        visible, owners, titles = (await channels.graph_targets(self.pool, visible_predicate(ctx, packs), sorted(targets), today)
+                                   if targets else ({}, {}, {}))
+        return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

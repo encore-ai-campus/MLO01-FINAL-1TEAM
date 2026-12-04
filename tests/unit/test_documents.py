@@ -1,6 +1,7 @@
 """원문 보기(원문보기 구현계획 6절 DB 없이). 가짜 풀·가짜 엔진으로 입력 확인·머리말 판정·403/404 가르기·감사·응답 조립.
 DB 와 함께인 열람 표·감사 줄은 tests/integration/test_api_documents.py."""
 import asyncio
+import json
 import logging
 import signal
 import uuid
@@ -38,9 +39,9 @@ ANON, FIN, ADMIN = ctx("anonymous"), ctx(), ctx(role="ADMIN")
 HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\n---\n# 제목\n"
 
 
-def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=None, head=None):
-    return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN",
-            "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "version_tag": tag, "effective_from": eff, "effective_to": eff_to,
+def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=None, head=None, level="C"):
+    return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN", "security_level": level,
+            "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "doc_version": tag, "effective_from": eff, "effective_to": eff_to,
             "is_current": current, "head": HEAD.format(allowed) if head is None else head,
             # 점검 기준(낡은 문서 배지): 오늘(TODAY)보다 6개월 안이라 낡지 않음
             "last_verified_at": None, "current_created_at": datetime(2026, 11, 1)}
@@ -55,7 +56,7 @@ class Pool:
     async def fetch(self, sql, *args):
         self.sqls.append(sql)
         self.args.append(args)
-        assert "FROM documents d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
+        assert "FROM document d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
         return self.versions
 
     async def fetchrow(self, sql, *args):
@@ -226,7 +227,7 @@ def test_older_version_opens_with_badge_and_header_check_per_requester():
     pool = Pool([cur, old], body_for(cur, old))
     e = error(pool, doc_version="v1.0")  # FIN: 머리말 HR 만
     assert (e.http_status, e.code) == (404, "NOT_FOUND")
-    assert [a[0] for a in pool.audit] == ["ACL_DENIED"]  # 있는 판을 못 엶 → 감사
+    assert [a[0] for a in pool.audit] == ["acl_denied"]  # 있는 판을 못 엶 → 감사
     assert pool.audit[0][1:] == (UID, None, f'{{"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test"}}', "10.0.0.1")
     r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), doc_version="v1.0")
     assert (r.is_current, r.version_badge, r.workflow) == (False, "previous", None)
@@ -321,7 +322,7 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
     assert e.extra == {"dept_owner": "HR", "dept_name": "인사·노무",
                        "text": "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
                                "'문서 열람 협조전'을 신청해 주시기 바랍니다."}  # 약속서 00 4.2 예시와 같은 글
-    assert pool.audit == [("ACL_DENIED", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]
+    assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]
 
 
 def test_department_label_of_active_pack_wins_in_403():
@@ -343,7 +344,7 @@ def test_not_active_requesters_get_404_even_if_discoverable_but_audit_is_kept(wh
     pool = Pool(denied=denied(True))
     e = error(pool, c=who, doc_id="HR-1")
     assert (e.http_status, e.code, e.message, e.extra) == (404, "NOT_FOUND", "문서를 찾을 수 없습니다.", {})
-    assert pool.audit == [("ACL_DENIED", who.user_id, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]  # 비로그인은 actor None
+    assert pool.audit == [("acl_denied", who.user_id, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]  # 비로그인은 actor None
 
 
 def test_not_discoverable_is_404_same_body_as_missing_and_audited():
@@ -365,13 +366,33 @@ def test_audit_failure_does_not_change_response(caplog):
         e = error(Pool(denied=denied(), audit_fail=True), doc_id="HR-1")
         e2 = error(Pool(denied=denied(False), audit_fail=True), doc_id="HR-1")
     assert (e.http_status, e2.http_status) == (403, 404)
-    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=ACL_DENIED trace_id=doc-test ConnectionError"] * 2
+    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=acl_denied trace_id=doc-test ConnectionError"] * 2
 
 
 def test_audit_detail_has_no_title_or_body():
     pool = Pool(denied=denied())
     error(pool, doc_id="HR-1")
     assert "제목" not in str(pool.audit) and "인사" not in str(pool.audit)
+
+
+@pytest.mark.parametrize("level, audited", [("A", True), ("B", True), ("C", False), ("D", False)])
+def test_successful_view_of_a_or_b_document_records_doc_view(level, audited):
+    """성공한 A·B급 원문 보기만 doc_view 한 줄(14차 회신 2절 4번): 문서 ID·판·trace_id. 제목·본문·검색어는 없음.
+    이전 판을 열어도 문서의 지금 등급으로 봄."""
+    cur, old = version("v2.0", current=True, level=level), version("v1.0", level=level)
+    for tag, expected_version in ((None, "v2.0"), ("v1.0", "v1.0")):
+        pool = Pool([cur, old], body_for(cur, old))
+        view(pool, doc_version=tag)
+        assert pool.audit == ([("doc_view", UID, None, json.dumps({"doc_id": "D", "doc_version": expected_version,
+                                                                    "trace_id": "doc-test"}), "10.0.0.1")] if audited else [])
+
+
+def test_doc_view_audit_failure_does_not_change_response(caplog):
+    cur = version("v1.0", current=True, level="B")
+    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+        res = view(Pool([cur], body_for(cur), audit_fail=True))
+    assert res.doc_version == "v1.0"
+    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=doc_view trace_id=doc-test ConnectionError"]
 
 
 # --- 감사를 응답 경로에서 뗌(응답 시간으로 문서가 있는지 드러나지 않게) ---------------------------------------------------
@@ -406,7 +427,7 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         return e.value, pool.audit
     for kind, status in (("doc", 403), ("version", 404)):
         err, rows = asyncio.run(go(FIN, kind))
-        assert err.http_status == status and [r[0] for r in rows] == ["ACL_DENIED"], kind
+        assert err.http_status == status and [r[0] for r in rows] == ["acl_denied"], kind
 
 
 def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():

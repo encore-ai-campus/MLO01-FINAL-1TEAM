@@ -297,8 +297,8 @@ def test_doc_ids_keep_only_visible_and_audit_hidden_only():
     ask(engine, pool=pool, doc_ids=["A", "B", "C", "D", "E", "B"])
     assert engine.queries[0].doc_ids == ("A", "C")  # 찾기는 볼 수 있는 고른 문서 안에서만
     uid = uuid.UUID(int=1)
-    assert pool.rows == [("ACL_DENIED", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
-                         ("ACL_DENIED", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
+    assert pool.rows == [("acl_denied", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
+                         ("acl_denied", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
 
 
 def test_audit_failure_does_not_block_answer(caplog):
@@ -307,7 +307,7 @@ def test_audit_failure_does_not_block_answer(caplog):
     with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
         r = ask(engine, pool=AuditPool(fail=True), doc_ids=["A", "B"])
     assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",)
-    assert [x.getMessage() for x in caplog.records] == ["감사 로그를 쓰지 못함 action=ACL_DENIED trace_id=qa-test ConnectionError"]
+    assert [x.getMessage() for x in caplog.records] == ["감사 로그를 쓰지 못함 action=acl_denied trace_id=qa-test ConnectionError"]
 
 
 def test_no_audit_when_all_denied_are_not_hidden_or_none_denied():
