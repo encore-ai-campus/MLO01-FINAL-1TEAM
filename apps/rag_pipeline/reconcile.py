@@ -7,9 +7,8 @@ from collections.abc import Iterable
 from time import monotonic
 from typing import NamedTuple
 
-from rag_pipeline.ingestion import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
+from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_shared.limit_settings import request_limit
 
 log = logging.getLogger(__name__)
 RECONCILE_PERIOD_S = 300
@@ -22,11 +21,26 @@ SELECT job_id FROM pipeline_job WHERE job_type = 'ingest' AND job_status = 'rese
 """ + RESERVATION_DUE + " ORDER BY created_at, job_id"
 
 
-def _find_raw(s3, bucket: str, key: str, row, limit: int, deadline: float) -> str | None:
+def _file_matches(body, size: int, sha256: str, deadline: float) -> bool:
+    digest = hashlib.sha256()
+    seen = 0
+    while seen <= size:
+        if monotonic() >= deadline:
+            raise TimeoutError("Reservation comparison timed out")
+        data = body.read(min(64 * 1024, size + 1 - seen))
+        if not data:
+            return seen == size and digest.hexdigest() == sha256
+        digest.update(data)
+        seen += len(data)
+    return False
+
+
+def _find_raw(s3, bucket: str, key: str, row, deadline: float) -> str | None:
     """Finish the exact-key listing before returning the newest fully verified match."""
     newest = None
     ambiguous = False
     expected_id, expected_actor = str(row["reservation_intake_id"]), str(row["reservation_uploaded_by"])
+    size, sha256 = row["reservation_bytes"], row["reservation_sha256"]
     pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=key)
     for page in pages:
         for item in page.get("Versions", ()):
@@ -37,19 +51,20 @@ def _find_raw(s3, bucket: str, key: str, row, limit: int, deadline: float) -> st
             version = item["VersionId"]
             if not version or version == "null":
                 raise ValueError("Unverifiable object version")
-            obj = s3.get_object(Bucket=bucket, Key=key, VersionId=version)
+            request = {"Bucket": bucket, "Key": key, "VersionId": version}
+            head = s3.head_object(**request)
+            if head.get("VersionId") != version:
+                raise ValueError("S3 returned a different version")
+            metadata = head.get("Metadata", {})
+            if metadata.get("intake_id") != expected_id:
+                continue
+            if metadata.get("uploaded_by") != expected_actor or size is None or head["ContentLength"] != size:
+                ambiguous = True
+                continue
+            obj = s3.get_object(**request)
             with obj["Body"] as body:
-                if obj.get("VersionId") != version:
-                    raise ValueError("S3 returned a different version")
-                metadata = obj.get("Metadata", {})
-                if metadata.get("intake_id") != expected_id:
-                    continue
-                if (metadata.get("uploaded_by") != expected_actor or row["reservation_sha256"] is None
-                        or obj["ContentLength"] > limit):
-                    ambiguous = True
-                    continue
-                data = body.read(limit + 1)
-                if len(data) != obj["ContentLength"] or hashlib.sha256(data).hexdigest() != row["reservation_sha256"]:
+                if (obj.get("VersionId") != version or obj.get("Metadata") != metadata
+                        or obj["ContentLength"] != size or not _file_matches(body, size, sha256, deadline)):
                     ambiguous = True
                     continue
             if newest is None:
@@ -57,7 +72,7 @@ def _find_raw(s3, bucket: str, key: str, row, limit: int, deadline: float) -> st
         if monotonic() >= deadline:
             raise TimeoutError("Reservation comparison timed out")
     if ambiguous:
-        raise ValueError("Reserved object identity or checksum differs")
+        raise ValueError("Reserved object identity, size or checksum differs")
     return newest
 
 
@@ -90,7 +105,7 @@ async def _reconcile_one(intake, s3, bucket, row, cycle) -> None:
     key = f"{doc_id}.md"
     deadline = monotonic() + S3_IO_TIMEOUT_S
     async with asyncio.timeout(S3_IO_TIMEOUT_S):
-        version = await asyncio.to_thread(_find_raw, s3, bucket, key, row, request_limit("upload_max_bytes"), deadline)
+        version = await asyncio.to_thread(_find_raw, s3, bucket, key, row, deadline)
     if version is None:
         if row["reservation_put_started_at"] is None:
             await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_NOT_STARTED", original_trace, expected=row)
@@ -104,7 +119,7 @@ async def _reconcile_one(intake, s3, bucket, row, cycle) -> None:
     detail = {"via": "reconcile", "trace_id": original_trace, "reconcile_trace_id": cycle, "intake_id": intake_id,
               "doc_id": doc_id, "object_key": key, "object_version": version, "sha256": job.sha256,
               "reason": "", "warnings": len(job.warnings)}
-    await intake._record(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
+    await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
 
 
 async def watch_reservations(pool, s3, bucket: str) -> None:

@@ -11,7 +11,7 @@ import httpx
 import pytest
 from openapi_check import check
 
-from rag_pipeline import ingestion
+from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -27,7 +27,7 @@ def job(uploader, doc_id="IT-FIN-901", key=None) -> Job:
 async def prepared(intake: PgIntake, j: Job) -> None:
     await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id,
                          reservation=Reservation(j.intake_id, "official_policy", j.warnings))
-    await intake.prepare_put(j.job_id, j.sha256)
+    await intake.prepare_put(j.job_id, j.sha256, 1)
 
 
 async def accepted(intake: PgIntake, j: Job, ip=None) -> None:
@@ -171,7 +171,7 @@ def test_abandon_leaves_an_abandoned_result_and_no_job(with_pool):
     ("last_reply_lost", 4, True, 503),
 ])
 def test_record_intake_retries_the_same_warnings(with_pool, monkeypatch, case, expected_calls, stored, http_status):
-    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+    monkeypatch.setattr(intake_store, "RETRY_DELAYS_S", (0, 0, 0))
 
     async def go(pool):
         uploader = await pool.fetchval(FIN)
@@ -180,7 +180,7 @@ def test_record_intake_retries_the_same_warnings(with_pool, monkeypatch, case, e
         warnings = ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number"]
         j.warnings = warnings.copy()
         await prepared(intake, j)
-        record = intake._record
+        record = intake.finalize_intake
         audit_record = ingestion.audit.record
         calls = []
 
@@ -200,7 +200,7 @@ def test_record_intake_retries_the_same_warnings(with_pool, monkeypatch, case, e
             if (case == "lost_reply" and attempt == 1) or case == "last_reply_lost":
                 raise ConnectionResetError("합성 커밋 응답 유실")
 
-        monkeypatch.setattr(intake, "_record", record_with_failure)
+        monkeypatch.setattr(intake, "finalize_intake", record_with_failure)
         try:
             await intake.record_intake(j, source_type="official_policy",
                                        detail={"intake_id": j.intake_id, "warnings": len(warnings)}, ip=None)

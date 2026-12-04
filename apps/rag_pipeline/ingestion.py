@@ -13,8 +13,7 @@ import hashlib
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -25,11 +24,11 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
-from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
+from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, reservation_conflict
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
-from rag_shared.current_version import KST, quarter
+from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.limit_settings import request_limit
 from rag_shared.processing import read_source
@@ -52,12 +51,7 @@ SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type 
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
-# 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
-TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
-             asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError, OSError)
-RETRY_DELAYS_S = (0.2, 0.6, 1.2)  # 합쳐 2초 안 [제안]
 POLL_S = 1.0  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
-S3_IO_TIMEOUT_S = 30
 
 router = APIRouter(prefix="/admin/v1/ingestion/uploads")
 
@@ -75,40 +69,6 @@ class DocInfo:
     dept_owner: str
     allowed_depts: tuple[str, ...]
     security_level: str
-
-
-@dataclass(frozen=True)
-class Reservation:
-    intake_id: str
-    source_type: str
-    warnings: list[str]
-
-
-@dataclass
-class Job:
-    job_id: str
-    uploader: str | None  # 접수 기록이 없는 작업 결과(abandoned)는 모름 → 관리자만 봄
-    doc_id: str
-    object_uri: str | None  # 접수 기록의 object_uri: `s3://<원천 버킷>/{doc_id}.md`(v2.2 DDL 176행 단일 키 규약)
-    object_version: str | None  # 원천 버킷의 객체 버전(versionId). 버전 관리를 끈 저장소면 None
-    sha256: str | None
-    intake_id: str | None = None
-    status: str = "accepted"
-    doc_version: str | None = None
-    version_id: str | None = None
-    queue_position: int | None = None
-    errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    accepted_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())  # 밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절)
-    finished_at: str | None = None
-    trace_id: str | None = None
-
-    def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
-        out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id"):
-            del out[k]
-        return out
 
 
 # 응답 모델(Swagger · 응답 검사). 필드 순서는 지금 내는 JSON 순서 그대로(약속서 03E 3 · 4.1 · 5절)
@@ -146,10 +106,6 @@ class IssuesError(BaseModel):
     error: IssuesDetail
 
 
-def _conflict() -> ApiError:
-    return ApiError(409, "CONFLICT", "같은 문서 ID 의 업로드가 처리 중입니다.")
-
-
 class MemoryIntake:
     """시험용 접수 기록(메모리). 운영은 `PgIntake`. `doc_ids` 는 자동 채번이 피할 이미 있는 문서 ID."""
 
@@ -164,7 +120,7 @@ class MemoryIntake:
     async def upload_session(self, job_id: str):
         yield self
 
-    async def prepare_put(self, job_id: str, sha256: str) -> None:
+    async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
         pass
 
     async def confirmed(self, job: Job) -> bool:
@@ -177,7 +133,7 @@ class MemoryIntake:
                     *(d for d, _ in self.abandoned.values())]
             doc_id = f"{assign}{max((int(k[len(assign):]) for k in used if k.startswith(assign) and k[len(assign):].isascii() and k[len(assign):].isdigit()), default=0) + 1:03d}"
         if new_doc and (doc_id in self.reserved.values() or any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())):
-            raise _conflict()
+            raise reservation_conflict()
         self.reserved[job_id] = doc_id
         return doc_id
 
@@ -193,198 +149,6 @@ class MemoryIntake:
 
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         self.denied.append(detail)
-
-
-# 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
-NEXT_NUMBER_SQL = """
-SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
-    SELECT doc_id AS k FROM document UNION ALL SELECT doc_lineage_key FROM document_intake
-    UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
-WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
-
-ACTIVE_JOB_SQL = """
-SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id, i.warnings,
-       CASE WHEN j.job_status = 'pending' THEN
-           (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
-       END AS ahead
-FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
-WHERE j.job_id = $1"""
-
-RESULT_SQL = """
-SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
-       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at, i.warnings,
-       v.doc_version, v.version_status
-FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
-LEFT JOIN document_version v ON v.version_id = r.version_id
-WHERE r.job_id = $1"""
-
-
-RESERVED_SQL = """
-SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
-       reservation_source_type, reservation_warnings, reservation_sha256, reservation_put_started_at
-FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
-"""
-CONFIRMED_SQL = """
-SELECT EXISTS (
-    SELECT 1 FROM document_intake i
-    JOIN (SELECT intake_id, trace_id FROM pipeline_job WHERE job_id = $1 AND job_status IN ('pending', 'processing')
-          UNION ALL SELECT intake_id, trace_id FROM pipeline_job_result WHERE job_id = $1) j USING (intake_id)
-    WHERE i.intake_id = $2 AND i.object_uri = $3 AND i.object_version_id = $4
-      AND i.file_hash = $5 AND i.trace_id IS NOT DISTINCT FROM $6 AND j.trace_id IS NOT DISTINCT FROM $6
-)
-"""
-
-
-def _kst(ts: datetime | None) -> str | None:
-    # asyncpg 는 TIMESTAMPTZ 를 연결 시간대와 관계없이 UTC 로 돌려줌 → 밖으로 낼 때 한국 시간 +09:00(api/common.md 5절)
-    return ts.astimezone(KST).isoformat() if ts else None
-
-
-def _str(v: Any) -> str | None:
-    return str(v) if v is not None else None
-
-
-class PgIntake:
-    """작업 예약 · 접수 확정 · 포기 · 진행 상태(pipeline.md §3.1 9~11 · §3.2 · §3.3). 계보 키는 단건 업로드라 `doc_id`(15차 2절 4번).
-    같은 문서의 새 문서 동시 접수는 예약 트랜잭션의 계보 키 잠금(`pg_advisory_xact_lock(5, …)`, §3.2)으로 막아 업로드 서버가 여럿이어도 됨."""
-
-    def __init__(self, pool, conn=None) -> None:
-        self.pool, self.conn = pool, conn
-
-    def _connection(self):
-        return contextlib.nullcontext(self.conn) if self.conn is not None else self.pool.acquire()
-
-    @contextlib.asynccontextmanager
-    async def upload_session(self, job_id: str):
-        async with self.pool.acquire() as conn, advisory_lock(conn, JOB_LOCK, job_id, wait=True):
-            yield PgIntake(self.pool, conn)
-
-    async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
-                      assign: str | None = None, reservation: Reservation | None = None) -> str:
-        """채번과 예약은 한 트랜잭션에 넣고 PUT 전에 커밋."""
-        async with self._connection() as conn, conn.transaction():
-            if assign:
-                await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", assign)
-                doc_id = f"{assign}{int(await conn.fetchval(NEXT_NUMBER_SQL, assign)):03d}"
-            await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", doc_id)
-            if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
-                raise _conflict()
-            ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
-                   reservation.warnings) if reservation else (None, None, None, None)
-            await conn.execute("""
-                INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
-                    reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids)
-        return doc_id
-
-    async def prepare_put(self, job_id: str, sha256: str) -> None:
-        async with self._connection() as conn:
-            updated = await conn.execute("""
-                UPDATE pipeline_job SET reservation_sha256 = $2, reservation_put_started_at = clock_timestamp()
-                WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
-                  AND reservation_intake_id IS NOT NULL AND reservation_put_started_at IS NULL
-            """, uuid.UUID(job_id), sha256)
-            if updated != "UPDATE 1":
-                raise RuntimeError("PUT을 시작할 예약을 확인하지 못했습니다")
-
-    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str, *, expected=None) -> None:
-        """소유 중인 예약을 기존 포기 트랜잭션으로 종결."""
-        async with self._connection() as conn, conn.transaction():
-            row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", uuid.UUID(job_id))
-            if row is None or row["doc_lineage_key"] != doc_id or (expected is not None and row != expected):
-                raise RuntimeError("포기할 작업 예약을 확인하지 못했습니다")
-            await conn.execute(
-                "INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome, result_code, error_message, trace_id)"
-                " VALUES ($1, 'ingest', $2, 'abandoned', $3, $4, $5)", uuid.UUID(job_id), doc_id, code, code, trace_id)
-            await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(job_id))
-
-    async def confirmed(self, job: Job) -> bool:
-        async with self._connection() as conn:
-            return await self._confirmed(conn, job)
-
-    @staticmethod
-    async def _confirmed(conn, job: Job) -> bool:
-        return await conn.fetchval(CONFIRMED_SQL, uuid.UUID(job.job_id), uuid.UUID(job.intake_id), job.object_uri,
-                                   job.object_version, job.sha256, job.trace_id)
-
-    async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
-        """같은 세션에서 확정 재시도. 성립한 접수는 정확한 작업·판으로만 확인."""
-        for delay in (*RETRY_DELAYS_S, None):
-            try:
-                return await self._record(job, source_type, detail, ip)
-            except asyncpg.UniqueViolationError:
-                if await self.confirmed(job):
-                    return
-                raise
-            except TRANSIENT:
-                if delay is None or (self.conn is not None and connection_lost(self.conn)):
-                    raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
-                await asyncio.sleep(delay)
-
-    async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None,
-                      *, via: str = "upload", expected=None) -> None:
-        async with self._connection() as conn, conn.transaction():
-            jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
-            row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)
-            if row is None:
-                if await self._confirmed(conn, job):
-                    return
-                raise RuntimeError("예약한 작업 행이 없습니다")
-            if (expected is not None and row != expected) or not row["reservation_put_started_at"]:
-                raise RuntimeError("확정할 작업 예약이 변경됐습니다")
-            identity = {
-                "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": iid,
-                "reservation_uploaded_by": actor, "reservation_source_type": source_type,
-                "reservation_warnings": job.warnings, "reservation_sha256": job.sha256,
-            }
-            if any(row[key] != value for key, value in identity.items()):
-                raise RuntimeError("확정할 작업 예약이 일치하지 않습니다")
-            await conn.execute("""
-                INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,
-                    object_version_id, file_hash, uploaded_by, trace_id, warnings)
-                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            """, iid, via, job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, actor, job.trace_id, job.warnings)
-            await conn.execute("""
-                UPDATE pipeline_job SET job_status = 'pending', intake_id = $2,
-                    reservation_intake_id = NULL, reservation_uploaded_by = NULL, reservation_source_type = NULL,
-                    reservation_warnings = NULL, reservation_sha256 = NULL, reservation_put_started_at = NULL
-                WHERE job_id = $1
-            """, jid, iid)
-            await audit.record(conn, "doc_upload", actor, None, detail, ip)
-
-    async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
-        """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""
-        await audit.try_record(self.pool, trace_id, "acl_denied", actor, None, detail, ip)
-
-    async def get(self, job_id: str) -> Job | None:
-        """작업(진행 중) → 작업 결과(끝남) → 판 순서로 읽음(§3.3). `reserved` 는 아직 `job_id` 를 돌려주기 전이라 없는 것으로 봄."""
-        try:
-            jid = uuid.UUID(job_id)
-        except ValueError:
-            return None
-        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL, jid):
-            if row["job_status"] == "reserved":
-                return None
-            return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
-                       row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
-                       queue_position=row["ahead"], warnings=row["warnings"] or [], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
-        row = await self.pool.fetchrow(RESULT_SQL, jid)
-        if not row:
-            return None  # 없거나 90일 보관이 지남
-        outcome, vs = row["outcome"], row["version_status"]
-        if outcome == "done":  # 판의 지금 상태. 게시 뒤 대체되어 archived 여도 published
-            status = "pending_review" if vs == "pending_review" else "rejected" if vs in (None, "rejected") else "published"
-        else:
-            status = "skipped" if outcome == "skipped" else "failed"  # abandoned 도 failed(+ 결과 코드)
-        errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
-        return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
-                   row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
-                   version_id=_str(row["version_id"]), errors=errors, warnings=row["warnings"] or [],
-                   accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), trace_id=row["trace_id"])
 
 
 def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
@@ -482,9 +246,12 @@ async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: 
 def definitive_put_failure(exc: Exception) -> bool:
     if not isinstance(exc, ClientError):
         return False
-    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    response = exc.response.get("ResponseMetadata", {})
+    status = response.get("HTTPStatusCode", 0)
     code = exc.response.get("Error", {}).get("Code", "")
-    return 400 <= status < 500 and status not in (408, 429) and code not in ("RequestTimeout", "RequestTimeoutException")
+    # A later rejection cannot prove what happened on an earlier SDK attempt.
+    return (not response.get("RetryAttempts") and 400 <= status < 500 and status not in (408, 429)
+            and code not in ("RequestTimeout", "RequestTimeoutException"))
 
 
 class _UploadDenied(ApiError):
@@ -645,7 +412,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             data = text.encode("utf-8") if given else await _original(file)
             key = f"{doc_id}.md"
             sha = hashlib.sha256(data).hexdigest()
-            await session.prepare_put(job_id, sha)
+            await session.prepare_put(job_id, sha, len(data))
             try:
                 object_version = await put_raw(request.app.state, key, data, uploaded_by=uploader, intake_id=intake_id,
                                                sha256=sha)
@@ -661,7 +428,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                       "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
-        # A dead upload session cannot write. Once it is returned, only verify the exact receipt.
+        # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
         confirmed = False
         if job is not None:
             with contextlib.suppress(*TRANSIENT):

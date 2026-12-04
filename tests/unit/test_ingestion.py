@@ -11,7 +11,7 @@ import pytest
 from asgi_client import request
 from botocore.stub import ANY, Stubber
 
-from rag_pipeline import ingestion
+from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -634,9 +634,9 @@ def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeyp
     async def fail(*_):
         calls.append(1)
         raise exc
-    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+    monkeypatch.setattr(intake_store, "RETRY_DELAYS_S", (0, 0, 0))
     intake = ingestion.PgIntake(None)
-    monkeypatch.setattr(intake, "_record", fail)
+    monkeypatch.setattr(intake, "finalize_intake", fail)
     job = Job(str(uuid.uuid4()), str(uuid.UUID(int=1)), "IT-FIN-010", "s3://raw/IT-FIN-010.md", "ver-1", "ab", str(uuid.uuid4()))
     with pytest.raises(ingestion.ApiError) as e:
         asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))

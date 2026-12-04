@@ -14,16 +14,24 @@ def connection_lost(conn) -> bool:
         return True
 
 
+async def try_advisory_lock(conn, namespace: int, key: str) -> bool:
+    return await conn.fetchval("SELECT pg_try_advisory_lock($1, hashtext($2))", namespace, key)
+
+
+async def unlock_advisory(conn, namespace: int, key: str) -> None:
+    await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", namespace, key)
+
+
 @asynccontextmanager
 async def advisory_lock(conn, namespace: int, key: str, *, wait: bool = False):
     if wait:
         await conn.execute("SELECT pg_advisory_lock($1, hashtext($2))", namespace, key)
         held = True
     else:
-        held = await conn.fetchval("SELECT pg_try_advisory_lock($1, hashtext($2))", namespace, key)
+        held = await try_advisory_lock(conn, namespace, key)
     try:
         yield held
     finally:
         if held and not connection_lost(conn):
             with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
-                await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", namespace, key)
+                await unlock_advisory(conn, namespace, key)

@@ -27,9 +27,12 @@ from typing import Any
 import asyncpg
 import boto3
 import openai
+from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from rag_pipeline.config import Config
+from rag_pipeline.reconcile import watch_reservations
+from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_shared import logs
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
@@ -193,8 +196,8 @@ class Worker:
                     if row is None:
                         return None
                     jid, lineage = row["job_id"], row["doc_lineage_key"]
-                    for kind, key in ((2, str(jid)), (4, lineage)):
-                        if not await conn.fetchval("SELECT pg_try_advisory_lock($1, hashtext($2))", kind, key):
+                    for kind, key in ((JOB_LOCK, str(jid)), (4, lineage)):
+                        if not await try_advisory_lock(conn, kind, key):
                             break
                         held.append((kind, key))
                     if len(held) == 2:
@@ -213,10 +216,10 @@ class Worker:
     async def _unlock(self, conn, held: Sequence[tuple[int, str]]) -> None:
         if held and not conn.is_closed():
             for kind, key in held:
-                await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", kind, key)
+                await unlock_advisory(conn, kind, key)
 
     async def release(self, conn, job: Claimed) -> None:
-        await self._unlock(conn, [(2, str(job.job_id)), (4, job.lineage)])
+        await self._unlock(conn, [(JOB_LOCK, str(job.job_id)), (4, job.lineage)])
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
@@ -438,16 +441,14 @@ class Worker:
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
         """주인 세션이 없는 processing 작업을 pending 으로 되돌림(§4.3 5). 작업 잠금(2)이 잡히면 주인이 없음.
-        shortcut: 설계는 대조(§5)가 함. 대조 v2.2(시연 뒤) 전까지 워커가 함"""
+        예약 대조는 별도 주기 작업에서 처리함."""
         n = 0
         async with self.pool.acquire() as c:
             for r in await c.fetch("SELECT job_id FROM pipeline_job WHERE job_status = 'processing'"):
-                if await c.fetchval("SELECT pg_try_advisory_lock(2, hashtext($1))", str(r["job_id"])):
-                    try:
+                async with advisory_lock(c, JOB_LOCK, str(r["job_id"])) as held:
+                    if held:
                         n += int(await c.execute("UPDATE pipeline_job SET job_status = 'pending', locked_at = NULL, locked_by = NULL"
                                                  " WHERE job_id = $1 AND job_status = 'processing'", r["job_id"]) == "UPDATE 1")
-                    finally:
-                        await c.execute("SELECT pg_advisory_unlock(2, hashtext($1))", str(r["job_id"]))
         return n
 
     async def loop(self, dsn: str, stop: asyncio.Event) -> None:
@@ -486,13 +487,21 @@ async def main() -> None:
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
-    s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
-    stop = asyncio.Event()
     try:
-        await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
-                                      name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                      embed_max_tokens=cfg.embed_max_tokens).loop(cfg.database_url, stop)
-                               for n in range(cfg.worker_concurrency)))
+        s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
+        recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
+                                   config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
+        recovery = asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket))
+        stop = asyncio.Event()
+        try:
+            await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
+                                          name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                          embed_max_tokens=cfg.embed_max_tokens).loop(cfg.database_url, stop)
+                                   for n in range(cfg.worker_concurrency)))
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+            recovery_s3.close()
     finally:
         await pool.close()
 

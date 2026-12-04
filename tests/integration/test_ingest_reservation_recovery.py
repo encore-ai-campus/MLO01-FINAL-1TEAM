@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import asyncpg
 import boto3
 import pytest
 from botocore.config import Config
@@ -50,6 +51,7 @@ class Paginated:
         self.s3 = s3
         self.fail_after_first = fail_after_first
         self.pages = 0
+        self.heads, self.bodies = [], []
 
     def get_paginator(self, operation):
         assert operation == "list_object_versions"
@@ -62,7 +64,12 @@ class Paginated:
             if self.fail_after_first:
                 raise EndpointConnectionError(endpoint_url="http://127.0.0.1")
 
+    def head_object(self, **kwargs):
+        self.heads.append(kwargs["VersionId"])
+        return self.s3.head_object(**kwargs)
+
     def get_object(self, **kwargs):
+        self.bodies.append(kwargs["VersionId"])
         return self.s3.get_object(**kwargs)
 
 
@@ -75,7 +82,7 @@ async def reserve(session, j, *, start=True):
     await session.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id,
                           reservation=Reservation(j.intake_id, SOURCE, j.warnings))
     if start:
-        await session.prepare_put(j.job_id, j.sha256)
+        await session.prepare_put(j.job_id, j.sha256, len(DATA))
 
 
 async def age(conn, j, *, started=True):
@@ -176,8 +183,8 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
             older = await put(s3, bucket, j)
             newest = await put(s3, bucket, j)
             assert older != newest
-            await put(s3, bucket, j, intake_id=str(uuid4()))
-            await put(s3, bucket, j, key=f"{j.doc_id}.md.unrelated")
+            other = await put(s3, bucket, j, intake_id=str(uuid4()))
+            prefixed = await put(s3, bucket, j, key=f"{j.doc_id}.md.unrelated")
             async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "reconcile") as locked:
                 assert locked
                 client = Paginated(s3)
@@ -185,7 +192,8 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
                 assert client.pages == 0 and await receipt(owner, j) is None
             client = Paginated(s3)
             await reconcile_reservations(pool, client, bucket)
-            assert client.pages >= 3
+            assert client.pages >= 3 and client.heads == [other, newest, older]
+            assert client.bodies == [newest, older] and prefixed not in client.heads
             row = await receipt(owner, j)
             assert tuple(row.values()) == ("reconcile", newest, j.sha256, FIN, j.trace_id, WARNINGS, "pending", j.trace_id)
             assert all(value is None for key, value in (await snapshot(owner, j)).items() if key.startswith("reservation_"))
@@ -274,10 +282,11 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
 
             async def put_without_reply(s3_state, key, body, **kwargs):
                 row = await owner.fetchrow("""
-                    SELECT reservation_sha256, reservation_put_started_at FROM pipeline_job
+                    SELECT reservation_sha256, reservation_bytes, reservation_put_started_at FROM pipeline_job
                     WHERE reservation_intake_id=$1
                 """, UUID(kwargs["intake_id"]))
                 assert row["reservation_put_started_at"] and row["reservation_sha256"] == hashlib.sha256(body).hexdigest()
+                assert row["reservation_bytes"] == len(body)
                 assert await owner.fetchval("""
                     SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING(pid)
                     WHERE l.locktype='advisory' AND l.classid=2 AND l.granted
@@ -329,6 +338,172 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                                              trace)
                 detail = json.loads(details["detail_json"])
                 assert detail["via"] == "reconcile" and detail["reason"] == ""
+
+    with rustfs() as (s3, bucket):
+        asyncio.run(go(s3, bucket))
+
+
+def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeypatch, tmp_path):
+    import yaml
+
+    from rag_shared.limit_settings import DEFAULT_PATH, request_limit, startup_settings
+
+    async def go(s3, bucket):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline") as pool:
+            candidate = job("IT-FIN-966", bucket)
+            async with PgIntake(pool).upload_session(candidate.job_id) as session:
+                await reserve(session, candidate)
+            await age(db.owner, candidate)
+            version = await put(s3, bucket, candidate)
+            settings = yaml.safe_load(DEFAULT_PATH.read_bytes())
+            settings["request"]["upload_max_bytes"] = len(DATA) - 1
+            path = tmp_path / "limits.yaml"
+            path.write_text(yaml.safe_dump(settings))
+            monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
+            startup_settings.cache_clear()
+            try:
+                assert request_limit("upload_max_bytes") == len(DATA) - 1
+                await reconcile_reservations(pool, s3, bucket)
+            finally:
+                startup_settings.cache_clear()
+            saved = await receipt(db.owner, candidate)
+            assert saved["object_version_id"] == version and saved["file_hash"] == candidate.sha256
+
+    with rustfs() as (s3, bucket):
+        asyncio.run(go(s3, bucket))
+
+
+def make_upload_app(pool, s3, bucket):
+    from types import SimpleNamespace
+
+    from test_api_rate_limits import user
+    from rag_pipeline.ingestion import pg_lookup
+    from rag_pipeline.main import create_app
+    from rag_shared.auth_context import get_auth_context
+
+    app = create_app()
+    app.state.cfg = SimpleNamespace(raw_bucket=bucket, kms_key_id=None)
+    app.state.active_pack, app.state.departments = "it_service", {"FIN": True}
+    app.state.s3, app.state.intake, app.state.lookup_doc = s3, PgIntake(pool), pg_lookup(pool)
+
+    async def auth():
+        return user()
+
+    app.dependency_overrides[get_auth_context] = auth
+    return app
+
+
+async def http_upload(client, doc_id):
+    from test_pipeline_worker import doc
+
+    return await client.post("/admin/v1/ingestion/uploads",
+                             files={"file": ("fixture.md", doc(doc_id, start="2020-01-01").encode())}, data={"mode": "new"})
+
+
+@pytest.mark.parametrize("commit_lost", [False, True])
+def test_lost_pg_session_after_put_retries_only_the_receipt(monkeypatch, commit_lost):
+    import httpx
+    from openapi_check import check
+
+    async def go(s3, bucket):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=4) as pool:
+            owner, attempts, lost = db.owner, [], []
+            original_execute, original_finalize = asyncpg.pool.PoolConnectionProxy.execute, PgIntake.finalize_intake
+
+            async def execute(conn, query, *args, **kwargs):
+                if "INSERT INTO document_intake (" in query:
+                    pid = conn.get_server_pid()
+                    attempts.append(pid)
+                    if not commit_lost and not lost:
+                        assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", pid)
+                        lost.append(pid)
+                return await original_execute(conn, query, *args, **kwargs)
+
+            async def commit(self, *args, **kwargs):
+                await original_finalize(self, *args, **kwargs)
+                if not lost:
+                    pid = self.conn.get_server_pid()
+                    assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", pid)
+                    lost.append(pid)
+                    raise ConnectionResetError("synthetic COMMIT response loss")
+
+            monkeypatch.setattr(asyncpg.pool.PoolConnectionProxy, "execute", execute)
+            if commit_lost:
+                monkeypatch.setattr(PgIntake, "finalize_intake", commit)
+
+            app = make_upload_app(pool, s3, bucket)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+                response = await http_upload(client, "IT-FIN-967")
+            check(app, response)
+            assert response.status_code == 202
+            assert len(lost) == 1 and len(attempts) == len(set(attempts)) == (1 if commit_lost else 2)
+            intake, = await owner.fetch("SELECT via,object_version_id FROM document_intake")
+            assert await owner.fetchval("SELECT job_status FROM pipeline_job") == "pending"
+            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='doc_upload'") == 1
+            versions = await asyncio.to_thread(s3.list_object_versions, Bucket=bucket, Prefix="IT-FIN-967.md")
+            assert [item["VersionId"] for item in versions["Versions"]] == [intake["object_version_id"]]
+            assert intake["via"] == "upload"
+
+    with rustfs() as (s3, bucket):
+        asyncio.run(go(s3, bucket))
+
+
+def test_delayed_puts_leave_capacity_for_status_and_sse(monkeypatch):
+    import httpx
+    from openapi_check import check, sse_items
+
+    from rag_pipeline import ingestion
+
+    async def go(s3, bucket):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=4) as pool:
+            app, owner = make_upload_app(pool, s3, bucket), db.owner
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+                previous = await http_upload(client, "IT-FIN-970")
+                assert previous.status_code == 202
+                jid = UUID(previous.json()["job_id"])
+                async with owner.transaction():
+                    await owner.execute("""
+                        INSERT INTO pipeline_job_result(job_id,job_type,intake_id,doc_lineage_key,outcome,trace_id)
+                        SELECT job_id,job_type,intake_id,doc_lineage_key,'failed',trace_id FROM pipeline_job WHERE job_id=$1
+                    """, jid)
+                    await owner.execute("DELETE FROM pipeline_job WHERE job_id=$1", jid)
+                entered, release, admissions = asyncio.Event(), asyncio.Event(), asyncio.Event()
+                put_original, rate_original = ingestion.put_raw, ingestion.enforce
+                concurrent = admitted = 0
+
+                async def put(*args, **kwargs):
+                    nonlocal concurrent
+                    concurrent += 1
+                    if concurrent == 3:
+                        entered.set()
+                    await release.wait()
+                    concurrent -= 1
+                    return await put_original(*args, **kwargs)
+
+                async def rate(*args, **kwargs):
+                    nonlocal admitted
+                    await rate_original(*args, **kwargs)
+                    admitted += 1
+                    if admitted == 4:
+                        admissions.set()
+
+                monkeypatch.setattr(ingestion, "put_raw", put)
+                monkeypatch.setattr(ingestion, "enforce", rate)
+                uploads = [asyncio.create_task(http_upload(client, f"IT-FIN-{number}")) for number in range(971, 975)]
+                try:
+                    await asyncio.wait_for(asyncio.gather(entered.wait(), admissions.wait()), 5)
+                    async with asyncio.timeout(0.5):
+                        get, events = await asyncio.gather(client.get(previous.json()["status_url"]),
+                                                           client.get(previous.json()["events_url"]))
+                    assert concurrent == 3 and all(not upload.done() for upload in uploads)
+                    assert get.status_code == events.status_code == 200 and get.json()["status"] == "failed"
+                    assert json.loads(sse_items(events.text)[0]["data"]) == get.json()
+                    check(app, get)
+                    check(app, events)
+                finally:
+                    release.set()
+                    completed = await asyncio.gather(*uploads)
+                assert [reply.status_code for reply in completed] == [202] * 4
 
     with rustfs() as (s3, bucket):
         asyncio.run(go(s3, bucket))

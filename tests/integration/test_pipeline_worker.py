@@ -111,7 +111,7 @@ async def upload(pool, s3: FakeS3, text: str, doc_id: str) -> Job:
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
                               reservation=Reservation(job.intake_id, "official_policy", job.warnings))
-        await session.prepare_put(job.job_id, job.sha256)
+        await session.prepare_put(job.job_id, job.sha256, len(data))
         job.object_version = s3.put(f"{doc_id}.md", data)
         await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
     return job

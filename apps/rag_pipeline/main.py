@@ -12,7 +12,7 @@ import boto3
 from botocore.config import Config as S3Config
 from fastapi import FastAPI
 
-from rag_pipeline import ingestion, reconcile
+from rag_pipeline import ingestion
 from rag_pipeline.config import Config
 from rag_shared import logs
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
-    background = []
+    refresh = None
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
@@ -38,9 +38,9 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.active_pack = cfg, pack
         app.state.departments = {r["dept_code"]: r["is_active"] for r in rows}
         app.state.lookup_doc = ingestion.pg_lookup(pool)
-        app.state.s3 = s3 = boto3.client(
+        app.state.s3 = boto3.client(
             "s3", endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}),
+            config=S3Config(connect_timeout=5, read_timeout=15),
         )
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
         versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
@@ -48,13 +48,12 @@ async def lifespan(app: FastAPI):
             raise RuntimeError(f"원천 버킷 {cfg.raw_bucket} 의 버전 관리가 켜져 있지 않습니다(Status={versioning})")
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         if app.state.rate_limiter is not None:
-            background.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
-        background.append(asyncio.create_task(reconcile.watch_reservations(pool, s3, cfg.raw_bucket)))
+            refresh = asyncio.create_task(watch_policy(app.state.rate_limiter))
         yield
     finally:
-        for task in background:
-            task.cancel()
-        await asyncio.gather(*background, return_exceptions=True)
+        if refresh is not None:
+            refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
         await pool.close()
 
 
