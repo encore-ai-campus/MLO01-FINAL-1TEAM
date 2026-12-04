@@ -71,7 +71,10 @@ assert runtime.live()[0] == good["image_id"]
 print("PASS: real image switch, DB preflight and HTTP verification", flush=True)
 
 wait = cd.wait_healthy
-with patch.object(cd, "wait_healthy", side_effect=lambda check: wait(check, timeout=8)):
+# Keep the deliberately broken probe short. The restored image still needs
+# the normal startup allowance to reconnect and warm its RAG dependencies.
+probe_timeouts = iter((8,))
+with patch.object(cd, "wait_healthy", side_effect=lambda check: wait(check, timeout=next(probe_timeouts, 90))):
     try:
         apply(source, bad)
     except RuntimeError as error:
