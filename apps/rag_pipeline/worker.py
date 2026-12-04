@@ -120,7 +120,7 @@ class State:
 async def read_state(conn, doc_id: str, *, lock: bool = False) -> tuple[State | None, Previous | None, dict | None]:
     """(견줄 상태, 처리 함수의 직전 상태, 문서 행). `lock` 이면 문서 행을 FOR UPDATE 로 잠금(경계 계약 1.4)."""
     doc = await conn.fetchrow("SELECT doc_id, title, doc_type, dept_owner, allowed_depts, security_level, classification_method,"
-                              " current_version_id, review_reason FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
+                              " current_version_id, is_admin_review_needed, review_reason FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
     if doc is None:
         return None, None, None
     versions = await conn.fetch("SELECT version_id, doc_version, content_hash, version_status FROM document_version WHERE doc_id = $1"
@@ -490,23 +490,44 @@ class Worker:
         await self._insert_chunks(conn, doc_id, vid, meta, p.chunks, vectors, p.reuse)
         if pending:
             if planned is not None:
-                await conn.execute("""
-                    UPDATE document SET is_admin_review_needed=true,
-                        review_reason=CASE WHEN review_reason='quarterly_overdue' THEN review_reason ELSE $2 END
-                    WHERE doc_id=$1
-                """, doc_id, meta["review_reason"])
+                await self._set_review_flags(conn, doc, meta["review_reason"])
             await self._finish(conn, job, "done", None, vid)
             return
-        if doc["review_reason"] in ("low_confidence", "sensitive_dept"):
-            await conn.execute("""
-                UPDATE document SET is_admin_review_needed=false, review_reason=NULL WHERE doc_id=$1
-            """, doc_id)
+        if state.pending_review_id is not None or doc["review_reason"] in ("low_confidence", "sensitive_dept"):
+            await self._set_review_flags(conn, doc, None)
         await conn.execute(
             "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5, knowledge_pack = $6,"
             " classification_method = 'manual_frontmatter', sync_quarter = $7, is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
             doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], quarter(datetime.now(KST)))
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
+
+    async def _set_review_flags(self, conn, doc, classification_reason: str | None) -> None:
+        """문서 행을 잠근 상태에서 분류 표시와 독립 분기 점검을 조정."""
+        doc_id = doc["doc_id"]
+        legacy_quarterly = doc["is_admin_review_needed"] and doc["review_reason"] == "quarterly_overdue"
+        if legacy_quarterly:
+            # Convert a core-era flag only when it is the sole record of the review.
+            await conn.execute("""
+                INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)
+                SELECT 'quarterly_overdue', 'document', $1::varchar, $2::varchar
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM review_task
+                    WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1
+                )
+                ON CONFLICT (task_type, target_type, target_id) WHERE status='pending' DO NOTHING
+            """, doc_id, doc["dept_owner"])
+        reason = classification_reason
+        if reason is None and await conn.fetchval("""
+            SELECT EXISTS (
+                SELECT 1 FROM review_task
+                WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1 AND status='pending'
+            )
+        """, doc_id):
+            reason = "quarterly_overdue"
+        await conn.execute("""
+            UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
+        """, doc_id, reason is not None, reason)
 
     async def _insert_chunks(self, conn, doc_id, vid, meta, chunks, vectors, reuse=None) -> None:
         await self._load_dictionary(conn)

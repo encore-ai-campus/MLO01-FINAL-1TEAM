@@ -26,6 +26,7 @@ from rag_shared.version_header import split_header
 
 PURGE_SQL = Path(__file__).parents[2] / "infra/database/tests/v23-local-archive-purge.sql"
 PIN_SQL = PURGE_SQL.parents[1] / "migrations/20261205_02_document_archive_pin.sql"
+REVIEW_SQL = PURGE_SQL.parents[1] / "migrations/20261205_03_local_review_flag_grants.sql"
 PURGE = "SELECT fn_local_purge_archived_chunks($1)"
 DOC = "IT-FIN-975"
 GRANTS = """
@@ -55,6 +56,7 @@ async def buckets(s3, raw):
 async def prepare(owner):
     await owner.execute(GRANTS)
     await owner.execute(PIN_SQL.read_text())
+    await owner.execute(REVIEW_SQL.read_text())
     await owner.execute(PURGE_SQL.read_text())
 
 
@@ -435,6 +437,19 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
             assert not await owner.fetchval("SELECT EXISTS(SELECT 1 FROM knowledge_assertion WHERE evidence_version_id=ANY($1))", pending)
             assert await chunks(owner, current["current_version_id"]) == visible_chunks
 
+            manual = await upload(pool, s3, raw, doc(DOC, dept=current["dept_owner"], start="2022-01-01",
+                                                    body="## 제1조\n수동 검토 종결"))
+            await one(task, pool)
+            published = await outcome(owner, UUID(manual.job_id))
+            assert published["outcome"] == "done"
+            after = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
+            assert (after["is_admin_review_needed"], after["review_reason"], after["current_version_id"]) == (
+                False, None, published["version_id"])
+            assert tuple(after[k] for k in ("dept_owner", "security_level", "allowed_depts")) == tuple(
+                current[k] for k in ("dept_owner", "security_level", "allowed_depts"))
+            assert await owner.fetchval("SELECT count(*) FROM review_task WHERE target_id=$1", DOC) == 0
+            assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id=$1", pending[-1]) == "rejected"
+
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
 
@@ -612,7 +627,7 @@ def test_reactivate_expiration_is_checked_again_under_lock(tokenizer, monkeypatc
         asyncio.run(go(*fixture))
 
 
-@pytest.mark.parametrize("quarterly", [False, True])
+@pytest.mark.parametrize("quarterly", ["none", "legacy", "separate", "closed", "already_closed"])
 def test_review_flags_follow_pending_and_publication_transactions(tokenizer, quarterly):
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
@@ -621,12 +636,22 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
             await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
             await one(task, pool)
+            legacy = quarterly != "none"
             await owner.execute("""
                 UPDATE document SET classification_method='auto_dict_rule', is_admin_review_needed=$2,
                     review_reason=$3 WHERE doc_id=$1
-            """, DOC, quarterly, "quarterly_overdue" if quarterly else None)
+            """, DOC, legacy, "quarterly_overdue" if legacy else None)
+            existing_task = None
+            existing_status = "approved" if quarterly == "already_closed" else "pending"
+            if quarterly in ("separate", "already_closed"):
+                existing_task = await owner.fetchval("""
+                    INSERT INTO review_task (task_type,target_type,target_id,status)
+                    VALUES ('quarterly_overdue','document',$1,$2) RETURNING task_id
+                """, DOC, existing_status)
             flag_query = "SELECT is_admin_review_needed,review_reason,current_version_id FROM document WHERE doc_id=$1"
-            current = (await owner.fetchrow(flag_query, DOC))["current_version_id"]
+            doc_query = "SELECT current_version_id, dept_owner, security_level, allowed_depts FROM document WHERE doc_id=$1"
+            before = await owner.fetchrow(doc_query, DOC)
+            current = before["current_version_id"]
             next_reason = "sensitive_dept"
 
             async def proposal(job, source):
@@ -640,9 +665,25 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
                 j = await upload(pool, s3, raw, "## 제1조\n검수 대기 " + next_reason)
                 await one(task, pool)
                 row = await outcome(owner, UUID(j.job_id))
+                assert row["outcome"] == "done"
                 seen.append(row["version_id"])
                 assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
-                    True, "quarterly_overdue" if quarterly else next_reason, current)
+                    True, next_reason, current)
+                assert await owner.fetchrow(doc_query, DOC) == before
+                assert await owner.fetchval("""
+                    SELECT count(*) FROM review_task WHERE task_type='quarterly_overdue' AND target_type='document'
+                      AND target_id=$1 AND status='pending'
+                """, DOC) == int(quarterly in ("legacy", "separate", "closed"))
+                if existing_task:
+                    assert await owner.fetchval("SELECT status FROM review_task WHERE task_id=$1", existing_task) == existing_status
+
+            if quarterly == "closed":
+                async with owner.transaction():
+                    await owner.fetchval("SELECT doc_id FROM document WHERE doc_id=$1 FOR UPDATE", DOC)
+                    await owner.execute("""
+                        UPDATE review_task SET status='approved' WHERE task_type='quarterly_overdue'
+                          AND target_type='document' AND target_id=$1
+                    """, DOC)
 
             commit = task._finish
 
@@ -656,7 +697,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             assert (await outcome(owner, UUID(broken.job_id)))["outcome"] == "failed"
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
-                True, "quarterly_overdue" if quarterly else "low_confidence", current)
+                True, "low_confidence", current)
             assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id=$1", seen[-1]) == "pending_review"
 
             task._finish = commit
@@ -664,8 +705,11 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             published = await outcome(owner, UUID(normal.job_id))
             assert published["outcome"] == "done"
+            open_quarterly = quarterly in ("legacy", "separate")
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
-                quarterly, "quarterly_overdue" if quarterly else None, published["version_id"])
+                open_quarterly, "quarterly_overdue" if open_quarterly else None, published["version_id"])
+            after = dict(await owner.fetchrow(doc_query, DOC))
+            assert (after | {"current_version_id": current}) == dict(before)
             assert await owner.fetchval("SELECT count(*) FROM document_version WHERE version_id=ANY($1) AND version_status='rejected'", seen) == 2
 
     with rustfs() as fixture:
