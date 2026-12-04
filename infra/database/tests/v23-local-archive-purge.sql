@@ -34,14 +34,16 @@ BEGIN
 
     -- Lock every version the received function can delete from, in a stable order.
     FOR candidate IN
-        SELECT v.pii_purged_at
+        SELECT v.pii_purged_at,
+               (v.chunk_archive_uri IS NOT NULL
+                 AND (v.chunk_archive_version_id IS NULL OR v.chunk_archive_sha256 IS NULL)) AS unpinned
         FROM public.document_version v
         WHERE v.doc_id=p_doc_id AND v.version_id <> current_id
           AND v.version_id IS DISTINCT FROM previous_id
           AND (v.version_status='rejected' OR (v.version_status='archived' AND v.chunk_archive_uri IS NOT NULL))
         ORDER BY v.version_id FOR UPDATE
     LOOP
-        blocked := blocked OR candidate.pii_purged_at IS NOT NULL;
+        blocked := blocked OR candidate.pii_purged_at IS NOT NULL OR candidate.unpinned;
     END LOOP;
 
     IF blocked THEN

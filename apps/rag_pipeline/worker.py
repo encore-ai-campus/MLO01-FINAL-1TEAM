@@ -31,7 +31,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
-                                           archive_uri, read_archive, watch_archives)
+                                           archive_uri, read_archive, require_versioning, watch_archives)
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
@@ -120,7 +120,7 @@ class State:
 async def read_state(conn, doc_id: str, *, lock: bool = False) -> tuple[State | None, Previous | None, dict | None]:
     """(견줄 상태, 처리 함수의 직전 상태, 문서 행). `lock` 이면 문서 행을 FOR UPDATE 로 잠금(경계 계약 1.4)."""
     doc = await conn.fetchrow("SELECT doc_id, title, doc_type, dept_owner, allowed_depts, security_level, classification_method,"
-                              " current_version_id FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
+                              " current_version_id, review_reason FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
     if doc is None:
         return None, None, None
     versions = await conn.fetch("SELECT version_id, doc_version, content_hash, version_status FROM document_version WHERE doc_id = $1"
@@ -241,31 +241,35 @@ class Worker:
         if job is None:
             return False
         try:
-            await self.process(conn, job)
+            should_archive = await self.process(conn, job)
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
+        if should_archive and self.archive_bucket:
+            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage)
         return True
 
-    async def process(self, conn, job: Claimed) -> None:
+    async def process(self, conn, job: Claimed) -> bool:
         try:
             outcome = await self._restore(conn, job) if job.job_type == "restore" else await self._process(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
-                return await self._retry(conn, job, e.code)
+                await self._retry(conn, job, e.code)
+                return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
         except Exception as e:  # noqa: BLE001 — 처리 코드의 예외는 OPS(다시 하지 않음, §4.6)
             code = _pg_code(e)
             if code and code.startswith("TEMP:"):
-                return await self._retry(conn, job, code)
+                await self._retry(conn, job, code)
+                return False
             log.error("처리하지 못한 예외", exc_info=True, extra={"event": "worker.error", "trace_id": job.trace_id,
                                                                "code": code or "OPS:UNEXPECTED"})
             outcome = ("failed", code or "OPS:UNEXPECTED", None)
         if outcome is not None:
             async with conn.transaction():
                 await self._finish(conn, job, *outcome)
-        elif self.archive_bucket:
-            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage)
+            return False
+        return True
 
     async def _process(self, conn, job: Claimed) -> tuple[str, str | None, Any] | None:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
@@ -335,7 +339,8 @@ class Worker:
         if doc is None:
             raise JobError("SKIP:STATE_CHANGED")
         target = await conn.fetchrow("""
-            SELECT version_id, doc_version, version_status, pii_purged_at, chunk_archive_uri, raw_markdown, content_hash
+            SELECT version_id, doc_version, version_status, pii_purged_at, chunk_archive_uri,
+                   chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
             FROM document_version WHERE doc_id=$1 AND version_id=$2
         """ + (" FOR UPDATE" if lock else ""), job.doc_id, job.target_version_id)
         if target and target["pii_purged_at"] is not None:
@@ -353,15 +358,18 @@ class Worker:
         vid = job.target_version_id
         if not target["chunk_archive_uri"]:
             raise JobError("DATA:ARCHIVE_MISSING")
+        if not (target["chunk_archive_version_id"] and target["chunk_archive_sha256"]):
+            raise JobError("SKIP:ARCHIVE_UNPINNED")
         if target["chunk_archive_uri"] != archive_uri(self.archive_bucket, vid):
             raise JobError("DATA:ARCHIVE_INVALID")
         try:
             async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
-                data = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid)
+                stored = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid,
+                                                 target["chunk_archive_version_id"], target["chunk_archive_sha256"])
             head, _ = split_header(target["raw_markdown"])
             if head.get("doc_id") != job.doc_id or not isinstance(head.get("title"), str) or not head["title"]:
                 raise ValueError("Missing version embedding metadata")
-            archived = archive_chunks(data, vid, job.doc_id, target["doc_version"])
+            archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
             chunks = tuple(
                 Chunk(c["chunk_id"], c["section_path"], c["content"],
                       embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]))
@@ -481,8 +489,18 @@ class Worker:
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
         await self._insert_chunks(conn, doc_id, vid, meta, p.chunks, vectors, p.reuse)
         if pending:
+            if planned is not None:
+                await conn.execute("""
+                    UPDATE document SET is_admin_review_needed=true,
+                        review_reason=CASE WHEN review_reason='quarterly_overdue' THEN review_reason ELSE $2 END
+                    WHERE doc_id=$1
+                """, doc_id, meta["review_reason"])
             await self._finish(conn, job, "done", None, vid)
             return
+        if doc["review_reason"] in ("low_confidence", "sensitive_dept"):
+            await conn.execute("""
+                UPDATE document SET is_admin_review_needed=false, review_reason=NULL WHERE doc_id=$1
+            """, doc_id)
         await conn.execute(
             "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5, knowledge_pack = $6,"
             " classification_method = 'manual_frontmatter', sync_quarter = $7, is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
@@ -605,11 +623,13 @@ async def main() -> None:
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
         recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
                                    config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
-        background = [asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket))]
-        if cfg.chunk_archive_bucket:
-            background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
+        background = []
         stop = asyncio.Event()
         try:
+            if cfg.chunk_archive_bucket:
+                await require_versioning(recovery_s3, cfg.chunk_archive_bucket)
+                background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
+            background.append(asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket)))
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,

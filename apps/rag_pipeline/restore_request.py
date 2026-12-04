@@ -55,7 +55,7 @@ class RestoreRequest:
         if not target or target["version_status"] != "archived":
             return False
         if self.kind == "reactivate":
-            return all(row["version_status"] != "active" for row in versions)
+            return (self.end is None or self.end >= today) and all(row["version_status"] != "active" for row in versions)
         if current is None or current["version_status"] != "active" or (self.current_end is not None and self.current_end < today):
             return False
         previous = predecessor(current, versions)
