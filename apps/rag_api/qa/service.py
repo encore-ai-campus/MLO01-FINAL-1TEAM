@@ -185,7 +185,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         # 응답에는 알리지 않음. 쓰지 못해도 답변은 진행(audit.try_record)
         hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else []
         for doc_id in hidden:
-            await audit.try_record(pool, trace_id, "ACL_DENIED", ctx.user_id, None, {"doc_id": doc_id, "trace_id": trace_id}, ip)
+            await audit.try_record(pool, trace_id, "acl_denied", ctx.user_id, None, {"doc_id": doc_id, "trace_id": trace_id}, ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -239,7 +239,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     try:
         out = await llm.parse(messages(evidence, req.question, instructions), LLMAnswer)
     except LLMFailed as e:
-        log.warning("LLM 실패 trace_id=%s %s", trace_id, e)
+        # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
+        log.warning("LLM 실패 %s: %s", e.code, type(e.__cause__ or e).__name__,
+                    extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.sentences, len(evidence)) if out.answerable else []
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐

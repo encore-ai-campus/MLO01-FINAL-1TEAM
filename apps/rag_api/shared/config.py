@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import get_type_hints
 
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+
 
 @dataclass(frozen=True)
 class Config:
@@ -17,12 +19,14 @@ class Config:
     embed_model: str = "nlpai-lab/KURE-v3"
     embed_api_key: str = field(default="unused", repr=False)
     embed_timeout_s: float = 0.5
-    # 문서 조각을 임베딩하는 쪽(파이프라인·시드)만 읽음. 서버(질문만 임베딩)는 비워 둠(계약 3.4)
+    # 토크나이저 파일. 서버·파이프라인은 없으면 시작하지 않음(계약 3.4). 조각 길이 확인에는 파이프라인·시드만 씀
     embed_tokenizer_path: str = ""
+    embed_tokenizer_sha256: str = KURE_V3_TOKENIZER_SHA256  # 그 파일의 기대 SHA-256(다르면 시작하지 않음, 계약 3.4). 모델을 바꿀 때 함께 바꿈
     embed_max_tokens: int = 1024  # 임베딩 입력 상한(`passage: ` 포함). 바꾸면 조각을 다시 쪼개야 함(3.5)
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
     ontology_expansion_max_tokens: int = 20
+    ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
     vector_top_k: int = 20
     rrf_k: int = 60
@@ -35,6 +39,7 @@ class Config:
     rerank_enabled: bool = False
     discover_hint_limit: int = 3
     term_stats_refresh_s: float = 300.0
+    ontology_refresh_s: float = 5.0  # 온톨로지 지문을 읽는 주기(경계 계약 2.6: 5초). 프로세스마다 돎
     # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
     # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
     insufficient_coverage_min: float = 0.40
@@ -73,8 +78,9 @@ class Config:
         for name in ("insufficient_coverage_min", "insufficient_cosine_min"):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
-        if not 0 < self.term_stats_refresh_s < math.inf:  # 0·음수면 통계 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
-            raise ValueError(f"TERM_STATS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.term_stats_refresh_s})")
+        for name in ("term_stats_refresh_s", "ontology_refresh_s"):  # 0·음수면 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
+            if not 0 < getattr(self, name) < math.inf:
+                raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
@@ -85,7 +91,7 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
-        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens"):  # 동시 0 이면 모든 답변이 슬롯 초과
+        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit"):  # 동시 0 이면 모든 답변이 슬롯 초과
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음

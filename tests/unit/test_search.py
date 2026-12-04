@@ -61,9 +61,10 @@ class FakeEngine:
 @pytest.fixture(autouse=True, scope="module")
 def dictionary():
     concepts = (Concept("CON-XX-901", "지출결의서", ("지결", "NDA 검토"), (), "돈을 쓰기 전 결재", "base", "FIN"),
-                Concept("CON-XX-913", "정산", (), (), "전사 정산 해설", "base", "COMMON"),
-                Concept("CON-XX-912", "정산", (), (), "인사 정산 해설", "base", "HR"),
-                Concept("CON-XX-911", "정산서", ("정산",), (), "재무 정산 해설", "base", "FIN"),
+                # 정산 개념은 D급(PUBLIC)이라 비로그인도 씀. 지출결의서(CON-XX-901)는 C급이라 승인 사용자만
+                Concept("CON-XX-913", "정산", (), (), "전사 정산 해설", "base", "COMMON", ("PUBLIC",), "D"),
+                Concept("CON-XX-912", "정산", (), (), "인사 정산 해설", "base", "HR", ("PUBLIC",), "D"),
+                Concept("CON-XX-911", "정산서", ("정산",), (), "재무 정산 해설", "base", "FIN", ("PUBLIC",), "D"),
                 Concept("CON-XX-921", "지결", (), (), "다른 팩", "ecommerce", "CX"))
     load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], "v1.0")
     ontology._current = OntologyDictionary("v1.0:5", concepts)
@@ -199,16 +200,32 @@ def test_cursor_past_end_and_exact_multiple(app):
 def test_term_cards_exact_match_and_order():
     engine = FakeEngine([chunk("A", 1)])
     cards = lambda q, ctx=ANON: [(c.concept_id, c.matched_text) for c in search(engine, ctx, query=q).term_cards]
-    assert cards("지결") == [("CON-XX-901", "지결")]  # 동의어. ecommerce 팩 개념은 활성 팩 밖
-    assert cards(" 지결 ") == cards("지결") and cards("ＮＤＡ　검토") == cards("nda검토") == [("CON-XX-901", "NDA 검토")]
-    assert cards("지결 기한") == cards("지출") == []  # 검색어 전체가 같을 때만
+    fin = HR_USER.model_copy(update={"dept_code": "FIN"})
+    assert cards("지결", fin) == [("CON-XX-901", "지결")]  # 동의어. ecommerce 팩 개념은 활성 팩 밖
+    assert cards(" 지결 ", fin) == cards("지결", fin) and cards("ＮＤＡ　검토", fin) == cards("nda검토", fin) == [("CON-XX-901", "NDA 검토")]
+    assert cards("지결 기한", fin) == cards("지출", fin) == []  # 검색어 전체가 같을 때만
     # 비로그인: 전사 먼저, 그다음 부서 해설(concept_id 순). HR 직원: 자기 부서 먼저, 그다음 전사
     assert cards("정산") == [("CON-XX-913", "정산"), ("CON-XX-911", "정산"), ("CON-XX-912", "정산")]
     assert cards("정산", HR_USER) == [("CON-XX-912", "정산"), ("CON-XX-913", "정산"), ("CON-XX-911", "정산")]
     pending = HR_USER.model_copy(update={"status": "PENDING"})  # 승인 전은 부서가 있어도 전사 먼저
     assert cards("정산", pending) == cards("정산")
-    card = search(engine, query="지결").term_cards[0]
+    card = search(engine, fin, query="지결").term_cards[0]
     assert (card.canonical_term, card.definition, card.dept_owner) == ("지출결의서", "돈을 쓰기 전 결재", "FIN")
+
+
+def test_b_grade_concept_card_only_for_its_departments(monkeypatch):
+    """B급 개념(허용 부서가 부서 목록)은 그 부서·ADMIN 에게만(04 v2.1 "B급 비노출"). C급은 승인 사용자만, D급은 모두(경계 계약 2.7)."""
+    b = Concept("CON-XX-990", "성과연봉표", (), (), "인사 기밀 해설", "base", "HR", ("HR",), "B")
+    monkeypatch.setattr(ontology, "_current", OntologyDictionary("v1.0:6", (*ontology.current().concepts, b)))
+    seen = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="성과연봉표").term_cards]
+    fin = HR_USER.model_copy(update={"dept_code": "FIN"})
+    admin = HR_USER.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"})
+    assert (seen(HR_USER), seen(admin), seen(fin), seen(ANON)) == (["CON-XX-990"], ["CON-XX-990"], [], [])
+    assert seen(fin.model_copy(update={"extra_depts": ["HR"]})) == ["CON-XX-990"]  # 겸직 부서도
+    c_cards = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="지결").term_cards]
+    pending = HR_USER.model_copy(update={"status": "PENDING"})
+    assert (c_cards(ANON), c_cards(pending), c_cards(fin), c_cards(admin)) == ([], [], ["CON-XX-901"], ["CON-XX-901"])  # C급
+    assert [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ANON, query="정산서").term_cards] == ["CON-XX-911"]  # D급
 
 
 def test_notices_on_first_page_with_or_without_documents():
