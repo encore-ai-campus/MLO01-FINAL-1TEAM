@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from rag_api.contracts.common import DiscoverableNotice, PgText, Status
+from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
 
 
 class QARequest(BaseModel):
@@ -80,6 +80,7 @@ class Answered(BaseModel):
     evidence: list[Evidence]
     conflict_clauses: list[ConflictClause]
     notices: list[DiscoverableNotice | ScheduledNotice | GuideNotice]
+    related_laws: list[RelatedLaw]  # 세 result 모두(qa_answer.md 3절). 근거·인용과 따로
     status: Status
     trace_id: str
 
@@ -89,6 +90,7 @@ class InsufficientEvidence(BaseModel):
     message: str
     notices: list[DiscoverableNotice | GuideNotice]
     suggested_questions: list[str]
+    related_laws: list[RelatedLaw]  # 세 result 모두(qa_answer.md 3절). 근거·인용과 따로
     status: Status
     trace_id: str
 
@@ -97,6 +99,7 @@ class FallbackExcerpts(BaseModel):
     result: Literal["fallback_excerpts"] = "fallback_excerpts"
     excerpts: list[Excerpt]
     notices: list[DiscoverableNotice | ScheduledNotice | GuideNotice]  # 답변과 같은 모양. 지금은 존재 공개 안내만
+    related_laws: list[RelatedLaw]  # 세 result 모두(qa_answer.md 3절). 근거·인용과 따로
     status: Status
     trace_id: str
 

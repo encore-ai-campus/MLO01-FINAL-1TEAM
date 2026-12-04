@@ -1,0 +1,32 @@
+# WEB01 배포와 롤백
+
+## 승인 전 격리 검증
+
+APP01의 승인된 격리 API를 별도 인스턴스로 준비합니다. 개발 DB 또는 시드 DB를 사용하는 시험 인스턴스에는 운영 데이터와 인증 세션을 연결하지 않습니다. WEB 이미지의 실행 의존성은 `infra/web/requirements.txt`에 있습니다.
+
+```sh
+pip install -r requirements.txt -r infra/web/requirements.txt
+PYTHONPATH=apps python -m unittest discover -s infra/web/tests -v
+python -m unittest discover -s .github/scripts -v
+python -m unittest discover -s infra/app/tests -v
+docker build -f infra/web/Dockerfile -t upmutok-web:review .
+docker build -f infra/app/Dockerfile -t rag-api:review .
+bash infra/app/verify-image.sh rag-api:review
+```
+
+브라우저, 프록시, WEB, APP, 시험 DB를 연결한 뒤 로그인 전 검색, 로그인 후 QA, 원문 버전과 인용, 로그아웃, 만료 세션을 확인합니다. HTTP 요청 경계는 자동 시험에 포함됩니다. 실제 로그인·사용자 신청·승인과 세션 발급은 별도 인증 후보의 검증이 필요합니다. UI와 API 중지는 격리 인스턴스에서만 수행합니다.
+
+## 승인 후 적용 순서
+
+1. APP API를 먼저 릴리스하고 기존 APP Pull 배포의 사전 검사 및 복구 절차를 적용합니다. WEB01에서 APP의 `/api/v1/ui/context`와 기존 검색 API 연결 상태를 읽기 전용으로 확인합니다. 인증을 켜는 릴리스는 APP 서버 간 인증 전송 경로와 APP의 CSRF 검증을 함께 확인합니다.
+2. WEB01의 현재 Nginx 가상 호스트 파일과 심볼릭 링크, 8080 시연 서비스, 8081 CRL 설정, 이전 릴리스의 Compose 파일과 이미지 Digest를 보호된 로컬 경로에 기록합니다. 최초 WEB 배포는 Docker가 관측되지 않은 WEB01에 런타임을 마련하는 별도 승인이 필요합니다.
+3. 보호 브랜치의 수동 WEB CI 발행 결과에서 커밋과 SHA-256 Digest를 기록합니다. 검토한 `ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-web@sha256:…`을 WEB 릴리스 환경 파일의 `WEB_IMAGE`로 지정합니다. `APP_API_ORIGIN`은 검증한 내부 origin을, `WEB_PUBLIC_ORIGIN`은 공식 HTTPS origin을 사용합니다. 배포 관리 경로의 레지스트리 읽기 자격 증명은 서버에서 관리합니다.
+4. WEB01에서 대상 호스트와 루프백 주소를 확인합니다. 승인된 릴리스 환경 파일을 명시하여 `docker compose --project-name upmutok-web --env-file RELEASE_ENV -f infra/web/compose.yml config --quiet`, `pull`, `up -d --no-build --wait`를 순서대로 실행합니다. HTTP Host를 공식 도메인으로 맞춰 `127.0.0.1:8010`의 `/healthz`, `/readyz`, `/ui`를 점검하고 설치된 이미지와 Digest를 대조합니다.
+5. `web01-ui-candidate.conf`의 `APP01_TLS_FQDN`과 `APP01_TLS_PORT`를 `APP_API_ORIGIN`과 같은 승인값으로 렌더링합니다. Nginx의 `/etc/nginx/ssl/office-manlab-root-ca.crt`도 검증한 Root CA를 사용합니다. 승인된 절차로 `upmutok-web-ui-proxy.conf`를 Nginx snippets 경로에 설치하고, 기존 활성 가상 호스트 한 개를 렌더링한 후보로 교체합니다. `nginx -t`가 성공한 경우에만 reload합니다. 기존 HTTPS 경로와 공개 검색 API, 인증서 SAN과 CA 신뢰, 정적 파일, MON01 전용 상태 경로, 8081 CRL을 확인합니다. 8080 시연 서비스는 별도 승인이 있기 전까지 기존 운용 절차를 따릅니다.
+6. 승인자, 실행 시각, 이전·신규 커밋과 Digest, Compose와 Nginx 변경 파일, 양쪽 HTTP 점검 및 MON01 결과를 기록합니다. 앱 요청 로그의 `request_id`와 `app_trace_id`를 연결해 오류를 확인합니다.
+
+## 실패 시 복구
+
+- 공식 Nginx 경로 전환 전 실패하면 이전 Digest와 환경 파일로 Compose를 복구하거나 최초 후보 인스턴스만 종료합니다.
+- 경로 전환 후 실패하면 먼저 백업한 활성 가상 호스트를 되돌려 `nginx -t` 후 reload합니다. 이전 HTTPS 응답, 8080 시연 경로와 CRL을 다시 확인한 다음 후보 Compose를 중지하거나 이전 Digest를 적용합니다. 신규 UI는 신규 APP context API를 사용하므로 APP을 되돌릴 때도 WEB 경로를 먼저 복구합니다.
+- MON01의 UI 프로브는 전환 확인 후 기존 `site.json`에 승인된 URL 두 개를 추가합니다. 복구 시 이전 사이트 설정을 복원하고 기존 MON01 배포 절차로 다시 검사합니다.

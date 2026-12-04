@@ -1,0 +1,53 @@
+x-tokenizer: &tokenizer
+  type: bind
+  source: ${PIPE_TOKENIZER_FILE:?set the path to the verified tokenizer file}
+  target: /opt/upmutok/tokenizer.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-pipeline: &pipeline
+  image: ${PIPE_IMAGE:?set the reviewed PIPE image digest}
+  env_file:
+    - ${PIPE_RUNTIME_ENV:?set the path to the private runtime environment file}
+  volumes:
+    - *tokenizer
+  environment:
+    EMBED_TOKENIZER_PATH: /opt/upmutok/tokenizer.json
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  init: true
+  restart: unless-stopped
+
+services:
+  intake:
+    <<: *pipeline
+    environment:
+      EMBED_TOKENIZER_PATH: /opt/upmutok/tokenizer.json
+      PIPE_AUTH_APP_ORIGIN: ${PIPE_AUTH_APP_ORIGIN:?set the verified APP HTTPS origin}
+      PIPE_AUTH_PUBLIC_ORIGIN: ${PIPE_AUTH_PUBLIC_ORIGIN:?set the browser HTTPS origin}
+      PIPE_AUTH_CA_FILE: /etc/upmutok/pki/root-ca.crt
+    volumes:
+      - *tokenizer
+      - type: bind
+        source: ${PIPE_AUTH_CA_HOST_FILE:?set the path to the OfficeManLab Root CA}
+        target: /etc/upmutok/pki/root-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:8021:8021"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8021/healthz', timeout=2).close()"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+  worker:
+    <<: *pipeline
+    profiles: ["worker"]
+    command: ["python", "-m", "rag_pipeline.worker"]

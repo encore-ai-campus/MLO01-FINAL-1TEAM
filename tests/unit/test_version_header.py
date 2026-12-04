@@ -99,10 +99,23 @@ def test_render_header_round_trips_through_split_header():
     raw = render_header(meta) + "# 제목\n본문"
     head, body = split_header(raw)
     assert list(head) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name",
-                          "dept_owner", "allowed_depts", "effective_from", "source_org", "source_url", "classification_method",
-                          "confidence_score", "review_reason"]  # 5.1 의 키·순서 고정
+                          "dept_owner", "allowed_depts", "security_level", "effective_from", "source_org", "source_url",
+                          "classification_method", "confidence_score", "review_reason", "step_prev", "step_next",
+                          "required_form_id"]  # 5.1 의 19키·순서 고정
     assert {k: head[k] for k in meta if k in head} == {k: v for k, v in meta.items() if k != "not_a_header_key"}
     assert head["doc_type"] is None and body == "# 제목\n본문"
+
+
+def test_header_carries_level_and_rule_edge_keys_without_changing_the_content_hash():
+    """5.1: 등급·규칙 엣지 키가 머리말에 적혀 되읽힘. 내용 해시의 키(5.2)는 그대로라 해시는 변하지 않음."""
+    meta = {"doc_id": "D-1", "security_level": "A", "step_prev": ["D-0"], "step_next": ["D-2", "D-3"], "required_form_id": "FORM-1"}
+    head, body = split_header(render_header(meta) + "본문")
+    assert {k: head[k] for k in ("security_level", "step_prev", "step_next", "required_form_id")} == {
+        k: meta[k] for k in ("security_level", "step_prev", "step_next", "required_form_id")} and body == "본문"
+    assert "security_level" not in HASH_META_KEYS and len(HASH_META_KEYS) == 17
+    assert content_hash({"doc_id": "D-1", "security_level": "A"}, "b") == content_hash({"doc_id": "D-1", "security_level": "C"}, "b")
+    empty, _ = split_header(render_header({"doc_id": "D-1"}))
+    assert (empty["security_level"], empty["step_prev"], empty["required_form_id"]) == (None, None, None)  # 없으면 null
 
 
 def test_parse_source_turns_old_version_key_into_doc_version_once():

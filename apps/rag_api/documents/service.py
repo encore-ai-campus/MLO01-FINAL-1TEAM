@@ -1,11 +1,12 @@
 """원문 보기 `documents.view`(documents.md §6, 원문보기 구현계획).
 
 현행 원문·이전 버전·`chunk_id` 의 조항 위치·협업 흐름도. 열람 판정은 `knowledge_engine.acl` 의 조각을 쓰고(문서 문),
-이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
+이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
 import asyncio
 import re
 import weakref
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import NoReturn
 
@@ -18,44 +19,45 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
-HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 봄(닫힘)
+HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 보고 그 판은 닫힘(ADMIN 도, `header_allows`)
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
-SELECT d.title, d.doc_type, d.source_tier, d.dept_owner,
-       lv.version_id, lv.version_tag, lv.effective_from, lv.effective_to,
+SELECT d.title, d.doc_type, d.source_tier, d.dept_owner, d.security_level,
+       lv.version_id, lv.doc_version, lv.effective_from, lv.effective_to,
        d.last_verified_at, v.created_at AS current_created_at,
        lv.version_id = d.current_version_id AS is_current, left(lv.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {where} AND d.doc_id = {doc_id}
-ORDER BY is_current DESC, lv.effective_from DESC, lv.version_tag DESC
+ORDER BY is_current DESC, lv.effective_from DESC, lv.doc_version DESC
 """
 
 # 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
 VERIFY_SQL = """
 SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
 BODY_SQL = """
 SELECT lv.raw_markdown, c.chunk_id, c.section_path, c.content
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN document_versions lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
-                 LEFT JOIN chunks c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
+                 LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
 # 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서만. 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외)
 DENIED_SQL = """
 SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name
-FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
-                 JOIN departments dep ON dep.dept_code = d.dept_owner
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN department dep ON dep.dept_code = d.dept_owner
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
@@ -66,8 +68,8 @@ _pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
 
-def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> None:
-    """감사 ACL_DENIED 를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
+def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
+    """감사(`acl_denied`, 성공한 A·B급 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
     앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
@@ -78,7 +80,7 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> Non
         if loop not in _slots:
             _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
         async with _slots[loop]:
-            await audit.try_record(pool, trace_id, "ACL_DENIED", actor, None, detail, ip)
+            await audit.try_record(pool, trace_id, action, actor, None, detail, ip)
     task = loop.create_task(write())
     _pending.add(task)
     task.add_done_callback(_pending.discard)
@@ -137,12 +139,25 @@ async def stale_docs(pool, where, doc_ids: list[str], today: date, cfg: Config) 
             if is_stale(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], today, cfg)}
 
 
-def header_allows(head: str, depts: list[str] | None) -> bool:
-    """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지. None 은 전체(ADMIN). 읽을 수 없으면 닫힘."""
-    if depts is None:
+def version_level(meta: dict, doc_level: str) -> str:
+    """그 판의 등급: 머리말 값, 읽었는데 없거나 A~D 밖이면 지금 문서의 등급(`doc_level`, 계약 1.2·4.14)."""
+    level = meta.get("security_level")
+    return level if level in SECURITY_LEVELS else doc_level
+
+
+def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "") -> bool:
+    """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지.
+    머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
+    `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
+    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정."""
+    meta = split_header(head)[0]
+    if not meta:
+        return False
+    if depts is None and version_level(meta, doc_level) != "A":
         return True
-    allowed = split_header(head)[0].get("allowed_depts")
-    return isinstance(allowed, list) and all(isinstance(a, str) for a in allowed) and bool(set(allowed) & set(depts))
+    allowed = meta.get("allowed_depts")
+    return (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
+            and bool(set(allowed) & set(own_depts if depts is None else depts)))
 
 
 async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, trace_id: str,
@@ -183,12 +198,13 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         await _deny(pool, ctx, departments, rules, doc_id, trace_id, ip, today)
 
     depts = visible_set(ctx)
-    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts)]  # 문서 문 + 이전 버전 머리말
-    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["version_tag"] == doc_version)), None)
+    own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
+    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts, own, r["security_level"])]  # 문서 문 + 이전 버전 머리말
+    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["version_tag"], "trace_id": trace_id}, ip)
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -214,13 +230,18 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
+    # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 현행은 문서의 지금 등급, 이전 판은 그 판 머리말의 등급(없으면 문서 등급, 계약 5.1·4.14). 검색어·질문은 남기지 않음
+    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
+    if level in ("A", "B"):
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
+                    ip, action="doc_view")
     owner: str = wanted["dept_owner"]
     return DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
-        version_id=wanted["version_id"], doc_version=wanted["version_tag"], effective_from=wanted["effective_from"],
+        version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
         effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
         body=body, location=location,
-        versions=[VersionItem(version_id=r["version_id"], doc_version=r["version_tag"], effective_from=r["effective_from"],
+        versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)

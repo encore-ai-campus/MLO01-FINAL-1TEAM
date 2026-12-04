@@ -5,7 +5,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
 from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
@@ -59,6 +59,18 @@ class DiscoverableNotice(BaseModel):
     dept_owner: str
     dept_name: str
     text: str
+
+
+class RelatedLaw(BaseModel):
+    """관련 법령(참고) 한 건(search_documents.md 3절, qa_answer.md 3절, 경계 계약 4.15). 점수는 담지 않음.
+    엔진의 같은 이름 dataclass 를 그대로 받음(from_attributes)."""
+    model_config = ConfigDict(from_attributes=True)
+    doc_code: str
+    title: str
+    law_version: str
+    section_path: str
+    text: str
+    effective_from: date
 
 
 def discoverable_notices(hints: list[DiscoverHint], departments: dict[str, str], template: str) -> list[DiscoverableNotice]:
