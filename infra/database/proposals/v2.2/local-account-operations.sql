@@ -22,6 +22,7 @@ BEGIN
     SELECT a.dept_code INTO dept FROM public.user_account AS a
     JOIN public.department AS d ON d.dept_code = a.dept_code AND d.is_active
     WHERE a.user_id = actor AND a.status = 'active' AND a.role = 'dept_manager'
+      AND a.auth_provider = 'local'
     FOR UPDATE OF a;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Registration actor is not eligible' USING ERRCODE='42501';
@@ -44,7 +45,7 @@ CREATE FUNCTION upmutok_accounts.pending(actor uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
     IF NOT EXISTS (SELECT FROM public.user_account AS a
-                   WHERE a.user_id=actor AND a.status='active' AND a.role='admin') THEN
+                   WHERE a.user_id=actor AND a.status='active' AND a.role='admin' AND a.auth_provider='local') THEN
         RAISE EXCEPTION 'Approval actor is not eligible' USING ERRCODE='42501';
     END IF;
     RETURN (SELECT coalesce(jsonb_agg(to_jsonb(item) ORDER BY login_id), '[]'::jsonb)
@@ -57,7 +58,8 @@ CREATE FUNCTION upmutok_accounts.approve(actor uuid, target uuid, department tex
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE identifier text;
 BEGIN
-    PERFORM FROM public.user_account AS a WHERE a.user_id=actor AND a.status='active' AND a.role='admin'
+    PERFORM FROM public.user_account AS a
+    WHERE a.user_id=actor AND a.status='active' AND a.role='admin' AND a.auth_provider='local'
     FOR UPDATE;
     IF NOT FOUND OR actor = target THEN
         RAISE EXCEPTION 'Approval actor is not eligible' USING ERRCODE='42501';

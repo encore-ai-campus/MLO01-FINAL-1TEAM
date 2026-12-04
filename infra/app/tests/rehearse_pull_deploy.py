@@ -45,8 +45,17 @@ assert runtime.live()[0] == good["image_id"]
 print("PASS: real image switch, DB preflight and HTTP verification", flush=True)
 
 wait = cd.wait_healthy
-timeouts = iter((8, 90))
-with patch.object(cd, "wait_healthy", side_effect=lambda check: wait(check, timeout=next(timeouts))):
+verify = runtime.verify
+
+
+def verify_broken_image(target):
+    if target["image_id"] != bad["image_id"]:
+        return verify(target)
+    with patch.object(cd, "wait_healthy", side_effect=lambda check: wait(check, timeout=8)):
+        return verify(target)
+
+
+with patch.object(runtime, "verify", side_effect=verify_broken_image):
     try:
         apply(source, bad)
     except RuntimeError as error:
@@ -59,6 +68,16 @@ runtime.verify(good)
 print("PASS: real HTTP failure rolled back to the previous healthy image", flush=True)
 
 contract, database = sys.argv[2:4]
+if contract == "v1.12":
+    wrong_contract = image("rag-api:ci", "d")
+    try:
+        apply(source, wrong_contract)
+    except (RuntimeError, subprocess.CalledProcessError):
+        assert source.state["failed"][wrong_contract["digest"]] == wrong_contract["sha"]
+    else:
+        raise AssertionError("v2.2 image was not blocked on v1.12")
+    assert runtime.live()[0] == good["image_id"]
+    print("PASS: v2.2 image blocked before switching the v1.12 consumer", flush=True)
 table = {"v1.12": "documents", "v2.2": "document"}[contract]
 sql = ["docker", "exec", "--user", "postgres", "rag-cd-db", "psql",
        "-X", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-c"]
