@@ -6,54 +6,58 @@ on:
       - main
       - dev
   merge_group:
-
   push:
     branches:
       - dev
       - 'infra/**'
-    paths:
-      - 'infra/database/**'
-      - 'db/**'
-      - 'infra/app/verify_database.py'
-      - '.github/scripts/classify_changes.py'
-      - '.github/scripts/test_classify_changes.py'
-      - '.github/workflows/database-ci.yml'
 
 permissions:
   contents: read
 
 jobs:
-  scope:
-    name: Classify database changes
+  changes:
+    name: Classify database inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      database_ci: ${{ steps.classify.outputs.database_ci }}
+      database: ${{ steps.scope.outputs.database }}
+      migrations: ${{ steps.plan.outputs.has_migrations }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify complete change scope
-        id: classify
+      - name: Determine database scope
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          python3 -m unittest discover -s infra/database/tests -p test_classify_database_changes.py
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD" --new-ref
+          else
+            python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
+          fi
+      - name: Validate migration history and release contracts
+        if: steps.scope.outputs.database == 'true'
+        id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s .github/scripts
-          args=(--database)
           if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
-            args+=(--new-ref)
+            BASE=$(git merge-base origin/dev "$HEAD")
           fi
-          python3 .github/scripts/classify_changes.py "$BASE" "$HEAD" "${args[@]}"
+          python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD"
 
   validate:
     name: Validate Database Configuration
-    needs: scope
-    if: needs.scope.outputs.database_ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
 
     steps:
       - name: Checkout repository
@@ -86,28 +90,40 @@ jobs:
 
   rehearse:
     name: Rehearse backup, restore and v2.1 shadow deployment
-    needs: scope
-    if: needs.scope.outputs.database_ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Rehearse against the pinned DB container
         run: bash infra/database/tests/rehearse-v2.1.sh
-      - name: Apply versioned v2.1 migrations in the disposable fixture
-        run: bash infra/database/tests/rehearse-versioned.sh
       - name: Print isolated failure diagnostics
         if: failure()
         run: sudo find /opt/database -name 'apply.log' -exec tail -n 15 {} +
 
-  backend:
-    name: v2.1 integration PR #${{ matrix.backend.pr }}
-    needs: scope
-    if: needs.scope.outputs.database_ci == 'true'
+  migrations:
+    name: Rehearse versioned DB migrations
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rehearse versioned migrations in disposable PostgreSQL
+        run: bash infra/database/tests/rehearse-versioned.sh
+
+  backend:
+    name: v2.1 integration PR #${{ matrix.backend.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -145,25 +161,26 @@ jobs:
   required:
     name: Verify versioned DB migrations
     if: ${{ always() }}
-    needs: [scope, validate, rehearse, backend]
+    needs: [changes, validate, rehearse, migrations, backend]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Enforce database check result
+      - name: Report required database check
         env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          DATABASE_CI: ${{ needs.scope.outputs.database_ci }}
+          SCOPE: ${{ needs.changes.outputs.database }}
+          CLASSIFICATION: ${{ needs.changes.result }}
           VALIDATION: ${{ needs.validate.result }}
           REHEARSAL: ${{ needs.rehearse.result }}
+          MIGRATIONS: ${{ needs.migrations.result }}
           BACKEND: ${{ needs.backend.result }}
         run: |
           set -euo pipefail
-          if [[ "$SCOPE_RESULT" != success ]]; then
-            echo "::error::Database change scope could not be verified."
+          if [[ "$CLASSIFICATION" != success ]]; then
+            echo '::error::Database change scope or migration plan could not be verified.'
             exit 1
           fi
-          case "$DATABASE_CI:$VALIDATION:$REHEARSAL:$BACKEND" in
-            true:success:success:success) echo "Database migration checks passed." ;;
-            false:skipped:skipped:skipped) echo "Verified no database changes." ;;
-            *) echo "::error::Database verification incomplete or failed."; exit 1 ;;
+          case "$SCOPE:$VALIDATION:$REHEARSAL:$MIGRATIONS:$BACKEND" in
+            true:success:success:success:success) echo 'Database migration checks passed.' ;;
+            false:skipped:skipped:skipped:skipped) echo 'No database inputs changed.' ;;
+            *) echo '::error::Database verification incomplete or failed.'; exit 1 ;;
           esac

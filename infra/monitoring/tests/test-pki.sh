@@ -57,6 +57,7 @@ test ! -e "$fixture/without-pki/pki-rules.yml"
 jq -e '.modules.office_https.http.tls_config | .insecure_skip_verify == false and .ca_file == "/etc/pki/office-manlab/root-ca.crt"' "$fixture/runtime/blackbox.yml"
 jq -e '.scrape_configs[] | select(.job_name=="http") | [.relabel_configs[] | select(.target_label=="__param_module" and .replacement=="office_https")] | length == 1' "$fixture/runtime/prometheus.yml"
 jq -e '.scrape_configs[] | select(.job_name=="linux") | .metric_relabel_configs[0].regex | test("pki_last_check_timestamp_seconds")' "$fixture/runtime/prometheus.yml"
+jq -e '.scrape_configs[] | select(.job_name=="linux") | .metric_relabel_configs[0].regex | test("teamdev_db_schema_info")' "$fixture/runtime/prometheus.yml"
 jq -e '.uid=="infra-pki" and (.panels|length)==8 and all(.panels[]; .datasource.uid=="infra-prometheus")' infra/monitoring/grafana/dashboards/infra-pki.json
 docker run --rm --entrypoint /bin/promtool -v "$fixture/runtime:/etc/monitoring:ro" \
     prom/prometheus:v3.5.3 check config /etc/monitoring/prometheus.yml

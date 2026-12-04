@@ -1,4 +1,4 @@
-"""Classify the complete Git diff for APP, RAG and Database workflows."""
+"""Classify the complete Git diff for APP and RAG workflows."""
 
 import argparse
 import os
@@ -8,12 +8,6 @@ import subprocess
 
 
 SCOPES = ("app_ci", "rag_ci", "app_image")
-DB_CI_INPUTS = {
-    ".github/workflows/database-ci.yml",
-    ".github/scripts/classify_changes.py",
-    ".github/scripts/test_classify_changes.py",
-    "infra/app/verify_database.py",
-}
 APP_INPUTS = {
     ".dockerignore",
     "requirements.txt",
@@ -47,10 +41,6 @@ def classify(paths):
     return selected
 
 
-def database_changed(paths):
-    return any(path in DB_CI_INPUTS or path.startswith(("db/", "infra/database/")) for path in paths)
-
-
 def changed_paths(base, head):
     for commit in (base, head):
         if not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0" * 40:
@@ -65,21 +55,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base")
     parser.add_argument("head")
-    parser.add_argument("--database", action="store_true")
-    parser.add_argument("--new-ref", action="store_true")
     args = parser.parse_args()
-    if args.new_ref:
-        if not args.database or args.base != "0" * 40 or not re.fullmatch(r"[0-9a-f]{40}", args.head):
-            parser.error("New-ref classification requires a zero base and a Git commit")
-        tree = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "-z", args.head, "--"])
-        paths = os.fsdecode(tree).split("\0")[:-1]
-    else:
-        paths = changed_paths(args.base, args.head)
-    if args.database:
-        results = [f"database_ci={'true' if database_changed(paths) else 'false'}"]
-    else:
-        selected = classify(paths)
-        results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
+    paths = changed_paths(args.base, args.head)
+    selected = classify(paths)
+    results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
     print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
