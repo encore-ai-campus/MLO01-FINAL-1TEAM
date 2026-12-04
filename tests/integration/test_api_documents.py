@@ -20,11 +20,12 @@ from datetime import date
 
 import asyncpg
 import pytest
-from conftest import fake_vec
+from integration_common import fake_vec
 from requester import headers, install
 
 from rag_api.documents.service import drain
 from rag_api.rules import values
+from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 
 COOPERATION = values.load().cooperation_request
@@ -52,12 +53,11 @@ def v(tag, status="archived", allowed: str | None = "ALL_EMP", chunks=2, eff="20
             "current": current, "contents": contents, "raw": raw}
 
 
-GRAPH = {"workflow_name": "원문 시험 절차", "current_step": 1, "prev_steps": [],
-         "next_steps": [{"step": 2, "doc_id": "V-ALL", "title": "제목#V-ALL", "dept_code": "COMMON", "required_form_id": "V-NARROW", "is_active": False},
-                        {"step": 3, "doc_id": "V-HR2", "title": "제목#V-HR2", "dept_code": "HR", "is_active": True},
-                        {"step": 4, "doc_id": "V-RETIRED", "title": "제목#V-RETIRED", "dept_code": "COMMON", "is_active": True}],
-         "conflicts": [{"target_doc_id": "V-NARROW", "target_title": "제목#V-NARROW", "clause_pair": "제1조 ↔ 제1조", "priority_rule": "규칙"},
-                       {"target_doc_id": "V-ALL", "target_title": "제목#V-ALL", "clause_pair": "제2조 ↔ 제1조", "priority_rule": "규칙"}]}
+# V-PUB 이 출처인 명제(시험이라 단계 사슬 전체를 V-PUB 출처로 둠: 출처가 늘 보여 대상 문서의 열람만 가름)
+GRAPH = [["precedes", "V-PUB", "V-ALL"], ["precedes", "V-ALL", "V-HR2"], ["precedes", "V-HR2", "V-RETIRED"],
+         ["requiresForm", "V-ALL", "V-NARROW"],
+         ["conflictsWith", "V-PUB", "V-NARROW", {"clause_pair": "제1조 ↔ 제1조", "priority_rule": "규칙"}],
+         ["conflictsWith", "V-PUB", "V-ALL", {"clause_pair": "제2조 ↔ 제1조", "priority_rule": "규칙"}]]
 
 # doc_id → (허용, 소관, 공개, 팩, 문서 유형, 판 목록, 그래프)
 DOC_TABLE = {
@@ -109,25 +109,34 @@ def body_marker(doc_id, tag, i):
 async def seed(conn):
     for doc_id, (allowed, owner, discoverable, pack, doc_type, versions, graph) in DOC_TABLE.items():
         await conn.execute(
-            "INSERT INTO documents (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, is_discoverable,"
-            " ontology_graph_meta) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)", doc_id, f"제목#{doc_id}", doc_type,
-            2 if doc_type == "benchmark_reference" else 1, pack, owner, [allowed], discoverable, json.dumps(graph or {}))
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
+            " is_discoverable) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", doc_id, f"제목#{doc_id}", doc_type,
+            2 if doc_type == "benchmark_reference" else 1, pack, owner, [allowed], security_level({"allowed_depts": [allowed]}),
+            discoverable)
         for ver in versions:
             contents = ver["contents"] or [body_marker(doc_id, ver["tag"], i) + " 조항 본문입니다." for i in range(1, ver["chunks"] + 1)]
             raw = hdr(doc_id, ver["allowed"]) + (ver["raw"] or f"# 제목#{doc_id}\n\n판 {ver['tag']}\n\n" + "\n\n".join(
                 f"### 제{i}조\n{c}" for i, c in enumerate(contents, 1)))
             vid = await conn.fetchval(
-                "INSERT INTO document_versions (doc_id, version_tag, raw_markdown, content_hash, version_status, effective_from, effective_to)"
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to)"
                 " VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING version_id", doc_id, ver["tag"], raw, "0" * 64, ver["status"],
                 date.fromisoformat(ver["eff"]), date.fromisoformat(ver["to"]) if ver["to"] else None)
             for i, c in enumerate(contents, 1):
                 section = f"제1장 > 제{i}조"
                 await conn.execute(
-                    "INSERT INTO chunks (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                    "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
                     " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)", f"{doc_id}::{ver['tag']}::c{i:03d}",
                     doc_id, vid, i, section, c, tsv_source(f"제목#{doc_id}", section, c), str(fake_vec(c)))
             if ver["current"]:
-                await conn.execute("UPDATE documents SET current_version_id = $1 WHERE doc_id = $2", vid, doc_id)
+                await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = $2", vid, doc_id)
+                current = vid
+        for rel, sub, obj, *cond in graph or []:
+            await conn.execute(
+                "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name,"
+                " condition_json, source_doc_id, evidence_version_id, security_level, allowed_depts, status)"
+                " VALUES ($1, $2, $2, $3, $3, $4::jsonb, $5, $6, $7, $8, 'approved')", rel, sub, obj,
+                json.dumps(cond[0] if cond else {}, ensure_ascii=False), doc_id, current,
+                security_level({"allowed_depts": [allowed]}), [allowed])
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -140,8 +149,9 @@ def docs(test_dsn):
             await conn.close()
 
     async def clean(conn):
-        await conn.execute("DELETE FROM auth_audit_logs WHERE detail_json->>'doc_id' LIKE 'V-%'")
-        await conn.execute("DELETE FROM documents WHERE doc_id LIKE 'V-%'")
+        await conn.execute("DELETE FROM auth_audit_log WHERE detail_json->>'doc_id' LIKE 'V-%'")
+        await conn.execute("DELETE FROM knowledge_assertion WHERE source_doc_id LIKE 'V-%'")  # 명제는 문서를 참조(CASCADE 아님)
+        await conn.execute("DELETE FROM document WHERE doc_id LIKE 'V-%'")
     asyncio.run(run(clean))
     asyncio.run(run(seed))
     yield
@@ -159,8 +169,8 @@ async def open_doc(client, who, doc_id, **params):
 
 async def audit_rows(conn, trace_id):
     await drain()  # 감사는 응답 뒤에 써짐
-    return await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS detail, ip_address FROM auth_audit_logs"
-                            " WHERE action = 'ACL_DENIED' AND detail_json->>'trace_id' = $1", trace_id)
+    return await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS detail, ip_address FROM auth_audit_log"
+                            " WHERE action = 'acl_denied' AND detail_json->>'trace_id' = $1", trace_id)
 
 
 def title_leaks(text: str, visible: set[str], only_other_than: str = "") -> set[str]:
@@ -173,7 +183,7 @@ def title_leaks(text: str, visible: set[str], only_other_than: str = "") -> set[
 def test_open_matrix_status_audit_and_no_leak(api):
     async def run(client, conn):
         for who in WHO:
-            actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM users WHERE email = $1", WHO[who])
+            actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = $1", WHO[who])
             for doc_id in [*DOC_TABLE, "V-NOPE"]:
                 r = await open_doc(client, who, doc_id)
                 label = f"{who} {doc_id}"
@@ -202,7 +212,7 @@ def test_open_matrix_status_audit_and_no_leak(api):
                 if expected == 403:
                     err = r.json()["error"]
                     owner = DOC_TABLE[doc_id][1]
-                    name = await conn.fetchval("SELECT coalesce(pack_labels->>'it_service', default_name) FROM departments WHERE dept_code = $1", owner)
+                    name = await conn.fetchval("SELECT coalesce(pack_labels_json->>'it_service', default_name) FROM department WHERE dept_code = $1", owner)
                     assert set(err) == {"code", "message", "trace_id", "dept_owner", "dept_name", "text"}, label
                     assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"])
                     assert err["dept_name"] == name, label  # 활성 팩(it_service) 표시 이름
@@ -233,7 +243,7 @@ def test_unapproved_accounts_get_404_even_for_discoverable_docs_but_are_audited(
 def test_gone_docs_are_404_without_audit_even_for_admin(api):
     async def run(client, conn):
         await drain()
-        before = await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'")
+        before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
         for who in WHO:
             for doc_id in ("V-ECO", "V-RETIRED", "V-NOPE"):
                 r = await open_doc(client, who, doc_id)
@@ -241,7 +251,7 @@ def test_gone_docs_are_404_without_audit_even_for_admin(api):
                 r = await open_doc(client, who, doc_id, doc_version="v1.0")
                 assert r.status_code == 404, (who, doc_id)
         await drain()
-        assert await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'") == before
+        assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
     api(run)
 
 
@@ -256,14 +266,14 @@ def test_benchmark_doc_opens_but_ecommerce_pack_does_not(api):
 def test_validation_errors_never_audit_or_read(api):
     async def run(client, conn):
         await drain()
-        before = await conn.fetchval("SELECT count(*) FROM auth_audit_logs")
+        before = await conn.fetchval("SELECT count(*) FROM auth_audit_log")
         for who in ("anonymous", "fin"):
             for params in ({"chunk_id": "bad"}, {"chunk_id": "V-HR2::v1.0::c001"}, {"doc_version": "v9", "chunk_id": "V-HR2::v1.0::c001"}):
                 r = await open_doc(client, who, "V-PUB", **params)
                 assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED", (who, params)
             assert (await open_doc(client, who, "V-HR2", chunk_id="V-PUB::v2.0::c001")).status_code == 422  # 경로가 볼 수 없는 문서여도 422 가 먼저
         await drain()
-        assert await conn.fetchval("SELECT count(*) FROM auth_audit_logs") == before
+        assert await conn.fetchval("SELECT count(*) FROM auth_audit_log") == before
     api(run)
 
 
@@ -271,10 +281,10 @@ def test_validation_errors_never_audit_or_read(api):
 
 VERSIONS = {  # (문서, 요청자) → 판 선택기에 있어야 하는 판
     ("V-PUB", "anonymous"): ["v2.0", "v1.0", "v1.5", "v0.5"], ("V-PUB", "fin"): ["v2.0", "v1.0", "v1.5", "v0.5"],  # 시행일 내림차순
-    ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘
+    ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘(ADMIN 도)
     ("V-ALL", "fin"): ["v3.0", "v1.0"],                 # v2.0: 머리말이 HR 만
     ("V-ALL", "pln_sls"): ["v3.0", "v1.0"],
-    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0", "v0.9"],  # ADMIN 은 머리말을 보지 않음
+    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0"],       # ADMIN 도 머리말 없는 v0.9 는 못 엶(등급을 모름, 계약 4.14)
     ("V-NARROW", "hr"): ["v2.0", "v1.0"], ("V-NARROW", "admin"): ["v2.0", "v1.0"],
     ("V-PEND", "anonymous"): ["v1.0"], ("V-PEND", "admin"): ["v1.0"],  # 검수 대기 v2.0 은 ADMIN 에게도 안 나옴(관리 화면 몫)
 }
@@ -323,9 +333,9 @@ def test_old_version_needs_both_current_doc_and_its_own_header(api):
         # 현행이 더 넓은 문서(V-ALL)의 옛 좁은 판(HR): 문서 문은 넘지만 머리말이 막음
         assert (await open_doc(client, "fin", "V-ALL", doc_version="v2.0")).status_code == 404
         assert (await open_doc(client, "hr", "V-ALL", doc_version="v2.0")).status_code == 200
-        # 머리말 없는 옛 판: 닫힘(ADMIN 만)
-        assert (await open_doc(client, "hr", "V-ALL", doc_version="v0.9")).status_code == 404
-        assert (await open_doc(client, "admin", "V-ALL", doc_version="v0.9")).status_code == 200
+        # 머리말 없는 옛 판: 누구에게나 닫힘(ADMIN 포함, 그 판의 등급을 알 수 없음)
+        for who in ("hr", "admin"):
+            assert (await open_doc(client, who, "V-ALL", doc_version="v0.9")).status_code == 404, who
     api(run)
 
 
@@ -404,13 +414,13 @@ def test_workflow_hides_unviewable_targets_per_requester(api):
         expected = {  # 요청자 → (단계 문서와 is_active, 서식 있는 단계, 충돌 상대)
             "anonymous": ([("V-RETIRED", False)], [], []), "pending": ([("V-RETIRED", False)], [], []),
             "fin": ([("V-ALL", True), ("V-RETIRED", False)], [], ["V-ALL"]),
-            "hr": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-NARROW", "V-ALL"]),
-            "admin": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-NARROW", "V-ALL"]),
+            "hr": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
+            "admin": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
         }
         for who, (steps, forms, conflicts) in expected.items():
             r = (await open_doc(client, who, "V-PUB")).json()
             w = r["workflow"]
-            assert (w["workflow_name"], w["current_step"], w["prev_steps"]) == ("원문 시험 절차", 1, []), who
+            assert (w["workflow_name"], w["current_step"], w["prev_steps"]) == ("제목#V-PUB 연계 절차", 1, []), who
             assert [(s["doc_id"], s["is_active"]) for s in w["next_steps"]] == steps, who  # is_active 는 현행 포인터로 다시 채움
             assert {s["source_doc_id"] for s in w["next_steps"]} == {"V-PUB"}
             assert [s["doc_id"] for s in w["next_steps"] if s["required_form_id"]] == forms, who
@@ -422,7 +432,7 @@ def test_workflow_hides_unviewable_targets_per_requester(api):
 
 def test_workflow_is_null_for_docs_without_graph(api):
     async def run(client, conn):
-        assert (await open_doc(client, "hr", "V-HR2")).json()["workflow"] is None
+        assert (await open_doc(client, "hr", "V-NARROW")).json()["workflow"] is None  # 서식·충돌 상대로만 가리켜짐(단계 아님)
     api(run)
 
 
@@ -448,11 +458,48 @@ def test_search_hit_chunk_ids_open_in_viewer(api):
     api(run)
 
 
-def test_fixture_old_version_without_header_is_closed_except_admin(api):
-    """고정물 T-PUB 의 옛 판 v0.9 는 머리말이 없는 원문('-')이라 닫힘."""
+def test_fixture_old_version_without_header_is_closed_for_everyone_including_admin(api):
+    """고정물 T-PUB 의 옛 판 v0.9 는 머리말이 없는 원문('-')(conftest 가 모든 판에 넣는 자리표시 글, 머리말을 보려는 고정물이 아님)이라
+    ADMIN 도 닫힘. 머리말 없는 판 자체는 위 V-ALL v0.9 가 일부러 만든 것이고, 이 시험은 그 규칙이 conftest 고정물에도 같음을 봄."""
     async def run(client, conn):
-        for who in ("anonymous", "hr"):
+        for who in ("anonymous", "hr", "admin"):
             assert (await open_doc(client, who, "T-PUB", chunk_id="T-PUB::v0.9::c001")).status_code == 404, who
-        r = await open_doc(client, "admin", "T-PUB", chunk_id="T-PUB::v0.9::c001")
-        assert r.status_code == 200 and r.json()["location"]["found"] is True and r.json()["body"] == "-"
+        assert (await open_doc(client, "admin", "T-PUB", chunk_id="T-PUB::v1.0::c001")).status_code == 200  # 현행 판은 그대로
+    api(run)
+
+
+# --- 14차 회신 2절: ADMIN 의 A급 차단, 성공한 A·B급 원문 보기 감사 -------------------------------------------------------
+
+async def doc_views(conn, trace_id):
+    await drain()
+    return [r["doc"] for r in await conn.fetch("SELECT detail_json->>'doc_id' AS doc FROM auth_audit_log"
+                                                " WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1", trace_id)]
+
+
+def test_successful_view_of_b_document_records_doc_view_only(api):
+    async def run(client, conn):
+        for who, doc_id, logged in (("hr", "V-HR2", True), ("hr", "V-PUB", False), ("hr", "V-ALL", False), ("fin", "V-HR2", False)):
+            r = await open_doc(client, who, doc_id)
+            trace = r.json().get("trace_id") or r.json()["error"]["trace_id"]
+            assert (await doc_views(conn, trace)) == ([doc_id] if logged else []), (who, doc_id)  # fin 은 못 열어 doc_view 없음
+    api(run)
+
+
+def test_admin_cannot_see_a_grade_outside_own_departments(api):
+    """V-HR2 를 잠시 A급(허용 HR)으로: COMMON ADMIN 은 원문 404·감사 없음, 검색에도 안 나옴. HR 은 그대로 열고 doc_view 가 남음."""
+    async def run(client, conn):
+        await conn.execute("UPDATE document SET security_level = 'A' WHERE doc_id = 'V-HR2'")
+        try:
+            r = await open_doc(client, "admin", "V-HR2")
+            assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
+            assert await audit_rows(conn, r.json()["error"]["trace_id"]) == []  # ADMIN 의 A급 직접 열기 감사는 메인기획 확인 대기
+            found = await client.post("/api/v1/search/documents", json={"query": "제목#V-HR2 조항 본문", "limit": 30},
+                                      headers=headers(WHO["admin"]))
+            assert "V-HR2" not in {d["doc_id"] for d in found.json()["documents"]}
+            r = await open_doc(client, "hr", "V-HR2")
+            assert r.status_code == 200 and await doc_views(conn, r.json()["trace_id"]) == ["V-HR2"]
+            r = await open_doc(client, "admin", "V-ALL")  # A급이 아닌 문서는 그대로
+            assert r.status_code == 200
+        finally:
+            await conn.execute("UPDATE document SET security_level = 'B' WHERE doc_id = 'V-HR2'")
     api(run)
