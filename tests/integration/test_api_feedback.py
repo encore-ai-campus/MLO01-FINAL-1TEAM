@@ -4,6 +4,7 @@ import json
 import os
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import asyncpg
@@ -12,7 +13,7 @@ import yaml
 from test_api_rate_limits import KEY, NOW, app_state, assert_429, http, isolated_db, role_pool, user
 
 from rag_api import main
-from rag_api.feedback.service import INSERT_SQL
+from rag_api.feedback import service
 from rag_shared.auth_context import get_auth_context
 from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings
@@ -87,6 +88,9 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                 await add_version(owner, "F-CUR", version="v0.6", status="archived", current=False,
                                   raw=HEADER.replace("level: B", "level: A").replace("[FIN]", "[HR]")),
             ]
+            nested = "nested: " + "[" * 1750 + "0" + "]" * 1750
+            malformed, _ = await add_version(owner, "F-CUR", version="v0.7", status="archived", current=False,
+                                             raw=HEADER.replace("---\nfixture", nested + "\n---\nfixture"))
             # A syntactically correct ID with mismatched chunk doc, doc ID, or version tag.
             await owner.execute("""
                 INSERT INTO chunk(chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
@@ -100,6 +104,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
             ctx = user()
             app = main.create_app()
             app.state.pool = pool
+            app.state.active_pack = "it_service"
 
             async def auth():
                 return ctx
@@ -153,7 +158,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
 
                 accepted = await send(
                     201, question="  가　질문 <!--무해-->\u200b  ", answer="앞  \t\n\n\n\n<!-- 메모 -->\n연락 010<!--끼움-->-1234-5678\n뒤",
-                    comment="<!--연락 010-1234-5678-->\n| 김합성 과장 급여 | 3,500<!--분할-->,000원 |",
+                    comment="<!--연락 010-1234-5678-->\n| 김합성 과장 급여 | 3,500<!--분할-->,000원 |\n연락 <!--010-0123-4567",
                     cited_chunk_ids=[prior[0], *denied, current[0], base[0], prior[0]])
                 assert set(accepted) == {"feedback_id", "trace_id", "warnings"}
                 assert accepted["warnings"] == ["WARN:PII_IN_REASON"]
@@ -162,11 +167,17 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                     ctx.user_id, "FIN", "it_service", "error_report", "open"]
                 assert (stored["query_text"], stored["answer_snapshot"], stored["comment"]) == (
                     "가　질문 <!--무해-->\u200b", "앞  \t\n\n\n\n<!-- 메모 -->\n연락 [연락처]\n뒤",
-                    "<!--연락 [연락처]-->\n| 김합성 과장 급여 | [급여] |")
+                    "<!--연락 [연락처]-->\n| 김합성 과장 급여 | [급여] |\n연락 <!--[연락처]")
                 for value in (stored["query_text"], stored["answer_snapshot"], stored["comment"]):
                     assert not any(mask_pii(value)[1].values()) and not any(mask_pii(cleanse(value))[1].values())
                 assert stored["cited_chunk_ids"] == [prior[0], current[0], base[0], prior[0]]
                 assert stored["cited_version_ids"] == [prior[1], current[1], base[1], prior[1]]
+
+                mixed = await send(201, cited_chunk_ids=[current[0], malformed, prior[0]])
+                row = await owner.fetchrow("SELECT cited_chunk_ids,cited_version_ids FROM answer_feedback WHERE feedback_id=$1",
+                                           UUID(mixed["feedback_id"]))
+                assert row["cited_chunk_ids"] == [current[0], prior[0]]
+                assert row["cited_version_ids"] == [current[1], prior[1]]
 
                 for i, (role, kind) in enumerate((("ADMIN", "like"), ("DEPT_MANAGER", "like"),
                                                    ("EMPLOYEE", "revision_request"), ("NEW_HIRE", "like")), start=590):
@@ -198,7 +209,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                 revoked = dict(await owner.fetchrow(PRIVILEGES))
                 assert revoked == supplemented | {"select_id": False}
                 with pytest.raises(asyncpg.InsufficientPrivilegeError) as denied_insert:
-                    await pool.fetchval(INSERT_SQL, ctx.user_id, "FIN", "it_service", "synthetic", None, None, "like", [], [])
+                    await pool.fetchval(service.INSERT_SQL, ctx.user_id, "FIN", "it_service", "synthetic", None, None, "like", [], [])
                 assert denied_insert.value.sqlstate == "42501"
                 rejected = await send(500, question="synthetic-failure-marker")
                 assert rejected["error"]["code"] == "INTERNAL_ERROR" and "synthetic-failure-marker" not in str(rejected)
@@ -256,8 +267,24 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
             async def usage():
                 return json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"]
 
+            offpack, _ = await add_version(db.owner, "F-MISMATCH", pack="ecommerce")
+            citations = AsyncMock(wraps=service._read_citations)
+            monkeypatch.setattr(service, "_read_citations", citations)
+            normal_auth = api.dependency_overrides[get_auth_context]
+
+            async def wrong_pack():
+                return user().model_copy(update={"active_pack": "ecommerce"})
+
             async with http(api) as client:
                 body = {"feedback_type": "like", "question": "합성"}
+                api.dependency_overrides[get_auth_context] = wrong_pack
+                before = await usage()
+                mismatch = await client.post(FEEDBACK, json=body | {"cited_chunk_ids": [offpack]})
+                assert (mismatch.status_code, mismatch.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+                citations.assert_not_awaited()
+                assert await usage() == before
+                assert not await db.owner.fetchval("SELECT count(*) FROM answer_feedback")
+                api.dependency_overrides[get_auth_context] = normal_auth
                 assert (await client.post(FEEDBACK, json={})).status_code == 422
                 assert "feedback" not in await usage()
                 assert (await client.post(FEEDBACK, json=body | {"question": "합성 카드 4111-1111-1111-1111"})).status_code == 400

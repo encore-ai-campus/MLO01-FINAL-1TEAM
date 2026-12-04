@@ -31,11 +31,19 @@ async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
     sql, args = render(CITATIONS_SQL, where=where, head=HEAD_CHARS, chunk_ids=ids)
     depts = visible_set(ctx)
     own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
-    return {
-        r["chunk_id"]: r["version_id"] for r in await conn.fetch(sql, *args)
-        if parse_chunk_id(r["chunk_id"]) == (r["doc_id"], r["doc_version"])
-        and (r["is_current"] or header_allows(r["head"], depts, own, r["security_level"]))
-    }
+    allowed = {}
+    for row in await conn.fetch(sql, *args):
+        chunk_id = row["chunk_id"]
+        if parse_chunk_id(chunk_id) != (row["doc_id"], row["doc_version"]):
+            continue
+        if not row["is_current"]:
+            try:
+                if not header_allows(row["head"], depts, own, row["security_level"]):
+                    continue
+            except (ValueError, RecursionError):
+                continue
+        allowed[chunk_id] = row["version_id"]
+    return allowed
 
 
 async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str) -> FeedbackAccepted:

@@ -41,9 +41,9 @@ async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trust
     return ctx
 
 
-async def require_feedback_user(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+async def require_feedback_user(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
     pack = getattr(ctx, "active_pack", None)
-    if not isinstance(pack, str) or not pack.strip():
+    if not isinstance(pack, str) or not pack.strip() or pack != getattr(request.app.state, "active_pack", None):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 활성 팩을 확인하지 못했습니다.")
     if ANSWER_MAX is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 접수의 요청 한도 설정을 확인하지 못했습니다.")

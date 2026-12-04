@@ -176,10 +176,10 @@ def protect_pii(text: str) -> tuple[str, list[str], bool]:
         _, raw = _mask(text, wanted, offsets.copy(), edits)
         _, clean = _mask(cleaned, wanted, clean_offsets, edits)
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
-        # 닫는 구분자의 '-'가 바로 앞 번호를 끊지 않도록 구분자만 공백으로 봄.
-        if _COMMENT.search(text):
+        # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
+        if "<!--" in text:
             comments_open = _COMMENT.sub(lambda m: "    " + m[0][4:-3] + "   ", text.translate(_HALFWIDTH))
-            _, inner = _mask(comments_open, wanted, offsets, edits)
+            _, inner = _mask(comments_open.replace("<!--", "    "), wanted, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in PII_BLOCK and kind in found]
         if blocked or not edits:

@@ -199,6 +199,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
         assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
         routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
             feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
+        app.state.active_pack = "it_service"
         app.state.pool = object()
         app.state.cfg = type("Config", (), {"snippet_chars": 200})()
 
