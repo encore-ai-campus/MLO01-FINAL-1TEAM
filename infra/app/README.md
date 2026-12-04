@@ -57,7 +57,10 @@ sudo systemctl enable --now app01-rag-deploy.timer
 
 The check pulls the approved image and uses a temporary unpublished Compose
 container to check the DB contract in a read-only transaction with the current
-`.env`. It does not switch the live service. A deploy records the current
+`.env`. For v2.2, it also verifies the tokenizer. The image contains a checksum-pinned
+KURE-v3 tokenizer at `/app/model/tokenizer.json`. Remove any empty or host-only
+`EMBED_TOKENIZER_PATH` from the APP `.env` to use the image default. The check
+does not switch the live service. A deploy records the current
 working image locally before replacing the one service and verifies the
 loopback OpenAPI, document search and anonymous QA response twice. Search may
 return zero documents. Keyword-only mode with `EMBEDDING_UNAVAILABLE` is valid.

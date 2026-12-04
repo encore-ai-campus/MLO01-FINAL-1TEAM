@@ -12,6 +12,12 @@ async def check():
     required = os.environ.get("APP_IMAGE_DB_CONTRACT")
     if required and contract != required:
         raise RuntimeError("Image and configured database contract differ")
+    if required == "v2.2":
+        from rag_api.shared.config import Config
+        from rag_shared.embed_tokens import load_verified_tokenizer
+
+        config = Config.from_env()
+        load_verified_tokenizer(config.embed_tokenizer_path, config.embed_tokenizer_sha256)
     local_auth = os.environ.get("AUTH_MODE") == "local"
     if not (
         (contract == "v1.12" and database == "rag_dev")
