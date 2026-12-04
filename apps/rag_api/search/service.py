@@ -9,7 +9,7 @@ from datetime import date
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, Status, discoverable_notices, version_badge
 from rag_api.contracts.search import ConceptChip, DocumentHit, SearchRequest, SearchResponse, Snippet, TermCard
-from rag_api.knowledge_engine.acl import active_packs
+from rag_api.knowledge_engine.acl import active_packs, usable_concepts
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
@@ -49,9 +49,9 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
     norm = lambda s: "".join(_normalize(s).split())
     q = norm(query)
     cards = []
-    for c in ontology.current().concepts:
+    for c in usable_concepts(ctx, ontology.current().concepts, packs):  # 비로그인·승인 전은 D급만, B급은 그 부서·ADMIN 만
         hit = next((t for t in (c.canonical_term, *c.synonyms) if norm(t) == q), None)
-        if hit and c.knowledge_pack in packs:
+        if hit:
             cards.append(TermCard(concept_id=c.concept_id, canonical_term=c.canonical_term, definition=c.description,
                                   matched_text=hit, dept_owner=c.dept_owner))
     mine = {ctx.dept_code, *ctx.extra_depts} - {None} if ctx.status == "ACTIVE" else set()
@@ -69,7 +69,7 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
-                                               req.include_benchmark), ctx, today=today)
+                                               req.include_benchmark, with_laws=first), ctx, today=today)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], ctx, today=today)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
@@ -84,5 +84,5 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
         term_cards=term_cards(req.query, ctx, active_packs(ctx, req.include_benchmark)) if first else [],
         concepts=[ConceptChip(concept_id=c.concept_id, canonical_term=c.canonical_term)
                   for c in res.matched_concepts] if first else [],
-        notices=notices, next_cursor=str(end) if end < len(documents) else None,
+        notices=notices, related_laws=res.related_laws, next_cursor=str(end) if end < len(documents) else None,
         status=Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)
