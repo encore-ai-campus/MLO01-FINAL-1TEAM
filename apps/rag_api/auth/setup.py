@@ -1,19 +1,19 @@
 """Entry points for attaching web authentication to the backend application."""
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
 import asyncpg
 from fastapi import FastAPI
 
-from rag_api.auth import routes
+from rag_api.auth import account_operations, routes
 from rag_api.auth.login import LoginService
 from rag_shared.auth_context import get_auth_context
 
 
 def install(app: FastAPI) -> None:
     mode = os.environ.get("AUTH_MODE")
-    settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL")
+    settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL", "AUTH_ACCOUNT_DATABASE_URL")
     if mode in (None, "disabled"):
         if any(os.environ.get(name) for name in settings):
             raise RuntimeError("Set AUTH_MODE=local to configure LOCAL authentication")
@@ -42,6 +42,17 @@ def install(app: FastAPI) -> None:
     app.state.login_database_url = database_url
     app.dependency_overrides[get_auth_context] = routes.authenticated_context
     app.include_router(routes.router)
+    account_url = os.environ.get("AUTH_ACCOUNT_DATABASE_URL")
+    if account_url:
+        try:
+            accounts = urlsplit(account_url)
+        except ValueError:
+            raise RuntimeError("Invalid AUTH_ACCOUNT_DATABASE_URL") from None
+        if (accounts.scheme not in ("postgres", "postgresql") or accounts.username != "rag_account_ops"
+                or (accounts.hostname, accounts.port, accounts.path) != (dsn.hostname, dsn.port, dsn.path)):
+            raise RuntimeError("AUTH_ACCOUNT_DATABASE_URL must use the dedicated login on the LOCAL database")
+        app.state.account_database_url = account_url
+        app.include_router(account_operations.router)
 
 
 @asynccontextmanager
@@ -52,8 +63,14 @@ async def lifespan(app: FastAPI):
         return
 
     cfg = app.state.cfg
-    async with asyncpg.create_pool(
-        database_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
-    ) as pool:
+    async with AsyncExitStack() as stack:
+        pool = await stack.enter_async_context(asyncpg.create_pool(
+            database_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
+        ))
         app.state.login_service = LoginService(pool, app.state.login_hmac_key)
+        account_url = getattr(app.state, "account_database_url", None)
+        if account_url:
+            app.state.account_pool = await stack.enter_async_context(asyncpg.create_pool(
+                account_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
+            ))
         yield
