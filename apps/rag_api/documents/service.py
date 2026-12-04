@@ -63,8 +63,7 @@ WHERE {denied} AND d.doc_id = {doc_id}
 
 # 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회.
 ADMIN_DENIED_SQL = """
-SELECT lv.doc_version, lv.version_id = v.version_id AS is_current,
-       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head}) END AS head
+SELECT lv.doc_version, lv.version_id = v.version_id AS is_current
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text[])
@@ -193,9 +192,9 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
     if denied is None:
         own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
         sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, own=own,
-                           doc_version=doc_version, head=HEAD_CHARS)
+                           doc_version=doc_version)
         target = await pool.fetchrow(sql, *args)
-        if target is not None and (target["is_current"] or _is_grade_a_archive(target["head"], "A")):
+        if target is not None:
             _audit_admin_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], trace_id, ip)
         raise not_found()
 

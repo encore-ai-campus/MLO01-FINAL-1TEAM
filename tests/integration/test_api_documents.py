@@ -502,6 +502,12 @@ def test_admin_cannot_see_a_grade_outside_own_departments(api):
     async def run(client, conn):
         await conn.execute("UPDATE document SET security_level = 'A', is_discoverable = false WHERE doc_id = 'V-NARROW'")
         try:
+            await conn.executemany(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('V-NARROW', $1, $2, $3, 'archived')",
+                [("v0.8", "---\nallowed_depts: [HR]\nsecurity_level: B\n---\n이전 본문", "0" * 64),
+                 ("v0.7", "머리말 없는 이전 본문", "0" * 64)],
+            )
             missing = await open_doc(client, "admin", "V-NOPE")
             missing_body = missing.json()["error"]
             assert missing.status_code == 404 and not await audit_rows(conn, missing_body["trace_id"])
@@ -509,6 +515,8 @@ def test_admin_cannot_see_a_grade_outside_own_departments(api):
             for params, detail in (
                 ({}, {"via": "direct_view"}),
                 ({"doc_version": "v1.0"}, {"via": "archive_view", "doc_version": "v1.0"}),
+                ({"doc_version": "v0.8"}, {"via": "archive_view", "doc_version": "v0.8"}),
+                ({"doc_version": "v0.7"}, {"via": "archive_view", "doc_version": "v0.7"}),
                 ({"doc_version": "v9.9"}, None),
             ):
                 blocked = await open_doc(client, "admin", "V-NARROW", **params)
@@ -533,5 +541,6 @@ def test_admin_cannot_see_a_grade_outside_own_departments(api):
             r = await open_doc(client, "admin", "V-ALL")
             assert r.status_code == 200
         finally:
+            await conn.execute("DELETE FROM document_version WHERE doc_id = 'V-NARROW' AND doc_version IN ('v0.8', 'v0.7')")
             await conn.execute("UPDATE document SET security_level = 'B', is_discoverable = true WHERE doc_id = 'V-NARROW'")
     api(run)

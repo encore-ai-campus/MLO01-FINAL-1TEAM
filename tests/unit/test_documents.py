@@ -436,32 +436,25 @@ def test_not_discoverable_is_404_same_body_as_missing_and_audited():
     assert len(hidden.audit) == 1 and missing.audit == []  # 없는 문서는 거짓 기록이라 안 남김
 
 
-@pytest.mark.parametrize("tag, is_current, head, via", [
-    (None, True, None, "direct_view"),
-    ("v2.0", True, None, "direct_view"),
-    ("v1.0", False, A_HEAD.format("HR"), "archive_view"),
-    ("v0.9", False, HEAD.format("HR"), "archive_view"),
-    ("v0.8", False, A_HEAD.format("HR").replace("security_level: A", "security_level: B"), None),
-    ("v0.7", False, "읽을 수 없는 머리말", None),
+@pytest.mark.parametrize("tag, is_current, via", [
+    (None, True, "direct_view"),
+    ("v2.0", True, "direct_view"),
+    ("v1.0", False, "archive_view"),
 ])
-def test_admin_denial_requires_an_a_grade_target(tag, is_current, head, via):
-    pool = Pool(admin_target={"doc_version": tag or "v2.0", "is_current": is_current, "head": head})
+def test_admin_denial_audits_an_existing_target_without_reading_its_header(tag, is_current, via):
+    pool = Pool(admin_target={"doc_version": tag or "v2.0", "is_current": is_current})
     missing = Pool()
     blocked = error(pool, c=ADMIN, doc_id="HR-1", doc_version=tag)
     absent = error(missing, c=ADMIN, doc_id="HR-1", doc_version=tag)
     assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
     assert missing.audit == []
-    assert all("is_discoverable" not in sql and "SELECT lv.raw_markdown" not in sql for sql in pool.sqls)
-    assert (tag, TODAY, ["FIN"]) == (pool.args[-1][-2], pool.args[-1][0], pool.args[-1][-3])
-    if via is None:
-        assert pool.audit == []
-    else:
-        expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "admin", "reason": "grade_a_denied", "via": via}
-        if not is_current:
-            expected["doc_version"] = tag
-        assert len(pool.audit) == 1
-        action, actor, target, detail, ip = pool.audit[0]
-        assert (action, actor, target, json.loads(detail), ip) == ("acl_denied", UID, None, expected, "10.0.0.1")
+    assert "raw_markdown" not in pool.sqls[-1] and "is_discoverable" not in pool.sqls[-1]
+    assert pool.args[-1] == (TODAY, "HR-1", ["base", "it_service", "benchmark"], ["FIN"], tag)
+    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "admin", "reason": "grade_a_denied", "via": via}
+    if not is_current:
+        expected["doc_version"] = tag
+    (action, actor, target, detail, ip), = pool.audit
+    assert (action, actor, target, json.loads(detail), ip) == ("acl_denied", UID, None, expected, "10.0.0.1")
 
 
 def test_audit_failure_does_not_change_response(caplog):
