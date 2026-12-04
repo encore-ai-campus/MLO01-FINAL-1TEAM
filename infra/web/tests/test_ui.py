@@ -26,6 +26,7 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
+            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
             self.assertIn("인사팀", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)

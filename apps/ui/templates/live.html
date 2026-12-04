@@ -35,7 +35,7 @@
   <path d="m18.5 18 2.5 2.5"/>
 </svg> 문서 검색</button>
           </div>
-          <div id="desk-search-panel">
+          <div id="desk-search-panel"{% if fragment == 'partials/answer.html' %} hidden{% endif %}>
             <form class="desk-form" method="post" action="{{ request.url_for('ui-search') }}"
                   hx-post="{{ request.url_for('ui-search') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-disabled-elt="find button">
               <label for="desk-keyword">문서·용어 바로 찾기</label>
@@ -54,7 +54,7 @@
               <label class="desk-filter"><input type="checkbox" name="include_benchmark" value="true" {% if include_benchmark %}checked{% endif %}> 외부 사례 포함</label>
             </form>
           </div>
-          <div id="desk-ask-panel">
+          <div id="desk-ask-panel"{% if fragment != 'partials/answer.html' %} hidden{% endif %}>
             <form class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
                   hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-indicator="#qa-wait">
               <label for="desk-question">무엇이 궁금하세요?</label>
