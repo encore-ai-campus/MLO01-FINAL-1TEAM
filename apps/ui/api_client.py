@@ -1,0 +1,87 @@
+"""The WEB process talks to APP exclusively through its HTTP API."""
+import asyncio
+import json
+import re
+from dataclasses import dataclass
+from http.cookiejar import CookieJar
+
+import httpx
+from fastapi import Request
+
+SESSION_COOKIE = "__Host-upmutok_session"
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+TRACE_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}")
+
+
+@dataclass
+class ApiFailure(Exception):
+    http_status: int
+    code: str
+    message: str
+    trace_id: str = ""
+    extra: dict | None = None
+
+
+class NoStoredCookies(CookieJar):
+    def set_cookie(self, cookie):
+        # A pooled client serves many users. A response must never establish
+        # a session for a different browser request.
+        return None
+
+
+def make_client(base_url: str, transport=None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=base_url, transport=transport, trust_env=False,
+        follow_redirects=False, cookies=NoStoredCookies(),
+        timeout=httpx.Timeout(90.0, connect=3.0, pool=3.0),
+        limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+    )
+
+
+def invalid_response():
+    return ApiFailure(502, "INVALID_UPSTREAM_RESPONSE", "서버 응답을 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+
+
+async def call(request: Request, method: str, path: str, *, deadline=95, **kwargs) -> dict:
+    headers = {"Accept": "application/json", "X-Request-ID": request.state.request_id}
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        headers["Authorization"] = authorization
+    session = request.cookies.get(SESSION_COOKIE)
+    if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
+        headers["Cookie"] = f"{SESSION_COOKIE}={session}"
+
+    try:
+        async with asyncio.timeout(deadline), request.app.state.api.stream(
+            method, path, headers=headers, **kwargs,
+        ) as response:
+            if response.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
+                raise invalid_response()
+            data = bytearray()
+            async for part in response.aiter_bytes():
+                if len(data) + len(part) > MAX_RESPONSE_BYTES:
+                    raise invalid_response()
+                data.extend(part)
+            payload = json.loads(data)
+            status = response.status_code
+    except (TimeoutError, httpx.TimeoutException):
+        raise ApiFailure(504, "API_TIMEOUT", "응답 시간이 초과되었습니다. 잠시 뒤 다시 시도해 주세요.") from None
+    except (httpx.RequestError, httpx.InvalidURL):
+        raise ApiFailure(503, "API_UNAVAILABLE", "서버에 연결할 수 없습니다. 잠시 뒤 다시 시도해 주세요.") from None
+    except (ValueError, RecursionError):
+        raise invalid_response() from None
+
+    if not isinstance(payload, dict):
+        raise invalid_response()
+    if status == 200:
+        return payload
+    error = payload.get("error")
+    if not 400 <= status <= 599 or not isinstance(error, dict):
+        raise invalid_response()
+    code, message, trace = (error.get(key) for key in ("code", "message", "trace_id"))
+    if not all(isinstance(value, str) for value in (code, message, trace)):
+        raise invalid_response()
+    if status >= 500:
+        message = "서버에서 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+    extra = {key: error[key] for key in ("dept_name", "text") if isinstance(error.get(key), str)}
+    raise ApiFailure(status, code, message, trace if TRACE_ID.fullmatch(trace) else "", extra)

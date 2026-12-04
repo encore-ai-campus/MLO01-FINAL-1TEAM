@@ -10,8 +10,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Keep optional UI and shared library paths compatible with API-only checkouts.
-COPY apps ./apps
+COPY apps/rag_api ./apps/rag_api
+COPY apps/rag_shared ./apps/rag_shared
 
 RUN useradd --create-home --uid 10001 appuser
 

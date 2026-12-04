@@ -26,3 +26,18 @@ function showRequestError(event) {
 document.addEventListener("htmx:responseError", showRequestError);
 document.addEventListener("htmx:sendError", showRequestError);
 document.querySelector("#ui-citation")?.focus();
+
+const modes = [...document.querySelectorAll("#question-desk-home .desk-modes button")];
+function selectDeskMode(selected) {
+  for (const button of modes) {
+    const active = button === selected;
+    button.setAttribute("aria-pressed", String(active));
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+for (const button of modes) {
+  button.addEventListener("click", () => selectDeskMode(button));
+}
+if (modes.length) {
+  selectDeskMode(modes.find(button => button.getAttribute("aria-pressed") === "true"));
+}

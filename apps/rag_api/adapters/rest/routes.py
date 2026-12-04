@@ -24,6 +24,13 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+@router.get("/ui/context")
+async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | None]:
+    """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if ctx.status == "ACTIVE" else None}
+
+
 @router.post("/search/documents")
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
