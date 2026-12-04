@@ -1,0 +1,59 @@
+    :root{--cocoa:#422a23;--coral:#ff997f;--blush:#fff1eb;--page:#fffaf7;--paper:#fffefd;--line:#e6cfc5;--quiet:#78594d;--soft:#fff7f2;--green:#e6f4e9;--green-ink:#235741;--amber:#fff0d5;--amber-ink:#6d4615;--red:#fce7e7;--red-ink:#872c32}
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    body{margin:0;background:var(--page);color:var(--cocoa);font:400 16px/1.55 "Noto Sans KR","Malgun Gothic",sans-serif}
+    button,input,textarea,select{font:inherit;color:inherit}
+    button{cursor:pointer}
+    p,h1,h2,h3{margin:0}
+    button:disabled{cursor:default;opacity:.52}
+    .wrap{max-width:1160px;margin:0 auto;padding:0 clamp(14px,4vw,44px)}
+    .masthead{background:var(--paper);border-bottom:1px solid var(--line)}
+    .masthead .wrap{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:60px}
+    .brand{display:inline-flex;align-items:center;gap:7px;color:var(--cocoa);text-decoration:none;font-size:21px;font-weight:800;letter-spacing:-.045em;white-space:nowrap}
+    .brand-logo{width:38px;height:38px;flex:none;object-fit:contain;filter:contrast(.87) brightness(1.06) saturate(.95)}
+    .brand-copy{display:grid;gap:2px;line-height:1.1}
+    .brand-team{color:var(--quiet);font-size:11px;font-weight:700;letter-spacing:0}
+    .session{display:flex;justify-content:flex-end;align-items:center;gap:8px;min-width:0}
+    .login-card{width:min(100%,440px);margin:clamp(18px,5vh,48px) auto 0}
+    .card.login-card{padding:clamp(16px,4vw,28px);gap:14px}
+    .login-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,38%);align-items:center;gap:8px}
+    .login-heading h1{font:700 clamp(30px,5vw,38px)/1.2 "Gowun Batang","Batang",serif;letter-spacing:-.04em}
+    .login-heading p{margin-top:4px;color:var(--quiet);font-size:14px}
+    .login-mascot-frame{position:relative;aspect-ratio:5 / 4;overflow:hidden}
+    .login-mascot{position:absolute;inset-block-start:50%;inset-inline-start:50%;display:block;width:150%;max-width:none;height:auto;transform:translate(-50%,-50%)}
+    .login-card .notice{margin:0}
+    .login-actions{margin-block:16px 8px}
+    .login-accounts{display:grid;gap:4px;margin:0;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
+    .login-accounts div{display:flex;flex-wrap:wrap;gap:0 8px}
+    .login-accounts dt{font-weight:700}
+    .login-accounts dd{margin:0;color:var(--quiet);overflow-wrap:anywhere}
+    .login-links{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 16px;font-size:13px}
+    .login-link{border:0;background:none;color:var(--cocoa);padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+    .card{display:grid;gap:11px;padding:clamp(12px,2.4vw,20px);border:1px solid var(--line);border-radius:11px;background:var(--paper)}
+    .card h2{font-size:18px}
+    .card h3{font-size:15px}
+    .row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+    .row-between{justify-content:space-between}
+    .form{display:grid;gap:11px;max-width:580px}
+    .form label,.field-label{display:grid;gap:4px;font-size:14px;font-weight:700}
+    .form input:not([type=checkbox]),.form textarea,.form select,.field{width:100%;min-height:43px;border:1px solid var(--line);border-radius:7px;background:var(--paper);padding:7px 9px;font-weight:400;font-size:16px}
+    .form .check-label{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+    .form textarea{resize:vertical}
+    .form small,.small{font-size:13px;color:var(--quiet)}
+    .btn{min-height:42px;padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-size:14px;font-weight:700}
+    .btn-wide,#draft-actions:not(:has(> button:not([hidden]) ~ button:not([hidden]))) > .btn{width:100%}
+    .btn:hover{background:var(--blush)}
+    .btn-primary{border-color:var(--cocoa);background:var(--cocoa);color:var(--blush)}
+    .btn-primary:hover{background:#57392f}
+    .btn-danger{color:var(--red-ink)}
+    .notice{margin-top:10px;font-size:14px;font-weight:700}
+    .notice:empty{display:none}
+    .frame-heading:focus{outline:none}
+
+.login-field{display:grid;gap:4px}
+.login-card .login-links{border-top:1px solid var(--line);padding-top:10px}
+@media(max-width:680px){.masthead .wrap{min-height:53px}}
+@media(max-width:574px) and (max-height:760px){.masthead .wrap{min-height:49px}}
+@media(max-width:410px){.brand{font-size:17px;gap:4px}.brand-logo{width:31px;height:31px}}
+#chat-panel{padding:1rem;margin-block:1rem}
+#answer{white-space:pre-wrap}
