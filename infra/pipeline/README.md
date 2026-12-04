@@ -6,7 +6,7 @@
 
 ```sh
 pip install -r requirements.txt
-pytest -q tests/unit/test_ingestion.py tests/unit/test_reconcile.py tests/unit/test_package_boundary.py
+pytest -q tests/unit/test_ingestion.py tests/unit/test_reconcile.py tests/unit/test_package_boundary.py tests/unit/test_pipeline_auth.py
 docker build -f infra/pipeline/Dockerfile -t upmutok-pipe:review .
 docker compose --env-file RELEASE_ENV -f infra/pipeline/compose.yml --profile worker config --quiet
 ```
@@ -17,7 +17,7 @@ docker compose --env-file RELEASE_ENV -f infra/pipeline/compose.yml --profile wo
 
 ## 승인 후 pull 배포
 
-1. intake를 루프백에서 시작하여 `http://127.0.0.1:8021/healthz`와 DB·버킷 초기화를 확인합니다. 현 팀 후보는 인증 의존성이 연결될 때까지 비로그인 요청을 차단합니다. 승인된 인증과 데이터 정책 검증 이후에만 별도 인입 경로를 여는 변경을 검토합니다.
+1. 릴리스 설정에 `PIPE_AUTH_APP_ORIGIN`(승인 APP 내부 HTTPS), `PIPE_AUTH_PUBLIC_ORIGIN`(공식 브라우저 HTTPS), `PIPE_AUTH_CA_HOST_FILE`(APP 인증서를 검증할 CA 파일)을 지정합니다. APP01 내부 TLS는 PIPE01 출발지에 `GET /api/v1/auth/me`만 허용합니다. 루프백에서 intake를 시작하고 `http://127.0.0.1:8021/healthz`와 DB·버킷을 확인합니다. 승인된 동일 출처 인입 경로는 브라우저 세션 Cookie와 Origin을 보존해야 합니다. PIPE는 APP이 판정한 활성 관리자·부서 관리자만 허용하며, APP 연결·응답이 실패하면 쓰기를 차단합니다.
 2. 작업 큐·버킷 범위와 이전 Digest를 기록합니다. 합의된 CI 증빙 또는 승인된 레지스트리 산출물의 Digest를 대상으로 Compose `pull`, `up -d --no-build --wait intake`를 수행합니다. 승인된 상태에서만 `--profile worker up -d --no-build worker`로 워커를 시작합니다.
 3. 시험 문서 한 건의 202 응답, 작업 상태와 SSE, DB 작업 큐·결과 및 버킷 버전, 재시도 및 중복 억제, 게시 후 APP 조회를 확인합니다. `/healthz`는 intake 프로세스 상태입니다. 워커 지연은 승인된 큐 조회의 대기·진행·실패 건수와 최근 성공 시각으로 별도 확인합니다.
 4. 실패하면 먼저 신규 worker를 중지합니다. 이미 실행 중이던 작업 및 처리 결과를 확인한 다음 이전 이미지가 현재 스키마와 호환될 때에만 이전 Digest를 적용합니다. 게시된 데이터의 복구는 DB·버킷 담당자 승인 절차에 따릅니다.

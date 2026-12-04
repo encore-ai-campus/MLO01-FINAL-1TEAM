@@ -10,6 +10,9 @@ from pydantic import BaseModel
 from rag_shared.errors import ApiError
 
 
+LOCAL_SESSION_COOKIE = "__Host-upmutok_session"
+
+
 class AuthContext(BaseModel):
     principal_type: Literal["user", "anonymous", "system"]
     user_id: UUID | None = None          # users.user_id (user 일 때)

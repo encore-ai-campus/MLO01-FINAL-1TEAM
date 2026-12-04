@@ -8,9 +8,9 @@ from ipaddress import ip_address
 from math import ceil
 
 from rag_api.audit import service as audit
+from rag_shared.auth_context import LOCAL_SESSION_COOKIE as COOKIE
 from rag_shared.errors import ApiError
 
-COOKIE = "__Host-upmutok_session"
 PASSWORD_HASH = re.compile(r"\$2[aby]\$(?:0[4-9]|1[0-6])\$[./A-Za-z0-9]{53}")
 # A fixed bcrypt salt and checksum for comparisons without a usable account row.
 DUMMY_HASH = "$2a$12$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"

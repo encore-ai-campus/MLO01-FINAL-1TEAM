@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only --no-renames "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/pipe-files"
-          if grep -Eq '^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|db/|tests/(integration/|unit/test_(ingestion|reconcile))|requirements\.txt$|\.github/workflows/pipeline-ci\.yml$)' "$RUNNER_TEMP/pipe-files"; then
+          if grep -Eq '^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|infra/reverse-proxy/app01-internal-tls\.conf\.example$|db/|tests/(integration/|unit/test_(ingestion|reconcile|pipeline_auth))|requirements\.txt$|\.github/workflows/pipeline-ci\.yml$)' "$RUNNER_TEMP/pipe-files"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -38,7 +38,7 @@ jobs:
         if: steps.scope.outputs.changed == 'true'
         run: |
           pip install -r requirements.txt
-          pytest -q tests/unit/test_ingestion.py tests/unit/test_reconcile.py tests/unit/test_package_boundary.py
+          pytest -q tests/unit/test_ingestion.py tests/unit/test_reconcile.py tests/unit/test_package_boundary.py tests/unit/test_pipeline_auth.py
       - name: Build image and validate Compose for both entry points
         if: steps.scope.outputs.changed == 'true'
         run: |
@@ -46,7 +46,10 @@ jobs:
           export PIPE_IMAGE=upmutok-pipe:ci
           export PIPE_RUNTIME_ENV="$RUNNER_TEMP/pipe-runtime.env"
           export PIPE_TOKENIZER_FILE="$RUNNER_TEMP/tokenizer.json"
-          touch "$PIPE_RUNTIME_ENV" "$PIPE_TOKENIZER_FILE"
+          export PIPE_AUTH_APP_ORIGIN=https://app-ci.example.invalid:8443
+          export PIPE_AUTH_PUBLIC_ORIGIN=https://web-ci.example.invalid
+          export PIPE_AUTH_CA_HOST_FILE="$RUNNER_TEMP/pipe-root-ca.crt"
+          touch "$PIPE_RUNTIME_ENV" "$PIPE_TOKENIZER_FILE" "$PIPE_AUTH_CA_HOST_FILE"
           docker build -f infra/pipeline/Dockerfile -t "$PIPE_IMAGE" .
           docker compose -f infra/pipeline/compose.yml --profile worker config --quiet
           docker run --rm --network none "$PIPE_IMAGE" python -c 'from importlib.util import find_spec; from rag_pipeline.main import app; from rag_pipeline.worker import Worker; assert find_spec("rag_api") is None; print(app.title, Worker.__name__)'
