@@ -164,13 +164,24 @@ def test_typed_doc_id_that_exists_is_409(app):
 def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
     """S3 저장 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
     with Stubber(app.state.s3) as stub:
-        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        stub.add_client_error("put_object", "AccessDenied", http_status_code=403)
         res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
                       data={"mode": "new"})
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert app.state.intake.jobs == {} and app.state.intake.reserved == {}
     assert list(app.state.intake.abandoned.values()) == [("IT-FIN-010", "OPS:RAW_PUT_FAILED")]
     assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202  # 다시 올릴 수 있음
+
+
+def test_ambiguous_s3_failure_leaves_reservation_for_reconcile(app):
+    with Stubber(app.state.s3) as stub:
+        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode())},
+                      data={"mode": "new"})
+    assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert list(app.state.intake.reserved.values()) == ["IT-FIN-010"]
+    assert not app.state.intake.jobs and not app.state.intake.abandoned
+
 
 
 def test_effective_to_is_written_into_an_existing_header(app):

@@ -20,7 +20,7 @@ from requester import headers, install, requester
 
 from rag_pipeline import worker as W
 from rag_pipeline.config import Config as PipelineConfig
-from rag_pipeline.ingestion import Job, PgIntake, pg_lookup
+from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
@@ -108,9 +108,12 @@ async def upload(pool, s3: FakeS3, text: str, doc_id: str) -> Job:
     data = text.encode()
     job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://raw/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
               trace_id="adm-w")
-    await intake.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w")
-    job.object_version = s3.put(f"{doc_id}.md", data)
-    await intake.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
+    async with intake.upload_session(job.job_id) as session:
+        await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings))
+        await session.prepare_put(job.job_id, job.sha256)
+        job.object_version = s3.put(f"{doc_id}.md", data)
+        await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
     return job
 
 

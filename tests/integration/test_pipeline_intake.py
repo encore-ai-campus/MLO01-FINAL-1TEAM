@@ -12,7 +12,7 @@ import pytest
 from openapi_check import check
 
 from rag_pipeline import ingestion
-from rag_pipeline.ingestion import Job, PgIntake, pg_lookup
+from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
@@ -24,16 +24,23 @@ def job(uploader, doc_id="IT-FIN-901", key=None) -> Job:
     return Job(str(uuid.uuid4()), str(uploader), doc_id, key or f"s3://raw/{doc_id}.md", "ver-1", "ab" * 32, str(uuid.uuid4()), trace_id="adm-1")
 
 
+async def prepared(intake: PgIntake, j: Job) -> None:
+    await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id,
+                         reservation=Reservation(j.intake_id, "official_policy", j.warnings))
+    await intake.prepare_put(j.job_id, j.sha256)
+
+
 async def accepted(intake: PgIntake, j: Job, ip=None) -> None:
-    await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id)
-    await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id, "trace_id": j.trace_id}, ip=ip)
+    async with intake.upload_session(j.job_id) as session:
+        await prepared(session, j)
+        await session.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id, "trace_id": j.trace_id}, ip=ip)
 
 
 def test_confirm_writes_intake_job_pending_and_doc_upload_together(with_pool):
     async def go(pool):
         uploader = await pool.fetchval(FIN)
         intake, j = PgIntake(pool), job(uploader)
-        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
+        await prepared(intake, j)
         reserved = await pool.fetchrow("SELECT * FROM pipeline_job WHERE job_id = $1", uuid.UUID(j.job_id)), await intake.get(j.job_id)
         await intake.record_intake(j, source_type="official_policy", detail={"intake_id": j.intake_id, "trace_id": "adm-1"},
                                    ip="10.0.0.1")
@@ -56,6 +63,7 @@ def test_confirm_writes_intake_job_pending_and_doc_upload_together(with_pool):
         "ingest", "upload", "IT-FIN-901", "official_policy", "s3://raw/IT-FIN-901.md", "ver-1", "ab" * 32)
     assert i["uploaded_by"] == uploader and i["trace_id"] == "adm-1" and i["sync_quarter"].startswith("20")
     assert (q["job_status"], str(q["intake_id"])) == ("pending", str(i["intake_id"]))
+    assert all(q[col] is None for col in q.keys() if col.startswith("reservation_"))
     assert a["actor_user_id"] == uploader and a["ip_address"] == "10.0.0.1" and json.loads(a["detail_json"])["trace_id"] == "adm-1"
     assert (got.status, got.uploader, got.doc_id, got.queue_position, got.trace_id) == ("accepted", str(uploader), "IT-FIN-901", 0, "adm-1")
     assert processing.status == "processing" and processing.queue_position is None
@@ -83,7 +91,7 @@ def test_intake_and_pending_are_rolled_back_when_doc_upload_fails(with_pool):
         uploader, intake = await pool.fetchval(FIN), PgIntake(pool)
         j = job(uploader, "IT-FIN-902")
         j.warnings = ["WARN:UNKNOWN_KEY:redacted"]
-        await intake.reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id="adm-1")
+        await prepared(intake, j)
         try:
             await intake.record_intake(j, source_type="official_policy", detail={}, ip="x" * 65)
         except Exception as e:
@@ -171,7 +179,7 @@ def test_record_intake_retries_the_same_warnings(with_pool, monkeypatch, case, e
         j = job(uploader, f"IT-FIN-D2-{case}")
         warnings = ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number"]
         j.warnings = warnings.copy()
-        await intake.reserve(j.job_id, j.doc_id, uploader=uploader, new_doc=True, trace_id="adm-1")
+        await prepared(intake, j)
         record = intake._record
         audit_record = ingestion.audit.record
         calls = []

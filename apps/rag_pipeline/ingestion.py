@@ -2,7 +2,7 @@
 접수 확정 → `202`, 진행 상태.
 
 v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고, S3 에 저장한 뒤 한 트랜잭션에 접수 기록 `document_intake` +
-작업 `pending` + 감사 `doc_upload`(DB 계정 `rag_pipeline`). S3 저장이 실패하면 작업 결과 `abandoned` + 작업 행 지움 + `503`.
+작업 `pending` + 감사 `doc_upload`(DB 계정 `rag_pipeline`). 확정된 S3 실패는 포기하며 저장 여부가 불명확하면 대조용 예약을 남깁니다.
 
 반영(정제·마스킹·청크 분할·임베딩·게시)은 문서 처리 작업이 뒤에서 합니다. 여기서는 받기만 합니다.
 """
@@ -19,11 +19,13 @@ from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 import asyncpg
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
+from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
@@ -55,6 +57,7 @@ TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.Se
              asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError, OSError)
 RETRY_DELAYS_S = (0.2, 0.6, 1.2)  # 합쳐 2초 안 [제안]
 POLL_S = 1.0  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
+S3_IO_TIMEOUT_S = 30
 
 router = APIRouter(prefix="/admin/v1/ingestion/uploads")
 
@@ -72,6 +75,13 @@ class DocInfo:
     dept_owner: str
     allowed_depts: tuple[str, ...]
     security_level: str
+
+
+@dataclass(frozen=True)
+class Reservation:
+    intake_id: str
+    source_type: str
+    warnings: list[str]
 
 
 @dataclass
@@ -150,8 +160,18 @@ class MemoryIntake:
         self.doc_ids = set(doc_ids)
         self.denied: list[dict[str, Any]] = []  # acl_denied 감사 detail
 
+    @contextlib.asynccontextmanager
+    async def upload_session(self, job_id: str):
+        yield self
+
+    async def prepare_put(self, job_id: str, sha256: str) -> None:
+        pass
+
+    async def confirmed(self, job: Job) -> bool:
+        return self.jobs.get(job.job_id) == job
+
     async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
-                      assign: str | None = None) -> str:
+                      assign: str | None = None, reservation: Reservation | None = None) -> str:
         if assign:
             used = [*self.doc_ids, *self.reserved.values(), *(j.doc_id for j in self.jobs.values()),
                     *(d for d, _ in self.abandoned.values())]
@@ -200,6 +220,22 @@ LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1"""
 
 
+RESERVED_SQL = """
+SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
+       reservation_source_type, reservation_warnings, reservation_sha256, reservation_put_started_at
+FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
+"""
+CONFIRMED_SQL = """
+SELECT EXISTS (
+    SELECT 1 FROM document_intake i
+    JOIN (SELECT intake_id, trace_id FROM pipeline_job WHERE job_id = $1 AND job_status IN ('pending', 'processing')
+          UNION ALL SELECT intake_id, trace_id FROM pipeline_job_result WHERE job_id = $1) j USING (intake_id)
+    WHERE i.intake_id = $2 AND i.object_uri = $3 AND i.object_version_id = $4
+      AND i.file_hash = $5 AND i.trace_id IS NOT DISTINCT FROM $6 AND j.trace_id IS NOT DISTINCT FROM $6
+)
+"""
+
+
 def _kst(ts: datetime | None) -> str | None:
     # asyncpg 는 TIMESTAMPTZ 를 연결 시간대와 관계없이 UTC 로 돌려줌 → 밖으로 낼 때 한국 시간 +09:00(api/common.md 5절)
     return ts.astimezone(KST).isoformat() if ts else None
@@ -213,62 +249,111 @@ class PgIntake:
     """작업 예약 · 접수 확정 · 포기 · 진행 상태(pipeline.md §3.1 9~11 · §3.2 · §3.3). 계보 키는 단건 업로드라 `doc_id`(15차 2절 4번).
     같은 문서의 새 문서 동시 접수는 예약 트랜잭션의 계보 키 잠금(`pg_advisory_xact_lock(5, …)`, §3.2)으로 막아 업로드 서버가 여럿이어도 됨."""
 
-    def __init__(self, pool) -> None:
-        self.pool = pool
+    def __init__(self, pool, conn=None) -> None:
+        self.pool, self.conn = pool, conn
+
+    def _connection(self):
+        return contextlib.nullcontext(self.conn) if self.conn is not None else self.pool.acquire()
+
+    @contextlib.asynccontextmanager
+    async def upload_session(self, job_id: str):
+        async with self.pool.acquire() as conn, advisory_lock(conn, JOB_LOCK, job_id, wait=True):
+            yield PgIntake(self.pool, conn)
 
     async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
-                      assign: str | None = None) -> str:
-        """작업 행을 `reserved` 로 넣고 문서 ID 를 돌려줌. `assign`(`IT-FIN-` 같은 접두사)이면 같은 트랜잭션에서 순번을 매김.
-        순번 잠금(6)을 커밋까지 쥐고 예약 행을 넣으므로, 다음 업로드는 이 예약을 보고 다음 번호를 받음."""
-        async with self.pool.acquire() as conn, conn.transaction():
+                      assign: str | None = None, reservation: Reservation | None = None) -> str:
+        """채번과 예약은 한 트랜잭션에 넣고 PUT 전에 커밋."""
+        async with self._connection() as conn, conn.transaction():
             if assign:
                 await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", assign)
                 doc_id = f"{assign}{int(await conn.fetchval(NEXT_NUMBER_SQL, assign)):03d}"
             await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", doc_id)
             if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
                 raise _conflict()
-            await conn.execute(
-                "INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id) VALUES ($1, 'ingest', 'reserved', $2, $3)",
-                uuid.UUID(job_id), doc_id, trace_id)
+            ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
+                   reservation.warnings) if reservation else (None, None, None, None)
+            await conn.execute("""
+                INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
+                    reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids)
         return doc_id
 
-    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str) -> None:
-        """S3 저장 실패: 작업 결과 `abandoned` 를 남기고 작업 행을 지움(§3.1 10)."""
-        async with self.pool.acquire() as conn, conn.transaction():
+    async def prepare_put(self, job_id: str, sha256: str) -> None:
+        async with self._connection() as conn:
+            updated = await conn.execute("""
+                UPDATE pipeline_job SET reservation_sha256 = $2, reservation_put_started_at = clock_timestamp()
+                WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
+                  AND reservation_intake_id IS NOT NULL AND reservation_put_started_at IS NULL
+            """, uuid.UUID(job_id), sha256)
+            if updated != "UPDATE 1":
+                raise RuntimeError("PUT을 시작할 예약을 확인하지 못했습니다")
+
+    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str, *, expected=None) -> None:
+        """소유 중인 예약을 기존 포기 트랜잭션으로 종결."""
+        async with self._connection() as conn, conn.transaction():
+            row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", uuid.UUID(job_id))
+            if row is None or row["doc_lineage_key"] != doc_id or (expected is not None and row != expected):
+                raise RuntimeError("포기할 작업 예약을 확인하지 못했습니다")
             await conn.execute(
                 "INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome, result_code, error_message, trace_id)"
                 " VALUES ($1, 'ingest', $2, 'abandoned', $3, $4, $5)", uuid.UUID(job_id), doc_id, code, code, trace_id)
             await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(job_id))
 
+    async def confirmed(self, job: Job) -> bool:
+        async with self._connection() as conn:
+            return await self._confirmed(conn, job)
+
+    @staticmethod
+    async def _confirmed(conn, job: Job) -> bool:
+        return await conn.fetchval(CONFIRMED_SQL, uuid.UUID(job.job_id), uuid.UUID(job.intake_id), job.object_uri,
+                                   job.object_version, job.sha256, job.trace_id)
+
     async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
-        """접수 확정. 일시 오류면 다시 씀. 앞 시도가 커밋됐는데 응답만 잃었으면 같은 `intake_id` 가 있어 성공으로 봄.
-        다 실패하면 503(§3.2). 작업 행이 `reserved` 로 남아 대조(§5)가 S3 와 견줘 확정하거나 포기함."""
+        """같은 세션에서 확정 재시도. 성립한 접수는 정확한 작업·판으로만 확인."""
         for delay in (*RETRY_DELAYS_S, None):
             try:
                 return await self._record(job, source_type, detail, ip)
             except asyncpg.UniqueViolationError:
-                if await self.pool.fetchval("SELECT EXISTS (SELECT 1 FROM document_intake WHERE intake_id = $1)",
-                                            uuid.UUID(job.intake_id)):
+                if await self.confirmed(job):
                     return
                 raise
             except TRANSIENT:
-                if delay is None:
+                if delay is None or (self.conn is not None and connection_lost(self.conn)):
                     raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
                 await asyncio.sleep(delay)
 
-    async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
-        async with self.pool.acquire() as conn, conn.transaction():
-            await conn.execute(
-                "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
-                " object_version_id, file_hash, uploaded_by, trace_id, warnings)"
-                " VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, uuid.UUID(job.uploader), job.trace_id, job.warnings)
-            done = await conn.execute("UPDATE pipeline_job SET job_status = 'pending', intake_id = $2"
-                                      " WHERE job_id = $1 AND job_status = 'reserved'", uuid.UUID(job.job_id), uuid.UUID(job.intake_id))
-            if done != "UPDATE 1":  # 대조가 이미 포기함(10분 넘게 걸림). 되돌리고 500
+    async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None,
+                      *, via: str = "upload", expected=None) -> None:
+        async with self._connection() as conn, conn.transaction():
+            jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
+            row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)
+            if row is None:
+                if await self._confirmed(conn, job):
+                    return
                 raise RuntimeError("예약한 작업 행이 없습니다")
-            await audit.record(conn, "doc_upload", uuid.UUID(job.uploader), None, detail, ip)
+            if (expected is not None and row != expected) or not row["reservation_put_started_at"]:
+                raise RuntimeError("확정할 작업 예약이 변경됐습니다")
+            identity = {
+                "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": iid,
+                "reservation_uploaded_by": actor, "reservation_source_type": source_type,
+                "reservation_warnings": job.warnings, "reservation_sha256": job.sha256,
+            }
+            if any(row[key] != value for key, value in identity.items()):
+                raise RuntimeError("확정할 작업 예약이 일치하지 않습니다")
+            await conn.execute("""
+                INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,
+                    object_version_id, file_hash, uploaded_by, trace_id, warnings)
+                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            """, iid, via, job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
+                job.sha256, actor, job.trace_id, job.warnings)
+            await conn.execute("""
+                UPDATE pipeline_job SET job_status = 'pending', intake_id = $2,
+                    reservation_intake_id = NULL, reservation_uploaded_by = NULL, reservation_source_type = NULL,
+                    reservation_warnings = NULL, reservation_sha256 = NULL, reservation_put_started_at = NULL
+                WHERE job_id = $1
+            """, jid, iid)
+            await audit.record(conn, "doc_upload", actor, None, detail, ip)
 
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""
@@ -379,19 +464,27 @@ def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
     return block, warn
 
 
-async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str) -> tuple[str | None, str]:
-    """원천 버킷에 원본 저장 → (객체 버전, SHA-256 hex). 저장소가 체크섬을 맞춰 보고 틀리면 거부함. 키는 `{doc_id}.md` 하나(16차 3절 #10).
+async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str) -> str:
+    """원천 버킷에 사전 확정한 SHA-256과 원본을 보내 객체 버전을 받습니다. 키는 `{doc_id}.md` 하나(16차 3절 #10).
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
-    digest = hashlib.sha256(data)
     kw: dict[str, Any] = {"Bucket": state.cfg.raw_bucket, "Key": key, "Body": data, "ContentType": "text/markdown; charset=utf-8",
-                          "ChecksumSHA256": base64.b64encode(digest.digest()).decode(),
+                          "ChecksumSHA256": base64.b64encode(bytes.fromhex(sha256)).decode(),
                           "Metadata": {"intake_id": intake_id, "uploaded_by": uploaded_by}}
     if state.cfg.kms_key_id:  # 운영 S3: 버킷 정책이 이 키의 SSE-KMS 가 아닌 업로드를 거부(재설계 v0.6 2.1 표). RustFS 시험은 없음
         kw |= {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": state.cfg.kms_key_id}
-    res = await asyncio.to_thread(state.s3.put_object, **kw)
-    if not res.get("VersionId"):  # 판을 지정해 읽고 같은 판 중복 접수를 막는 데 필요(경계 계약 v2.1 1.1). 운영 오류 → 500
+    async with asyncio.timeout(S3_IO_TIMEOUT_S):
+        res = await asyncio.to_thread(state.s3.put_object, **kw)
+    if not res.get("VersionId") or res["VersionId"] == "null":  # 판을 지정해 읽고 같은 판 중복 접수를 막는 데 필요(경계 계약 v2.1 1.1). 운영 오류 → 500
         raise RuntimeError("원천 버킷이 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
-    return res["VersionId"], digest.hexdigest()
+    return res["VersionId"]
+
+
+def definitive_put_failure(exc: Exception) -> bool:
+    if not isinstance(exc, ClientError):
+        return False
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    code = exc.response.get("Error", {}).get("Code", "")
+    return 400 <= status < 500 and status not in (408, 429) and code not in ("RequestTimeout", "RequestTimeoutException")
 
 
 class _UploadDenied(ApiError):
@@ -540,24 +633,41 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
-    doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
-    if assign:  # 매긴 ID 로 머리말을 다시 씀(검사한 값과 문서 ID 만 다름)
-        text, given = _with_header(raw, form, doc_id)
-    data = text.encode("utf-8") if given else await _original(file)
-    key = f"{doc_id}.md"
+    source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
+    reservation = Reservation(intake_id, source_type, warnings)
+    job = None
     try:
-        object_version, sha = await put_raw(request.app.state, key, data, uploaded_by=uploader, intake_id=intake_id)
-    except Exception as e:  # 되돌리려고 S3 판을 지우지 않음(§3.2). 판 ID 를 안 주는 저장소(설정 오류)는 500, 그 밖의 저장 실패는 503
-        await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
-        if isinstance(e, RuntimeError):
+        async with intake.upload_session(job_id) as session:
+            doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
+                                           assign=assign, reservation=reservation)
+            if assign:
+                text, given = _with_header(raw, form, doc_id)
+            data = text.encode("utf-8") if given else await _original(file)
+            key = f"{doc_id}.md"
+            sha = hashlib.sha256(data).hexdigest()
+            await session.prepare_put(job_id, sha)
+            try:
+                object_version = await put_raw(request.app.state, key, data, uploaded_by=uploader, intake_id=intake_id,
+                                               sha256=sha)
+            except Exception as exc:
+                if definitive_put_failure(exc):
+                    await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
+                if isinstance(exc, RuntimeError):
+                    raise
+                raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
+            job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
+                      warnings=warnings, trace_id=tid)
+            detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
+                      "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
+            await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
+    except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
+        # A dead upload session cannot write. Once it is returned, only verify the exact receipt.
+        confirmed = False
+        if job is not None:
+            with contextlib.suppress(*TRANSIENT):
+                confirmed = await intake.confirmed(job)
+        if not confirmed:
             raise
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
-    job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
-              warnings=warnings, trace_id=tid)
-    detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
-              "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
-    await intake.record_intake(job, source_type=SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"]), detail=detail,
-                               ip=audit.client_ip(request))
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": warnings, "trace_id": tid}

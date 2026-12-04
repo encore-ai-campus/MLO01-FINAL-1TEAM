@@ -1,10 +1,120 @@
-"""일치 점검(재설계 v0.6 2.4): 원천 버킷의 현재 객체와 PG 적재 큐(`document_ingest_queue`)에 접수된 원본 목록을 양쪽으로 비교.
-
-비교만 순수 함수로 둡니다. 버킷 목록 읽기(페이지 넘기기)와 큐 목록 읽기는 따로 두며, 목록의 출처가 달라도 같은 함수를 씁니다(계획 D).
-직접 업로드를 막았으므로 평소에는 둘 다 비어야 하고, 나오면 경고합니다.
-"""
+"""원천 판과 비교해 오래된 업로드 예약을 확인합니다. 일반 원본 대조의 비교 함수는 아래에 둡니다."""
+import asyncio
+import hashlib
+import logging
+import uuid
 from collections.abc import Iterable
+from time import monotonic
 from typing import NamedTuple
+
+from rag_pipeline.ingestion import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
+from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
+from rag_shared.limit_settings import request_limit
+
+log = logging.getLogger(__name__)
+RECONCILE_PERIOD_S = 300
+RESERVATION_DUE = """
+ AND reservation_intake_id IS NOT NULL
+ AND coalesce(reservation_put_started_at, created_at) < statement_timestamp() - interval '10 minutes'
+"""
+DUE_JOB_IDS = """
+SELECT job_id FROM pipeline_job WHERE job_type = 'ingest' AND job_status = 'reserved'
+""" + RESERVATION_DUE + " ORDER BY created_at, job_id"
+
+
+def _find_raw(s3, bucket: str, key: str, row, limit: int, deadline: float) -> str | None:
+    """Finish the exact-key listing before returning the newest fully verified match."""
+    newest = None
+    ambiguous = False
+    expected_id, expected_actor = str(row["reservation_intake_id"]), str(row["reservation_uploaded_by"])
+    pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=key)
+    for page in pages:
+        for item in page.get("Versions", ()):
+            if monotonic() >= deadline:
+                raise TimeoutError("Reservation comparison timed out")
+            if item["Key"] != key:
+                continue
+            version = item["VersionId"]
+            if not version or version == "null":
+                raise ValueError("Unverifiable object version")
+            obj = s3.get_object(Bucket=bucket, Key=key, VersionId=version)
+            with obj["Body"] as body:
+                if obj.get("VersionId") != version:
+                    raise ValueError("S3 returned a different version")
+                metadata = obj.get("Metadata", {})
+                if metadata.get("intake_id") != expected_id:
+                    continue
+                if (metadata.get("uploaded_by") != expected_actor or row["reservation_sha256"] is None
+                        or obj["ContentLength"] > limit):
+                    ambiguous = True
+                    continue
+                data = body.read(limit + 1)
+                if len(data) != obj["ContentLength"] or hashlib.sha256(data).hexdigest() != row["reservation_sha256"]:
+                    ambiguous = True
+                    continue
+            if newest is None:
+                newest = version
+        if monotonic() >= deadline:
+            raise TimeoutError("Reservation comparison timed out")
+    if ambiguous:
+        raise ValueError("Reserved object identity or checksum differs")
+    return newest
+
+
+async def reconcile_reservations(pool, s3, bucket: str) -> None:
+    cycle = f"reconcile-{uuid.uuid4().hex}"
+    async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "reconcile") as owns_cycle:
+        if not owns_cycle:
+            return
+        ids = await conn.fetch(DUE_JOB_IDS)
+        intake = PgIntake(pool, conn)
+        for item in ids:
+            job_id = str(item["job_id"])
+            try:
+                async with advisory_lock(conn, JOB_LOCK, job_id) as owns_job:
+                    if not owns_job:
+                        continue
+                    row = await conn.fetchrow(RESERVED_SQL + RESERVATION_DUE, item["job_id"])
+                    if row is not None:
+                        await _reconcile_one(intake, s3, bucket, row, cycle)
+            except Exception as exc:
+                log.warning("예약 대조를 완료하지 못했습니다",
+                            extra={"event": "ingest.reconcile_unverified", "trace_id": cycle, "code": type(exc).__name__})
+                if connection_lost(conn):
+                    return
+
+
+async def _reconcile_one(intake, s3, bucket, row, cycle) -> None:
+    doc_id, original_trace = row["doc_lineage_key"], row["trace_id"]
+    job_id, intake_id = str(row["job_id"]), str(row["reservation_intake_id"])
+    key = f"{doc_id}.md"
+    deadline = monotonic() + S3_IO_TIMEOUT_S
+    async with asyncio.timeout(S3_IO_TIMEOUT_S):
+        version = await asyncio.to_thread(_find_raw, s3, bucket, key, row, request_limit("upload_max_bytes"), deadline)
+    if version is None:
+        if row["reservation_put_started_at"] is None:
+            await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_NOT_STARTED", original_trace, expected=row)
+        else:
+            log.warning("결과를 확인할 수 없는 저장의 원본이 아직 없습니다",
+                        extra={"event": "ingest.reconcile_put_unknown", "trace_id": original_trace,
+                               "code": "OPS:RAW_PUT_UNKNOWN"})
+        return
+    job = Job(job_id, str(row["reservation_uploaded_by"]), doc_id, f"s3://{bucket}/{key}", version,
+              row["reservation_sha256"], intake_id, warnings=row["reservation_warnings"], trace_id=original_trace)
+    detail = {"via": "reconcile", "trace_id": original_trace, "reconcile_trace_id": cycle, "intake_id": intake_id,
+              "doc_id": doc_id, "object_key": key, "object_version": version, "sha256": job.sha256,
+              "reason": "", "warnings": len(job.warnings)}
+    await intake._record(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
+
+
+async def watch_reservations(pool, s3, bucket: str) -> None:
+    while True:
+        await asyncio.sleep(RECONCILE_PERIOD_S)
+        try:
+            await reconcile_reservations(pool, s3, bucket)
+        except Exception as exc:
+            log.warning("예약 대조 주기를 완료하지 못했습니다",
+                        extra={"event": "ingest.reconcile_cycle_failed", "code": type(exc).__name__})
 
 
 class RawObject(NamedTuple):
