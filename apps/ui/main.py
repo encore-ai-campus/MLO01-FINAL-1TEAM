@@ -24,7 +24,8 @@ def render(request, name, data=None, status_code=200):
     headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
-    context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled, **(data or {})}
+    context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled,
+               "local_login_enabled": request.app.state.local_login_enabled, **(data or {})}
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
@@ -84,6 +85,9 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
                   openapi_url=None, max_body_size=64 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.demo_enabled = os.getenv("WEB_DEMO_ENABLED") == "true" if demo_enabled is None else demo_enabled
+    app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
+        raise ValueError("LOCAL login requires a public HTTPS origin")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
     app.mount("/ui/static", StaticFiles(directory=UI_ROOT / "static"), name="ui-static")
 
@@ -118,6 +122,12 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.get("/ui", name="ui-home")
     async def home(request: Request):
         return render(request, "live.html", await page_context(request))
+
+    @app.get("/login", name="ui-login")
+    async def login(request: Request):
+        if not app.state.local_login_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
+        return render(request, "login.html")
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):

@@ -1,0 +1,59 @@
+"""Entry points for attaching web authentication to the backend application."""
+import os
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+import asyncpg
+from fastapi import FastAPI
+
+from rag_api.auth import routes
+from rag_api.auth.login import LoginService
+from rag_shared.auth_context import get_auth_context
+
+
+def install(app: FastAPI) -> None:
+    mode = os.environ.get("AUTH_MODE")
+    settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL")
+    if mode in (None, "disabled"):
+        if any(os.environ.get(name) for name in settings):
+            raise RuntimeError("Set AUTH_MODE=local to configure LOCAL authentication")
+        return
+    if mode != "local":
+        raise RuntimeError("AUTH_MODE must be disabled or local")
+
+    origin_value = os.environ.get("AUTH_PUBLIC_ORIGIN", "").rstrip("/")
+    secret = os.environ.get("AUTH_HMAC_KEY", "").encode()
+    database_url = os.environ.get("AUTH_DATABASE_URL", "")
+    try:
+        origin = urlsplit(origin_value)
+        port = origin.port
+        dsn = urlsplit(database_url)
+    except ValueError:
+        raise RuntimeError("Invalid AUTH_PUBLIC_ORIGIN or AUTH_DATABASE_URL") from None
+    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+            or origin.path or "?" in origin_value or "#" in origin_value or port == 0
+            or any(ch.isspace() for ch in origin_value) or len(secret.strip()) < 32
+            or dsn.scheme not in ("postgres", "postgresql") or dsn.username != "rag_auth"
+            or not dsn.hostname or not dsn.path.strip("/")):
+        raise RuntimeError("Invalid AUTH_PUBLIC_ORIGIN, AUTH_HMAC_KEY or AUTH_DATABASE_URL")
+
+    app.state.login_origin = origin_value
+    app.state.login_hmac_key = secret
+    app.state.login_database_url = database_url
+    app.dependency_overrides[get_auth_context] = routes.authenticated_context
+    app.include_router(routes.router)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    database_url = getattr(app.state, "login_database_url", None)
+    if not database_url:
+        yield
+        return
+
+    cfg = app.state.cfg
+    async with asyncpg.create_pool(
+        database_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
+    ) as pool:
+        app.state.login_service = LoginService(pool, app.state.login_hmac_key)
+        yield

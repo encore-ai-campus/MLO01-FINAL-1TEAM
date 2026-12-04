@@ -21,10 +21,12 @@ Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 �
 
 
 @router.get("/ui/context", include_in_schema=False)
-async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | None]:
+async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | bool | None]:
     """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
-    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if ctx.status == "ACTIVE" else None}
+    active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
+    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
+            "authenticated": active}
 
 
 @router.post("/search/documents")

@@ -27,6 +27,21 @@ document.addEventListener("htmx:responseError", showRequestError);
 document.addEventListener("htmx:sendError", showRequestError);
 document.querySelector("#ui-citation")?.focus();
 
+document.querySelector("#ui-logout")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button");
+  button.disabled = true;
+  try {
+    const response = await fetch(event.currentTarget.action, {method: "POST"});
+    if (response.ok) location.assign("/ui");
+    else showRequestError({detail: {}});
+  } catch {
+    showRequestError({detail: {}});
+  } finally {
+    button.disabled = false;
+  }
+});
+
 const modes = [...document.querySelectorAll("#question-desk-home .desk-modes button")];
 function selectDeskMode(selected) {
   for (const button of modes) {

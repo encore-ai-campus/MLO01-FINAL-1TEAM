@@ -15,6 +15,7 @@ import asyncpg
 from fastapi import FastAPI
 
 from rag_api.adapters.rest.routes import router
+from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
@@ -106,7 +107,8 @@ async def lifespan(app: FastAPI):
             await _warm_up_llm(llm)
         refreshers = [asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
                       asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))]
-        yield
+        async with local_auth.lifespan(app):
+            yield
     finally:
         for task in refreshers:
             task.cancel()
@@ -124,6 +126,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.include_router(router)
     install_error_handlers(app, trace_id)
+    local_auth.install(app)
     return app
 
 

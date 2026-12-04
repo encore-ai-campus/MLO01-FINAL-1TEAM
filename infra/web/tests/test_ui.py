@@ -1,5 +1,7 @@
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import httpx
@@ -38,6 +40,18 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
             self.assertEqual(client.get("/ui/demo").status_code, 404)
             self.assertNotIn("화면 시연", client.get("/ui").text)
+
+    def test_local_login_page_is_rendered_only_by_enabled_web(self):
+        handle = lambda request: httpx.Response(200, json=CONTEXT)
+        with self.open_ui(handle) as client:
+            self.assertEqual(client.get("/login").status_code, 404)
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}):
+            with self.open_ui(handle) as client:
+                self.assertIn('href="https://testserver/login"', client.get("/ui").text)
+                login = client.get("/login")
+                self.assertEqual(login.status_code, 200)
+                self.assertIn('id="credentials" method="post"', login.text)
+                self.assertEqual(client.get("/ui/static/login/login.js").status_code, 200)
 
     def test_public_search_fallback_external_cases_and_filters(self):
         def handle(request):
