@@ -64,7 +64,21 @@ class SeedYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
 
     def __init__(self, text: str):
         self.source = text
+        self.block_starts = None
         super().__init__(text)
+
+    def _clips_block(self, node):
+        start = node.start_mark.index
+        if self.source[start] not in "|>":
+            # Node positions include tags and anchors. The scalar token starts at the block marker.
+            if self.block_starts is None:
+                self.block_starts = {
+                    token.end_mark.index: token.start_mark.index
+                    for token in yaml.scan(self.source, Loader=SeedYamlLoader)
+                    if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">")
+                }
+            start = self.block_starts[node.end_mark.index]
+        return self._CLIP.match(self.source, start) is not None
 
     def construct_mapping(self, node, deep=False):
         mapping = super().construct_mapping(node, deep)
@@ -73,7 +87,8 @@ class SeedYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
             if not isinstance(key, yaml.ScalarNode) or key.value not in self._TEXT_FIELDS or key.value in seen:
                 continue
             seen.add(key.value)
-            if isinstance(value, yaml.ScalarNode) and value.style in ("|", ">") and self._CLIP.match(self.source, value.start_mark.index):
+            if (isinstance(value, yaml.ScalarNode) and value.style in ("|", ">")
+                    and isinstance(mapping[key.value], str) and self._clips_block(value)):
                 mapping[key.value] = mapping[key.value].removesuffix("\n")
         return mapping
 
@@ -250,9 +265,17 @@ def group_chunks(rows, versions, *, id_key: str, version_key: str, owner_key: st
     return groups
 
 
+def check_stored_body(content, label: str) -> None:
+    if not isinstance(content, str):
+        raise ValueError(f"{label}: 본문 문자열이 필요합니다")
+    if "\x00" in content:
+        raise ValueError(f"{label}: 본문에 NUL 문자가 있습니다")
+
+
 def checked_embed_text(chunk: dict, title: str, chapter_id: str | None, chapter_name: str | None, key: str) -> str:
     section, content = chunk["section_path"], chunk["content"]
-    if not (isinstance(title, str) and isinstance(section, str) and isinstance(content, str) and content.strip()):
+    check_stored_body(content, f"{chunk[key]} content")
+    if not (isinstance(title, str) and isinstance(section, str) and content.strip()):
         raise ValueError(f"{chunk[key]}: 청크 제목·절 경로는 문자열이고 본문 문자열은 비어 있으면 안 됩니다")
     text = embed_text(title, chapter_id, chapter_name, section, content)
     if text != chunk["embed_text"] or text.endswith("\n"):
@@ -300,6 +323,7 @@ class Inputs:
             row = header_row(d, v, front)
             fronts[vid] = row
             self.raw[vid] = render_raw(row, body)
+            check_stored_body(self.raw[vid], f"{vid} raw_markdown")
             current = d["current_version_id"] == vid
             if current:
                 self.head[v["doc_id"]] = {**row, "version_id": vid}
@@ -327,6 +351,8 @@ class Inputs:
 
         laws = unique_index(self.laws, itemgetter("law_version_id"), "law_version_id")
         unique_index(self.laws, itemgetter("doc_code", "law_version"), "법령 판")
+        for vid, law in laws.items():
+            check_stored_body(law.get("content_markdown"), f"{vid} content_markdown")
         group_chunks(self.law_chunks, laws, id_key="law_chunk_id", version_key="law_version_id",
                      owner_key="doc_code", version_label="law_version")
         self.law_titles = {vid: law["title"] for vid, law in laws.items()}

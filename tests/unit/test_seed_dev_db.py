@@ -221,7 +221,8 @@ def write_inputs(root, edit=lambda files: None):
                                        "status": "candidate", "is_active": True},
                                       {"concept_id": "CON-T-3", "dept_owner": "FIN", "canonical_term": "자차카타", "synonyms": [], "dict_version": "v7",
                                        "status": "approved", "is_active": False}],
-        "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법", "doc_code": "LAW-T", "law_version": "v1.0"}],
+        "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법", "doc_code": "LAW-T",
+                                     "law_version": "v1.0", "content_markdown": "법 본문"}],
         "law_chunk_v2_1.jsonl": [{"law_chunk_id": "LAW-T::v1.0::c001", "law_version_id": "lv1", "section_path": "제1조 (목적 | 정의)",
                                   "doc_code": "LAW-T", "law_version": "v1.0", "chunk_index": 1,
                                   "content": "법 본문", "embed_text": "[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"}],
@@ -339,10 +340,22 @@ def test_yaml_removes_one_newline_only_from_default_block_clipping(tmp_path):
     둘째 줄
   title: |
     제목
+- content: &body !!str |2 # clip
+    태그 본문
+  embed_text: !!str "본문\n"
+  raw_markdown: !!str |+
+    본문
+
+- content: *body
+  embed_text: !!str >
+    첫 줄
+    둘째 줄
 ''', encoding="utf-8")
     assert load_yaml(path) == [
         {"content": "한글 뒤 공백\n다음 줄", "embed_text": "본문\n", "raw_markdown": "본문\n\n"},
         {"content": "본문", "embed_text": "첫 줄 둘째 줄", "title": "제목\n"},
+        {"content": "태그 본문", "embed_text": "본문\n", "raw_markdown": "본문\n\n"},
+        {"content": "태그 본문", "embed_text": "첫 줄 둘째 줄"},
     ]
 
 
@@ -394,6 +407,12 @@ def over_limit(files):
     files["chunks_v2.yaml"][0] = _chunk("T-A-001", "v1.0", "va1", "가 규정", body)
 
 
+def nul_raw_body(files):
+    body = "가 본문\x00끝"
+    files["refined_docs/a.md"] = files["refined_docs/a.md"].replace("가 본문", body)
+    files["document_versions_v2.yaml"][0]["raw_markdown"] = body
+
+
 def seed_env(paths, tokenizer, cache):
     data, refined, conflicts = paths
     return {"RAG_DATA_DIR": str(data), "RAG_REFINED_ROOT": str(refined), "RAG_CONFLICTS": str(conflicts),
@@ -407,6 +426,13 @@ def seed_env(paths, tokenizer, cache):
     (_set("chunks_v2.yaml", 0, embed_text="[가 규정 | ch01 규정 장 | 제1조]\n가 본문\n"), {}, "파일 embed_text"),
     (_set("document_versions_v2.yaml", 0, raw_markdown="가 본문 "), {}, "원문 본문"),
     (_set("chunks_v2.yaml", 0, content=None, embed_text="[가 규정 | ch01 규정 장 | 제1조]\nNone"), {}, "본문 문자열"),
+    (nul_raw_body, {}, "raw_markdown.*NUL"),
+    (_set("chunks_v2.yaml", 0, content="가 본문\x00끝", embed_text="[가 규정 | ch01 규정 장 | 제1조]\n가 본문\x00끝"),
+     {}, "content.*NUL"),
+    (_set("law_chunk_v2_1.jsonl", 0, content="법 본문\x00끝",
+          embed_text="[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문\x00끝"), {}, "content.*NUL"),
+    (_set("law_reference_v2_1.jsonl", 0, content_markdown=None), {}, "content_markdown.*본문 문자열"),
+    (_set("law_reference_v2_1.jsonl", 0, content_markdown="법 본문\x00끝"), {}, "content_markdown.*NUL"),
     (lambda files: files.pop("chunks_v2.yaml"), {}, "chunks_v2.yaml"),
     (lambda files: files["chunks_v2.yaml"].pop(), {}, "chunk_count"),
     (lambda files: files["chunks_v2.yaml"].append(files["chunks_v2.yaml"][0]), {}, "중복 chunk_id"),
@@ -418,7 +444,8 @@ def seed_env(paths, tokenizer, cache):
     (lambda files: None, {"EMBED_TOKENIZER_SHA256": "0" * 64}, "EMBED_TOKENIZER_SHA256"),
     (lambda files: None, {"EMBED_TOKENIZER_PATH": ""}, "EMBED_TOKENIZER_PATH"),
     (over_limit, {}, "EMBED_MAX_TOKENS 1024"),
-], ids=["embed-mismatch", "explicit-linefeed", "raw-space", "null-content", "missing-asset", "missing-chunk",
+], ids=["embed-mismatch", "explicit-linefeed", "raw-space", "null-content", "nul-raw", "nul-chunk", "nul-law-chunk",
+        "null-law-body", "nul-law-body", "missing-asset", "missing-chunk",
         "duplicate-chunk", "duplicate-version", "duplicate-doc", "missing-version-ref", "wrong-doc-ref",
         "missing-law-ref", "wrong-tokenizer-sha", "missing-tokenizer", "too-many-tokens"])
 def test_seed_preflight_stops_before_cache_client_and_db(tmp_path, monkeypatch, kure, check_only, edit, settings, message):
