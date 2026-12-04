@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 ROUTES: dict[Feature, str] = {
     "search": "/api/v1/search/documents",
     "archive": "/api/v1/search/archive",
+    "feedback": "/api/v1/feedback",
     "qa": "/api/v1/qa/answers",
     "document": "/api/v1/documents/{doc_id}",
     "upload": "/admin/v1/ingestion/uploads",

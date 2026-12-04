@@ -96,7 +96,8 @@ def test_request_limit_defaults_match_existing_contract():
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
         "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
-        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
+        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
+        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20}
 
 
 def limits_env(tmp_path, **limits):
@@ -140,11 +141,13 @@ def test_archive_request_limits_use_the_app_startup_file(tmp_path):
 def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
     legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
     legacy["version"] = 2
-    for key in ("archive_limit_default", "archive_limit_max"):
+    for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
+                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"):
         del legacy["request"][key]
-    del legacy["rate"]["features"]["archive"]
-    for profile in ("employee", "manager"):
-        del legacy["rate"]["limits"][profile]["archive"]
+    for feature in ("archive", "feedback"):
+        del legacy["rate"]["features"][feature]
+        for profile in ("employee", "manager"):
+            del legacy["rate"]["limits"][profile][feature]
     path = tmp_path / "legacy.yaml"
     path.write_text(yaml.safe_dump(legacy))
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps")}
@@ -170,6 +173,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
 
         from rag_api.adapters.rest import routes
         from rag_api.contracts.common import Status
+        from rag_api.contracts.feedback import FeedbackAccepted
         from rag_api.contracts.search import ArchiveSearchResponse
         from rag_api.main import create_app
         from rag_shared.auth_context import AuthContext, get_auth_context
@@ -189,6 +193,12 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
         app.dependency_overrides[get_auth_context] = auth
         routes.enforce = AsyncMock()
         routes.archive.search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
+        assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
+        assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
+        assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
+        routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
+            feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
         app.state.pool = object()
         app.state.cfg = type("Config", (), {"snippet_chars": 200})()
 
@@ -205,6 +215,16 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                     assert routes.archive.search.await_args.args[1].limit == 20
                     too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
                     assert too_many.status_code == 422
+                routes.enforce.reset_mock()
+                feedback = await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "합성"})
+                if unavailable:
+                    assert feedback.status_code == 503
+                    routes.enforce.assert_not_awaited()
+                    routes.feedback.submit.assert_not_awaited()
+                else:
+                    assert feedback.status_code == 201
+                    assert routes.enforce.await_args.args[2] == "feedback"
+                    routes.feedback.submit.assert_awaited_once()
                     routes.enforce.assert_awaited_once()
                     routes.archive.search.assert_awaited_once()
 

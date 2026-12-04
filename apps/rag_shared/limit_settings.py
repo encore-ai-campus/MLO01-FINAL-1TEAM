@@ -17,10 +17,11 @@ DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
 KEY_ENV = "RAG_RATE_LIMIT_KEY"
 Positive = Annotated[StrictInt, Field(gt=0)]
-Feature = Literal["search", "qa", "document", "upload", "archive"]
-FEATURES = frozenset(("search", "qa", "document", "upload", "archive"))
+Feature = Literal["search", "qa", "document", "upload", "archive", "feedback"]
+FEATURES = frozenset(("search", "qa", "document", "upload", "archive", "feedback"))
 PUBLIC_FEATURES = frozenset(("search", "document"))
 ARCHIVE_REQUEST_FIELDS = {"archive_limit_default", "archive_limit_max"}
+FEEDBACK_REQUEST_FIELDS = {"feedback_answer_max_chars", "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"}
 PROFILE_FEATURES = {
     "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
@@ -49,6 +50,9 @@ class RequestLimits(SettingsModel):
     doc_version_max_chars: Positive
     chunk_id_max_chars: Positive
     upload_max_bytes: Positive
+    feedback_answer_max_chars: Positive | None = None
+    feedback_comment_max_chars: Positive | None = None
+    feedback_cited_chunk_ids_max_items: Positive | None = None
 
     @model_validator(mode="after")
     def check_default(self):
@@ -59,6 +63,10 @@ class RequestLimits(SettingsModel):
             or self.archive_limit_default > self.archive_limit_max
         ):
             raise ValueError("archive_limit_default and archive_limit_max must be supplied together in order")
+        if self.model_fields_set & FEEDBACK_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in FEEDBACK_REQUEST_FIELDS
+        ):
+            raise ValueError("feedback request limits must be supplied together")
         return self
 
 
@@ -98,7 +106,7 @@ class RatePolicy(SettingsModel):
 
     @model_validator(mode="after")
     def check_policy(self):
-        missing = set() if "archive" in self.features else {"archive"}
+        missing = {"archive", "feedback"} - self.features.keys()
         profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
         if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
@@ -136,7 +144,8 @@ class LimitSettings(SettingsModel):
 
     def publication_data(self) -> dict:
         # Keep the digest of an already-published file without the new request keys.
-        return self.model_dump(mode="json", exclude={"request": ARCHIVE_REQUEST_FIELDS - self.request.model_fields_set})
+        omitted = (ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set
+        return self.model_dump(mode="json", exclude={"request": omitted})
 
 
 def settings_path() -> Path:

@@ -780,11 +780,13 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     current["rate"]["limits"]["manager"]["archive"] = {"minute": 1, "day": 10}
     original = yaml.safe_load(DEFAULT_PATH.read_text())
     original["version"] = 2
-    for name in ("archive_limit_default", "archive_limit_max"):
+    for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
+                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"):
         del original["request"][name]
-    del original["rate"]["features"]["archive"]
-    for profile in ("employee", "manager"):
-        del original["rate"]["limits"][profile]["archive"]
+    for feature in ("archive", "feedback"):
+        del original["rate"]["features"][feature]
+        for profile in ("employee", "manager"):
+            del original["rate"]["limits"][profile][feature]
     original_digest = digest(original)
     if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
         fixed = json.loads(Path(evidence).read_text())

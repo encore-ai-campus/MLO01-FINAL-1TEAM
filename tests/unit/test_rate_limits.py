@@ -26,13 +26,26 @@ def test_default_yaml_matches_reply_20_and_operates_disabled():
     assert (POLICY.alert_count, POLICY.alert_window_seconds, POLICY.alert_cooldown_seconds) == (5, 300, 300)
     assert (POLICY.timeout_ms, POLICY.reload_seconds, POLICY.idle_retention_seconds) == (500, 1, 172800)
     assert {profile: {route: (q.minute, q.day) for route, q in quotas.items()} for profile, quotas in POLICY.limits.items()} == {
-        "employee": {"search": (60, 1000), "archive": (30, 300), "qa": (10, 150), "document": (30, 200)},
-        "manager": {"search": (120, 2000), "archive": (60, 600), "qa": (10, 150), "document": (60, 400), "upload": (10, 100)},
+        "employee": {"search": (60, 1000), "archive": (30, 300), "feedback": (10, 50), "qa": (10, 150), "document": (30, 200)},
+        "manager": {"search": (120, 2000), "archive": (60, 600), "feedback": (10, 50), "qa": (10, 150), "document": (60, 400), "upload": (10, 100)},
         "pending": {"search": (60, 300), "document": (20, 100)},
         "rejected": {"search": (60, 300), "document": (20, 100)},
         "anonymous": {"search": (60, 300), "document": (20, 100)},
         "system": {"search": (300, 5000), "document": (120, 1000)},
     }
+
+@pytest.mark.parametrize("partial", ["request", "feature", "quota"])
+def test_feedback_settings_reject_partial_groups(partial):
+    data = SETTINGS.publication_data()
+    if partial == "request":
+        del data["request"]["feedback_comment_max_chars"]
+    elif partial == "feature":
+        del data["rate"]["features"]["feedback"]
+    else:
+        del data["rate"]["limits"]["manager"]["feedback"]
+    with pytest.raises(ValueError):
+        LimitSettings.model_validate(data)
+
 
 
 def context(kind="user", **kw):

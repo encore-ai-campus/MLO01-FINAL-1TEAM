@@ -8,9 +8,11 @@ from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
+from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
+from rag_api.feedback import service as feedback
 from rag_api.qa import service as qa
 from rag_api.search import archive, service as search
 from rag_shared.limit_settings import request_limit
@@ -23,17 +25,29 @@ Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 
 
-async def require_archive_user(ctx: Ctx) -> AuthContext:
+async def require_trusted_active(ctx: Ctx) -> AuthContext:
     if isinstance(ctx, AuthContext):
         if ctx.principal_type in ("anonymous", "system"):
             raise context.unauthenticated()
         if (ctx.principal_type == "user" and isinstance(ctx.status, str)
                 and (ctx.status != "ACTIVE" or isinstance(ctx.role, str)) and user_profile(ctx) is not None):
-            actor = await context.require_active(ctx)
-            if ARCHIVE_LIMIT_DEFAULT is None:
-                raise ApiError(503, "SERVICE_UNAVAILABLE", "이전 자료 검색의 요청 한도 설정을 확인하지 못했습니다.")
-            return actor
+            return await context.require_active(ctx)
     raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
+
+
+async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    if ARCHIVE_LIMIT_DEFAULT is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "이전 자료 검색의 요청 한도 설정을 확인하지 못했습니다.")
+    return ctx
+
+
+async def require_feedback_user(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    pack = getattr(ctx, "active_pack", None)
+    if not isinstance(pack, str) or not pack.strip():
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 활성 팩을 확인하지 못했습니다.")
+    if ANSWER_MAX is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 접수의 요청 한도 설정을 확인하지 못했습니다.")
+    return ctx
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
@@ -73,6 +87,18 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
     await enforce(request, ctx, "qa", tid)
     return await qa.answer(s.engine, s.llm, s.rules, s.departments, s.qa_departments, body, ctx, tid,
                            pool=s.pool, ip=client_ip(request))
+
+
+@router.post("/feedback", summary="답변 신고 접수", status_code=201,
+             responses=error_responses({
+                 400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음", FeedbackValidationError),
+                 401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
+                 413: None, 422: None, 429: None, 500: None, 503: None}))
+async def post_feedback(body: FeedbackRequest, request: Request,
+                        ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
+    tid = trace_id(request)
+    await enforce(request, ctx, "feedback", tid)
+    return await feedback.submit(request.app.state.pool, body, ctx, tid)
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",

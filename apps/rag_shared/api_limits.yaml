@@ -1,4 +1,4 @@
-version: 3
+version: 4
 # Startup-only bound for reading and publishing policy, independent of admission.
 policy_sync_timeout_ms: 1000
 request:
@@ -19,17 +19,21 @@ request:
   doc_version_max_chars: 32
   chunk_id_max_chars: 128
   upload_max_bytes: 2097152
+  feedback_answer_max_chars: 8000
+  feedback_comment_max_chars: 1000
+  feedback_cited_chunk_ids_max_items: 20
 rate:
   enabled: false
   features:
     search: true
     archive: true
+    feedback: true
     qa: true
     document: true
     upload: true
   limits:
-    employee: {search: {minute: 60, day: 1000}, archive: {minute: 30, day: 300}, qa: {minute: 10, day: 150}, document: {minute: 30, day: 200}}
-    manager: {search: {minute: 120, day: 2000}, archive: {minute: 60, day: 600}, qa: {minute: 10, day: 150}, document: {minute: 60, day: 400}, upload: {minute: 10, day: 100}}
+    employee: {search: {minute: 60, day: 1000}, archive: {minute: 30, day: 300}, feedback: {minute: 10, day: 50}, qa: {minute: 10, day: 150}, document: {minute: 30, day: 200}}
+    manager: {search: {minute: 120, day: 2000}, archive: {minute: 60, day: 600}, feedback: {minute: 10, day: 50}, qa: {minute: 10, day: 150}, document: {minute: 60, day: 400}, upload: {minute: 10, day: 100}}
     pending: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
     rejected: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
     anonymous: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}

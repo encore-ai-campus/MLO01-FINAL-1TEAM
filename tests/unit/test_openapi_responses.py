@@ -21,6 +21,8 @@ CODES = {
                                       413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
                                      422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
+                                 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
@@ -65,6 +67,8 @@ def test_error_bodies_are_the_common_error_shape(route):
     for status, doc in spec["paths"][path][method.lower()]["responses"].items():
         if int(status) >= 400:
             body = {"error": {"code": "X", "message": "m", "trace_id": "t"}}
+            if route == ("POST", "/api/v1/feedback") and status == "400":
+                body["error"] |= {"field": "question", "issues": ["DATA:PII_IN_REASON:card_number"]}
             if "ACL_DENIED" in doc["description"]:
                 body["error"] |= {"dept_owner": "HR", "dept_name": "인사", "text": "협조전"}
             assert not errors(doc["content"]["application/json"]["schema"], body, spec), (route, status)

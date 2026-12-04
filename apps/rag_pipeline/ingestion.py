@@ -26,7 +26,7 @@ from starlette.datastructures import UploadFile
 
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
-from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.limit_settings import request_limit
@@ -48,8 +48,6 @@ SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type 
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
 # 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
-PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number", "card_number",
-                              "account_number"})
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
@@ -365,13 +363,6 @@ def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[
     if bad := [k for k, v in given.items() if parsed.get(k) != v]:
         raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
     return text, given
-
-
-def pii(text: str) -> tuple[str, list[str], list[str]]:
-    """(가린 글, 막을 종류, 경고 종류). 본문 마스킹과 같은 탐지(머리말 글 값 · 업로드 사유)."""
-    masked, counts = mask_pii(cleanse(text))
-    found = [kind for kind, n in counts.items() if n]
-    return masked, [k for k in found if k in PII_BLOCK], [k for k in found if k not in PII_BLOCK]
 
 
 def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
