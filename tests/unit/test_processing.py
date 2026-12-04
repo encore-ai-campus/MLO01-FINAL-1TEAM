@@ -116,6 +116,14 @@ def test_process_data_errors(kure):
     assert process_document(many, None, departments=DEPTS, tok=kure).branch == Branch("failed", ("DATA:TOO_MANY_CHUNKS",))
 
 
+def test_processing_reports_token_limit_as_a_distinct_data_error(kure):
+    source = Source({**HEADER.meta, "unrecognized": "synthetic"}, "## " + "나" * 1100 + "\n본문.", True)
+    result = process_document(source, None, departments=DEPTS, tok=kure)
+    assert result.branch == Branch("failed", ("DATA:EMBED_TOKEN_LIMIT",))
+    assert result.warnings == ("WARN:UNKNOWN_KEY:unrecognized",)
+    assert result.chunks == result.compute == () and result.version_id is None
+
+
 def test_process_ignores_header_doc_version_in_operation(kure):
     seeded = read_source(TEXT.replace("dept_owner: FIN", "dept_owner: FIN\ndoc_version: v3.2"))
     assert process_document(seeded, None, departments=DEPTS, tok=kure).doc_version == "v1.0"  # 운영 적재는 번호를 매김(4.5)

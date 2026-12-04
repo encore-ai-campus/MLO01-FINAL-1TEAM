@@ -2,7 +2,7 @@
 import os
 from dataclasses import dataclass
 
-from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,11 @@ class Config:
     embed_timeout_s: float = 30.0    # 파이프라인 묶음 시간 제한(경계 계약 3.4)
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
+    embed_max_tokens: int = EMBED_MAX_TOKENS
+
+    def __post_init__(self) -> None:
+        if self.embed_max_tokens < 1:
+            raise ValueError("EMBED_MAX_TOKENS must be positive")
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -31,4 +36,5 @@ class Config:
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    float(e("PIPELINE_EMBED_TIMEOUT_S", cls.embed_timeout_s)), int(e("WORKER_CONCURRENCY", cls.worker_concurrency)),
-                   int(e("EMBED_SLOTS", cls.embed_slots)))
+                   int(e("EMBED_SLOTS", cls.embed_slots)),
+                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)))

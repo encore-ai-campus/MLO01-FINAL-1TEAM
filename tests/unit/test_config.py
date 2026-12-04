@@ -274,3 +274,52 @@ def test_small_yaml_limits_match_live_422_and_swagger(tmp_path):
     """)
     subprocess.run([sys.executable, "-B", "-c", code], env=limits_env(tmp_path, search_query_max_chars=8,
                                                                      qa_question_max_chars=32), check=True)
+
+
+@pytest.mark.parametrize("configured, expected", [(None, 1024), ("768", 768)])
+def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configured, expected, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from rag_pipeline import worker
+    from rag_shared import embed_tokens
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setenv("ACTIVE_PACKS", "base")
+    monkeypatch.setenv("RAW_BUCKET", "test")
+    monkeypatch.setenv("WORKER_CONCURRENCY", "2")
+    if configured is None:
+        monkeypatch.delenv("EMBED_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("EMBED_MAX_TOKENS", configured)
+
+    pool, tok = AsyncMock(), object()
+    monkeypatch.setattr(worker.logs, "setup", Mock())
+    monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
+    monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(worker.boto3, "client", Mock())
+    client = Mock()
+    monkeypatch.setattr(worker, "OpenAIEmbeddingClient", client)
+
+    received = []
+
+    async def loop(self, dsn, stop):
+        assert self.pool is pool and self.tok is tok and self.embedder is client.return_value
+        received.append(self.embed_max_tokens)
+
+    monkeypatch.setattr(worker.Worker, "loop", loop)
+    asyncio.run(worker.main())
+    assert client.call_args.kwargs == {"tokenizer": tok, "max_tokens": expected}
+    assert received == [expected, expected]
+    pool.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("invalid", ["0", "-1"])
+def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
+    from rag_pipeline.config import Config as PipelineConfig
+
+    for name, value in {"DATABASE_URL": "unused", "ACTIVE_PACKS": "base", "RAW_BUCKET": "test",
+                        "EMBED_MAX_TOKENS": invalid}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="EMBED_MAX_TOKENS"):
+        PipelineConfig.from_env()

@@ -10,6 +10,7 @@ from tokenizers import Tokenizer
 
 # KURE-v3 revision 5b0494e801cd5cc21234012df1b83cfdb42b2065 의 tokenizer.json 의 SHA-256(경계 계약 3.4). 모델을 바꿀 때(3.5) 설정 `EMBED_TOKENIZER_SHA256` 과 함께 바꿈
 KURE_V3_TOKENIZER_SHA256 = "bed0c218bf2a85500014ecadb69d0f83c94b30526235f4bf2cac6d5c40bb5ced"
+EMBED_MAX_TOKENS = 1024  # 실제 passage 입력의 기본 상한(3.4)
 PASSAGE_PREFIX = "passage: "  # 임베딩 함수가 문서 조각에 붙이는 접두어(3.2). 셀 때도 같이 셈
 
 
