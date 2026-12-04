@@ -24,6 +24,9 @@ CODES = {
     ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
                                  413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
+                                    403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
+                                    422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -36,7 +39,7 @@ API, PIPELINE = create_api_app().openapi(), create_pipeline_app().openapi()
 
 
 def spec_of(path: str) -> dict:
-    return PIPELINE if path.startswith("/admin/") else API
+    return PIPELINE if path.startswith(UPLOADS) else API
 
 
 def test_the_table_covers_every_route_in_the_api_list():

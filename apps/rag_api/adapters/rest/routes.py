@@ -9,10 +9,11 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
+from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
-from rag_api.feedback import service as feedback
+from rag_api.feedback import review, service as feedback
 from rag_api.qa import service as qa
 from rag_api.search import archive, service as search
 from rag_shared.limit_settings import request_limit
@@ -21,6 +22,7 @@ from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 
 router = APIRouter(prefix="/api/v1")
+admin_router = APIRouter(prefix="/admin/v1")
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 
@@ -41,13 +43,42 @@ async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trust
     return ctx
 
 
-async def require_feedback_user(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
     pack = getattr(ctx, "active_pack", None)
     if not isinstance(pack, str) or not pack.strip() or pack != getattr(request.app.state, "active_pack", None):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 활성 팩을 확인하지 못했습니다.")
+
+
+async def require_feedback_user(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    _check_feedback_pack(request, ctx)
     if ANSWER_MAX is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 접수의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
+
+
+async def require_review_manager(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
+        raise ApiError(403, "ROLE_REQUIRED", "신고 검수 권한이 필요합니다.")
+    if ctx.role == "DEPT_MANAGER" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
+    _check_feedback_pack(request, ctx)
+    if REVIEW_LIMIT_DEFAULT is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 검수 목록의 요청 한도 설정을 확인하지 못했습니다.")
+    return ctx
+
+
+@admin_router.get("/feedback", summary="신고 검수 목록",
+                  responses={
+                      200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                      **error_responses({
+                          401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요",
+                          422: None, 500: None, 503: None}),
+                  })
+async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
+                            ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
+    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",

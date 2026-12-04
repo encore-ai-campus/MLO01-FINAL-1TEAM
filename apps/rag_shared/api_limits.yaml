@@ -22,6 +22,8 @@ request:
   feedback_answer_max_chars: 8000
   feedback_comment_max_chars: 1000
   feedback_cited_chunk_ids_max_items: 20
+  feedback_review_limit_default: 50
+  feedback_review_limit_max: 200
 rate:
   enabled: false
   features:

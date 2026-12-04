@@ -781,7 +781,8 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     original = yaml.safe_load(DEFAULT_PATH.read_text())
     original["version"] = 2
     for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
-                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"):
+                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
+                "feedback_review_limit_default", "feedback_review_limit_max"):
         del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]

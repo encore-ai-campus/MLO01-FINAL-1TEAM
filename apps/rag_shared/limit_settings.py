@@ -22,6 +22,7 @@ FEATURES = frozenset(("search", "qa", "document", "upload", "archive", "feedback
 PUBLIC_FEATURES = frozenset(("search", "document"))
 ARCHIVE_REQUEST_FIELDS = {"archive_limit_default", "archive_limit_max"}
 FEEDBACK_REQUEST_FIELDS = {"feedback_answer_max_chars", "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"}
+REVIEW_PAGE_FIELDS = {"feedback_review_limit_default", "feedback_review_limit_max"}
 PROFILE_FEATURES = {
     "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
@@ -53,6 +54,8 @@ class RequestLimits(SettingsModel):
     feedback_answer_max_chars: Positive | None = None
     feedback_comment_max_chars: Positive | None = None
     feedback_cited_chunk_ids_max_items: Positive | None = None
+    feedback_review_limit_default: Positive | None = None
+    feedback_review_limit_max: Positive | None = None
 
     @model_validator(mode="after")
     def check_default(self):
@@ -67,6 +70,11 @@ class RequestLimits(SettingsModel):
             getattr(self, name) is None for name in FEEDBACK_REQUEST_FIELDS
         ):
             raise ValueError("feedback request limits must be supplied together")
+        if self.model_fields_set & REVIEW_PAGE_FIELDS and (
+            self.feedback_review_limit_default is None or self.feedback_review_limit_max is None
+            or self.feedback_review_limit_default > self.feedback_review_limit_max
+        ):
+            raise ValueError("feedback_review_limit_default and feedback_review_limit_max must be supplied together in order")
         return self
 
 
@@ -143,8 +151,8 @@ class LimitSettings(SettingsModel):
         return self
 
     def publication_data(self) -> dict:
-        # Keep the digest of an already-published file without the new request keys.
-        omitted = (ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set
+        # List page size is local to API startup. It does not require a new shared policy version.
+        omitted = REVIEW_PAGE_FIELDS | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
         return self.model_dump(mode="json", exclude={"request": omitted})
 
 

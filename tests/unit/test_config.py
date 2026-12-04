@@ -97,7 +97,8 @@ def test_request_limit_defaults_match_existing_contract():
         "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
-        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20}
+        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
+        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -121,7 +122,8 @@ def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, na
 
 @pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
                                     {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
-                                    {"archive_limit_default": 51}, {"archive_limit_default": None}])
+                                    {"archive_limit_default": 51}, {"archive_limit_default": None},
+                                    {"feedback_review_limit_default": 201}, {"feedback_review_limit_max": None}])
 def test_invalid_request_limit_file_stops_import(tmp_path, limits):
     result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
                             capture_output=True, text=True)
@@ -137,12 +139,32 @@ def test_archive_request_limits_use_the_app_startup_file(tmp_path):
     assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
 
 
+def test_feedback_review_page_limits_are_read_at_startup_without_publication(tmp_path):
+    env = limits_env(tmp_path, feedback_review_limit_default=4, feedback_review_limit_max=6)
+    script = dedent("""
+        import json
+        from rag_api.main import app
+        from rag_shared.limit_settings import startup_settings
+
+        op = app.openapi()["paths"]["/admin/v1/feedback"]["get"]
+        limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        settings = startup_settings()
+        assert "feedback_review_limit_default" not in settings.publication_data()["request"]
+        assert "feedback_review_limit_max" not in settings.publication_data()["request"]
+        print(json.dumps(limit))
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (4, 1, 6)
+
+
 @pytest.mark.parametrize("legacy_is_default", [True, False])
 def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
     legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
-                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"):
+                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
+                "feedback_review_limit_default", "feedback_review_limit_max"):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
@@ -188,7 +210,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
 
         async def auth():
             return AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE",
-                               role="EMPLOYEE", active_pack="it_service", snapshot_at=datetime.now(UTC))
+                               role="ADMIN", active_pack="it_service", snapshot_at=datetime.now(UTC))
 
         app.dependency_overrides[get_auth_context] = auth
         routes.enforce = AsyncMock()
@@ -197,6 +219,13 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
         assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
         assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
         assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
+        from rag_api.contracts.feedback_review import ReviewListResponse
+
+        op = spec["paths"]["/admin/v1/feedback"]["get"]
+        review_limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        assert (review_limit.get("default"), review_limit.get("maximum")) == ((None, None) if unavailable else (50, 200))
+        routes.review.list_feedback = AsyncMock(return_value=ReviewListResponse(
+            feedback=[], next_cursor=None, trace_id="adm-fixture"))
         routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
             feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
         app.state.active_pack = "it_service"
@@ -228,6 +257,13 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                     routes.feedback.submit.assert_awaited_once()
                     routes.enforce.assert_awaited_once()
                     routes.archive.search.assert_awaited_once()
+                listed = await client.get("/admin/v1/feedback")
+                if unavailable:
+                    assert listed.status_code == 503
+                    routes.review.list_feedback.assert_not_awaited()
+                else:
+                    assert listed.status_code == 200
+                    assert routes.review.list_feedback.await_args.args[1].limit == 50
 
         asyncio.run(run())
     """)
