@@ -64,6 +64,20 @@
         "target": null
     },
     {
+      "check": "web-ui-health",
+      "server": "WEB01",
+      "job": "http",
+      "reported_ip": null,
+      "target": null
+    },
+    {
+      "check": "web-ui-ready",
+      "server": "WEB01",
+      "job": "http",
+      "reported_ip": null,
+      "target": null
+    },
+    {
       "check": "web-metrics",
       "server": "WEB01",
       "job": "app",
