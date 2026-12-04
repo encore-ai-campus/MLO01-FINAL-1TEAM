@@ -9,49 +9,28 @@ from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlsplit
 
-HOST = "127.0.0.1"
-
-
-def install_guard(ports, violations):
-    def allow(event, host, port=None):
-        if host == HOST and (port is None or port in ports):
-            return
-        with violations.open("a") as log:
-            log.write(f"{event}: destination outside this smoke run\n")
-        raise PermissionError("network destination outside this smoke run")
-
-    def check(event, args):
-        if event == "socket.getaddrinfo":
-            host, port = args[:2]
-            if port is None:
-                with violations.open("a") as log:
-                    log.write(f"{event}: unspecified destination port\n")
-                raise PermissionError("network destination outside this smoke run")
-            allow(event, host, port)
-        elif event in ("socket.connect", "socket.sendto"):
-            address = args[1]
-            if isinstance(address, tuple):
-                allow(event, *address[:2])
-            else:
-                allow(event, None)
-        elif event in ("socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"):
-            host = args[0]
-            allow(event, host[0] if isinstance(host, tuple) else host)
-
-    sys.addaudithook(check)
+from rag_v23_smoke_runtime import HOST, install_network_guard
 
 
 def launch(kind, fixture_path):
     config = json.loads(Path(fixture_path).read_bytes())
     journal = Path(config["evidence"])
-    install_guard(set(config["ports"].values()), journal / ("guard-probe.log" if kind == "probe" else "network-violations.log"))
+    violations = journal / ("guard-probe.log" if kind == "probe" else "network-violations.log")
+    install_network_guard(set(config["ports"].values()), violations)
     if kind == "probe":
-        with socket.socket() as sock:
-            try:
-                sock.connect((HOST, config["denied_port"]))
-            except PermissionError:
-                return
-        raise AssertionError("Expected the network guard to reject an unlisted port")
+        with socket.socket() as inet, socket.socket(socket.AF_UNIX) as unix:
+            probes = (
+                lambda: inet.connect((HOST, config["denied_port"])),
+                lambda: unix.connect("no-such-probe-socket"),
+                lambda: socket.getaddrinfo("192.0.2.1", 443, flags=socket.AI_NUMERICHOST),
+            )
+            for probe in probes:
+                try:
+                    probe()
+                except PermissionError:
+                    continue
+                raise AssertionError("Expected the network guard to reject an unlisted destination")
+        return
 
     import asyncpg
     from v23_transition_db import FIN, HR, identify

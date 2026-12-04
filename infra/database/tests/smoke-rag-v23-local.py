@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -14,7 +15,7 @@ import sys
 import tempfile
 from contextlib import ExitStack, suppress
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -24,6 +25,8 @@ import httpx
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from rag_v23_smoke_runtime import HOST, StopRequested, postgres, termination_signals
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BASE = "0d0b7b3d8aa0ee450f856b497b33c3712f1d7aef"
@@ -31,7 +34,6 @@ FIXTURE = "c5dae11a18b6021c1631ce4fa7f21ab09860df94"
 D1 = "infra/database/migrations/20261203_01_api_rate_limits.sql"
 TOKENIZER_SHA = "bed0c218bf2a85500014ecadb69d0f83c94b30526235f4bf2cac6d5c40bb5ced"
 IMAGE = "rustfs/rustfs:1.0.6"
-HOST = "127.0.0.1"
 KST = ZoneInfo("Asia/Seoul")
 DOC = "IT-FIN-990"
 TITLE = "출장비 정산 기준"
@@ -96,20 +98,50 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def git(*args):
+def git(*args, input_data=None):
     return subprocess.check_output(
-        ["/usr/bin/git", "--no-replace-objects", "-C", str(ROOT), *args],
-        env={"PATH": os.defpath, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}, timeout=10,
+        ["/usr/bin/git", "--no-replace-objects", "-C", str(ROOT), *args], input=input_data,
+        env={"PATH": os.defpath, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}, timeout=10,
     )
 
 
-def fixtures(destination):
-    # Load the approved verifier from the local object store without installing its branch or duplicating its fixtures.
-    for name in ("verify-rag-v23-transition.py", "v23_transition_io.py", "v23_transition_db.py"):
-        (destination / name).write_bytes(git("show", f"{FIXTURE}:infra/database/tests/{name}"))
-    sys.path.insert(0, str(destination))
-    sys.path.append(str(ROOT / "tests"))
-    return runpy.run_path(str(destination / "verify-rag-v23-transition.py"))
+def extract_git(commit, root, *paths):
+    """Read raw blobs rather than a checkout, index, or attribute-filtered archive."""
+    entries = []
+    for entry in git("ls-tree", "-rz", commit, "--", *paths).split(b"\0"):
+        if not entry:
+            continue
+        fields, name = entry.split(b"\t", 1)
+        mode, kind, oid = fields.split()
+        name = name.decode()
+        path = PurePosixPath(name)
+        if (kind != b"blob" or mode not in (b"100644", b"100755") or path.is_absolute() or ".." in path.parts
+                or name != str(path) or not any(name == selected or name.startswith(selected + "/") for selected in paths)):
+            raise ValueError(f"Unsupported Git fixture entry: {name}")
+        entries.append((root / path, oid))
+    assert all(any(file == root / p or root / p in file.parents for file, _ in entries) for p in paths), paths
+    raw = git("cat-file", "--batch", input_data=b"".join(oid + b"\n" for _, oid in entries))
+    with io.BytesIO(raw) as blobs:
+        for path, expected in entries:
+            oid, kind, size = blobs.readline().split()
+            assert (oid, kind) == (expected, b"blob")
+            body = blobs.read(int(size))
+            assert len(body) == int(size) and blobs.read(1) == b"\n"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as file:
+                file.write(body)
+        assert not blobs.read(1)
+    return len(entries)
+
+
+def fixtures(runtime):
+    helpers = runtime / "infra/database/tests"
+    extract_git(FIXTURE, runtime, *(f"infra/database/tests/{name}" for name in (
+        "verify-rag-v23-transition.py", "v23_transition_io.py", "v23_transition_db.py",
+    )))
+    sys.path[:0] = [str(helpers), str(runtime / "tests")]
+    return helpers, runpy.run_path(str(helpers / "verify-rag-v23-transition.py"))
 
 
 class Docker:
@@ -118,7 +150,8 @@ class Docker:
         self.env, self.name, self.cleanup = env, name, cleanup
 
     def call(self, *args, check=True):
-        return subprocess.run(self.command + list(args), env=self.env, check=check, text=True, capture_output=True, timeout=25)
+        return subprocess.run(self.command + list(args), env=self.env, check=check, text=True, capture_output=True,
+                              start_new_session=True, timeout=25)
 
     def inspect(self, kind):
         result = self.call(kind, "inspect", self.name, check=False)
@@ -139,15 +172,17 @@ class Docker:
         assert self.inspect(kind) is None, f"Docker {kind} still present"
         self.cleanup[kind] = "absent"
 
-    def start(self, stack, evidence):
+    def start(self, stack, evidence, stop):
         image = self.call("image", "inspect", IMAGE, "--format", "{{.Id}}").stdout.strip()
         label = f"rag.local.smoke={self.name}"
         for kind in ("network", "volume", "container"):
             assert self.inspect(kind) is None, f"Docker {kind} exists before run"
         stack.callback(self.remove, "network")
         self.call("network", "create", "--label", label, self.name)
+        stop()
         stack.callback(self.remove, "volume")
         self.call("volume", "create", "--label", label, self.name)
+        stop()
         stack.callback(self.remove, "container")
         cid = self.call(
             "run", "--detach", "--pull=never", "--name", self.name, "--label", label,
@@ -169,13 +204,13 @@ class Docker:
         return port
 
 
-def launch(stack, kind, fixture, env, evidence, processes, listener=None):
+def launch(stack, kind, fixture, env, evidence, processes, runtime, stop_requested, listener=None):
     config = evidence / f"{kind}-fixture.json"
     dump(config, fixture | {"http_fd": listener.fileno() if listener else None})
     with (evidence / f"{kind}.log").open("w") as log:
         proc = subprocess.Popen(
             [sys.executable, "-B", str(HERE / "rag_v23_smoke_child.py"), kind, str(config)],
-            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            cwd=runtime, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             pass_fds=(listener.fileno(),) if listener else (),
         )
 
@@ -194,6 +229,7 @@ def launch(stack, kind, fixture, env, evidence, processes, listener=None):
     processes[kind] = proc
     if listener:
         listener.close()
+    stop_requested()
     return proc
 
 
@@ -331,7 +367,7 @@ async def flow(clients, schemas, start_worker, owner, s3, bucket, evidence, acto
     })
 
 
-async def prepare(verify, db, port, system_id, ddl, evidence):
+async def prepare(verify, db, port, system_id, ddl, d1, grants, evidence):
     admin = await asyncpg.connect(db.dsn(port, "postgres"))
     try:
         assert await admin.fetchval("SELECT system_identifier::text FROM pg_control_system()") == system_id
@@ -343,8 +379,16 @@ async def prepare(verify, db, port, system_id, ddl, evidence):
         await admin.close()
     try:
         received = await db.privileges(owner)
-        await db.restrict(owner, received)
-        await owner.execute((ROOT / D1).read_text())
+        functions = received["functions"]
+        assert {row["name"] for row in functions} == db.FUNCTION_ROLES.keys() - {"purge_expired_counters"}
+        for row in functions:
+            assert row["owner"] == "postgres" and row["settings"] == ["search_path=public, pg_temp"], row
+            signature = row["signature"]
+            await owner.execute(f"REVOKE EXECUTE ON FUNCTION {signature} FROM PUBLIC, {', '.join(db.ROLES)}")
+            if roles := db.FUNCTION_ROLES[row["name"]]:
+                await owner.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO {', '.join(roles)}")
+        await owner.execute(grants)
+        await owner.execute(d1.read_text())
         applied = await db.privileges(owner)
         db.require_restricted(applied["functions"])
         await db.check_layout(owner)
@@ -386,11 +430,11 @@ def read_events(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
 
 
-async def scenario(stack, case, verify, db, config, env, evidence, processes, system_id, ddl, listeners):
+async def scenario(stack, case, verify, db, config, env, evidence, processes, system_id, ddl, listeners, runtime, termination):
     from openapi_check import SPEC
 
     port = config["ports"]["pg"]
-    owner, config["database"] = await prepare(verify, db, port, system_id, ddl, evidence)
+    owner, config["database"] = await prepare(verify, db, port, system_id, ddl, runtime / D1, GRANTS, evidence)
     s3 = boto3.client(
         "s3", endpoint_url=env["S3_ENDPOINT_URL"], aws_access_key_id=env["AWS_ACCESS_KEY_ID"],
         aws_secret_access_key=env["AWS_SECRET_ACCESS_KEY"], region_name=env["AWS_DEFAULT_REGION"],
@@ -408,16 +452,18 @@ async def scenario(stack, case, verify, db, config, env, evidence, processes, sy
         with socket.socket() as denied:
             denied.bind((HOST, 0))
             config["denied_port"] = denied.getsockname()[1]
-            probe = launch(stack, "probe", config, env, evidence, processes)
+            probe = launch(stack, "probe", config, env, evidence, processes, runtime, termination.check)
             assert await asyncio.to_thread(probe.wait, 5) == 0
             assert (evidence / "guard-probe.log").read_text().splitlines() == [
                 "socket.connect: destination outside this smoke run",
+                "socket.connect: destination outside this smoke run",
+                "socket.getaddrinfo: destination outside this smoke run",
             ]
 
         def start(kind):
             role = "rag_app" if kind == "api" else "rag_pipeline"
             return launch(stack, kind, config, env | {"DATABASE_URL": db.dsn(port, "smoke_v23", role)},
-                          evidence, processes, listeners.get(kind))
+                          evidence, processes, runtime, termination.check, listeners.get(kind))
 
         async with httpx.AsyncClient(base_url=f"http://{HOST}:{config['ports']['api']}", trust_env=False, timeout=8) as api, \
                    httpx.AsyncClient(base_url=f"http://{HOST}:{config['ports']['pipeline']}", trust_env=False, timeout=8) as pipe:
@@ -474,7 +520,7 @@ async def scenario(stack, case, verify, db, config, env, evidence, processes, sy
         await owner.close()
 
 
-def one_run(args, case, verify, db, receiver, helpers, evidence):
+def one_run(args, case, verify, db, receiver, helpers, runtime, evidence, termination):
     started = datetime.now(KST)
     evidence.mkdir()
     print(f"{case} start {started.isoformat(timespec='seconds')}", flush=True)
@@ -488,10 +534,11 @@ def one_run(args, case, verify, db, receiver, helpers, evidence):
         try:
             with ExitStack() as stack:
                 ddl = verify["input_sql"](args.v23_sql, "v23", scratch)
-                stack.callback(stop_pg_if_needed, args, scratch, clean)
-                pg, system_id = stack.enter_context(verify["postgres"](args, scratch, clean))
+                pg, system_id = stack.enter_context(postgres(args, scratch, clean, termination.check))
                 ports["pg"] = pg
-                ports["rustfs"] = docker.start(stack, evidence)
+                termination.check()
+                ports["rustfs"] = docker.start(stack, evidence, termination.check)
+                termination.check()
                 model, _, events = stack.enter_context(receiver(lambda _: [1.0] + [0.0] * 1023,
                                                                evidence / "network-violations.log"))
                 ports["model"] = model
@@ -503,7 +550,7 @@ def one_run(args, case, verify, db, receiver, helpers, evidence):
                     ports[kind] = listener.getsockname()[1]
                     listeners[kind] = listener
                 env = clean | {
-                    "PYTHONPATH": os.pathsep.join(map(str, (helpers, ROOT / "apps"))),
+                    "PYTHONPATH": os.pathsep.join(map(str, (helpers, runtime / "apps"))),
                     "AWS_ACCESS_KEY_ID": clean["RUSTFS_ACCESS_KEY"], "AWS_SECRET_ACCESS_KEY": clean["RUSTFS_SECRET_KEY"],
                     "S3_ENDPOINT_URL": f"http://{HOST}:{ports['rustfs']}", "RAW_BUCKET": name,
                     "EMBED_BASE_URL": f"http://{HOST}:{model}/v1", "LLM_BASE_URL": f"http://{HOST}:{model}/v1",
@@ -512,8 +559,8 @@ def one_run(args, case, verify, db, receiver, helpers, evidence):
                 }
                 for key in ("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"):
                     del env[key]
-                asyncio.run(scenario(stack, case, verify, db, {"ports": ports, "evidence": str(evidence)},
-                                     env, evidence, processes, system_id, ddl, listeners))
+                asyncio.run(termination.run(scenario(stack, case, verify, db, {"ports": ports, "evidence": str(evidence)},
+                                                     env, evidence, processes, system_id, ddl, listeners, runtime, termination)))
                 assert "llm.warmup" in events
                 if case == "success":
                     assert {"embedding.passage", "embedding.query", "llm.answer"} <= set(events)
@@ -530,26 +577,20 @@ def one_run(args, case, verify, db, receiver, helpers, evidence):
                     if check.connect_ex((HOST, port)) != 0:
                         cleanup["closed_ports"].append(port)
             cleanup["postgres_pid_file_absent"] = not (scratch / "pg/postmaster.pid").exists()
+            cleanup["termination_signal"] = termination.signum
             dump(evidence / "cleanup.json", cleanup)
             assert cleanup["postgres_pid_file_absent"]
             assert set(cleanup["closed_ports"]) == set(ports.values())
             assert all(code is not None for code in cleanup["process_exit"].values())
             violation = evidence / "network-violations.log"
             assert not violation.exists() or not violation.stat().st_size, f"Unexpected network or mock request: {violation}"
+    termination.check()
     ended = datetime.now(KST)
     dump(evidence / "timing.json", {"start_kst": started, "end_kst": ended, "seconds": (ended - started).total_seconds()})
     print(f"{case} passed {ended.isoformat(timespec='seconds')} ({ended - started})", flush=True)
 
 
-def stop_pg_if_needed(args, scratch, env):
-    pg = scratch / "pg"
-    if (pg / "postmaster.pid").exists():
-        library = str(args.pg_library) if args.pg_library else ""
-        subprocess.run([str(args.pg_bin / "pg_ctl"), "-D", str(pg), "-m", "fast", "-w", "stop"],
-                       env=env | {"DYLD_LIBRARY_PATH": library, "LD_LIBRARY_PATH": library}, timeout=30, check=True)
-
-
-def main():
+def main(termination):
     if not __debug__:
         raise RuntimeError("Run without Python optimization so smoke assertions are enabled")
     args = cli()
@@ -559,30 +600,34 @@ def main():
     if args.pg_library:
         args.pg_library = args.pg_library.resolve(strict=True)
     args.artifacts = args.artifacts.resolve()
-    assert git("rev-parse", "HEAD:apps") == git("rev-parse", BASE + ":apps")
-    assert git("rev-parse", "HEAD:" + D1) == git("rev-parse", BASE + ":" + D1)
-    assert not git("status", "--porcelain", "--", "apps", D1), "Apps or D1 SQL differ from the pinned source"
     assert sha(args.tokenizer) == TOKENIZER_SHA, "Use the pinned KURE-v3 tokenizer without modifying it"
     args.artifacts.mkdir(mode=0o700)
-    dump(args.artifacts / "inputs.json", {
-        "execution_sha": git("rev-parse", "HEAD").decode().strip(), "apps_baseline": BASE, "fixture_sha": FIXTURE,
-        "v23_sql": str(args.v23_sql), "v23_sha256": sha(args.v23_sql), "d1_path": D1, "d1_sha256": sha(ROOT / D1),
-        "tokenizer": str(args.tokenizer), "tokenizer_sha256": TOKENIZER_SHA, "pg_bin": str(args.pg_bin), "rustfs_tag": IMAGE,
-        "synthetic_source_sha256": hashlib.sha256(SOURCE).hexdigest(),
-    })
     os.environ.clear()
     os.environ.update(PATH=os.defpath, AWS_CONFIG_FILE=os.devnull, AWS_SHARED_CREDENTIALS_FILE=os.devnull,
                       AWS_EC2_METADATA_DISABLED="true", AWS_DEFAULT_REGION="us-east-1", TZ="Asia/Seoul")
     with tempfile.TemporaryDirectory(prefix="rag-v23-pinned-fixture-") as temporary:
-        helpers = Path(temporary)
-        verify = fixtures(helpers)
+        runtime = Path(temporary)
+        file_count = extract_git(BASE, runtime, "apps", D1, "tests/openapi_check.py")
+        helpers, verify = fixtures(runtime)
+        dump(args.artifacts / "inputs.json", {
+            "execution_sha": git("rev-parse", "HEAD").decode().strip(), "apps_baseline": BASE,
+            "fixture_sha": FIXTURE, "pinned_product_files": file_count,
+            "v23_sql": str(args.v23_sql), "v23_sha256": sha(args.v23_sql), "d1_path": D1, "d1_sha256": sha(runtime / D1),
+            "tokenizer": str(args.tokenizer), "tokenizer_sha256": TOKENIZER_SHA, "pg_bin": str(args.pg_bin), "rustfs_tag": IMAGE,
+            "synthetic_source_sha256": hashlib.sha256(SOURCE).hexdigest(),
+        })
         import v23_transition_db as db
         from v23_transition_io import receiver
 
-        db.GRANTS = GRANTS
         for case in ("success", "startup-failure") if args.case == "both" else (args.case,):
-            one_run(args, case, verify, db, receiver, helpers, args.artifacts / case)
+            termination.check()
+            one_run(args, case, verify, db, receiver, helpers, runtime, args.artifacts / case, termination)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        with termination_signals() as stop:
+            main(stop)
+    except StopRequested as exc:
+        print(f"Smoke interrupted by signal {exc.args[0]}; see cleanup evidence.", file=sys.stderr)
+        raise SystemExit(128 + exc.args[0])
