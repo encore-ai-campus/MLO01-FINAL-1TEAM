@@ -17,6 +17,8 @@ UPLOADS = "/admin/v1/ingestion/uploads"
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
 CODES = {
     ("POST", "/api/v1/search/documents"): {200: [], 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/search/archive"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
+                                      413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
                                      422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},

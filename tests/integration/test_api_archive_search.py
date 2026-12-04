@@ -1,0 +1,246 @@
+"""The archive route searches version bodies under the present and historical ACLs."""
+import asyncio
+import json
+import os
+import re
+from datetime import UTC, date, datetime
+from html import unescape
+from pathlib import Path
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import asyncpg
+import pytest
+from fastapi import Request
+
+from rag_api import main
+from rag_api.adapters.rest import routes
+from rag_api.contracts.search import ArchiveSearchRequest
+from rag_api.documents.service import drain
+from rag_api.search import archive
+from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.current_version import today_kst
+from requester import headers, install
+
+PATH = "/api/v1/search/archive"
+TERM = "자료추적기록"
+FUZZY = "정밀비용배분"
+LATIN = "allocationprocess"
+FIN = headers("fin@company.com")
+HR = headers("hr@company.com")
+ADMIN = headers("admin@company.com")
+
+
+def front(body, depts="ALL_EMP", level="C", extra=""):
+    return f"---\nallowed_depts: [{depts}]\nsecurity_level: {level}\n{extra}---\n{body}"
+
+
+async def add_document(conn, key, *, published="현행 별도 규정 문장", archived=None, level="C", depts="ALL_EMP",
+                       pack="base", current=True, until=None, title=None, old_status="archived"):
+    await conn.execute(
+        "INSERT INTO document (doc_id,title,doc_type,source_tier,knowledge_pack,dept_owner,allowed_depts,security_level)"
+        " VALUES ($1,$2,'official_policy',1,$3,'HR',ARRAY[$4]::varchar[],$5)",
+        key, title or key, pack, depts, level,
+    )
+    if current:
+        vid = await conn.fetchval(
+            "INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,effective_from,effective_to)"
+            " VALUES ($1,'v2.0',$2,$3,'2024-01-01',$4) RETURNING version_id", key, published, "0" * 64, until,
+        )
+        await conn.execute("UPDATE document SET current_version_id=$1 WHERE doc_id=$2", vid, key)
+    if archived is not None:
+        await conn.execute(
+            "INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status,effective_from,effective_to)"
+            " VALUES ($1,'v1.0',$2,$3,$4,'2023-01-01','2023-12-31')", key, archived, "1" * 64, old_status,
+        )
+
+
+@pytest.fixture(scope="module")
+def archive_docs(test_dsn):
+    async def seed():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await add_document(conn, "AX-CURRENT", published=f"규정 {TERM}")  # source_origin defaults to pipeline, knowledge_pack=base
+            await add_document(conn, "AX-ARCHIVED", archived=front(f"확정 <mark>원본표식</mark> 기준은 {TERM} & 부록입니다."))
+            await add_document(conn, "AX-OUTSIDE", archived=front(TERM), pack="ecommerce")
+            await add_document(conn, "AX-BENCH", archived=front(TERM), pack="benchmark")
+            await add_document(conn, "AX-WORK", archived=front(TERM), pack="it_service")
+            await add_document(conn, "AX-EXPIRED", archived=front(TERM), until=date(2025, 1, 1))
+            await add_document(conn, "AX-NO-POINTER", archived=front(TERM), current=False)
+            await add_document(conn, "AX-ADMIN-A", archived=front(TERM, "HR", "B"), depts="HR", level="A")
+            await add_document(conn, "AX-HEADER-A", published=front(TERM, level="A"), archived=front(TERM, "HR", "A"))
+            await add_document(conn, "AX-HIDDEN-DOC", archived=front(f"{TERM} " * 5, "PUBLIC", "D"), depts="HR", level="B")
+            await add_document(conn, "AX-HIDDEN-VERSION", archived=front(f"{TERM} {TERM}", "HR", "B"))
+            await add_document(conn, "AX-PENDING", archived=front(TERM), old_status="pending_review")
+            await add_document(conn, "AX-REJECTED", archived=front(TERM), old_status="rejected")
+            await add_document(conn, "AX-HEADER-ONLY", archived=front("다른 본문", extra=f"title: {TERM}\n"))
+            await add_document(conn, "AX-TITLE-ONLY", title=TERM)
+            await add_document(conn, "AX-UNCLOSED", published=f"---\nallowed_depts: [ALL_EMP]\n{TERM}")
+            await add_document(conn, "AX-LONG", archived=front(TERM, extra="note: " + "x" * 4100 + "\n"))
+            await add_document(conn, "AX-MALFORMED", archived=f"---\nallowed_depts: [invalid\n---\n{TERM}")
+            await add_document(conn, "AX-HEADERLESS-OLD", archived=TERM)
+            await add_document(conn, "AX-FALLBACK", archived=f"---\nallowed_depts: [ALL_EMP]\n---\n{TERM}")
+            await add_document(conn, "AX-TIE-B", archived=front("동일조건기록"))
+            await add_document(conn, "AX-TIE-A", published="동일조건기록", archived=front("동일조건기록"))
+            await add_document(conn, "AX-FUZZY", archived=front(
+                "머리말 뒤 첫 장 무관한 글. " * 100 + f" <script> <p> {FUZZY}을 {LATIN}ing 처리합니다. & 기한까지 제출",
+                extra="note: " + "원천 기록 참고 자료 메모 " * 180 + "\n",
+            ))
+        finally:
+            await conn.close()
+
+    async def cleanup():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute("DELETE FROM auth_audit_log WHERE detail_json->>'doc_id' LIKE 'AX-%'")
+            await conn.execute("DELETE FROM document WHERE doc_id LIKE 'AX-%'")
+        finally:
+            await conn.close()
+
+    asyncio.run(seed())
+    yield
+    asyncio.run(cleanup())
+
+
+async def find(client, query=TERM, actor=FIN, **params):
+    response = await client.post(PATH, json={"query": query, **params}, headers=actor)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {"results", "status", "trace_id"}
+    assert body["trace_id"].startswith("arch-")
+    assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
+    for row in body["results"]:
+        assert set(row) == {"doc_id", "title", "doc_type", "doc_version", "version_status", "is_current",
+                            "effective_from", "effective_to", "snippet"}
+    return body
+
+
+def test_archive_date_edges_and_existing_document_view(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        for start in ("2023-01-01", "2023-12-31"):
+            body = await find(client, doc_id="AX-ARCHIVED", as_of_date=start)
+            hit, = body["results"]
+            assert (hit["doc_version"], hit["is_current"], hit["version_status"]) == ("v1.0", False, "archived")
+            assert f"<mark>{TERM}</mark>" in hit["snippet"]
+            assert "<mark>원본표식</mark>" not in hit["snippet"] and "&amp;" in hit["snippet"]
+        assert not (await find(client, doc_id="AX-ARCHIVED", as_of_date="2024-01-01"))["results"]
+        assert not (await find(client, doc_id="AX-ARCHIVED", as_of_date="2022-12-31"))["results"]
+        assert (await find(client, doc_id="AX-ARCHIVED"))["results"] == [hit]
+        assert not await conn.fetchval("SELECT EXISTS (SELECT FROM chunk WHERE doc_id='AX-ARCHIVED')")
+        assert not await conn.fetchval("SELECT EXISTS(SELECT FROM auth_audit_log WHERE detail_json->>'doc_id'='AX-ARCHIVED')")
+        opened = await client.get(f"/api/v1/documents/{hit['doc_id']}", params={"doc_version":hit["doc_version"]}, headers=FIN)
+        assert opened.status_code == 200 and opened.json()["doc_version"] == "v1.0", opened.text
+        await drain()
+        detail = await conn.fetchval("SELECT detail_json::text FROM auth_audit_log"
+                                     " WHERE action='doc_view' AND detail_json->>'trace_id'=$1", opened.json()["trace_id"])
+        assert json.loads(detail)["via"] == "archive"
+        active, = (await find(client, doc_id="AX-CURRENT", as_of_date="2024-01-01"))["results"]
+        assert (active["is_current"], active["version_status"], active["effective_to"]) == (True, "active", None)
+
+    api(run)
+
+
+def test_archive_applies_both_acl_filters_body_match_and_pack_before_limit(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, _):
+        shared = {"AX-ARCHIVED", "AX-CURRENT", "AX-WORK", "AX-FALLBACK"}
+        body = await find(client, query=f"  {TERM}  ", limit=4)
+        assert {row["doc_id"] for row in body["results"]} == shared
+        body = await find(client, actor=ADMIN, limit=50)
+        assert {row["doc_id"] for row in body["results"]} == shared | {"AX-HIDDEN-DOC", "AX-HIDDEN-VERSION"}
+        assert not (await find(client, actor=HR, doc_id="AX-ADMIN-A"))["results"]
+
+    api(run)
+
+
+def test_archive_ties_and_late_trigram_excerpt_share_the_database_operator(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        rows = (await find(client, query="동일조건기록"))["results"]
+        assert [(r["doc_id"], r["doc_version"]) for r in rows] == [
+            ("AX-TIE-A", "v2.0"), ("AX-TIE-A", "v1.0"), ("AX-TIE-B", "v1.0")]
+        # The generic test cluster can use LC_CTYPE=C, where pg_trgm has no Korean word characters.
+        query = FUZZY if await conn.fetchval("SELECT cardinality(show_trgm($1))", FUZZY) else LATIN
+        row, = (await find(client, query=query, doc_id="AX-FUZZY"))["results"]
+        raw_match = await conn.fetchrow(
+            "SELECT raw_markdown %> $1::text AS trgm, to_tsvector('simple', raw_markdown) @@ plainto_tsquery('simple', $1) AS fts"
+            " FROM document_version WHERE doc_id='AX-FUZZY' AND version_status='archived'", query)
+        assert (raw_match["trgm"], raw_match["fts"]) == (True, False)
+        snippet = row["snippet"]
+        matched = re.search(r"<mark>(.*?)</mark>", snippet)[1]
+        assert await conn.fetchval("SELECT $1::text %> $2::text", unescape(matched), query)
+        assert f"{FUZZY}을" in re.sub(r"</?mark>", "", snippet)
+        assert "&lt;script&gt;" in snippet and "&lt;p&gt;" in snippet and "&amp;" in snippet
+        assert "<script>" not in snippet and "<p>" not in snippet
+        if output := os.environ.get("RAG_ARCHIVE_EXPLAIN_OUT"):
+            await capture_plan(conn, query, Path(output))
+
+    api(run)
+
+
+async def capture_plan(conn, query, output):
+    await conn.execute(
+        "INSERT INTO document_version(doc_id,doc_version,raw_markdown,content_hash,version_status)"
+        " SELECT 'AX-FUZZY', 'v0.'||n, 'unrelated content '||n, repeat('1',64), 'archived'"
+        " FROM generate_series(10, 1010) AS n"
+    )
+    await conn.execute("ANALYZE document_version")
+    ctx = AuthContext(principal_type="user", user_id=UUID(int=11), status="ACTIVE", role="EMPLOYEE",
+                      active_pack="it_service", snapshot_at=datetime.now(UTC))
+    sql, args = archive.candidate_query(ArchiveSearchRequest(query=query), ctx, today_kst())
+    async with conn.transaction():
+        await conn.execute("SET LOCAL enable_seqscan = on; SET LOCAL enable_sort = on")
+        plan = json.loads(await conn.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args))
+    ctype = await conn.fetchval("SELECT datctype FROM pg_database WHERE datname=current_database()")
+    output.write_text(json.dumps({"query": query, "ctype": ctype, "plan": plan}, ensure_ascii=False, indent=2))
+
+
+def test_archive_authentication_and_validation_precede_counter_and_search(api, monkeypatch):
+    real_create = main.create_app
+    limiter, backend = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(routes, "enforce", limiter)
+    monkeypatch.setattr(archive, "search", backend)
+
+    async def fake_auth(request: Request):
+        ctx = AuthContext(principal_type="user", user_id=UUID(int=11), status="ACTIVE", role="EMPLOYEE",
+                          active_pack="it_service", snapshot_at=datetime(2026, 12, 4, tzinfo=UTC))
+        change = {
+            "anon": {"principal_type": "anonymous"}, "system": {"principal_type": "system"},
+            "pending": {"status": "PENDING"}, "revision": {"status": "REVISION_REQ"}, "rejected": {"status": "REJECTED"},
+            "no-user": {"user_id": None}, "uuid-text": {"user_id": str(ctx.user_id)}, "no-status": {"status": None},
+            "unknown-status": {"status": "UNKNOWN"}, "no-role": {"role": None}, "unknown-role": {"role": "NOPE"},
+            "active": {},
+        }[request.headers["x-archive-actor"]]
+        return ctx.model_copy(update=change)
+
+    def create_app():
+        app = real_create()
+        app.dependency_overrides[get_auth_context] = fake_auth
+        return app
+
+    monkeypatch.setattr(main, "create_app", create_app)
+
+    async def run(client, _):
+        for actor, status, code in (
+            ("anon", 401, "UNAUTHENTICATED"), ("system", 401, "UNAUTHENTICATED"),
+            ("pending", 403, "ACCOUNT_PENDING"), ("revision", 403, "ACCOUNT_PENDING"), ("rejected", 403, "ACCOUNT_REJECTED"),
+            *((actor, 503, "SERVICE_UNAVAILABLE") for actor in ("no-user", "uuid-text", "no-status", "unknown-status", "no-role", "unknown-role")),
+        ):
+            r = await client.post(PATH, json={"query": TERM}, headers={"x-archive-actor": actor})
+            assert (r.status_code, r.json()["error"]["code"]) == (status, code)
+            assert r.json()["error"]["trace_id"].startswith("arch-")
+        for change in (
+            {"query": " \t"}, {"query": TERM + "\x00"}, {"query": "가" * 201}, {"doc_id": "AX\x00"},
+            {"as_of_date": "2026-2-01"}, {"as_of_date": "2026-02-29"}, {"as_of_date": 1800000000},
+            {"as_of_date": "2026-01-01T00:00:00"}, {"limit":0}, {"limit":51}, {"limit":"1"},
+        ):
+            r = await client.post(PATH, json={"query": TERM, **change}, headers={"x-archive-actor": "active"})
+            assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
+        limiter.assert_not_awaited()
+        backend.assert_not_awaited()
+
+    api(run)

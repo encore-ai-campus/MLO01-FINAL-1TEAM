@@ -17,9 +17,10 @@ DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
 KEY_ENV = "RAG_RATE_LIMIT_KEY"
 Positive = Annotated[StrictInt, Field(gt=0)]
-Feature = Literal["search", "qa", "document", "upload"]
-FEATURES = frozenset(("search", "qa", "document", "upload"))
+Feature = Literal["search", "qa", "document", "upload", "archive"]
+FEATURES = frozenset(("search", "qa", "document", "upload", "archive"))
 PUBLIC_FEATURES = frozenset(("search", "document"))
+ARCHIVE_REQUEST_FIELDS = {"archive_limit_default", "archive_limit_max"}
 PROFILE_FEATURES = {
     "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
@@ -39,6 +40,8 @@ class RequestLimits(SettingsModel):
     search_limit_default: Positive
     search_limit_max: Positive
     search_cursor_max_chars: Positive
+    archive_limit_default: Positive | None = None
+    archive_limit_max: Positive | None = None
     qa_question_max_chars: Positive
     qa_previous_query_max_chars: Positive
     qa_doc_ids_max_items: Positive
@@ -51,6 +54,11 @@ class RequestLimits(SettingsModel):
     def check_default(self):
         if self.search_limit_default > self.search_limit_max:
             raise ValueError("search_limit_default must not exceed search_limit_max")
+        if self.model_fields_set & ARCHIVE_REQUEST_FIELDS and (
+            self.archive_limit_default is None or self.archive_limit_max is None
+            or self.archive_limit_default > self.archive_limit_max
+        ):
+            raise ValueError("archive_limit_default and archive_limit_max must be supplied together in order")
         return self
 
 
@@ -90,7 +98,9 @@ class RatePolicy(SettingsModel):
 
     @model_validator(mode="after")
     def check_policy(self):
-        if set(self.features) != FEATURES or {k: frozenset(v) for k, v in self.limits.items()} != PROFILE_FEATURES:
+        missing = set() if "archive" in self.features else {"archive"}
+        profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
+        if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
         if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.daily_reset):
             raise ValueError("daily_reset must be HH:MM")
@@ -123,6 +133,10 @@ class LimitSettings(SettingsModel):
         if self.policy_sync_timeout_ms < self.rate.timeout_ms:
             raise ValueError("policy_sync_timeout_ms must cover rate.timeout_ms")
         return self
+
+    def publication_data(self) -> dict:
+        # Keep the digest of an already-published file without the new request keys.
+        return self.model_dump(mode="json", exclude={"request": ARCHIVE_REQUEST_FIELDS - self.request.model_fields_set})
 
 
 def settings_path() -> Path:
@@ -160,8 +174,18 @@ def startup_settings() -> LimitSettings:
     return read_settings(settings_path())
 
 
+@lru_cache(maxsize=1)
+def bundled_request_limits(path: Path) -> RequestLimits:
+    return read_settings(path).request
+
+
 def request_limit(name: str) -> int:
-    return getattr(startup_settings().request, name)
+    value = getattr(startup_settings().request, name)
+    if value is None:
+        value = getattr(bundled_request_limits(DEFAULT_PATH), name)
+        if value is None:
+            raise ValueError(f"Missing bundled request limit {name}")
+    return value
 
 
 def rate_key() -> bytes | None:

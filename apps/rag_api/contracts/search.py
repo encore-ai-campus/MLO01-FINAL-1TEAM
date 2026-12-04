@@ -1,19 +1,23 @@
 """문서·용어 바로 찾기 입출력(약속서 03A 2·3·4절). 점수 원값·검색 추적은 담지 않습니다."""
+import re
 from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_validator
 
 from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
 from rag_shared.limit_settings import request_limit
 
 DocType = Literal[DOC_TYPES]  # 약속서 00 5절
+SearchQuery = Annotated[
+    PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars")),
+]
 
 
 class SearchRequest(BaseModel):
     # 한도는 공용 YAML에서 서버 시작 때 읽음
-    query: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars"))]  # 앞뒤 공백은 지우고 셈
+    query: SearchQuery
     dept_filter: list[Annotated[PgText, Field(max_length=request_limit("dept_code_max_chars"))]] = Field(
         default=[], max_length=request_limit("search_dept_filter_max_items"))  # 입력 한도(adapters.md §1)
     doc_types: list[DocType] = Field(default=[], max_length=request_limit("search_doc_types_max_items"))
@@ -66,5 +70,39 @@ class SearchResponse(BaseModel):
     notices: list[DiscoverableNotice]
     related_laws: list[RelatedLaw]  # 첫 쪽만. documents·total 과 따로
     next_cursor: str | None
+    status: Status
+    trace_id: str
+
+
+class ArchiveSearchRequest(BaseModel):
+    query: SearchQuery
+    as_of_date: date | None = None
+    doc_id: Annotated[PgText, Field(min_length=1, max_length=request_limit("doc_id_max_chars"))] | None = None
+    limit: StrictInt = Field(default=request_limit("archive_limit_default"), ge=1, le=request_limit("archive_limit_max"))
+
+    @field_validator("as_of_date", mode="before")
+    @classmethod
+    def parse_calendar_date(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError("as_of_date must be YYYY-MM-DD")
+        return date.fromisoformat(value)
+
+
+class ArchiveHit(BaseModel):
+    doc_id: str
+    title: str
+    doc_type: DocTypeOut
+    doc_version: str
+    version_status: Literal["active", "archived"]
+    is_current: bool
+    effective_from: date
+    effective_to: date | None
+    snippet: str
+
+
+class ArchiveSearchResponse(BaseModel):
+    results: list[ArchiveHit]
     status: Status
     trace_id: str

@@ -26,6 +26,7 @@ from rag_shared.limit_settings import (
 log = logging.getLogger(__name__)
 ROUTES: dict[Feature, str] = {
     "search": "/api/v1/search/documents",
+    "archive": "/api/v1/search/archive",
     "qa": "/api/v1/qa/answers",
     "document": "/api/v1/documents/{doc_id}",
     "upload": "/admin/v1/ingestion/uploads",
@@ -118,7 +119,7 @@ class RateLimiter:
         if settings.policy_sync_timeout_ms != self.policy_sync_timeout_ms:
             raise PolicyRejected("policy_sync_timeout_ms is fixed at startup")
         policy = settings.rate
-        digest = hashlib.sha256(json.dumps(settings.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(settings.publication_data(), sort_keys=True).encode()).hexdigest()
         payload = policy.model_dump_json()
         async with asyncio.timeout(self.policy_sync_timeout_ms / 1000):
             async with self.pool.acquire() as conn, conn.transaction():
@@ -170,7 +171,11 @@ class RateLimiter:
                 budget.reschedule(started + policy.timeout_ms / 1000)
                 if loop.time() >= budget.when():
                     raise TimeoutError("rate-limit budget elapsed")
-                if not policy.enabled or not policy.features[feature]:
+                if not policy.enabled:
+                    return Decision(), None
+                if feature not in policy.features:
+                    raise PolicyUnavailable("rate-limit policy has no quota for this operation")
+                if not policy.features[feature]:
                     return Decision(), None
                 self._check_key(row, True)
                 subject = identify(ctx, host)

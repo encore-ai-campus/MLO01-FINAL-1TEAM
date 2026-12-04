@@ -94,6 +94,7 @@ def test_request_limit_defaults_match_existing_contract():
         "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
         "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
+        "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
 
@@ -118,11 +119,21 @@ def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, na
 
 
 @pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
-                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"}])
+                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
+                                    {"archive_limit_default": 51}, {"archive_limit_default": None}])
 def test_invalid_request_limit_file_stops_import(tmp_path, limits):
     result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
                             capture_output=True, text=True)
     assert result.returncode == 1 and next(iter(limits)) in result.stderr
+
+
+def test_archive_request_limits_use_the_app_startup_file(tmp_path):
+    env = limits_env(tmp_path, archive_limit_default=3, archive_limit_max=5)
+    script = ("import json; from rag_api.main import app; print(json.dumps("
+              "app.openapi()['components']['schemas']['ArchiveSearchRequest']['properties']['limit']))")
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
 
 
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])

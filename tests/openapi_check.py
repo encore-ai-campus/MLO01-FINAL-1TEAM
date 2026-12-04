@@ -7,6 +7,7 @@ import re
 SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 올리지 않아 표를 여기에 그대로 둠, 바꾸면 함께
     "rag_api": {
         ("POST", "/api/v1/search/documents"),
+        ("POST", "/api/v1/search/archive"),
         ("POST", "/api/v1/qa/answers"),
         ("GET", "/api/v1/documents/{doc_id}"),
     },

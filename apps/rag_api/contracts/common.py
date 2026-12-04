@@ -27,12 +27,12 @@ class Status(BaseModel):
     reason_codes: list[ReasonCode] = []
 
 
-_PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),
-             ("/api/v1/documents", "doc"))
+_PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"),
+             ("/api/v1/search/archive", "arch"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"), ("/api/v1/documents", "doc"))
 
 
 def trace_id(request: Request) -> str:
-    """요청마다 하나. 접두사(auth-·srch-·qa-·doc-·adm-, 부서 목록도 auth-) + 무작위 값."""
+    """요청마다 하나. 경로별 접두사와 무작위 값."""
     if not hasattr(request.state, "trace_id"):
         prefix = next((p for path, p in _PREFIXES if request.url.path.startswith(path)), "req")
         request.state.trace_id = f"{prefix}-{uuid.uuid4().hex}"

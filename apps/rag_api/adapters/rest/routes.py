@@ -9,18 +9,28 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
 from rag_api.contracts.qa import QARequest, QAResponse
-from rag_api.contracts.search import SearchRequest, SearchResponse
+from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.qa import service as qa
-from rag_api.search import service as search
+from rag_api.search import archive, service as search
 from rag_shared.limit_settings import request_limit
-from rag_shared.rate_limits import enforce
+from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 
 router = APIRouter(prefix="/api/v1")
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
+
+
+async def require_archive_user(ctx: Ctx) -> AuthContext:
+    if isinstance(ctx, AuthContext):
+        if ctx.principal_type in ("anonymous", "system"):
+            raise context.unauthenticated()
+        if (ctx.principal_type == "user" and isinstance(ctx.status, str)
+                and (ctx.status != "ACTIVE" or isinstance(ctx.role, str)) and user_profile(ctx) is not None):
+            return await context.require_active(ctx)
+    raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
@@ -33,6 +43,19 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
     tid = trace_id(request)
     await enforce(request, ctx, "search", tid)
     return await search.search_documents(s.engine, s.departments, s.rules, body, ctx, tid)
+
+
+@router.post("/search/archive", summary="이전 자료 검색",
+             responses=error_responses({401: "UNAUTHENTICATED: 유효한 임직원 계정 인증이 필요함",
+                                        403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
+                                        413: None, 422: None, 429: None, 500: None,
+                                        503: "SERVICE_UNAVAILABLE: 요청자 정보·공용 호출 한도 또는 DB를 확인하지 못함"}))
+async def search_archive(body: ArchiveSearchRequest, request: Request,
+                         ctx: Annotated[AuthContext, Depends(require_archive_user)]) -> ArchiveSearchResponse:
+    tid = trace_id(request)
+    await enforce(request, ctx, "archive", tid)
+    state = request.app.state
+    return await archive.search(state.pool, body, ctx, tid, state.cfg.snippet_chars)
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
