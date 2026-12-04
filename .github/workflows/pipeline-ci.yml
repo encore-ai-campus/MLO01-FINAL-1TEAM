@@ -1,0 +1,52 @@
+name: Pipeline CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify PIPE and shared-code changes
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          git diff --name-only --no-renames "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/pipe-files"
+          if grep -Eq '^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|db/|tests/(integration/|unit/test_(ingestion|reconcile))|requirements\.txt$|\.github/workflows/pipeline-ci\.yml$)' "$RUNNER_TEMP/pipe-files"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.scope.outputs.changed == 'true'
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Verify intake, reconciliation and package boundary
+        if: steps.scope.outputs.changed == 'true'
+        run: |
+          pip install -r requirements.txt
+          pytest -q tests/unit/test_ingestion.py tests/unit/test_reconcile.py tests/unit/test_package_boundary.py
+      - name: Build image and validate Compose for both entry points
+        if: steps.scope.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          export PIPE_IMAGE=upmutok-pipe:ci
+          export PIPE_RUNTIME_ENV="$RUNNER_TEMP/pipe-runtime.env"
+          export PIPE_TOKENIZER_FILE="$RUNNER_TEMP/tokenizer.json"
+          touch "$PIPE_RUNTIME_ENV" "$PIPE_TOKENIZER_FILE"
+          docker build -f infra/pipeline/Dockerfile -t "$PIPE_IMAGE" .
+          docker compose -f infra/pipeline/compose.yml --profile worker config --quiet
+          docker run --rm --network none "$PIPE_IMAGE" python -c 'from importlib.util import find_spec; from rag_pipeline.main import app; from rag_pipeline.worker import Worker; assert find_spec("rag_api") is None; print(app.title, Worker.__name__)'

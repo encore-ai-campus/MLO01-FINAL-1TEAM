@@ -1,10 +1,16 @@
-"""개발 DB 시드가 원문(raw_markdown)을 경계 계약 5.1 모양으로 넣는지(원문 보기가 `rag_dev` 에서 되게). DB·임베딩 없이 함수만.
+"""개발 DB 시드가 원문(raw_markdown)을 경계 계약 5.1 모양으로 넣는지(원문 보기가 개발 DB 에서 되게), v2.1 입력을 맞추는지. DB·임베딩 없이 함수만.
 문서 값은 모두 시험용 합성 값."""
+import json
+
 import pytest
 import yaml
-from seed_dev_db import read_bodies, read_body, render_raw
+
+from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, graph_edges, header_row, law_header, load_concept_terms,
+                         pair_versions, render_raw)
 
 from rag_api.documents.service import header_allows, locate, split_header
+from rag_shared import tokenize
+from rag_shared.version_header import parse_source
 
 ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_type": "official_policy", "source_tier": 1,
        "knowledge_pack": "it_service", "chapter_id": "ch99", "chapter_name": "시험 장 이름", "dept_owner": "FIN",
@@ -13,44 +19,28 @@ ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_
 SOURCE = '---\ndoc_id: "T-DOC-008"\ntitle: "시험 규정"\nversion_tag: "v1.1"\nallowed_depts: ["FIN"]\n---\n\n# 제목\n\n### 제1조\n본문\n'
 
 
-def test_read_body_drops_header_normalizes_newlines_and_strips(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_bytes(SOURCE.replace("\n", "\r\n").encode())  # 정제 원문 중에는 CRLF 도 있음
-    assert read_body(path) == "# 제목\n\n### 제1조\n본문"
-    (tmp_path / "b.md").write_text("머리말 없는 글 \n", encoding="utf-8")
-    assert read_body(tmp_path / "b.md") == "머리말 없는 글"
-
-
-def test_read_bodies_follows_each_rows_relative_path(tmp_path):
-    (tmp_path / "x").mkdir()
-    (tmp_path / "x" / "new.md").write_text(SOURCE, encoding="utf-8")
-    (tmp_path / "x" / "old.md").write_text("---\ndoc_id: T-DOC-008\n---\n옛 판\n", encoding="utf-8")
-    docs = [{"relative_path": "x/new.md"}, {"relative_path": "x/old.md"}]
-    assert read_bodies(tmp_path, docs) == ["# 제목\n\n### 제1조\n본문", "옛 판"]  # 행 순서대로
-    with pytest.raises(FileNotFoundError):
-        read_bodies(tmp_path, [*docs, {"relative_path": "x/없음.md"}])
-
-
-def test_read_body_of_a_missing_file_fails_loudly(tmp_path):
-    with pytest.raises(FileNotFoundError):  # main 이 DB 에 붙기 전에 이렇게 멈춤
-        read_body(tmp_path / "없는 파일.md")
-
-
-def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_text(SOURCE, encoding="utf-8")
-    body = read_body(path)
+def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back():
+    body = parse_source(SOURCE)[1]
     raw = render_raw(ROW, body)
     meta, rest = split_header(raw)
     assert rest == body  # 뷰어가 머리말을 떼면 정제 본문 그대로
     assert list(meta) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-                          "allowed_depts", "effective_from", "source_org", "source_url", "classification_method", "confidence_score",
-                          "review_reason"]  # 5.1 의 15키·순서
+                          "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
+                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id"]  # 5.1 의 19키·순서
+    assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == ("B", [], [], None)  # 부서 둘 → B
     assert meta["title"] == "시험 규정: 작성 및 정산" and meta["allowed_depts"] == ["FIN", "HR"] and meta["effective_from"] == "2026-12-01"
     assert meta["source_org"] is None and meta["source_url"] is None and meta["review_reason"] is None
     assert len(raw) - len(rest) > 250  # 판 목록이 본문 앞부분만 읽어도 머리말이 닫히는 길이대
     # 이전 판 열람 판정이 이 머리말로 되는지
     assert header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "FIN"]) and not header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "LGL"])
+
+
+def test_render_raw_writes_level_and_rule_edge_keys_from_the_row():
+    row = {**ROW, "allowed_depts": ["ALL_EMP"], "step_prev": ["T-DOC-007"], "step_next": ["T-DOC-009"], "required_form_id": "T-FORM-1"}
+    meta = split_header(render_raw(row, "본문"))[0]
+    assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == (
+        "C", ["T-DOC-007"], ["T-DOC-009"], "T-FORM-1")
+    assert split_header(render_raw({**row, "security_level": "A"}, "본문"))[0]["security_level"] == "A"  # 머리말 값이 앞섬
 
 
 def test_render_raw_is_valid_yaml_for_awkward_values():
@@ -59,8 +49,242 @@ def test_render_raw_is_valid_yaml_for_awkward_values():
     assert yaml.safe_load(head)["title"] == 'He said "x": #1 [a]' and split_header(raw)[0]["source_org"] == "(주) 사내: 제정"
 
 
-def test_chunk_text_is_found_in_rendered_body_after_locate(tmp_path):
-    path = tmp_path / "a.md"
-    path.write_text(SOURCE, encoding="utf-8")
-    body = split_header(render_raw(ROW, read_body(path)))[1]
+def test_chunk_text_is_found_in_rendered_body_after_locate():
+    body = split_header(render_raw(ROW, parse_source(SOURCE)[1]))[1]
     assert locate(body, "본문") in body
+
+
+# --- v2.1 입력(12-01 통합 전달) 맞추기 ---
+
+
+def doc(doc_id, current, path="a.md", **kw):
+    return {"doc_id": doc_id, "current_version_id": current, "relative_path": path, **kw}
+
+
+def ver(version_id, doc_id, status="active"):
+    return {"version_id": version_id, "doc_id": doc_id, "version_status": status}
+
+
+def test_pair_versions_matches_the_old_file_row_to_the_leftover_version():
+    """IT-TST-001 모양: 문서 행 둘(현행·구버전 파일, 구버전은 current_version_id 빈 값), 버전 둘."""
+    docs = [doc("D1", "v-1"), doc("D2", "v-2new", "new.md"), doc("D2", "", "old.md")]
+    versions = [ver("v-1", "D1"), ver("v-2new", "D2"), ver("v-2old", "D2", "archived")]
+    pairs = pair_versions(docs, versions)
+    assert {k: v["relative_path"] for k, v in pairs.items()} == {"v-1": "a.md", "v-2new": "new.md", "v-2old": "old.md"}
+
+
+@pytest.mark.parametrize("docs, versions", [
+    ([doc("D1", "v-x")], [ver("v-1", "D1")]),                                            # 없는 버전을 가리킴
+    ([doc("D1", "v-1")], [ver("v-1", "D2")]),                                            # 다른 문서의 버전
+    ([doc("D1", "v-1"), doc("D1", ""), doc("D1", "")], [ver("v-1", "D1"), ver("v-2", "D1"), ver("v-3", "D1")]),  # 짝이 둘 이상
+    ([doc("D1", "v-1")], [ver("v-1", "D1"), ver("v-2", "D1")]),                          # 짝 없는 버전
+    ([doc("D1", "v-1", "a.md"), doc("D1", "v-1", "b.md")], [ver("v-1", "D1")]),           # 같은 현행 판을 가리키는 행 둘
+    ([doc("D1", "v-1", "a.md"), doc("D1", "v-2", "b.md")], [ver("v-1", "D1"), ver("v-2", "D1")]),  # 한 문서에 현행 행 둘
+    ([doc("D1", "v-1")], [ver("v-1", "D1", "archived")]),                                # 현행이 archived 판
+    ([doc("D1", "v-1")], [ver("v-1", "D1", "pending_review")]),                          # 현행이 active 아닌 다른 판
+])
+def test_pair_versions_refuses_ambiguous_or_broken_rows(docs, versions):
+    with pytest.raises(ValueError):
+        pair_versions(docs, versions)
+
+
+def test_header_row_takes_db_values_over_the_source_header():
+    """정제 원문 머리말은 장·단계·필수 양식을 주고, DB 에 넣는 값(문서 행·버전 행)이 겹치는 키를 덮음."""
+    front = {"doc_id": "D1", "title": "옛 제목", "chapter_id": "ch09", "chapter_name": "장", "step_next": ["D2"],
+             "required_form_id": "F1", "allowed_depts": ["HR"], "effective_from": "2020-01-01"}
+    d = {"doc_id": "D1", "title": "새 제목", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
+         "dept_owner": "HR", "allowed_depts": ["ALL_EMP"], "security_level": "C", "classification_method": "manual_frontmatter"}
+    v = {"effective_from": "2026-01-01", "source_org": "사내", "source_url": ""}
+    row = header_row(d, v, front)
+    assert (row["title"], row["allowed_depts"], row["security_level"], row["effective_from"]) == ("새 제목", ["ALL_EMP"], "C", "2026-01-01")
+    assert (row["chapter_id"], row["step_next"], row["required_form_id"]) == ("ch09", ["D2"], "F1")
+    meta = split_header(render_raw(row, "본문"))[0]
+    assert (meta["chapter_id"], meta["security_level"], meta["source_url"], meta["step_next"]) == ("ch09", "C", None, ["D2"])
+
+
+def test_law_header_reads_the_chapter_between_known_title_and_path():
+    lc = {"law_chunk_id": "L::v1::c001", "section_path": "제1장 > 제1조 (목적 | 정의)", "content": "본문"}
+    lc["embed_text"] = "[[법령 원문] 시험법 | ch01 정관·기획·감사 | 제1장 > 제1조 (목적 | 정의)]\n본문"
+    assert law_header(lc, "[법령 원문] 시험법") == ("ch01", "정관·기획·감사")  # 경로에 ` | ` 가 있어도
+    with pytest.raises(ValueError):
+        law_header({**lc, "content": "다른 본문"}, "[법령 원문] 시험법")
+    with pytest.raises(ValueError):
+        law_header(lc, "다른 제목")
+
+
+def test_graph_edges_from_steps_form_and_both_conflict_directions():
+    conflicts = conflict_rows([
+        {"source_doc_id": "A", "target_doc_id": "B", "clause_pair": "a3 ↔ b2", "priority_rule": "B 우선"},
+        {"source_doc_id": "B", "target_doc_id": "A", "clause_pair": "b2 ↔ a3", "priority_rule": "B 우선"}])
+    head = {"A": {"doc_id": "A", "title": "가", "version_id": "va", "allowed_depts": ["ALL_EMP"], "security_level": "C",
+                  "step_next": ["B"], "required_form_id": "F"},
+            "B": {"doc_id": "B", "title": "나", "version_id": "vb", "allowed_depts": ["HR"], "security_level": "B"}}
+    rows = graph_edges(head, conflicts)
+    assert [(r[0], r[1], r[3], r[6], r[7], r[8]) for r in rows] == [
+        ("precedes", "A", "B", "A", "va", "C"), ("requiresForm", "A", "F", "A", "va", "C"),
+        ("conflictsWith", "A", "B", "A", "va", "C"), ("conflictsWith", "B", "A", "B", "vb", "B")]
+    assert rows[2][4] == "나" and rows[1][4] == "F"  # 이름은 가리키는 문서 제목, 없는 문서면 키
+    assert yaml.safe_load(rows[3][5]) == {"clause_pair": "b2 ↔ a3", "priority_rule": "B 우선"}
+
+
+def test_blank_turns_empty_strings_into_null_only():
+    assert (blank(""), blank(None), blank("x"), blank(0), blank(False)) == (None, None, "x", 0, False)
+
+
+def test_embed_cache_reuses_vectors_across_runs(tmp_path):
+    class Client:
+        def __init__(self):
+            self.seen = []
+
+        def embed_passages(self, texts):
+            self.seen += texts
+            return [[float(len(t))] for t in texts]
+    path = tmp_path / "cache.jsonl"
+    first = Client()
+    assert EmbedCache(str(path), "m1").embed(first, ["가", "나나", "가", "가나다"], "시험") == [[1.0], [2.0], [1.0], [3.0]]
+    assert first.seen == ["가", "나나", "가나다"]  # 같은 글은 한 번만(첫 글자가 같아도 다른 글은 따로)
+    again = Client()
+    assert EmbedCache(str(path), "m1").embed(again, ["나나", "다다다"], "시험") == [[2.0], [3.0]]
+    assert again.seen == ["다다다"]  # 파일에 있는 것은 다시 계산하지 않음
+    assert EmbedCache(None, "m1").embed(Client(), ["가"], "시험") == [[1.0]]  # 캐시 없이도 됨
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[0]) == {"model": "m1"}
+
+
+def test_embed_cache_of_another_model_or_without_a_model_line_is_refused(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    EmbedCache(str(path), "m1")
+    with pytest.raises(ValueError):
+        EmbedCache(str(path), "m2")  # 옛 모델 벡터를 조용히 쓰지 않음
+    old = tmp_path / "old.jsonl"
+    old.write_text(json.dumps(["k", [1.0]]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        EmbedCache(str(old), "m1")  # 모델 줄이 없는 캐시
+
+
+# --- 입력 맞추기(Inputs) 전체 경로: IT-TST-001 모양의 합성 입력(문서 2개·행 3·판 3, 법령 조각 1) ---
+def _row(doc_id, current, path, title):
+    return {"doc_id": doc_id, "title": title, "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
+            "dept_owner": "HR", "security_level": "C", "allowed_depts": ["ALL_EMP"], "classification_method": "manual_frontmatter",
+            "is_admin_review_needed": False, "review_reason": "", "is_discoverable": False, "replaced_by_doc_id": "",
+            "sync_quarter": "2026-Q4", "last_verified_at": "", "current_version_id": current, "updated_at": "2026-12-01T06:17:35Z",
+            "relative_path": path, "chunk_count": 1}
+
+
+def _version(version_id, doc_id, tag, status, body):
+    return {"version_id": version_id, "doc_id": doc_id, "doc_version": tag, "version_status": status, "effective_from": "2026-01-01",
+            "effective_to": "", "source_org": "사내", "source_url": "", "raw_markdown": body + "\n"}
+
+
+def _source(doc_id, title, version_key, tag, chapter_name, body, step_next=()):
+    nxt = ", ".join(f'"{s}"' for s in step_next)
+    return (f'---\ndoc_id: "{doc_id}"\ntitle: "{title}"\nchapter_id: "ch01"\nchapter_name: "{chapter_name}"\n'
+            f'allowed_depts: ["ALL_EMP"]\nstep_next: [{nxt}]\n{version_key}: "{tag}"\n---\n\n{body}\n')
+
+
+def _chunk(doc_id, tag, version_id, title, content):
+    return {"chunk_id": f"{doc_id}::{tag}::c001", "doc_id": doc_id, "title": title, "chapter_id": "ch01", "chapter_name": "규정 장",
+            "section_path": "제1조", "content": content + "\n", "embed_text": f"[{title} | ch01 규정 장 | 제1조]\n{content}\n",
+            "chunk_index": "1", "version_id": version_id}
+
+
+def write_inputs(root, edit=lambda files: None):
+    """합성 입력을 root 에 씀. `edit` 이 파일 내용(dict)을 고친 뒤 씀. (rag_ready_v2 폴더, 정제 원문 뿌리, 충돌 파일)."""
+    files = {
+        "documents_v2.yaml": [_row("T-A-001", "va1", "refined_docs/a.md", "가 규정"),
+                              _row("T-B-002", "vb2", "refined_docs/b.md", "나 규정"),
+                              _row("T-B-002", "", "refined_docs/b_v0.9_archived.md", "나 규정")],
+        "document_versions_v2.yaml": [_version("va1", "T-A-001", "v1.0", "active", "가 본문"),
+                                      _version("vb2", "T-B-002", "v1.0", "active", "나 새 본문\n둘째 줄"),
+                                      _version("vb1", "T-B-002", "v0.9", "archived", "나 옛 본문")],  # 구버전이 뒤
+        "chunks_v2.yaml": [_chunk("T-A-001", "v1.0", "va1", "가 규정", "가 본문"), _chunk("T-B-002", "v1.0", "vb2", "나 규정", "나 새 본문")],
+        "ontology_concepts_v2.yaml": [{"concept_id": "CON-T-1", "canonical_term": "가나다라", "synonyms": [], "dict_version": "v9",
+                                       "status": "approved", "is_active": True},
+                                      {"concept_id": "CON-T-2", "canonical_term": "마바사아", "synonyms": [], "dict_version": "v8",
+                                       "status": "candidate", "is_active": True},
+                                      {"concept_id": "CON-T-3", "canonical_term": "자차카타", "synonyms": [], "dict_version": "v7",
+                                       "status": "approved", "is_active": False}],
+        "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법"}],
+        "law_chunk_v2_1.jsonl": [{"law_chunk_id": "LAW-T::v1.0::c001", "law_version_id": "lv1", "section_path": "제1조 (목적 | 정의)",
+                                  "content": "법 본문", "embed_text": "[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"}],
+        "conflicts": [{"source_doc_id": "T-A-001", "target_doc_id": "T-B-002", "clause_pair": "a ↔ b", "priority_rule": "b 우선"},
+                      {"source_doc_id": "T-B-002", "target_doc_id": "T-A-001", "clause_pair": "b ↔ a", "priority_rule": "b 우선"}],
+        "refined_docs/a.md": _source("T-A-001", "가 규정", "version_tag", "v1.0", "규정 장", "가 본문", ["T-B-002"]),
+        "refined_docs/b.md": _source("T-B-002", "나 규정", "doc_version", "v1.0", "규정 장", "나 새 본문\n둘째 줄"),  # 새 키, 두 줄(CRLF 가 가운데 남지 않는지)
+        "refined_docs/b_v0.9_archived.md": _source("T-B-002", "나 규정", "version_tag", "v0.9", "옛 장", "나 옛 본문"),
+    }
+    edit(files)
+    data, refined = root / "rag_ready_v2", root / "refined"
+    (data).mkdir()
+    (refined / "refined_docs").mkdir(parents=True)
+    for name, value in files.items():
+        if name.startswith("refined_docs/"):
+            (refined / name).write_text(value, encoding="utf-8", newline="\r\n" if name.endswith("b.md") else None)  # CRLF 원문도
+        elif name.endswith(".jsonl"):
+            (data / name).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in value), encoding="utf-8")
+        elif name == "conflicts":
+            (root / "conflicts.yaml").write_text(yaml.safe_dump({"conflicts": value}, allow_unicode=True), encoding="utf-8")
+        else:
+            (data / name).write_text(yaml.safe_dump(value, allow_unicode=True), encoding="utf-8")
+    return data, refined, root / "conflicts.yaml"
+
+
+def test_inputs_pick_current_rows_and_build_texts(tmp_path):
+    inp = Inputs(*write_inputs(tmp_path))
+    assert list(inp.doc_rows) == ["T-A-001", "T-B-002"] and inp.doc_rows["T-B-002"]["relative_path"] == "refined_docs/b.md"
+    assert {d: h["version_id"] for d, h in inp.head.items()} == {"T-A-001": "va1", "T-B-002": "vb2"}  # 구버전 판이 뒤에 와도 현행
+    old_meta, old_body = split_header(inp.raw["vb1"])
+    assert (old_meta["chapter_name"], old_body) == ("옛 장", "나 옛 본문")  # 구버전 판은 구버전 파일 머리말로
+    assert split_header(inp.raw["va1"])[0]["step_next"] == ["T-B-002"]
+    assert [c["content"] for c in inp.chunks] == ["가 본문", "나 새 본문"]  # DB 에 넣는 content 도 끝 줄바꿈 뗌
+    assert inp.chunk_texts == ["[가 규정 | ch01 규정 장 | 제1조]\n가 본문", "[나 규정 | ch01 규정 장 | 제1조]\n나 새 본문"]  # 끝 줄바꿈 뗌
+    assert [cid for cid, _, _ in inp.embed_text_diffs()] == ["T-A-001::v1.0::c001", "T-B-002::v1.0::c001"]  # 파일은 끝 줄바꿈이 있음
+    assert inp.law_texts == ["[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"]
+    assert [(r[0], r[1], r[3]) for r in graph_edges(inp.head, inp.conflicts)] == [
+        ("precedes", "T-A-001", "T-B-002"), ("conflictsWith", "T-A-001", "T-B-002"), ("conflictsWith", "T-B-002", "T-A-001")]
+
+
+def _set(name, i, **kw):
+    return lambda files: files[name][i].update(kw)
+
+
+def _replace(name, old, new):
+    def edit(files):
+        assert old in files[name]
+        files[name] = files[name].replace(old, new)
+    return edit
+
+
+def _add(name, *rows):
+    return lambda files: files[name].extend(rows)
+
+
+def _doc_without_current_row(files):
+    """구버전 파일 행과 그 판만 있는 문서(짝은 맞고, 현행 행이 없음)."""
+    files["documents_v2.yaml"].append(_row("T-C-003", "", "refined_docs/c.md", "다 규정"))
+    files["document_versions_v2.yaml"].append(_version("vc1", "T-C-003", "v1.0", "archived", "다 본문"))
+    files["refined_docs/c.md"] = _source("T-C-003", "다 규정", "version_tag", "v1.0", "규정 장", "다 본문")  # 다른 대조는 모두 통과
+
+
+@pytest.mark.parametrize("edit", [
+    _replace("refined_docs/a.md", "가 본문", "가 바뀐 본문"),                         # 정제 원문 본문 ≠ v2 raw_markdown
+    _replace("refined_docs/b_v0.9_archived.md", '"v0.9"', '"v0.8"'),               # 머리말 판 ≠ v2 판
+    _replace("refined_docs/a.md", '"T-A-001"', '"T-A-999"'),                       # 머리말 문서 ≠ v2 문서
+    _doc_without_current_row,                                                      # 현행 행이 없는 문서
+    _set("law_chunk_v2_1.jsonl", 0, embed_text="[[법령 원문] 시험법 | ch01 | 제1조 (목적 | 정의)]\n법 본문"),  # 장 이름 없음 → 다시 만든 입력이 다름
+    _set("chunks_v2.yaml", 0, version_id="v-없음"),                                 # 없는 판의 청크
+    _add("conflicts", {"source_doc_id": "T-A-001", "target_doc_id": "T-없음", "clause_pair": "", "priority_rule": ""}),  # 없는 문서
+], ids=["body", "header_version", "header_doc", "no_current_row", "law_text", "chunk_version", "conflict_target"])
+def test_inputs_refuse_mismatches_before_touching_the_db(tmp_path, edit):
+    with pytest.raises(ValueError):
+        Inputs(*write_inputs(tmp_path, edit))
+
+
+def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
+    monkeypatch.setattr(tokenize, "_state", tokenize._state)  # 시험 뒤 전역 사전을 되돌림
+    monkeypatch.setattr(tokenize, "_loaded_key", tokenize._loaded_key)
+    concepts = [{"canonical_term": "가나다라", "synonyms": ["가나"], "dict_version": "v9", "status": "approved", "is_active": True},
+                {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate", "is_active": True},
+                {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved", "is_active": False}]
+    assert load_concept_terms(concepts) == "v9"
+    words, _, version = tokenize._loaded_key
+    assert words == {"가나다라", "가나"} and version == "v9"
