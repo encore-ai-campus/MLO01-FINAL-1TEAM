@@ -45,8 +45,10 @@ def test_acl_predicate_shape():
     assert p.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
     assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
     admin = acl_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"], TODAY, d="x", v="y")
-    assert admin.text == (CUR.replace("d.", "x.").replace("v.", "y.") + " AND x.knowledge_pack = ANY($?::text[])")
-    assert admin.args == (TODAY, ["base"])
+    # ADMIN: A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만(14차 회신 2절 1번)
+    assert admin.text == (CUR.replace("d.", "x.").replace("v.", "y.") + " AND x.knowledge_pack = ANY($?::text[])"
+                          " AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])")
+    assert admin.args == (TODAY, ["base"], [])  # 부서 없는 ADMIN 은 A급을 못 봄
 
 
 def test_render_numbers_fragments_and_named_slots_in_order():
@@ -70,7 +72,9 @@ def test_visible_predicate_has_no_current_condition():
     p = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"])
     assert p.text == "d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
     assert p.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
-    assert visible_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"]).text == "d.knowledge_pack = ANY($?::text[])"
+    admin = visible_predicate(ctx(status="ACTIVE", role="ADMIN", dept="COMMON", extra=["HR"]), ["base"])
+    assert admin.text == "d.knowledge_pack = ANY($?::text[]) AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])"
+    assert admin.args == (["base"], ["COMMON", "HR"])
 
 
 @pytest.mark.parametrize("c", [ctx("anonymous"), ctx(status="PENDING", dept="HR"), ctx(status="REVISION_REQ", dept="HR"),

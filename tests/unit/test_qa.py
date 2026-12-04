@@ -17,7 +17,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, RetrievalResult, RetrievedChunk, Status,
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, RelatedLaw, RetrievalResult, RetrievedChunk, Status,
                                             Trace)
 from rag_api.main import create_app
 from rag_api.qa import service
@@ -297,17 +297,17 @@ def test_doc_ids_keep_only_visible_and_audit_hidden_only():
     ask(engine, pool=pool, doc_ids=["A", "B", "C", "D", "E", "B"])
     assert engine.queries[0].doc_ids == ("A", "C")  # 찾기는 볼 수 있는 고른 문서 안에서만
     uid = uuid.UUID(int=1)
-    assert pool.rows == [("ACL_DENIED", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
-                         ("ACL_DENIED", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
+    assert pool.rows == [("acl_denied", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
+                         ("acl_denied", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
 
 
 def test_audit_failure_does_not_block_answer(caplog):
     """상태를 바꾸지 않는 기록이라 감사를 못 써도 답변은 진행. 서버 로그에는 코드·trace_id·예외 이름만."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         r = ask(engine, pool=AuditPool(fail=True), doc_ids=["A", "B"])
     assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",)
-    assert [x.getMessage() for x in caplog.records] == ["감사 로그를 쓰지 못함 action=ACL_DENIED trace_id=qa-test ConnectionError"]
+    assert [(x.getMessage(), x.trace_id) for x in caplog.records] == [("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", "qa-test")]
 
 
 def test_no_audit_when_all_denied_are_not_hidden_or_none_denied():
@@ -687,7 +687,7 @@ def test_llm_failure_is_fallback_with_code(enough, caplog, code):
         r = ask(engine, llm=FakeLLM(error=code))
     assert r.result == "fallback_excerpts" and [e.doc_id for e in r.excerpts] == ["P0", "S0"]  # 근거 상위(R1, 1순위 먼저)
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE", code]}
-    assert [m.getMessage() for m in caplog.records] == [f"LLM 실패 trace_id=qa-test {code}: 가짜"]
+    assert [(m.getMessage(), m.event, m.trace_id, m.code) for m in caplog.records] == [(f"LLM 실패 {code}: LLMFailed", "qa.fallback", "qa-test", code)]
 
 
 def test_no_llm_address_is_stage1_fallback_without_graph(enough):
@@ -746,7 +746,7 @@ def test_limits_inclusive_and_fallback_shape(app, monkeypatch):
     r = post(app, QA, {"question": " " + "가" * 500 + " ", "doc_ids": ["A"] + ["x" * 64] * 9, "previous_query": "나" * 500})
     body = r.json()
     assert r.status_code == 200 and body["trace_id"].startswith("qa-")
-    assert list(body) == ["result", "excerpts", "notices", "status", "trace_id"]  # 03B 3.5 예시의 키 + notices(백엔드 결정)
+    assert list(body) == ["result", "excerpts", "notices", "related_laws", "status", "trace_id"]  # 03B 3.5 예시의 키 + notices(백엔드 결정)
     assert body["notices"] == []
     assert list(body["excerpts"][0]) == ["chunk_id", "doc_id", "title", "doc_type", "section_path", "text", "effective_from",
                                          "version_badge"]
@@ -755,7 +755,7 @@ def test_limits_inclusive_and_fallback_shape(app, monkeypatch):
 def test_insufficient_response_shape(app):
     app.state.engine = FakeEngine(result([]))
     body = post(app, QA, {"question": "맛집"}).json()
-    assert list(body) == ["result", "message", "notices", "suggested_questions", "status", "trace_id"]  # 03B 3.4
+    assert list(body) == ["result", "message", "notices", "suggested_questions", "related_laws", "status", "trace_id"]  # 03B 3.4
     assert body["result"] == "insufficient_evidence"
 
 
@@ -764,7 +764,7 @@ def test_answered_response_shape(app, monkeypatch):
     app.state.engine = pair_engine("C", "S")
     app.state.llm, app.state.ctx = FakeLLM(), user(dept="SLS")
     body = post(app, QA, {"question": "정산"}).json()
-    assert list(body) == ["result", "header", "answer", "evidence", "conflict_clauses", "notices", "status", "trace_id"]
+    assert list(body) == ["result", "header", "answer", "evidence", "conflict_clauses", "notices", "related_laws", "status", "trace_id"]
     assert body["header"] is None and list(body["answer"][0]) == ["text", "citations"]  # 03B 3.1 예시의 키
     assert list(body["evidence"][0]) == ["chunk_id", "doc_id", "title", "dept_owner", "dept_name", "section_path",
                                          "clause_label", "text", "doc_type", "source_tier", "source_badge", "version_id",
@@ -790,7 +790,7 @@ def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatc
     assert r.status_code == 200 and r.json()["result"] == "fallback_excerpts"
     assert r.json()["status"]["reason_codes"] == ["LLM_UNAVAILABLE"]
     logged = [m.getMessage() for m in caplog.records if "LLM 실패" in m.getMessage()]
-    assert len(logged) == 1 and logged[0].startswith(f"LLM 실패 trace_id={r.json()['trace_id']} LLM_UNAVAILABLE: ")
+    assert len(logged) == 1 and logged[0].startswith("LLM 실패 LLM_UNAVAILABLE: ")  # 코드와 예외 종류만(예외 글 없음)
     assert "9876" not in "\n".join(m.getMessage() for m in caplog.records)  # 코드·원인 예외 이름·trace_id 만
 
 
@@ -807,3 +807,43 @@ def test_pool_and_ip_are_required_keyword_only():
     것(pool=None)은 부르는 쪽이 명시적으로 고름."""
     params = inspect.signature(service.answer).parameters
     assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY and params[n].default is inspect.Parameter.empty for n in ("pool", "ip"))
+
+
+# --- 관련 법령(참고, 경계 계약 4.15·3.6) --------------------------------------------------------------------------
+
+LAW = RelatedLaw("LAW-API-001", "근로기준법", "v1", "제17조", "사용자는 근로계약을 체결할 때에", date(2026, 1, 1))
+LAW_OUT = {"doc_code": "LAW-API-001", "title": "근로기준법", "law_version": "v1", "section_path": "제17조",
+           "text": "사용자는 근로계약을 체결할 때에", "effective_from": date(2026, 1, 1)}
+
+
+def with_law(res):
+    return dataclasses.replace(res, related_laws=[LAW])
+
+
+@pytest.mark.parametrize("picked", [(), ("A",)])  # 고른 문서(doc_ids, 5-13)는 사내 근거만 좁힘. 법령은 그대로 붙음
+@pytest.mark.parametrize("lexemes, llm, outcome", [
+    (("정산",), FakeLLM(), "answered"), ((), FakeLLM(), "insufficient_evidence"),
+    (("정산",), None, "fallback_excerpts"), (("정산",), FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+def test_related_laws_on_every_result_and_never_in_evidence_or_prompt(lexemes, llm, outcome, picked):
+    engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
+    r = ask(engine, llm=llm, doc_ids=list(picked))
+    assert r.result == outcome and [x.model_dump() for x in r.related_laws] == [LAW_OUT]
+    assert engine.queries[0].with_laws and engine.queries[0].doc_ids == picked
+    body = r.model_dump_json(exclude={"related_laws"})
+    assert "LAW-API" not in body and "근로기준법" not in body  # 근거·발췌·인용·안내에 없음
+    assert not any(LAW.text in m["content"] or LAW.doc_code in m["content"] for call in (llm.calls if llm else []) for m in call)  # LLM 입력에 없음
+
+
+@pytest.mark.parametrize("lexemes, cosine", [((), 0.9), (("정산",), 0.1), (("정산",), 0.9)])
+def test_insufficient_judgement_does_not_depend_on_laws(lexemes, cosine):
+    res = result([chunk("A", lexemes=lexemes)], cosine=cosine)
+    assert ask(FakeEngine(res)).result == ask(FakeEngine(with_law(res))).result
+
+
+def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searched():
+    engine = FakeEngine(with_law(result([chunk("A", lexemes=())])), result([chunk("B")]))
+    r = ask(engine, previous_query="법인카드 사용")
+    assert r.result == "fallback_excerpts" and [x.doc_code for x in r.related_laws] == ["LAW-API-001"]
+    assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
+    assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
+    assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []

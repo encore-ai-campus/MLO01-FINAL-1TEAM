@@ -1,29 +1,41 @@
-"""개발 DB 적재(knowledge_engine 구현 계획 4.4). 정제본과 init.sql 로 검색 평가용 개발 DB 를 채웁니다.
+"""개발 DB 적재(knowledge_engine 구현 계획 4.4, 12-01 통합 전달 반영 계획 2단계). 통합 전달 v2.1 데이터로 검색 평가용 개발 DB 를 채웁니다.
 
 개발·평가용입니다. 파이프라인의 시드 들여오기 도구(경계 계약 5.2)를 대신하지 않습니다.
-- 정제본 `documents.yaml`(버전마다 한 행)·`chunks.yaml`·`chunks_archived.yaml` 을 그대로 넣습니다.
-  is_discoverable·ontology_graph_meta 도 정제본 값을 씁니다(운영에서는 관리 화면·파이프라인 컴파일이 씀).
-- tsv 는 `shared.tokenize.tsv_source`(사전은 init.sql 온톨로지), 임베딩은 OpenAI 호환 런타임(Ollama 등)의 KURE-v3 입니다.
-- init.sql v1.11 에 BM25 DDL 이 없어 계약 2.6 의 DDL(`shared.db.BM25_DDL`)을 더 돌립니다.
-- 원문(raw_markdown)은 정제 원문(documents.yaml 의 `relative_path`, rag_ready 의 부모 폴더 기준)의 본문에 경계 계약 5.1 모양의 버전 머리말을 붙여 넣습니다
-  (원문 보기·이전 버전 열람 판정이 읽음). 개념 태그(concept_ids)는 빈 배열로 둡니다.
-- Ollama /v1 은 truncate 를 넘기지 않아 num_ctx 를 넘는 입력은 조용히 잘릴 수 있습니다. 그래서 넣기 전에 KURE-v3 토크나이저로 길이를 세고,
-  EMBED_MAX_TOKENS 를 넘는 조각 수를 경고로 남깁니다(경계 계약 3.4).
+- 입력은 `rag_ready_v2/`(문서·버전·청크·사전·법령)와 `dictionary/conflicts.yaml` 입니다. 옛 `rag_ready/` 는 쓰지 않습니다(README_폴더구조_v2.1 2절).
+- 문서·버전·청크는 v2 파일 값을 그대로 넣습니다(버전 ID·청크 ID 포함). 문서 행은 문서마다 하나: `current_version_id` 가 있는 행
+  (IT-TST-001 처럼 구버전 행이 따로 있으면 그 행은 그 버전의 머리말에만 씀).
+- 원문(raw_markdown)은 정제 원문(`relative_path`, RAG_REFINED_ROOT 기준)의 머리말과 v2 값으로 경계 계약 5.1 버전 머리말을 만들어 본문 앞에 붙입니다
+  (원문 보기·이전 버전 열람 판정이 읽음). 정제 원문 본문이 v2 버전의 raw_markdown 과 같은지, 머리말 버전이 v2 버전과 같은지 확인합니다.
+- 협업 그래프: 문서마다 현행 판 머리말의 단계·필수 양식으로 규칙 엣지(`rule_edges`, 경계 계약 4.9), conflicts.yaml 로 `conflictsWith` 를 넣습니다.
+- 사전: init.sql 의 시드 개념을 지우고 `ontology_concepts_v2.yaml` 을 넣습니다. tsv 는 그 사전을 Kiwi 에 올린 뒤 `rag_shared.tokenize.tsv_source` 로 자릅니다.
+- 법령: `law_reference`·`law_chunk` 에만 넣습니다(경계 계약 4.15). 임베딩 입력은 사내 조각과 같은 3.2 형식이고, 장은 정제 스크립트가 정한 값
+  (파일 `embed_text` 의 머리)을 씁니다. 만든 입력이 파일 `embed_text` 와 글자까지 같은지 확인합니다.
+- 청크의 `embed_text` 는 우리 입력 형식(3.2)과 비교만 하고, 다른 건수·예를 출력합니다. 임베딩은 우리 형식으로 계산합니다.
+- 임베딩은 OpenAI 호환 런타임(Ollama 등)의 KURE-v3 입니다. Ollama /v1 은 truncate 를 넘기지 않아 num_ctx 를 넘는 입력은 조용히 잘릴 수 있어,
+  KURE-v3 토크나이저로 길이를 세고 EMBED_MAX_TOKENS 를 넘는 조각 수를 경고로 남깁니다(경계 계약 3.4).
 
 환경 변수
-- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_dev). 같은 서버의 postgres DB 로 붙어 만듭니다
+- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다
 - RAG_INIT_SQL: init.sql 경로
-- RAG_DATA_DIR: 정제본 rag_ready 폴더(documents.yaml 등이 있는 곳)
+- RAG_DATA_DIR: `rag_ready_v2` 폴더
+- RAG_CONFLICTS: 충돌 쌍 파일(기본 RAG_DATA_DIR/../dictionary/conflicts.yaml)
+- RAG_REFINED_ROOT: 정제 원문 뿌리(documents_v2.yaml 의 relative_path `refined_docs/…` 가 이 아래에 있음)
+- EMBED_CACHE: 임베딩 캐시 파일(JSONL, 선택). 첫 줄 `{"model": EMBED_MODEL}`, 그 뒤 입력 글의 SHA-256 → 벡터. 다시 돌릴 때
+  이미 계산한 것을 씀. 모델이 다른 캐시면 멈춤
 - EMBED_TOKENIZER_PATH: KURE-v3 tokenizer.json 경로(필수. 없으면 DB 에 붙기 전에 멈춤)
 - EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
-사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset]   (--reset: 같은 이름의 DB 를 지우고 다시 만듦)
+사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset] [--check]
+  --reset: 같은 이름의 DB 를 지우고 다시 만듦. --check: 입력만 읽고 맞춰 본 뒤 끝냄(DB·임베딩 없음)
 """
 import asyncio
+import hashlib
+import json
 import os
 import sys
 import time
-from datetime import date
+from collections import defaultdict
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,38 +44,233 @@ import yaml
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.db import BM25_DDL
+from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_shared.tokenize import current_dict_version, tsv_source
-from rag_shared.version_header import FRONTMATTER, render_header
+from rag_shared.rule_edges import rule_edges
+from rag_shared.source_check import security_level
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tsv_source
+from rag_shared.version_header import parse_source, render_header
 
 BATCH = 32          # 계약 3.4 파이프라인 묶음
-EMBED_TIMEOUT_S = 30  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름)
+EMBED_TIMEOUT_S = 60  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름). 법령 긴 조각 묶음이 30초를 넘을 때가 있음
 
 
 def load_yaml(path: Path) -> list[dict]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def read_body(path: Path) -> str:
-    """정제 원문 파일의 본문. 경계 계약 5.2 처럼 텍스트 모드(줄바꿈 LF)로 읽고 머리말을 떼고 앞뒤 공백을 자름."""
-    text = path.read_text(encoding="utf-8")
-    m = FRONTMATTER.match(text)
-    return (m[2] if m else text).strip()
+def load_jsonl(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
-def read_bodies(root: Path, docs: list[dict]) -> list[str]:
-    """판마다 documents.yaml 의 relative_path(root 기준)로 정제 원문 본문을 읽음. 없는 파일이 있으면 FileNotFoundError."""
-    return [read_body(root / d["relative_path"]) for d in docs]
+def blank(v):
+    """v2 파일의 빈 문자열 → NULL."""
+    return None if v in ("", None) else v
+
+
+def day(v):
+    return date.fromisoformat(v) if v else None
+
+
+def stamp(v):
+    return datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
 
 
 def render_raw(row: dict, body: str) -> str:
-    """`document_versions.raw_markdown`: 5.1 모양 머리말 + 본문. 머리말 값은 documents.yaml 의 그 버전 행(이전 판은 그 판의 allowed_depts).
-    개발용이라 신뢰도·검수 사유는 고정값(수동 머리말 1.0, 없음)."""
+    """`document_versions.raw_markdown`: 5.1 모양 머리말 + 본문. 개발용이라 신뢰도·검수 사유는 고정값(수동 머리말 1.0, 없음)."""
     meta = {**row, "source_org": row.get("source_org") or None, "source_url": row.get("source_url") or None, "review_reason": None,
-            "confidence_score": 1.0 if row["classification_method"] == "manual_frontmatter" else None}
+            "confidence_score": 1.0 if row["classification_method"] == "manual_frontmatter" else None,
+            "security_level": security_level(row), "step_prev": row.get("step_prev") or [], "step_next": row.get("step_next") or [],
+            "required_form_id": row.get("required_form_id") or None}  # 규칙 엣지 입력도 머리말에(5.1, 4.9)
     return render_header(meta) + body
+
+
+def pair_versions(docs: list[dict], versions: list[dict]) -> dict[str, dict]:
+    """version_id → 그 버전의 문서 행. `current_version_id` 가 가리키는 행이 먼저, 남은 행(구버전 파일)은 같은 문서의 남은 버전과
+    하나씩 짝지음. 현행 행은 문서마다 하나이고 그 문서의 active 판을 가리켜야 함. 짝이 하나로 정해지지 않으면 ValueError."""
+    by_id = {v["version_id"]: v for v in versions}
+    pairs, current_docs = {}, set()
+    for d in docs:
+        if d["current_version_id"]:
+            v = by_id.get(d["current_version_id"])
+            if v is None or v["doc_id"] != d["doc_id"]:
+                raise ValueError(f"{d['doc_id']}: current_version_id {d['current_version_id']} 가 그 문서의 버전이 아님")
+            if v["version_status"] != "active":
+                raise ValueError(f"{d['doc_id']}: current_version_id 가 {v['version_status']} 판을 가리킴")
+            if d["doc_id"] in current_docs or v["version_id"] in pairs:
+                raise ValueError(f"{d['doc_id']}: 현행 행이 둘 이상")
+            current_docs.add(d["doc_id"])
+            pairs[v["version_id"]] = d
+    left_rows, left_versions = defaultdict(list), defaultdict(list)
+    for d in docs:
+        if not d["current_version_id"]:
+            left_rows[d["doc_id"]].append(d)
+    for v in versions:
+        if v["version_id"] not in pairs:
+            left_versions[v["doc_id"]].append(v)
+    for doc_id in left_rows.keys() | left_versions.keys():
+        rows, vers = left_rows[doc_id], left_versions[doc_id]
+        if len(rows) != 1 or len(vers) != 1:
+            raise ValueError(f"{doc_id}: 구버전 행 {len(rows)}개와 남은 버전 {len(vers)}개를 짝지을 수 없음")
+        pairs[vers[0]["version_id"]] = rows[0]
+    return pairs
+
+
+def header_row(doc: dict, version: dict, front: dict) -> dict:
+    """5.1 머리말 값: 정제 원문 머리말(장·단계·필수 양식) 위에 v2 문서 행·버전 행 값을 얹음(DB 에 넣는 값과 같게)."""
+    return {**front, **{k: doc[k] for k in ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "dept_owner",
+                                            "allowed_depts", "security_level", "classification_method")},
+            **{k: version[k] for k in ("effective_from", "source_org", "source_url")}}
+
+
+def law_header(lc: dict, title: str) -> tuple[str, str]:
+    """법령 조각 파일 `embed_text` 의 머리 `[제목 | 장 아이디 장 이름 | 경로]` 에서 장(정제 스크립트가 정한 값)을 꺼냄.
+    제목·경로는 알므로 그 사이만 잘라 읽음(제목·경로에 ` | ` 가 있어도 됨)."""
+    head = f"[{title} | "
+    tail = f" | {lc['section_path']}]\n{lc['content']}"
+    text = lc["embed_text"]
+    if not (text.startswith(head) and text.endswith(tail)):
+        raise ValueError(f"{lc['law_chunk_id']}: embed_text 머리가 [제목 | 장 | 경로] 모양이 아님")
+    chapter_id, _, chapter_name = text[len(head):len(text) - len(tail)].partition(" ")
+    return chapter_id, chapter_name
+
+
+def conflict_rows(conflicts: list[dict]) -> dict[str, list[tuple]]:
+    """출처 문서 → [(대상 문서, 조건)]. 파일은 양방향을 다 적음(대칭, 경계 계약 4.9)."""
+    out = defaultdict(list)
+    for c in conflicts:
+        out[c["source_doc_id"]].append((c["target_doc_id"], {"clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]}))
+    return out
+
+
+EDGE_SQL = (
+    "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, condition_json,"
+    " source_doc_id, evidence_version_id, security_level, allowed_depts, source_type, status)"
+    " VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, 'rule', 'approved')")
+
+
+def graph_edges(head: dict[str, dict], conflicts: dict[str, list[tuple]]) -> list[tuple]:
+    """문서(현행 판 머리말 값) → knowledge_assertion 행. 출처 문서의 보안 등급·허용 부서를 엣지에 넣음(경계 계약 4.9).
+    `head` 는 doc_id → 현행 판 머리말 값(+ version_id). 이름은 가리키는 문서의 제목(없는 문서면 키), 128자까지."""
+    name = lambda key: (head[key]["title"] if key in head else key)[:128]  # noqa: E731
+    rows = []
+    for d in head.values():
+        acl = (d["version_id"], security_level(d), d["allowed_depts"])
+        edges = [*((e, {}) for e in rule_edges(d)),
+                 *((("conflictsWith", d["doc_id"], target), cond) for target, cond in conflicts.get(d["doc_id"], []))]
+        for (rel, sub, obj), cond in edges:
+            rows.append((rel, sub, name(sub), obj, name(obj), json.dumps(cond, ensure_ascii=False), d["doc_id"], *acl))
+    return rows
+
+
+class Inputs:
+    """파일을 읽고 서로 맞춰 봄. 어긋나면 ValueError 로 DB 에 붙기 전에 멈춤."""
+
+    def __init__(self, data: Path, refined_root: Path, conflicts_path: Path):
+        self.docs = load_yaml(data / "documents_v2.yaml")
+        self.versions = load_yaml(data / "document_versions_v2.yaml")
+        self.chunks = load_yaml(data / "chunks_v2.yaml")
+        self.concepts = load_yaml(data / "ontology_concepts_v2.yaml")
+        self.laws = load_jsonl(data / "law_reference_v2_1.jsonl")
+        self.law_chunks = load_jsonl(data / "law_chunk_v2_1.jsonl")
+        self.conflicts = conflict_rows(load_yaml(conflicts_path)["conflicts"])
+
+        pairs = pair_versions(self.docs, self.versions)
+        self.raw, self.head = {}, {}
+        problems = []
+        for v in self.versions:
+            d = pairs[v["version_id"]]
+            # 텍스트 모드라 CRLF 도 LF 로 읽음(5.2). 옛 머리말 키 version_tag 는 parse_source 가 doc_version 으로 바꿈
+            front, body = parse_source((refined_root / d["relative_path"]).read_text(encoding="utf-8"))
+            if body != v["raw_markdown"].strip():
+                problems.append(f"{v['version_id']}: 정제 원문 본문이 v2 raw_markdown 과 다름")
+            if (front.get("doc_id"), str(front.get("doc_version"))) != (v["doc_id"], v["doc_version"]):
+                problems.append(f"{v['version_id']}: 머리말 {front.get('doc_id')} {front.get('doc_version')} ≠ v2 {v['doc_id']} {v['doc_version']}")
+            row = header_row(d, v, front)
+            self.raw[v["version_id"]] = render_raw(row, body)
+            if d["current_version_id"] == v["version_id"]:
+                self.head[v["doc_id"]] = {**row, "version_id": v["version_id"]}
+        self.doc_rows = {d["doc_id"]: d for d in self.docs if d["current_version_id"]}
+        if missing := {d["doc_id"] for d in self.docs} - self.doc_rows.keys():
+            problems.append(f"현행 버전이 없는 문서: {sorted(missing)}")
+        version_ids = {v["version_id"] for v in self.versions}
+        problems += [f"{c['chunk_id']}: 버전 {c['version_id']} 없음" for c in self.chunks if c["version_id"] not in version_ids]
+        if unknown := {t for src in self.conflicts.values() for t, _ in src} - self.doc_rows.keys():
+            problems.append(f"충돌 쌍의 없는 문서: {sorted(unknown)}")
+
+        self.law_titles = {law["law_version_id"]: law["title"] for law in self.laws}
+        self.law_texts = []
+        for lc in self.law_chunks:
+            title = self.law_titles[lc["law_version_id"]]
+            text = embed_text(title, *law_header(lc, title), lc["section_path"], lc["content"])
+            if text != lc["embed_text"]:
+                problems.append(f"{lc['law_chunk_id']}: 만든 입력이 파일 embed_text 와 다름")
+            self.law_texts.append(text)
+        if problems:
+            raise ValueError(f"입력 맞춤 실패 {len(problems)}건: {problems[:5]}")
+        for c in self.chunks:
+            c["content"] = c["content"].rstrip("\n")  # 끝 줄바꿈은 뗌(계약 5.3). 저장·tsv·임베딩 입력이 같은 글
+        self.chunk_texts = [embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"], c["content"])
+                            for c in self.chunks]
+
+    def embed_text_diffs(self) -> list[tuple[str, str, str]]:
+        """청크 파일 embed_text 와 우리 입력(3.2)이 다른 것: (chunk_id, 파일, 우리)."""
+        return [(c["chunk_id"], c["embed_text"], t) for c, t in zip(self.chunks, self.chunk_texts) if c["embed_text"] != t]
+
+
+def first_diff(a: str, b: str, width: int = 40) -> str:
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return f"@{i}: 파일 {a[max(0, i - 10):i + width]!r} / 우리 {b[max(0, i - 10):i + width]!r}"
+
+
+class EmbedCache:
+    """입력 글의 SHA-256 → 벡터(JSONL 한 줄에 하나). 몇 시간 걸리는 법령 임베딩을 중간에 멈춰도 다시 계산하지 않게.
+    첫 줄은 `{"model": 모델}` 이고, 다른 모델의 캐시면 ValueError(옛 모델 벡터를 조용히 쓰지 않게)."""
+
+    def __init__(self, path: str | None, model: str):
+        self.path, self.vectors = (Path(path) if path else None), {}
+        if not self.path:
+            return
+        if not self.path.exists():
+            self.path.write_text(json.dumps({"model": model}) + "\n", encoding="utf-8")
+            return
+        head, *rows = self.path.read_text(encoding="utf-8").splitlines()
+        if (cached := json.loads(head).get("model") if head.startswith("{") else None) != model:
+            raise ValueError(f"EMBED_CACHE {self.path} 는 모델 {cached!r} 의 캐시입니다(지금 {model!r})")
+        for line in rows:
+            key, vec = json.loads(line)
+            self.vectors[key] = vec
+
+    @staticmethod
+    def key(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def embed(self, client, texts: list[str], label: str) -> list[list[float]]:
+        keys = [self.key(t) for t in texts]
+        todo = list(dict.fromkeys(k for k in keys if k not in self.vectors))
+        by_key = {k: t for k, t in zip(keys, texts)}
+        t0, done = time.monotonic(), 0
+        out = self.path.open("a", encoding="utf-8") if self.path else None
+        try:
+            for i in range(0, len(todo), BATCH):
+                batch = todo[i:i + BATCH]
+                for k, v in zip(batch, client.embed_passages([by_key[k] for k in batch])):
+                    self.vectors[k] = v
+                    if out:
+                        out.write(json.dumps([k, v]) + "\n")
+                done += len(batch)
+                if out:
+                    out.flush()
+                if done % (BATCH * 20) == 0 or done == len(todo):
+                    rate = done / (time.monotonic() - t0)
+                    print(f"  {label} 임베딩 {done}/{len(todo)} ({rate:.1f}건/초, 남은 {(len(todo) - done) / rate / 60:.0f}분)", flush=True)
+        finally:
+            if out:
+                out.close()
+        print(f"  {label}: {len(texts)}건 중 새로 계산 {len(todo)}건, {time.monotonic() - t0:.0f}초", flush=True)
+        return [self.vectors[k] for k in keys]
 
 
 async def create_db(dsn: str, reset: bool) -> None:
@@ -80,74 +287,121 @@ async def create_db(dsn: str, reset: bool) -> None:
         await admin.close()
 
 
-async def main(reset: bool) -> None:
+def load_concept_terms(concepts: list[dict]) -> str:
+    """tsv 를 자르기 전에 v2 사전을 Kiwi 에 올림. 서버(settings/ontology.py)처럼 승인·켜진 개념만, 판은 그 개념들의 dict_version."""
+    live = [c for c in concepts if c["status"] == "approved" and c["is_active"]]
+    version = ",".join(sorted({c["dict_version"] for c in live}))
+    load_dictionary([ConceptTerm(c["canonical_term"], tuple(c["synonyms"])) for c in live], version)
+    return version
+
+
+async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str) -> None:
+    async with conn.transaction():
+        await conn.execute("DELETE FROM ontology_concept")  # init.sql 시드 사전을 v2 사전으로 바꿈
+        await conn.executemany(
+            # 현행 포인터도 여기서 넣음(FK 없음). 나중에 UPDATE 하면 BEFORE UPDATE 트리거가 updated_at 을 NOW() 로 덮음
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
+            " classification_method, is_admin_review_needed, review_reason, is_discoverable, replaced_by_doc_id, sync_quarter,"
+            " last_verified_at, current_version_id, updated_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+            [(d["doc_id"], d["title"], d["doc_type"], d["source_tier"], d["knowledge_pack"], d["dept_owner"], d["allowed_depts"],
+              d["security_level"], d["classification_method"], d["is_admin_review_needed"], blank(d["review_reason"]),
+              d["is_discoverable"], blank(d["replaced_by_doc_id"]), d["sync_quarter"], stamp(d["last_verified_at"]),
+              d["current_version_id"], stamp(d["updated_at"])) for d in inp.doc_rows.values()])
+        await conn.executemany(
+            "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, uploaded_by, snapshot_uri,"
+            " raw_markdown, pii_masked_count, chunk_archive_uri, content_hash, version_status, effective_from, effective_to,"
+            " source_org, source_url, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+            [(v["version_id"], v["doc_id"], v["doc_version"], v["sync_quarter"], v["source_origin"], blank(v["uploaded_by"]),
+              blank(v["snapshot_uri"]), inp.raw[v["version_id"]], v["pii_masked_count"], blank(v["chunk_archive_uri"]),
+              v["content_hash"], v["version_status"], day(v["effective_from"]), day(v["effective_to"]), blank(v["source_org"]),
+              blank(v["source_url"]), stamp(v["created_at"])) for v in inp.versions])
+        await conn.executemany(
+            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+            " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
+            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
+              tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
+             for c, v in zip(inp.chunks, chunk_vecs)])
+        # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
+        await conn.executemany(
+            "INSERT INTO ontology_concept (concept_id, dict_version, schema_version, canonical_term, synonyms, term_type, dept_owner,"
+            " related_doc_ids, description, knowledge_pack, source_type, source_doc_id, security_level, allowed_depts, status, is_active)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+            [(c["concept_id"], c["dict_version"], c["schema_version"], c["canonical_term"], c["synonyms"], c["term_type"],
+              blank(c["dept_owner"]), c["related_doc_ids"], c["description"], c["knowledge_pack"], c["source_type"],
+              blank(c["source_doc_id"]), c["security_level"], c["allowed_depts"], c["status"], c["is_active"]) for c in inp.concepts])
+        await conn.executemany("UPDATE ontology_concept SET parent_concept_id = $1 WHERE concept_id = $2",
+                               [(c["parent_concept_id"], c["concept_id"]) for c in inp.concepts if c["parent_concept_id"]])
+        await conn.executemany(EDGE_SQL, graph_edges(inp.head, inp.conflicts))
+        # 법령: 사내 document·chunk 와 따로(4.15)
+        await conn.executemany(
+            "INSERT INTO law_reference (law_version_id, doc_code, law_version, title, category, source_org, promulgated_date,"
+            " effective_from, effective_to, source_type, raw_uri, content_markdown, status, collected_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            [(r["law_version_id"], r["doc_code"], r["law_version"], r["title"], r["category"], blank(r["source_org"]),
+              day(r["promulgated_date"]), day(r["effective_from"]), day(r["effective_to"]), r["source_type"], blank(r["raw_uri"]),
+              r["content_markdown"], r["status"], stamp(r["collected_at"])) for r in inp.laws])
+        await conn.executemany(
+            "INSERT INTO law_chunk (law_chunk_id, law_version_id, doc_code, chunk_index, section_path, content, tsv, embedding)"
+            " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)",
+            [(lc["law_chunk_id"], lc["law_version_id"], lc["doc_code"], int(lc["chunk_index"]), lc["section_path"], lc["content"],
+              tsv_source(inp.law_titles[lc["law_version_id"]], lc["section_path"], lc["content"]), str(v))
+             for lc, v in zip(inp.law_chunks, law_vecs)])
+
+
+COUNT_SQL = """
+SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM document_version) AS versions,
+       (SELECT count(*) FROM chunk) AS chunks,
+       (SELECT count(*) FROM chunk c JOIN document d ON d.current_version_id = c.version_id) AS current_chunks,
+       (SELECT count(*) FROM ontology_concept) AS concepts,
+       (SELECT count(*) FROM knowledge_assertion WHERE is_active) AS assertions,
+       (SELECT count(*) FROM law_reference) AS laws, (SELECT count(*) FROM law_chunk) AS law_chunks
+"""
+
+
+async def main(reset: bool, check_only: bool) -> None:
     cfg = Config.from_env()
     data = Path(os.environ["RAG_DATA_DIR"])
-    docs = load_yaml(data / "documents.yaml")
-    # 판마다 documents.yaml 의 relative_path(rag_ready 의 부모 기준)로 원문을 읽음. 없으면 DB 에 붙기 전에 FileNotFoundError 로 멈춤
-    bodies = read_bodies(data.parent, docs)
-    chunks = load_yaml(data / "chunks.yaml") + load_yaml(data / "chunks_archived.yaml")
-    tok = load_tokenizer(cfg.embed_tokenizer_path)  # 없으면 DB 에 붙기 전에 FileNotFoundError
     t0 = time.monotonic()
+    inp = Inputs(data, Path(os.environ["RAG_REFINED_ROOT"]),
+                 Path(os.environ.get("RAG_CONFLICTS") or data.parent / "dictionary" / "conflicts.yaml"))
+    diffs = inp.embed_text_diffs()
+    print(f"입력: 문서 {len(inp.doc_rows)}·버전 {len(inp.versions)}·청크 {len(inp.chunks)}·개념 {len(inp.concepts)}·"
+          f"법령 {len(inp.laws)}·법령 조각 {len(inp.law_chunks)}, 맞춤 {time.monotonic() - t0:.1f}초")
+    print(f"청크 embed_text 와 우리 입력(3.2)이 다른 것: {len(diffs)}건")
+    for chunk_id, theirs, ours in diffs[:5]:
+        print(f"  {chunk_id} {first_diff(theirs, ours)}")
+    if check_only:
+        return
 
+    tok = load_tokenizer(cfg.embed_tokenizer_path)  # 없으면 DB 에 붙기 전에 FileNotFoundError
+    client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key,
+                                   tokenizer=tok, max_tokens=cfg.embed_max_tokens)
+    cache = EmbedCache(os.environ.get("EMBED_CACHE"), cfg.embed_model)
+    t1 = time.monotonic()
+    chunk_vecs = cache.embed(client, inp.chunk_texts, "사내 조각")
+    t2 = time.monotonic()
+    law_vecs = cache.embed(client, inp.law_texts, "법령 조각")
+    t3 = time.monotonic()
+
+    dict_version = load_concept_terms(inp.concepts)
     await create_db(cfg.database_url, reset)
     conn = await asyncpg.connect(cfg.database_url)
     try:
         await conn.execute(Path(os.environ["RAG_INIT_SQL"]).read_text(encoding="utf-8"))
-        await conn.execute(BM25_DDL)
-        await ontology.reload_if_changed(conn)  # tsv 를 init.sql 온톨로지 사전으로 자름
-
-        # 임베딩: 정제본 embed_text 와 같은 shared.embed_text(끝 줄바꿈은 뗌, 계약 5.3)
-        client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key,
-                                       tokenizer=tok, max_tokens=cfg.embed_max_tokens)
-        texts = [embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"],
-                            c["content"].rstrip("\n")) for c in chunks]
-        t1 = time.monotonic()
-        vectors = [v for i in range(0, len(texts), BATCH) for v in client.embed_passages(texts[i:i + BATCH])]
-        embed_s = time.monotonic() - t1
-
-        async with conn.transaction():
-            head = {}  # 문서 행은 현행 버전(없으면 첫 행)의 머리말로
-            for d in sorted(docs, key=lambda d: d["version_status"] != "active"):
-                head.setdefault(d["doc_id"], d)
-            await conn.executemany(
-                "INSERT INTO documents (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts,"
-                " classification_method, needs_admin_review, is_discoverable, sync_quarter, ontology_graph_meta)"
-                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)",
-                [(d["doc_id"], d["title"], d["doc_type"], d["source_tier"], d["knowledge_pack"], d["dept_owner"],
-                  d["allowed_depts"], d["classification_method"], d["needs_admin_review"], d["is_discoverable"],
-                  d["sync_quarter"], d["ontology_graph_meta"] or "{}") for d in head.values()])
-            version_ids = {}
-            for d, body in zip(docs, bodies):
-                version_ids[(d["doc_id"], d["version_tag"])] = await conn.fetchval(
-                    "INSERT INTO document_versions (doc_id, version_tag, sync_quarter, raw_markdown, content_hash,"
-                    " version_status, effective_from, effective_to, source_org, source_url)"
-                    " VALUES ($1, $2, $3, $10, $4, $5, $6, $7, $8, $9) RETURNING version_id",
-                    d["doc_id"], d["version_tag"], d["sync_quarter"], d["content_hash"], d["version_status"],
-                    date.fromisoformat(d["effective_from"]),
-                    date.fromisoformat(d["effective_to"]) if d["effective_to"] else None,
-                    d["source_org"] or None, d["source_url"] or None, render_raw(d, body))
-            dict_version = current_dict_version()
-            await conn.executemany(
-                "INSERT INTO chunks (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
-                " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-                [(c["chunk_id"], c["doc_id"], version_ids[(c["doc_id"], c["version_tag"])],
-                  int(c["chunk_id"].rsplit("::c", 1)[1]), c["section_path"], c["content"].rstrip("\n"),
-                  tsv_source(c["title"], c["section_path"], c["content"].rstrip("\n")), str(v), dict_version)
-                 for c, v in zip(chunks, vectors)])
-            await conn.executemany(
-                "UPDATE documents SET current_version_id = $1 WHERE doc_id = $2",
-                [(version_ids[(d["doc_id"], d["version_tag"])], d["doc_id"]) for d in docs if d["version_status"] == "active"])
-
-        counts = await conn.fetchrow(
-            "SELECT (SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM document_versions) AS versions,"
-            " (SELECT count(*) FROM chunks) AS chunks,"
-            " (SELECT count(*) FROM chunks c JOIN documents d ON d.current_version_id = c.version_id) AS current_chunks")
+        await insert_all(conn, inp, chunk_vecs, law_vecs, dict_version)
+        t4 = time.monotonic()
+        loaded = tokenize._loaded_key  # tsv 를 자른 사전(용어 집합·판)
+        ontology._current = None
+        await ontology.reload_if_changed(conn)  # 서버가 DB 에서 올리는 사전이 같은 용어·판이어야 함
+        assert tokenize._loaded_key == loaded, "서버가 올린 사전이 tsv 를 자른 사전과 다름"
+        counts = dict(await conn.fetchrow(COUNT_SQL))
     finally:
         await conn.close()
-    print(dict(counts), f"임베딩 {embed_s:.1f}초({len(texts) / embed_s:.1f}건/초), 전체 {time.monotonic() - t0:.1f}초",
-          f"사전 {dict_version}")
+    print(counts, f"사전 {dict_version}")
+    print(f"임베딩 사내 {t2 - t1:.0f}초·법령 {t3 - t2:.0f}초, 넣기 {t4 - t3:.0f}초, 전체 {time.monotonic() - t0:.0f}초")
 
 
 if __name__ == "__main__":
-    asyncio.run(main("--reset" in sys.argv[1:]))
+    args = sys.argv[1:]
+    asyncio.run(main("--reset" in args, "--check" in args))
