@@ -38,7 +38,7 @@ def classify(paths):
             selected.add("web_ci")
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))
-        if path.startswith(("infra/app/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
+        if path.startswith(("infra/app/", "infra/rehearsal/fixtures/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
             selected.add("app_ci")
         if path.startswith(("tests/", "scripts/", "apps/pipeline/", "apps/rag_pipeline/", ".github/scripts/")) or path in {
             "pytest.ini", ".github/workflows/rag-ci.yml",

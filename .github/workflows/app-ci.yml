@@ -66,6 +66,9 @@ jobs:
         run: test "$SCOPE_RESULT" = success
 
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Build API image
         run: |
@@ -79,5 +82,11 @@ jobs:
       - name: Verify pull deployment safety
         run: python3 -m unittest discover -s infra/app/tests -v
 
-      - name: Rehearse with disposable PostgreSQL and RAG containers
-        run: bash infra/app/tests/rehearse-deploy.sh
+      - name: Rehearse the existing v1.12 consumer
+        run: bash infra/app/tests/rehearse-deploy.sh v1.12
+
+      - name: Rehearse the v2.2 release candidate
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tokenizer.json" \
+            https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/tokenizer.json
+          EMBED_TOKENIZER_PATH="$RUNNER_TEMP/tokenizer.json" bash infra/app/tests/rehearse-deploy.sh v2.2
