@@ -22,10 +22,17 @@ templates = Jinja2Templates(directory=UI_ROOT / "templates")
 
 def session_urls(request: Request) -> dict[str, str]:
     try:
-        return {key: str(request.app.url_path_for(name)) for key, name in
+        urls = {key: request.url_for(name).path for key, name in
                 (("login", "page"), ("me", "me"), ("logout", "logout"))}
     except NoMatchFound:
         return {}
+    for key, name in (("team_registration", "account-registration-team"),
+                      ("admin_registration", "account-registration-admin")):
+        try:
+            urls[key] = request.url_for(name).path
+        except NoMatchFound:
+            continue
+    return urls
 
 
 def render(request: Request, name: str, data: dict | None = None, status_code: int = 200):

@@ -87,6 +87,7 @@ const session = document.querySelector("#ui-session");
 if (session) {
   const accountName = document.querySelector("#ui-session-name");
   const logout = document.querySelector("#ui-session-logout");
+  const roleLinks = session.querySelectorAll("[data-session-role]");
   const notice = document.querySelector("#ui-session-notice");
   const signIn = () => window.location.replace(session.dataset.login);
 
@@ -98,6 +99,7 @@ if (session) {
       const account = await response.json();
       accountName.textContent = account.name || account.dept_code || "";
       accountName.hidden = !accountName.textContent;
+      for (const link of roleLinks) link.hidden = link.dataset.sessionRole !== account.role;
       logout.hidden = false;
       notice.textContent = "";
     } catch {
