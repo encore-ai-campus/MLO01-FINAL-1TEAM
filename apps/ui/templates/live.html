@@ -13,6 +13,12 @@
       {% if session_urls %}
       <div id="ui-session" class="session" data-login="{{ session_urls.login }}"
            data-me="{{ session_urls.me }}" data-logout="{{ session_urls.logout }}">
+        {% if session_urls.team_registration %}
+        <a class="nav-link" href="{{ session_urls.team_registration }}" data-session-role="dept_manager" hidden>1차 등록</a>
+        {% endif %}
+        {% if session_urls.admin_registration %}
+        <a class="nav-link" href="{{ session_urls.admin_registration }}" data-session-role="admin" hidden>2차 승인</a>
+        {% endif %}
         <span class="dept" id="ui-session-name" hidden></span>
         <button class="btn" type="button" id="ui-session-logout" hidden>로그아웃</button>
         <span id="ui-session-notice" role="status"></span>
