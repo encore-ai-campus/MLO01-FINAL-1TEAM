@@ -77,6 +77,13 @@ def create_app() -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=64 * 1024)  # 업로드 라우트만 더 큼
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
+
+    @app.get("/healthz", include_in_schema=False)
+    async def health() -> dict[str, str]:
+        # The server only starts accepting HTTP after the existing startup
+        # checks for DB, tokenizer and the versioned object bucket.
+        return {"status": "ok"}
+
     return app
 
 
