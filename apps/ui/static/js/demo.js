@@ -650,7 +650,7 @@ const sourceCards = (() => {
       event.preventDefault();
       const enteredEmail = loginEmail.value.trim().toLowerCase();
       const email = enteredEmail === "demo@example.com" ? "employee@example.com" : enteredEmail;
-      if (event.currentTarget.elements.password.value !== "demo-password") {
+      if (get("#demo-login-password").value !== "demo-password") {
         firstLoginAccount = undefined;
         firstLoginNotice.hidden = true;
         note("#auth-notice","비밀번호를 확인해 주세요.");

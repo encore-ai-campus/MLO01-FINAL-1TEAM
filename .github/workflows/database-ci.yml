@@ -5,30 +5,50 @@ on:
     branches:
       - main
       - dev
-    paths:
-      - 'infra/database/**'
-      - 'db/init.sql'
-      - 'db/legacy/init-v1.12.sql'
-      - '.github/workflows/database-ci.yml'
-
   push:
     branches:
       - dev
       - 'infra/**'
-    paths:
-      - 'infra/database/**'
-      - 'db/init.sql'
-      - 'db/legacy/init-v1.12.sql'
-      - '.github/workflows/database-ci.yml'
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Classify database inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      database: ${{ steps.scope.outputs.database }}
+      migrations: ${{ steps.plan.outputs.has_migrations }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine database scope
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
+      - name: Validate migration history and release contracts
+        if: steps.scope.outputs.database == 'true'
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          if [[ "$BASE" =~ ^0+$ ]]; then BASE=$(git merge-base origin/dev "$HEAD"); fi
+          python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD"
+
   validate:
     name: Validate Database Configuration
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
 
     steps:
       - name: Checkout repository
@@ -61,6 +81,8 @@ jobs:
     name: Rehearse backup, restore and v2.1 shadow deployment
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     steps:
       - uses: actions/checkout@v5
       - name: Rehearse against the pinned DB container
@@ -69,10 +91,26 @@ jobs:
         if: failure()
         run: sudo find /opt/database -name 'apply.log' -exec tail -n 15 {} +
 
+  migrations:
+    name: Rehearse versioned DB migrations
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rehearse versioned migrations in disposable PostgreSQL
+        run: bash infra/database/tests/rehearse-versioned.sh
+
   backend:
     name: v2.1 integration PR #${{ matrix.backend.pr }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -106,3 +144,23 @@ jobs:
           if [[ "${{ matrix.backend.pr }}" == 72 ]]; then
             PYTHONPATH="$PWD/apps:$PWD/tests" python "$GITHUB_WORKSPACE/infra/database/tests/verify-backend-service-logins.py"
           fi
+
+  required:
+    name: Verify versioned DB migrations
+    if: ${{ always() }}
+    needs: [changes, validate, rehearse, migrations, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report required database check
+        env:
+          SCOPE: ${{ needs.changes.outputs.database }}
+          CLASSIFICATION: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          test "$CLASSIFICATION" = success
+          case "$SCOPE" in
+            false) echo 'No database inputs changed';;
+            true) for result in $RESULTS; do test "$result" = success || exit 1; done;;
+            *) exit 1;;
+          esac

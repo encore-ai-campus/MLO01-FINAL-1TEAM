@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from rag_api.adapters.rest import ui
@@ -123,3 +124,26 @@ def test_search_displays_external_case_when_it_is_the_only_match(monkeypatch):
     assert "외부 출장 사례" in response.text and "외부 참고 사례 · 사내 규정 아님" in response.text
     assert "검증 필요" in response.text and "조건에 맞는 문서가 없어요." not in response.text
     assert "/ui/documents/EXT?doc_version=v2&amp;chunk_id=c1" in response.text
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_search_fallback_notice(monkeypatch, fallback):
+    async def search(body, request, ctx):
+        return SearchResponse(
+            total=0, active_pack="test", documents=[], reference_templates=[], reference_cases=[],
+            term_cards=[], concepts=[], notices=[], next_cursor=None, status=Status(is_fallback=fallback),
+            trace_id="test",
+        )
+
+    monkeypatch.setattr(ui, "search_documents", search)
+    response = make_client().post("/ui/search", data={"query": "출장"}, headers=HTMX)
+    assert response.is_success
+    assert ("일부 검색 기능에 제한이 있어 확인 가능한 결과를 표시합니다." in response.text) == fallback
+
+
+def test_demo_login_does_not_submit_credentials_natively():
+    html = make_client().get("/ui/demo").text
+    login_form = html.split('id="login-form"', 1)[1].split("</form>", 1)[0]
+    assert login_form.startswith(' method="post">')
+    assert 'id="demo-login-password"' in login_form
+    assert 'name=' not in login_form
