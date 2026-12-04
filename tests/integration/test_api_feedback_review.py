@@ -14,17 +14,21 @@ from test_api_rate_limits import FIN, HR, KEY, http, isolated_db, role_pool, sam
 from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
+from rag_shared.current_version import KST
 from rag_shared.rate_limits import RateLimiter
 
 LIST = "/admin/v1/feedback"
 # KST has entered the next quarter while PostgreSQL retention is still in Q4.
 STAMP = datetime(2026, 12, 31, 17, tzinfo=UTC)
+GOLDEN_AT = STAMP - timedelta(minutes=17, microseconds=123456)
+RESOLUTION_NOTE = "  합성 처리 메모\n다음 줄  "
 RETAIN_FROM = datetime(2026, 1, 1, tzinfo=UTC)
 RETAIN_TO = datetime(2027, 1, 1, tzinfo=UTC)
 
 LIST_GRANTS = """
 GRANT SELECT (feedback_id, created_at, feedback_type, review_status, dept_code, query_text, comment, cited_chunk_ids,
-              cited_version_ids, resolved_by, resolved_at, is_golden_candidate, user_id) ON answer_feedback TO rag_app;
+              cited_version_ids, resolved_by, resolved_at, resolution_note, is_golden_candidate, golden_candidate_at,
+              user_id) ON answer_feedback TO rag_app;
 GRANT SELECT (user_id, name) ON user_account TO rag_app;
 GRANT SELECT (doc_id, title, dept_owner, security_level, knowledge_pack, allowed_depts, current_version_id) ON document TO rag_app;
 GRANT SELECT (version_id, doc_id, doc_version, version_status, raw_markdown, effective_to) ON document_version TO rag_app;
@@ -34,6 +38,8 @@ SELECT relid::regclass::text AS relation, isleaf,
        has_table_privilege('rag_app', relid, 'SELECT') AS table_select,
        has_any_column_privilege('rag_app', relid, 'SELECT') AS any_select,
        has_column_privilege('rag_app', relid, 'feedback_id', 'SELECT') AS id_select,
+       has_column_privilege('rag_app', relid, 'resolution_note', 'SELECT') AS note_select,
+       has_column_privilege('rag_app', relid, 'golden_candidate_at', 'SELECT') AS candidate_at_select,
        has_column_privilege('rag_app', relid, 'answer_snapshot', 'SELECT') AS answer_select,
        has_any_column_privilege('rag_app', relid, 'INSERT') AS any_insert
 FROM pg_partition_tree('answer_feedback') ORDER BY isleaf, relation
@@ -56,10 +62,11 @@ async def add_feedback(conn, key, chunks=(), versions=(), *, reporter=HR, dept="
     await conn.execute("""
         INSERT INTO answer_feedback(feedback_id, user_id, dept_code, knowledge_pack, query_text, answer_snapshot,
             cited_chunk_ids, cited_version_ids, feedback_type, comment, review_status, is_golden_candidate,
-            created_at, resolved_by, resolved_at, resolution_note)
-        VALUES ($1,$2,$3,$4,'synthetic question','synthetic answer',$5,$6,$7,'synthetic comment',$8,$9,$10,$11,$12,'synthetic note')
+            created_at, resolved_by, resolved_at, resolution_note, golden_candidate_at)
+        VALUES ($1,$2,$3,$4,'synthetic question','synthetic answer',$5,$6,$7,'synthetic comment',$8,$9,$10,$11,$12,$13,$14)
     """, feedback_id, reporter, dept, pack, chunks, versions, kind, status, golden, created,
-        FIN if resolved else None, STAMP if resolved else None)
+        FIN if resolved else None, STAMP if resolved else None, RESOLUTION_NOTE if resolved else None,
+        GOLDEN_AT if golden else None)
     return str(feedback_id)
 
 
@@ -71,11 +78,12 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             assert login == ["rag_app", "rag_app", db.name, db.root.port]
             received = [dict(row) for row in await owner.fetch(PARTITION_ACL)]
             assert received and all(
-                not any(row[k] for k in ("table_select", "any_select", "id_select", "answer_select", "any_insert"))
+                not any(row[k] for k in ("table_select", "any_select", "id_select", "note_select", "candidate_at_select", "answer_select", "any_insert"))
                 for row in received)
             await owner.execute(LIST_GRANTS)
             supplemented = [dict(row) for row in await owner.fetch(PARTITION_ACL)]
-            assert supplemented == [row | ({"any_select": True, "id_select": True} if not row["isleaf"] else {}) for row in received]
+            parent_select = dict.fromkeys(("any_select", "id_select", "note_select", "candidate_at_select"), True)
+            assert supplemented == [row if row["isleaf"] else row | parent_select for row in received]
             rejected_sql = {}
             for statement in (
                 "SELECT answer_snapshot FROM answer_feedback", "SELECT content FROM chunk",
@@ -117,7 +125,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             # In this migrated row the version array is sorted independently and deduplicated.
             cited_chunks = [chunk for chunk, _ in in_order] + [malformed, wrong_version]
             cited_versions = sorted({version for _, version in in_order})
-            mixed = await add_feedback(owner, 101, cited_chunks, cited_versions, resolved=True)
+            mixed = await add_feedback(owner, 101, cited_chunks, cited_versions, resolved=True, golden=True)
             bad_uuid = await add_feedback(owner, 109, [hr[0]], [fin[1]], dept="FIN")
             hr_only = await add_feedback(owner, 105, [hr[0]], [hr[1]], dept="FIN")
             old_only = await add_feedback(owner, 102, [old_fin[0]], [old_fin[1]])
@@ -186,8 +194,18 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                 assert shown["reporter"] == {"user_id": str(HR), "name": "d1-hr", "dept_code": "HR"}
                 assert shown["resolved_by"] == str(FIN) and shown["resolved_at"].endswith("+09:00")
                 assert shown["created_at"].endswith("+09:00")
+                assert shown["resolution_note"] == RESOLUTION_NOTE
+                assert shown["golden_candidate_at"] == GOLDEN_AT.astimezone(KST).isoformat()
+                assert rows[old_only]["resolution_note"] is None and rows[old_only]["golden_candidate_at"] is None
                 assert set(shown) == {"feedback_id", "created_at", "feedback_type", "review_status", "reporter",
-                                      "question", "comment", "cited", "resolved_by", "resolved_at", "is_golden_candidate"}
+                                      "question", "comment", "cited", "resolved_by", "resolved_at", "resolution_note",
+                                      "is_golden_candidate", "golden_candidate_at"}
+                item_schema = app.openapi()["components"]["schemas"]["ReviewListItem"]
+                assert {"resolution_note", "golden_candidate_at"} <= set(item_schema["required"])
+                assert item_schema["properties"]["resolution_note"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+                assert item_schema["properties"]["golden_candidate_at"]["anyOf"] == [
+                    {"type": "string", "format": "date-time"}, {"type": "null"},
+                ]
                 assert [c["chunk_id"] for c in shown["cited"]] == cited_chunks
                 expected = {fin[0]: ("RV-FIN", "feedback synthetic", "FIN"),
                             old_fin[0]: ("RV-FIN", "feedback synthetic", "FIN"),
@@ -238,6 +256,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                 Path(path).write_text(json.dumps({"login": login, "received_partition_acl": received,
                                                  "supplemented_partition_acl": supplemented, "rejections": rejected_sql,
                                                  "column_grants": LIST_GRANTS.strip(), "snapshot": snapshots,
+                                                 "nullable_list_fields": ["resolution_note", "golden_candidate_at"],
                                                  "audit_delta": 0, "counter_delta": 0}, indent=2) + "\n")
 
     asyncio.run(run())

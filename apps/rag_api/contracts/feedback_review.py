@@ -86,7 +86,9 @@ class ReviewListItem(BaseModel):
     cited: list[ReviewCitation]
     resolved_by: UUID | None
     resolved_at: datetime | None
+    resolution_note: str | None
     is_golden_candidate: bool
+    golden_candidate_at: datetime | None
 
 
 class ReviewListResponse(BaseModel):

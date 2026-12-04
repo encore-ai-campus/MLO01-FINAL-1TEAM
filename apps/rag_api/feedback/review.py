@@ -22,7 +22,7 @@ JOIN document d ON d.doc_id = lv.doc_id
 
 PAGE_SQL = """
 SELECT f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
-       f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.is_golden_candidate,
+       f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note, f.is_golden_candidate, f.golden_candidate_at,
        u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
 WHERE {where}
@@ -117,7 +117,8 @@ async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_
         cited=[cited.get((row["created_at"], row["feedback_id"], chunk_id)) or ReviewCitation(chunk_id=chunk_id)
                for chunk_id in row["cited_chunk_ids"] if chunk_id is not None],
         resolved_by=row["resolved_by"], resolved_at=row["resolved_at"].astimezone(KST) if row["resolved_at"] else None,
-        is_golden_candidate=row["is_golden_candidate"],
+        resolution_note=row["resolution_note"], is_golden_candidate=row["is_golden_candidate"],
+        golden_candidate_at=row["golden_candidate_at"].astimezone(KST) if row["golden_candidate_at"] else None,
     ) for row in page]
     next_cursor = review_cursor(filters.sort, page[-1]["created_at"], page[-1]["feedback_id"]) if len(rows) > len(page) else None
     return ReviewListResponse(feedback=feedback, next_cursor=next_cursor, trace_id=trace_id)
