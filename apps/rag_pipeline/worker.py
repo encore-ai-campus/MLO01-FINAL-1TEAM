@@ -8,8 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`).
 
-실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). 지금은 `ingest` 작업만 맡습니다
-(`delete` 는 대조 v2.2, `restore` 는 청크 복원 작업이 생길 때. 시연 뒤).
+실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 보관 버킷이 설정된 경우 `restore` 를 맡습니다.
 """
 import asyncio
 import hashlib
@@ -19,8 +18,8 @@ import os
 import re
 import socket
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -31,13 +30,17 @@ from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from rag_pipeline.config import Config
+from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
+                                           archive_uri, read_archive, watch_archives)
+from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_shared import logs
+from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_shared.processing import Previous, Processed, process_document, read_source
+from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tsv_source
@@ -53,7 +56,8 @@ CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
-WHERE j.job_status = 'pending' AND j.job_type = 'ingest' AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
+WHERE j.job_status = 'pending' AND (j.job_type = 'ingest' OR ($2 AND j.job_type = 'restore'))
+  AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
@@ -61,7 +65,8 @@ ORDER BY j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
-SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by
+SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 # 사전(경계 계약 2.6): tsv 를 자르기 전에 게시 트랜잭션 안에서 승인 · 켜진 개념을 올림(서버 settings/ontology.py 와 같은 조건)
@@ -93,6 +98,10 @@ class Claimed:
     file_hash: str | None
     uploaded_by: uuid.UUID | None
     started_at: datetime = field(default_factory=lambda: datetime.now(KST))
+    job_type: str = "ingest"
+    doc_id: str | None = None
+    target_version_id: uuid.UUID | None = None
+    restore_payload: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +193,8 @@ class Worker:
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
     hooks: dict = field(default_factory=dict)  # 시험용: "before_publish" 에 async fn(conn, job, processed)
     embed_max_tokens: int = EMBED_MAX_TOKENS
+    archive_bucket: str | None = None
+    archive_s3: Any = None
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -192,7 +203,7 @@ class Worker:
             held: list[tuple[int, str]] = []  # 잡은 세션 잠금. 이 아래에서 예외가 나면 트랜잭션을 닫은 뒤 풂(세션 잠금은 되돌림으로 풀리지 않음)
             try:
                 async with conn.transaction():
-                    row = await conn.fetchrow(CLAIM_SQL, tried)
+                    row = await conn.fetchrow(CLAIM_SQL, tried, self.archive_bucket is not None)
                     if row is None:
                         return None
                     jid, lineage = row["job_id"], row["doc_lineage_key"]
@@ -205,7 +216,9 @@ class Worker:
                                            " WHERE job_id = $1", jid, self.name)
                         r = await conn.fetchrow(JOB_SQL, jid)
                         return Claimed(jid, lineage, r["attempt_count"], r["trace_id"], r["intake_id"], r["object_uri"],
-                                       r["object_version_id"], r["file_hash"], r["uploaded_by"])
+                                       r["object_version_id"], r["file_hash"], r["uploaded_by"],
+                                       job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
+                                       restore_payload=r["restore_payload"])
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -236,7 +249,7 @@ class Worker:
 
     async def process(self, conn, job: Claimed) -> None:
         try:
-            outcome = await self._process(conn, job)
+            outcome = await self._restore(conn, job) if job.job_type == "restore" else await self._process(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
                 return await self._retry(conn, job, e.code)
@@ -251,6 +264,8 @@ class Worker:
         if outcome is not None:
             async with conn.transaction():
                 await self._finish(conn, job, *outcome)
+        elif self.archive_bucket:
+            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage)
 
     async def _process(self, conn, job: Claimed) -> tuple[str, str | None, Any] | None:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
@@ -274,13 +289,17 @@ class Worker:
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if kind == "classify":  # 자동 분류는 아직 없음(§4.5 [제안: 백엔드])
-                return "failed", "DATA:CLASSIFY_UNAVAILABLE", None
+            if kind == "classify":
+                p = await self._pending_plan(job, source, prev, departments)
+                if p.branch.kind == "failed":
+                    return "failed", " ".join(p.branch.errors), None
+                if p.branch.kind == "skip":
+                    return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            await self._embed(conn, p, vectors)
+            await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
@@ -290,6 +309,88 @@ class Worker:
             except PlanChanged:
                 continue
         raise JobError("TEMP:PLAN_CONFLICT")
+
+    async def _pending_plan(self, job, source, prev, departments) -> Processed:
+        """내부 분류 결과만 받아 기존 검증·정제·청킹을 그대로 거칩니다."""
+        classify = self.hooks.get("classify")
+        if not classify:
+            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
+        meta = await classify(job, source)
+        if meta is None:
+            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
+        if not isinstance(meta, Mapping):
+            raise JobError("DATA:CLASSIFY_INVALID")
+        confidence = meta.get("confidence_score")
+        if (meta.get("doc_id") != job.lineage or meta.get("review_reason") not in ("low_confidence", "sensitive_dept")
+                or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
+            raise JobError("DATA:CLASSIFY_INVALID")
+        plan = process_document(Source(dict(meta), source.body, True), prev, departments=departments, tok=self.tok,
+                                max_tokens=self.embed_max_tokens)
+        return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
+
+    async def _restore_state(self, conn, job, request, *, lock=False):
+        doc = await conn.fetchrow("""
+            SELECT current_version_id, security_level, allowed_depts, is_discoverable FROM document WHERE doc_id=$1
+        """ + (" FOR UPDATE" if lock else ""), job.doc_id)
+        if doc is None:
+            raise JobError("SKIP:STATE_CHANGED")
+        target = await conn.fetchrow("""
+            SELECT version_id, doc_version, version_status, pii_purged_at, chunk_archive_uri, raw_markdown, content_hash
+            FROM document_version WHERE doc_id=$1 AND version_id=$2
+        """ + (" FOR UPDATE" if lock else ""), job.doc_id, job.target_version_id)
+        if target and target["pii_purged_at"] is not None:
+            raise JobError("SKIP:PII_PURGED")
+        if not request.allows(doc, await conn.fetch(VERSIONS_SQL, job.doc_id), target, today_kst()):
+            raise JobError("SKIP:STATE_CHANGED")
+        return doc, target
+
+    async def _restore(self, conn, job: Claimed) -> None:
+        try:
+            request = RestoreRequest.parse(job)
+        except ValueError:
+            raise JobError("DATA:RESTORE_REQUEST") from None
+        _, target = await self._restore_state(conn, job, request)
+        vid = job.target_version_id
+        if not target["chunk_archive_uri"]:
+            raise JobError("DATA:ARCHIVE_MISSING")
+        if target["chunk_archive_uri"] != archive_uri(self.archive_bucket, vid):
+            raise JobError("DATA:ARCHIVE_INVALID")
+        try:
+            async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+                data = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid)
+            head, _ = split_header(target["raw_markdown"])
+            if head.get("doc_id") != job.doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+                raise ValueError("Missing version embedding metadata")
+            archived = archive_chunks(data, vid, job.doc_id, target["doc_version"])
+            chunks = tuple(
+                Chunk(c["chunk_id"], c["section_path"], c["content"],
+                      embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]))
+                for c in archived
+            )
+        except ClientError as exc:
+            code = _s3_code(exc)
+            raise JobError("DATA:ARCHIVE_MISSING" if code == "DATA:SOURCE_MISSING" else code) from None
+        except (BotoCoreError, TimeoutError):
+            raise JobError("TEMP:S3_READ") from None
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise JobError("DATA:ARCHIVE_INVALID") from None
+        if any(count_embed_tokens(self.tok, chunk.embed_text) > self.embed_max_tokens for chunk in chunks):
+            raise JobError("DATA:EMBED_TOKEN_LIMIT")
+        vectors: dict[str, list[float]] = {}
+        await self._embed(conn, chunks, vectors)
+        async with conn.transaction():
+            doc, ready = await self._restore_state(conn, job, request, lock=True)
+            if ready != target or await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chunk WHERE version_id=$1)", vid):
+                raise JobError("SKIP:STATE_CHANGED")
+            await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors)
+            if request.kind == "rollback":
+                await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
+                                   request.current_id, today_kst())
+            await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
+                               vid, request.end)
+            await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", job.doc_id, vid)
+            await self._edges(conn, head, vid, doc)
+            await self._finish(conn, job, "done", None, vid)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, job: Claimed) -> tuple[str, list[str]]:
@@ -311,9 +412,9 @@ class Worker:
         return text, order
 
     # --- ④ 임베딩 --------------------------------------------------------------------------------------------
-    async def _embed(self, conn, p: Processed, vectors: dict[str, list[float]]) -> None:
+    async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:
         """새로 계산할 조각만(재사용은 `p.reuse`), 32개씩. 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
-        todo = [c.embed_text for c in p.compute if c.embed_text not in vectors]
+        todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
         for i in range(0, len(todo), EMBED_BATCH):
             batch = todo[i:i + EMBED_BATCH]
             slot = await self._slot(conn)
@@ -337,54 +438,67 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         meta, doc_id = p.meta, p.meta["doc_id"]
+        pending = p.branch.kind == "stage_pending"
+        method = "auto_dict_rule" if pending else "manual_frontmatter"
         if planned is None:  # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
             created = await conn.fetchval(
                 "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
-                " classification_method, sync_quarter) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual_frontmatter', $9)"
+                " classification_method, sync_quarter, is_admin_review_needed, review_reason)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
                 " ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id", doc_id, meta["title"], meta["doc_type"], meta["source_tier"],
-                meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), quarter(datetime.now(KST)))
+                meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), method, quarter(datetime.now(KST)),
+                pending, meta["review_reason"] if pending else None)
             if created is None:
                 raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
-        if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
+        if not pending and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
         if await self._superseded(conn, job, order):
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
         start = date.fromisoformat(meta["effective_from"]) if meta.get("effective_from") else today  # 표준 양식 · 벤치마크는 적재일(4.4)
-        if state.current_version_id is not None:  # 개정: 이전 현행 archived, 종료일 = 새 시행일 - 1일(4.4)
+        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived, 종료일 = 새 시행일 - 1일(4.4)
             await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
                                state.current_version_id, start - timedelta(days=1))
         if state.pending_review_id is not None:  # 더 새 판이 게시됨(4.3)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
-        head = {**meta, "security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"]),  # 열람 값은 문서 값(16차 4절 #8)
-                "effective_from": start.isoformat(), "classification_method": "manual_frontmatter", "confidence_score": 1.0,
-                "review_reason": None, "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
+        head = {**meta, "security_level": security_level(meta) if pending else doc["security_level"],
+                "allowed_depts": meta["allowed_depts"] if pending else list(doc["allowed_depts"]),
+                "effective_from": start.isoformat(), "classification_method": method,
+                "confidence_score": meta["confidence_score"] if pending else 1.0,
+                "review_reason": meta["review_reason"] if pending else None,
+                "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
                 "required_form_id": meta.get("required_form_id") or None}
         await conn.execute(
             "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
             " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url)"
-            " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, 'active', $10, $11, $12, $13)",
+            " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
-            sum(p.pii_counts.values()), p.content_hash, start,
+            sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._load_dictionary(conn)
-        dict_version = current_dict_version()
-        await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding, applied_dict_version)"
-            " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
-              tsv_source(meta["title"], c.section_path, c.content), str(list(p.reuse.get(c.chunk_id) or vectors[c.embed_text])),
-              dict_version) for c in p.chunks])
+        await self._insert_chunks(conn, doc_id, vid, meta, p.chunks, vectors, p.reuse)
+        if pending:
+            await self._finish(conn, job, "done", None, vid)
+            return
         await conn.execute(
             "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5, knowledge_pack = $6,"
             " classification_method = 'manual_frontmatter', sync_quarter = $7, is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
             doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], quarter(datetime.now(KST)))
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
+
+    async def _insert_chunks(self, conn, doc_id, vid, meta, chunks, vectors, reuse=None) -> None:
+        await self._load_dictionary(conn)
+        dict_version = current_dict_version()
+        await conn.executemany(
+            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding, applied_dict_version)"
+            " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
+            [(c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
+              tsv_source(meta["title"], c.section_path, c.content), str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
+              dict_version) for c in chunks])
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
@@ -423,9 +537,9 @@ class Worker:
             code = " ".join(t for t in code.split() if CODE.fullmatch(t)) or "OPS:UNEXPECTED"
         await conn.execute(
             "INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code, error_message, version_id,"
-            " attempt_count, trace_id, started_at) VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            job.job_id, job.intake_id, job.lineage, outcome, code and code.split()[0][:64], code, vid, job.attempt_count, job.trace_id,
-            job.started_at)
+            " attempt_count, trace_id, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            job.job_id, job.job_type, job.intake_id, job.lineage, outcome, code and code.split()[0][:64], code, vid, job.attempt_count,
+            job.trace_id, job.started_at)
         await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", job.job_id)
 
     async def _retry(self, conn, job: Claimed, code: str) -> None:
@@ -491,16 +605,20 @@ async def main() -> None:
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
         recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
                                    config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
-        recovery = asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket))
+        background = [asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket))]
+        if cfg.chunk_archive_bucket:
+            background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
         stop = asyncio.Event()
         try:
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                          embed_max_tokens=cfg.embed_max_tokens).loop(cfg.database_url, stop)
+                                          embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
+                                          archive_s3=recovery_s3).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
-            recovery.cancel()
-            await asyncio.gather(recovery, return_exceptions=True)
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
             recovery_s3.close()
     finally:
         await pool.close()

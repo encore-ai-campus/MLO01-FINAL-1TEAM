@@ -76,7 +76,7 @@ SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.up
            (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
-WHERE j.job_id = $1"""
+WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
@@ -84,7 +84,7 @@ SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r
        v.doc_version, v.version_status
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
-WHERE r.job_id = $1"""
+WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
 
 
 RESERVED_SQL = """

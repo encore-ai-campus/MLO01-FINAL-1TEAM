@@ -23,8 +23,11 @@ class Config:
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
     embed_max_tokens: int = EMBED_MAX_TOKENS
+    chunk_archive_bucket: str | None = None
 
     def __post_init__(self) -> None:
+        if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
+            raise ValueError("CHUNK_ARCHIVE_BUCKET must be separate from RAW_BUCKET")
         if self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
 
@@ -37,4 +40,5 @@ class Config:
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    float(e("PIPELINE_EMBED_TIMEOUT_S", cls.embed_timeout_s)), int(e("WORKER_CONCURRENCY", cls.worker_concurrency)),
                    int(e("EMBED_SLOTS", cls.embed_slots)),
-                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)))
+                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)),
+                   chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None)
