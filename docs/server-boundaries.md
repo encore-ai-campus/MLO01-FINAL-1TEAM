@@ -1,6 +1,6 @@
 # 업무톡 7대 서버 통합 후보
 
-2026-12-04 KST GitHub 조회 기준 [dev](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/6f82f56e9fa0a67edfc6d70897956a370fba0373)는 `6f82f56e9fa0a67edfc6d70897956a370fba0373`, [main](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/397c34bd5ac0b9894214dbdbdf41a66c94027d9a)은 `397c34bd5ac0b9894214dbdbdf41a66c94027d9a`였다. 이 dev에서 `verify/web-app-boundary`와 `verify/pipe01-runtime`을 만들었다.
+2026-12-04 KST GitHub 조회 기준 [dev](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/6f82f56e9fa0a67edfc6d70897956a370fba0373)는 `6f82f56e9fa0a67edfc6d70897956a370fba0373`, [main](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/397c34bd5ac0b9894214dbdbdf41a66c94027d9a)은 `397c34bd5ac0b9894214dbdbdf41a66c94027d9a`였다. 이 dev에서 `verify/web-app-boundary`와 `verify/pipe01-runtime`을 만들고, 양쪽을 `verify/seven-server-integration`에서 결합했다.
 
 ## 현재 역할과 관측 증빙
 
@@ -14,7 +14,7 @@
 | DC01 | AD, DNS, 인증 연계 | `infra/dns/README.md`, MON DNS·LDAP 대상 | 192.168.0.161 DNS가 도메인 A 192.168.0.151 및 AD 포리스트 LDAP SRV 389 반환. MON DNS·LDAP·Windows exporter 정상 | Windows 서비스 직접 조사, LDAPS, AD 그룹 매핑·프로비저닝 필요 | 부분 완료 |
 | MON01 | Prometheus, Grafana, Alertmanager, Blackbox | 중앙 대시보드·알림·PKI 검증 | 192.168.0.156/24, 호스트명 monitor, 2 CPU, 3.3 GiB RAM, 루트 39%. 네 컨테이너, self-hosted runner, PKI timer 동작. Prometheus readiness·Grafana health 200 | 기존 수동 CD 및 대시보드 유지. WEB liveness/readiness 추가 후보 | 부분 완료 |
 
-Windows에서 도메인 주소를 고정한 HTTPS 첫 응답은 루트와 /ui/ 모두 302였다. WEB01 자체의 기본 DNS는 도메인을 찾지 못했고 기본 신뢰 저장소는 발급 CA를 신뢰하지 않았다. 공개 인증서의 발급자는 OfficeManLab Root CA, SAN은 upmutok.officemanlab.com, 만료일은 2027-11-26 UTC이며 CRL은 200이었다. 사용자 PC 전체의 배포 상태와 브라우저 최종 응답은 별도로 검증한다.
+Windows에서 도메인 주소를 고정한 HTTPS 첫 응답은 루트와 /ui/ 모두 302였다. 루트의 리디렉션을 따라가면 한 번의 이동 후 200이다. WEB01 자체의 기본 DNS는 도메인을 찾지 못했고 기본 신뢰 저장소는 발급 CA를 신뢰하지 않았다. 공개 인증서의 발급자는 OfficeManLab Root CA, SAN은 upmutok.officemanlab.com, 만료일은 2027-11-26 UTC이며 CRL은 200이었다. 사용자 PC 전체의 신뢰 배포 상태는 별도로 검증한다.
 
 ## 목표 토폴로지와 통신 정책
 
@@ -84,10 +84,11 @@ Plane에서 본인 할당 45개를 조회했다. 기존 MLO01FINAL-42 UI, -65/-7
 | 시험 | 결과 |
 |---|---|
 | WEB 화면과 HTTP 경계 | 7건 통과. 별도 TCP 리스너로 WEB과 APP을 실행하여 HTTP 연결 재사용과 실제 APP 라우터·오류 처리기를 검증했다. DB와 모델 결과는 고정 시험 데이터 사용 |
+| 독립 실행과 통합 계약 | APP 소스·공용 모듈·DB 드라이버가 없는 WEB 전용 환경에서 6건 통과. 합동 후보에서 공개 OpenAPI·패키지 경계 6건 및 WEB 7건 통과 |
 | WEB 기능·장애 | 위 시험에 공개 검색·외부 사례·Fallback·페이지 방식 폼·권한 없는 원문·인용·QA 로그인 제한·Cookie 분리/변조·헤더 무시·CSRF·타임아웃·업스트림 중단·DB 오류 응답·잘못된 JSON·8 MiB 제한 포함 |
 | APP 백엔드 회귀 | 기준 dev와 WEB 후보 각각 1,100 통과, 339 건너뜀, 동일한 3 실패. 기존 Windows 경로 구분자 2건과 감사 쓰기 종료 시험 1건 |
 | APP Pull 배포 시험 | Windows에서 독립 스모크 3건 통과. Linux 전용 fcntl을 쓰는 시나리오 2개는 Windows에서 모듈을 불러오지 못했다 |
 | PIPE 검사 | 88건 통과, 시험 DB/DDL이 필요한 44건 건너뜀. intake·worker Compose 렌더링 통과 |
 | CI 분류 및 정적 검사 | 변경 분류 7건, WEB Compose config, JavaScript 문법 검사 통과 |
-| MON 렌더링 | 기존 OfficeManLab CA 검증과 신규 WEB의 200 전용 probe 렌더링 통과. HTTP URL 등록 거부 확인 |
+| MON 렌더링 | 기존 OfficeManLab CA 검증 설정과 신규 WEB의 200 전용 probe 렌더링 통과. HTTP URL 등록 거부 확인. 실제 MON01에서 PostgreSQL exporter의 pg_up이 1임을 조회 |
 | Linux 이미지·운영 전환 | Docker Desktop 엔진이 응답하지 않아 Linux 이미지 실행, Promtool/Blackbox 실행, Nginx syntax 및 실제 롤백 리허설은 남아 있음 |

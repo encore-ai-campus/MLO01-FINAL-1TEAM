@@ -46,7 +46,7 @@ class AppContractTests(TestCase):
         api.state.engine = api.state.rules = api.state.pool = None
         result = SearchResponse(
             active_pack="fixture", documents=[], reference_templates=[], reference_cases=[],
-            term_cards=[], concepts=[], notices=[], next_cursor=None, total=0,
+            term_cards=[], concepts=[], related_laws=[], notices=[], next_cursor=None, total=0,
             status={"is_fallback": True}, trace_id="srch-fixture",
         )
         search = AsyncMock(return_value=result)
