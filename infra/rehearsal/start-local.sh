@@ -6,11 +6,13 @@ export DOCKER_HOST="unix://$r/docker.sock"
 export PATH="$r/bin:$PATH"
 unset DOCKER_CONTEXT
 [[ $(docker info --format '{{.DockerRootDir}}') == "$r/data" ]]
+database=${PHASE2_DATABASE:-rag_v21_teamdev}
+[[ $database =~ ^(rag_v21_teamdev|rag_v22_[a-z0-9_]+)$ ]]
 mkdir -p "$r/tls"
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=127.0.0.1' \
-  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$r/tls/tls.key" -out "$r/tls/tls.crt" 2>/dev/null
+  -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' -keyout "$r/tls/tls.key" -out "$r/tls/tls.crt" 2>/dev/null
 docker exec -i --user postgres upmutok-p2-db psql -XwqAt -p 25432 -U postgres \
-  -v ON_ERROR_STOP=1 -d rag_v21_teamdev <<'SQL'
+  -v ON_ERROR_STOP=1 -d "$database" <<'SQL'
 INSERT INTO user_account(login_id,name,password_hash,requested_dept_code,dept_code,status,role,approved_at)
 VALUES ('phase2employee','Fixture employee',crypt('phase2-only-password',gen_salt('bf',4)),
         'HR','HR','active','employee',now()),
@@ -32,14 +34,16 @@ web_image=${PHASE2_WEB_IMAGE:-upmutok-phase2/web:local}
 origin=https://127.0.0.1:28443
 docker run -d --name upmutok-p2-app --network host \
   -v "$r/tokenizer.json:/fixture/tokenizer.json:ro" -e EMBED_TOKENIZER_PATH=/fixture/tokenizer.json \
-  -e DATABASE_URL=postgresql://rag_app:phase2-app@127.0.0.1:25432/rag_v21_teamdev \
+  -e DATABASE_URL="postgresql://rag_app:phase2-app@127.0.0.1:25432/$database" \
   -e AUTH_MODE=local -e AUTH_PUBLIC_ORIGIN="$origin" \
   -e AUTH_HMAC_KEY=phase2-isolated-only-example-key-12345678 \
-  -e AUTH_DATABASE_URL=postgresql://rag_auth:phase2-auth@127.0.0.1:25432/rag_v21_teamdev \
+  -e AUTH_DATABASE_URL="postgresql://rag_auth:phase2-auth@127.0.0.1:25432/$database" \
+  -e AUTH_ACCOUNT_DATABASE_URL \
   -e ACTIVE_PACKS=base,it_service -e VECTOR_CHANNEL_ENABLED=false "$app_image" \
   uvicorn rag_api.main:app --host 127.0.0.1 --port 28000 --no-access-log >/dev/null
 docker run -d --name upmutok-p2-web --network host \
-  -e APP_API_ORIGIN=http://127.0.0.1:28000 -e WEB_PUBLIC_ORIGIN="$origin" \
+  -v "$r/tls/tls.crt:/fixture/tls.crt:ro" -e APP_API_CA_FILE=/fixture/tls.crt \
+  -e APP_API_ORIGIN=https://127.0.0.1:28444 -e WEB_PUBLIC_ORIGIN="$origin" \
   -e WEB_LOCAL_LOGIN_ENABLED=true "$web_image" \
   uvicorn ui.main:app --host 127.0.0.1 --port 28010 --no-access-log --no-proxy-headers >/dev/null
 docker run -d --name upmutok-p2-nginx --network host \

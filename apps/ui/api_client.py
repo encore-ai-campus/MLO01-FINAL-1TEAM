@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 from time import monotonic
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
@@ -32,9 +33,10 @@ class NoStoredCookies(CookieJar):
         return None
 
 
-def make_client(base_url: str, transport=None) -> httpx.AsyncClient:
+def make_client(base_url: str, transport=None, ca_file=None) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=base_url, transport=transport, trust_env=False,
+        verify=ssl.create_default_context(cafile=ca_file) if ca_file else True,
         follow_redirects=False, cookies=NoStoredCookies(),
         timeout=httpx.Timeout(90.0, connect=3.0, pool=3.0),
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
@@ -47,18 +49,20 @@ def invalid_response():
 
 async def call(request: Request, method: str, path: str, *, deadline=95, **kwargs) -> dict:
     headers = {"Accept": "application/json", "X-Request-ID": request.state.request_id}
-    authorization = request.headers.get("Authorization", "")
-    if authorization.startswith("Bearer "):
-        headers["Authorization"] = authorization
-    session = request.cookies.get(SESSION_COOKIE)
-    if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
-        headers["Cookie"] = f"{SESSION_COOKIE}={session}"
+    api = request.app.state.api
+    if api.base_url.scheme == "https":
+        authorization = request.headers.get("Authorization", "")
+        if authorization.startswith("Bearer "):
+            headers["Authorization"] = authorization
+        session = request.cookies.get(SESSION_COOKIE)
+        if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
+            headers["Cookie"] = f"{SESSION_COOKIE}={session}"
 
     status = None
     trace = None
     started = monotonic()
     try:
-        async with asyncio.timeout(deadline), request.app.state.api.stream(
+        async with asyncio.timeout(deadline), api.stream(
             method, path, headers=headers, **kwargs,
         ) as response:
             status = response.status_code

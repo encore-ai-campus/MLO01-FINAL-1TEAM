@@ -20,7 +20,7 @@ def error(request, status, code, message, **extra):
 
 class UiTests(unittest.TestCase):
     def open_ui(self, handle, *, demo=False):
-        app = create_app(api_origin="http://app.test", public_origin=ORIGIN, demo_enabled=demo,
+        app = create_app(api_origin="https://app.test", public_origin=ORIGIN, demo_enabled=demo,
                          transport=httpx.MockTransport(handle))
         return TestClient(app, base_url=ORIGIN)
 

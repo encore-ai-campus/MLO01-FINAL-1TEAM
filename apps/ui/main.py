@@ -77,7 +77,10 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @asynccontextmanager
     async def lifespan(app):
         upstream = configured_origin(api_origin or os.environ["APP_API_ORIGIN"])
-        async with make_client(upstream, transport) as client:
+        ca_file = os.environ.get("APP_API_CA_FILE")
+        if (app.state.local_login_enabled or ca_file) and urlsplit(upstream).scheme != "https":
+            raise ValueError("LOCAL login and private CA settings require an HTTPS APP origin")
+        async with make_client(upstream, transport, ca_file) as client:
             app.state.api = client
             yield
 
