@@ -1,9 +1,11 @@
 """통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
+import asyncio
 import base64
 import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
 import boto3
@@ -185,6 +187,38 @@ def test_effective_to_is_written_into_an_existing_header(app):
 def test_unknown_header_key_is_a_warning(app):
     res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\n---\n#"), stored=[])
     assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:owner_note"]
+
+
+def test_persisted_warning_codes_exclude_uploaded_key_text():
+    from rag_pipeline.ingestion import persisted_warning_codes
+
+    assert persisted_warning_codes([
+        "WARN:UNKNOWN_KEY:person@example.test",
+        "WARN:PII_IN_HEADER:title:phone_number",
+        "raw uploaded text",
+    ]) == ["WARN:UNKNOWN_KEY:unrecognized", "WARN:PII_IN_HEADER:title:phone_number"]
+
+
+@pytest.mark.parametrize("has_warnings", [False, True])
+def test_intake_insert_retains_warning_codes_when_column_exists(monkeypatch, has_warnings):
+    conn = MagicMock()
+    conn.fetchval = AsyncMock(return_value=has_warnings)
+    conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    monkeypatch.setattr(ingestion.audit, "record", AsyncMock())
+    job = Job(str(uuid.uuid4()), str(uuid.uuid4()), "IT-FIN-008", None, None, None, str(uuid.uuid4()),
+              warnings=["WARN:UNKNOWN_KEY:person@example.test"])
+
+    asyncio.run(ingestion.PgIntake(pool)._record(job, "official_policy", {}, None))
+
+    query, *args = conn.execute.await_args_list[0].args
+    assert ("$10::text[]" in query) is has_warnings
+    if has_warnings:
+        assert args[-1] == ["WARN:UNKNOWN_KEY:unrecognized"]
+    else:
+        assert len(args) == 9
+    assert "person@example.test" not in repr(conn.execute.await_args_list)
 
 
 def test_new_version_of_an_existing_document(app):

@@ -223,11 +223,23 @@ class PgIntake:
 
     async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
+            stores_warnings = await conn.fetchval("""
+                SELECT EXISTS (
+                    SELECT FROM pg_catalog.pg_attribute
+                    WHERE attrelid = pg_catalog.to_regclass('public.document_intake')
+                      AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped
+                )
+            """)
+            args = (uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type,
+                    job.object_uri, job.object_version, job.sha256, uuid.UUID(job.uploader), job.trace_id)
+            warning_column, warning_value = "", ""
+            if stores_warnings:
+                warning_column, warning_value = ", warnings", ", $10::text[]"
+                args += (persisted_warning_codes(job.warnings),)
             await conn.execute(
                 "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
-                " object_version_id, file_hash, uploaded_by, trace_id) VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9)",
-                uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, uuid.UUID(job.uploader), job.trace_id)
+                f" object_version_id, file_hash, uploaded_by, trace_id{warning_column})"
+                f" VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9{warning_value})", *args)
             done = await conn.execute("UPDATE pipeline_job SET job_status = 'pending', intake_id = $2"
                                       " WHERE job_id = $1 AND job_status = 'reserved'", uuid.UUID(job.job_id), uuid.UUID(job.intake_id))
             if done != "UPDATE 1":  # 대조가 이미 포기함(10분 넘게 걸림). 되돌리고 500
@@ -336,6 +348,18 @@ def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
             if n:
                 (block if kind in HEADER_PII_BLOCK else warn).append(f"PII_IN_HEADER:{key}:{kind}")
     return [f"DATA:{c}" for c in block], [f"WARN:{c}" for c in warn]
+
+
+def persisted_warning_codes(warnings: list[str]) -> list[str]:
+    """Keep machine-generated warning codes without retaining uploaded field names."""
+    result = []
+    for warning in warnings:
+        if warning.startswith("WARN:UNKNOWN_KEY:"):
+            # The key comes from uploaded text and can itself contain PII.
+            result.append("WARN:UNKNOWN_KEY:unrecognized")
+        elif re.fullmatch(r"WARN:PII_IN_HEADER:[a-z_]+:[a-z_]+", warning):
+            result.append(warning)
+    return result
 
 
 async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str) -> tuple[str | None, str]:
