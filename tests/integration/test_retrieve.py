@@ -11,6 +11,7 @@ from rag_api.knowledge_engine import channels, term_stats
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
+from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.tokenize import tokenize_ko
 
@@ -133,7 +134,7 @@ def test_tsv_roundtrip(with_pool):
             SELECT count(*) AS n,
                    count(*) FILTER (WHERE to_tsvector('simple', tsv_to_text(tsv)) <> tsv) AS mismatch,
                    count(*) FILTER (WHERE tsv_to_text(tsv) = '') AS no_position
-            FROM chunks""")
+            FROM chunk""")
 
     r = with_pool(run)
     assert r["n"] == sum(len(v["chunks"]) for d in DOCS for v in d["versions"])  # 2.5 예문(T-EX) 포함
@@ -146,7 +147,7 @@ def test_halfvec_text_argument(with_pool):
     text = chunk_embed_text(doc, "제1조", doc["versions"][0]["chunks"][0])
 
     async def run(pool):
-        dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunks WHERE chunk_id = 'T-ALL::v1.0::c001'",
+        dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunk WHERE chunk_id = 'T-ALL::v1.0::c001'",
                                    str(fake_vec(text)))
         ctx = REQUESTERS["system"]
         top = await channels.vector(pool, acl_predicate(ctx, active_packs(ctx, False), TODAY), fake_vec(text), 1)
@@ -171,13 +172,29 @@ def test_embedding_failure_degrades_to_keyword(with_pool):
 def test_dictionary_loaded_from_db(test_dsn):
     # init.sql 시드 사전(계약서 사전검토)이 DB 에서 올라와 띄어쓰기 든 용어를 붙임
     assert tokenize_ko("계약서 사전검토 요청") == ["계약서사전검토", "요청"]
+    # 개념은 concept_id 순(확장 개념 수 상한이 앞에서 몇 개를 남길지 이 순서로 정함)
+    ids = [c.concept_id for c in ontology.current().concepts]
+    assert len(ids) > 5 and ids == sorted(ids)
 
 
 # --- 3단계: 협업 그래프·그래프 채널·존재 공개 안내·검색 통계 ---
 ACTIVE_DOCS = {d["doc_id"] for d in DOCS for v in d["versions"] if v.get("current") and v["status"] == "active"}
-NOT_CURRENT_PUBLIC = {"T-RETIRED", "T-PENDING", "T-BADPTR"}  # PUBLIC·base 인데 현행 아님: 볼 수 있어 그래프에 is_active=false 로 남음
-GRAPHS = {d["doc_id"]: d["graph"] for d in DOCS if "graph" in d}
+# 협업 그래프는 픽스처 edges(출처 문서별 knowledge_assertion)에서 만들어짐. 출처 문서가 볼 수 있는 현행 문서인 명제만 따라감
+TITLE = {d["doc_id"]: d["title"] for d in DOCS}
 OWNER = {d["doc_id"]: d["dept_owner"] for d in DOCS}  # 준비 데이터의 소관 부서(구현과 따로 적은 표)
+PUBLIC_WHO = ("anonymous", "pending", "revision", "rejected")
+SEES_FIN = ("fin_hr", "admin")  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
+# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·검수 대기(T-PENDING)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
+# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서는 빠짐
+PUB_NEXT = {"public": [("T-REV", True), ("T-RETIRED", False)],  # T-ALL 은 못 보지만 T-REV 가 출처인 T-ALL→T-REV 로 이어짐
+            "emp": [("T-ALL", True), ("T-REV", True), ("T-RETIRED", False)],
+            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-PENDING", False), ("T-RETIRED", False)]}
+ALL_NEXT = {"emp": PUB_NEXT["emp"][1:], "fin": PUB_NEXT["fin"][1:]}
+HR_NEXT = {"emp": PUB_NEXT["emp"], "fin": PUB_NEXT["fin"]}
+
+
+def group(who):
+    return "public" if who in PUBLIC_WHO else "fin" if who in SEES_FIN else "emp"
 
 
 def steps(item, key):
@@ -186,27 +203,29 @@ def steps(item, key):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
-    seeable = VISIBLE[who] | NOT_CURRENT_PUBLIC
     items = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg()).procedure_graph(
         ["T-PUB", "T-ALL", "T-HR"], REQUESTERS[who], today=TODAY))
-    assert [i.source_doc_id for i in items] == [d for d in ("T-PUB", "T-ALL") if d in VISIBLE[who]]  # T-HR 은 그래프 없음
-    for item in items:
-        g = GRAPHS[item.source_doc_id]
-        for key in ("prev_steps", "next_steps"):  # 볼 수 있는 단계만, 서식은 볼 수 있는 현행일 때만 남음
-            assert item.meta[key] == [
-                {**{k: v for k, v in s.items() if k != "required_form_id" or v in VISIBLE[who]},
-                 "is_active": s["doc_id"] in ACTIVE_DOCS, "source_doc_id": item.source_doc_id}
-                for s in g[key] if s["doc_id"] in seeable]
-        assert item.meta["conflicts"] == [  # 상대가 볼 수 있는 현행 문서일 때만. 상대의 소관 부서를 더함(qa R2)
-            {**c, "source_doc_id": item.source_doc_id, "target_dept_owner": OWNER[c["target_doc_id"]]}
-            for c in g["conflicts"] if c["target_doc_id"] in VISIBLE[who]]
-        assert (item.meta["workflow_name"], item.meta["current_step"]) == (g["workflow_name"], g["current_step"])
     by_src = {i.source_doc_id: i for i in items}
+    assert list(by_src) == [d for d in ("T-PUB", "T-ALL", "T-HR") if d in VISIBLE[who]]  # T-HR 은 T-ALL 의 앞 단계라 그래프가 있음
+    g = group(who)
+    assert steps(by_src["T-PUB"], "next_steps") == PUB_NEXT[g] and by_src["T-PUB"].meta["prev_steps"] == []
+    if "T-ALL" in by_src:
+        assert steps(by_src["T-ALL"], "prev_steps") == [*([("T-HR", True)] if "T-HR" in VISIBLE[who] else []), ("T-PUB", True)]
+        assert steps(by_src["T-ALL"], "next_steps") == ALL_NEXT[g]
+    if "T-HR" in by_src:
+        assert steps(by_src["T-HR"], "next_steps") == HR_NEXT[g]
+    for item in items:
+        assert (item.meta["workflow_name"], item.meta["current_step"]) == (
+            f"{TITLE[item.source_doc_id]} 연계 절차", 2 if item.source_doc_id == "T-ALL" else 1)
+        for s in item.meta["prev_steps"] + item.meta["next_steps"]:  # 제목·소관 부서는 볼 수 있는 문서 행에서
+            assert (s["title"], s["dept_code"], s["source_doc_id"]) == (TITLE[s["doc_id"]], OWNER[s["doc_id"]], item.source_doc_id)
+            assert s.get("required_form_id") in (None, *VISIBLE[who])  # 서식은 볼 수 있는 현행 문서일 때만
+        for c in item.meta["conflicts"]:  # 상대가 볼 수 있는 현행 문서일 때만. 상대의 소관 부서를 더함(qa R2)
+            assert c["target_doc_id"] in VISIBLE[who] and c["target_dept_owner"] == OWNER[c["target_doc_id"]]
+            assert c["target_title"] == TITLE[c["target_doc_id"]] and c["source_doc_id"] == item.source_doc_id
     forms = lambda item, key: [(s["doc_id"], s.get("required_form_id")) for s in item.meta[key]]
-    if who == "anonymous":  # 위 식이 맞는지 손으로 적은 값으로도 봄
-        assert steps(by_src["T-PUB"], "next_steps") == [("T-REV", True), ("T-RETIRED", False)]
-        # 폐기 서식(T-RETIRED)은 빠짐. T-EX 는 서식으로만 가리켜 조회에 서식 ID 가 들어가야 남음
-        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", "T-EX")]
+    if who == "anonymous":  # 서식 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
+        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", None)]
         assert by_src["T-PUB"].meta["conflicts"] == []  # T-HR 볼 수 없음, T-PENDING 현행 아님
     if who == "system":
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", None)  # 서식 T-HR 볼 수 없음
@@ -214,18 +233,17 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
         assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
     if who == "admin":
-        assert steps(by_src["T-ALL"], "prev_steps") == [("T-PUB", True), ("T-HR", True)]
-        assert steps(by_src["T-ALL"], "next_steps") == [("T-FIN", True), ("T-BADPTR", False), ("T-PENDING", False)]
-        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # XX-FIN-902 는 없는 문서
+        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # T-FIN 의 서식 XX-FIN-902 는 없는 문서
         assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-LGL", "T-REV"]  # 폐기·검수 대기 빠짐
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
-    """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계(T-ALL·T-REV·T-RETIRED) 중 볼 수 있는 현행 문서만(단계 순)."""
+    """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계 중 볼 수 있는 현행 문서만(단계 순)."""
     res = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).retrieve(
         RetrievalQuery("회사 소개", strategy="graph_hybrid"), REQUESTERS[who], today=TODAY))
-    expected = ["T-PUB", *(d for d in ("T-ALL", "T-REV", "T-RETIRED") if d in VISIBLE[who])]
+    order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
+    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who])]
     ranked = sorted((c for c in res.chunks if c.graph_rank), key=lambda c: c.graph_rank)
     assert [c.doc.doc_id for c in ranked] == expected and res.trace.graph_hits == len(expected)
     assert {c.chunk_id for c in res.chunks} <= set(visible_chunks(VISIBLE[who]))
