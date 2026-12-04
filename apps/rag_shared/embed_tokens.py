@@ -6,7 +6,7 @@
 import hashlib
 from pathlib import Path
 
-from tokenizers import Tokenizer
+from tokenizers import Encoding, Tokenizer
 
 # KURE-v3 revision 5b0494e801cd5cc21234012df1b83cfdb42b2065 의 tokenizer.json 의 SHA-256(경계 계약 3.4). 모델을 바꿀 때(3.5) 설정 `EMBED_TOKENIZER_SHA256` 과 함께 바꿈
 KURE_V3_TOKENIZER_SHA256 = "bed0c218bf2a85500014ecadb69d0f83c94b30526235f4bf2cac6d5c40bb5ced"
@@ -57,11 +57,15 @@ def load_verified_tokenizer(path: str | Path, expected_sha256: str) -> Tokenizer
     return tok
 
 
+def encode_passage(tok: Tokenizer, embed_text: str) -> Encoding:
+    return tok.encode(PASSAGE_PREFIX + embed_text.rstrip("\n"))
+
+
 def count_embed_tokens(tok: Tokenizer, embed_text: str) -> int:
     """`passage: ` + 글을 토크나이저 기본값으로 센 수(규격과 같은 셈). 특수 토큰은 토크나이저 후처리가 붙이는 만큼만 들어가는데
     KURE-v3 tokenizer.json 은 붙이지 않음. 실행기가 붙일 수 있는 시작·끝 토큰은 쪼개기 예산의 여유 2 토큰이 덮음(5.3).
     끝 줄바꿈은 서버 입력에 없으므로 뗌."""
-    return len(tok.encode(PASSAGE_PREFIX + embed_text.rstrip("\n")).ids)
+    return len(encode_passage(tok, embed_text).ids)
 
 
 def count_body_tokens(tok: Tokenizer, text: str) -> int:

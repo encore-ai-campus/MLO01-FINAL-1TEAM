@@ -10,6 +10,8 @@ import pytest
 import yaml
 
 from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
+from rag_shared.embed_tokens import count_embed_tokens
+from rag_shared.embedding import embed_text
 
 TOK = None
 META = {"doc_id": "T-DOC-001", "title": "시험 규정", "doc_version": "v1.0", "chapter_id": "ch01", "chapter_name": "시험 장"}
@@ -271,6 +273,47 @@ def test_final_passage_rechecks_number_width_at_a_configured_limit():
 def test_final_passage_rejects_an_unsplittable_section_without_shortening_the_heading():
     with pytest.raises(ChunkTokenLimitExceeded, match="T-DOC-001"):
         chunks("## " + "나" * 1100 + "\n본문.")
+
+
+def test_exact_limit_fits_without_the_provisional_numbered_header():
+    chapter, content = "나" * 1008, "다"
+    numbered = embed_text(META["title"], META["chapter_id"], META["chapter_name"], f"{chapter} (분할 99/99)", "")
+    assert count_embed_tokens(TOK, numbered) > 1024
+    (chunk,) = chunks(f"## {chapter}\n{content}")
+    assert chunk.section_path == chapter and chunk.content == content
+    assert check_passages([chunk]) == [1024]
+
+
+@pytest.mark.parametrize(("heading_size", "cell_size", "max_calls", "max_characters"), [
+    (1100, 4096, 3, 4_000),
+    (900, 16_000, 1200, 1_300_000),
+])
+def test_long_table_limits_tokenizer_work(heading_size, cell_size, max_calls, max_characters):
+    class CountedTokenizer:
+        def __init__(self):
+            self.sizes = []
+
+        def __getattr__(self, name):
+            return getattr(TOK, name)
+
+        def encode(self, text, *args, **kwargs):
+            self.sizes.append(len(text))
+            return TOK.encode(text, *args, **kwargs)
+
+    head, row = "| 값 |\n|---|\n", f"| {'다' * cell_size} |"
+    body = f"## {'나' * heading_size}\n{head}{row}"
+    counted = CountedTokenizer()
+    if heading_size == 1100:
+        with pytest.raises(ChunkTokenLimitExceeded):
+            chunk_markdown(META, body, counted)
+    else:
+        cs = chunk_markdown(META, body, counted)
+        assert len(cs) == 173 and max(check_passages(cs)) == 1024
+        assert all(c.content.startswith(head) for c in cs)
+        assert "".join(c.content.removeprefix(head) for c in cs) == row
+    assert len(counted.sizes) <= max_calls
+    assert sum(counted.sizes) <= max_characters
+    assert sum(size > 4096 for size in counted.sizes) <= 3
 
 
 # --- 실데이터 대조(메인기획 정제 원문·조각 파일). 환경 변수가 없으면 건너뜀 ---

@@ -132,7 +132,7 @@ def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason"), [
     ("IT-FIN-851", "## 재무 장\n" + "다" * 600, 128, None),
-    ("IT-FIN-852", "## " + "나" * 1100 + "\n본문.", 1024, "DATA:EMBED_TOKEN_LIMIT"),
+    ("IT-FIN-852", f"## {'나' * 1100}\n| 값 |\n|---|\n| {'다' * 4096} |", 1024, "DATA:EMBED_TOKEN_LIMIT"),
     ("IT-FIN-853", "".join(f"## 장 {i}\n본문.\n" for i in range(1000)), 1024, "DATA:TOO_MANY_CHUNKS"),
 ])
 def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc_id, body, limit, reason):

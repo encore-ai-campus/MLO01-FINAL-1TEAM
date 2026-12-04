@@ -10,7 +10,13 @@ from typing import Any
 
 from tokenizers import Tokenizer
 
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_body_tokens, count_embed_tokens
+from rag_shared.embed_tokens import (
+    EMBED_MAX_TOKENS,
+    PASSAGE_PREFIX,
+    count_body_tokens,
+    count_embed_tokens,
+    encode_passage,
+)
 from rag_shared.embedding import embed_text
 
 TARGET_MIN, TARGET_MAX = 280, 880  # 앞 조각이 MIN 미만이거나 지금 단위가 SHORT_UNIT 미만이면 합침(합쳐서 MAX 이하)
@@ -241,47 +247,98 @@ def _split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
     return out or [part]
 
 
-def _fit_cut(text: str, fits: Callable[[str], bool]) -> int:
-    """Find a fitting cut without losing whitespace or emitting a whitespace-only fragment."""
+def _fixed_header_overflows(tok: Tokenizer, header: str, max_tokens: int) -> bool:
+    pre_tokenizer = tok.pre_tokenizer
+    if pre_tokenizer is None or tok.normalizer is not None:
+        return False
+    full = PASSAGE_PREFIX + header
+    spans = pre_tokenizer.pre_tokenize_str(full)
+    if not spans:
+        return False
+    # KURE separates the closing punctuation/newline from the fixed earlier pieces.
+    # A body may change the final piece's tokens, so leave them out of the lower bound.
+    boundary, end = spans[-1][1]
+    if boundary > len(full) - 2 or end != len(full):
+        return False
+    encoded = tok.encode(full)
+    return sum(special or 0 < end <= boundary
+               for special, (_, end) in zip(encoded.special_tokens_mask, encoded.offsets)) > max_tokens
+
+
+def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_tokens: int) -> int:
+    """Use token offsets from a growing prefix, then verify the standalone cut."""
     first = len(text) - len(text.lstrip()) + 1
-    last = len(text.rstrip()) - 1
-    low, high, best = first, last, 0
-    while low <= high:
-        mid = (low + high) // 2
-        cut = len(text[:mid].rstrip())
-        if fits(text[:cut]):
-            best = cut
-            low = mid + 1
-        else:
-            high = mid - 1
-    if not best:
-        # BPE can merge a longer prefix into fewer tokens. Check before declaring it unsplittable.
-        for cut in range(first, last + 1):
-            if not text[cut - 1].isspace() and fits(text[:cut]):
-                return cut
+    last = len(text.rstrip())
+    if first > last:
         return 0
+    # Start at a normal short fragment and grow only while that prefix fits.
+    size = min(len(text), max(first, min(TARGET_MIN, max_tokens)))
+    best = 0
+    while True:
+        sample = text[:size] if size == len(text) else text[:size].rstrip()
+        full = passage(sample)
+        encoded = encode_passage(tok, full)
+        if len(encoded.ids) > max_tokens:
+            break
+        if size == len(text):
+            return size
+        if len(sample) < last:
+            best = len(sample)
+        size = min(len(text), size * 2)
+
+    def fitting(cut: int) -> int:
+        cut = len(text[:cut].rstrip())
+        if first <= cut < last and count_embed_tokens(tok, passage(text[:cut])) <= max_tokens:
+            return cut
+        return 0
+
+    # The in-budget offset is a hint. Re-encode the shorter form because BPE boundaries can move.
+    origin = len(PASSAGE_PREFIX) + len(full) - len(sample)
+    low = max(first, best + 1)
+    high = min(last - 1, encoded.offsets[max_tokens - 1][1] - origin)
+    if low <= high:
+        if cut := fitting(high):
+            best = cut
+        else:
+            high -= 1
+            while low <= high:
+                middle = (low + high) // 2
+                if cut := fitting(middle):
+                    best = cut
+                    low = middle + 1
+                else:
+                    high = middle - 1
+    if not best:
+        # A BPE token can span more than one character even if the first character alone does not fit.
+        first_token_end = next((end - origin for _, end in encoded.offsets if end >= origin + first), first)
+        if first_token_end != first and (cut := fitting(first_token_end)):
+            return cut
+        return fitting(first)
 
     # Keep the original split preferences within the fitting prefix.
     line = text.rfind("\n", 0, best + 1)
     sentence = max((m.start() for m in _SENTENCE_END.finditer(text, 0, best + 1)), default=-1)
     for boundary in (line, sentence, text.rfind(" ", 0, best + 1)):
-        if first <= boundary and boundary >= best // 2:
-            cut = len(text[:boundary].rstrip())
-            if cut and fits(text[:cut]):
-                return cut
+        if first <= boundary and boundary >= best // 2 and (cut := fitting(boundary)):
+            return cut
     return best
 
 
-def _split_overflow(part: str, fits: Callable[[str], bool]) -> tuple[str, str] | None:
+def _split_overflow(
+    part: str, passage: Callable[[str], str], tok: Tokenizer, max_tokens: int,
+) -> tuple[str, str] | None:
     first, sep, rest = part.partition("\n")
     second, row_sep, rows = rest.partition("\n")
     if rows.strip() and _is_table(first) and "---" in second:
         head = first + sep + second
-        if cut := _fit_cut(rows, lambda text: fits(head + row_sep + text)):
+        cut = _fit_cut(rows, lambda text: passage(head + row_sep + text), tok, max_tokens)
+        if cut == len(rows):
+            return part, ""
+        if cut:
             tail = rows[cut:]
             return head + row_sep + rows[:cut], head + ("" if tail.startswith("\n") else row_sep) + tail
     # A header that cannot be repeated within the cap is split as part of the original text.
-    if cut := _fit_cut(part, fits):
+    if cut := _fit_cut(part, passage, tok, max_tokens):
         return part[:cut], part[cut:]
     return None
 
@@ -318,18 +375,16 @@ def _fit_section(
                 i = len(fitted) + 1
                 if i > MAX_CHUNKS:
                     raise TooManyChunks(f"{doc_id}: 조각 {i}개 > {MAX_CHUNKS}")
-                if within_limit(render(part, i, total)[2]):
-                    fitted.append(part)
-                    break
+                def passage(text: str) -> str:
+                    return render(text, i, total)[2]
 
-                def fits(text: str) -> bool:
-                    return within_limit(render(text, i, total)[2])
-
-                split = _split_overflow(part, fits)
+                split = _split_overflow(part, passage, tok, max_tokens)
                 if split is None:
                     raise ChunkTokenLimitExceeded(f"{doc_id}: embedding input exceeds {max_tokens} tokens")
                 fitting, part = split
                 fitted.append(fitting)
+                if not part:
+                    break
         rendered = render_all(fitted)
         if all(within_limit(full) for _, _, full in rendered):
             return rendered
@@ -361,7 +416,10 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
         lead = lines[0].strip()[:120] if lines else ""
         prefix = f"[상위 조문] {lead}\n\n" if law and len(lead) >= 12 else ""
         # 머리는 가장 긴 꼴(분할 99/99)로 셈. 머리 문자열 뒤 줄바꿈 + 접두어까지 같이 센 뒤 2를 더 뺌(규격의 셈)
-        budget = max(MIN_BODY_BUDGET, max_tokens - count_embed_tokens(tok, header(f"{path} (분할 99/99)") + prefix) - 2)
+        header_tokens = count_embed_tokens(tok, header(f"{path} (분할 99/99)") + prefix)
+        if header_tokens > max_tokens and _fixed_header_overflows(tok, header(path), max_tokens):
+            raise ChunkTokenLimitExceeded(f"{meta['doc_id']}: embedding input exceeds {max_tokens} tokens")
+        budget = max(MIN_BODY_BUDGET, max_tokens - header_tokens - 2)
         parts = [q for p in _split_block(text) for q in _split_tokens(tok, p, budget)]
         # Keep the existing duplicate-lead rule before any repairs.
         skip_lead = bool(prefix and len(parts) > 1 and len(parts[0].strip()) < 40
