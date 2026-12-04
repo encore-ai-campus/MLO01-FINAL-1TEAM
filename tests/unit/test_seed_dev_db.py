@@ -1,12 +1,17 @@
 """개발 DB 시드가 원문(raw_markdown)을 경계 계약 5.1 모양으로 넣는지(원문 보기가 개발 DB 에서 되게), v2.1 입력을 맞추는지. DB·임베딩 없이 함수만.
 문서 값은 모두 시험용 합성 값."""
+import asyncio
+import hashlib
 import json
+import os
+from dataclasses import fields
 
 import pytest
 import yaml
 
+import seed_dev_db
 from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, graph_edges, header_row, law_header, load_concept_terms,
-                         pair_versions, render_raw)
+                         load_yaml, pair_versions, render_raw)
 
 from rag_api.documents.service import header_allows, locate, split_header
 from rag_shared import tokenize
@@ -162,6 +167,17 @@ def test_embed_cache_of_another_model_or_without_a_model_line_is_refused(tmp_pat
 
 
 # --- 입력 맞추기(Inputs) 전체 경로: IT-TST-001 모양의 합성 입력(문서 2개·행 3·판 3, 법령 조각 1) ---
+class ClippedText(str):
+    pass
+
+
+class PackDumper(yaml.SafeDumper):
+    pass
+
+
+PackDumper.add_representer(ClippedText, lambda dumper, value: dumper.represent_scalar("tag:yaml.org,2002:str", value, style="|"))
+
+
 def _row(doc_id, current, path, title):
     return {"doc_id": doc_id, "title": title, "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
             "dept_owner": "HR", "security_level": "C", "allowed_depts": ["ALL_EMP"], "classification_method": "manual_frontmatter",
@@ -172,7 +188,8 @@ def _row(doc_id, current, path, title):
 
 def _version(version_id, doc_id, tag, status, body):
     return {"version_id": version_id, "doc_id": doc_id, "doc_version": tag, "version_status": status, "effective_from": "2026-01-01",
-            "effective_to": "", "source_org": "사내", "source_url": "", "raw_markdown": body + "\n"}
+            "effective_to": "", "source_org": "사내", "source_url": "", "raw_markdown": ClippedText(body + "\n"),
+            "content_hash": "0" * 64, "chunk_archive_uri": f"s3://fixture/{version_id}.json"}
 
 
 def _source(doc_id, title, version_key, tag, chapter_name, body, step_next=()):
@@ -183,7 +200,8 @@ def _source(doc_id, title, version_key, tag, chapter_name, body, step_next=()):
 
 def _chunk(doc_id, tag, version_id, title, content):
     return {"chunk_id": f"{doc_id}::{tag}::c001", "doc_id": doc_id, "title": title, "chapter_id": "ch01", "chapter_name": "규정 장",
-            "section_path": "제1조", "content": content + "\n", "embed_text": f"[{title} | ch01 규정 장 | 제1조]\n{content}\n",
+            "section_path": "제1조", "content": ClippedText(content + "\n"),
+            "embed_text": ClippedText(f"[{title} | ch01 규정 장 | 제1조]\n{content}\n"),
             "chunk_index": "1", "version_id": version_id}
 
 
@@ -203,8 +221,9 @@ def write_inputs(root, edit=lambda files: None):
                                        "status": "candidate", "is_active": True},
                                       {"concept_id": "CON-T-3", "dept_owner": "FIN", "canonical_term": "자차카타", "synonyms": [], "dict_version": "v7",
                                        "status": "approved", "is_active": False}],
-        "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법"}],
+        "law_reference_v2_1.jsonl": [{"law_version_id": "lv1", "title": "[법령 원문] 시험법", "doc_code": "LAW-T", "law_version": "v1.0"}],
         "law_chunk_v2_1.jsonl": [{"law_chunk_id": "LAW-T::v1.0::c001", "law_version_id": "lv1", "section_path": "제1조 (목적 | 정의)",
+                                  "doc_code": "LAW-T", "law_version": "v1.0", "chunk_index": 1,
                                   "content": "법 본문", "embed_text": "[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"}],
         "conflicts": [{"source_doc_id": "T-A-001", "target_doc_id": "T-B-002", "clause_pair": "a ↔ b", "priority_rule": "b 우선"},
                       {"source_doc_id": "T-B-002", "target_doc_id": "T-A-001", "clause_pair": "b ↔ a", "priority_rule": "b 우선"}],
@@ -224,7 +243,7 @@ def write_inputs(root, edit=lambda files: None):
         elif name == "conflicts":
             (root / "conflicts.yaml").write_text(yaml.safe_dump({"conflicts": value}, allow_unicode=True), encoding="utf-8")
         else:
-            (data / name).write_text(yaml.safe_dump(value, allow_unicode=True), encoding="utf-8")
+            (data / name).write_text(yaml.dump(value, Dumper=PackDumper, allow_unicode=True), encoding="utf-8")
     return data, refined, root / "conflicts.yaml"
 
 
@@ -238,7 +257,7 @@ def test_inputs_pick_current_rows_and_build_texts(tmp_path):
     assert split_header(inp.raw["va1"])[0]["step_next"] == ["T-B-002"]
     assert [c["content"] for c in inp.chunks] == ["가 본문", "나 새 본문"]  # DB 에 넣는 content 도 끝 줄바꿈 뗌
     assert inp.chunk_texts == ["[가 규정 | ch01 규정 장 | 제1조]\n가 본문", "[나 규정 | ch01 규정 장 | 제1조]\n나 새 본문"]  # 끝 줄바꿈 뗌
-    assert [cid for cid, _, _ in inp.embed_text_diffs()] == ["T-A-001::v1.0::c001", "T-B-002::v1.0::c001"]  # 파일은 끝 줄바꿈이 있음
+    assert inp.archive_rows == inp.manifest_files == 0
     assert inp.law_texts == ["[[법령 원문] 시험법 | ch01 정관·기획 | 제1조 (목적 | 정의)]\n법 본문"]
     assert [(r[0], r[1], r[3]) for r in graph_edges(inp.head, inp.conflicts)] == [
         ("precedes", "T-A-001", "T-B-002"), ("conflictsWith", "T-A-001", "T-B-002"), ("conflictsWith", "T-B-002", "T-A-001")]
@@ -300,3 +319,123 @@ def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     assert load_concept_terms(concepts) == "v9"
     words, _, version = tokenize._loaded_key
     assert words == {"가나다라", "가나"} and version == "v9"
+
+
+
+def test_yaml_removes_one_newline_only_from_default_block_clipping(tmp_path):
+    path = tmp_path / "text.yaml"
+    path.write_text(r'''- content: |2 # clip
+    한글 뒤 공백
+    다음 줄
+
+  embed_text: "본문\n"
+  raw_markdown: |+
+    본문
+
+- content: |-
+    본문
+  embed_text: >
+    첫 줄
+    둘째 줄
+  title: |
+    제목
+''', encoding="utf-8")
+    assert load_yaml(path) == [
+        {"content": "한글 뒤 공백\n다음 줄", "embed_text": "본문\n", "raw_markdown": "본문\n\n"},
+        {"content": "본문", "embed_text": "첫 줄 둘째 줄", "title": "제목\n"},
+    ]
+
+
+def with_archives(files):
+    rows = []
+    active = files["chunks_v2.yaml"]
+    old = _chunk("T-B-002", "v0.9", "vb1", "나 규정", "나 옛 본문")
+    old["embed_text"] = ClippedText("[나 규정 | ch01 옛 장 | 제1조]\n나 옛 본문\n")
+    for chunk, version in zip([*active, old], files["document_versions_v2.yaml"]):
+        refs = ("version_id", "doc_id", "doc_version", "content_hash", "chunk_archive_uri")
+        keys = ("chunk_id", "chunk_index", "section_path", "content", "embed_text")
+        row = {key: version[key] for key in refs}
+        row["chunks"] = [{key: chunk[key].removesuffix("\n") if isinstance(chunk[key], ClippedText) else chunk[key] for key in keys}]
+        rows.append(row)
+    files["chunk_archives_v2_1.jsonl"] = rows
+
+
+def test_optional_archives_and_sha_list_are_verified(tmp_path):
+    data, refined, conflicts = write_inputs(tmp_path, with_archives)
+    inp = Inputs(data, refined, conflicts)
+    assert (inp.archive_rows, inp.extra_archive_texts) == (3, [("T-B-002::v0.9::c001", "[나 규정 | ch01 옛 장 | 제1조]\n나 옛 본문")])
+    archive = data / "chunk_archives_v2_1.jsonl"
+    manifest = tmp_path / "SHA256SUMS.outputs"
+    manifest.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.relative_to(tmp_path)}\n", encoding="utf-8")
+    assert Inputs(data, refined, conflicts).manifest_files == 1
+    archive.write_bytes(archive.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="SHA-256 불일치"):
+        Inputs(data, refined, conflicts)
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    (lambda rows: rows.pop(), "아카이브가 없는 판"),
+    (lambda rows: rows.append(rows[0]), "아카이브가 중복"),
+    (lambda rows: rows[0].update(doc_version="v0.0"), "아카이브 doc_version"),
+    (lambda rows: rows[0]["chunks"][0].update(content="틀린 본문"), "아카이브와 YAML 청크가 다름"),
+])
+def test_rejects_inconsistent_archives(tmp_path, change, message):
+    def edit(files):
+        with_archives(files)
+        change(files["chunk_archives_v2_1.jsonl"])
+    with pytest.raises(ValueError, match=message):
+        Inputs(*write_inputs(tmp_path, edit))
+
+
+def over_limit(files):
+    body = "나" * 1100
+    files["refined_docs/a.md"] = files["refined_docs/a.md"].replace("가 본문", body)
+    files["document_versions_v2.yaml"][0]["raw_markdown"] = ClippedText(body + "\n")
+    files["chunks_v2.yaml"][0] = _chunk("T-A-001", "v1.0", "va1", "가 규정", body)
+
+
+def seed_env(paths, tokenizer, cache):
+    data, refined, conflicts = paths
+    return {"RAG_DATA_DIR": str(data), "RAG_REFINED_ROOT": str(refined), "RAG_CONFLICTS": str(conflicts),
+            "EMBED_TOKENIZER_PATH": str(tokenizer), "EMBED_CACHE": str(cache),
+            "DATABASE_URL": "postgresql://fixture@127.0.0.1:1/no_seed_db", "EMBED_BASE_URL": "http://127.0.0.1:1/v1"}
+
+
+@pytest.mark.parametrize("check_only", [True, False], ids=["check", "normal"])
+@pytest.mark.parametrize(("edit", "settings", "message"), [
+    (_set("chunks_v2.yaml", 0, embed_text="[가 규정 | ch01 규정 장 | 제1조]\n가  본문"), {}, "파일 embed_text"),
+    (_set("chunks_v2.yaml", 0, embed_text="[가 규정 | ch01 규정 장 | 제1조]\n가 본문\n"), {}, "파일 embed_text"),
+    (_set("document_versions_v2.yaml", 0, raw_markdown="가 본문 "), {}, "원문 본문"),
+    (_set("chunks_v2.yaml", 0, content=None, embed_text="[가 규정 | ch01 규정 장 | 제1조]\nNone"), {}, "본문 문자열"),
+    (lambda files: files.pop("chunks_v2.yaml"), {}, "chunks_v2.yaml"),
+    (lambda files: files["chunks_v2.yaml"].pop(), {}, "chunk_count"),
+    (lambda files: files["chunks_v2.yaml"].append(files["chunks_v2.yaml"][0]), {}, "중복 chunk_id"),
+    (lambda files: files["document_versions_v2.yaml"].append(files["document_versions_v2.yaml"][0]), {}, "중복 version_id"),
+    (lambda files: files["documents_v2.yaml"].append(files["documents_v2.yaml"][0]), {}, "중복 원문 경로"),
+    (_set("chunks_v2.yaml", 0, version_id="other"), {}, "없는 판 참조"),
+    (_set("chunks_v2.yaml", 0, doc_id="T-B-002"), {}, "판과 문서 식별자"),
+    (_set("law_chunk_v2_1.jsonl", 0, law_version_id="missing"), {}, "없는 판 참조"),
+    (lambda files: None, {"EMBED_TOKENIZER_SHA256": "0" * 64}, "EMBED_TOKENIZER_SHA256"),
+    (lambda files: None, {"EMBED_TOKENIZER_PATH": ""}, "EMBED_TOKENIZER_PATH"),
+    (over_limit, {}, "EMBED_MAX_TOKENS 1024"),
+], ids=["embed-mismatch", "explicit-linefeed", "raw-space", "null-content", "missing-asset", "missing-chunk",
+        "duplicate-chunk", "duplicate-version", "duplicate-doc", "missing-version-ref", "wrong-doc-ref",
+        "missing-law-ref", "wrong-tokenizer-sha", "missing-tokenizer", "too-many-tokens"])
+def test_seed_preflight_stops_before_cache_client_and_db(tmp_path, monkeypatch, kure, check_only, edit, settings, message):
+    paths = write_inputs(tmp_path, edit)
+    cache = tmp_path / "cache.jsonl"
+    tokenizer = os.environ["EMBED_TOKENIZER_PATH"]
+    for field in fields(seed_dev_db.Config):
+        monkeypatch.delenv(field.name.upper(), raising=False)
+    for name, value in (seed_env(paths, tokenizer, cache) | settings).items():
+        monkeypatch.setenv(name, value)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("seed preflight touched the cache, client or DB")
+
+    monkeypatch.setattr(seed_dev_db, "EmbedCache", unexpected)
+    monkeypatch.setattr(seed_dev_db, "OpenAIEmbeddingClient", unexpected)
+    monkeypatch.setattr(seed_dev_db.asyncpg, "connect", unexpected)
+    with pytest.raises((FileNotFoundError, ValueError), match=message):
+        asyncio.run(seed_dev_db.main(reset=False, check_only=check_only))
+    assert not cache.exists()
