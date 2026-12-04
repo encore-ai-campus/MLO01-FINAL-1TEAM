@@ -87,6 +87,13 @@ SQL
     for schema in local-auth-v22 rag-v22; do
         { printf 'BEGIN; SET LOCAL ROLE rag_db_migrator;\n'; cat "infra/rehearsal/fixtures/$schema.sql"; printf '\nCOMMIT;\n'; } | db
     done
+    (umask 077; openssl rand -hex 24 >"$work/login-password")
+    db -v password="$(cat "$work/login-password")" <<'SQL'
+INSERT INTO public.user_account
+    (login_id, name, password_hash, requested_dept_code, dept_code, status, role, approved_at)
+VALUES ('app-ci', 'Isolated smoke account', public.crypt(:'password', public.gen_salt('bf', 4)),
+        'HR', 'HR', 'active', 'employee', now());
+SQL
 fi
 "${compose[@]}" up -d --no-build --pull never rag-api
 docker build -t rag-api:cd-good - <<DOCKER

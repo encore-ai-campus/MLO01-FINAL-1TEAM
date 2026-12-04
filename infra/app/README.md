@@ -62,14 +62,22 @@ KURE-v3 tokenizer at `/app/model/tokenizer.json`. Remove any empty or host-only
 `EMBED_TOKENIZER_PATH` from the APP `.env` to use the image default. The check
 does not switch the live service. A deploy records the current
 working image locally before replacing the one service and verifies the
-loopback OpenAPI, document search and anonymous QA response twice. Search may
-return zero documents. Keyword-only mode with `EMBEDDING_UNAVAILABLE` is valid.
+loopback OpenAPI and anonymous QA response twice. With login disabled it checks
+that document search succeeds. Search may return zero documents, and keyword-only
+mode with `EMBEDDING_UNAVAILABLE` is valid. With login enabled it checks that
+anonymous search and session requests return 401 with a Bearer challenge. The
+disposable v2.2 CI rehearsal also exercises login, authenticated search,
+session lookup and logout using a fixture account.
 A replacement uses the existing port, so allow a short interruption.
 
 The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
 rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
-alongside the candidate `DATABASE_URL`. The probe verifies the actual login,
-database, table layout and indexes in a read-only transaction. Follow the
+alongside the candidate `DATABASE_URL`. For v2.2, set
+`RAG_DB_CONTRACT=v2.2` and `RAG_DB_NAME=rag_v22_<identifier>` and configure
+`AUTH_PUBLIC_ORIGIN`, `AUTH_HMAC_KEY`, and `AUTH_DATABASE_URL`. Both database
+connections must target the named database, using `rag_app` and `rag_auth`,
+respectively. The probe verifies the logins, table layout, indexes and
+authentication permissions in read-only transactions. Follow the
 [DB and APP01 cutover runbook](../database/README.md#전환과-복구)
 when switching the database together with the image.
 
