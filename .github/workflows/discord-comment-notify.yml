@@ -84,12 +84,23 @@ jobs:
 
           author = pr["user"]["login"]
 
-          # Resolve notification recipient
-          if sender == author:
-              target = manager
-          elif sender == manager:
-              target = author
-          else:
+          
+          # Resolve notification recipients
+          body = comment.get("body") or "댓글 내용이 없습니다."
+
+          # Detect explicit GitHub mentions
+          mentions = re.findall(
+              r"(?<![\w@.-])@([A-Za-z0-9-]+)(?![\w/-])",
+              body
+          )
+
+          login_map = {
+              login.lower(): login for login in user_map
+          }
+
+          
+          # Verify sender authorization
+          if sender not in {author, manager}:
               reviewers = {
                   reviewer["login"]
                   for reviewer in pr.get("requested_reviewers", [])
@@ -117,30 +128,61 @@ jobs:
                   print("Sender is not a PR reviewer.")
                   raise SystemExit(0)
 
-              target = author
+          # Resolve notification targets
+          targets = []
 
-          if target == sender:
-              print("Self notification skipped.")
-              raise SystemExit(0)
+          if mentions:
+              for mention in mentions:
+                  target = login_map.get(mention.lower())
 
-          recipient = user_map.get(target, {})
-          discord_id = recipient.get("discord_id")
+                  if target and target != sender:
+                      if target not in targets:
+                          targets.append(target)
 
-          if not isinstance(discord_id, str) or not re.fullmatch(
-              r"[0-9]{17,20}", discord_id
-          ):
-              print("No Discord user mapping. Notification skipped.")
+          else:
+              if sender == author:
+                  targets = [manager]
+              else:
+                  targets = [author]
+
+          # Validate Discord recipients
+          discord_ids = []
+          target_names = []
+
+          for target in targets:
+              if target == sender:
+                  continue
+
+              recipient = user_map.get(target, {})
+              discord_id = recipient.get("discord_id")
+
+              if not isinstance(discord_id, str) or not re.fullmatch(
+                  r"[0-9]{17,20}", discord_id
+              ):
+                  continue
+
+              if discord_id not in discord_ids:
+                  discord_ids.append(discord_id)
+                  target_names.append(
+                      f"{recipient.get('name', target)} ({target})"
+                  )
+
+          if not discord_ids:
+              print("No eligible recipients. Notification skipped.")
               raise SystemExit(0)
 
           sender_name = user_map[sender].get("name", sender)
-          target_name = recipient.get("name", target)
-          body = comment.get("body") or "댓글 내용이 없습니다."
+          target_name = ", ".join(target_names)
+          discord_mentions = " ".join(
+              f"<@{discord_id}>" for discord_id in discord_ids
+          )
+
 
           if len(body) > 3500:
               body = body[:3500] + "\n\n... (GitHub에서 확인)"
 
           payload = {
-              "content": f"<@{discord_id}> PR에 새로운 댓글이 등록되었습니다.",
+              "content": f"{discord_mentions} PR에 새로운 댓글이 등록되었습니다.",
               "embeds": [
                   {
                       "title": f"PR #{number} | {pr['title']}"[:256],
@@ -184,9 +226,9 @@ jobs:
                   }
               ],
               "allowed_mentions": {
-                  "parse": [],
-                  "users": [discord_id]
-              }
+                "parse": [],
+                "users": discord_ids
+            }
           }
 
           request = urllib.request.Request(
