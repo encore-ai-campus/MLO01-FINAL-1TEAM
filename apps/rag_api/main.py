@@ -3,7 +3,7 @@
 시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 규칙 문구(rules.yaml), DB 풀, 온톨로지 사전, 부서 표,
 qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언트(한 번 미리 부름), KnowledgeEngine,
 답변 LLM 클라이언트(LLM_BASE_URL 이 비면 None, qa 가 대체 응답).
-인증은 이 앱에 없습니다: 모든 요청이 비로그인이고, 인증 모듈이 `dependency_overrides` 로 요청자 정보를 바꿔 끼웁니다(auth/context.py).
+인증 제공자가 없으면 모든 요청이 비로그인입니다. 제공자는 공용 인증 의존성에 연결합니다(auth/context.py).
 백엔드가 내는 4xx·5xx 는 모두 `{"error": {"code", "message", "trace_id"}}` 입니다(약속서 00 4절).
 """
 import asyncio
@@ -25,6 +25,7 @@ from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
 from rag_shared import logs
+from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
@@ -126,11 +127,13 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app() -> FastAPI:
+def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
+    if auth_resolver is not None:
+        install_auth_resolver(app, auth_resolver)
     return app
 
 

@@ -1,11 +1,13 @@
 """요청자 판정 결과와 의존성(인증 컨텍스트, 보안 담당 접점). 서버와 파이프라인 앱이 같이 씁니다(auth.md §1, 인증 경계 1~2절).
-앱은 `app.state.active_pack` 을 둡니다. 인증 모듈은 각 앱에 `dependency_overrides[get_auth_context]` 로 판정을 끼움."""
+앱은 `app.state.active_pack` 을 둡니다. 인증 모듈은 `install_auth_resolver` 로 판정을 연결합니다."""
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from inspect import isawaitable
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Request
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Request
+from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from rag_shared.errors import ApiError
 
@@ -21,6 +23,10 @@ class AuthContext(BaseModel):
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
 
 
+AuthResolver = Callable[[Request], Awaitable[AuthContext]]
+_snapshot_time = TypeAdapter(AwareDatetime)
+
+
 def unauthenticated() -> ApiError:
     return ApiError(401, "UNAUTHENTICATED", "로그인이 필요하거나 토큰이 만료·위조됐습니다.")
 
@@ -29,6 +35,36 @@ async def get_auth_context(request: Request) -> AuthContext:
     """FastAPI 의존성. 요청한 사람의 정보. 기본은 늘 비로그인(공개 문서만 보임). 정보가 없을 때 더 많이 보이는 일은 없음.
     ponytail: 인증 모듈이 dependency_overrides 로 바꿔 끼움(인증 경계 2절)."""
     return AuthContext(principal_type="anonymous", active_pack=request.app.state.active_pack, snapshot_at=datetime.now(UTC))
+
+
+def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:
+    """구성 단계에서 공용 의존성에 인증 제공자를 한 번 연결합니다."""
+    if get_auth_context in app.dependency_overrides:
+        raise RuntimeError("get_auth_context already has an authentication override")
+
+    def unavailable() -> ApiError:
+        return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
+
+    async def resolve(request: Request) -> AuthContext:
+        try:
+            pending = resolver(request)
+            result = await pending if isawaitable(pending) else None
+            if not isinstance(result, AuthContext) or result.model_extra:
+                raise unavailable()
+            # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
+            ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
+            _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
+        except ValidationError:
+            raise unavailable() from None
+
+        if ctx.active_pack != request.app.state.active_pack:
+            raise unavailable()
+        if ctx.principal_type == "user" and (ctx.user_id is None or ctx.status is None
+                                             or (ctx.status == "ACTIVE" and ctx.role is None)):
+            raise unavailable()
+        return ctx
+
+    app.dependency_overrides[get_auth_context] = resolve
 
 
 async def require_active(ctx: Annotated[AuthContext, Depends(get_auth_context)]) -> AuthContext:

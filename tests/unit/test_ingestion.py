@@ -31,9 +31,8 @@ def who(role="ADMIN", dept="FIN", status="ACTIVE", n=1, extra=()) -> AuthContext
                        extra_depts=list(extra), active_pack="it_service", snapshot_at=datetime.now(UTC))
 
 
-@pytest.fixture
-def app():
-    app = create_app()  # lifespan 대신 상태를 직접 둠
+def make_app(*, auth_resolver=None):
+    app = create_app(auth_resolver=auth_resolver)  # lifespan 대신 상태를 직접 둠
     docs: dict[str, DocInfo] = {"IT-FIN-008": DocInfo("FIN", ("FIN",), "B"), "IT-HR-001": DocInfo("HR", ("ALL_EMP",), "C"),
                                 "IT-HR-002": DocInfo("HR", ("HR",), "B"), "IT-LGL-001": DocInfo("LGL", ("LGL",), "A")}
 
@@ -43,6 +42,12 @@ def app():
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
     app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
     app.state.intake = MemoryIntake(docs)
+    return app
+
+
+@pytest.fixture
+def app():
+    app = make_app()
     act_as(app, who())
     return app
 

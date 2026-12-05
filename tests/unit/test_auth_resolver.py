@@ -1,0 +1,166 @@
+"""공용 인증 접점을 두 앱의 기존 의존성과 라우트에서 확인합니다."""
+import json
+from datetime import timedelta, timezone, tzinfo
+from unittest.mock import AsyncMock
+
+import pytest
+from asgi_client import post, request
+
+from rag_api.auth import context
+from rag_api.main import create_app
+from rag_shared.auth_context import AuthContext, get_auth_context, install_auth_resolver
+from rag_shared.errors import ApiError
+from test_ingestion import DOC, URL, make_app, upload, who
+from test_qa import CASE_STATUS, DEPTS, QA_DEPTS, RULES, FakeEngine
+
+QA = "/api/v1/qa/answers"
+NEW_DOC = DOC.replace("IT-FIN-008", "IT-FIN-010")
+
+
+def api_app(resolver):
+    app = create_app(auth_resolver=resolver)
+    app.state.active_pack = "it_service"
+    return app
+
+
+def assert_error(response, status, code):
+    assert response.status_code == status
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers.get("www-authenticate") == ("Bearer" if status == 401 else None)
+    assert response.json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_existing_override_is_a_configuration_error(legacy):
+    app = create_app()
+    assert context.get_auth_context is get_auth_context
+
+    async def resolver(request):
+        return who()
+
+    if legacy:
+        app.dependency_overrides[get_auth_context] = resolver
+    else:
+        install_auth_resolver(app, resolver)
+    previous = app.dependency_overrides[get_auth_context]
+
+    with pytest.raises(RuntimeError, match="get_auth_context already has"):
+        install_auth_resolver(app, resolver)
+    assert app.dependency_overrides[get_auth_context] is previous
+
+
+@pytest.mark.parametrize("status, code", [(401, "UNAUTHENTICATED"), (403, "ACCOUNT_INACTIVE"),
+                                         (503, "SERVICE_UNAVAILABLE")])
+def test_resolver_api_error_passes_through_both_apps(status, code):
+    async def resolver(request):
+        raise ApiError(status, code, "시험용 인증 응답", headers={"X-Auth-Fixture": "preserved"})
+
+    pipe = make_app(auth_resolver=resolver)
+    for response in (post(api_app(resolver), QA, {"question": "정산"}),
+                     upload(pipe, NEW_DOC), request(pipe, "GET", f"{URL}/unused/events")):
+        assert_error(response, status, code)
+        assert response.json()["error"]["message"] == "시험용 인증 응답"
+        assert response.headers["x-auth-fixture"] == "preserved"
+    assert not (pipe.state.intake.jobs or pipe.state.intake.reserved or pipe.state.intake.denied)
+
+
+@pytest.mark.parametrize("account_status, code", [("PENDING", "ACCOUNT_PENDING"),
+                                                 ("REVISION_REQ", "ACCOUNT_PENDING"),
+                                                 ("REJECTED", "ACCOUNT_REJECTED")])
+def test_unapproved_session_is_still_decided_by_each_service(account_status, code):
+    async def resolver(request):
+        return who(role=None, status=account_status)
+
+    pipe = make_app(auth_resolver=resolver)
+    assert_error(post(api_app(resolver), QA, {"question": ""}), 403, code)
+    assert_error(upload(pipe, NEW_DOC), 403, code)
+    assert_error(request(pipe, "GET", f"{URL}/unused/events"), 403, code)
+
+
+class MissingOffset(tzinfo):
+    def utcoffset(self, value):
+        return None
+
+
+def mutated_departments():
+    actor = who()
+    actor.extra_depts.append(123)
+    return actor
+
+
+@pytest.mark.parametrize("make_result", [
+    pytest.param(lambda: AuthContext(**(vars(who()) | {"user_id": "synthetic-invalid-id"})), id="constructor"),
+    pytest.param(lambda: who().model_dump(), id="return-mapping"),
+    pytest.param(lambda: AuthContext.model_construct(), id="missing-required-fields"),
+    pytest.param(lambda: who().model_copy(update={"principal_type": "unknown"}), id="principal"),
+    pytest.param(lambda: who().model_copy(update={"status": "INACTIVE"}), id="status-enum"),
+    pytest.param(lambda: who().model_copy(update={"role": "owner"}), id="role-enum"),
+    pytest.param(lambda: who().model_copy(update={"user_id": "synthetic-invalid-id"}), id="uuid"),
+    pytest.param(lambda: who().model_copy(update={"user_id": str(who().user_id)}), id="uuid-type"),
+    pytest.param(lambda: who().model_copy(update={"user_id": None}), id="missing-user-id"),
+    pytest.param(lambda: who().model_copy(update={"status": None}), id="missing-status"),
+    pytest.param(lambda: who().model_copy(update={"role": None}), id="missing-active-role"),
+    pytest.param(lambda: who().model_copy(update={"dept_code": 123}), id="department-type"),
+    pytest.param(mutated_departments, id="mutated-extra-departments"),
+    pytest.param(lambda: who().model_copy(update={"extra_field": True}), id="unexpected-field"),
+    pytest.param(lambda: who().model_copy(update={"active_pack": "ecommerce"}), id="different-pack"),
+    pytest.param(lambda: who().model_copy(update={"snapshot_at": who().snapshot_at.replace(tzinfo=None)}), id="naive-snapshot"),
+    pytest.param(lambda: who().model_copy(update={"snapshot_at": who().snapshot_at.replace(tzinfo=MissingOffset())}),
+                 id="missing-utc-offset"),
+])
+def test_invalid_results_stop_before_qa_or_intake(make_result, monkeypatch):
+    async def resolver(request):
+        return make_result()
+
+    pipe = make_app(auth_resolver=resolver)
+    intake = pipe.state.intake
+    for name in ("reserve", "record_intake", "get", "acl_denied"):
+        monkeypatch.setattr(intake, name, AsyncMock(side_effect=AssertionError(name)))
+    for response in (post(api_app(resolver), QA, {"question": "정산"}),
+                     upload(pipe, NEW_DOC), request(pipe, "GET", f"{URL}/unused"),
+                     request(pipe, "GET", f"{URL}/unused/events")):
+        assert_error(response, 503, "SERVICE_UNAVAILABLE")
+        assert "synthetic-invalid-id" not in response.text
+    for name in ("reserve", "record_intake", "get", "acl_denied"):
+        getattr(intake, name).assert_not_called()
+    assert not (intake.jobs or intake.reserved or intake.abandoned or intake.denied)
+
+
+def test_nonawaitable_provider_result_is_503():
+    assert_error(post(api_app(lambda request: who()), QA, {"question": "정산"}), 503, "SERVICE_UNAVAILABLE")
+
+
+def test_same_resolver_connects_both_apps_and_preserves_job_ownership():
+    actor = who("DEPT_MANAGER")
+    actor.snapshot_at = actor.snapshot_at.astimezone(timezone(timedelta(hours=9)))
+    seen = []
+
+    async def resolver(request):
+        seen.append(request.app)
+        return actor
+
+    api, pipe = api_app(resolver), make_app(auth_resolver=resolver)
+    api.state.engine, api.state.llm, api.state.pool = FakeEngine(), None, None
+    api.state.rules, api.state.departments, api.state.qa_departments = RULES, DEPTS, QA_DEPTS
+    reply = post(api, QA, {"question": CASE_STATUS[0]})
+    assert reply.status_code == 200 and reply.json()["result"] == "insufficient_evidence"
+    put_calls = []
+    accepted = upload(pipe, NEW_DOC, stored=put_calls)
+    assert accepted.status_code == 202
+    body = accepted.json()
+    status_url, events_url = body["status_url"], body["events_url"]
+    job = pipe.state.intake.jobs[body["job_id"]]
+    assert job.uploader == put_calls[0]["Metadata"]["uploaded_by"] == str(actor.user_id)
+    assert request(pipe, "GET", status_url).json()["status"] == "accepted"
+    job.status = "published"
+    view = request(pipe, "GET", status_url).json()
+    stream = request(pipe, "GET", events_url)
+    assert stream.status_code == 200 and stream.headers["content-type"].startswith("text/event-stream")
+    assert json.loads(next(line[5:] for line in stream.text.splitlines() if line.startswith("data:"))) == view
+    assert view["job_id"] == body["job_id"] and view["status"] == "published"
+
+    actor = who("DEPT_MANAGER", n=2)
+    assert_error(request(pipe, "GET", status_url), 404, "NOT_FOUND")
+    assert_error(request(pipe, "GET", events_url), 404, "NOT_FOUND")
+    assert seen[0] is api and all(app is pipe for app in seen[1:])

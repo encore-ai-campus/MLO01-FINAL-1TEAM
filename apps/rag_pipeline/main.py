@@ -1,7 +1,7 @@
 """파이프라인 앱 시작점(`uvicorn rag_pipeline.main:app`). 지금은 통합 적재 API 만.
 
 시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 활성 팩, 부서 표(입력 검사), DB 풀(기존 문서 조회 · 적재 큐), 원천 버킷 클라이언트, 접수 기록.
-로그인 판정은 인증 모듈(보안 담당)이 `dependency_overrides[get_auth_context]` 로 끼웁니다. 끼우지 않으면 늘 비로그인이라 401.
+로그인 판정은 인증 모듈(보안 담당)이 공용 인증 의존성에 연결합니다. 제공자가 없으면 늘 비로그인이라 401.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
 import asyncio
@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion
 from rag_pipeline.config import Config
 from rag_shared import logs
+from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
@@ -57,10 +58,12 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app() -> FastAPI:
+def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
+    if auth_resolver is not None:
+        install_auth_resolver(app, auth_resolver)
     generate = app.openapi
 
     def openapi() -> dict:  # 조회 · SSE 는 경로 인자뿐이라 나올 수 없는 422 를 FastAPI 가 기본으로 적음 → 뺌
