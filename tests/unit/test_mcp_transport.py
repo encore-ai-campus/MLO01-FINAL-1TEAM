@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from mcp_fixture import QA_TOOL, URL, VERSION, authenticate, wire
+from mcp_fixture import QA_TOOL, TOOL, URL, VERSION, authenticate, wire
 from mcp import types
 from rag_api import main
 from rag_api.adapters.mcp import endpoint
@@ -237,3 +237,39 @@ def test_qa_tool_enforces_active_before_validating_arguments(fixture, monkeypatc
 
     run(scenario)
     validate.assert_not_called()
+
+
+
+def test_mcp_tools_list_and_rest_openapi_contract(fixture):
+    run, auth = fixture
+
+    async def scenario(client):
+        body, headers = wire("tools/list")
+        response = await client.post(URL, json=body, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "Mcp-Session-Id" not in response.headers
+        tools = response.json()["result"]["tools"]
+        assert [tool["name"] for tool in tools] == [TOOL, QA_TOOL]
+        assert [tool["inputSchema"]["required"] for tool in tools] == [["query"], ["question"]]
+
+        schema = tools[1]["outputSchema"]
+        assert schema["type"] == "object"
+        assert schema["discriminator"]["propertyName"] == "result"
+        mapping = schema["discriminator"]["mapping"]
+        assert set(mapping) == {"answered", "insufficient_evidence", "fallback_excerpts"}
+        assert {branch["$ref"] for branch in schema["oneOf"]} == set(mapping.values())
+        for result, ref in mapping.items():
+            branch = schema["$defs"][ref.removeprefix("#/$defs/")]
+            assert branch["properties"]["result"]["const"] == result
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.create_app()),
+                                     base_url=str(client.base_url)) as default_client:
+            default_openapi = await default_client.get("/openapi.json")
+        enabled_openapi = await client.get("/openapi.json")
+        assert default_openapi.status_code == enabled_openapi.status_code == 200
+        assert URL not in enabled_openapi.json()["paths"]
+        assert default_openapi.content == enabled_openapi.content
+
+    run(scenario)
+    auth.assert_awaited_once()

@@ -1,7 +1,10 @@
+import os
 from pathlib import Path
+import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
-from classify_changes import SCOPES, changed_paths, classify
+from classify_changes import SCOPES, changed_paths, classify, main
 
 
 class ChangeScopeTests(TestCase):
@@ -49,7 +52,8 @@ class ChangeScopeTests(TestCase):
                  (app_dir / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
                  if line.startswith("!")}
         self.assertEqual(allow, {"requirements.txt", "apps/", "apps/rag_api/", "apps/rag_api/**",
-                                 "apps/rag_shared/", "apps/rag_shared/**", "apps/ui/", "apps/ui/**"})
+                                 "apps/rag_shared/", "apps/rag_shared/**", "apps/rag_pipeline/", "apps/rag_pipeline/**",
+                                 "apps/ui/", "apps/ui/**"})
 
     def test_mixed_change_still_builds_the_image(self):
         self.assertEqual(classify(["README.md", "apps/rag_api/main.py",
@@ -58,3 +62,37 @@ class ChangeScopeTests(TestCase):
     def test_missing_base_does_not_silently_skip_checks(self):
         with self.assertRaises(ValueError):
             changed_paths("0" * 40, "a" * 40)
+
+
+    def test_mcp_is_an_independent_ci_output(self):
+        cases = {
+            "apps/ui/static/ui.js": (True, True, True, False),
+            "requirements-mcp.txt": (False, False, False, True),
+            "requirements.txt": (True, True, True, True),
+            "apps/rag_api/README.md": (False, False, False, False),
+            "docs/api/mcp.md": (False, False, False, False),
+            "apps/rag_api/main.py": (True, True, True, True),
+            "apps/rag_shared/auth_context.py": (True, True, True, True),
+            "tests/unit/test_mcp_transport.py": (False, True, False, True),
+            "tests/integration/conftest.py": (False, True, False, True),
+            "tests/mcp_fixture.py": (False, True, False, True),
+            "pytest.ini": (False, True, False, True),
+            "scripts/check_mcp.py": (False, True, False, True),
+            ".github/workflows/rag-ci.yml": (False, True, False, True),
+            "infra/monitoring/compose.yml": (False, False, False, False),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "scope"
+            for changed, expected in cases.items():
+                with (
+                    self.subTest(changed=changed),
+                    patch("sys.argv", ["classify_changes.py", "base", "head"]),
+                    patch("classify_changes.changed_paths", return_value=[changed]),
+                    patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
+                ):
+                    output.write_text("")
+                    main()
+                    self.assertEqual(
+                        output.read_text().splitlines(),
+                        [f"{scope}={str(value).lower()}" for scope, value in zip((*SCOPES, "mcp_ci"), expected)],
+                    )

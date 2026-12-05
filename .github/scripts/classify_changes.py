@@ -8,6 +8,7 @@ import subprocess
 
 
 SCOPES = ("app_ci", "rag_ci", "app_image")
+DOC_SUFFIXES = (".md", ".rst", ".adoc")
 APP_INPUTS = {
     ".dockerignore",
     "requirements.txt",
@@ -22,11 +23,29 @@ DB_FIXTURES = {
     "infra/database/v2.2/login.sql",
 }
 
+MCP_INPUTS = {
+    ".github/scripts/classify_changes.py",
+    ".github/scripts/test_classify_changes.py",
+    ".github/workflows/rag-ci.yml",
+    "infra/database/tests/rag_v23_smoke_runtime.py",
+    "pytest.ini",
+    "requirements.txt",
+    "requirements-mcp.txt",
+    "scripts/check_mcp.py",
+    "tests/fakes.py",
+    "tests/fixtures/retrieval_docs.json",
+    "tests/integration/conftest.py",
+    "tests/integration/integration_common.py",
+    "tests/integration/test_api_rate_limits.py",
+    "tests/mcp_fixture.py",
+    "tests/openapi_check.py",
+}
+
 
 def classify(paths):
     selected = set()
     for path in paths:
-        if path.lower().endswith((".md", ".rst", ".adoc")):
+        if path.lower().endswith(DOC_SUFFIXES):
             continue
         if path in APP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "apps/ui/")):
             selected.update(SCOPES)
@@ -39,6 +58,14 @@ def classify(paths):
         }:
             selected.add("rag_ci")
     return selected
+
+
+def classify_mcp(paths):
+    return any(
+        path in MCP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "tests/unit/test_mcp_",
+                                              "tests/integration/test_mcp_"))
+        for path in paths if not path.lower().endswith(DOC_SUFFIXES)
+    )
 
 
 def changed_paths(base, head):
@@ -59,6 +86,7 @@ def main():
     paths = changed_paths(args.base, args.head)
     selected = classify(paths)
     results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
+    results.append(f"mcp_ci={str(classify_mcp(paths)).lower()}")
     print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:

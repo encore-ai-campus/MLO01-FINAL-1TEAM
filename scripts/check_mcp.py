@@ -1,0 +1,256 @@
+"""Run the required MCP SDK cases, with a disposable local v2.3 database if requested."""
+
+import argparse
+import asyncio
+from contextlib import contextmanager, suppress
+import hashlib
+from importlib.metadata import PackageNotFoundError, version
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import weakref
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+V23_SHA256 = "17ae611359385ddcabc7b0652fe02f12d30e55899d4bb85bfead2de2b627063b"
+ROLES = ("rag_app", "rag_pipeline", "rag_auth", "rag_batch")
+TIMEOUT_SECONDS = 180
+CASES = {
+    "contract": {
+        "tests/unit/test_mcp_transport.py": (
+            "test_mcp_requires_one_modern_protocol_header_and_post",
+            "test_mcp_auth_callback_cannot_read_the_sdk_body",
+            "test_mcp_sdk_origin_host_and_declared_or_split_request_limit",
+            "test_mcp_rejects_non_loopback_peer_before_auth",
+            "test_mcp_checks_credentials_and_bound_subject_before_input_or_service",
+            "test_qa_tool_enforces_active_before_validating_arguments",
+            "test_mcp_tools_list_and_rest_openapi_contract",
+        ),
+    },
+    "integration": {
+        "tests/integration/test_mcp_search.py": (
+            "test_sdk_search_matches_rest_acl_pack_and_fallback",
+            "test_sdk_and_rest_share_minute_day_and_system_quota",
+        ),
+        "tests/integration/test_mcp_qa.py": (
+            "test_sdk_qa_matches_rest_acl_laws_citations_and_egress",
+            "test_qa_sdk_and_rest_share_one_charge_per_call_and_keep_search_independent",
+        ),
+    },
+}
+ENV = {
+    "PATH": os.defpath,
+    "LC_ALL": "C",
+    "TZ": "Asia/Seoul",
+    "NO_PROXY": "127.0.0.1",
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_CONFIG_FILE": os.devnull,
+    "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+}
+
+
+def runtime():
+    # These are test helpers outside the application packages.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "infra/database/tests"))
+    import rag_v23_smoke_runtime
+    return rag_v23_smoke_runtime
+
+
+def required_sdk():
+    pins = [line.strip() for line in (ROOT / "requirements-mcp.txt").read_text().splitlines()
+            if line.strip().startswith("mcp==")]
+    if pins != ["mcp==2.3.0"]:
+        raise ValueError("requirements-mcp.txt must pin mcp==2.3.0 for these tests")
+    try:
+        installed = version("mcp")
+    except PackageNotFoundError:
+        installed = "missing"
+    if f"mcp=={installed}" != pins[0]:
+        raise ValueError(f"MCP SDK {installed}; install requirements-mcp.txt (mcp==2.3.0)")
+    return installed
+
+
+async def prepare_roles(host, port, system_id):
+    import asyncpg
+
+    owner = await asyncpg.connect(host=host, port=port, user="postgres", password="", database="postgres",
+                                  ssl=False, timeout=5, command_timeout=5)
+    try:
+        if await owner.fetchval("SELECT system_identifier::text FROM pg_control_system()") != system_id:
+            raise ValueError("PostgreSQL system identifier does not match the disposable cluster")
+        pg_version = await owner.fetchval("SHOW server_version_num")
+        if not pg_version.startswith("17") or len(pg_version) != 6:
+            raise ValueError("PostgreSQL 17 is required for the v2.3 tests")
+        for role in ROLES:
+            await owner.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS")
+        return pg_version
+    finally:
+        await owner.close()
+
+
+@contextmanager
+def prepared_environment(args, scratch, stop, smoke):
+    if args.mode == "contract":
+        yield ENV.copy(), None
+        return
+    ddl = args.v23_sql.read_bytes()
+    if hashlib.sha256(ddl).hexdigest() != V23_SHA256:
+        raise ValueError("v2.3 DDL SHA-256 does not match the approved input")
+    sql = scratch / "init-v2.3.sql"
+    sql.write_bytes(ddl)
+    with smoke.postgres(args, scratch, ENV, stop.check) as (port, system_id):
+        pg_version = asyncio.run(stop.run(prepare_roles(smoke.HOST, port, system_id)))
+        print(f"PostgreSQL {pg_version}, system identifier matched; roles prepared: {', '.join(ROLES)}",
+              flush=True)
+        print(f"v2.3 DDL SHA-256 {V23_SHA256}", flush=True)
+        yield ENV | {
+            "RAG_INIT_SQL": str(sql),
+            "RAG_TEST_DATABASE_URL": f"postgresql://postgres@{smoke.HOST}:{port}/postgres",
+        }, port
+
+
+def pytest_child(mode, scratch, port):
+    """Install the socket guard before any test modules load."""
+    smoke = runtime()
+    owned = weakref.WeakSet()
+
+    def observe(event, args):
+        if port and event == "socket.bind" and args[1] == (smoke.HOST, 0):
+            owned.add(args[0])
+
+    class Ports(set):
+        def __contains__(self, target):
+            return super().__contains__(target) or any(
+                target and sock.fileno() >= 0 and sock.getsockname() == (smoke.HOST, target)
+                for sock in owned
+            )
+
+    sys.addaudithook(observe)
+    work = Path(scratch)
+    smoke.install_network_guard(Ports({int(port)} if port else ()), work / "network-violations.log")
+
+    import pytest
+
+    node_ids = [f"{file}::{name}" for file, names in CASES[mode].items() for name in names]
+    return pytest.main(["-q", "--tb=short", "-p", "no:cacheprovider", "-o", "junit_family=xunit2",
+                        f"--junitxml={work / 'pytest.xml'}", "--", *node_ids])
+
+
+def run_pytest(mode, scratch, port, env, stop):
+    entry = "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['pytest_child'](*sys.argv[2:]))"
+    stop.check()
+    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", entry, str(Path(__file__).resolve()),
+                              mode, str(scratch), str(port or "")],
+                             env=env, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    try:
+        while True:
+            stop.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"pytest exceeded {TIMEOUT_SECONDS} seconds")
+            try:
+                return child.wait(timeout=min(remaining, 0.1))
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if child.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+        print("pytest process exited", flush=True)
+
+
+def verify_results(mode, report, pytest_status):
+    expected = {
+        (file.removesuffix(".py").replace("/", "."), name)
+        for file, names in CASES[mode].items() for name in names
+    }
+    if pytest_status:
+        print(f"pytest exit status: {pytest_status}", file=sys.stderr)
+    cases = ElementTree.parse(report).getroot().iter("testcase")
+    observed = set()
+    invalid = False
+    for case in cases:
+        key = (case.get("classname", ""), case.get("name", ""))
+        outcomes = [status for status in ("skipped", "failure", "error") if case.find(status) is not None]
+        if key not in expected or key in observed or outcomes:
+            invalid = True
+            print(f"JUnit rejected {'.'.join(key)}: {', '.join(outcomes) or 'duplicate or unexpected ID'}",
+                  file=sys.stderr)
+        observed.add(key)
+    for key in sorted(expected - observed):
+        print(f"JUnit missing {'.'.join(key)}", file=sys.stderr)
+    if pytest_status or invalid or expected != observed:
+        raise ValueError("required MCP cases did not all pass")
+    return len(expected)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    contract = modes.add_parser("contract", help="run the seven DB-free ASGI contract cases")
+    integration = modes.add_parser("integration", help="run the four SDK cases in a disposable PG 17")
+    integration.add_argument("--v23-sql", type=Path, required=True, help="approved v2.3 SQL; verified by SHA-256")
+    integration.add_argument("--pg-bin", type=lambda value: Path(value).resolve(), required=True)
+    integration.add_argument("--pg-library", type=lambda value: Path(value).resolve(),
+                             help="local PostgreSQL library directory, if needed")
+    for mode in (contract, integration):
+        mode.add_argument("--junit", type=Path, help="save synthetic pytest results to a new file")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    smoke = runtime()
+    scratch = None
+    try:
+        sdk = required_sdk()
+        revision = subprocess.check_output(["git", "--no-replace-objects", "rev-parse", "HEAD"],
+                                           cwd=ROOT, env=ENV | {"GIT_NO_LAZY_FETCH": "1"}, text=True).strip()
+        if args.junit and args.junit.exists():
+            raise ValueError("--junit output already exists")
+        print(f"MCP {args.mode}: Git {revision}, Python {sys.version.split()[0]}, SDK {sdk}", flush=True)
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        if temp_root.is_relative_to(ROOT):
+            raise ValueError("the temporary directory must be outside the repository")
+        scratch = Path(tempfile.mkdtemp(prefix="rag-mcp-", dir=temp_root))
+        with smoke.termination_signals() as stop, prepared_environment(args, scratch, stop, smoke) as (env, port):
+            status = run_pytest(args.mode, scratch, port, env, stop)
+            report = scratch / "pytest.xml"
+            if report.is_file() and args.junit:
+                with args.junit.open("xb") as output:
+                    output.write(report.read_bytes())
+            if (scratch / "network-violations.log").exists():
+                raise ValueError("test attempted a network connection outside this run")
+            count = verify_results(args.mode, report, status)
+        print(f"MCP {args.mode}: {count} required cases passed; unexpected network attempts: 0", flush=True)
+    except (ValueError, OSError, subprocess.SubprocessError, ElementTree.ParseError) as error:
+        print(f"MCP check failed: {error}", file=sys.stderr)
+        return 1
+    except smoke.StopRequested as error:
+        print(f"MCP check interrupted (signal {error.args[0]})", file=sys.stderr)
+        return 128 + error.args[0]
+    finally:
+        if scratch is not None:
+            if (scratch / "pg/postmaster.pid").exists():
+                raise RuntimeError(f"PostgreSQL stop could not be confirmed; kept {scratch}")
+            shutil.rmtree(scratch)
+            print("Temporary files removed; no owned PostgreSQL remains", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
