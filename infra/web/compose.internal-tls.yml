@@ -1,11 +1,11 @@
 services:
   ui:
     environment:
-      APP_API_CA_FILE: /etc/upmutok/pki/root-ca.crt
+      APP_API_CA_FILE: /etc/upmutok/pki/internal-root-ca.crt
     volumes:
       - type: bind
-        source: ${APP_API_CA_HOST_FILE:?use the verified OfficeManLab Root CA file}
-        target: /etc/upmutok/pki/root-ca.crt
+        source: ${APP_API_CA_HOST_FILE:?use the verified OfficeManLab Internal Root CA file}
+        target: /etc/upmutok/pki/internal-root-ca.crt
         read_only: true
         bind:
           create_host_path: false
