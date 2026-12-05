@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.pack_validation import checked_embed_text, group_chunks, law_header, unique_index
@@ -43,7 +43,7 @@ class Concept(Input):
     canonical_term: Annotated[Nonempty, Field(max_length=128)]
     synonyms: list[Nonempty]
     term_type: Literal["policy", "form", "process", "jargon"]
-    dept_owner: Annotated[Version, StringConstraints(pattern=r"\S")]
+    dept_owner: Version
     parent_concept_id: Id | Literal[""] | None
     related_doc_ids: list[Id]
     description: Nonempty
@@ -54,6 +54,13 @@ class Concept(Input):
     allowed_depts: list[Version]
     status: Literal["candidate", "approved", "revoked"]
     is_active: bool
+
+    @field_validator("dept_owner")
+    @classmethod
+    def validate_dept_owner(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("dept_owner must not be blank")
+        return value
 
 
 class LawVersion(Input):

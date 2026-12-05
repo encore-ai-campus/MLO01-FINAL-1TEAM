@@ -27,8 +27,8 @@ def test_same_term_can_have_separate_concepts_for_different_readers(tmp_path):
         (general["concept_id"], ["ALL_EMP"]), (private["concept_id"], ["FIN"])]
 
 
-@pytest.mark.parametrize("owner", [None, "", " \t "])
-def test_check_rejects_missing_department_owner(tmp_path, capsys, owner):
+@pytest.mark.parametrize("owner", [None, "", " \t ", "FIN\x00OPS"])
+def test_check_rejects_invalid_department_owner(tmp_path, capsys, owner):
     root = write_pack(tmp_path, "ontology", concepts=[concept(dept_owner=owner)])
     assert install_pack.main(["--check", "--pack-dir", str(root)]) == 1
     assert "Pack validation failed" in capsys.readouterr().err
