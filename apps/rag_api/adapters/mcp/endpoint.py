@@ -39,8 +39,8 @@ def _result(value: dict, *, failed: bool = False) -> types.CallToolResult:
     )
 
 
-def _tool_error(request: Request, code: str, message: str, **fields) -> types.CallToolResult:
-    return _result({"error": {"code": code, "message": message, "trace_id": trace_id(request), **fields}}, failed=True)
+def _tool_error(tid: str, code: str, message: str, **fields) -> types.CallToolResult:
+    return _result({"error": {"code": code, "message": message, "trace_id": tid, **fields}}, failed=True)
 
 
 def _arguments[Body: BaseModel](model: type[Body], params: types.CallToolRequestParams, message: str) -> Body:
@@ -56,9 +56,10 @@ async def _call_tool(ctx: ServerRequestContext, params: types.CallToolRequestPar
     request = ctx.request
     actor = request.state.mcp_auth
     tid = trace_id(request)
-    operation = "QA" if params.name == QA_TOOL else "검색"
+    is_qa = params.name == QA_TOOL
+    operation = "QA" if is_qa else "검색"
     try:
-        if params.name == QA_TOOL:
+        if is_qa:
             await require_active(actor)
             qa_body = _arguments(QARequest, params, "질문 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
             response = await run_qa(request, actor, qa_body, tid)
@@ -68,13 +69,13 @@ async def _call_tool(ctx: ServerRequestContext, params: types.CallToolRequestPar
         return _result(response.model_dump(mode="json"))
     except ApiError as exc:
         retry = {"retry_after": int(exc.headers["Retry-After"])} if exc.code == "RATE_LIMITED" and exc.headers else {}
-        return _tool_error(request, exc.code, exc.message, **retry)
+        return _tool_error(tid, exc.code, exc.message, **retry)
     except DB_UNAVAILABLE as exc:
         log.warning("MCP %s DB 연결 실패", operation, extra={"trace_id": tid, "code": type(exc).__name__})
-        return _tool_error(request, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
+        return _tool_error(tid, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
     except Exception as exc:
         log.error("MCP %s 실패", operation, extra={"trace_id": tid, "code": type(exc).__name__})
-        return _tool_error(request, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
+        return _tool_error(tid, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
 
 
 class _Endpoint:
@@ -149,9 +150,10 @@ def install_mcp(app: FastAPI, resolver: AuthResolver, max_body_bytes: int) -> No
         return types.ListToolsResult(tools=tools)
 
     server = Server("rag_api", version="1", on_list_tools=list_tools, on_call_tool=_call_tool)
+    loopback_addresses = [value for host in LOOPBACK_HOSTS for value in (host, f"{host}:*")]
     security = TransportSecuritySettings(
-        allowed_hosts=[value for host in LOOPBACK_HOSTS for value in (host, f"{host}:*")],
-        allowed_origins=[value for host in LOOPBACK_HOSTS for value in (f"http://{host}", f"http://{host}:*")],
+        allowed_hosts=loopback_addresses,
+        allowed_origins=[f"http://{address}" for address in loopback_addresses],
     )
     # Starlette's route limit overrides the enclosing APP limit so the SDK can reject
     # both forms of oversized request after authentication using the same YAML value.
