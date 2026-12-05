@@ -1,0 +1,219 @@
+name: Discord Notification
+
+on:
+  pull_request:
+    branches:
+      - dev
+    types:
+      - opened
+      - ready_for_review
+      - assigned
+      - review_requested
+      - closed
+
+  pull_request_review:
+    types:
+      - submitted
+
+permissions: {}
+
+jobs:
+  discord-notify:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'dev' &&
+      (github.event.action != 'closed' ||
+      github.event.pull_request.merged == true)
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Send Discord notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+
+        run: |
+          python3 <<'PY'
+          import os
+          import re
+          import json
+          import urllib.request
+          import urllib.error
+
+          # Load configuration
+          webhook = os.environ["DISCORD_WEBHOOK_URL"]
+          user_map = json.loads(os.environ["DISCORD_USER_MAP"])
+
+          # Load GitHub event
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+
+          action = event["action"]
+          pr = event["pull_request"]
+
+          number = pr["number"]
+          title = pr["title"]
+          url = pr["html_url"]
+
+          body = pr.get("body") or "작성된 PR 설명이 없습니다."
+
+          author_login = pr["user"]["login"]
+          author = user_map.get(author_login, {})
+          author_name = author.get("name", author_login)
+
+          sender_login = event["sender"]["login"]
+          sender = user_map.get(sender_login, {})
+          sender_name = sender.get("name", sender_login)
+
+          # Classify event
+          if action == "opened":
+              target = {"login": os.environ["PR_MANAGER"]}
+              message = "새로운 PR이 등록되었습니다."
+              color = 3066993
+              event_name = "신규 PR"
+
+          elif action == "ready_for_review":
+              target = {"login": os.environ["PR_MANAGER"]}
+              message = "PR 검토가 필요합니다."
+              color = 3066993
+              event_name = "검토 준비 완료"
+
+          elif action == "assigned":
+              target = event.get("assignee") or {}
+              message = "PR 담당자로 배정되었습니다."
+              color = 8997370
+              event_name = "담당자 배정"
+
+          elif action == "review_requested":
+              target = event.get("requested_reviewer") or {}
+              message = "PR 코드 리뷰가 요청되었습니다."
+              color = 3447003
+              event_name = "리뷰 요청"
+
+          elif action == "closed":
+              target = pr["user"]
+              message = "PR이 정상적으로 병합되었습니다."
+              color = 10181046
+              event_name = "머지 완료"
+
+          elif action == "submitted":
+              review = event["review"]
+              target = pr["user"]
+              state = review["state"].lower()
+
+              body = review.get("body") or "별도의 리뷰 내용이 없습니다."
+              url = review.get("html_url") or url
+
+              if state == "approved":
+                  message = "PR 리뷰가 승인되었습니다."
+                  color = 3066993
+                  event_name = "리뷰 승인"
+
+              elif state == "changes_requested":
+                  message = "PR 수정이 요청되었습니다."
+                  color = 15158332
+                  event_name = "수정 요청"
+
+              else:
+                  message = "PR 리뷰 코멘트가 등록되었습니다."
+                  color = 15844367
+                  event_name = "리뷰 코멘트"
+
+          else:
+              raise SystemExit(0)
+
+          # Limit embed description length
+          if len(body) > 3500:
+              body = body[:3500] + "\n\n... (나머지 내용은 GitHub에서 확인)"
+
+          # Resolve Discord user
+          login = target.get("login", "")
+          user = user_map.get(login, {})
+
+          discord_id = user.get("discord_id")
+          display_name = user.get("name", login)
+
+          if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
+              print("No Discord user mapping. Notification skipped.")
+              raise SystemExit(0)
+
+          # Build Discord embed
+          payload = {
+              "content": f"<@{discord_id}> {message}",
+              "embeds": [
+                  {
+                      "title": f"PR #{number} | {title}"[:256],
+                      "url": url,
+                      "color": color,
+                      "fields": [
+                          {
+                              "name": "이벤트",
+                              "value": event_name,
+                              "inline": False
+                          },
+                          {
+                              "name": "PR 작성자",
+                              "value": f"{author_name} ({author_login})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "알림 대상",
+                              "value": f"{display_name} ({login})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "이벤트 발생자",
+                              "value": f"{sender_name} ({sender_login})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "소스 브랜치",
+                              "value": pr["head"]["ref"][:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "대상 브랜치",
+                              "value": pr["base"]["ref"][:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "본문",
+                              "value": body[:1000],
+                              "inline": False
+                          }
+                      ],
+                      "footer": {
+                          "text": "TEAM1 GitHub Notifications"
+                      }
+                  }
+              ],
+              "allowed_mentions": {
+                  "parse": [],
+                  "users": [discord_id]
+              }
+          }
+
+          # Send Discord webhook
+          request = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "TEAM1-GitHub-Notifications/1.0"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  print(f"Discord API response: {response.status}")
+
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"Discord HTTP error: {error.code}") from None
+
+          except (urllib.error.URLError, TimeoutError):
+              raise SystemExit("Discord connection failed.") from None
+          PY

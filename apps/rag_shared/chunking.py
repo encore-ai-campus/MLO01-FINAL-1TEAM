@@ -10,8 +10,8 @@ from typing import Any
 
 from tokenizers import Tokenizer
 
-from rag_api.shared.embed_tokens import count_body_tokens, count_embed_tokens
-from rag_api.shared.embedding import embed_text
+from rag_shared.embed_tokens import count_body_tokens, count_embed_tokens
+from rag_shared.embedding import embed_text
 
 TARGET_MIN, TARGET_MAX = 280, 880  # 앞 조각이 MIN 미만이거나 지금 단위가 SHORT_UNIT 미만이면 합침(합쳐서 MAX 이하)
 SHORT_UNIT = 220
@@ -235,7 +235,7 @@ def _split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
 
 
 def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> list[Chunk]:
-    """`meta` 는 `doc_id`·`title`·`version_tag` 가 필요하고 `chapter_id`·`chapter_name` 은 없으면 기본값(embed_text).
+    """`meta` 는 `doc_id`·`title`·`doc_version` 이 필요하고 `chapter_id`·`chapter_name` 은 없으면 기본값(embed_text).
     `tok` 은 임베딩 모델 토크나이저(embed_tokens.load_tokenizer), `max_tokens` 는 설정 `EMBED_MAX_TOKENS`. 조각이 999개를 넘으면 ValueError."""
     merged: list[tuple[str, str]] = []
     for path, text in _sections(body):
@@ -266,7 +266,7 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
                 parts = parts[1:]  # 첫 줄만 남은 첫 조각은 다음 조각들의 접두어와 겹치므로 뺌
         for i, part in enumerate(parts, 1):
             section = f"{path} (분할 {i}/{len(parts)})" if len(parts) > 1 else path
-            chunks.append(Chunk(f"{meta['doc_id']}::{meta['version_tag']}::c{len(chunks) + 1:03d}", section, part,
+            chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part,
                                 embed_text(meta["title"], meta.get("chapter_id"), meta.get("chapter_name"), section, part)))
     if len(chunks) > MAX_CHUNKS:
         raise ValueError(f"{meta['doc_id']}: 조각 {len(chunks)}개 > {MAX_CHUNKS}")

@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from rag_api.settings import ontology
-from rag_api.shared.tokenize import current_dict_version, tokenize_ko
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 
 def row(concept_id, canonical, synonyms, pack="base"):

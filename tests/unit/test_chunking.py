@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from rag_api.shared.chunking import chunk_markdown
+from rag_shared.chunking import chunk_markdown
 
 TOK = None
-META = {"doc_id": "T-DOC-001", "title": "시험 규정", "version_tag": "v1.0", "chapter_id": "ch01", "chapter_name": "시험 장"}
+META = {"doc_id": "T-DOC-001", "title": "시험 규정", "doc_version": "v1.0", "chapter_id": "ch01", "chapter_name": "시험 장"}
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +54,8 @@ def test_paths_without_chapter_or_clause_and_headings_that_are_not_split_points(
     assert cs[2].content == "다" * 300 + "\n#### 소제목\n##붙은 제목\n" + "라" * 10  # `####`·`##` 뒤 공백 없음은 본문
 
 
-def test_chunk_id_follows_version_tag_and_chapter_defaults_come_from_embed_text():
-    cs = chunk_markdown({"doc_id": "T-DOC-002", "title": "제목", "version_tag": "v2.3"}, "## 장\n본문", TOK)
+def test_chunk_id_follows_doc_version_and_chapter_defaults_come_from_embed_text():
+    cs = chunk_markdown({"doc_id": "T-DOC-002", "title": "제목", "doc_version": "v2.3"}, "## 장\n본문", TOK)
     assert cs[0].chunk_id == "T-DOC-002::v2.3::c001"
     assert cs[0].embed_text == "[제목 | ch00 공통·미분류 | 장]\n본문"
 
@@ -209,9 +209,10 @@ def test_chunk_markdown_matches_the_published_chunks_files():
         if path.name.lower() == "readme.md" or path.name.startswith((".", "_")) or not m:
             continue
         meta = {"version_tag": "v1.0", "chapter_id": "ch00", "chapter_name": "공통·미분류", **yaml.safe_load(m.group(1))}
+        meta.setdefault("doc_version", meta.pop("version_tag"))  # COMPAT(version_tag): 정제본은 옛 키를 씀
         got = [(c.chunk_id, c.section_path, c.content, c.embed_text) for c in chunk_markdown(meta, m.group(2).strip(), TOK)]
         exp = [tuple(c[k].rstrip("\n") for k in ("chunk_id", "section_path", "content", "embed_text"))
-               for c in want.get(f"{meta['doc_id']}::{meta['version_tag']}", [])]
+               for c in want.get(f"{meta['doc_id']}::{meta['doc_version']}", [])]
         assert got == exp, path.name
         seen += 1
     assert seen and seen == len(want)
@@ -222,7 +223,8 @@ def test_chunk_markdown_matches_the_published_chunks_files():
 def _ref_chunks(meta, body):
     from reference import chunking_reference as ref
     ref.set_tokenizer(TOK)
-    full = {**meta, "version_status": "active", "knowledge_pack": "", "dept_owner": "", "allowed_depts": [], "source_tier": 1}
+    full = {**meta, "version_tag": meta["doc_version"], "version_status": "active",  # COMPAT(version_tag): 규격 사본은 옛 키를 읽음
+            "knowledge_pack": "", "dept_owner": "", "allowed_depts": [], "source_tier": 1}
     return [(c["chunk_id"], c["section_path"], c["content"], c["embed_text"]) for c in ref.build_chunks_for_doc(full, body)]
 
 
@@ -235,7 +237,9 @@ def test_dummy_samples_match_the_spec():
     data = json.loads((Path(__file__).parent.parent / "fixtures" / "chunking_dummy.json").read_text(encoding="utf-8"))
     for d in data["docs"]:
         exp = [tuple(c[k] for k in ("chunk_id", "section_path", "content", "embed_text")) for c in d["expected"]]
-        assert _ours(d["meta"], d["body"]) == exp == _ref_chunks(d["meta"], d["body"]), d["meta"]["doc_id"]
+        meta = dict(d["meta"])
+        meta.setdefault("doc_version", meta.pop("version_tag"))  # COMPAT(version_tag): 메인기획 더미는 옛 키를 씀
+        assert _ours(meta, d["body"]) == exp == _ref_chunks(meta, d["body"]), meta["doc_id"]
     law = next(d for d in data["docs"] if d["meta"]["doc_id"].startswith("LAW-API-"))
     assert all("부칙" not in c["section_path"] for c in law["expected"]) and "## 부칙" in law["body"]
     assert law["expected"][1]["content"].startswith("[상위 조문] 제1조(목적)")

@@ -17,8 +17,8 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
-from rag_api.shared.current_version import today_kst
-from rag_api.shared.version_header import split_header
+from rag_shared.current_version import today_kst
+from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
 HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 봄(닫힘)
@@ -59,7 +59,7 @@ FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
-CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{version_tag}::cNNN(약속서 00 5절)
+CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
 
 
 _pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
@@ -112,10 +112,10 @@ def not_found() -> ApiError:
 
 
 def parse_chunk_id(chunk_id: str) -> tuple[str, str]:
-    """(doc_id, version_tag). 모양이 틀리면 422."""
+    """(doc_id, doc_version). 모양이 틀리면 422."""
     m = CHUNK_ID.fullmatch(chunk_id)
     if not m:
-        raise ApiError(422, "VALIDATION_FAILED", "chunk_id: {doc_id}::{version_tag}::cNNN 모양이어야 합니다.")
+        raise ApiError(422, "VALIDATION_FAILED", "chunk_id: {doc_id}::{doc_version}::cNNN 모양이어야 합니다.")
     return m[1], m[2]
 
 
@@ -164,16 +164,16 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
     raise not_found()
 
 
-async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules: Rules, doc_id: str, version_tag: str | None,
+async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None,
                chunk_id: str | None, ctx: AuthContext, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
         chunk_doc, chunk_tag = parse_chunk_id(chunk_id)
         if chunk_doc != doc_id:
             raise ApiError(422, "VALIDATION_FAILED", "chunk_id: 경로의 doc_id 와 다른 문서의 조각입니다.")
-        if version_tag is not None and version_tag != chunk_tag:
-            raise ApiError(422, "VALIDATION_FAILED", "chunk_id: version_tag 와 다른 판의 조각입니다.")
-        version_tag = chunk_tag
+        if doc_version is not None and doc_version != chunk_tag:
+            raise ApiError(422, "VALIDATION_FAILED", "chunk_id: doc_version 과 다른 버전의 청크입니다.")
+        doc_version = chunk_tag
 
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     where = acl_predicate(ctx, active_packs(ctx, True), today)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
@@ -184,11 +184,11 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
 
     depts = visible_set(ctx)
     openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts)]  # 문서 문 + 이전 버전 머리말
-    wanted = next((r for r in rows if (r["is_current"] if version_tag is None else r["version_tag"] == version_tag)), None)
+    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["version_tag"] == doc_version)), None)
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "version_tag": wanted["version_tag"], "trace_id": trace_id}, ip)
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["version_tag"], "trace_id": trace_id}, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -218,9 +218,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     return DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
-        version_id=wanted["version_id"], version_tag=wanted["version_tag"], effective_from=wanted["effective_from"],
+        version_id=wanted["version_id"], doc_version=wanted["version_tag"], effective_from=wanted["effective_from"],
         effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
         body=body, location=location,
-        versions=[VersionItem(version_id=r["version_id"], version_tag=r["version_tag"], effective_from=r["effective_from"],
+        versions=[VersionItem(version_id=r["version_id"], doc_version=r["version_tag"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)

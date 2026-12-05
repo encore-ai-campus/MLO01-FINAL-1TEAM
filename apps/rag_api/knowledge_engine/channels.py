@@ -5,7 +5,7 @@ import json
 from datetime import date
 
 from rag_api.knowledge_engine.acl import Sql, render
-from rag_api.shared.current_version import current_predicate
+from rag_shared.current_version import current_predicate
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서
 KEYWORD_SQL = """

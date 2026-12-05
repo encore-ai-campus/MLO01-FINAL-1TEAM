@@ -2,9 +2,9 @@
 from datetime import date, datetime, timezone
 
 from rag_api.knowledge_engine import channels, term_stats
-from rag_api.shared import current_version
-from rag_api.shared.current_version import current_predicate, today_kst
-from rag_api.shared.sql import render
+from rag_shared import current_version
+from rag_shared.current_version import current_predicate, today_kst
+from rag_shared.sql import render
 
 TODAY = date(2026, 11, 25)
 

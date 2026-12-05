@@ -33,10 +33,10 @@ import yaml
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.db import BM25_DDL
-from rag_api.shared.embed_tokens import load_tokenizer
-from rag_api.shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_api.shared.tokenize import current_dict_version, tsv_source
-from rag_api.shared.version_header import FRONTMATTER, render_header
+from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.tokenize import current_dict_version, tsv_source
+from rag_shared.version_header import FRONTMATTER, render_header
 
 BATCH = 32          # 계약 3.4 파이프라인 묶음
 EMBED_TIMEOUT_S = 30  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름)

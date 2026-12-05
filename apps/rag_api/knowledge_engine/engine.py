@@ -12,7 +12,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import current_dict_version, tokenize_ko
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ class KnowledgeEngine:
         return rows
 
     async def _vector(self, text: str, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, degraded)."""
+        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:

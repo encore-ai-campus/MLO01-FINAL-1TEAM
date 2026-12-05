@@ -1,6 +1,6 @@
 """시험 기준 답: 메인기획 조각 규격(`chunking_spec_11th.py`, 2026-11-25, 11차 회신 인터페이스 꾸러미)의 쪼개기 부분.
 
-`tests/unit/test_chunking.py` 가 더미·합성 원문으로 `rag_api.shared.chunking.chunk_markdown` 과 결과를 대조할 때만 씁니다.
+`tests/unit/test_chunking.py` 가 더미·합성 원문으로 `rag_shared.chunking.chunk_markdown` 과 결과를 대조할 때만 씁니다.
 앱 코드는 이 파일을 import 하지 않습니다. 실제 데이터에는 쓰지 않습니다.
 
 원본에서 바꾼 곳(규칙 줄은 그대로)

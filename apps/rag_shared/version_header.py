@@ -22,18 +22,22 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "review_reason")  # 5.1 의 순서
 
 
+INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
+
+
 def _scalar_or_list(raw: str) -> Any:
     val = raw.strip()
     if val.startswith("[") and val.endswith("]"):
         return [item for part in val[1:-1].split(",") if (item := part.strip().strip('"').strip("'"))]
     if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):  # 스크립트 그대로(`"` 한 글자면 빈 값)
         return val[1:-1]
-    return int(val) if val.isdigit() else val
+    return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
 
 def parse_source(text: str) -> tuple[dict[str, Any], str]:
     """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음.
-    YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 숫자는 정수, 그 밖은 문자열(5.2). 머리말이 없으면 ValueError."""
+    YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 ASCII 숫자는 자릿수와 관계없이 정수, 그 밖은 문자열(5.2).
+    머리말이 없거나 숫자가 정수 변환 상한(4,300자리)을 넘으면 ValueError."""
     m = FRONTMATTER.match(text)
     if not m:
         raise ValueError("머리말(---)이 없습니다")
@@ -57,6 +61,10 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
             meta[k] = []
     for k in ("effective_from", "effective_to", "source_org", "source_url"):
         meta.setdefault(k, "")
+    # COMPAT(version_tag): 옛 머리말 키를 여기서 한 번만 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신(2026-11-27) ②).
+    # 안쪽 코드는 doc_version 만 읽음. 릴리스 전, 메인기획 정제본·더미가 doc_version 으로 바뀐 뒤 이 두 줄을 지움.
+    if meta.get("doc_version") in (None, "") and "version_tag" in meta:
+        meta["doc_version"] = meta.pop("version_tag")
     return meta, m[2].strip()
 
 
@@ -67,9 +75,9 @@ def content_hash(meta: Mapping[str, Any], body: str) -> str:
     return hashlib.sha256(f"{meta_json}\n---\n{body}".encode("utf-8")).hexdigest()
 
 
-def version_id(doc_id: str, version_tag: str, content_hash: str) -> str:
-    """4.10. PostgreSQL·Silver·Gold 가 같은 값을 씀."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{version_tag}::{content_hash}"))
+def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
+    """4.10. PostgreSQL·실버 계층이 같은 값을 씀. 이름 규칙(`{doc_id}::{doc_version}::{content_hash}`)은 바꾸지 않음."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{doc_version}::{content_hash}"))
 
 
 def render_header(meta: Mapping[str, Any]) -> str:

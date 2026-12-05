@@ -1,0 +1,77 @@
+"""본문 정제(W1-R4-03A 4.4)와 개인정보 마스킹(4.3). 마스킹 골든: tests/fixtures/pii_golden.json(합성 값)."""
+import json
+from pathlib import Path
+
+import pytest
+
+from rag_shared.cleanse import DEFAULT_PII_TYPES, LABELS, cleanse, mask_pii
+
+GOLDEN = {k: v for k, v in json.loads((Path(__file__).parents[1] / "fixtures" / "pii_golden.json").read_text(encoding="utf-8")).items()
+          if not k.startswith("_")}
+
+
+def test_cleanse_rules():
+    raw = "제１조（목적）\n번호 ０１０－１２３４\n<!-- 작성 메모\n여러 줄 -->본문  \t\n\n\n\n\n끝"
+    assert cleanse(raw) == "제1조(목적)\n번호 010-1234\n본문\n\n\n끝"
+    assert cleanse("가가") == "가가"  # NFC(첫가끝 → 완성형)
+    assert cleanse("a\n\n\nb") == "a\n\n\nb"  # 빈 줄 2개는 그대로
+    assert cleanse("ａｂ　ｃ") == "ａｂ　ｃ"  # 전각 영문·공백은 바꾸지 않음(숫자·하이픈·괄호만)
+
+
+def test_golden_covers_every_type_with_ten_each():
+    assert set(GOLDEN) == set(DEFAULT_PII_TYPES)
+    assert all(len(v["masked"]) == 10 and len(v["unchanged"]) == 10 for v in GOLDEN.values())
+
+
+@pytest.mark.parametrize("kind, text, want", [(k, t, w) for k, v in GOLDEN.items() for t, w in v["masked"]])
+def test_golden_masked(kind, text, want):
+    got, counts = mask_pii(text, [kind])
+    assert got == want and counts[kind] == want.count(LABELS[kind])
+
+
+@pytest.mark.parametrize("kind, text", [(k, t) for k, v in GOLDEN.items() for t in v["unchanged"]])
+def test_golden_unchanged(kind, text):
+    assert mask_pii(text, [kind]) == (text, {kind: 0})
+
+
+def test_order_long_numbers_first_and_masked_spots_are_not_seen_again():
+    # 운전면허번호(2-2-6-2)를 먼저 가려, 계좌번호 규칙(문맥 "계좌")이 그 일부를 잡지 않음
+    text = "계좌 확인용 면허 11-22-333333-44, 연락처 010-1234-5678"
+    assert mask_pii(text) == ("계좌 확인용 면허 [운전면허번호], 연락처 [연락처]",
+                              {**dict.fromkeys(DEFAULT_PII_TYPES, 0), "driver_license_number": 1, "phone_number": 1})
+    # 계좌번호가 연락처보다 앞: 계좌 문맥 안의 휴대전화 모양 번호는 계좌번호로 가림(4.3 순서)
+    assert mask_pii("입금 010-1234-5678", ["phone_number", "account_number"])[0] == "입금 [계좌번호]"
+
+
+def test_types_and_original_value_not_kept():
+    text = "주민번호 900101-1234567"
+    masked, counts = mask_pii(text)
+    assert "900101" not in masked and counts["resident_registration_number"] == 1
+    assert mask_pii(text, ["phone_number"]) == (text, {"phone_number": 0})  # 켜지 않은 종류는 보지 않음
+    with pytest.raises(ValueError):
+        mask_pii(text, ["email"])
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("주민번호 900101\u20131234567", "resident_registration_number"),   # en dash
+    ("주민번호 900101 \u2212 1234567", "resident_registration_number"),  # 빼기 기호
+    ("면허 11\u201022\u2010333333\u201044", "driver_license_number"),   # 하이픈(U+2010)
+    ("연락처 010\u20141234\u20145678", "phone_number"),                  # em dash
+    ("입금 계좌 110\ufe63123\ufe63456789", "account_number"),           # 작은 하이픈
+])
+def test_dash_lookalikes_are_separators_too(text, kind):
+    """보안 검토(2026-11-30): 하이픈 모양 글자로 이어도 빠져나가지 않음. 본문의 다른 곳은 바꾸지 않음."""
+    masked, counts = mask_pii(text, [kind])
+    assert counts[kind] == 1 and LABELS[kind] in masked and not any(c.isdigit() for c in masked)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("주민번호 900101-123\u200b4567", "resident_registration_number"),  # 폭 없는 공백
+    ("연락처 010-12\u00ad34-5678", "phone_number"),                    # 소프트 하이픈
+    ("면허 11-22-333\u200d333-44", "driver_license_number"),           # 폭 없는 결합자
+    ("입금 계좌 110-123-4567\ufeff89", "account_number"),              # BOM 문자
+])
+def test_invisible_format_chars_do_not_split_numbers(text, kind):
+    """보안 검토(2026-11-30): 보이지 않는 형식 문자를 끼워도 빠져나가지 않음."""
+    masked, counts = mask_pii(text, [kind])
+    assert counts[kind] == 1 and not any(c.isdigit() for c in masked) and "\u200b" not in masked
