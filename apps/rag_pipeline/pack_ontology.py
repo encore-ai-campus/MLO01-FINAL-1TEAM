@@ -1,7 +1,7 @@
 """Add an ontology snapshot and change affected index fields in the same transaction."""
 import json
 
-from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, index_acl
+from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, version_index_inputs
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
@@ -81,14 +81,13 @@ async def pending_concepts(conn, pack) -> list[dict]:
     return pending
 
 
-TITLE_SCAN = """
-SELECT v.version_id, v.version_status, v.raw_markdown, d.title
+VERSION_SCAN = """
+SELECT v.version_id, v.version_status, v.raw_markdown, d.title, d.knowledge_pack, d.allowed_depts, d.security_level
 FROM document_version v JOIN document d ON d.doc_id=v.doc_id
 WHERE EXISTS (SELECT 1 FROM chunk c WHERE c.version_id=v.version_id)
 """
 DOC_SCAN = """
-SELECT c.chunk_id, c.version_id, c.section_path, c.content, d.knowledge_pack, d.allowed_depts, d.security_level
-FROM chunk c JOIN document d ON d.doc_id=c.doc_id ORDER BY c.chunk_id
+SELECT chunk_id, version_id, section_path, content FROM chunk ORDER BY chunk_id
 """
 LAW_SCAN = """
 SELECT c.law_chunk_id, c.section_path, c.content, v.title
@@ -114,23 +113,19 @@ async def retag(conn, dictionary, changed, *, dict_version, law=False):
     updates, count = [], 0
     scan, update = (LAW_SCAN, LAW_UPDATE) if law else (DOC_SCAN, DOC_UPDATE)
     args = () if law else (dict_version,)
-    titles, pending_acls = {}, {}
+    versions = {}
     if not law:
-        async for version in conn.cursor(TITLE_SCAN, prefetch=64):
+        async for version in conn.cursor(VERSION_SCAN, prefetch=64):
             head, _ = split_header(version["raw_markdown"])
-            title = head.get("title")
-            titles[version["version_id"]] = title if isinstance(title, str) and title else version["title"]
-            if version["version_status"] == "pending_review":
-                pending_acls[version["version_id"]] = index_acl(head)
+            versions[version["version_id"]] = version_index_inputs(head, version, pending=version["version_status"] == "pending_review")
     async for row in conn.cursor(scan, prefetch=256):
-        title = row["title"] if law else titles[row["version_id"]]
+        title, acl = (row["title"], None) if law else versions[row["version_id"]]
         text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))
         if not any(term in text for term in changed):
             continue
         source = tsv_source(title, row["section_path"], row["content"])
         item = {"id": row["law_chunk_id" if law else "chunk_id"], "source": source}
         if not law:
-            acl = pending_acls[row["version_id"]] if row["version_id"] in pending_acls else index_acl(row)
             item["concepts"] = dictionary.concepts(source, *acl)
         updates.append(item)
         if len(updates) >= 256:

@@ -20,11 +20,12 @@ CONTROL_READ = {
     ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "metadata_json"),
     ("data_sync_log", "SELECT"): ("sync_kind", "source_key", "sync_version", "file_hash", "status", "changed_count"),
 }
-CONTROL_PRIVILEGES = CONTROL_READ | {
+CONTROL_WRITE = {
     ("pipeline_checkpoint", "INSERT"): ("pipeline_name", "metadata_json"),
     ("pipeline_checkpoint", "UPDATE"): ("last_processed_at", "metadata_json"),
     ("data_sync_log", "INSERT"): ("sync_kind", "source_key", "sync_version", "file_hash", "changed_count", "status"),
 }
+CONTROL_PRIVILEGES = CONTROL_READ | CONTROL_WRITE
 
 
 def checkpoint_name(pack) -> str:
@@ -97,7 +98,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         if state and state["status"] == "complete":
             return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
         # Permissions and all conflicts are checked before the reservation writes any rows.
-        await check_permissions(conn, CONTROL_PRIVILEGES | PRIVILEGES)
+        await check_permissions(conn, CONTROL_WRITE | PRIVILEGES)
         async with conn.transaction():
             if ontology:
                 await lock_dictionary(conn, shared=False)

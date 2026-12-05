@@ -73,3 +73,10 @@ def index_acl(meta):
     if whole and (len(readers) != 1 or WHOLE[readers[0]] != grade) or not whole and grade in ("C", "D"):
         return "", (), "A"
     return pack, readers, grade
+
+
+def version_index_inputs(head, document, *, pending=False):
+    title = head.get("title")
+    if not isinstance(title, str) or not title:
+        title = document["title"]
+    return title, index_acl(head if pending else document)

@@ -36,7 +36,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
-from rag_pipeline.index_dictionary import IndexDictionary, index_acl, lock_dictionary
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_shared import logs
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
@@ -389,8 +389,7 @@ class Worker:
             doc, ready = await self._restore_state(conn, job, request, lock=True)
             if ready != target or await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chunk WHERE version_id=$1)", vid):
                 raise JobError("SKIP:STATE_CHANGED")
-            index_meta = {**head, **{key: doc[key] for key in ("allowed_depts", "security_level", "knowledge_pack")}}
-            await self._insert_chunks(conn, job.doc_id, vid, index_meta, chunks, vectors)
+            await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
             if request.kind == "rollback":
                 await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
                                    request.current_id, today_kst())
@@ -479,7 +478,7 @@ class Worker:
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
             sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse)
+        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending)
         if pending:
             if planned is not None:
                 await self._set_review_flags(conn, doc, meta["review_reason"])
@@ -521,12 +520,12 @@ class Worker:
             UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
         """, doc_id, reason is not None, reason)
 
-    async def _insert_chunks(self, conn, doc_id, vid, meta, chunks, vectors, reuse=None) -> None:
+    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *, document=None, pending=False) -> None:
         dictionary = await IndexDictionary.load(conn)
-        acl = index_acl(meta)
+        title, acl = version_index_inputs(head, head if document is None else document, pending=pending)
         rows = []
         for c in chunks:
-            source = tsv_source(meta["title"], c.section_path, c.content)
+            source = tsv_source(title, c.section_path, c.content)
             concepts = dictionary.concepts(source, *acl)
             rows.append((c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
                          source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
