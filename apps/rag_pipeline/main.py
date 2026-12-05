@@ -70,6 +70,9 @@ def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
         schema = generate()
         for path in ingestion.JOB_PATHS:
             schema["paths"][path]["get"]["responses"].pop("422", None)
+        # FastAPI adds the OpenAPI 3.2 itemSchema for EventSourceResponse under 3.1 too.
+        stream = schema["paths"][ingestion.JOB_EVENTS_PATH]["get"]["responses"]["200"]["content"]["text/event-stream"]
+        stream.pop("itemSchema", None)
         models = schema["components"]["schemas"]
         models.pop("HTTPValidationError", None)
         models.pop("ValidationError", None)

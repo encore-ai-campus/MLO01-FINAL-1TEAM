@@ -133,13 +133,16 @@ async def post_feedback(body: FeedbackRequest, request: Request,
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",
-            responses=error_responses({
-                401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
-                403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임", AclDenied),
-                404: "NOT_FOUND: 없는 문서·없는 판, 볼 수 없는 문서 중 존재 공개가 아닌 것, 비로그인·승인 전 계정이 볼 수 없는 문서, "
-                     "볼 수 없는 이전 버전",
-                422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",
-                429: None, 500: None, 503: None}))
+            responses={
+                200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                **error_responses({
+                    401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
+                    403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임", AclDenied),
+                    404: "NOT_FOUND: 없는 문서·없는 판, 볼 수 없는 문서 중 존재 공개가 아닌 것, 비로그인·승인 전 계정이 볼 수 없는 문서, "
+                         "볼 수 없는 이전 버전",
+                    422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",
+                    429: None, 500: None, 503: None}),
+            })
 async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))],
                        doc_version: Annotated[PgText, Query(min_length=1, max_length=request_limit("doc_version_max_chars"))] | None = None,
                        chunk_id: Annotated[PgText, Query(min_length=1, max_length=request_limit("chunk_id_max_chars"))] | None = None) -> DocumentResponse:

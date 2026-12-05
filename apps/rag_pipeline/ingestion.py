@@ -462,7 +462,8 @@ JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 �
     403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
     404: "NOT_FOUND: 없는 job_id, 남의 job_id, 90일 지난 job_id",
     500: None, 503: None})
-JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", "/admin/v1/ingestion/uploads/{job_id}/events")
+JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"
+JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
@@ -470,7 +471,7 @@ async def job_status(job: OwnJob) -> JobView:
     return job.view()
 
 
-# SSE 한 건의 모양(OpenAPI 3.2 itemSchema). data 는 조회(4.1)와 같은 본문의 JSON
+# OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
 SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     "event": {"const": "status"},
     "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "#/components/schemas/JobView"}}}}
@@ -478,9 +479,9 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
 
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
     200: {"description": "상태가 바뀔 때마다 `event: status` 와 접수 경고를 포함한 진행 상태 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
-          "content": {"text/event-stream": {"itemSchema": SSE_ITEM}},
-          "headers": {"Cache-Control": {"description": "no-cache", "schema": _TEXT},  # 웹 앞단(nginx)이 모아 보내지 않게(4.2)
-                      "X-Accel-Buffering": {"description": "no", "schema": _TEXT}}},
+          "content": {"text/event-stream": {"schema": _TEXT, "x-sse-event-schema": SSE_ITEM}},
+          "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-cache"}},
+                      "X-Accel-Buffering": {"schema": {"type": "string", "const": "no"}}}},
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})

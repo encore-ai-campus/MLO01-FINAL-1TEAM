@@ -79,8 +79,8 @@ def sse_items(text: str) -> list[dict]:
     return items
 
 
-def problems(spec: dict, method: str, path: str, status: int, content_type: str, body: bytes, headers=()) -> list[str]:
-    """응답 하나가 문서와 어긋나는 곳들. 명세 목록에 없는 경로면 빈 목록. `headers` 는 응답 머리글 이름들(문서의 headers 가 다 있는지)."""
+def problems(spec: dict, method: str, path: str, status: int, content_type: str, body: bytes, headers=None) -> list[str]:
+    """응답 하나가 문서와 어긋나는 곳들. 선언된 머리글의 존재와 고정값도 확인함."""
     op = _operation(spec, method, path)
     if op is None:
         return []
@@ -92,17 +92,33 @@ def problems(spec: dict, method: str, path: str, status: int, content_type: str,
         return [f"{method} {path} {status}: 본문 종류 {media} 가 문서({sorted(doc.get('content', {}))})와 다름"]
     content = doc["content"][media]
     where = f"{method} {path} {status}"
-    if missing := [h for h in doc.get("headers", {}) if h.lower() not in {n.lower() for n in headers}]:
+    header_values = {name.lower(): value for name, value in (headers or {}).items()}
+    declared_headers = doc.get("headers", {})
+    if missing := [h for h in declared_headers if h.lower() not in header_values]:
         return [f"{where}: 문서의 머리글 {missing} 가 응답에 없음"]
+    for name, entry in declared_headers.items():
+        schema = entry.get("schema", {})
+        if "const" in schema and header_values[name.lower()] != schema["const"]:
+            return [f"{where}: 머리글 {name} 값이 {schema['const']!r} 가 아님"]
     if media == "application/json":
         return [f"{where} {e}" for e in errors(content["schema"], json.loads(body), spec)]
     if media == "text/event-stream":
-        out, item_schema = [], content["itemSchema"]
-        for item in sse_items(body.decode()):
+        text = body.decode()
+        out = [f"{where} {e}" for e in errors(content["schema"], text, spec)]
+        item_schema = content["x-sse-event-schema"]
+        data_schema = item_schema["properties"]["data"]["contentSchema"]
+        items = sse_items(text)
+        if not items:
+            return [*out, f"{where}: SSE 이벤트가 없음"]
+        for item in items:
             out += [f"{where} {e}" for e in errors(item_schema, item, spec)]
-            data_schema = item_schema["properties"]["data"].get("contentSchema")
-            if data_schema and "data" in item:
-                out += [f"{where} data {e}" for e in errors(data_schema, json.loads(item["data"]), spec)]
+            if "data" in item:
+                try:
+                    data = json.loads(item["data"])
+                except json.JSONDecodeError:
+                    out.append(f"{where}: SSE data 가 JSON 이 아님")
+                else:
+                    out += [f"{where} data {e}" for e in errors(data_schema, data, spec)]
         return out
     return []  # text/plain 등: 글이면 됨
 
@@ -111,5 +127,5 @@ def check(app, response) -> None:
     """httpx 응답을 그 앱의 OpenAPI 로 검사해 어긋나면 AssertionError."""
     req = response.request
     found = problems(app.openapi(), req.method, req.url.path, response.status_code, response.headers.get("content-type", ""),
-                     response.content, response.headers.keys())
+                     response.content, response.headers)
     assert not found, "\n".join(found)

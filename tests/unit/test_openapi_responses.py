@@ -79,7 +79,10 @@ def test_error_bodies_are_the_common_error_shape(route):
 
 
 def test_sse_route_documents_status_events_with_the_job_view_body():
-    doc = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["content"]["text/event-stream"]["itemSchema"]
+    assert PIPELINE["openapi"] == "3.1.0"
+    media = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["content"]["text/event-stream"]
+    assert media["schema"] == {"type": "string"} and "itemSchema" not in media
+    doc = media["x-sse-event-schema"]
     assert doc["properties"]["event"]["const"] == "status"
     assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
 
@@ -120,12 +123,20 @@ def test_problems_flags_undocumented_status_media_type_and_sse_data():
     assert "본문 종류 text/html" in problems(PIPELINE, "GET", path, 200, "text/html", b"")[0]
     assert problems(PIPELINE, "GET", "/not/in/spec", 418, "text/html", b"") == []
     good = f"event: status\ndata: {json.dumps(VIEW)}\n\n: ping\n\n".encode()
-    sse_headers = ("cache-control", "x-accel-buffering")
+    sse_headers = {"cache-control": "no-cache", "x-accel-buffering": "no"}
     assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream; charset=utf-8", good, sse_headers) == []
     assert "머리글 ['X-Accel-Buffering'] 가 응답에 없음" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", good,
-                                                                  ("cache-control",))[0]
+                                                                  {"cache-control": "no-cache"})[0]
+    assert "머리글 X-Accel-Buffering 값" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", good,
+                                                   sse_headers | {"x-accel-buffering": "yes"})[0]
     bad = f"event: status\ndata: {json.dumps(VIEW | {'status': 'done'})}\n\n".encode()
     assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", bad, sse_headers)
+    assert "$.event" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                 good.replace(b"event: status", b"event: other"), sse_headers)[0]
+    assert "SSE data 가 JSON 이 아님" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                                 b"event: status\ndata: not-json\n\n", sse_headers)[0]
+    assert "SSE 이벤트가 없음" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                           b": ping\n\n", sse_headers)[0]
 
 
 def test_sse_items_join_multiline_data_and_skip_comments():
@@ -162,6 +173,10 @@ def test_headers_are_documented():
             assert documented["429"]["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 1}
     sse = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["headers"]
     assert set(sse) == {"Cache-Control", "X-Accel-Buffering"}
+    doc = API["paths"]["/api/v1/documents/{doc_id}"]["get"]["responses"]["200"]
+    assert doc["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    assert "머리글 Cache-Control 값" in problems(API, "GET", "/api/v1/documents/T-PUB", 200, "application/json", b"{}",
+                                                 {"Cache-Control": "public"})[0]
 
 
 def test_upload_request_body_is_documented():
