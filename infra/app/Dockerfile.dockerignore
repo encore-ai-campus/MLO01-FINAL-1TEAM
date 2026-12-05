@@ -3,6 +3,8 @@
 !apps/
 !apps/rag_api/
 !apps/rag_api/**
+!apps/rag_pipeline/
+!apps/rag_pipeline/**
 !apps/rag_shared/
 !apps/rag_shared/**
 !apps/ui/

@@ -17,7 +17,8 @@ RUN useradd --create-home --uid 10001 appuser
 
 USER appuser
 
-RUN python -c "from rag_api.main import app; print(app.title)"
+RUN python -c "from rag_api.main import app; print(app.title)" \
+    && python -m rag_pipeline.install_pack --help >/dev/null
 
 EXPOSE 8000
 
