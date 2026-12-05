@@ -1,15 +1,17 @@
 """공용 인증 접점을 두 앱의 기존 의존성과 라우트에서 확인합니다."""
 import json
 from datetime import timedelta, timezone, tzinfo
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from asgi_client import post, request
 
 from rag_api.auth import context
+from rag_api.documents import service as documents
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context, install_auth_resolver
 from rag_shared.errors import ApiError
+from test_documents import HEAD, Engine, Pool, version
 from test_ingestion import DOC, URL, make_app, upload, who
 from test_qa import CASE_STATUS, DEPTS, QA_DEPTS, RULES, FakeEngine
 
@@ -129,6 +131,56 @@ def test_invalid_results_stop_before_qa_or_intake(make_result, monkeypatch):
 
 def test_nonawaitable_provider_result_is_503():
     assert_error(post(api_app(lambda request: who()), QA, {"question": "정산"}), 503, "SERVICE_UNAVAILABLE")
+
+
+@pytest.mark.parametrize("pack", [None, "", " \t", 123], ids=["missing", "empty", "blank", "non-string"])
+def test_invalid_app_pack_stops_before_provider(pack):
+    resolver = AsyncMock(return_value=who())
+    api, pipe = api_app(resolver), make_app(auth_resolver=resolver)
+    for app in (api, pipe):
+        if pack is None:
+            del app.state.active_pack
+        else:
+            app.state.active_pack = pack
+    for response in (post(api, QA, {"question": "정산"}),
+                     upload(pipe, NEW_DOC), request(pipe, "GET", f"{URL}/unused"),
+                     request(pipe, "GET", f"{URL}/unused/events")):
+        assert_error(response, 503, "SERVICE_UNAVAILABLE")
+    resolver.assert_not_called()
+
+
+@pytest.mark.parametrize("principal", ["anonymous", "system"])
+@pytest.mark.parametrize("user_fields", [
+    pytest.param({}, id="clean"),
+    pytest.param({"user_id": who().user_id}, id="user-id"),
+    pytest.param({"status": "ACTIVE"}, id="status"),
+    pytest.param({"role": "ADMIN"}, id="role"),
+    pytest.param({"dept_code": "FIN"}, id="department"),
+    pytest.param({"extra_depts": ["FIN"]}, id="extra-depts"),
+])
+def test_non_user_document_access_rejects_mixed_identity(principal, user_fields, monkeypatch):
+    async def resolver(request):
+        return AuthContext(principal_type=principal, active_pack="it_service",
+                           snapshot_at=who().snapshot_at, **user_fields)
+
+    app = api_app(resolver)
+    current = version("v1.0", True, allowed="PUBLIC", level="D")
+    pool = Pool([current], {current["version_id"]: {"raw_markdown": HEAD.format("PUBLIC") + "공개 본문"}})
+    app.state.engine, app.state.pool = Engine(), pool
+    app.state.departments, app.state.rules = DEPTS, RULES
+    audit = Mock()
+    monkeypatch.setattr(documents, "audit_later", audit)
+    reply = request(app, "GET", "/api/v1/documents/D")
+    if user_fields:
+        assert_error(reply, 503, "SERVICE_UNAVAILABLE")
+        assert pool.sqls == []
+        audit.assert_not_called()
+    else:
+        assert reply.status_code == 200
+        audit.assert_called_once()
+        assert audit.call_args.args[2] is None and audit.call_args.kwargs["action"] == "doc_view"
+        allowed = ["PUBLIC"] if principal == "anonymous" else ["PUBLIC", "ALL_EMP"]
+        assert allowed in pool.args[0]
 
 
 def test_same_resolver_connects_both_apps_and_preserves_job_ownership():

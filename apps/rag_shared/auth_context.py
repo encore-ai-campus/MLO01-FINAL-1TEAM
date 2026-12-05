@@ -46,6 +46,10 @@ def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:
         return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
     async def resolve(request: Request) -> AuthContext:
+        pack = getattr(request.app.state, "active_pack", None)
+        if not isinstance(pack, str) or not pack.strip():
+            raise unavailable()
+
         try:
             pending = resolver(request)
             result = await pending if isawaitable(pending) else None
@@ -57,10 +61,12 @@ def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:
         except ValidationError:
             raise unavailable() from None
 
-        if ctx.active_pack != request.app.state.active_pack:
+        if ctx.active_pack != pack:
             raise unavailable()
-        if ctx.principal_type == "user" and (ctx.user_id is None or ctx.status is None
-                                             or (ctx.status == "ACTIVE" and ctx.role is None)):
+        if ctx.principal_type == "user":
+            if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
+                raise unavailable()
+        elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
             raise unavailable()
         return ctx
 
