@@ -88,7 +88,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         raise InstallError("database and both PostgreSQL role identities must match the explicit pack target")
     ontology = pack.manifest.kind == "ontology"
     if ontology:
-        from rag_pipeline.pack_ontology import PRIVILEGES, pending_concepts, write_ontology
+        from rag_pipeline.pack_ontology import PRIVILEGES, pending_concepts, retag_ontology, write_ontology
     else:
         PRIVILEGES = LAW_PRIVILEGES
     name = checkpoint_name(pack)
@@ -103,6 +103,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
             if ontology:
                 await lock_dictionary(conn, shared=False)
                 pending = await pending_concepts(conn, pack)
+                await retag_ontology(conn, pending, preview=True)
             else:
                 pending = await pending_laws(conn, pack)
         unit = (lambda _row: "ontology") if ontology else (lambda row: str(row["law_version_id"]))

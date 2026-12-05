@@ -2,7 +2,7 @@
 import json
 
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, version_index_inputs
-from rag_pipeline.pack_database import InstallError, column_list, insert_rows
+from rag_pipeline.pack_database import InstallError, check_permissions, column_list, insert_rows
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
 from rag_shared.version_header import split_header
@@ -17,10 +17,12 @@ PRIVILEGES = {
     ("document", "SELECT"): ("doc_id", "title", "knowledge_pack", "security_level", "allowed_depts", "current_version_id"),
     ("document_version", "SELECT"): ("version_id", "doc_id", "raw_markdown", "version_status", "effective_to"),
     ("chunk", "SELECT"): ("chunk_id", "version_id", "doc_id", "section_path", "content", "tsv", "concept_ids"),
-    ("chunk", "UPDATE"): ("tsv", "concept_ids", "applied_dict_version"),
     ("law_chunk", "SELECT"): ("law_chunk_id", "law_version_id", "section_path", "content", "tsv"),
-    ("law_chunk", "UPDATE"): ("tsv",),
     ("law_reference", "SELECT"): ("law_version_id", "title"),
+}
+RETAG_PRIVILEGES = {
+    ("chunk", "UPDATE"): ("tsv", "concept_ids", "applied_dict_version"),
+    ("law_chunk", "UPDATE"): ("tsv",),
 }
 
 
@@ -94,31 +96,34 @@ SELECT c.law_chunk_id, c.section_path, c.content, v.title
 FROM law_chunk c JOIN law_reference v ON v.law_version_id=c.law_version_id
 ORDER BY c.law_chunk_id
 """
-DOC_UPDATE = """
+DOC_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text, concepts text[])"
+DOC_DIFF = """
+c.chunk_id=a.id AND (c.tsv IS DISTINCT FROM to_tsvector('simple', a.source) OR c.concept_ids IS DISTINCT FROM a.concepts)
+"""
+DOC_HAS_DIFF = f"SELECT EXISTS (SELECT FROM chunk c, {DOC_BATCH} WHERE {DOC_DIFF})"
+DOC_UPDATE = f"""
 UPDATE chunk c SET tsv=to_tsvector('simple', a.source), concept_ids=a.concepts, applied_dict_version=$2
-FROM jsonb_to_recordset($1::jsonb) AS a(id varchar, source text, concepts text[])
-WHERE c.chunk_id=a.id AND (c.tsv IS DISTINCT FROM to_tsvector('simple', a.source) OR c.concept_ids IS DISTINCT FROM a.concepts)
+FROM {DOC_BATCH} WHERE {DOC_DIFF}
 RETURNING c.chunk_id
 """
-LAW_UPDATE = """
+LAW_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text)"
+LAW_DIFF = "c.law_chunk_id=a.id AND c.tsv IS DISTINCT FROM to_tsvector('simple', a.source)"
+LAW_HAS_DIFF = f"SELECT EXISTS (SELECT FROM law_chunk c, {LAW_BATCH} WHERE {LAW_DIFF})"
+LAW_UPDATE = f"""
 UPDATE law_chunk c SET tsv=to_tsvector('simple', a.source)
-FROM jsonb_to_recordset($1::jsonb) AS a(id varchar, source text)
-WHERE c.law_chunk_id=a.id AND c.tsv IS DISTINCT FROM to_tsvector('simple', a.source) RETURNING c.law_chunk_id
+FROM {LAW_BATCH} WHERE {LAW_DIFF}
+RETURNING c.law_chunk_id
 """
 
 
-async def retag(conn, dictionary, changed, *, dict_version, law=False):
-    if not changed:
-        return 0
-    updates, count = [], 0
-    scan, update = (LAW_SCAN, LAW_UPDATE) if law else (DOC_SCAN, DOC_UPDATE)
-    args = () if law else (dict_version,)
+async def retag_batches(conn, dictionary, changed, *, law):
+    updates = []
     versions = {}
     if not law:
         async for version in conn.cursor(VERSION_SCAN, prefetch=64):
             head, _ = split_header(version["raw_markdown"])
             versions[version["version_id"]] = version_index_inputs(head, version, pending=version["version_status"] == "pending_review")
-    async for row in conn.cursor(scan, prefetch=256):
+    async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=256):
         title, acl = (row["title"], None) if law else versions[row["version_id"]]
         text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))
         if not any(term in text for term in changed):
@@ -129,18 +134,43 @@ async def retag(conn, dictionary, changed, *, dict_version, law=False):
             item["concepts"] = dictionary.concepts(source, *acl)
         updates.append(item)
         if len(updates) >= 256:
-            count += len(await conn.fetch(update, json.dumps(updates), *args))
+            yield json.dumps(updates)
             updates.clear()
     if updates:
-        count += len(await conn.fetch(update, json.dumps(updates), *args))
+        yield json.dumps(updates)
+
+
+async def retag(conn, dictionary, changed, *, dict_version, law, preview):
+    table, has_diff, update = ("law_chunk", LAW_HAS_DIFF, LAW_UPDATE) if law else ("chunk", DOC_HAS_DIFF, DOC_UPDATE)
+    args = () if law else (dict_version,)
+    count = 0
+    checked = False
+    async for batch in retag_batches(conn, dictionary, changed, law=law):
+        if not await conn.fetchval(has_diff, batch):
+            continue
+        if not checked:
+            permission = (table, "UPDATE")
+            await check_permissions(conn, {permission: RETAG_PRIVILEGES[permission]})
+            checked = True
+        if preview:
+            break
+        count += len(await conn.fetch(update, batch, *args))
     return count
 
 
-async def write_ontology(conn, pending):
-    await insert_rows(conn, "ontology_concept", CONCEPT, pending)
-    dictionary = await IndexDictionary.load(conn)
-    changed = {dictionary_match_key(term) for row in pending if row["status"] == "approved" and row["is_active"]
+async def retag_ontology(conn, pending, *, preview=False):
+    active = [row for row in pending if row["status"] == "approved" and row["is_active"]]
+    changed = {dictionary_match_key(term) for row in active
                for term in (row["canonical_term"], *row["synonyms"])} - {""}
+    if not changed:
+        return 0, 0
+    dictionary = await IndexDictionary.load(conn, pending=active if preview else ())
     stamp = pending[0]["dict_version"]
-    return (await retag(conn, dictionary, changed, dict_version=stamp),
-            await retag(conn, dictionary, changed, dict_version=stamp, law=True))
+    return (await retag(conn, dictionary, changed, dict_version=stamp, law=False, preview=preview),
+            await retag(conn, dictionary, changed, dict_version=stamp, law=True, preview=preview))
+
+
+async def write_ontology(conn, pending):
+    # Recheck index differences under the write transaction's dictionary lock.
+    await insert_rows(conn, "ontology_concept", CONCEPT, pending)
+    return await retag_ontology(conn, pending)

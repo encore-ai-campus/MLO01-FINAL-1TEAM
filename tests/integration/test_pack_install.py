@@ -13,6 +13,7 @@ from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
 from rag_pipeline.pack_ontology import PRIVILEGES as ONTOLOGY_PRIVILEGES
+from rag_pipeline.pack_ontology import RETAG_PRIVILEGES
 from rag_pipeline.pack_store import CONTROL_PRIVILEGES, InstallError, apply_pack, checkpoint_name
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.tokenize import tsv_source
@@ -20,6 +21,7 @@ from rag_shared.version_header import render_header
 
 ROLE = "rag_pipeline"
 CHUNK_COLUMNS = ("tsv", "concept_ids", "applied_dict_version", "content", "embedding")
+ONTOLOGY_TEST_PRIVILEGES = ONTOLOGY_PRIVILEGES | {("document", "UPDATE"): ("current_version_id",)}
 
 
 async def pack_login(owner, test_dsn, privileges):
@@ -205,6 +207,19 @@ async def seed_index_doc(owner, doc_id, grade, readers, title, section, content)
     return cid
 
 
+async def seed_index_law(owner, code, content):
+    law_id = await owner.fetchval("""
+        INSERT INTO law_reference (doc_code,law_version,title,effective_from,content_markdown)
+        VALUES ($1,'1','합성 법령','2026-01-01','가상 원문') RETURNING law_version_id
+    """, code)
+    await owner.execute("""
+        INSERT INTO law_chunk (law_chunk_id,law_version_id,doc_code,chunk_index,section_path,content,tsv,embedding)
+        VALUES ($1,$2,$3,1,'제1조',$4,to_tsvector('simple',$5),$6::halfvec)
+    """, f"{code}::1::c001", law_id, code, content, tsv_source("합성 법령", "제1조", content),
+        str([1.0] + [0.0] * 1023))
+    return law_id
+
+
 def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_dsn, tmp_path):
     term = "공유 검증표식"
     allowed = concept(term=term)
@@ -222,14 +237,7 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
             cid = await seed_index_doc(owner, "PACK-INDEX", "C", ["ALL_EMP"], "공유\t검증표식", "제1조", "합성 본문")
             unrelated = await seed_index_doc(owner, "PACK-OTHER", "C", ["ALL_EMP"], "다른 용어", "제1조", "다른 본문")
             private_id = await seed_index_doc(owner, "PACK-PRIVATE", "B", ["FIN"], "제한 문서", "제1조", term)
-            law_id = await owner.fetchval("""
-                INSERT INTO law_reference (doc_code,law_version,title,effective_from,content_markdown)
-                VALUES ('LAW-API-RETAG-FIX','1','합성 법령','2026-01-01','가상 원문') RETURNING law_version_id
-            """)
-            await owner.execute("""
-                INSERT INTO law_chunk (law_chunk_id,law_version_id,doc_code,chunk_index,section_path,content,tsv,embedding)
-                VALUES ('LAW-API-RETAG-FIX::1::c001',$1,'LAW-API-RETAG-FIX',1,'제1조',$2,to_tsvector('simple',$3),$4::halfvec)
-            """, law_id, "＊ 공유\t검증표식 ·", tsv_source("합성 법령", "제1조", "＊ 공유\t검증표식 ·"), str([1.0] + [0.0] * 1023))
+            law_id = await seed_index_law(owner, "LAW-API-RETAG-FIX", "＊ 공유\t검증표식 ·")
             old_law = await owner.fetchrow("SELECT content,embedding::text FROM law_chunk WHERE law_version_id=$1", law_id)
             before_grants = await owner.fetchrow("""
                 SELECT has_table_privilege('rag_pipeline','public.chunk','UPDATE') AS direct_or_inherited_table,
@@ -238,8 +246,7 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                        has_column_privilege('rag_pipeline','public.chunk','applied_dict_version','UPDATE') AS applied_dict_version
             """)
             assert not any(before_grants.values())
-            fixture = {k: v for k, v in ONTOLOGY_PRIVILEGES.items() if k[1] != "UPDATE"}
-            login = await pack_login(owner, test_dsn, fixture)
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES)
             try:
                 inserted_before = await owner.fetchval("SELECT count(*) FROM ontology_concept")
                 updates_before = await effective_chunk_updates(login)
@@ -254,10 +261,8 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                     await apply_pack(login, pack, target)
                 assert await history(owner, pack) == (None, 0)
                 assert await owner.fetchval("SELECT count(*) FROM ontology_concept") == inserted_before
-                for (table, action), columns in ONTOLOGY_PRIVILEGES.items():
-                    if action == "UPDATE":
-                        await owner.execute(f"GRANT UPDATE ({', '.join(columns)}) ON {table} TO {ROLE}")
-                await owner.execute("GRANT UPDATE (current_version_id) ON document TO rag_pipeline")
+                for (table, _), columns in RETAG_PRIVILEGES.items():
+                    await owner.execute(f"GRANT UPDATE ({', '.join(columns)}) ON {table} TO {ROLE}")
                 after_grants = await effective_chunk_updates(login)
                 assert after_grants == {"tsv": True, "concept_ids": True, "applied_dict_version": True,
                                         "content": False, "embedding": False}
@@ -395,7 +400,7 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
     async def run(pool):
         async with pool.acquire() as owner:
             target = await owner.fetchval("SELECT current_database()")
-            login = await pack_login(owner, test_dsn, ONTOLOGY_PRIVILEGES)
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES | RETAG_PRIVILEGES)
             try:
                 await apply_pack(login, initial, target)
                 await ontology.reload_if_changed(owner)
@@ -452,5 +457,105 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
                 print(json.dumps({"version_comparison": after}, ensure_ascii=False, sort_keys=True))
             finally:
                 await login.close()
+
+    with_pool(run)
+
+
+@pytest.mark.parametrize("case", ["unaffected", "identical", "chunk", "law_chunk", "race"])
+def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_dsn, tmp_path, case):
+    color, version = {"unaffected": ("초록", "u"), "identical": ("보라", "i"), "chunk": ("노랑", "c"),
+                      "law_chunk": ("주황", "l"), "race": ("파랑", "r")}[case]
+    term = f"{color} 정합표식"
+    matched = f"＊ {color}\t정합표식 ·"
+    acl = {"dept_owner": "FIN", "security_level": "B", "allowed_depts": ["FIN"]} if case == "identical" else {}
+    entry = concept(f"RT-{case}", term, dict_version=version, **acl)
+    pack = load_pack(write_pack(tmp_path / "retag", "ontology", f"retag-{case}", concepts=[entry]))
+
+    async def run(pool):
+        async with pool.acquire() as owner:
+            target = await owner.fetchval("SELECT current_database()")
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES)
+            label = f"RETAG-{case}"
+            try:
+                await owner.execute("REVOKE UPDATE ON chunk, law_chunk FROM rag_pipeline")
+                assert await login.fetchval("SELECT session_user=current_user AND current_user='rag_pipeline'")
+                assert not any((await effective_chunk_updates(login)).values())
+                assert not await login.fetchval("SELECT has_column_privilege('public.law_chunk','tsv','UPDATE')")
+                # For the identical case both index lexeme sets are already normalized. The B concept is
+                # outside the C document's ACL, and changing only its recorded dictionary version is a no-op.
+                await IndexDictionary.load(owner, pending=pack.concepts if case == "identical" else ())
+                cid = await seed_index_doc(owner, label, "C", ["ALL_EMP"], "합성 문서", "제1조",
+                                           matched if case in ("identical", "chunk") else "다른 내용")
+                law_id = await seed_index_law(owner, f"LAW-{label}",
+                                              matched if case in ("identical", "law_chunk") else "다른 내용")
+
+                async def snapshot():
+                    return (
+                        await owner.fetchrow("""
+                            SELECT tsv::text AS tsv, concept_ids, applied_dict_version AS stamp, content, embedding::text
+                            FROM chunk WHERE chunk_id=$1
+                        """, cid),
+                        await owner.fetchrow("SELECT tsv::text AS tsv, content, embedding::text FROM law_chunk WHERE law_version_id=$1", law_id),
+                    )
+
+                before = await snapshot()
+
+                class RacingLogin:
+                    def __getattr__(self, key):
+                        return getattr(login, key)
+
+                    async def execute(self, query, *args):
+                        nonlocal cid, before
+                        result = await login.execute(query, *args)
+                        if query.startswith("INSERT INTO pipeline_checkpoint"):
+                            # A cooperating publisher arrives after the read preflight releases the lock.
+                            async with owner.transaction():
+                                await lock_dictionary(owner)
+                                await IndexDictionary.load(owner)
+                                cid = await seed_index_doc(owner, f"{label}-late", "C", ["ALL_EMP"],
+                                                           "합성 문서", "제1조", matched)
+                                before = await snapshot()
+                        return result
+
+                needed = {"chunk": "chunk", "law_chunk": "law_chunk", "race": "chunk"}.get(case)
+                if needed:
+                    with pytest.raises(InstallError, match=rf": {needed}\.tsv UPDATE") as error:
+                        await apply_pack(RacingLogin() if case == "race" else login, pack, target)
+                    state, logs = await history(owner, pack)
+                    assert logs == 0 and await snapshot() == before
+                    assert not await owner.fetchval("SELECT EXISTS (SELECT FROM ontology_concept WHERE concept_id=$1)", entry["concept_id"])
+                    if case == "race":
+                        assert state["status"] == "installing" and state["completed"] == [] and state["changed_count"] == 0
+                    else:
+                        assert state is None
+                    columns = RETAG_PRIVILEGES[(needed, "UPDATE")]
+                    assert str(error.value).endswith(", ".join(f"{needed}.{column} UPDATE" for column in columns))
+                    await owner.execute(f"GRANT UPDATE ({', '.join(columns)}) ON {needed} TO rag_pipeline")
+
+                result = await apply_pack(login, pack, target)
+                assert (result["status"], result["changed_count"]) == ("installed", 1)
+                assert (result["retagged_chunks"], result["retagged_law_chunks"]) == (int(needed == "chunk"), int(needed == "law_chunk"))
+                after = await snapshot()
+                if needed == "chunk":
+                    assert after[0]["concept_ids"] == [entry["concept_id"]] and after[0]["stamp"] == version
+                    assert after[1] == before[1]
+                elif needed == "law_chunk":
+                    assert after[0] == before[0] and after[1]["tsv"] != before[1]["tsv"]
+                else:
+                    assert after == before
+                for old, new in zip(before, after):
+                    assert (old["content"], old["embedding"]) == (new["content"], new["embedding"])
+                finished = await history(owner, pack)
+                assert finished[0]["status"] == "complete" and finished[1] == 1
+                await owner.execute("REVOKE UPDATE ON chunk, law_chunk FROM rag_pipeline")
+                again = await apply_pack(login, pack, target)
+                assert (again["status"], again["changed_count"]) == ("skipped", 0)
+                assert await snapshot() == after and await history(owner, pack) == finished
+                print(json.dumps({"case": case, "required_update_table": needed,
+                                  "retagged_chunks": result["retagged_chunks"], "retagged_law_chunks": result["retagged_law_chunks"],
+                                  "applied_history_rows": finished[1], "repeat_writes": again["changed_count"]}))
+            finally:
+                await login.close()
+                await owner.execute("DELETE FROM ontology_concept WHERE concept_id=$1", entry["concept_id"])
 
     with_pool(run)

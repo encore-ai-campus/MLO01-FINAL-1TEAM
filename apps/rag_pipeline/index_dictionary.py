@@ -1,4 +1,5 @@
 """The installed dictionary and its writer/readers' shared lock."""
+import json
 from dataclasses import dataclass
 
 from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE
@@ -8,9 +9,17 @@ from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
 DICTIONARY_LOCK = "pack-index-dictionary"
 INDEX_COLUMNS = ("concept_id", "dict_version", "canonical_term", "synonyms", "knowledge_pack",
                  "allowed_depts", "status", "is_active")
-INDEX_CONCEPTS_SQL = """
+INDEX_CONCEPTS = """
 SELECT concept_id, dict_version, canonical_term, synonyms, knowledge_pack, allowed_depts
-FROM ontology_concept WHERE status = 'approved' AND is_active ORDER BY concept_id
+FROM ontology_concept WHERE status = 'approved' AND is_active
+"""
+# Use the same PostgreSQL ordering before and after insertion. Concept arrays are compared in order.
+PROSPECTIVE_CONCEPTS = INDEX_CONCEPTS + """
+UNION ALL
+SELECT * FROM jsonb_to_recordset($1::jsonb) AS pending(
+    concept_id varchar, dict_version varchar, canonical_term varchar, synonyms text[],
+    knowledge_pack varchar, allowed_depts text[]
+)
 """
 
 
@@ -34,8 +43,11 @@ class IndexDictionary:
     patterns: tuple
 
     @classmethod
-    async def load(cls, conn):
-        rows = await conn.fetch(INDEX_CONCEPTS_SQL)
+    async def load(cls, conn, *, pending=()):
+        if pending:
+            rows = await conn.fetch(PROSPECTIVE_CONCEPTS + " ORDER BY concept_id", json.dumps(pending))
+        else:
+            rows = await conn.fetch(INDEX_CONCEPTS + " ORDER BY concept_id")
         version = combined_version(rows)
         load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
         patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])
