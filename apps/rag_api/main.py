@@ -24,6 +24,7 @@ from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
+from rag_api.shared.llm_policy import load_transfer_policy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -85,6 +86,7 @@ async def _refresh_ontology(pool, every_s: float) -> None:
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
     cfg = Config.from_env()
+    policy = load_transfer_policy(cfg.llm_transfer_policy_file)
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     pack = departments.active_pack(cfg.active_packs)
@@ -108,7 +110,7 @@ async def lifespan(app: FastAPI):
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
         app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
         app.state.engine = KnowledgeEngine(pool, embedder, cfg)
-        app.state.llm = llm = LLMClient(cfg, approve=getattr(app.state, "llm_approval", None)) if cfg.llm_url else None
+        app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
         refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),

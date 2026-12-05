@@ -31,7 +31,7 @@ def config(provider, **overrides):
 
 
 def response(provider, content='{"answerable": true}', *, finish=None, refusal=False):
-    if provider == "openai":
+    if provider != "anthropic":
         return httpx.Response(200, json=completion(content, finish or "stop", SENSITIVE if refusal else None))
     return httpx.Response(200, json={
         "type": "message", "id": "msg_test", "role": "assistant", "model": MODELS[provider],
@@ -233,11 +233,11 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
 @pytest.mark.parametrize("provider,change,match", [
     ("unknown", {}, "LLM_PROVIDER"), ("openai", {"llm_api_key": "unused"}, "LLM_API_KEY"),
     ("openai", {"llm_base_url": "https://example.test/v1"}, "official provider"),
-    ("openai", {"llm_model": "gpt-4.1-mini", "llm_reasoning_effort": "high"}, "sampling profile"),
-    ("openai", {"llm_model": "gpt-5", "llm_temperature": .2}, "reasoning profile"),
-    ("openai", {"llm_model": "gpt-4o-2024-05-13"}, "verified OpenAI"),
-    ("anthropic", {"llm_model": "claude-2"}, "verified Anthropic"),
-    ("anthropic", {"llm_top_p": .8}, "top_p"),
+    ("openai", {"llm_options_profile": "sampling", "llm_reasoning_effort": "high"}, "OpenAI sampling"),
+    ("openai", {"llm_options_profile": "reasoning", "llm_temperature": .2}, "OpenAI reasoning"),
+    ("openai", {"llm_model": ""}, "LLM_MODEL"),
+    ("anthropic", {"llm_options_profile": "reasoning"}, "unsupported"),
+    ("anthropic", {"llm_options_profile": "sampling", "llm_top_p": .8}, "top_p"),
     ("compatible", {"llm_base_url": "https://secret@direct.test/v1"}, "without credentials"),
 ])
 def test_startup_rejects_invalid_configuration(provider, change, match):
@@ -248,5 +248,65 @@ def test_startup_rejects_invalid_configuration(provider, change, match):
 def test_openai_reasoning_profile_omits_sampling_options():
     from rag_api.shared.llm_options import request_options
 
-    cfg = config("openai", llm_model="gpt-5-mini", llm_reasoning_effort="low")
+    cfg = config("openai", llm_model="gpt-5.1", llm_options_profile="reasoning", llm_reasoning_effort="low")
     assert request_options(cfg) == {"max_completion_tokens": 1024, "store": False, "reasoning_effort": "low"}
+
+
+def test_generation_scoped_wire_logs_are_sanitized(caplog):
+    path = "synthetic-path-marker"
+    reason = "synthetic-status-marker"
+    cfg = config("compatible", llm_base_url=f"https://router.example.test/{path}")
+
+    async def handler(request):
+        assert path in str(request.url)
+        status = 401 if len(seen) == 1 else 429
+        return httpx.Response(status, text=SENSITIVE, extensions={"reason_phrase": reason.encode()})
+
+    client, seen = with_transport(cfg, handler)
+
+    async def go():
+        for status in (401, 429):
+            with pytest.raises(LLMFailed, match=f"provider_http_{status}"):
+                await client.parse(PROMPT, Out, scope=SCOPE)
+        await client.close()
+        # The filter is local to generation and leaves unrelated HTTPX logging active.
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as other:
+            await other.get("https://unrelated.example.test/after")
+
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(go())
+    assert len(seen) == 2
+    assert all(marker not in caplog.text for marker in (path, reason, SENSITIVE, MOCK_KEY, PROMPT[1]["content"]))
+    assert "https://unrelated.example.test/after" in caplog.text
+    safe = [r for r in caplog.records if getattr(r, "event", None) == "qa.llm_transport"]
+    assert len(safe) == 2 and {r.trace_id for r in safe} == {"qa-fixture"}
+    assert "status=401" in safe[0].getMessage() and "status=429" in safe[1].getMessage()
+
+
+@pytest.mark.parametrize("send_headers", [False, True])
+def test_measurement_starts_at_http_core_send_not_connection_attempt(send_headers, monkeypatch):
+    from rag_api.shared.llm_transport import Transmission
+
+    async def handle(request):
+        trace = request.extensions["trace"]
+        await trace("connection.connect_tcp.started", {})
+        if send_headers:
+            await trace("http11.send_request_headers.started", {})
+            return response("openai")
+        raise httpx.ConnectError("synthetic pre-send failure")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(handle))
+    client = LLMClient(config("openai"), approve=lambda transfer: True)
+    observation = Transmission()
+
+    async def go():
+        if send_headers:
+            assert await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation) == Out(answerable=True)
+        else:
+            with pytest.raises(LLMFailed):
+                await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation)
+        await client.close()
+
+    asyncio.run(go())
+    assert (observation.latency_s is not None) == send_headers
+    assert observation.status_code == (200 if send_headers else None)

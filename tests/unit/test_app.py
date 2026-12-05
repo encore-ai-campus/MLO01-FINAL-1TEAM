@@ -175,7 +175,7 @@ def test_body_limit_is_64kib_before_anything_else(app):
 
 # --- 앱 시작 ------------------------------------------------------------------------------------------------------
 
-def startup_runner(monkeypatch, create_app):
+def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None):
     """lifespan 을 DB·임베딩 서버 없이 돌리는 함수를 만듦. 앱 팩토리(`create_app`)를 받습니다. 설정 환경 변수는 모두 지운 뒤 여기서
     정함(셸 값에 흔들리지 않게).
     `run(**환경 변수)` → 시작한 앱(값이 None 이면 그 변수를 지움). 풀 만들기 인자는 app.state.pool.kwargs, 가짜 풀을 만든 횟수는
@@ -226,7 +226,7 @@ def startup_runner(monkeypatch, create_app):
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
     monkeypatch.setattr(main.departments, "load", no_depts)
     monkeypatch.setattr(main.term_stats, "refresh", no_op)
-    monkeypatch.setattr(main, "LLMClient", FakeLLM)
+    monkeypatch.setattr(main, "LLMClient", llm_client or FakeLLM)
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
 
@@ -240,6 +240,8 @@ def startup_runner(monkeypatch, create_app):
         async def go():
             app = create_app()
             async with app.router.lifespan_context(app):
+                if on_started:
+                    await on_started(app)
                 app.state.running_tasks = [t.get_coro().__name__ for t in asyncio.all_tasks() if t is not asyncio.current_task()]
                 stopping = time.monotonic()
             app.state.stop_s = time.monotonic() - stopping  # 시간 상한이 작업을 대신 취소해 주는 변형을 잡으려고 끝나는 데 걸린 시간을 잼

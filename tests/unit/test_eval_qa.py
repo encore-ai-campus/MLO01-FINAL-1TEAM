@@ -18,7 +18,7 @@ def dictionary():
 
 def row(id, behavior="answer_with_citation", result="answered", kind="main", **kw):
     base = {"key": f"{kind}:{id}", "kind": kind, "id": id, "behavior": behavior, "result": result, "latency_s": 1.0,
-            "llm": {"answerable": True, "citations": [["Q::v1::c1"]]}, "benchmark": False, "r3_insufficient": False, "top5": [],
+            "llm": {"answerable": True, "citations": [["Q::v1::c1"]], "transport_s": .25}, "benchmark": False, "r3_insufficient": False, "top5": [],
             "leaks": [], "non_current": [], "correct": True}
     return {**base, **kw}
 
@@ -46,7 +46,7 @@ def test_summarize_must_table_and_follow_up():
     rows = [row("Q1", sentences=[sent(0, 1.0), sent(1, 0.2, True)], evidence_docs=["A"], dropped=1),
             row("Q2", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, r3_insufficient=True),
             row("Q3", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
-            row("Q4", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT"}, correct=False),
+            row("Q4", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": .5}, correct=False),
             # 특정 건 처리 현황 조회: 찾지 않고 막아 R3 가 아님(1단계 기준에서는 R3 통과) → R3 차이로 세지 않고 따로
             row("Q5", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, case_status=True),
             row("N1", kind="retry", key="retry:N1<Q1", llm={"answerable": False, "raw_sentences": 0},
@@ -61,6 +61,8 @@ def test_summarize_must_table_and_follow_up():
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
     assert s["table"]["answer_with_citation(benchmark)"] == {"n": 1, "r3_blocked": 1, "results": {"insufficient_evidence": 1}}
     assert (s["llm_called"], s["fallback_codes"]) == (2, ["LLM_TIMEOUT"])
+    assert s["latency_s"]["llm_p95"] == .5
+    assert s["provider_validation"]["sent"] == 2
     assert s["dropped_sentences"] == {"total": 1, "no_citation": 0, "out_of_range": 0, "blank": 1}
     assert s["overlap"]["low"] == [{"id": "Q1", "sentence": 1, "overlap": 0.2, "correct": True, "no_answer": True}]
     assert s["no_answer_sentences"]["sentences"] == 1

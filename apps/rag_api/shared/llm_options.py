@@ -1,6 +1,5 @@
 """Generation endpoints and provider-specific request options."""
 import ipaddress
-import re
 from urllib.parse import urlsplit
 
 OFFICIAL_URLS = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}
@@ -31,25 +30,32 @@ def is_loopback(destination: tuple[str, str, int]) -> bool:
 
 
 def request_options(cfg) -> dict:
-    """Return options actually sent on the wire. Official profiles cover documented structured-output models."""
-    provider, model, effort = cfg.llm_provider, cfg.llm_model, cfg.llm_reasoning_effort
+    """Validate the selected API profile and return exactly the options sent."""
+    provider, profile, effort = cfg.llm_provider, cfg.llm_options_profile, cfg.llm_reasoning_effort
     sampling = {"temperature": cfg.llm_temperature, "top_p": cfg.llm_top_p}
     if provider == "compatible":
+        if profile != "standard":
+            raise ValueError("LLM_OPTIONS_PROFILE for compatible must be standard")
         return dict(max_tokens=cfg.llm_max_tokens, **sampling, **({"reasoning_effort": effort} if effort else {}))
-    if provider == "anthropic":
-        if not re.fullmatch(r"claude-(?:(?:sonnet|opus|haiku)-4-5|(?:sonnet|opus)-4-6)(?:-\d{8})?", model):
-            raise ValueError("LLM_MODEL is outside the verified Anthropic Messages profile")
-        if effort not in ("", "none") or cfg.llm_top_p != .9 or cfg.llm_temperature > 1:
-            raise ValueError("Anthropic profile accepts LLM_TEMPERATURE 0–1 and no top_p or reasoning override")
-        return dict(max_tokens=cfg.llm_max_tokens, temperature=cfg.llm_temperature)
-    options = {"max_completion_tokens": cfg.llm_max_tokens, "store": False}
-    sampling_pattern = r"gpt-(?:4\.1(?:-mini|-nano)?(?:-2025-04-14)?|4o(?:-2024-(?:08-06|11-20))?|4o-mini(?:-2024-07-18)?)"
-    if re.fullmatch(sampling_pattern, model):
-        if effort not in ("", "none") or cfg.llm_temperature > 2:
-            raise ValueError("OpenAI sampling profile does not accept reasoning effort and requires temperature 0–2")
+
+    defaults = sampling == {"temperature": 0.0, "top_p": .9}
+    no_effort = effort in ("", "none")
+    options = ({"max_tokens": cfg.llm_max_tokens} if provider == "anthropic" else
+               {"max_completion_tokens": cfg.llm_max_tokens, "store": False})
+    if profile == "standard":
+        if not defaults or not no_effort:
+            raise ValueError("Select an explicit LLM_OPTIONS_PROFILE to override official request options")
+        return options
+    if profile == "sampling":
+        if provider == "anthropic":
+            if not no_effort or cfg.llm_top_p != .9 or cfg.llm_temperature > 1:
+                raise ValueError("Anthropic sampling accepts temperature 0–1 and no top_p or reasoning override")
+            return options | {"temperature": cfg.llm_temperature}
+        if not no_effort or cfg.llm_temperature > 2:
+            raise ValueError("OpenAI sampling accepts temperature 0–2 and no reasoning override")
         return options | sampling
-    if re.fullmatch(r"(?:o3(?:-mini)?|o4-mini|gpt-5(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?", model):
-        if sampling != {"temperature": 0.0, "top_p": .9} or effort not in ("", "low", "medium", "high"):
-            raise ValueError("OpenAI reasoning profile requires default sampling settings and optional low/medium/high effort")
-        return options | ({"reasoning_effort": effort} if effort else {})
-    raise ValueError("LLM_MODEL is outside the verified OpenAI Chat Completions profiles")
+    if profile == "reasoning" and provider == "openai":
+        if not defaults or effort not in ("low", "medium", "high"):
+            raise ValueError("OpenAI reasoning requires default sampling and low/medium/high effort")
+        return options | {"reasoning_effort": effort}
+    raise ValueError("LLM_OPTIONS_PROFILE is unsupported for this provider")

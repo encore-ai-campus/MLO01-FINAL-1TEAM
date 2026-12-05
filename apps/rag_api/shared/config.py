@@ -59,6 +59,8 @@ class Config:
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
     llm_provider: str = "compatible"
+    llm_options_profile: str = "standard"
+    llm_transfer_policy_file: str = field(default="", repr=False)
     llm_base_url: str = ""
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)

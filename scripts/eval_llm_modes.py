@@ -59,7 +59,7 @@ def example(case: str) -> list[dict]:
 def provider_body(mode: str, prompt: list[dict]) -> dict:
     claude = mode.startswith("claude")
     cfg = Config(database_url="synthetic", llm_provider="anthropic" if claude else "openai",
-                 llm_model=CLAUDE_MODEL if claude else OPENAI_MODEL, llm_api_key="synthetic-fixture")
+                 llm_options_profile="sampling", llm_model=CLAUDE_MODEL if claude else OPENAI_MODEL, llm_api_key="synthetic-fixture")
     opts = request_options(cfg)
     if claude:
         system, turns = anthropic_messages(prompt)

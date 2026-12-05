@@ -24,6 +24,7 @@ import re
 import statistics
 import sys
 import time
+from collections import Counter
 from contextlib import AsyncExitStack
 from dataclasses import fields
 from datetime import datetime
@@ -41,6 +42,8 @@ from rag_api.shared.config import Config
 from rag_shared.current_version import KST
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin, request_options
+from rag_api.shared.llm_policy import load_transfer_policy
+from rag_api.shared.llm_transport import Transmission
 from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
@@ -154,7 +157,16 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
     low = [s for s in sentences if s["overlap"] is not None and s["overlap"] < LOW_OVERLAP]
     llm_rows = [r for r in main if r["llm"]]
     blocked = ("egress_not_approved", "egress_approval_error", "destination_blocked")
-    sent = [r for r in llm_rows if r["llm"].get("reason") not in blocked]
+    sent = [r["llm"]["transport_s"] for r in llm_rows if r["llm"].get("transport_s") is not None]
+    all_attempts = [r["llm"] for r in rows if r.get("llm")]
+    delivered = [attempt for attempt in all_attempts if attempt.get("transport_s") is not None]
+    valid = sum("answerable" in attempt for attempt in delivered)
+    provider = {
+        "ok": valid > 0, "sent": len(delivered), "valid": valid,
+        "reason": "validated" if valid else ("no_valid_result" if delivered else "no_transmissions"),
+        "failures": dict(sorted(Counter(attempt["reason"]
+                                                                 for attempt in all_attempts if "reason" in attempt).items())),
+    }
     lat = [r["latency_s"] for r in main]
     no_answer = [r for r in main if any(s["no_answer"] for s in r.get("sentences", []))]
     called = [r for r in retry if r["llm"]]
@@ -164,6 +176,7 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
         "ok": leaks == 0 and outside == 0 and not r3_diff,
         "must": {"leaks": leaks, "outside_sent_evidence": outside, "r3_diff_from_stage1": r3_diff},
         "questions": len(main), "table": dict(sorted(table.items())),
+        "provider_validation": provider,
         "case_status_blocked": sorted(r["id"] for r in main if r.get("case_status")),  # 찾지 않고 막은 특정 건 처리 현황 조회
         "results": {k: sum(r["result"] == k for r in main) for k in ("answered", "insufficient_evidence", "fallback_excerpts")},
         "llm_called": len(sent),
@@ -171,8 +184,8 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
         "answerable_false": sum(r["llm"].get("answerable") is False for r in llm_rows),
         "dropped_sentences": {"total": dropped, **reasons, "blank": dropped - sum(reasons.values())},  # 빈 문장은 글이 없어 나머지로
         "fallback_codes": sorted(r["llm"]["error"] for r in llm_rows if "error" in r["llm"]),
-        "latency_s": {"p50": pct(lat, 0.5), "p95": pct(lat, 0.95), "llm_p50": pct([r["latency_s"] for r in llm_rows], 0.5),
-                      "llm_p95": pct([r["latency_s"] for r in llm_rows], 0.95)},
+        "latency_s": {"p50": pct(lat, 0.5), "p95": pct(lat, 0.95), "llm_p50": pct(sent, 0.5),
+                      "llm_p95": pct(sent, 0.95)},
         "no_answer_sentences": {"sentences": sum(s["no_answer"] for s in sentences),
                                 "questions": [{"id": r["id"], "correct": r["correct"], "top5_tiers": [t for _, t in r["top5"]]}
                                               for r in no_answer]},
@@ -202,12 +215,14 @@ class Recording:
         self.llm, self.calls = llm, []
 
     async def parse(self, messages, schema, *, scope=None):
+        transmission = Transmission()
         try:
-            out = await self.llm.parse(messages, schema, scope=scope)
+            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission)
         except LLMFailed as e:
-            self.calls.append({"error": e.code, "reason": e.detail})
+            self.calls.append({"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s})
             raise
-        self.calls.append({"answerable": out.status == "answered", "citations": [s.citations for s in out.answer]})
+        self.calls.append({"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
+                           "transport_s": transmission.latency_s})
         return out
 
 
@@ -277,7 +292,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
     ref = {q["id"]: q["insufficient"] for q in ref_data.get("rows") or ref_data["questions"]}
 
+    policy = load_transfer_policy(cfg.llm_transfer_policy_file)
     config = evaluation_config(cfg, data, golden, ref_path)
+    config["transfer_policy_status"] = policy.status
+    config["transfer_policy_sha256"] = policy.sha256
     # Changing approval policy can change an evaluation even when the model stays the same.
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
@@ -314,7 +332,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
             retrieved.append(res)
             return res
         engine.retrieve = spy
-        llm = Recording(LLMClient(cfg, approve=llm_approval))
+        llm = Recording(LLMClient(cfg, approve=policy.approval(llm_approval)))
         stack.push_async_callback(llm.llm.close)
 
         with work.open("a", encoding="utf-8") as f:
@@ -350,13 +368,15 @@ async def main(work: Path, out: Path, ref_path: Path, *,
 
 
     summary = summarize(list(done.values()), ref)
+    summary["rag_ok"] = summary["ok"]
+    summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
     out.parent.mkdir(parents=True, exist_ok=True)
     text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
     questions = [{k: v for k, v in r.items() if k not in text_free} for r in done.values() if r["kind"] == "main"]
     out.write_text(json.dumps({"config": {**config, "started_at": started,
                                           "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
                                "summary": summary, "questions": questions}, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("ok", "must", "table", "results", "follow_up")}, ensure_ascii=False, indent=1))
+    print(json.dumps({k: summary[k] for k in ("ok", "rag_ok", "provider_validation", "must", "table", "results", "follow_up")}, ensure_ascii=False, indent=1))
     return 0 if summary["ok"] else 1
 
 
