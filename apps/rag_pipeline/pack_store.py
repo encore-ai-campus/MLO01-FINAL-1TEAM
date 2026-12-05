@@ -16,11 +16,13 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 
 INSTALL_KEY = "external-pack-install"
 CHECKPOINT_PREFIX = "external-pack:"
-CONTROL_PRIVILEGES = {
+CONTROL_READ = {
     ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "metadata_json"),
+    ("data_sync_log", "SELECT"): ("sync_kind", "source_key", "sync_version", "file_hash", "status", "changed_count"),
+}
+CONTROL_PRIVILEGES = CONTROL_READ | {
     ("pipeline_checkpoint", "INSERT"): ("pipeline_name", "metadata_json"),
     ("pipeline_checkpoint", "UPDATE"): ("last_processed_at", "metadata_json"),
-    ("data_sync_log", "SELECT"): ("sync_kind", "source_key", "sync_version", "file_hash", "status"),
     ("data_sync_log", "INSERT"): ("sync_kind", "source_key", "sync_version", "file_hash", "changed_count", "status"),
 }
 
@@ -33,7 +35,7 @@ def checkpoint_name(pack) -> str:
 async def get_checkpoint(conn, pack, name):
     saved = await conn.fetchval("SELECT metadata_json FROM pipeline_checkpoint WHERE pipeline_name = $1", name)
     rows = await conn.fetch("""
-        SELECT file_hash, status FROM data_sync_log
+        SELECT file_hash, status, changed_count FROM data_sync_log
         WHERE sync_kind='pack_install' AND source_key=$1 AND sync_version=$2
     """, pack.manifest.pack_id, pack.manifest.version)
     if any(r["file_hash"] != pack.sha256 for r in rows):
@@ -44,6 +46,8 @@ async def get_checkpoint(conn, pack, name):
             raise InstallError("completed pack history has no corresponding checkpoint")
         return None
     state = json.loads(saved)
+    if not isinstance(state, dict):
+        raise InstallError("invalid pack checkpoint")
     identity = (state.get("pack_id"), state.get("version"), state.get("kind"), state.get("sha256"))
     if identity != (pack.manifest.pack_id, pack.manifest.version, pack.manifest.kind, pack.sha256):
         raise InstallError("pack checkpoint has a different identity or hash")
@@ -55,6 +59,10 @@ async def get_checkpoint(conn, pack, name):
             or state["changed_count"] < 0 or len(final) != int(state["status"] == "complete")
             or (state["status"] == "complete" and set(completed) != units)):
         raise InstallError("pack checkpoint and completed history disagree")
+    if final:
+        status = "installed" if state["changed_count"] else "skipped"
+        if (final[0]["status"], final[0]["changed_count"]) != (status, state["changed_count"]):
+            raise InstallError("pack checkpoint and completed history disagree")
     return state
 
 
@@ -77,9 +85,6 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
     who = await conn.fetchrow("SELECT current_database() AS db, session_user AS login, current_user AS effective")
     if (who["db"], who["login"], who["effective"]) != (target, "rag_pipeline", "rag_pipeline"):
         raise InstallError("database and both PostgreSQL role identities must match the explicit pack target")
-    if slots < 1:
-        raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
-
     ontology = pack.manifest.kind == "ontology"
     if ontology:
         from rag_pipeline.pack_ontology import PRIVILEGES, pending_concepts, write_ontology
@@ -87,9 +92,12 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         PRIVILEGES = LAW_PRIVILEGES
     name = checkpoint_name(pack)
     async with advisory_lock(conn, RECONCILE_LOCK, INSTALL_KEY, wait=True):
+        await check_permissions(conn, CONTROL_READ)
+        state = await get_checkpoint(conn, pack, name)
+        if state and state["status"] == "complete":
+            return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
         # Permissions and all conflicts are checked before the reservation writes any rows.
         await check_permissions(conn, CONTROL_PRIVILEGES | PRIVILEGES)
-        state = await get_checkpoint(conn, pack, name)
         async with conn.transaction():
             if ontology:
                 await lock_dictionary(conn, shared=False)
@@ -99,9 +107,10 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         unit = (lambda _row: "ontology") if ontology else (lambda row: str(row["law_version_id"]))
         if state and any(unit(row) in state["completed"] for row in pending):
             raise InstallError("previously completed pack data is missing")
-        if state and state["status"] == "complete":
-            return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
-
+        if pending and not ontology:
+            slots = int(slots)
+            if slots < 1:
+                raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
         embedder = embedder_factory() if pending and not ontology and embedder_factory else None
         if pending and not ontology and embedder is None:
             raise InstallError("embedding settings required for new law versions")
@@ -168,7 +177,7 @@ async def apply_from_env(pack, tokenizer, cap):
         raise InstallError("explicit PostgreSQL URL for rag_pipeline and the named pack target are required")
     conn = await asyncpg.connect(dsn, timeout=5, server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
-        return await apply_pack(conn, pack, target, slots=int(os.environ.get("RAG_PACK_EMBED_SLOTS", "1")),
+        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"),
                                 embedder_factory=lambda: _embedding_from_env(tokenizer, cap))
     finally:
         await conn.close()

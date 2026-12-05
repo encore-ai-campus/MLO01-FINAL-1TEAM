@@ -43,7 +43,7 @@ class Concept(Input):
     canonical_term: Annotated[Nonempty, Field(max_length=128)]
     synonyms: list[Nonempty]
     term_type: Literal["policy", "form", "process", "jargon"]
-    dept_owner: Version | Literal[""] | None
+    dept_owner: Annotated[Version, StringConstraints(pattern=r"\S")]
     parent_concept_id: Id | Literal[""] | None
     related_doc_ids: list[Id]
     description: Nonempty
@@ -149,7 +149,7 @@ def _concepts(raw):
     if len({r["dict_version"] for r in rows}) != 1:
         raise ValueError("expected one dictionary version")
     for row in rows:
-        for key in ("dept_owner", "source_doc_id", "parent_concept_id"):
+        for key in ("source_doc_id", "parent_concept_id"):
             row[key] = row[key] or None
         acl = row["allowed_depts"]
         if not acl or len(set(acl)) != len(acl):

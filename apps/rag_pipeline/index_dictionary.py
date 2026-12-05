@@ -1,6 +1,7 @@
 """The installed dictionary and its writer/readers' shared lock."""
 from dataclasses import dataclass
 
+from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
 
 # Scope is this database. Take this before any document/chunk row locks.
@@ -59,3 +60,16 @@ def acl_subset(readers, allowed) -> bool:
     if "PUBLIC" in readers:
         return False
     return "ALL_EMP" in allowed or readers <= allowed
+
+
+def index_acl(meta):
+    """Use explicit index metadata, without inferring a broader ACL for old or incomplete rows."""
+    pack, readers, grade = (meta.get(key) for key in ("knowledge_pack", "allowed_depts", "security_level"))
+    if (not isinstance(pack, str) or pack not in KNOWLEDGE_PACKS or grade not in SECURITY_LEVELS
+            or not isinstance(readers, list) or not readers
+            or any(not isinstance(reader, str) or not reader.strip() for reader in readers)):
+        return "", (), "A"
+    whole = {reader for reader in readers if reader in WHOLE}
+    if whole and (len(readers) != 1 or WHOLE[readers[0]] != grade) or not whole and grade in ("C", "D"):
+        return "", (), "A"
+    return pack, readers, grade

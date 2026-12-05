@@ -121,6 +121,28 @@ def test_law_apply_resume_duplicate_overlap_and_completion_atomicity(with_pool, 
                 with pytest.raises(InstallError, match="conflict"):
                     await apply_pack(login, changed, target)
                 assert await history(owner, changed) == (None, 0)
+                await owner.execute("""
+                    UPDATE law_reference SET effective_to='2027-01-01' WHERE doc_code='LAW-API-FIX-A'
+                """)
+                await owner.execute("""
+                    REVOKE SELECT, INSERT ON law_reference, law_chunk FROM rag_pipeline;
+                    REVOKE INSERT, UPDATE ON pipeline_checkpoint, data_sync_log FROM rag_pipeline;
+                """)
+                skipped = await apply_pack(login, pack, target, slots="unused",
+                                           embedder_factory=lambda: pytest.fail("requested embedding on completed pack"))
+                assert (skipped["status"], skipped["changed_count"]) == ("skipped", 0)
+                assert await history(owner, pack) == (completed, logs)
+                assert await owner.fetchval("""
+                    SELECT effective_to::text FROM law_reference WHERE doc_code='LAW-API-FIX-A'
+                """) == "2027-01-01"
+                await owner.execute("UPDATE data_sync_log SET changed_count=5 WHERE source_key=$1", pack.manifest.pack_id)
+                try:
+                    with pytest.raises(InstallError, match="completed history disagree"):
+                        await apply_pack(login, pack, target)
+                finally:
+                    await owner.execute("UPDATE data_sync_log SET changed_count=4 WHERE source_key=$1", pack.manifest.pack_id)
+                print(json.dumps({"completed_lifecycle_law": skipped["changed_count"], "date": "2027-01-01",
+                                  "logs": logs, "history_read_only": True}))
                 print("law: committed unit resumed, hash preflight and overlap zero writes, completion rolled back together")
             finally:
                 await login.close()
@@ -222,6 +244,12 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                 inserted_before = await owner.fetchval("SELECT count(*) FROM ontology_concept")
                 updates_before = await effective_chunk_updates(login)
                 assert not any(updates_before.values())
+                await owner.execute("GRANT UPDATE (tsv) ON chunk TO rag_pipeline")
+                direct = await effective_chunk_updates(login)
+                await owner.execute("REVOKE UPDATE ON chunk FROM rag_pipeline")
+                revoked = await effective_chunk_updates(login)
+                assert direct["tsv"] and revoked == updates_before
+                print(json.dumps({"direct_tsv_granted": direct["tsv"], "after_table_revoke": revoked["tsv"]}))
                 with pytest.raises(InstallError, match=r"chunk\.tsv UPDATE"):
                     await apply_pack(login, pack, target)
                 assert await history(owner, pack) == (None, 0)
@@ -296,6 +324,15 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                 with pytest.raises(InstallError, match="concept identifier already exists with different content"):
                     await apply_pack(login, collision, target)
                 assert await history(owner, collision) == (None, 0)
+                await owner.execute("UPDATE ontology_concept SET description='합성 운영 변경' WHERE concept_id=$1",
+                                    allowed["concept_id"])
+                finished = await history(owner, pack)
+                skipped = await apply_pack(login, pack, target)
+                assert (skipped["status"], skipped["changed_count"]) == ("skipped", 0)
+                assert await history(owner, pack) == finished
+                assert await owner.fetchval("SELECT description FROM ontology_concept WHERE concept_id=$1",
+                                            allowed["concept_id"]) == "합성 운영 변경"
+                print(json.dumps({"completed_lifecycle_ontology": skipped["changed_count"], "logs": finished[1]}))
                 print(json.dumps({"received": dict(before_grants), "role_before": updates_before,
                                   "role_after": after_grants, "content_embedding_sqlstate": "42501",
                                   "denied_first_writes": 0, "retagged_chunks": installed["retagged_chunks"]}))
@@ -340,3 +377,80 @@ def test_pack_apply_cli_uses_named_login_and_validated_bytes(with_pool, test_dsn
     monkeypatch.setenv("RAG_PACK_TARGET_DATABASE", "different-target")
     assert install_pack.main(["--apply", *args]) == 1
     assert "named pack target" in capsys.readouterr().err
+
+
+def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool, test_dsn, tmp_path):
+    from rag_pipeline.index_dictionary import lock_dictionary
+    from rag_pipeline.worker import Worker
+    from rag_shared.chunking import Chunk
+
+    term, alias = "공유 판표식", "독립 묶음 이름"
+    private = concept("ACL-B", term, dict_version="rv1", knowledge_pack="ecommerce",
+                      security_level="B", dept_owner="FIN", allowed_depts=["FIN"])
+    public = concept("ACL-C", term, dict_version="rv2", knowledge_pack="it_service", synonyms=[alias])
+    initial = load_pack(write_pack(tmp_path / "b", "ontology", "acl-variant-private", concepts=[private]))
+    update = load_pack(write_pack(tmp_path / "c", "ontology", "acl-variant-public", concepts=[public]))
+    body = f"{term} · {alias}"
+
+    async def run(pool):
+        async with pool.acquire() as owner:
+            target = await owner.fetchval("SELECT current_database()")
+            login = await pack_login(owner, test_dsn, ONTOLOGY_PRIVILEGES)
+            try:
+                await apply_pack(login, initial, target)
+                await ontology.reload_if_changed(owner)
+                current = await seed_index_doc(owner, "PACK-ACL-CASE", "C", ["ALL_EMP"], "합성 제목", "제1조", body)
+                untouched = await seed_index_doc(owner, "PACK-ACL-OTHER", "C", ["ALL_EMP"], "무관", "제1조", "무관")
+                await owner.execute("UPDATE document SET knowledge_pack='it_service' WHERE doc_id='PACK-ACL-CASE'")
+                await owner.execute("GRANT INSERT (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv,"
+                                    " embedding, concept_ids, applied_dict_version) ON chunk TO rag_pipeline")
+                head = {"title": "합성 제목", "security_level": "B", "allowed_depts": ["FIN"], "knowledge_pack": "ecommerce"}
+                version = await owner.fetchval("""
+                    INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status)
+                    VALUES ('PACK-ACL-CASE','v2.0',$1,$2,'pending_review') RETURNING version_id
+                """, render_header(head) + body, "0" * 64)
+                pending = "PACK-ACL-CASE::v2.0::c001"
+                async with login.transaction():
+                    await lock_dictionary(login)
+                    await Worker(None, None, None, None)._insert_chunks(
+                        login, "PACK-ACL-CASE", version, head,
+                        [Chunk(pending, "제1조", body, "synthetic")], {"synthetic": [1.0] + [0.0] * 1023})
+                # A legacy pending version can lack the proposal ACL completely.
+                await seed_index_doc(owner, "PACK-ACL-LEGACY", "C", ["ALL_EMP"], "합성 제목", "제1조", "무관")
+                legacy_version = await owner.fetchval("""
+                    INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status)
+                    VALUES ('PACK-ACL-LEGACY','v2.0',$1,$2,'pending_review') RETURNING version_id
+                """, render_header({"title": "합성 제목"}) + body, "0" * 64)
+                legacy = "PACK-ACL-LEGACY::v2.0::c001"
+                await owner.execute("UPDATE document SET knowledge_pack='it_service' WHERE doc_id='PACK-ACL-LEGACY'")
+                await owner.execute("""
+                    INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
+                    VALUES ($1,'PACK-ACL-LEGACY',$2,1,'제1조',$3,to_tsvector('simple',$4),$5::halfvec)
+                """, legacy, legacy_version, body, tsv_source("합성 제목", "제1조", body), str([1.0] + [0.0] * 1023))
+
+                async def snapshot():
+                    rows = await owner.fetch("""
+                        SELECT c.chunk_id,c.tsv::text AS tsv,c.concept_ids,c.applied_dict_version AS stamp,
+                               md5(v.raw_markdown) AS raw_hash,md5(c.embedding::text) AS vector_hash
+                        FROM chunk c JOIN document_version v USING(version_id) WHERE c.chunk_id=ANY($1)
+                    """, [current, pending, untouched, legacy])
+                    return {r["chunk_id"]: {k: r[k] for k in r.keys() if k != "chunk_id"} for r in rows}
+
+                before = await snapshot()
+                assert before[pending]["concept_ids"] == ["ACL-B"] and "rv1" in before[pending]["stamp"]
+                result = await apply_pack(login, update, target)
+                after = await snapshot()
+                assert result["retagged_chunks"] == 3
+                assert after[current]["concept_ids"] == ["ACL-C"]
+                assert after[pending]["concept_ids"] == ["ACL-B"] and after[legacy]["concept_ids"] == []
+                assert {after[key]["stamp"] for key in (current, pending, legacy)} == {"rv2"}
+                assert all(after[key]["tsv"] != before[key]["tsv"] for key in (current, pending, legacy))
+                assert after[untouched] == before[untouched]
+                for key in after:
+                    for field in ("raw_hash", "vector_hash"):
+                        assert before[key][field] == after[key][field]
+                print(json.dumps({"version_comparison": after}, ensure_ascii=False, sort_keys=True))
+            finally:
+                await login.close()
+
+    with_pool(run)

@@ -1,7 +1,7 @@
 """Add an ontology snapshot and change affected index fields in the same transaction."""
 import json
 
-from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version
+from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, index_acl
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
@@ -58,8 +58,7 @@ async def pending_concepts(conn, pack) -> list[dict]:
         parent = row["parent_concept_id"]
         if parent and parent not in known:
             raise InstallError("concept parent is absent from the target and earlier pack rows")
-        if ((row["dept_owner"] and row["dept_owner"] not in departments)
-                or not set(row["allowed_depts"]) <= departments | {"PUBLIC", "ALL_EMP"}):
+        if row["dept_owner"] not in departments or not set(row["allowed_depts"]) <= departments | {"PUBLIC", "ALL_EMP"}:
             raise InstallError("concept references an unknown or inactive department")
         if source := docs.get(row["source_doc_id"]):
             if (not source["live"] or source["security_level"] == "A"
@@ -83,7 +82,7 @@ async def pending_concepts(conn, pack) -> list[dict]:
 
 
 TITLE_SCAN = """
-SELECT v.version_id, v.raw_markdown, d.title
+SELECT v.version_id, v.version_status, v.raw_markdown, d.title
 FROM document_version v JOIN document d ON d.doc_id=v.doc_id
 WHERE EXISTS (SELECT 1 FROM chunk c WHERE c.version_id=v.version_id)
 """
@@ -109,18 +108,20 @@ WHERE c.law_chunk_id=a.id AND c.tsv IS DISTINCT FROM to_tsvector('simple', a.sou
 """
 
 
-async def retag(conn, dictionary, changed, *, law=False):
+async def retag(conn, dictionary, changed, *, dict_version, law=False):
     if not changed:
         return 0
     updates, count = [], 0
     scan, update = (LAW_SCAN, LAW_UPDATE) if law else (DOC_SCAN, DOC_UPDATE)
-    args = () if law else (dictionary.version,)
-    titles = {}
+    args = () if law else (dict_version,)
+    titles, pending_acls = {}, {}
     if not law:
         async for version in conn.cursor(TITLE_SCAN, prefetch=64):
             head, _ = split_header(version["raw_markdown"])
             title = head.get("title")
             titles[version["version_id"]] = title if isinstance(title, str) and title else version["title"]
+            if version["version_status"] == "pending_review":
+                pending_acls[version["version_id"]] = index_acl(head)
     async for row in conn.cursor(scan, prefetch=256):
         title = row["title"] if law else titles[row["version_id"]]
         text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))
@@ -129,7 +130,8 @@ async def retag(conn, dictionary, changed, *, law=False):
         source = tsv_source(title, row["section_path"], row["content"])
         item = {"id": row["law_chunk_id" if law else "chunk_id"], "source": source}
         if not law:
-            item["concepts"] = dictionary.concepts(source, row["knowledge_pack"], row["allowed_depts"], row["security_level"])
+            acl = pending_acls[row["version_id"]] if row["version_id"] in pending_acls else index_acl(row)
+            item["concepts"] = dictionary.concepts(source, *acl)
         updates.append(item)
         if len(updates) >= 256:
             count += len(await conn.fetch(update, json.dumps(updates), *args))
@@ -144,4 +146,6 @@ async def write_ontology(conn, pending):
     dictionary = await IndexDictionary.load(conn)
     changed = {dictionary_match_key(term) for row in pending if row["status"] == "approved" and row["is_active"]
                for term in (row["canonical_term"], *row["synonyms"])} - {""}
-    return await retag(conn, dictionary, changed), await retag(conn, dictionary, changed, law=True)
+    stamp = pending[0]["dict_version"]
+    return (await retag(conn, dictionary, changed, dict_version=stamp),
+            await retag(conn, dictionary, changed, dict_version=stamp, law=True))

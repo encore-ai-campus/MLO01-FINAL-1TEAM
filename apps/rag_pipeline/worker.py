@@ -36,7 +36,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
-from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
+from rag_pipeline.index_dictionary import IndexDictionary, index_acl, lock_dictionary
 from rag_shared import logs
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
@@ -523,10 +523,11 @@ class Worker:
 
     async def _insert_chunks(self, conn, doc_id, vid, meta, chunks, vectors, reuse=None) -> None:
         dictionary = await IndexDictionary.load(conn)
+        acl = index_acl(meta)
         rows = []
         for c in chunks:
             source = tsv_source(meta["title"], c.section_path, c.content)
-            concepts = dictionary.concepts(source, meta["knowledge_pack"], meta["allowed_depts"], meta["security_level"])
+            concepts = dictionary.concepts(source, *acl)
             rows.append((c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
                          source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
                          concepts, dictionary.version))
