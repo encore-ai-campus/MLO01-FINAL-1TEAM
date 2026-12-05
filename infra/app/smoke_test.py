@@ -62,12 +62,10 @@ def smoke():
         raise SmokeCheckError("OpenAPI is missing the login or session endpoint")
 
     status, headers, result = request(SEARCH, {"query": "출장비"})
+    verify_search(status, result)
     if auth_enabled:
-        verify_unauthenticated("Anonymous search", status, headers)
         status, headers, _ = request(AUTH_ME)
         verify_unauthenticated("Anonymous session", status, headers)
-    else:
-        verify_search(status, result)
     status, headers, _ = request(QA, {"question": "출장비 정산 방법"})
     verify_unauthenticated("Anonymous QA", status, headers)
 
