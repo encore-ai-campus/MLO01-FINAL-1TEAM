@@ -24,6 +24,7 @@ from rag_api.adapters.rest import routes
 from rag_api.contracts.common import Status
 from rag_api.contracts.qa import InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
+from rag_api.qa import service as qa_service
 from rag_api.search import service as search_service
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
@@ -179,7 +180,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
                                                               related_laws=[], status=status, trace_id="qa-fixture"))
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
             monkeypatch.setattr(search_service, "search_documents", search)
-            monkeypatch.setattr(routes.qa, "answer", qa)
+            monkeypatch.setattr(qa_service, "answer", qa)
             monkeypatch.setattr(routes.documents, "view", document)
 
             def api(limiter):

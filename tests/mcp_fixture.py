@@ -10,6 +10,7 @@ from rag_shared.errors import ApiError
 URL = "/internal/mcp"
 VERSION = "2026-07-28"
 TOOL = "search_documents_v1"
+QA_TOOL = "qa_answer_v1"
 SYSTEM = {"Authorization": "Bearer synthetic-system"}
 SYSTEM_ALT = {"Authorization": "Bearer synthetic-system-alt"}
 FIN, HR = UUID(int=2001), UUID(int=2002)
@@ -38,14 +39,14 @@ async def authenticate(request):
     )
 
 
-def wire(method="tools/call", *, arguments=None, token=None):
+def wire(method="tools/call", *, arguments=None, token=None, tool=TOOL):
     params = {"_meta": {PROTOCOL_VERSION_META_KEY: VERSION, CLIENT_CAPABILITIES_META_KEY: {},
                         CLIENT_INFO_META_KEY: {"name": "test", "version": "1"}}}
     headers = {**SYSTEM, "MCP-Protocol-Version": VERSION, "Mcp-Method": method, "Accept": "application/json",
                "Content-Type": "application/json"}
     if method == "tools/call":
-        params.update(name=TOOL, arguments={} if arguments is None else arguments)
-        headers["Mcp-Name"] = TOOL
+        params.update(name=tool, arguments={} if arguments is None else arguments)
+        headers["Mcp-Name"] = tool
     if token is not None:
         headers["X-User-Token"] = token
     return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, headers

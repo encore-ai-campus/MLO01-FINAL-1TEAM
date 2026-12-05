@@ -22,7 +22,7 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_common import FakeEmbedder
 from mcp import ClientSession, MCPError
 from mcp.client.streamable_http import streamable_http_client
-from mcp_fixture import FIN, HR, SYSTEM, SYSTEM_ALT, TOOL, URL, VERSION, authenticate, wire
+from mcp_fixture import FIN, HR, QA_TOOL, SYSTEM, SYSTEM_ALT, TOOL, URL, VERSION, authenticate, wire
 from test_api_rate_limits import KEY, isolated_db, sample
 
 from rag_api import main
@@ -86,8 +86,8 @@ async def sdk(base_url):
                 discovery = await session.discover()
                 assert discovery.supported_versions == [VERSION] and discovery.capabilities.tools is not None
                 listed = await session.list_tools()
-                tool, = listed.tools
-                assert tool.name == TOOL
+                assert [tool.name for tool in listed.tools] == [TOOL, QA_TOOL]
+                tool = listed.tools[0]
                 assert tool.input_schema == SearchRequest.model_json_schema() and tool.output_schema == SearchResponse.model_json_schema()
                 yield session, http, observed
 

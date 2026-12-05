@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
+from rag_api.adapters.qa import run_qa
 from rag_api.adapters.search import run_search
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
@@ -16,7 +17,6 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import review, service as feedback
-from rag_api.qa import service as qa
 from rag_api.search import archive
 from rag_api.settings import packs
 from rag_shared.limit_settings import request_limit
@@ -135,11 +135,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                                         429: None, 500: None, 503: None}))
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""
-    s = request.app.state
-    tid = trace_id(request)
-    await enforce(request, ctx, "qa", tid)
-    return await qa.answer(s.engine, s.llm, s.rules, s.departments, s.qa_departments, body, ctx, tid,
-                           pool=s.pool, ip=client_ip(request))
+    return await run_qa(request, ctx, body, trace_id(request))
 
 
 @router.post("/feedback", summary="답변 신고 접수", status_code=201,

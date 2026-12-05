@@ -10,21 +10,24 @@ from mcp import MCPError, types
 from mcp.server import Server, ServerRequestContext
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from rag_api.adapters.qa import run_qa
 from rag_api.adapters.search import run_search
 from rag_api.contracts.common import trace_id
+from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import SearchRequest, SearchResponse
-from rag_shared.auth_context import AuthResolver, resolve_auth_context, unauthenticated
+from rag_shared.auth_context import AuthResolver, require_active, resolve_auth_context, unauthenticated
 from rag_shared.errors import DB_UNAVAILABLE, ApiError
 
 log = logging.getLogger(__name__)
 PROTOCOL = "2026-07-28"
 SEARCH_TOOL = "search_documents_v1"
+QA_TOOL = "qa_answer_v1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
@@ -40,26 +43,37 @@ def _tool_error(request: Request, code: str, message: str, **fields) -> types.Ca
     return _result({"error": {"code": code, "message": message, "trace_id": trace_id(request), **fields}}, failed=True)
 
 
+def _arguments[Body: BaseModel](model: type[Body], params: types.CallToolRequestParams, message: str) -> Body:
+    try:
+        return model.model_validate(params.arguments or {})
+    except ValidationError:
+        raise ApiError(422, "VALIDATION_FAILED", message) from None
+
+
 async def _call_tool(ctx: ServerRequestContext, params: types.CallToolRequestParams) -> types.CallToolResult:
-    if params.name != SEARCH_TOOL:
+    if params.name not in (SEARCH_TOOL, QA_TOOL):
         raise MCPError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool"))
     request = ctx.request
-    try:
-        body = SearchRequest.model_validate(params.arguments or {})
-    except ValidationError:
-        return _tool_error(request, "VALIDATION_FAILED", "검색 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
+    actor = request.state.mcp_auth
     tid = trace_id(request)
+    operation = "QA" if params.name == QA_TOOL else "검색"
     try:
-        response = await run_search(request, request.state.mcp_auth, body, tid)
+        if params.name == QA_TOOL:
+            await require_active(actor)
+            qa_body = _arguments(QARequest, params, "질문 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
+            response = await run_qa(request, actor, qa_body, tid)
+        else:
+            search_body = _arguments(SearchRequest, params, "검색 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
+            response = await run_search(request, actor, search_body, tid)
         return _result(response.model_dump(mode="json"))
     except ApiError as exc:
         retry = {"retry_after": int(exc.headers["Retry-After"])} if exc.code == "RATE_LIMITED" and exc.headers else {}
         return _tool_error(request, exc.code, exc.message, **retry)
     except DB_UNAVAILABLE as exc:
-        log.warning("MCP 검색 DB 연결 실패", extra={"trace_id": tid, "code": type(exc).__name__})
+        log.warning("MCP %s DB 연결 실패", operation, extra={"trace_id": tid, "code": type(exc).__name__})
         return _tool_error(request, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
     except Exception as exc:
-        log.error("MCP 검색 실패", extra={"trace_id": tid, "code": type(exc).__name__})
+        log.error("MCP %s 실패", operation, extra={"trace_id": tid, "code": type(exc).__name__})
         return _tool_error(request, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
 
 
@@ -121,11 +135,18 @@ class _Endpoint:
 
 def install_mcp(app: FastAPI, resolver: AuthResolver, max_body_bytes: int) -> None:
     endpoint = _Endpoint(resolver)
-    tool = types.Tool(name=SEARCH_TOOL, description="문서·용어 바로 찾기",
-                      input_schema=SearchRequest.model_json_schema(), output_schema=SearchResponse.model_json_schema())
+    tools = [
+        types.Tool(name=SEARCH_TOOL, description="문서·용어 바로 찾기",
+                   input_schema=SearchRequest.model_json_schema(), output_schema=SearchResponse.model_json_schema()),
+        types.Tool(name=QA_TOOL, description="AI OJT 답변 받기",
+                   input_schema=QARequest.model_json_schema(),
+                   output_schema={
+                       "type": "object", "required": ["result"], **TypeAdapter(QAResponse).json_schema(mode="serialization"),
+                   }),
+    ]
 
     async def list_tools(ctx, params):
-        return types.ListToolsResult(tools=[tool])
+        return types.ListToolsResult(tools=tools)
 
     server = Server("rag_api", version="1", on_list_tools=list_tools, on_call_tool=_call_tool)
     security = TransportSecuritySettings(

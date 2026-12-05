@@ -10,11 +10,12 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from mcp_fixture import URL, VERSION, authenticate, wire
+from mcp_fixture import QA_TOOL, URL, VERSION, authenticate, wire
 from mcp import types
 from rag_api import main
 from rag_api.adapters.mcp import endpoint
 from rag_api.contracts.common import trace_id
+from rag_api.contracts.qa import QARequest
 from rag_api.contracts.search import SearchRequest
 
 
@@ -29,8 +30,10 @@ def fixture(monkeypatch):
     monkeypatch.setattr(main, "MAX_BODY_BYTES", 1024)
     validator = AsyncMock(side_effect=AssertionError("invalid transport reached the tool"))
     monkeypatch.setattr(endpoint, "run_search", validator)
+    qa = AsyncMock(side_effect=AssertionError("rejected QA reached the service"))
+    monkeypatch.setattr(endpoint, "run_qa", qa)
     auth = AsyncMock(side_effect=authenticate)
-    app = main.create_app(mcp_auth_resolver=auth)
+    app = main.create_app(auth_resolver=auth, mcp_auth_resolver=auth)
     app.state.rate_limiter = SimpleNamespace(consume=AsyncMock())
 
     def run(scenario, peer="127.0.0.1"):
@@ -40,6 +43,7 @@ def fixture(monkeypatch):
                 await scenario(client)
         asyncio.run(go())
         validator.assert_not_awaited()
+        qa.assert_not_awaited()
         app.state.rate_limiter.consume.assert_not_awaited()
 
     return run, auth
@@ -202,3 +206,34 @@ def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixtur
     run(scenario)
     validation.assert_not_called()
     assert auth.await_count == 10
+
+
+def test_qa_tool_enforces_active_before_validating_arguments(fixture, monkeypatch):
+    run, _ = fixture
+    validate = AsyncMock(side_effect=AssertionError("unauthorized request reached QA input validation"))
+    monkeypatch.setattr(QARequest, "model_validate", validate)
+
+    async def scenario(client):
+        for token, status, code in (
+            (None, 401, "UNAUTHENTICATED"),
+            ("pending", 403, "ACCOUNT_PENDING"),
+            ("revision", 403, "ACCOUNT_PENDING"),
+            ("rejected", 403, "ACCOUNT_REJECTED"),
+            ("inactive", 403, "ACCOUNT_INACTIVE"),
+            ("expired", 401, "UNAUTHENTICATED"),
+        ):
+            for arguments in ({}, {"question": [], "doc_ids": False}):
+                body, headers = wire(tool=QA_TOOL, token=token, arguments=arguments)
+                mcp = await client.post(URL, json=body, headers=headers)
+                rest = await client.post("/api/v1/qa/answers", json=arguments, headers=headers)
+                assert rest.status_code == status and rest.json()["error"]["code"] == code
+                assert rest.headers["Cache-Control"] == mcp.headers["Cache-Control"] == "no-store"
+                result = mcp.json()
+                if token in ("inactive", "expired"):
+                    assert mcp.status_code == status and result["error"]["code"] == code
+                else:
+                    assert mcp.status_code == 200 and result["result"]["isError"] is True
+                    assert json.loads(result["result"]["content"][0]["text"])["error"]["code"] == code
+
+    run(scenario)
+    validate.assert_not_called()
