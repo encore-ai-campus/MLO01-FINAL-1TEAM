@@ -1,5 +1,6 @@
 """Isolate generation transport measurements and keep provider wire details out of logs."""
 import logging
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
@@ -18,18 +19,26 @@ class Transmission:
             self.started = monotonic()
 
 
-current: ContextVar[Transmission | None] = ContextVar("llm_transmission", default=None)
+_current: ContextVar[Transmission | None] = ContextVar("llm_transmission", default=None)
+
+
+@contextmanager
+def observe_transmission(attempt: Transmission):
+    token = _current.set(attempt)
+    try:
+        yield
+    finally:
+        _current.reset(token)
 
 
 def _outside_generation(_record):
-    return current.get() is None
+    return _current.get() is None
 
 
-def protect_logging():
-    for name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2",
-                 "openai", "openai._base_client", "openai._response", "openai._legacy_response",
-                 "anthropic", "anthropic._base_client", "anthropic._response", "anthropic._legacy_response"):
-        logging.getLogger(name).addFilter(_outside_generation)
+for _name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2",
+              "openai", "openai._base_client", "openai._response", "openai._legacy_response",
+              "anthropic", "anthropic._base_client", "anthropic._response", "anthropic._legacy_response"):
+    logging.getLogger(_name).addFilter(_outside_generation)
 
 
 class MeasuredTransport(httpx.AsyncBaseTransport):
@@ -38,7 +47,7 @@ class MeasuredTransport(httpx.AsyncBaseTransport):
         self._transport = transport if self._mock else httpx.AsyncHTTPTransport(trust_env=False)
 
     async def handle_async_request(self, request):
-        attempt = current.get()
+        attempt = _current.get()
         if attempt is None:
             raise RuntimeError("LLM transport requires a generation call")
         if self._mock:

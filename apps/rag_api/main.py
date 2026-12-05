@@ -24,7 +24,6 @@ from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
-from rag_api.shared.llm_policy import load_transfer_policy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -86,7 +85,7 @@ async def _refresh_ontology(pool, every_s: float) -> None:
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
     cfg = Config.from_env()
-    policy = load_transfer_policy(cfg.llm_transfer_policy_file)
+    policy = cfg.llm_transfer_policy
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     pack = departments.active_pack(cfg.active_packs)

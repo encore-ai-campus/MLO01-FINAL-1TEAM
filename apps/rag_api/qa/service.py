@@ -26,7 +26,8 @@ from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_api.shared.llm import InputScope, LLMClient, LLMFailed
+from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import _FULLWIDTH, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -288,10 +289,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
-    fields = {"question", "evidence", "titles", "departments"}
-    if conflicts:
-        fields.add("conflicts")
-    scope = InputScope(purpose, trace_id, ctx.active_pack, tuple(c.doc.security_level for c in evidence), frozenset(fields))
+    fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
+    scope = InputScope(purpose, trace_id, ctx.active_pack, tuple(c.doc.security_level for c in evidence), fields)
     try:
         out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer, scope=scope)
     except LLMFailed as e:

@@ -11,9 +11,9 @@ import pydantic
 from openai import AsyncOpenAI
 
 from rag_api.shared.config import Config
-from rag_api.shared.llm_options import origin, request_options
-from rag_api.shared.llm_policy import ApproveTransfer, GRADES, InputScope, Transfer
-from rag_api.shared.llm_transport import MeasuredTransport, Transmission, current, protect_logging
+from rag_api.shared.llm_options import origin
+from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, InputScope, Transfer
+from rag_api.shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 log = logging.getLogger(__name__)
@@ -34,10 +34,9 @@ class LLMClient:
     def __init__(self, cfg: Config, *, approve: ApproveTransfer | None = None, transport=None):
         self.cfg, self._approve = cfg, approve
         self._origin = origin(cfg.llm_url)
-        self._options = request_options(cfg)
+        self._options = cfg.llm_request_options
         self._slot = asyncio.Semaphore(cfg.llm_max_concurrency)
         claude = cfg.llm_provider == "anthropic"
-        protect_logging()
         if not claude and os.environ.get("OPENAI_CUSTOM_HEADERS"):
             raise ValueError("Use explicit LLM settings instead of OPENAI_CUSTOM_HEADERS")
         http = httpx.AsyncClient(
@@ -59,7 +58,7 @@ class LLMClient:
             return messages
         if (scope is not None and self._approve and scope.grades
                 and GRADES.issuperset(scope.grades)
-                and {"question", "evidence", "titles", "departments"} <= scope.fields):
+                and BASE_FIELDS <= scope.fields):
             try:
                 payload = tuple((message["role"], message["content"]) for message in messages)
                 if (all(set(message) == {"role", "content"} for message in messages)
@@ -95,11 +94,11 @@ class LLMClient:
         except TimeoutError:
             raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
         attempt = transmission if transmission is not None else Transmission()
-        token = current.set(attempt)
         tokens_in = tokens_out = None
         try:
-            async with asyncio.timeout(self.cfg.llm_timeout_s):
-                parsed, tokens_in, tokens_out = await self._parse(messages, schema)
+            with observe_transmission(attempt):
+                async with asyncio.timeout(self.cfg.llm_timeout_s):
+                    parsed, tokens_in, tokens_out = await self._parse(messages, schema)
         except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
             raise LLMFailed("LLM_TIMEOUT", type(exc).__name__) from None
         except (openai.APIStatusError, anthropic.APIStatusError) as exc:
@@ -110,7 +109,6 @@ class LLMClient:
             detail = exc.__cause__.detail if isinstance(exc.__cause__, LLMFailed) else type(exc).__name__
             raise LLMFailed("LLM_UNAVAILABLE", detail) from None
         finally:
-            current.reset(token)
             self._slot.release()
             if attempt.latency_s is not None:
                 log.info("LLM provider=%s model=%s status=%s elapsed_ms=%.1f input_tokens=%s output_tokens=%s",
@@ -123,13 +121,10 @@ class LLMClient:
 
     async def warm_up(self) -> None:
         if self.cfg.llm_is_local:
-            token = current.set(Transmission())
-            try:
+            with observe_transmission(Transmission()):
                 async with asyncio.timeout(self.cfg.llm_timeout_s):
                     await self._client.chat.completions.create(
                         model=self.cfg.llm_model, messages=[{"role": "user", "content": "준비"}], max_tokens=1, temperature=0)
-            finally:
-                current.reset(token)
 
     async def close(self) -> None:
         await self._client.close()

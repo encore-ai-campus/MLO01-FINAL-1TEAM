@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from rag_api.shared.llm_options import OFFICIAL_URLS, origin
 
 GRADES = frozenset({"A", "B", "C", "D"})
-FIELDS = frozenset({"question", "evidence", "titles", "departments", "conflicts"})
+BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})
+FIELDS = BASE_FIELDS | {"conflicts"}
 log = logging.getLogger(__name__)
 
 

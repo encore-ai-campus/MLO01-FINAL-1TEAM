@@ -32,7 +32,6 @@ from rag_api.knowledge_engine.types import DocMeta, RetrievedChunk
 from rag_api.qa.service import LLMAnswer, messages, validate
 from rag_api.shared.config import Config
 from rag_api.shared.llm import anthropic_messages
-from rag_api.shared.llm_options import request_options
 
 OPENAI_MODEL = "gpt-4.1-mini"
 CLAUDE_MODEL = "claude-sonnet-4-5"
@@ -60,7 +59,7 @@ def provider_body(mode: str, prompt: list[dict]) -> dict:
     claude = mode.startswith("claude")
     cfg = Config(database_url="synthetic", llm_provider="anthropic" if claude else "openai",
                  llm_options_profile="sampling", llm_model=CLAUDE_MODEL if claude else OPENAI_MODEL, llm_api_key="synthetic-fixture")
-    opts = request_options(cfg)
+    opts = cfg.llm_request_options
     if claude:
         system, turns = anthropic_messages(prompt)
         return dict(model=cfg.llm_model, system=system, messages=turns, **opts,

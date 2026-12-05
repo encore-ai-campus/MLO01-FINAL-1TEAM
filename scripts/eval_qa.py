@@ -41,8 +41,7 @@ from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
-from rag_api.shared.llm_options import origin, request_options
-from rag_api.shared.llm_policy import load_transfer_policy
+from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_transport import Transmission
 from rag_shared.tokenize import tokenize_ko
 
@@ -135,6 +134,21 @@ def pct(xs: list[float], q: float) -> float | None:
     return xs[min(len(xs) - 1, int(len(xs) * q))] if xs else None
 
 
+def provider_observations(rows):
+    attempts = [(row["kind"], row["llm"]) for row in rows if row.get("llm")]
+    transmitted = [(kind, call) for kind, call in attempts if call.get("transport_s") is not None]
+    valid = sum("answerable" in call for _, call in transmitted)
+    failures = Counter(call["reason"] for _, call in attempts if "reason" in call)
+    validation = {
+        "ok": valid > 0, "sent": len(transmitted), "valid": valid,
+        "reason": "validated" if valid else ("no_valid_result" if transmitted else "no_transmissions"),
+        "failures": dict(sorted(failures.items())),
+    }
+    main_latency = [call["transport_s"] for kind, call in transmitted if kind == "main"]
+    blocked = sum(failures[k] for k in ("egress_not_approved", "egress_approval_error", "destination_blocked"))
+    return validation, main_latency, blocked
+
+
 def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
     """작업 파일의 줄(문항 `main`, 이어 묻기 `retry`)을 결과 요약으로. `ref` 는 문항 ID → 1단계 근거 부족 판정."""
     main = [r for r in rows if r["kind"] == "main"]
@@ -156,17 +170,7 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
     ov = [s["overlap"] for s in sentences if s["overlap"] is not None]
     low = [s for s in sentences if s["overlap"] is not None and s["overlap"] < LOW_OVERLAP]
     llm_rows = [r for r in main if r["llm"]]
-    blocked = ("egress_not_approved", "egress_approval_error", "destination_blocked")
-    sent = [r["llm"]["transport_s"] for r in llm_rows if r["llm"].get("transport_s") is not None]
-    all_attempts = [r["llm"] for r in rows if r.get("llm")]
-    delivered = [attempt for attempt in all_attempts if attempt.get("transport_s") is not None]
-    valid = sum("answerable" in attempt for attempt in delivered)
-    provider = {
-        "ok": valid > 0, "sent": len(delivered), "valid": valid,
-        "reason": "validated" if valid else ("no_valid_result" if delivered else "no_transmissions"),
-        "failures": dict(sorted(Counter(attempt["reason"]
-                                                                 for attempt in all_attempts if "reason" in attempt).items())),
-    }
+    provider, sent, blocked = provider_observations(rows)
     lat = [r["latency_s"] for r in main]
     no_answer = [r for r in main if any(s["no_answer"] for s in r.get("sentences", []))]
     called = [r for r in retry if r["llm"]]
@@ -180,7 +184,7 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
         "case_status_blocked": sorted(r["id"] for r in main if r.get("case_status")),  # 찾지 않고 막은 특정 건 처리 현황 조회
         "results": {k: sum(r["result"] == k for r in main) for k in ("answered", "insufficient_evidence", "fallback_excerpts")},
         "llm_called": len(sent),
-        "egress_blocked": sum((r.get("llm") or {}).get("reason") in blocked for r in rows),
+        "egress_blocked": blocked,
         "answerable_false": sum(r["llm"].get("answerable") is False for r in llm_rows),
         "dropped_sentences": {"total": dropped, **reasons, "blank": dropped - sum(reasons.values())},  # 빈 문장은 글이 없어 나머지로
         "fallback_codes": sorted(r["llm"]["error"] for r in llm_rows if "error" in r["llm"]),
@@ -212,17 +216,17 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
 class Recording:
     """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable = status 가 answered 인지 · 문장별 인용 chunk_id, 글 없음) 또는 실패 코드를 남김."""
     def __init__(self, llm: LLMClient):
-        self.llm, self.calls = llm, []
+        self.llm, self.last = llm, None
 
     async def parse(self, messages, schema, *, scope=None):
         transmission = Transmission()
         try:
             out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission)
         except LLMFailed as e:
-            self.calls.append({"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s})
+            self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
             raise
-        self.calls.append({"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
-                           "transport_s": transmission.latency_s})
+        self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
+                     "transport_s": transmission.latency_s}
         return out
 
 
@@ -261,7 +265,9 @@ def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> 
     return safe | {
         "generation_api": "messages" if cfg.llm_provider == "anthropic" else "chat_completions",
         "generation_origin": list(origin(cfg.llm_url)), "generation_destination_sha": _fingerprint(cfg.llm_url.rstrip("/")),
-        "request_options": request_options(cfg),
+        "request_options": dict(cfg.llm_request_options),
+        "transfer_policy_status": cfg.llm_transfer_policy.status,
+        "transfer_policy_sha256": cfg.llm_transfer_policy.sha256,
         "database_target": [db.scheme, db.hostname, db.port, _fingerprint(db.path)],
         "embedding_target": [embed.scheme, embed.hostname, embed.port, _fingerprint(embed.path)],
         "code_sha": sha256(*code_files()),
@@ -292,10 +298,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
     ref = {q["id"]: q["insufficient"] for q in ref_data.get("rows") or ref_data["questions"]}
 
-    policy = load_transfer_policy(cfg.llm_transfer_policy_file)
     config = evaluation_config(cfg, data, golden, ref_path)
-    config["transfer_policy_status"] = policy.status
-    config["transfer_policy_sha256"] = policy.sha256
     # Changing approval policy can change an evaluation even when the model stays the same.
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
@@ -332,7 +335,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
             retrieved.append(res)
             return res
         engine.retrieve = spy
-        llm = Recording(LLMClient(cfg, approve=policy.approval(llm_approval)))
+        llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)))
         stack.push_async_callback(llm.llm.close)
 
         with work.open("a", encoding="utf-8") as f:
@@ -344,19 +347,19 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 names, qa_depts = loaded[ctx.active_pack]
                 case_status = service.analyze(case["query"], rules, qa_depts.name_parts).case_status
                 retrieved.clear()
-                llm.calls.clear()
+                llm.last = None
                 t = time.perf_counter()
                 r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
                 benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
                                                                    for d in case["expected_doc_ids"])
                 row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
                        "behavior": case["expected_behavior"], "result": r.result, "latency_s": round(time.perf_counter() - t, 2),
-                       "llm": llm.calls[0] if llm.calls else None, "benchmark": benchmark,
+                       "llm": llm.last, "benchmark": benchmark,
                        # LLM 을 부르지 않은 근거 부족 = R3(LLM 앞) 판정. 고른 문서를 넘기지 않으므로 다른 길은 특정 건 처리
                        # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
                        "case_status": case_status,
-                       "r3_insufficient": not llm.calls and r.result == "insufficient_evidence" and not case_status,
-                       **inspect(case, r, retrieved[-1] if retrieved else None, llm.calls[0] if llm.calls else None,
+                       "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
+                       **inspect(case, r, retrieved[-1] if retrieved else None, llm.last,
                                  cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles)}
                 row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                 row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,

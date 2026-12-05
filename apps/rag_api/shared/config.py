@@ -7,10 +7,13 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from functools import cached_property
+from types import MappingProxyType
 from typing import get_type_hints
 from urllib.parse import urlsplit
 
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
+from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 
 
@@ -104,7 +107,7 @@ class Config:
                 if (not self.llm_api_key or self.llm_api_key == "unused"
                         or any(not 33 <= ord(c) <= 126 for c in self.llm_api_key)):
                     raise ValueError("LLM_API_KEY is required for the official provider")
-            request_options(self)
+            _ = self.llm_request_options
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
@@ -120,6 +123,14 @@ class Config:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
         if self.rerank_enabled:
             raise ValueError("RERANK_ENABLED: 재순위 모델이 없어 켤 수 없습니다")
+
+    @cached_property
+    def llm_request_options(self) -> Mapping[str, object]:
+        return MappingProxyType(request_options(self))
+
+    @cached_property
+    def llm_transfer_policy(self) -> TransferPolicy:
+        return load_transfer_policy(self.llm_transfer_policy_file)
 
     @property
     def llm_url(self) -> str:
