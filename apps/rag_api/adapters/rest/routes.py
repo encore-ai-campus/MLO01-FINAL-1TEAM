@@ -27,6 +27,8 @@ router = APIRouter(prefix="/api/v1")
 admin_router = APIRouter(prefix="/admin/v1")
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
+_PRIVATE_NO_STORE = "private, no-store"
+_PRIVATE_NO_STORE_HEADERS = {"Cache-Control": {"schema": {"type": "string", "const": _PRIVATE_NO_STORE}}}
 
 
 async def require_trusted_active(ctx: Ctx) -> AuthContext:
@@ -71,7 +73,7 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
 
 @admin_router.get("/feedback", summary="신고 검수 목록",
                   responses={
-                      200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                       **error_responses({
                           401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요",
                           422: None, 500: None, 503: None}),
@@ -79,13 +81,13 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
     result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
-    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
 
 @admin_router.get("/packs", summary="업무 팩 조회",
                   responses={
-                      200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                       **error_responses({
                           401: None,
                           403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
@@ -99,7 +101,7 @@ async def get_packs(request: Request, response: Response,
         raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
     state = request.app.state
     available = await packs.list_available(state.pool)
-    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return PackListResponse(active_pack=state.active_pack, available_packs=available, trace_id=trace_id(request))
 
 
@@ -156,7 +158,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
 
 @router.get("/documents/{doc_id}", summary="원문 보기",
             responses={
-                200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
                     403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임", AclDenied),
@@ -173,7 +175,7 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: A
     if "version_tag" in request.query_params:
         raise ApiError(422, "VALIDATION_FAILED", "query.version_tag: 쓰지 않는 이름입니다. doc_version 을 쓰세요.")
     s = request.app.state
-    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await enforce(request, ctx, "document", tid)
     return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, tid,

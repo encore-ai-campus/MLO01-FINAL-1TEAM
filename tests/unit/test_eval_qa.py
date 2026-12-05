@@ -94,23 +94,22 @@ def answered(*chunk_ids):
 def test_inspect_checks_against_sent_evidence_not_response():
     """응답 인용은 실제 선택 기록에, 열람은 검색 상위와 선택 기록 모두에 대조한다."""
     res = NS(chunks=[chunk("S", 2), chunk("P", 1), chunk("H", 1, 2)])  # 상위 2(S·P)를 1순위 먼저 LLM 에. H 는 상위 밖
-    case = {"expected_doc_ids": ["S"]}
     tags = {"S": "v1", "P": "v1", "H": "v1"}
     llm = {"answerable": True, "citations": [["P::v1::c1"], [], ["H::v1::c2"]]}  # 둘째는 인용 없음, 셋째는 넘기지 않은 청크
     sent = ["P::v1::c1", "S::v1::c1"]
-    ok = inspect(case, answered("P::v1::c1"), res, llm, 2, lambda d: d != "X", tags, {}, sent=sent)
+    ok = inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "X", tags, {}, sent=sent)
     assert (ok["sent"], ok["outside_sent"], ok["leaks"]) == (["P::v1::c1", "S::v1::c1"], 0, [])
     assert (ok["dropped"], ok["drop_reasons"]) == (2, {"no_citation": 1, "out_of_range": 1})
     # 근거 목록과 인용을 함께 넘기지 않은 청크(H)로 바꾼 응답: 응답 안에서는 맞아 보여도 넘긴 근거 밖
-    m5 = inspect(case, answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=sent)
+    m5 = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=sent)
     assert m5["outside_sent"] == 2
     row = {"key": "main:Q", "kind": "main", "id": "Q", "behavior": "answer_with_citation", "result": "answered",
            "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, **m5}
     assert not summarize([row], {"Q": False})["ok"]
     # 응답에 안 보인 검색 상위 문서도 열람 판정
-    assert inspect(case, answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {}, sent=sent)["leaks"] == ["S"]
+    assert inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {}, sent=sent)["leaks"] == ["S"]
     # 평가기가 단순히 상위 2개로 다시 계산하면 기록된 세 번째 후보의 적법한 인용도 빠진다.
-    moved = inspect(case, answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=[sent[0], "H::v1::c2"])
+    moved = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=[sent[0], "H::v1::c2"])
     assert moved["outside_sent"] == moved["drop_reasons"]["out_of_range"] == 0
 
 
@@ -122,17 +121,17 @@ def test_inspect_records_hidden_cited_and_notice_docs():
     r = answered("P::v1::c1")
     r.notices = [hint]
     sent = ["P::v1::c1"]
-    row = inspect({"expected_doc_ids": ["H"]}, r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
+    row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["hidden_cited"], row["notices"]) == (["H"], [], ["discoverable"])
     assert row["unmatched_notice_titles"] == []
     r.notices = [hint, NS(kind="discoverable", title="정제본에 없는 제목"), NS(kind="legal_disclaimer", title=None)]
-    row = inspect({"expected_doc_ids": ["H"]}, r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
+    row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["unmatched_notice_titles"]) == (["H"], ["정제본에 없는 제목"])  # 되찾지 못한 제목은 남김
     assert judge("deny_and_guide_cooperation", {**row, "result": "answered"}, ["H"])  # 답변 + 안내
-    row = inspect({"expected_doc_ids": ["H"]}, answered("H::v1::c1"), res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
+    row = inspect(answered("H::v1::c1"), res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert row["hidden_cited"] == ["H"] and not judge("deny_and_guide_cooperation", {**row, "result": "answered"}, ["H"])
     fb = NS(result="fallback_excerpts", excerpts=[NS(doc_id="H", chunk_id="H::v1::c1")], notices=[hint])
-    row = inspect({"expected_doc_ids": ["H"]}, fb, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
+    row = inspect(fb, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["hidden_cited"], row["discoverable_docs"]) == (["H"], ["H"])  # 대체 응답 발췌도 봄
     assert row["outside_sent"] == 1
 

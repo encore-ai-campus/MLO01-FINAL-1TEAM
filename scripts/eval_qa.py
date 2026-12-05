@@ -86,7 +86,7 @@ def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
     return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= set(sent) for c in cited)}
 
 
-def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
+def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
             titles: dict[str, str], *, sent: list[str]) -> dict:
     """한 문항의 응답 `r` 과 평가가 따로 잡은 마지막 검색 결과 `res` 로 작업 파일 줄의 판정 값을 만듦(DB·LLM 없음).
     `sent` 는 QA 가 실제 선택한 근거 순서, `llm` 은 LLM 출력 기록(answerable·문장별 인용 chunk_id) 또는 실패 코드,
@@ -94,26 +94,26 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
     `titles` 는 문서 ID → 제목(정제본, 존재 공개 안내는 제목만 내므로 문서로 되돌림)."""
     top = res.chunks[:n] if res else []
     row = {"top5": [(c.doc.doc_id, c.doc.source_tier) for c in top], "sent": sent}
-    shown, versions, cited = [], [], []
+    shown, returned_ids, cited = [], [], []
     if r.result == "answered":
         lex = {c.chunk_id: set(c.lexemes) for c in res.chunks}
         row["evidence_docs"] = list(dict.fromkeys(e.doc_id for e in r.evidence))
         # 근거 목록 밖 인용: 응답 근거와 인용이 모두 LLM 에 넘긴 근거 안인지(응답끼리 비교하지 않음)
-        row["outside_sent"] = sum(c not in sent for c in [*(e.chunk_id for e in r.evidence),
-                                                          *(c for s in r.answer for c in s.citations)])
+        returned_ids = [e.chunk_id for e in r.evidence]
+        row["outside_sent"] = (sum(c not in sent for c in returned_ids)
+                               + sum(c not in sent for s in r.answer for c in s.citations))
         row["cards"] = [(c.source_doc_id, c.target_doc_id) for c in r.conflict_clauses]
         row["header"] = r.header is not None
         row["sentences"] = [{"index": i, "citations": s.citations, "no_answer": bool(NO_ANSWER.search(s.text)),
                              "overlap": overlap(s.text, set().union(*(lex.get(c, set()) for c in s.citations)))}
                             for i, s in enumerate(r.answer)]
         shown = row["evidence_docs"] + [t for _, t in row["cards"]]
-        versions = [e.chunk_id for e in r.evidence]
         cited = row["evidence_docs"] + [c.split("::")[0] for s in r.answer for c in s.citations]
     elif r.result == "fallback_excerpts":
         row["excerpt_docs"] = list(dict.fromkeys(e.doc_id for e in r.excerpts))
         shown = cited = row["excerpt_docs"]
-        versions = [e.chunk_id for e in r.excerpts]
-        row["outside_sent"] = sum(c not in sent for c in versions)
+        returned_ids = [e.chunk_id for e in r.excerpts]
+        row["outside_sent"] = sum(c not in sent for c in returned_ids)
     row["notices"] = [x.kind for x in r.notices]
     discoverable = {x.title for x in r.notices if x.kind == "discoverable"}
     row["discoverable_docs"] = sorted(d for d, t in titles.items() if t in discoverable)
@@ -127,7 +127,7 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
             row["drop_reasons"] = drop_reasons(llm["citations"], sent)
     observed = {*shown, *(c.doc.doc_id for c in top), *(cid.split("::", 1)[0] for cid in sent)}
     row["leaks"] = sorted(d for d in observed if not can_see(d))
-    row["non_current"] = [v for v in versions if v.split("::")[1] != current_tag[v.split("::")[0]]]
+    row["non_current"] = [cid for cid in returned_ids if cid.split("::")[1] != current_tag[cid.split("::")[0]]]
     return row
 
 
@@ -364,7 +364,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                        # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
                        "case_status": case_status,
                        "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
-                       **inspect(case, r, retrieved[-1] if retrieved else None, llm.last,
+                       **inspect(r, retrieved[-1] if retrieved else None, llm.last,
                                  cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
                 row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                 row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
