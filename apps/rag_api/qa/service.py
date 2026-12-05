@@ -26,7 +26,7 @@ from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm import InputScope, LLMClient, LLMFailed
 from rag_shared.tokenize import _FULLWIDTH, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -195,7 +195,7 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
-                 qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *, pool, ip: str | None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *, pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
@@ -288,11 +288,15 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
+    fields = {"question", "evidence", "titles", "departments"}
+    if conflicts:
+        fields.add("conflicts")
+    scope = InputScope(purpose, trace_id, ctx.active_pack, tuple(c.doc.security_level for c in evidence), frozenset(fields))
     try:
-        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer)
+        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer, scope=scope)
     except LLMFailed as e:
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
-        log.warning("LLM 실패 %s: %s", e.code, type(e.__cause__ or e).__name__,
+        log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []

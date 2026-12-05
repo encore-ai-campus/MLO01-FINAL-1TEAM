@@ -10,7 +10,7 @@ from rag_shared.current_version import current_predicate
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서
 KEYWORD_SQL = """
 SELECT c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        -(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id
@@ -22,7 +22,7 @@ LIMIT {k}
 
 VECTOR_SQL = """
 SELECT c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        c.embedding <=> {vec}::halfvec AS distance
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id
@@ -64,7 +64,7 @@ def law_current(today: date) -> Sql:
 REPRESENTATIVE_SQL = """
 SELECT DISTINCT ON (d.doc_id)
        c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        NULLIF(-(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')), 0) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id

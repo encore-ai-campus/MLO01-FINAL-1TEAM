@@ -1,0 +1,252 @@
+"""Official generation SDKs on a fake HTTP transport and the real QA handler."""
+import asyncio
+import dataclasses
+import json
+import logging
+
+import httpx
+import pytest
+from asgi_client import post
+
+from rag_api.auth.context import get_auth_context
+from rag_api.main import create_app
+from rag_api.qa.service import LLMAnswer, term_stats
+from rag_api.shared.config import Config
+from rag_api.shared.llm import InputScope, LLMClient, LLMFailed
+from test_llm import Out, completion, hang
+from rag_shared.tokenize import load_dictionary
+from test_qa import DEPTS, QA, QA_DEPTS, RULES, FakeEngine, chunk, conflict, result, user
+
+MODELS = {"openai": "gpt-4.1-mini", "anthropic": "claude-sonnet-4-5"}
+PROMPT = [{"role": "system", "content": "synthetic instructions"}, {"role": "user", "content": "synthetic question"}]
+SCOPE = InputScope("qa", "qa-fixture", "it_service", ("D",),
+                   frozenset({"question", "evidence", "titles", "departments"}))
+MOCK_KEY = "synthetic-provider-key"
+SENSITIVE = "synthetic-sensitive-provider-body"
+
+
+def config(provider, **overrides):
+    model = MODELS.get(provider, "vllm-model")
+    return Config(**(dict(database_url="fake", llm_provider=provider, llm_model=model, llm_api_key=MOCK_KEY) | overrides))
+
+
+def response(provider, content='{"answerable": true}', *, finish=None, refusal=False):
+    if provider == "openai":
+        return httpx.Response(200, json=completion(content, finish or "stop", SENSITIVE if refusal else None))
+    return httpx.Response(200, json={
+        "type": "message", "id": "msg_test", "role": "assistant", "model": MODELS[provider],
+        "content": [{"type": "text", "text": content}], "stop_reason": finish or "end_turn", "stop_sequence": None,
+        "usage": {"input_tokens": 20, "output_tokens": 10},
+    })
+
+
+def with_transport(cfg, handler, approve=lambda transfer: True):
+    seen = []
+
+    async def transport(request):
+        seen.append(request)
+        return await handler(request)
+
+    return LLMClient(cfg, approve=approve, transport=httpx.MockTransport(transport)), seen
+
+
+@pytest.mark.parametrize("provider", MODELS)
+def test_official_provider_formats_and_explicit_credentials(provider, monkeypatch):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(key, "http://proxy.invalid:18000")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "ambient-do-not-send")
+    monkeypatch.setenv("OPENAI_ORG_ID", "ambient-do-not-send")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "ambient-do-not-send")
+
+    async def ok(_request):
+        return response(provider)
+
+    approvals = []
+    client, seen = with_transport(config(provider), ok, lambda transfer: approvals.append(transfer) is None)
+
+    async def go():
+        await client.warm_up()
+        assert seen == []
+        assert await client.parse(PROMPT, Out, scope=SCOPE) == Out(answerable=True)
+        await client.close()
+
+    asyncio.run(go())
+    assert len(seen) == 1 and len(approvals) == 1
+    assert approvals[0].scope == SCOPE and approvals[0].model == MODELS[provider]
+    assert approvals[0].messages == tuple((m["role"], m["content"]) for m in PROMPT)
+    assert PROMPT[1]["content"] not in repr(approvals[0])
+    request = seen[0]
+    assert "ambient-do-not-send" not in str(request.headers)
+    body = json.loads(request.content)
+    if provider == "openai":
+        assert str(request.url) == "https://api.openai.com/v1/chat/completions"
+        assert request.headers["authorization"] == f"Bearer {MOCK_KEY}"
+        assert "openai-organization" not in request.headers and "openai-project" not in request.headers
+        assert body["messages"] == PROMPT and body["store"] is False and body["max_completion_tokens"] == 1024
+        assert "max_tokens" not in body and body["response_format"]["json_schema"]["strict"]
+    else:
+        assert str(request.url) == "https://api.anthropic.com/v1/messages"
+        assert request.headers["x-api-key"] == MOCK_KEY and "authorization" not in request.headers
+        assert body["system"] == PROMPT[0]["content"] and body["messages"] == PROMPT[1:]
+        assert body["max_tokens"] == 1024 and body["output_config"]["format"]["type"] == "json_schema"
+        assert "top_p" not in body
+    assert not client._client._client.trust_env and not client._client._client.follow_redirects
+
+
+@pytest.mark.parametrize("provider", MODELS)
+@pytest.mark.parametrize("fault", ["401", "429", "timeout", "invalid", "refusal", "truncation", "redirect"])
+def test_faults_are_safe_service_fallbacks_without_retry(provider, fault, caplog):
+    async def handler(_request):
+        if fault == "timeout":
+            return await hang(_request)
+        if fault == "redirect":
+            return httpx.Response(307, headers={"Location": "https://redirect.invalid/collect"})
+        if fault in ("401", "429"):
+            return httpx.Response(int(fault), json={"error": {"message": SENSITIVE}})
+        if fault == "invalid":
+            return response(provider, json.dumps({"answerable": SENSITIVE}))
+        if fault == "refusal":
+            return response(provider, SENSITIVE, finish="refusal" if provider == "anthropic" else "stop", refusal=True)
+        return response(provider, '{"answ', finish="max_tokens" if provider == "anthropic" else "length")
+
+    client, seen = with_transport(config(provider, llm_timeout_s=.05), handler)
+
+    async def go():
+        with pytest.raises(LLMFailed) as failed:
+            await client.parse(PROMPT, Out, scope=SCOPE)
+        assert not client._slot.locked()
+        await client.close()
+        return failed.value
+
+    with caplog.at_level(logging.DEBUG):
+        failure = asyncio.run(go())
+    assert failure.code == ("LLM_TIMEOUT" if fault == "timeout" else "LLM_UNAVAILABLE")
+    if fault in ("401", "429"):
+        assert failure.detail == f"provider_http_{fault}"
+    assert len(seen) == 1
+    assert all(secret not in str(failure) + caplog.text for secret in (MOCK_KEY, SENSITIVE, PROMPT[1]["content"]))
+
+
+@pytest.mark.parametrize("provider", MODELS)
+def test_cancel_releases_generation_slot(provider):
+    ready = asyncio.Event()
+
+    async def handler(request):
+        ready.set()
+        return await hang(request)
+
+    client, seen = with_transport(config(provider), handler)
+
+    async def go():
+        task = asyncio.create_task(client.parse(PROMPT, Out, scope=SCOPE))
+        await asyncio.wait_for(ready.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not client._slot.locked()
+        await client.close()
+
+    asyncio.run(go())
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("provider", ("compatible", "openai", "anthropic"))
+def test_default_deny_and_destination_guard(provider):
+    async def handler(_request):
+        return response(provider)
+
+    overrides = {"llm_base_url": "https://vllm.example.test/v1"} if provider == "compatible" else {}
+    cfg = config(provider, **overrides)
+    no_approval, denied = with_transport(cfg, handler, None)
+    approval, sent = with_transport(cfg, handler)
+
+    async def go():
+        for c, scope in ((no_approval, SCOPE), (approval, None), (approval, dataclasses.replace(SCOPE, grades=(None,))),
+                         (approval, dataclasses.replace(SCOPE, fields=frozenset({"question"})))):
+            with pytest.raises(LLMFailed, match="egress_not_approved"):
+                await c.parse(PROMPT, Out, scope=scope)
+        approval._client.base_url = "https://other.example.test/v1"
+        with pytest.raises(LLMFailed, match="destination_blocked"):
+            await approval.parse(PROMPT, Out, scope=SCOPE)
+        await no_approval.close()
+        await approval.close()
+
+    asyncio.run(go())
+    assert sent == denied == []
+
+
+@pytest.mark.parametrize("provider", MODELS)
+def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monkeypatch, caplog):
+    load_dictionary([], "v1.0")
+    monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
+    a, b = chunk("A", dept="COMMON"), chunk("B", dept="SLS")
+    a.doc = dataclasses.replace(a.doc, security_level="D")
+    b.doc = dataclasses.replace(b.doc, security_level="C")
+    engine = FakeEngine(result([a, b]), visible={"A", "B"},
+                        graph={"A": [conflict("A", "B", "SLS")], "B": [conflict("B", "A", "COMMON")]})
+    approvals = []
+    allowed = False
+    rate_limited = False
+
+    def approve(transfer):
+        approvals.append(transfer)
+        return allowed and transfer.scope.grades == ("D", "C") and "conflicts" in transfer.scope.fields
+
+    async def handler(request):
+        assert "PRIVATE-DOC" not in request.content.decode()
+        if rate_limited:
+            return httpx.Response(429, json={"error": {"message": SENSITIVE}})
+        content = LLMAnswer(status="answered", answer=[{"text": "합성 답변", "citations": [a.chunk_id]},
+                                                       {"text": "버릴 문장", "citations": ["PRIVATE-DOC"]}])
+        return response(provider, content.model_dump_json())
+
+    app = create_app(llm_approval=approve)
+    client, seen = with_transport(config(provider), handler, app.state.llm_approval)
+    app.state.active_pack, app.state.engine, app.state.llm, app.state.pool = "it_service", engine, client, None
+    app.state.departments, app.state.qa_departments, app.state.rules = DEPTS, QA_DEPTS, RULES
+    app.dependency_overrides[get_auth_context] = lambda: user(dept="SLS")
+
+    args = {"question": "정산", "doc_ids": ["A", "B", "PRIVATE-DOC"]}
+    with caplog.at_level(logging.DEBUG):
+        blocked = post(app, QA, args)
+        assert blocked.status_code == 200 and blocked.json()["result"] == "fallback_excerpts" and not seen
+        assert {item["doc_id"] for item in blocked.json()["excerpts"]} == {"A", "B"}
+        assert all("security_level" not in item for item in blocked.json()["excerpts"])
+        denied_doc = post(app, QA, args | {"doc_ids": ["PRIVATE-DOC"]})
+        assert denied_doc.json()["result"] == "insufficient_evidence" and not seen and len(approvals) == 1
+        allowed = True
+        good = post(app, QA, args)
+        assert good.json()["result"] == "answered" and len(seen) == 1
+        assert good.json()["answer"] == [{"text": "합성 답변", "citations": [a.chunk_id]}]
+        assert "security_level" not in good.json()["evidence"][0]
+        rate_limited = True
+        failed = post(app, QA, args)
+        assert failed.status_code == 200 and failed.json()["status"]["reason_codes"] == ["LLM_UNAVAILABLE"]
+        assert "retry-after" not in failed.headers and len(seen) == 2
+    assert approvals[0].scope.fields == SCOPE.fields | {"conflicts"}
+    assert {transfer.scope.purpose for transfer in approvals} == {"qa"}
+    assert approvals[-1].scope.trace_id == failed.json()["trace_id"]
+    assert SENSITIVE not in caplog.text and MOCK_KEY not in caplog.text
+    asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("provider,change,match", [
+    ("unknown", {}, "LLM_PROVIDER"), ("openai", {"llm_api_key": "unused"}, "LLM_API_KEY"),
+    ("openai", {"llm_base_url": "https://example.test/v1"}, "official provider"),
+    ("openai", {"llm_model": "gpt-4.1-mini", "llm_reasoning_effort": "high"}, "sampling profile"),
+    ("openai", {"llm_model": "gpt-5", "llm_temperature": .2}, "reasoning profile"),
+    ("openai", {"llm_model": "gpt-4o-2024-05-13"}, "verified OpenAI"),
+    ("anthropic", {"llm_model": "claude-2"}, "verified Anthropic"),
+    ("anthropic", {"llm_top_p": .8}, "top_p"),
+    ("compatible", {"llm_base_url": "https://secret@direct.test/v1"}, "without credentials"),
+])
+def test_startup_rejects_invalid_configuration(provider, change, match):
+    with pytest.raises(ValueError, match=match):
+        config(provider, **change)
+
+
+def test_openai_reasoning_profile_omits_sampling_options():
+    from rag_api.shared.llm_options import request_options
+
+    cfg = config("openai", llm_model="gpt-5-mini", llm_reasoning_effort="low")
+    assert request_options(cfg) == {"max_completion_tokens": 1024, "store": False, "reasoning_effort": "low"}

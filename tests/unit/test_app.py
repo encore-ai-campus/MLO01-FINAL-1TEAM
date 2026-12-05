@@ -210,7 +210,7 @@ def startup_runner(monkeypatch, create_app):
     class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2). warm_up_error 를 주면 미리 부르기가 그 예외를 냄
         warm_up_error: Exception | None = None
 
-        def __init__(self, cfg):
+        def __init__(self, cfg, *, approve=None):
             self.cfg, self.closed, self.warmed = cfg, False, 0
 
         async def warm_up(self):
@@ -233,7 +233,7 @@ def startup_runner(monkeypatch, create_app):
     def run(**env):
         base = {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service",
                 "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
-                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
+                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
             monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
 
@@ -304,9 +304,24 @@ def test_startup_reads_pool_and_rules_settings(startup, tmp_path):
 
 def test_llm_client_from_settings_closed_at_end(startup):
     app = startup()
-    assert app.state.llm.cfg.llm_base_url == "http://unused.invalid/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
+    assert app.state.llm.cfg.llm_base_url == "http://127.0.0.1:1/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
     assert app.state.llm.warmed == 1  # 시작 때 한 번 미리 부름(4단계 검토 P2-2)
     assert startup(LLM_BASE_URL=None, LLM_MODEL=None).state.llm is None  # 주소가 비면 LLM 없이(qa 가 대체 응답)
+
+
+@pytest.mark.parametrize("provider, model, url", [
+    ("openai", "gpt-4.1-mini", "https://api.openai.com/v1"),
+    ("anthropic", "claude-sonnet-4-5", "https://api.anthropic.com"),
+])
+def test_official_llm_uses_default_endpoint_without_external_warmup(startup, provider, model, url):
+    llm = startup(LLM_PROVIDER=provider, LLM_MODEL=model, LLM_BASE_URL=None, LLM_API_KEY="synthetic").state.llm
+    assert llm.cfg.llm_url == url and llm.warmed == 0 and llm.closed
+
+
+def test_official_key_is_checked_before_database_startup(startup):
+    with pytest.raises(ValueError, match="LLM_API_KEY"):
+        startup(LLM_PROVIDER="openai", LLM_MODEL="gpt-4.1-mini", LLM_BASE_URL=None)
+    assert startup.pool_calls == []
 
 
 def test_app_starts_when_llm_warm_up_fails(startup, caplog):

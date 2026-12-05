@@ -1,67 +1,149 @@
-"""답변 LLM 클라이언트(qa 계획 3.5). OpenAI 호환 `/v1` 비동기 채팅, Pydantic 구조화 출력(`chat.completions.parse`).
-
-재시도하지 않습니다. 실패는 모두 `LLMFailed` 하나로 바꿔 올리고 `code` 가 약속서 03B 3.5 의 reason_code 입니다.
-시간 초과만 `LLM_TIMEOUT`, 슬롯 대기 초과는 `LLM_SATURATED`, 그 밖(연결 실패·4xx·5xx·출력 길이 초과·구조화 출력
-파싱 실패·모양이 깨진 200 등 모든 예외)은 `LLM_UNAVAILABLE`. TimeoutError 는 OSError 하위라 그대로 올리면 main 이
-DB 장애(503)로, 그 밖의 예외는 500 으로 분류하므로 여기서 바꿈. 취소(CancelledError)는 그대로 올림.
-`LLMFailed` 의 글에는 원인 예외 이름만 담음. 예외 글(pydantic 오류 전문 등)에 LLM 출력이 들어 있어 로그에 남기지 않음.
-"""
+"""Structured generation with a shared slot, timeout and outbound boundary."""
 import asyncio
-from typing import TypeVar
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from time import monotonic
+from typing import Literal, TypeVar
 
+import anthropic
+import httpx
 import openai
 import pydantic
 from openai import AsyncOpenAI
 
 from rag_api.shared.config import Config
+from rag_api.shared.llm_options import origin, request_options
 
 T = TypeVar("T", bound=pydantic.BaseModel)
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class InputScope:
+    purpose: Literal["qa", "evaluation"]
+    trace_id: str
+    pack: str
+    grades: tuple[str | None, ...]
+    fields: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Transfer:
+    origin: tuple[str, str, int]
+    provider: str
+    model: str
+    scope: InputScope
+    messages: tuple[tuple[str, str], ...] = field(repr=False)
+
+
+ApproveTransfer = Callable[[Transfer], bool]
 
 
 class LLMFailed(Exception):
     def __init__(self, code: str, detail: str):
         super().__init__(f"{code}: {detail}")
-        self.code = code
+        self.code, self.detail = code, detail
+
+
+def anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
+    system = "\n\n".join(message["content"] for message in messages if message["role"] == "system")
+    return system, [message for message in messages if message["role"] != "system"]
 
 
 class LLMClient:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-        self._client = AsyncOpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key, timeout=cfg.llm_timeout_s,
-                                   max_retries=0)
-        # ponytail: 프로세스 단위 슬롯. uvicorn 워커를 늘리면 동시 수가 워커 수만큼 곱해짐 — 그때 상한을 나누거나 공용 슬롯으로
+    def __init__(self, cfg: Config, *, approve: ApproveTransfer | None = None, transport=None):
+        self.cfg, self._approve = cfg, approve
+        self._origin = origin(cfg.llm_url)
+        self._options = request_options(cfg)
         self._slot = asyncio.Semaphore(cfg.llm_max_concurrency)
+        claude = cfg.llm_provider == "anthropic"
+        sdk = "anthropic" if claude else "openai"
+        # The SDK debug log can include a prompt, headers or a provider's error body.
+        logging.getLogger(f"{sdk}._base_client").disabled = True
+        if not claude and os.environ.get("OPENAI_CUSTOM_HEADERS"):
+            raise ValueError("Use explicit LLM settings instead of OPENAI_CUSTOM_HEADERS")
+        http = httpx.AsyncClient(
+            timeout=cfg.llm_timeout_s, follow_redirects=False, trust_env=False,
+            event_hooks={"request": [self._check_destination]}, transport=transport,
+        )
+        kwargs = dict(base_url=cfg.llm_url, api_key=cfg.llm_api_key, timeout=cfg.llm_timeout_s,
+                      max_retries=0, http_client=http)
+        self._client = (anthropic.AsyncAnthropic(auth_token="", default_headers={"Authorization": anthropic.omit}, **kwargs) if claude else
+                        AsyncOpenAI(organization="", project="", admin_api_key="", webhook_secret="",
+                                    default_headers={"OpenAI-Organization": openai.omit, "OpenAI-Project": openai.omit}, **kwargs))
 
-    async def parse(self, messages: list[dict], schema: type[T]) -> T:
-        cfg = self.cfg
+    async def _check_destination(self, request) -> None:
+        if origin(str(request.url)) != self._origin:
+            raise LLMFailed("LLM_UNAVAILABLE", "destination_blocked")
+
+    def _authorize(self, messages: list[dict], scope: InputScope | None) -> list[dict]:
+        if self.cfg.llm_is_local:
+            return messages
+        if (scope is not None and self._approve and scope.grades
+                and all(level in ("A", "B", "C", "D") for level in scope.grades)
+                and {"question", "evidence", "titles", "departments"} <= scope.fields):
+            try:
+                payload = tuple((message["role"], message["content"]) for message in messages)
+                if (all(set(message) == {"role", "content"} for message in messages)
+                        and all(isinstance(role, str) and isinstance(text, str) for role, text in payload)
+                        and self._approve(Transfer(self._origin, self.cfg.llm_provider, self.cfg.llm_model, scope, payload)) is True):
+                    return [{"role": role, "content": text} for role, text in payload]
+            except Exception:
+                raise LLMFailed("LLM_UNAVAILABLE", "egress_approval_error") from None
+        raise LLMFailed("LLM_UNAVAILABLE", "egress_not_approved")
+
+    async def _parse(self, messages: list[dict], schema: type[T]):
+        if self.cfg.llm_provider == "anthropic":
+            system, turns = anthropic_messages(messages)
+            response = await self._client.messages.parse(
+                model=self.cfg.llm_model, system=system, messages=turns, output_format=schema, **self._options)
+            if response.stop_reason != "end_turn":
+                raise LLMFailed("LLM_UNAVAILABLE", "response_not_completed")
+            return response.parsed_output, response.usage.input_tokens, response.usage.output_tokens
+        response = await self._client.chat.completions.parse(
+            model=self.cfg.llm_model, messages=messages, response_format=schema, **self._options)
+        choice = response.choices[0]
+        if self.cfg.llm_provider == "openai" and (choice.finish_reason != "stop" or choice.message.refusal):
+            raise LLMFailed("LLM_UNAVAILABLE", "response_not_completed")
+        return (choice.message.parsed, getattr(response.usage, "prompt_tokens", None),
+                getattr(response.usage, "completion_tokens", None))
+
+    async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None) -> T:
+        messages = self._authorize(messages, scope)
         try:
-            async with asyncio.timeout(cfg.llm_slot_wait_s):
+            async with asyncio.timeout(self.cfg.llm_slot_wait_s):
                 await self._slot.acquire()
         except TimeoutError:
-            raise LLMFailed("LLM_SATURATED", f"슬롯 대기 {cfg.llm_slot_wait_s}초 초과") from None
+            raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
+        start = monotonic()
         try:
-            async with asyncio.timeout(cfg.llm_timeout_s):  # 전체 시간 상한(httpx 시간 제한은 단계마다라)
-                r = await self._client.chat.completions.parse(
-                    model=cfg.llm_model, messages=messages, response_format=schema,  # type: ignore[arg-type]
-                    temperature=cfg.llm_temperature, top_p=cfg.llm_top_p, max_tokens=cfg.llm_max_tokens,
-                    reasoning_effort=cfg.llm_reasoning_effort or openai.omit)  # type: ignore[arg-type]  빈 값이면 안 보냄
-            parsed = r.choices[0].message.parsed
-        except (TimeoutError, openai.APITimeoutError) as e:
-            raise LLMFailed("LLM_TIMEOUT", type(e).__name__) from e
-        except Exception as e:  # 4xx·5xx·연결·길이 초과·파싱 실패, 빈 choices·{} 본문·JSON 아닌 200·전송 중 예외
-            raise LLMFailed("LLM_UNAVAILABLE", type(e).__name__) from e
+            async with asyncio.timeout(self.cfg.llm_timeout_s):
+                parsed, tokens_in, tokens_out = await self._parse(messages, schema)
+        except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
+            raise LLMFailed("LLM_TIMEOUT", type(exc).__name__) from None
+        except (openai.APIStatusError, anthropic.APIStatusError) as exc:
+            raise LLMFailed("LLM_UNAVAILABLE", f"provider_http_{exc.status_code}") from None
+        except LLMFailed:
+            raise
+        except Exception as exc:
+            detail = exc.__cause__.detail if isinstance(exc.__cause__, LLMFailed) else type(exc).__name__
+            raise LLMFailed("LLM_UNAVAILABLE", detail) from None
         finally:
             self._slot.release()
-        if parsed is None:  # 거절(refusal) 등으로 구조화 출력이 없음
-            raise LLMFailed("LLM_UNAVAILABLE", "구조화 출력 없음")
+        if parsed is None:
+            raise LLMFailed("LLM_UNAVAILABLE", "structured_output_missing")
+        log.info("LLM completed provider=%s model=%s elapsed_ms=%.1f input_tokens=%s output_tokens=%s",
+                 self.cfg.llm_provider, self.cfg.llm_model, (monotonic() - start) * 1000, tokens_in, tokens_out,
+                 extra={"event": "qa.llm_completed", "trace_id": scope.trace_id if scope else None})
         return parsed
 
     async def warm_up(self) -> None:
-        """시작 때 한 번: 모델을 올리는 첫 호출(개발 Mac 수 초)이 답변 시간 제한(LLM_TIMEOUT_S)에 걸리지 않게 낱말 하나만 만들게 부름.
-        시간 상한은 LLM_TIMEOUT_S. 예외는 그대로 올려 부르는 쪽(main)이 로그만 남기고 시작함."""
-        async with asyncio.timeout(self.cfg.llm_timeout_s):
-            await self._client.chat.completions.create(model=self.cfg.llm_model, messages=[{"role": "user", "content": "준비"}],
-                                                       max_tokens=1, temperature=0)
+        if self.cfg.llm_is_local:
+            async with asyncio.timeout(self.cfg.llm_timeout_s):
+                await self._client.chat.completions.create(
+                    model=self.cfg.llm_model, messages=[{"role": "user", "content": "준비"}], max_tokens=1, temperature=0)
 
     async def close(self) -> None:
         await self._client.close()

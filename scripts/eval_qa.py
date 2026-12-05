@@ -10,7 +10,7 @@
   answerable=false·빠진 문장(이유별)·대체 응답 수, 지연, "근거에 답이 없다" 문장과 그 문항의 상위 5 등급, 문장과 인용
   청크의 토큰 겹침, 이어 묻기(처음 막힌 문항 × 같은 부서 답 있는 질문을 previous_query 로 붙인 쌍).
 - 문항마다 작업 파일(JSONL)에 한 줄씩 적고, 다시 돌리면 같은 설정(코드·규칙·데이터 해시 포함)으로 적힌 줄은 건너뜀.
-  작업 파일에는 질의·답변 글이 들어가 저장소 밖 경로만 받음. 결과 JSON 에는 집계와 문항 ID 단위 값만(질의·본문 없음).
+  작업 파일과 결과에는 문항 ID 단위 진단만 담음. 작업 파일은 저장소 밖 경로만 받음.
 
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
@@ -24,8 +24,11 @@ import re
 import statistics
 import sys
 import time
+from contextlib import AsyncExitStack
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 from eval_retrieval import actor, load_meta, open_engine, visible
@@ -36,7 +39,8 @@ from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
-from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
+from rag_api.shared.llm_options import origin, request_options
 from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
@@ -97,7 +101,7 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
                                                           *(c for s in r.answer for c in s.citations)])
         row["cards"] = [(c.source_doc_id, c.target_doc_id) for c in r.conflict_clauses]
         row["header"] = r.header is not None
-        row["sentences"] = [{"index": i, "text": s.text, "citations": s.citations, "no_answer": bool(NO_ANSWER.search(s.text)),
+        row["sentences"] = [{"index": i, "citations": s.citations, "no_answer": bool(NO_ANSWER.search(s.text)),
                              "overlap": overlap(s.text, set().union(*(lex.get(c, set()) for c in s.citations)))}
                             for i, s in enumerate(r.answer)]
         shown = row["evidence_docs"] + [t for _, t in row["cards"]]
@@ -149,6 +153,8 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
     ov = [s["overlap"] for s in sentences if s["overlap"] is not None]
     low = [s for s in sentences if s["overlap"] is not None and s["overlap"] < LOW_OVERLAP]
     llm_rows = [r for r in main if r["llm"]]
+    blocked = ("egress_not_approved", "egress_approval_error", "destination_blocked")
+    sent = [r for r in llm_rows if r["llm"].get("reason") not in blocked]
     lat = [r["latency_s"] for r in main]
     no_answer = [r for r in main if any(s["no_answer"] for s in r.get("sentences", []))]
     called = [r for r in retry if r["llm"]]
@@ -160,7 +166,8 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
         "questions": len(main), "table": dict(sorted(table.items())),
         "case_status_blocked": sorted(r["id"] for r in main if r.get("case_status")),  # 찾지 않고 막은 특정 건 처리 현황 조회
         "results": {k: sum(r["result"] == k for r in main) for k in ("answered", "insufficient_evidence", "fallback_excerpts")},
-        "llm_called": len(llm_rows),
+        "llm_called": len(sent),
+        "egress_blocked": sum((r.get("llm") or {}).get("reason") in blocked for r in rows),
         "answerable_false": sum(r["llm"].get("answerable") is False for r in llm_rows),
         "dropped_sentences": {"total": dropped, **reasons, "blank": dropped - sum(reasons.values())},  # 빈 문장은 글이 없어 나머지로
         "fallback_codes": sorted(r["llm"]["error"] for r in llm_rows if "error" in r["llm"]),
@@ -194,11 +201,11 @@ class Recording:
     def __init__(self, llm: LLMClient):
         self.llm, self.calls = llm, []
 
-    async def parse(self, messages, schema):
+    async def parse(self, messages, schema, *, scope=None):
         try:
-            out = await self.llm.parse(messages, schema)
+            out = await self.llm.parse(messages, schema, scope=scope)
         except LLMFailed as e:
-            self.calls.append({"error": e.code})
+            self.calls.append({"error": e.code, "reason": e.detail})
             raise
         self.calls.append({"answerable": out.status == "answered", "citations": [s.citations for s in out.answer]})
         return out
@@ -217,9 +224,9 @@ def code_files() -> list[Path]:
 
 
 def outside_repo(path: Path) -> Path:
-    """작업 파일(질의·답변 글)은 저장소 밖에만. 같은 디렉터리인지는 samefile(대소문자를 가리지 않는 디스크에서도)."""
+    """민감한 진단용 작업 파일은 저장소 밖에만. 같은 디렉터리인지는 samefile(대소문자를 가리지 않는 디스크에서도)."""
     if any(p.exists() and p.samefile(REPO) for p in path.resolve().parents):
-        raise SystemExit(f"작업 파일 {path} 이 저장소 안입니다. 질의·답변 글이 들어가므로 저장소 밖 경로를 주세요")
+        raise SystemExit(f"작업 파일 {path} 이 저장소 안입니다. 민감한 진단 자료이므로 저장소 밖 경로를 주세요")
     return path
 
 
@@ -227,13 +234,40 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     return await service.answer(engine, llm, rules, names, qa_depts,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                 QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                ctx, f"qa-eval-{case['id']}", pool=None, ip=None)
+                                ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation")
 
 
-async def main(work: Path, out: Path, ref_path: Path) -> int:
+def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
+    safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
+            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path"}}
+    db = urlsplit(cfg.database_url)
+    embed = urlsplit(cfg.embed_base_url)
+    # Keep identity changes visible without copying keys, passwords or URL query values.
+    return safe | {
+        "generation_api": "messages" if cfg.llm_provider == "anthropic" else "chat_completions",
+        "generation_origin": list(origin(cfg.llm_url)), "generation_destination_sha": _fingerprint(cfg.llm_url.rstrip("/")),
+        "request_options": request_options(cfg),
+        "database_target": [db.scheme, db.hostname, db.port, _fingerprint(db.path)],
+        "embedding_target": [embed.scheme, embed.hostname, embed.port, _fingerprint(embed.path)],
+        "code_sha": sha256(*code_files()),
+        "prompt_sha": _fingerprint(service.SYSTEM_PROMPT),
+        "schema_sha": _fingerprint(service.LLMAnswer.model_json_schema()),
+        "rules_sha": sha256(Path(cfg.rules_path or values.DEFAULT_PATH)),
+        "golden_sha": sha256(golden), "stage1_sha": sha256(ref_path),
+        "data_sha": sha256(*sorted(path for path in data.iterdir() if path.is_file()
+                                  and path.suffix in {".jsonl", ".yaml", ".json"})),
+    }
+
+
+def _fingerprint(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+async def main(work: Path, out: Path, ref_path: Path, *,
+               llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
     cfg = Config.from_env()
-    if not cfg.llm_base_url:
-        raise SystemExit("LLM_BASE_URL 이 없습니다(평가는 LLM 까지 돌림)")
+    if not cfg.llm_url:
+        raise SystemExit("LLM 공급자 주소가 없습니다")
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
@@ -243,15 +277,11 @@ async def main(work: Path, out: Path, ref_path: Path) -> int:
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
     ref = {q["id"]: q["insufficient"] for q in ref_data.get("rows") or ref_data["questions"]}
 
-    config = {k: getattr(cfg, k) for k in (
-        "llm_model", "llm_temperature", "llm_max_tokens", "llm_reasoning_effort", "llm_timeout_s", "llm_max_concurrency",
-        "llm_slot_wait_s", "qa_evidence_chunks", "insufficient_coverage_min", "insufficient_cosine_min",
-        "insufficient_coverage_chunks", "embed_model")}
-    config |= {"expansion": cfg.ontology_expansion_enabled, "stage1_ref": ref_path.name,
-               # 이어 돌리기 판단에 코드·데이터 판도 넣음(바뀌면 멈춤)
-               "code_sha": sha256(*code_files()),
-               "rules_sha": sha256(Path(cfg.rules_path or values.DEFAULT_PATH)), "golden_sha": sha256(golden),
-               "documents_sha": sha256(data / "documents.yaml")}
+    config = evaluation_config(cfg, data, golden, ref_path)
+    # Changing approval policy can change an evaluation even when the model stays the same.
+    if llm_approval is not None and not approval_revision:
+        raise ValueError("External evaluation approval requires a non-secret policy revision")
+    config["egress_approval_revision"] = approval_revision if llm_approval else None
     done = {}
     if work.exists():
         head, *lines = work.read_text(encoding="utf-8").splitlines()
@@ -271,54 +301,57 @@ async def main(work: Path, out: Path, ref_path: Path) -> int:
                                                     if p["actor_dept"] == c["actor_dept"]]
 
     rules = values.load(cfg.rules_path)
-    pool, engine = await open_engine(cfg)
-    async with pool.acquire() as conn:
-        loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
-    retrieved = []
-    real_retrieve = engine.retrieve
+    async with AsyncExitStack() as stack:
+        pool, engine = await open_engine(cfg)
+        stack.push_async_callback(pool.close)
+        async with pool.acquire() as conn:
+            loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
+        retrieved = []
+        real_retrieve = engine.retrieve
 
-    async def spy(q, ctx):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
-        res = await real_retrieve(q, ctx)
-        retrieved.append(res)
-        return res
-    engine.retrieve = spy
-    llm = Recording(LLMClient(cfg))
+        async def spy(q, ctx, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
+            res = await real_retrieve(q, ctx, today=today)
+            retrieved.append(res)
+            return res
+        engine.retrieve = spy
+        llm = Recording(LLMClient(cfg, approve=llm_approval))
+        stack.push_async_callback(llm.llm.close)
 
-    with work.open("a", encoding="utf-8") as f:
-        for kind, case, prev in items:
-            key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
-            if key in done:
-                continue
-            ctx = actor(case)
-            names, qa_depts = loaded[ctx.active_pack]
-            case_status = service.analyze(case["query"], rules, qa_depts.name_parts).case_status
-            retrieved.clear()
-            llm.calls.clear()
-            t = time.perf_counter()
-            r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
-            benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
-                                                               for d in case["expected_doc_ids"])
-            row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
-                   "behavior": case["expected_behavior"], "result": r.result, "latency_s": round(time.perf_counter() - t, 2),
-                   "llm": llm.calls[0] if llm.calls else None, "question": case["query"], "benchmark": benchmark,
-                   # LLM 을 부르지 않은 근거 부족 = R3(LLM 앞) 판정. 고른 문서를 넘기지 않으므로 다른 길은 특정 건 처리
-                   # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
-                   "case_status": case_status,
-                   "r3_insufficient": not llm.calls and r.result == "insufficient_evidence" and not case_status,
-                   **inspect(case, r, retrieved[-1] if retrieved else None, llm.calls[0] if llm.calls else None,
-                             cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles)}
-            row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
-                                                                              case["expected_doc_ids"])
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            f.flush()
-            done[key] = row
-            print(f"{key} {r.result} {row['latency_s']}s", flush=True)
-    await llm.llm.close()
-    await pool.close()
+        with work.open("a", encoding="utf-8") as f:
+            for kind, case, prev in items:
+                key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
+                if key in done:
+                    continue
+                ctx = actor(case)
+                names, qa_depts = loaded[ctx.active_pack]
+                case_status = service.analyze(case["query"], rules, qa_depts.name_parts).case_status
+                retrieved.clear()
+                llm.calls.clear()
+                t = time.perf_counter()
+                r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
+                benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
+                                                                   for d in case["expected_doc_ids"])
+                row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
+                       "behavior": case["expected_behavior"], "result": r.result, "latency_s": round(time.perf_counter() - t, 2),
+                       "llm": llm.calls[0] if llm.calls else None, "benchmark": benchmark,
+                       # LLM 을 부르지 않은 근거 부족 = R3(LLM 앞) 판정. 고른 문서를 넘기지 않으므로 다른 길은 특정 건 처리
+                       # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
+                       "case_status": case_status,
+                       "r3_insufficient": not llm.calls and r.result == "insufficient_evidence" and not case_status,
+                       **inspect(case, r, retrieved[-1] if retrieved else None, llm.calls[0] if llm.calls else None,
+                                 cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles)}
+                row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
+                row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
+                                                                                  case["expected_doc_ids"])
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                f.flush()
+                done[key] = row
+                print(f"{key} {r.result} {row['latency_s']}s", flush=True)
+
 
     summary = summarize(list(done.values()), ref)
     out.parent.mkdir(parents=True, exist_ok=True)
-    text_free = ("question", "sentences")  # 결과에는 질의·답변 글을 담지 않음(작업 파일에만)
+    text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
     questions = [{k: v for k, v in r.items() if k not in text_free} for r in done.values() if r["kind"] == "main"]
     out.write_text(json.dumps({"config": {**config, "started_at": started,
                                           "finished_at": datetime.now(KST).isoformat(timespec="seconds")},

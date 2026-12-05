@@ -102,7 +102,7 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
     def get(r) -> RetrievedChunk:
         if r["chunk_id"] not in found:
             doc = DocMeta(r["doc_id"], r["title"], r["doc_version"], r["doc_type"], r["source_tier"],
-                          r["dept_owner"], r["effective_from"], r["version_id"])
+                          r["dept_owner"], r["effective_from"], r["version_id"], r.get("security_level"))
             found[r["chunk_id"]] = RetrievedChunk(r["chunk_id"], r["section_path"], r["content"], list(r["lexemes"]),
                                                   doc, matched_tokens=len(kw_tokens & set(r["lexemes"])))
         return found[r["chunk_id"]]

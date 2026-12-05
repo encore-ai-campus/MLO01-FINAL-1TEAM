@@ -23,7 +23,7 @@ from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_api.shared.llm import LLMClient
+from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -108,8 +108,8 @@ async def lifespan(app: FastAPI):
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
         app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
         app.state.engine = KnowledgeEngine(pool, embedder, cfg)
-        app.state.llm = llm = LLMClient(cfg) if cfg.llm_base_url else None
-        if llm:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
+        app.state.llm = llm = LLMClient(cfg, approve=getattr(app.state, "llm_approval", None)) if cfg.llm_url else None
+        if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
         refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
                            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))))
@@ -127,8 +127,10 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
+def create_app(*, auth_resolver: AuthResolver | None = None,
+               llm_approval: ApproveTransfer | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
+    app.state.llm_approval = llm_approval
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
