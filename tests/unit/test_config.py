@@ -346,8 +346,8 @@ _BODY_LIMIT_PROBE = dedent("""
             from fastapi.responses import JSONResponse
             return JSONResponse({"limit": body.limit})
 
-        from rag_api.adapters.rest import routes
-        routes.search.search_documents = search
+        from rag_api.search import service
+        service.search_documents = search
         swagger_default = api.openapi()["components"]["schemas"]["SearchRequest"]["properties"]["limit"]["default"]
         api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:

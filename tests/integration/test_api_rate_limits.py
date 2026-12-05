@@ -24,6 +24,7 @@ from rag_api.adapters.rest import routes
 from rag_api.contracts.common import Status
 from rag_api.contracts.qa import InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
+from rag_api.search import service as search_service
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
@@ -177,7 +178,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             qa = AsyncMock(return_value=InsufficientEvidence(message="시험 응답", notices=[], suggested_questions=[],
                                                               related_laws=[], status=status, trace_id="qa-fixture"))
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
-            monkeypatch.setattr(routes.search, "search_documents", search)
+            monkeypatch.setattr(search_service, "search_documents", search)
             monkeypatch.setattr(routes.qa, "answer", qa)
             monkeypatch.setattr(routes.documents, "view", document)
 
@@ -471,7 +472,7 @@ def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
             app = app_state(api_main.create_app(), real)
             app.state.engine = app.state.rules = app.state.departments = None
             search = AsyncMock()
-            monkeypatch.setattr(routes.search, "search_documents", search)
+            monkeypatch.setattr(search_service, "search_documents", search)
 
             await real.consume("search", user(), None)
             async with http(app) as client:
@@ -611,7 +612,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
             monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
             # Admissions are charged even when the downstream service fails.
-            monkeypatch.setattr(routes.search, "search_documents", AsyncMock(
+            monkeypatch.setattr(search_service, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
             api_tasks, pipeline_tasks = [], []
 
@@ -639,7 +640,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
                         assert_429(forged)
                         distinct = await second.post(SEARCH, json={"query": "test"}, headers=anon)
                         assert distinct.status_code == 503 and distinct.json()["error"]["message"] == "downstream fixture"
-                        assert routes.search.search_documents.await_count == 2
+                        assert search_service.search_documents.await_count == 2
                     changed = sample(3, timeout_ms=700, burst=1, day=1)
                     temporary = path.with_suffix(".tmp")
                     temporary.write_text(yaml.safe_dump(changed.model_dump(mode="json")))

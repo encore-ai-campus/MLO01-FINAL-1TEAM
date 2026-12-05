@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
+from rag_api.adapters.search import run_search
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
@@ -16,7 +17,7 @@ from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest
 from rag_api.documents import service as documents
 from rag_api.feedback import review, service as feedback
 from rag_api.qa import service as qa
-from rag_api.search import archive, service as search
+from rag_api.search import archive
 from rag_api.settings import packs
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
@@ -111,10 +112,7 @@ async def get_packs(request: Request, response: Response,
                                         429: None, 500: None, 503: None}))
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
-    s = request.app.state
-    tid = trace_id(request)
-    await enforce(request, ctx, "search", tid)
-    return await search.search_documents(s.engine, s.departments, s.rules, body, ctx, tid)
+    return await run_search(request, ctx, body, trace_id(request))
 
 
 @router.post("/search/archive", summary="이전 자료 검색",

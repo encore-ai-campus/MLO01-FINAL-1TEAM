@@ -1,0 +1,136 @@
+"""MCP routing and authentication before the SDK reads a request body."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+pytest.importorskip("mcp")
+
+from mcp_fixture import URL, VERSION, authenticate, wire
+from rag_api import main
+from rag_api.adapters.mcp import endpoint
+from rag_api.contracts.search import SearchRequest
+
+
+@pytest.fixture
+def fixture(monkeypatch):
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.active_pack = "it_service"
+        yield
+
+    monkeypatch.setattr(main, "lifespan", lifespan)
+    monkeypatch.setattr(main, "MAX_BODY_BYTES", 1024)
+    validator = AsyncMock(side_effect=AssertionError("invalid transport reached the tool"))
+    monkeypatch.setattr(endpoint, "run_search", validator)
+    auth = AsyncMock(side_effect=authenticate)
+    app = main.create_app(mcp_auth_resolver=auth)
+    app.state.rate_limiter = SimpleNamespace(consume=AsyncMock())
+
+    def run(scenario, peer="127.0.0.1"):
+        async def go():
+            transport = httpx.ASGITransport(app=app, client=(peer, 33200), raise_app_exceptions=False)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9000") as client:
+                await scenario(client)
+        asyncio.run(go())
+        validator.assert_not_awaited()
+        app.state.rate_limiter.consume.assert_not_awaited()
+
+    return run, auth
+
+
+def test_mcp_requires_one_modern_protocol_header_and_post(fixture):
+    run, auth = fixture
+
+    async def scenario(client):
+        for method in ("GET", "DELETE"):
+            resp = await client.request(method, URL)
+            assert resp.status_code == 405 and resp.headers["Allow"] == "POST"
+        body, headers = wire("tools/list")
+        base = {k: v for k, v in headers.items() if k != "MCP-Protocol-Version"}
+        for versions in ([], ["2025-11-25"], [VERSION, VERSION]):
+            resp = await client.post(URL, json=body, headers=[*base.items(), *(("MCP-Protocol-Version", v) for v in versions)])
+            assert resp.status_code == 400 and resp.headers["Cache-Control"] == "no-store"
+        body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "2025-11-25"
+        res = await client.post(URL, json=body, headers=headers)
+        assert res.status_code == 400 and res.json()["error"]["code"] == -32020
+        invalid_json = await client.post(URL, content=b"{", headers=headers)
+        assert invalid_json.status_code == 400 and invalid_json.json()["error"]["code"] == -32700
+
+    run(scenario)
+    assert auth.await_count == 5
+
+
+def test_mcp_sdk_origin_host_and_declared_or_split_request_limit(fixture):
+    run, auth = fixture
+
+    async def scenario(client):
+        body, headers = wire("server/discover")
+        for key, value, status in (("Host", "outside.invalid:9000", 421), ("Origin", "http://outside.invalid", 403)):
+            resp = await client.post(URL, json=body, headers=headers | {key: value})
+            assert resp.status_code == status and resp.headers["Cache-Control"] == "no-store"
+        ok = await client.post(URL, json=body, headers=headers | {"Origin": "http://127.0.0.1:9000"})
+        assert ok.status_code == 200 and ok.json()["result"]["supportedVersions"] == [VERSION]
+        assert "Mcp-Session-Id" not in ok.headers and ok.headers["Cache-Control"] == "no-store"
+
+        large = json.dumps(body).encode() + b" " * 1100
+        declared = await client.post(URL, content=large, headers=headers)
+        assert declared.status_code == 413 and "Content-Length" in declared.request.headers
+
+        async def pieces():
+            yield large[:600]
+            yield large[600:]
+
+        split = await client.post(URL, content=pieces(), headers=headers)
+        assert split.status_code == 413 and "Content-Length" not in split.request.headers
+        assert "Transfer-Encoding" in split.request.headers and split.headers["Cache-Control"] == "no-store"
+
+    run(scenario)
+    assert auth.await_count == 5
+
+
+def test_mcp_rejects_non_loopback_peer_before_auth(fixture):
+    run, auth = fixture
+
+    async def scenario(client):
+        body, headers = wire("tools/list")
+        response = await client.post(URL, json=body, headers=headers | {"X-Forwarded-For": "127.0.0.1"})
+        assert response.status_code == 403 and response.headers["Cache-Control"] == "no-store"
+
+    run(scenario, peer="192.0.2.1")
+    auth.assert_not_awaited()
+
+
+def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixture, monkeypatch):
+    run, auth = fixture
+    validation = AsyncMock(side_effect=AssertionError("invalid auth reached model validation"))
+    monkeypatch.setattr(SearchRequest, "model_validate", validation)
+
+    async def scenario(client):
+        body, headers = wire(arguments={"query": ""})
+        for removed, extra, status, code in (
+            ("Authorization", [], 401, "UNAUTHENTICATED"),
+            ("Authorization", [("Authorization", "Bearer synthetic-invalid-system")], 401, "UNAUTHENTICATED"),
+            (None, [("Authorization", "Bearer synthetic-system-alt")], 401, "UNAUTHENTICATED"),
+            (None, [("X-User-Token", "expired")], 401, "UNAUTHENTICATED"),
+            (None, [("X-User-Token", "")], 401, "UNAUTHENTICATED"),
+            (None, [("X-User-Token", "fin"), ("X-User-Token", "hr")], 401, "UNAUTHENTICATED"),
+            (None, [("X-Fixture-User-Result", "yes")], 401, "UNAUTHENTICATED"),
+            (None, [("X-User-Token", "system-result")], 401, "UNAUTHENTICATED"),
+            (None, [("X-User-Token", "inactive")], 403, "ACCOUNT_INACTIVE"),
+            (None, [("X-User-Token", "bad-pack")], 503, "SERVICE_UNAVAILABLE"),
+            (None, [("X-User-Token", "missing-id")], 503, "SERVICE_UNAVAILABLE"),
+            (None, [("X-User-Token", "provider-down")], 503, "SERVICE_UNAVAILABLE"),
+        ):
+            r = await client.post(URL, json=body, headers=[*((k, v) for k, v in headers.items() if k != removed), *extra])
+            assert r.status_code == status, r.text
+            assert r.json()["error"]["code"] == code and "diagnostic" not in r.text
+            assert r.headers["Cache-Control"] == "no-store"
+
+    run(scenario)
+    validation.assert_not_called()
+    assert auth.await_count == 10

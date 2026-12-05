@@ -37,38 +37,43 @@ async def get_auth_context(request: Request) -> AuthContext:
     return AuthContext(principal_type="anonymous", active_pack=request.app.state.active_pack, snapshot_at=datetime.now(UTC))
 
 
+async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
+    """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다."""
+    def unavailable() -> ApiError:
+        return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
+
+    pack = getattr(request.app.state, "active_pack", None)
+    if not isinstance(pack, str) or not pack.strip():
+        raise unavailable()
+
+    try:
+        pending = resolver(request)
+        result = await pending if isawaitable(pending) else None
+        if not isinstance(result, AuthContext) or result.model_extra:
+            raise unavailable()
+        # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
+        ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
+        _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
+    except ValidationError:
+        raise unavailable() from None
+
+    if ctx.active_pack != pack:
+        raise unavailable()
+    if ctx.principal_type == "user":
+        if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
+            raise unavailable()
+    elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
+        raise unavailable()
+    return ctx
+
+
 def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:
     """구성 단계에서 공용 의존성에 인증 제공자를 한 번 연결합니다."""
     if get_auth_context in app.dependency_overrides:
         raise RuntimeError("get_auth_context already has an authentication override")
 
-    def unavailable() -> ApiError:
-        return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
-
     async def resolve(request: Request) -> AuthContext:
-        pack = getattr(request.app.state, "active_pack", None)
-        if not isinstance(pack, str) or not pack.strip():
-            raise unavailable()
-
-        try:
-            pending = resolver(request)
-            result = await pending if isawaitable(pending) else None
-            if not isinstance(result, AuthContext) or result.model_extra:
-                raise unavailable()
-            # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
-            ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
-            _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
-        except ValidationError:
-            raise unavailable() from None
-
-        if ctx.active_pack != pack:
-            raise unavailable()
-        if ctx.principal_type == "user":
-            if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
-                raise unavailable()
-        elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
-            raise unavailable()
-        return ctx
+        return await resolve_auth_context(request, resolver)
 
     app.dependency_overrides[get_auth_context] = resolve
 

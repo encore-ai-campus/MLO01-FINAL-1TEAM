@@ -129,7 +129,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
-               llm_approval: ApproveTransfer | None = None) -> FastAPI:
+               llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.state.llm_approval = llm_approval
     app.include_router(router)
@@ -137,6 +137,10 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     install_error_handlers(app, trace_id)
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
+    if mcp_auth_resolver is not None:
+        from rag_api.adapters.mcp.endpoint import install_mcp
+
+        install_mcp(app, mcp_auth_resolver, MAX_BODY_BYTES)
     return app
 
 
