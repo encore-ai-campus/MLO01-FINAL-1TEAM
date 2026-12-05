@@ -176,7 +176,7 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
 @pytest.mark.parametrize("law_tables", [True, False])
 @pytest.mark.parametrize("insufficient, llm, outcome", [
     (False, None, "answered"), (True, None, "insufficient_evidence"),
-    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+    (False, lambda cfg, *, approve=None: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
 def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
     """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
     monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)

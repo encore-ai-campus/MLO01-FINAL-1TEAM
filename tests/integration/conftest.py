@@ -158,7 +158,7 @@ def with_pool(test_dsn):
 def api(test_dsn, monkeypatch):
     """`api(async fn(client, conn), embedder=None, llm=None)` 를 앱 lifespan 안에서 httpx ASGI 전송으로 돌림(검색 API 계획 4.2).
     임베딩 클라이언트는 FakeEmbedder(또는 `embedder`), 답변 LLM 클라이언트는
-    FakeLLM(또는 `llm(cfg)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만
+    FakeLLM(또는 `llm(cfg, approve=...)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만
     정함(셸 값에 흔들리지 않게)."""
     from rag_api import main  # 쓸 때만 불러옴: 앱이 필요 없는 DB 시험(검색 엔진)은 앱 모듈 없이도 돎
     for f in dataclasses.fields(Config):
@@ -171,7 +171,7 @@ def api(test_dsn, monkeypatch):
 
     def run(fn, embedder=None, llm=None):
         monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: embedder or FakeEmbedder())
-        monkeypatch.setattr(main, "LLMClient", llm or (lambda cfg: FakeLLM(cfg=cfg)))
+        monkeypatch.setattr(main, "LLMClient", llm or (lambda cfg, *, approve=None: FakeLLM(cfg=cfg)))
 
         async def go():
             app = main.create_app()
