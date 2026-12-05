@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from rag_api.contracts.common import DiscoverableNotice, PgText, Status
+from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
 
 DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]  # 약속서 00 5절
 
@@ -61,6 +61,7 @@ class SearchResponse(BaseModel):
     term_cards: list[TermCard]
     concepts: list[ConceptChip]
     notices: list[DiscoverableNotice]
+    related_laws: list[RelatedLaw]  # 첫 쪽만. documents·total 과 따로
     next_cursor: str | None
     status: Status
     trace_id: str

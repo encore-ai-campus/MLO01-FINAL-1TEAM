@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
 
+from integration_common import FakeEmbedder
 from requester import headers
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
@@ -19,15 +20,15 @@ def days_ago(n: int) -> datetime:
 async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None):
     """현행 판의 게시 시각·시행일·머리말과 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
     old = await conn.fetchrow("SELECT d.last_verified_at, v.created_at, v.effective_from, v.raw_markdown, v.version_id"
-                              " FROM documents d JOIN document_versions v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
-    await conn.execute("UPDATE documents SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
-    await conn.execute("UPDATE document_versions SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
+                              " FROM document d JOIN document_version v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
+    await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
+    await conn.execute("UPDATE document_version SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
                        " raw_markdown = coalesce($4, raw_markdown) WHERE version_id = $1", old["version_id"], published, effective_from, head)
     try:
         yield
     finally:
-        await conn.execute("UPDATE documents SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
-        await conn.execute("UPDATE document_versions SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
+        await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
+        await conn.execute("UPDATE document_version SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
                            old["version_id"], old["created_at"], old["effective_from"], old["raw_markdown"])
 
 
@@ -72,12 +73,12 @@ def test_long_interval_chapter_reads_the_current_versions_header(api):
         async with aged(conn, verified=days_ago(214), published=days_ago(214), head="머리말 없는 본문"):  # 장을 못 읽으면 짧은 주기
             assert await badges(client, email) == ("unverified",) * 3
         # 공식 사규(official_policy)만: ch01 이어도 다른 종류는 6개월
-        await conn.execute("UPDATE documents SET doc_type = 'ojt_guide' WHERE doc_id = 'T-ALL'")
+        await conn.execute("UPDATE document SET doc_type = 'ojt_guide' WHERE doc_id = 'T-ALL'")
         try:
             async with aged(conn, verified=days_ago(214), published=days_ago(214), head=HEAD.format("ch01")):
                 assert await badges(client, email) == ("unverified",) * 3
         finally:
-            await conn.execute("UPDATE documents SET doc_type = 'official_policy' WHERE doc_id = 'T-ALL'")
+            await conn.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = 'T-ALL'")
     api(run)
 
 
@@ -92,7 +93,6 @@ def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
 
 def test_unverified_lookup_only_for_visible_current_docs(with_pool):
     """`unverified_doc_ids` 는 요청자가 볼 수 있는 현행 문서만 계산 대상: 볼 수 없는 문서·현행이 아닌 문서·종료된 문서·없는 ID 는 낡았어도 빈 집합."""
-    from conftest import FakeEmbedder
     from test_current_version import ends
     from test_retrieve import cfg, user
 

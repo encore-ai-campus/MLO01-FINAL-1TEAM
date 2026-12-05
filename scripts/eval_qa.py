@@ -74,15 +74,16 @@ def judge(behavior: str, row: dict, expected: list[str]) -> bool | None:
     return None
 
 
-def drop_reasons(cited: list[list[int]], n: int) -> dict[str, int]:
-    """LLM 이 낸 문장별 인용 번호로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈)."""
-    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not all(1 <= x <= n for x in c) for c in cited)}
+def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
+    """LLM 이 낸 문장별 인용 chunk_id 로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈).
+    out_of_range 는 넘긴 근거(`sent`) 밖 chunk_id 를 하나라도 인용한 문장."""
+    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= set(sent) for c in cited)}
 
 
 def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
             titles: dict[str, str]) -> dict:
     """한 문항의 응답 `r` 과 평가가 따로 잡은 마지막 검색 결과 `res` 로 작업 파일 줄의 판정 값을 만듦(DB·LLM 없음).
-    `llm` 은 LLM 출력 기록(answerable·문장별 인용 번호) 또는 실패 코드, `can_see(doc_id)` 는 구현과 따로 적은 열람 판정,
+    `llm` 은 LLM 출력 기록(answerable·문장별 인용 chunk_id) 또는 실패 코드, `can_see(doc_id)` 는 구현과 따로 적은 열람 판정,
     `titles` 는 문서 ID → 제목(정제본, 존재 공개 안내는 제목만 내므로 문서로 되돌림)."""
     top = res.chunks[:n] if res else []
     sent = [c.chunk_id for c in service.select_evidence(res.chunks, n)] if res else []  # LLM 에 넘긴 근거(번호 순)
@@ -116,7 +117,7 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
             row["dropped"], row["drop_reasons"] = 0, {}
         else:
             row["dropped"] = len(llm["citations"]) - (len(r.answer) if r.result == "answered" else 0)
-            row["drop_reasons"] = drop_reasons(llm["citations"], len(sent))
+            row["drop_reasons"] = drop_reasons(llm["citations"], sent)
     row["leaks"] = sorted({d for d in [*shown, *(c.doc.doc_id for c in top)] if not can_see(d)})  # 넘긴 근거 = 상위 n
     row["non_current"] = [v for v in versions if v.split("::")[1] != current_tag[v.split("::")[0]]]
     return row
@@ -189,7 +190,7 @@ def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
 
 
 class Recording:
-    """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable·문장별 인용 번호, 글 없음) 또는 실패 코드를 남김."""
+    """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable = status 가 answered 인지 · 문장별 인용 chunk_id, 글 없음) 또는 실패 코드를 남김."""
     def __init__(self, llm: LLMClient):
         self.llm, self.calls = llm, []
 
@@ -199,7 +200,7 @@ class Recording:
         except LLMFailed as e:
             self.calls.append({"error": e.code})
             raise
-        self.calls.append({"answerable": out.answerable, "citations": [s.citations for s in out.sentences]})
+        self.calls.append({"answerable": out.status == "answered", "citations": [s.citations for s in out.answer]})
         return out
 
 

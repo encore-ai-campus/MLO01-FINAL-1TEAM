@@ -14,12 +14,16 @@ class ChangeScopeTests(TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), set())
 
-    def test_api_shared_and_bundled_ui_affect_the_image(self):
-        for path in ("apps/rag_api/main.py", "apps/rag_shared/processing.py", "apps/ui/static/ui.js",
-                     "requirements.txt", "infra/app/Dockerfile", ".dockerignore",
-                     "infra/app/Dockerfile.dockerignore"):
+    def test_api_shared_and_dependency_changes_validate_both_services(self):
+        for path in ("apps/rag_api/main.py", "apps/rag_shared/processing.py", "requirements.txt"):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), set(SCOPES))
+        for path in ("infra/app/Dockerfile", ".dockerignore", "infra/app/Dockerfile.dockerignore"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), {"app_ci", "rag_ci", "app_image"})
+        for path in ("apps/ui/static/ui.js", "infra/web/Dockerfile", "infra/reverse-proxy/web01.conf"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), {"web_ci"})
 
     def test_changes_outside_the_image_run_only_relevant_checks(self):
         self.assertEqual(classify(["infra/app/pull-deploy.py"]), {"app_ci"})
@@ -38,18 +42,31 @@ class ChangeScopeTests(TestCase):
                      "infra/database/schema-v2.1-roles.sql", "infra/database/v2.2/login.sql",
                      ".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py"):
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), {"app_ci", "rag_ci"})
+                expected = {"app_ci", "rag_ci", "web_ci"} if path.startswith(".github/") else {"app_ci", "rag_ci"}
+                self.assertEqual(classify([path]), expected)
 
     def test_dockerfile_copy_and_context_allowlist_are_covered(self):
         app_dir = self.root / "infra/app"
         dockerfile = (app_dir / "Dockerfile").read_text(encoding="utf-8")
-        self.assertEqual([line for line in dockerfile.splitlines() if line.startswith(("COPY ", "ADD "))],
-                         ["COPY requirements.txt .", "COPY apps ./apps"])
+        self.assertEqual([line for line in dockerfile.splitlines() if line.startswith("COPY ")],
+                         ["COPY requirements.txt .", "COPY apps/rag_api ./apps/rag_api",
+                          "COPY apps/rag_shared ./apps/rag_shared"])
+        assets = [line.split() for line in dockerfile.splitlines() if line.startswith("ADD ")]
+        allowed_assets = {"tokenizer.json", "LICENSE", "LICENSE-OpenMDW-1.1", "NOTICE", "THIRD_PARTY_NOTICES.md"}
+        source = "https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/"
+        self.assertEqual(len(assets), len(allowed_assets))
+        self.assertEqual({url.rsplit("/", 1)[-1] for _, _, url, _ in assets}, allowed_assets)
+        for _, checksum, url, destination in assets:
+            with self.subTest(asset=url):
+                self.assertRegex(checksum, r"^--checksum=sha256:[a-f0-9]{64}$")
+                filename = url.rsplit("/", 1)[-1]
+                self.assertEqual(url, source + filename)
+                self.assertEqual(destination, "/app/model/" + filename)
         allow = {line.removeprefix("!") for line in
                  (app_dir / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
                  if line.startswith("!")}
         self.assertEqual(allow, {"requirements.txt", "apps/", "apps/rag_api/", "apps/rag_api/**",
-                                 "apps/rag_shared/", "apps/rag_shared/**", "apps/ui/", "apps/ui/**"})
+                                 "apps/rag_shared/", "apps/rag_shared/**"})
 
     def test_mixed_change_still_builds_the_image(self):
         self.assertEqual(classify(["README.md", "apps/rag_api/main.py",
