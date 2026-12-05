@@ -4,7 +4,7 @@
 - 반드시 맞을 것(하나라도 어긋나면 결과의 ok=false, 끝 코드 1). 응답만 보지 않고 평가가 따로 잡은 검색 결과로 봄
   - 열람 밖 문서 0건: 응답에 보인 문서(근거·발췌·카드 상대)와 검색 상위 N 문서·LLM 에 넘긴 근거 문서를
     정제본 documents.yaml 로 구현과 따로 판정
-  - LLM 에 넘긴 근거(평가가 검색 결과에 select_evidence 를 걸어 다시 구한 chunk_id) 밖을 가리키는 인용·응답 근거 0건
+  - QA 가 실제 선택한 근거 chunk_id 밖을 가리키는 인용·응답 근거·대체 발췌 0건
   - 근거 부족 판정(R3, LLM 앞)이 기준 파일(1단계 결과)과 문항 ID 단위로 같음
 - 수로 보고(개발 모델이라 통과 기준 아님): expected_behavior 별 맞은 수(정답이 benchmark 팩인 문항은 R3 막음으로 따로),
   answerable=false·빠진 문장(이유별)·대체 응답 수, 지연, "근거에 답이 없다" 문장과 그 문항의 상위 5 등급, 문장과 인용
@@ -87,12 +87,12 @@ def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
 
 
 def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
-            titles: dict[str, str]) -> dict:
+            titles: dict[str, str], *, sent: list[str]) -> dict:
     """한 문항의 응답 `r` 과 평가가 따로 잡은 마지막 검색 결과 `res` 로 작업 파일 줄의 판정 값을 만듦(DB·LLM 없음).
-    `llm` 은 LLM 출력 기록(answerable·문장별 인용 chunk_id) 또는 실패 코드, `can_see(doc_id)` 는 구현과 따로 적은 열람 판정,
+    `sent` 는 QA 가 실제 선택한 근거 순서, `llm` 은 LLM 출력 기록(answerable·문장별 인용 chunk_id) 또는 실패 코드,
+    `can_see(doc_id)` 는 구현과 따로 적은 열람 판정,
     `titles` 는 문서 ID → 제목(정제본, 존재 공개 안내는 제목만 내므로 문서로 되돌림)."""
     top = res.chunks[:n] if res else []
-    sent = [c.chunk_id for c in service.select_evidence(res.chunks, n)] if res else []  # LLM 에 넘긴 근거(번호 순)
     row = {"top5": [(c.doc.doc_id, c.doc.source_tier) for c in top], "sent": sent}
     shown, versions, cited = [], [], []
     if r.result == "answered":
@@ -113,6 +113,7 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
         row["excerpt_docs"] = list(dict.fromkeys(e.doc_id for e in r.excerpts))
         shown = cited = row["excerpt_docs"]
         versions = [e.chunk_id for e in r.excerpts]
+        row["outside_sent"] = sum(c not in sent for c in versions)
     row["notices"] = [x.kind for x in r.notices]
     discoverable = {x.title for x in r.notices if x.kind == "discoverable"}
     row["discoverable_docs"] = sorted(d for d, t in titles.items() if t in discoverable)
@@ -124,7 +125,8 @@ def inspect(case: dict, r, res, llm: dict | None, n: int, can_see, current_tag: 
         else:
             row["dropped"] = len(llm["citations"]) - (len(r.answer) if r.result == "answered" else 0)
             row["drop_reasons"] = drop_reasons(llm["citations"], sent)
-    row["leaks"] = sorted({d for d in [*shown, *(c.doc.doc_id for c in top)] if not can_see(d)})  # 넘긴 근거 = 상위 n
+    observed = {*shown, *(c.doc.doc_id for c in top), *(cid.split("::", 1)[0] for cid in sent)}
+    row["leaks"] = sorted(d for d in observed if not can_see(d))
     row["non_current"] = [v for v in versions if v.split("::")[1] != current_tag[v.split("::")[0]]]
     return row
 
@@ -251,9 +253,12 @@ def outside_repo(path: Path) -> Path:
 
 async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
-    return await service.answer(engine, llm, rules, names, qa_depts,  # type: ignore[arg-type]  parse 가 같은 감싸개
-                                QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation")
+    sent: list[str] = []
+    response = await service.answer(engine, llm, rules, names, qa_depts,  # type: ignore[arg-type]  parse 가 같은 감싸개
+                                    QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
+                                    ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
+                                    on_evidence_selected=sent.extend)
+    return response, sent
 
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
@@ -349,7 +354,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
+                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
                 benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
                                                                    for d in case["expected_doc_ids"])
                 row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
@@ -360,7 +365,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                        "case_status": case_status,
                        "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                        **inspect(case, r, retrieved[-1] if retrieved else None, llm.last,
-                                 cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles)}
+                                 cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
                 row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                 row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                   case["expected_doc_ids"])
