@@ -11,8 +11,10 @@ import pytest
 pytest.importorskip("mcp")
 
 from mcp_fixture import URL, VERSION, authenticate, wire
+from mcp import types
 from rag_api import main
 from rag_api.adapters.mcp import endpoint
+from rag_api.contracts.common import trace_id
 from rag_api.contracts.search import SearchRequest
 
 
@@ -43,8 +45,16 @@ def fixture(monkeypatch):
     return run, auth
 
 
-def test_mcp_requires_one_modern_protocol_header_and_post(fixture):
+def test_mcp_requires_one_modern_protocol_header_and_post(fixture, monkeypatch):
     run, auth = fixture
+    forwarded = []
+    handle = endpoint.StreamableHTTPSessionManager.handle_request
+
+    async def observe(manager, scope, receive, send):
+        forwarded.append([value.decode() for key, value in scope["headers"] if key == b"mcp-protocol-version"])
+        await handle(manager, scope, receive, send)
+
+    monkeypatch.setattr(endpoint.StreamableHTTPSessionManager, "handle_request", observe)
 
     async def scenario(client):
         for method in ("GET", "DELETE"):
@@ -52,9 +62,33 @@ def test_mcp_requires_one_modern_protocol_header_and_post(fixture):
             assert resp.status_code == 405 and resp.headers["Allow"] == "POST"
         body, headers = wire("tools/list")
         base = {k: v for k, v in headers.items() if k != "MCP-Protocol-Version"}
-        for versions in ([], ["2025-11-25"], [VERSION, VERSION]):
-            resp = await client.post(URL, json=body, headers=[*base.items(), *(("MCP-Protocol-Version", v) for v in versions)])
+        consumed = False
+
+        async def unread():
+            nonlocal consumed
+            consumed = True
+            yield json.dumps(body).encode()
+
+        for versions, code in (
+            ([], types.HEADER_MISMATCH),
+            ([VERSION, VERSION], types.HEADER_MISMATCH),
+            (["2025-11-25", VERSION], types.HEADER_MISMATCH),
+            (["2025-11-25"], types.UNSUPPORTED_PROTOCOL_VERSION),
+            (["2099-01-01"], types.UNSUPPORTED_PROTOCOL_VERSION),
+        ):
+            resp = await client.post(URL, content=unread(),
+                                     headers=[*base.items(), *(("MCP-Protocol-Version", v) for v in versions)])
             assert resp.status_code == 400 and resp.headers["Cache-Control"] == "no-store"
+            assert "Mcp-Session-Id" not in resp.headers and resp.headers["Content-Type"] == "application/json"
+            payload = resp.json()
+            assert set(payload) == {"jsonrpc", "error"} and payload["jsonrpc"] == "2.0"
+            error = types.ErrorData.model_validate(payload["error"])
+            assert error.code == code
+            if code == types.UNSUPPORTED_PROTOCOL_VERSION:
+                assert error.data == {"requested": versions[0], "supported": [VERSION]}
+            else:
+                assert "data" not in payload["error"]
+            assert not consumed
         body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "2025-11-25"
         res = await client.post(URL, json=body, headers=headers)
         assert res.status_code == 400 and res.json()["error"]["code"] == -32020
@@ -62,7 +96,40 @@ def test_mcp_requires_one_modern_protocol_header_and_post(fixture):
         assert invalid_json.status_code == 400 and invalid_json.json()["error"]["code"] == -32700
 
     run(scenario)
-    assert auth.await_count == 5
+    assert auth.await_count == 7
+    assert forwarded == [[VERSION], [VERSION]]
+
+
+def test_mcp_auth_callback_cannot_read_the_sdk_body(fixture):
+    run, auth = fixture
+    seen = []
+    consumed = False
+
+    async def reads_body(request):
+        seen.append((request.headers["MCP-Protocol-Version"], request.app.state.active_pack,
+                     request.client.host, trace_id(request)))
+        await request.body()
+        raise AssertionError("auth callback received request bytes")
+
+    auth.side_effect = reads_body
+
+    async def scenario(client):
+        body, headers = wire(arguments={"query": "synthetic private input"})
+
+        async def unread():
+            nonlocal consumed
+            consumed = True
+            yield json.dumps(body).encode()
+
+        response = await client.post(URL, content=unread(), headers=headers)
+        assert response.status_code == 503 and response.headers["Cache-Control"] == "no-store"
+        assert seen == [(VERSION, "it_service", "127.0.0.1", response.json()["error"]["trace_id"])]
+        assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        assert "synthetic private input" not in response.text
+        assert not consumed
+
+    run(scenario)
+    auth.assert_awaited_once()
 
 
 def test_mcp_sdk_origin_host_and_declared_or_split_request_limit(fixture):
@@ -80,6 +147,7 @@ def test_mcp_sdk_origin_host_and_declared_or_split_request_limit(fixture):
         large = json.dumps(body).encode() + b" " * 1100
         declared = await client.post(URL, content=large, headers=headers)
         assert declared.status_code == 413 and "Content-Length" in declared.request.headers
+        assert declared.headers["Cache-Control"] == "no-store"
 
         async def pieces():
             yield large[:600]

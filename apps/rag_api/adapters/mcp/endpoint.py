@@ -12,6 +12,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
 from starlette.datastructures import MutableHeaders
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
@@ -68,7 +69,8 @@ class _Endpoint:
         self.manager: StreamableHTTPSessionManager | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        request = Request(scope, receive)
+        # The auth callback sees headers and APP state without the SDK's body channel.
+        request = Request(scope)
         if request.method != "POST":
             raise ApiError(405, "VALIDATION_FAILED", "POST 요청만 지원합니다.", headers={"Allow": "POST"})
         try:
@@ -89,8 +91,21 @@ class _Endpoint:
             raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from None
         if actor.principal_type != ("user" if users else "system"):
             raise unauthenticated()
-        if request.headers.getlist("MCP-Protocol-Version") != [PROTOCOL]:
-            raise ApiError(400, "VALIDATION_FAILED", f"MCP-Protocol-Version: {PROTOCOL} 헤더가 한 개 필요합니다.")
+        versions = request.headers.getlist("MCP-Protocol-Version")
+        if versions != [PROTOCOL]:
+            if len(versions) == 1:
+                data = types.UnsupportedProtocolVersionErrorData(requested=versions[0], supported=[PROTOCOL])
+                error = types.ErrorData(code=types.UNSUPPORTED_PROTOCOL_VERSION, message="Unsupported protocol version",
+                                        data=data.model_dump(mode="json"))
+            else:
+                message = "Missing MCP-Protocol-Version header" if not versions else "Duplicate MCP-Protocol-Version header"
+                error = types.ErrorData(code=types.HEADER_MISMATCH, message=message)
+            envelope = types.JSONRPCError(jsonrpc="2.0", id=None, error=error)
+            # The 2026-07-28 envelope omits the ID on transport rejections before reading the body.
+            response = JSONResponse(envelope.model_dump(mode="json", exclude_none=True), status_code=400,
+                                    headers={"Cache-Control": "no-store"})
+            await response(scope, request.receive, send)
+            return
         if self.manager is None:
             raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
         request.state.mcp_auth = actor
