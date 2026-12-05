@@ -4,7 +4,6 @@ import argparse
 import asyncio
 from contextlib import contextmanager, suppress
 import hashlib
-from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import shutil
@@ -64,17 +63,61 @@ def runtime():
 
 
 def required_sdk():
-    pins = [line.strip() for line in (ROOT / "requirements-mcp.txt").read_text().splitlines()
-            if line.strip().startswith("mcp==")]
-    if pins != ["mcp==2.3.0"]:
-        raise ValueError("requirements-mcp.txt must pin mcp==2.3.0 for these tests")
+    from importlib.metadata import PackageNotFoundError, distribution
+    from importlib.util import find_spec
+
+    pins = [line.removeprefix("mcp==") for line in (ROOT / "requirements-mcp.txt").read_text().splitlines()
+            if line.startswith("mcp==")]
+    if len(pins) != 1 or not pins[0]:
+        raise ValueError("requirements-mcp.txt must pin exactly one MCP SDK version")
     try:
-        installed = version("mcp")
+        sdk = distribution("mcp")
     except PackageNotFoundError:
-        installed = "missing"
-    if f"mcp=={installed}" != pins[0]:
-        raise ValueError(f"MCP SDK {installed}; install requirements-mcp.txt (mcp==2.3.0)")
-    return installed
+        raise ValueError(f"MCP SDK missing; install requirements-mcp.txt (mcp=={pins[0]})") from None
+    if sdk.version != pins[0]:
+        raise ValueError(f"MCP SDK {sdk.version}; install requirements-mcp.txt (mcp=={pins[0]})")
+    spec = find_spec("mcp")
+    if not spec or not spec.origin or Path(spec.origin).resolve() != sdk.locate_file("mcp/__init__.py").resolve():
+        raise ValueError("MCP package does not match the pinned installation in requirements-mcp.txt")
+    return sdk.version
+
+
+def isolated_python(entry, *args):
+    return [sys.executable, "-I", "-B", "-c", entry, str(Path(__file__).resolve()), *args]
+
+
+def probe_sdk():
+    entry = """import runpy, sys
+try:
+    print(runpy.run_path(sys.argv[1])['required_sdk']())
+except ValueError as error:
+    sys.exit(str(error))
+"""
+    probe = subprocess.run(isolated_python(entry), env=ENV, cwd=ROOT, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        raise ValueError(probe.stderr.strip() or "isolated MCP SDK check failed")
+    return probe.stdout.strip()
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", *args],
+                                   cwd=ROOT, env=ENV | {"GIT_NO_LAZY_FETCH": "1"})
+
+
+def temporary_root():
+    entries = git("worktree", "list", "--porcelain", "-z").split(b"\0")
+    worktrees = {Path(os.fsdecode(field.removeprefix(b"worktree "))).resolve()
+                 for field in entries if field.startswith(b"worktree ")}
+    if ROOT not in worktrees:
+        raise ValueError("could not determine the registered Git worktrees")
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    candidates = [temp_root]
+    if declared := os.environ.get("TMPDIR"):
+        candidates.append(Path(declared).resolve())
+    if any(path.is_relative_to(tree) for path in candidates for tree in worktrees):
+        raise ValueError("the temporary directory must be outside all registered Git worktrees")
+    return temp_root
 
 
 async def prepare_roles(host, port, system_id):
@@ -136,6 +179,11 @@ def pytest_child(mode, scratch, port):
     work = Path(scratch)
     smoke.install_network_guard(Ports({int(port)} if port else ()), work / "network-violations.log")
 
+    try:
+        required_sdk()
+    except ValueError as error:
+        sys.exit(str(error))
+
     import pytest
 
     node_ids = [f"{file}::{name}" for file, names in CASES[mode].items() for name in names]
@@ -146,8 +194,7 @@ def pytest_child(mode, scratch, port):
 def run_pytest(mode, scratch, port, env, stop):
     entry = "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['pytest_child'](*sys.argv[2:]))"
     stop.check()
-    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", entry, str(Path(__file__).resolve()),
-                              mode, str(scratch), str(port or "")],
+    child = subprocess.Popen(isolated_python(entry, mode, str(scratch), str(port or "")),
                              env=env, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
     deadline = time.monotonic() + TIMEOUT_SECONDS
     try:
@@ -180,12 +227,21 @@ def verify_results(mode, report, pytest_status):
     }
     if pytest_status:
         print(f"pytest exit status: {pytest_status}", file=sys.stderr)
-    cases = ElementTree.parse(report).getroot().iter("testcase")
+    root = ElementTree.parse(report).getroot()
+    if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
+        raise ValueError("JUnit must contain one pytest testsuite in testsuites")
+    suite = root[0]
+    if any(case.tag != "testcase" or case.find(".//testcase") is not None for case in suite):
+        raise ValueError("JUnit testsuite must contain direct testcase elements")
+    outcome_fields = {"skipped": "skipped", "failure": "failures", "error": "errors"}
+    totals = {"tests": len(suite), "skipped": 0, "failures": 0, "errors": 0}
     observed = set()
     invalid = False
-    for case in cases:
+    for case in suite:
         key = (case.get("classname", ""), case.get("name", ""))
-        outcomes = [status for status in ("skipped", "failure", "error") if case.find(status) is not None]
+        outcomes = [item.tag for item in case if item.tag in outcome_fields]
+        for outcome in outcomes:
+            totals[outcome_fields[outcome]] += 1
         if key not in expected or key in observed or outcomes:
             invalid = True
             print(f"JUnit rejected {'.'.join(key)}: {', '.join(outcomes) or 'duplicate or unexpected ID'}",
@@ -193,6 +249,8 @@ def verify_results(mode, report, pytest_status):
         observed.add(key)
     for key in sorted(expected - observed):
         print(f"JUnit missing {'.'.join(key)}", file=sys.stderr)
+    if any(suite.get(field) != str(total) for field, total in totals.items()):
+        raise ValueError("JUnit tests/errors/failures/skipped totals do not match the testcases")
     if pytest_status or invalid or expected != observed:
         raise ValueError("required MCP cases did not all pass")
     return len(expected)
@@ -217,15 +275,12 @@ def main():
     smoke = runtime()
     scratch = None
     try:
-        sdk = required_sdk()
-        revision = subprocess.check_output(["git", "--no-replace-objects", "rev-parse", "HEAD"],
-                                           cwd=ROOT, env=ENV | {"GIT_NO_LAZY_FETCH": "1"}, text=True).strip()
+        sdk = probe_sdk()
+        revision = git("rev-parse", "HEAD").decode().strip()
         if args.junit and args.junit.exists():
             raise ValueError("--junit output already exists")
         print(f"MCP {args.mode}: Git {revision}, Python {sys.version.split()[0]}, SDK {sdk}", flush=True)
-        temp_root = Path(tempfile.gettempdir()).resolve()
-        if temp_root.is_relative_to(ROOT):
-            raise ValueError("the temporary directory must be outside the repository")
+        temp_root = temporary_root()
         scratch = Path(tempfile.mkdtemp(prefix="rag-mcp-", dir=temp_root))
         with smoke.termination_signals() as stop, prepared_environment(args, scratch, stop, smoke) as (env, port):
             status = run_pytest(args.mode, scratch, port, env, stop)
