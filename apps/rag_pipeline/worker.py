@@ -35,6 +35,8 @@ from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, a
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
 from rag_shared import logs
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
@@ -43,14 +45,13 @@ from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
-from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tsv_source
+from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
 
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS_S = (10, 60, 300)  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
 PLAN_RETRIES = 3                 # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
-EMBED_BATCH = 32                 # 경계 계약 3.4
 POLL_S = 1.0                     # 할 일이 없을 때 다시 보는 간격
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
@@ -69,9 +70,6 @@ SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
-# 사전(경계 계약 2.6): tsv 를 자르기 전에 게시 트랜잭션 안에서 승인 · 켜진 개념을 올림(서버 settings/ontology.py 와 같은 조건)
-CONCEPT_TERMS_SQL = "SELECT canonical_term, synonyms FROM ontology_concept WHERE status = 'approved' AND is_active ORDER BY concept_id"
-DICT_VERSION_SQL = "SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept WHERE status = 'approved' AND is_active"
 
 
 class JobError(Exception):
@@ -334,7 +332,7 @@ class Worker:
 
     async def _restore_state(self, conn, job, request, *, lock=False):
         doc = await conn.fetchrow("""
-            SELECT current_version_id, security_level, allowed_depts, is_discoverable FROM document WHERE doc_id=$1
+            SELECT current_version_id, security_level, allowed_depts, knowledge_pack, is_discoverable FROM document WHERE doc_id=$1
         """ + (" FOR UPDATE" if lock else ""), job.doc_id)
         if doc is None:
             raise JobError("SKIP:STATE_CHANGED")
@@ -387,10 +385,12 @@ class Worker:
         vectors: dict[str, list[float]] = {}
         await self._embed(conn, chunks, vectors)
         async with conn.transaction():
+            await lock_dictionary(conn)
             doc, ready = await self._restore_state(conn, job, request, lock=True)
             if ready != target or await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chunk WHERE version_id=$1)", vid):
                 raise JobError("SKIP:STATE_CHANGED")
-            await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors)
+            index_meta = {**head, **{key: doc[key] for key in ("allowed_depts", "security_level", "knowledge_pack")}}
+            await self._insert_chunks(conn, job.doc_id, vid, index_meta, chunks, vectors)
             if request.kind == "rollback":
                 await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
                                    request.current_id, today_kst())
@@ -425,26 +425,18 @@ class Worker:
         todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
         for i in range(0, len(todo), EMBED_BATCH):
             batch = todo[i:i + EMBED_BATCH]
-            slot = await self._slot(conn)
-            try:
-                got = await asyncio.to_thread(self.embedder.embed_passages, batch)
-            except Exception as e:  # noqa: BLE001
-                raise JobError(_embed_code(e)) from None
-            finally:
-                await conn.execute("SELECT pg_advisory_unlock(3, $1)", slot)
+            async with embedding_slot(conn, self.embed_slots):
+                try:
+                    got = await asyncio.to_thread(self.embedder.embed_passages, batch)
+                except Exception as e:  # noqa: BLE001
+                    raise JobError(_embed_code(e)) from None
             if len(got) != len(batch):
                 raise JobError("OPS:EMBED_RESPONSE")
             vectors.update(zip(batch, got))
 
-    async def _slot(self, conn) -> int:
-        while True:
-            for k in range(1, self.embed_slots + 1):
-                if await conn.fetchval("SELECT pg_try_advisory_lock(3, $1)", k):
-                    return k
-            await asyncio.sleep(0.2)
-
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
+        await lock_dictionary(conn)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         method = "auto_dict_rule" if pending else "manual_frontmatter"
@@ -487,7 +479,7 @@ class Worker:
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
             sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._insert_chunks(conn, doc_id, vid, meta, p.chunks, vectors, p.reuse)
+        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse)
         if pending:
             if planned is not None:
                 await self._set_review_flags(conn, doc, meta["review_reason"])
@@ -530,14 +522,18 @@ class Worker:
         """, doc_id, reason is not None, reason)
 
     async def _insert_chunks(self, conn, doc_id, vid, meta, chunks, vectors, reuse=None) -> None:
-        await self._load_dictionary(conn)
-        dict_version = current_dict_version()
+        dictionary = await IndexDictionary.load(conn)
+        rows = []
+        for c in chunks:
+            source = tsv_source(meta["title"], c.section_path, c.content)
+            concepts = dictionary.concepts(source, meta["knowledge_pack"], meta["allowed_depts"], meta["security_level"])
+            rows.append((c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
+                         source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
+                         concepts, dictionary.version))
         await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding, applied_dict_version)"
-            " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
-              tsv_source(meta["title"], c.section_path, c.content), str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
-              dict_version) for c in chunks])
+            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+            " concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
+            rows)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
@@ -545,10 +541,6 @@ class Worker:
                                 " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')", job.lineage)
         mine = order.index(job.object_version) if job.object_version in order else len(order)
         return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
-
-    async def _load_dictionary(self, conn) -> None:
-        rows = await conn.fetch(CONCEPT_TERMS_SQL)
-        load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], await conn.fetchval(DICT_VERSION_SQL) or "")
 
     async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> None:
         """실시간 규칙 엣지(경계 계약 4.9): 새 판 머리말로 만듦. 이전 판의 엣지는 포인터를 옮길 때 트리거(fn_sync_doc_acl_to_semantics)가 끔.

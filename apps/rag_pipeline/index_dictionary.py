@@ -29,7 +29,6 @@ def combined_version(rows) -> str:
 
 @dataclass(frozen=True)
 class IndexDictionary:
-    rows: list
     version: str
     patterns: tuple
 
@@ -40,7 +39,7 @@ class IndexDictionary:
         load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
         patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])
                                    if (tokens := tokenize_ko(term)))) for r in rows)
-        return cls(rows, version, patterns)
+        return cls(version, patterns)
 
     def concepts(self, source: str, pack: str, readers, grade: str) -> list[str]:
         if grade == "A" or not readers:
