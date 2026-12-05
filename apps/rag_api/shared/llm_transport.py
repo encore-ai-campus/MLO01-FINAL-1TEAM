@@ -11,12 +11,15 @@ import httpx
 @dataclass
 class Transmission:
     started: float | None = None
+    headers_sent: bool = False
     latency_s: float | None = None
     status_code: int | None = None
 
     async def trace(self, event, _info):
         if event in ("http11.send_request_headers.started", "http2.send_request_headers.started"):
             self.started = monotonic()
+        elif event in ("http11.send_request_headers.complete", "http2.send_request_headers.complete"):
+            self.headers_sent = True
 
 
 _current: ContextVar[Transmission | None] = ContextVar("llm_transmission", default=None)
@@ -43,25 +46,23 @@ for _name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2
 
 class MeasuredTransport(httpx.AsyncBaseTransport):
     def __init__(self, transport=None):
-        self._mock = transport is not None
-        self._transport = transport if self._mock else httpx.AsyncHTTPTransport(trust_env=False)
+        self._transport = transport if transport is not None else httpx.AsyncHTTPTransport(trust_env=False)
 
     async def handle_async_request(self, request):
         attempt = _current.get()
         if attempt is None:
             raise RuntimeError("LLM transport requires a generation call")
-        if self._mock:
-            attempt.started = monotonic()
-        else:
-            request.extensions["trace"] = attempt.trace
+        transport_started = monotonic()
+        request.extensions["trace"] = attempt.trace
         try:
             response = await self._transport.handle_async_request(request)
             attempt.status_code = response.status_code
             await response.aread()
             return response
         finally:
-            if attempt.started is not None:
-                attempt.latency_s = monotonic() - attempt.started
+            if attempt.headers_sent or attempt.status_code is not None:
+                started = attempt.started if attempt.started is not None else transport_started
+                attempt.latency_s = monotonic() - started
 
     async def aclose(self):
         await self._transport.aclose()

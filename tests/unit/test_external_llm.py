@@ -4,6 +4,7 @@ import dataclasses
 import json
 import logging
 
+import httpcore
 import httpx
 import pytest
 from asgi_client import post
@@ -283,30 +284,108 @@ def test_generation_scoped_wire_logs_are_sanitized(caplog):
     assert "status=401" in safe[0].getMessage() and "status=429" in safe[1].getMessage()
 
 
-@pytest.mark.parametrize("send_headers", [False, True])
-def test_measurement_starts_at_http_core_send_not_connection_attempt(send_headers, monkeypatch):
-    from rag_api.shared.llm_transport import Transmission
+@pytest.mark.parametrize("scenario, sent, reason", [
+    ("connect-error", 0, "no_transmissions"),
+    ("header-error", 0, "no_transmissions"),
+    ("body-error", 1, "no_valid_result"),
+    ("401", 1, "no_valid_result"),
+    ("429", 1, "no_valid_result"),
+    ("200", 1, "validated"),
+    ("unapproved", 0, "no_transmissions"),
+])
+def test_measurement_requires_header_completion_or_provider_response(scenario, sent, reason, monkeypatch):
+    from eval_qa import Recording, provider_observations
+    from rag_api.shared import llm_transport
 
-    async def handle(request):
-        trace = request.extensions["trace"]
-        await trace("connection.connect_tcp.started", {})
-        if send_headers:
-            await trace("http11.send_request_headers.started", {})
-            return response("openai")
-        raise httpx.ConnectError("synthetic pre-send failure")
+    monkeypatch.setattr(llm_transport, "monotonic", iter((10.0, 20.0, 30.0)).__next__)
 
-    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(handle))
-    client = LLMClient(config("openai"), approve=lambda transfer: True)
-    observation = Transmission()
+    class Stream(httpcore.AsyncNetworkStream):
+        written = attempts = 0
+
+        async def write(self, buffer, timeout=None):
+            self.attempts += 1
+            if scenario == "header-error" or (scenario == "body-error" and self.attempts == 2):
+                raise httpcore.WriteError("synthetic zero-byte write failure")
+            self.written += len(buffer)
+
+        async def read(self, max_bytes, timeout=None):
+            if scenario in ("header-error", "body-error"):
+                raise httpcore.ReadError("synthetic peer closed without response")
+            status = int(scenario)
+            payload = json.dumps(completion('{"status":"insufficient","answer":[]}')).encode() if status == 200 else b"{}"
+            header = f"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n"
+            return header.encode() + payload
+
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            return self
+
+        async def aclose(self):
+            pass
+
+        def get_extra_info(self, info):
+            return None
+
+    stream = Stream()
+
+    class Network(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            assert scenario != "unapproved"
+            if scenario == "connect-error":
+                raise httpcore.ConnectError("synthetic connection failure")
+            return stream
+
+    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    transport._pool._network_backend = Network()
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: transport)
+    recorder = Recording(LLMClient(config("openai"), approve=lambda transfer: scenario != "unapproved"))
 
     async def go():
-        if send_headers:
-            assert await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation) == Out(answerable=True)
-        else:
-            with pytest.raises(LLMFailed):
-                await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation)
-        await client.close()
+        try:
+            if scenario == "200":
+                assert await recorder.parse(PROMPT, LLMAnswer, scope=SCOPE) == LLMAnswer(status="insufficient", answer=[])
+            else:
+                with pytest.raises(LLMFailed) as failed:
+                    await recorder.parse(PROMPT, LLMAnswer, scope=SCOPE)
+                if scenario in ("401", "429"):
+                    assert failed.value.detail == f"provider_http_{scenario}"
+        finally:
+            await recorder.llm.close()
 
     asyncio.run(go())
-    assert (observation.latency_s is not None) == send_headers
-    assert observation.status_code == (200 if send_headers else None)
+    validation, latencies, blocked = provider_observations([{"kind": "main", "llm": recorder.last}])
+    assert (validation["sent"], validation["reason"], len(latencies)) == (sent, reason, sent)
+    assert latencies == ([10.0] if sent else [])
+    assert blocked == int(scenario == "unapproved")
+    assert (stream.written > 0) == bool(sent)
+    if scenario == "header-error":
+        assert (stream.attempts, stream.written) == (1, 0)
+
+
+@pytest.mark.parametrize("responds", [False, True])
+def test_mock_transport_confirmation_uses_response_without_header_events(responds, monkeypatch):
+    from rag_api.shared import llm_transport
+
+    monkeypatch.setattr(llm_transport, "monotonic", iter((10.0, 30.0)).__next__)
+
+    async def handler(request):
+        if not responds:
+            raise httpx.WriteError("synthetic write failure without wire events")
+        return response("openai")
+
+    client, seen = with_transport(config("openai"), handler)
+    observation = llm_transport.Transmission()
+
+    async def go():
+        try:
+            if responds:
+                assert await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation) == Out(answerable=True)
+            else:
+                with pytest.raises(LLMFailed):
+                    await client.parse(PROMPT, Out, scope=SCOPE, transmission=observation)
+        finally:
+            await client.close()
+
+    asyncio.run(go())
+    assert len(seen) == 1
+    assert observation.latency_s == (20.0 if responds else None)
+    assert observation.status_code == (200 if responds else None)
