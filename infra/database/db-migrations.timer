@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll development DB migration releases
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Unit=db-migrations.service
+
+[Install]
+WantedBy=timers.target

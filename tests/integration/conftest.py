@@ -7,11 +7,8 @@ DB 에 `enable_seqscan`·`enable_sort` 를 끄고 `hnsw.ef_search = 1` 을 걸�
 import asyncio
 import dataclasses
 import json
-import math
 import os
-import unicodedata
 import uuid
-import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,15 +16,12 @@ import asyncpg
 import httpx
 import pytest
 from fakes import FakeLLM
+from integration_common import CONCEPTS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.db import BM25_DDL
-from rag_shared.embedding import EMBED_DIM, embed_text
 from rag_shared.tokenize import tsv_source
-
-FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
-DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
 
 # 시험 계정: 저장소 init.sql 은 시연 계정 시드를 뺐으므로(로그인 정보 노출 방지) 시험이 직접 넣음. 비밀번호 없음.
 # 메인기획 배포본 init.sql 의 시드와 이메일·부서·역할·상태가 같아 그 판으로 돌려도 겹치지 않음(ON CONFLICT)
@@ -48,32 +42,6 @@ USERS = [
     ("revision@company.com", "박보완", "ENG", None, [], "NEW_HIRE", "REVISION_REQ"),
     ("rejected@company.com", "최거절", "SLS", None, [], "EMPLOYEE", "REJECTED"),
 ]
-
-def fake_vec(text: str) -> list[float]:
-    """글자로 정해지는 가짜 단위 벡터: 공백 뺀 글자 두 개씩을 1,024 칸에 셈."""
-    s = "".join(unicodedata.normalize("NFC", text).lower().split())
-    v = [0.0] * EMBED_DIM
-    for a, b in zip(s, s[1:]):
-        v[zlib.crc32((a + b).encode()) % EMBED_DIM] += 1.0
-    n = math.hypot(*v) or 1.0
-    return [x / n for x in v]
-
-
-class FakeEmbedder:
-    def __init__(self, fail: Exception | None = None):
-        self.fail = fail
-
-    def embed_query(self, text: str) -> list[float]:
-        if self.fail:
-            raise self.fail
-        return fake_vec(text)
-
-    def embed_passages(self, texts: list[str]) -> list[list[float]]:
-        return [fake_vec(t) for t in texts]
-
-
-def chunk_embed_text(doc: dict, section: str, content: str) -> str:
-    return embed_text(doc["title"], None, None, section, content)
 
 
 async def _load(conn) -> None:
