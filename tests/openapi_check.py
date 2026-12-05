@@ -11,6 +11,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("POST", "/api/v1/qa/answers"),
         ("POST", "/api/v1/feedback"),
         ("GET", "/admin/v1/feedback"),
+        ("GET", "/admin/v1/packs"),
         ("GET", "/api/v1/documents/{doc_id}"),
     },
     "rag_pipeline": {

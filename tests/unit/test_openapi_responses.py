@@ -27,6 +27,9 @@ CODES = {
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
+                                 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -85,6 +88,16 @@ def test_sse_route_documents_status_events_with_the_job_view_body():
     doc = media["x-sse-event-schema"]
     assert doc["properties"]["event"]["const"] == "status"
     assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
+
+
+def test_pack_list_schema_matches_the_read_only_contract():
+    assert set(API["paths"]["/admin/v1/packs"]) == {"get"}
+    responses = API["paths"]["/admin/v1/packs"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
+    assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------

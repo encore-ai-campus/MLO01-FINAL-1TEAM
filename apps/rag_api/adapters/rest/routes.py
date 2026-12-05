@@ -10,12 +10,14 @@ from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
+from rag_api.contracts.packs import PackListResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import review, service as feedback
 from rag_api.qa import service as qa
 from rag_api.search import archive, service as search
+from rag_api.settings import packs
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
@@ -79,6 +81,26 @@ async def get_feedback_list(request: Request, response: Response, filters: Annot
     result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
     response.headers["Cache-Control"] = "private, no-store"
     return result
+
+
+@admin_router.get("/packs", summary="업무 팩 조회",
+                  responses={
+                      200: {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "private, no-store"}}}},
+                      **error_responses({
+                          401: None,
+                          403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                               "ACCOUNT_INACTIVE: 중지된 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요",
+                          500: None, 503: None,
+                      }),
+                  })
+async def get_packs(request: Request, response: Response,
+                    ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
+    if ctx.role != "ADMIN":
+        raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
+    state = request.app.state
+    available = await packs.list_available(state.pool)
+    response.headers["Cache-Control"] = "private, no-store"
+    return PackListResponse(active_pack=state.active_pack, available_packs=available, trace_id=trace_id(request))
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
