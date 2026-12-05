@@ -1,0 +1,12 @@
+"""통합 적재 API 의 기존 문서 조회(`pg_lookup`)가 실제 스키마에서 소관 부서·허용 부서를 읽음."""
+from rag_pipeline.ingestion import DocInfo, pg_lookup
+
+
+def test_lookup_reads_owner_and_allowed_depts(with_pool):
+    async def go(pool):
+        doc_id = await pool.fetchval("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 1")
+        row = await pool.fetchrow("SELECT dept_owner, allowed_depts FROM documents WHERE doc_id = $1", doc_id)
+        lookup = pg_lookup(pool)
+        return await lookup(doc_id), DocInfo(row["dept_owner"], tuple(row["allowed_depts"])), await lookup("NO-SUCH-DOC")
+    found, expect, missing = with_pool(go)
+    assert found == expect and missing is None

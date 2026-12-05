@@ -2,15 +2,7 @@
 import json
 from typing import NamedTuple
 
-
-def active_pack(active_packs: str) -> str:
-    """`ACTIVE_PACKS`(예: base,it_service)의 업무 팩 하나. base 와 업무 팩 하나가 아니거나 benchmark 가 있으면 시작하지 않음.
-    ponytail: pack_config.json 과 맞추기(settings.md §4)는 팩 전환을 만들 때."""
-    packs = {p.strip() for p in active_packs.split(",") if p.strip()}
-    business = packs - {"base", "benchmark"}
-    if "base" not in packs or "benchmark" in packs or len(business) != 1:
-        raise ValueError(f"ACTIVE_PACKS 는 base 와 업무 팩 하나여야 합니다(benchmark 제외): {active_packs!r}")
-    return business.pop()
+from rag_shared.packs import active_pack  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
 
 
 class QADepartments(NamedTuple):
