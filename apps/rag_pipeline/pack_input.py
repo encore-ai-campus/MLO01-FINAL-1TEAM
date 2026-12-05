@@ -146,7 +146,6 @@ def _concepts(raw):
         raise ValueError("expected a nonempty ontology list")
     rows = [Concept.model_validate(r).model_dump() for r in source]
     by_id = unique_index(rows, itemgetter("concept_id"), "concept_id")
-    unique_index(rows, itemgetter("canonical_term"), "canonical_term")
     if len({r["dict_version"] for r in rows}) != 1:
         raise ValueError("expected one dictionary version")
     for row in rows:

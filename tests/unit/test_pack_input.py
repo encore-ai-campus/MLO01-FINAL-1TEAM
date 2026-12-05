@@ -18,6 +18,15 @@ def test_check_validates_and_orders_concepts_without_apply(tmp_path, monkeypatch
     assert [c["concept_id"] for c in pack.concepts] == [parent["concept_id"], child["concept_id"]]
 
 
+def test_same_term_can_have_separate_concepts_for_different_readers(tmp_path):
+    general = concept()
+    private = concept("TEST-PRIVATE", general["canonical_term"], security_level="B", allowed_depts=["FIN"],
+                      source_doc_id="PACK-PRIVATE")
+    root = write_pack(tmp_path, "ontology", concepts=[general, private])
+    assert [(c["concept_id"], c["allowed_depts"]) for c in pack_input.load_pack(root).concepts] == [
+        (general["concept_id"], ["ALL_EMP"]), (private["concept_id"], ["FIN"])]
+
+
 @pytest.mark.parametrize("fault", ["digest", "missing", "escape", "symlink", "cycle", "duplicate-yaml"])
 def test_reject_unsafe_pack_files(tmp_path, fault):
     row = concept()

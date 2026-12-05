@@ -12,3 +12,15 @@ docker compose -f infra/app/compose.pack.yml run --rm pack-import --check
 The check command reads the same file bytes for SHA verification and parsing. It uses the local tokenizer for law chunks. The pack directory is mounted read-only and a missing host path fails. Neither the normal APP configuration nor a database connection is required for the check. The image runs as UID 10001; arrange host read permission for that UID.
 
 Direct invocation uses the same entry point, for example `PYTHONPATH=apps python -m rag_pipeline.install_pack --check --pack-dir "$RAG_PACK_DIR"`.
+
+## Add to a prepared database
+
+Use a `postgresql://rag_pipeline@…/<database>` URL in `RAG_PACK_DATABASE_URL` and name the same database in `RAG_PACK_TARGET_DATABASE`. Provide any credentials through the deployment environment. For new law versions set `RAG_PACK_EMBED_BASE_URL` to the approved KURE endpoint and configure `RAG_PACK_EMBED_MODEL`, `RAG_PACK_EMBED_API_KEY` and `RAG_PACK_EMBED_SLOTS` to match the embedding runtime and the worker's shared budget.
+
+```sh
+docker compose -f infra/app/compose.pack.yml run --rm pack-import --apply
+```
+
+The installer verifies the v2.3 tables, column privileges, and login/effective role before its first write. A dictionary install needs effective index-column updates on `chunk(tsv, concept_ids, applied_dict_version)` and `law_chunk(tsv)` in addition to the pack read and insert privileges. Source row locking also uses the worker's document row-lock privileges. Check the actual grants with the DBA before enabling installation. Roll out the corresponding publisher and restore worker code before applying a dictionary pack.
+
+A completed pack with the same ID, version and digest is skipped. After interruption, rerun the same files. A different hash under the same identity is rejected, and a law version and its chunks commit together. The lock serializes pack installers on the same database; publisher and restore transactions take the dictionary lock before document rows. Review the returned status and existing install history for completion.

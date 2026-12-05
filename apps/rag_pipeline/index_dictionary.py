@@ -1,0 +1,62 @@
+"""The installed dictionary and its writer/readers' shared lock."""
+from dataclasses import dataclass
+
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
+
+# Scope is this database. Take this before any document/chunk row locks.
+DICTIONARY_LOCK = "pack-index-dictionary"
+INDEX_COLUMNS = ("concept_id", "dict_version", "canonical_term", "synonyms", "knowledge_pack",
+                 "allowed_depts", "status", "is_active")
+INDEX_CONCEPTS_SQL = """
+SELECT concept_id, dict_version, canonical_term, synonyms, knowledge_pack, allowed_depts
+FROM ontology_concept WHERE status = 'approved' AND is_active ORDER BY concept_id
+"""
+
+
+async def lock_dictionary(conn, *, shared=True):
+    if shared:
+        await conn.execute("SELECT pg_advisory_xact_lock_shared(1, hashtext($1))", DICTIONARY_LOCK)
+    else:
+        await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", DICTIONARY_LOCK)
+
+
+def combined_version(rows) -> str:
+    version = ",".join(sorted({r["dict_version"] for r in rows}))
+    if len(version) > 32:
+        raise ValueError("combined dictionary version exceeds applied_dict_version")
+    return version
+
+
+@dataclass(frozen=True)
+class IndexDictionary:
+    rows: list
+    version: str
+    patterns: tuple
+
+    @classmethod
+    async def load(cls, conn):
+        rows = await conn.fetch(INDEX_CONCEPTS_SQL)
+        version = combined_version(rows)
+        load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
+        patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])
+                                   if (tokens := tokenize_ko(term)))) for r in rows)
+        return cls(rows, version, patterns)
+
+    def concepts(self, source: str, pack: str, readers, grade: str) -> list[str]:
+        if grade == "A" or not readers:
+            return []
+        words = source.split()
+        return [
+            row["concept_id"] for row, patterns in self.patterns
+            if row["knowledge_pack"] in ("base", pack) and acl_subset(readers, row["allowed_depts"])
+            and any(pattern == words[i:i + len(pattern)] for pattern in patterns for i in range(len(words)))
+        ]
+
+
+def acl_subset(readers, allowed) -> bool:
+    readers, allowed = set(readers), set(allowed)
+    if "PUBLIC" in allowed:
+        return True
+    if "PUBLIC" in readers:
+        return False
+    return "ALL_EMP" in allowed or readers <= allowed
