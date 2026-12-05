@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 
-from conftest import FakeEmbedder
+from integration_common import FakeEmbedder
 from requester import headers
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
