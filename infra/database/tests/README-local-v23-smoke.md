@@ -2,16 +2,18 @@
 
 Run from this worktree with Python 3.11 or newer and the backend dependencies installed. Use a local Docker Unix socket, a preloaded `rustfs/rustfs:1.0.6` image, PostgreSQL 17.12 with `vector` and `pg_textsearch`, the received v2.3 SQL and the unmodified KURE-v3 tokenizer. The runner uses the local Git objects for app baseline `0d0b7b3` and transition fixture `c5dae11`. It reads the app, D1 SQL, OpenAPI checker and fixture as raw blobs from the pinned Git commits into a fresh temporary tree. Replacement objects and lazy fetching are disabled.
 
+Replace the placeholders first: `<repo>` is this repository, `<assets>` holds `models/KURE-v3`, `<pg17-prefix>` is the PostgreSQL 17.12 install prefix, `<python>` is the Python interpreter and `<docker.sock>` is the local Docker socket.
+
 ```bash
-project=/Users/ahh/bootcamp/Final_Project
-assets=/Users/ahh/bootcamp/Final_Project_local
-pg="$assets/pgroot/Cellar/postgresql@17/17.12"
-run=$(mktemp -d /private/tmp/rag-v23-smoke-evidence.XXXXXXXX)
-/opt/homebrew/Caskroom/miniforge/base/envs/claude/bin/python -B infra/database/tests/smoke-rag-v23-local.py \
+project=<repo>
+assets=<assets>
+pg=<pg17-prefix>
+run=$(mktemp -d)
+<python> -B infra/database/tests/smoke-rag-v23-local.py \
   --v23-sql "$project/docs/mailbox/2026-12-03/init_v2.3.sql" \
   --pg-bin "$pg/bin" --pg-library "$pg/lib/postgresql" \
   --tokenizer "$assets/models/KURE-v3/tokenizer.json" \
-  --docker-socket /Users/ahh/.docker/run/docker.sock --artifacts "$run/results"
+  --docker-socket <docker.sock> --artifacts "$run/results"
 ```
 
 The default runs two independent cases. Use `--case success` or `--case startup-failure` to select one. On this Mac the Docker socket and PostgreSQL shared memory require running the command with local shell access. The runner records the artifact timestamps in KST.
