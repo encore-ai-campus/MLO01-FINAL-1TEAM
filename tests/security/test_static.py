@@ -30,6 +30,8 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
+    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
+    "ADMIN_DENIED_SQL": "{current}",
 }
 
 
@@ -46,7 +48,7 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                 var = assigned.get(id(node))
                 if var in EXEMPT:
                     assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
+                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
                         "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
                     exempted.add(var)
                     continue
