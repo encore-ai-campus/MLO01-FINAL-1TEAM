@@ -16,12 +16,11 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from rag_api.audit import service as audit
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
-from rag_api.documents.service import denial_detail
+from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
@@ -231,12 +230,12 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today)
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
-        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 쓰지 못해도 답변은 진행(audit.try_record)
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
+        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
         hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
         for doc_id, level in hidden.items():
             reason = "grade_a_denied" if level == "A" else "dept_forbidden"
-            await audit.try_record(pool, trace_id, "acl_denied", ctx.user_id, None,
-                                   denial_detail(ctx, doc_id, "qa_doc_ids", reason, trace_id), ip)
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", reason, trace_id), ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)

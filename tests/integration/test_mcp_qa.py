@@ -23,6 +23,7 @@ from test_mcp_search import REST, app_settings, auth_headers, error, grant_reads
 
 from rag_api import main
 from rag_api.contracts.qa import QARequest
+from rag_api.documents.service import drain
 from rag_api.qa import service
 from rag_api.shared.llm import LLMClient
 from rag_api.shared.llm_policy import BASE_FIELDS
@@ -111,6 +112,7 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 assert [transfer.scope.trace_id for transfer in approvals] == [r["trace_id"] for r in pair]
                 assert all(transfer.scope.pack == "it_service" and transfer.scope.purpose == "qa"
                            and BASE_FIELDS <= transfer.scope.fields for transfer in approvals)
+                await drain()  # 거부 감사는 응답 뒤에 써짐
                 views = await owner.fetch("""
                     SELECT actor_user_id, ip_address, detail_json->>'doc_id' AS denied_doc, detail_json->>'trace_id' AS trace
                     FROM auth_audit_log WHERE action='acl_denied' AND detail_json->>'trace_id'=ANY($1::text[])

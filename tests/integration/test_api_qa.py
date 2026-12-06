@@ -10,6 +10,7 @@ from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import ALL_EMP
 
+from rag_api.documents.service import drain
 from rag_api.shared.llm import LLMClient
 
 QUESTION = "출장비 정산 기준을 알려 주세요"
@@ -92,6 +93,7 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 T-HR 만 감사 로그 ACL_DENIED 한 줄. 없는 ID·다른 팩(T-LGL-ECO 는 부서로도 못 봄)·
         # 현행 포인터 없음(T-LGL-OLD)·포인터가 폐기 버전(T-LGL-BAD)·벤치마크는 남기지 않음(거짓 기록). 응답에는 알리지 않음
+        await drain()  # 거부 감사는 응답 뒤에 써짐
         rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_log"
                                 " WHERE action = 'acl_denied' ORDER BY created_at")
         assert len(rows) == before + 1 and rows[-1]["actor_user_id"] == uid and rows[-1]["target_user_id"] is None
@@ -165,8 +167,10 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
             await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-BENCH-HR'", vid)
             before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
             await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-BENCH-HR"])
+            await drain()  # 거부 감사는 응답 뒤에 써짐
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
             await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-HR"])  # 같은 요청에 현행 활성 팩 문서가 있으면 그것만 남음
+            await drain()
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before + 1
         finally:
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-BENCH-HR'")
