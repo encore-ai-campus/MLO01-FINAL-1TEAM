@@ -1,6 +1,7 @@
 """External pack install against the disposable v2.3 fixture and its login role."""
 import asyncio
 import json
+import os
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -15,6 +16,7 @@ from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
 from rag_pipeline.pack_ontology import PRIVILEGES as ONTOLOGY_PRIVILEGES
 from rag_pipeline.pack_ontology import RETAG_PRIVILEGES
 from rag_pipeline.pack_store import CONTROL_PRIVILEGES, InstallError, apply_pack, checkpoint_name
+from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header
@@ -22,6 +24,40 @@ from rag_shared.version_header import render_header
 ROLE = "rag_pipeline"
 CHUNK_COLUMNS = ("tsv", "concept_ids", "applied_dict_version", "content", "embedding")
 ONTOLOGY_TEST_PRIVILEGES = ONTOLOGY_PRIVILEGES | {("document", "UPDATE"): ("current_version_id",)}
+
+
+@pytest.fixture(scope="module")
+def test_dsn(test_dsn):
+    """이 파일은 세션 DB 의 사본에서 돎: 남기는 행 · rag_pipeline 권한 · 함수 · 트리거가 뒤 시험(검색 등)에 섞이지 않게
+    하고, 끝나면 사본째 지움. DB 설정(enable_seqscan 등)은 사본에 따라가지 않아 옮겨 담음."""
+    url, shared = os.environ["RAG_TEST_DATABASE_URL"], urlsplit(test_dsn).path[1:]
+    name = f"{shared}_pack"
+
+    async def admin(copy):
+        conn = await asyncpg.connect(url)
+        try:
+            if not copy:
+                return await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{shared}"')
+            for setting in await conn.fetchval("""
+                SELECT setconfig FROM pg_db_role_setting
+                WHERE setrole = 0 AND setdatabase = (SELECT oid FROM pg_database WHERE datname = $1)
+            """, shared) or ():
+                key, value = setting.split("=", 1)
+                await conn.execute(f"ALTER DATABASE \"{name}\" SET {key} = '{value}'")
+        finally:
+            await conn.close()
+
+    asyncio.run(admin(True))
+    yield urlsplit(test_dsn)._replace(path=f"/{name}").geturl()
+    asyncio.run(admin(False))
+
+
+@pytest.fixture(autouse=True)
+def keep_process_dictionary(monkeypatch):
+    """IndexDictionary.load · ontology 재적재가 바꾸는 프로세스 전역 사전을 시험 뒤 되돌림(같은 프로세스의 tsv · 용어 통계 시험이 씀)."""
+    for module, name in ((tokenize, "_state"), (tokenize, "_loaded_key"), (ontology, "_current")):
+        monkeypatch.setattr(module, name, getattr(module, name))
 
 
 async def pack_login(owner, test_dsn, privileges):
