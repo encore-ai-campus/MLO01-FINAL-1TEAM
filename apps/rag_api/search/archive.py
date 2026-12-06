@@ -260,7 +260,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
     where = archive_where(req, ctx, today)
     sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
     cursor = await conn.cursor(sql, *args)
-    hits = []
+    hits, title_tokens = [], {}
     while len(hits) < req.limit and (rows := await cursor.fetch(req.limit)):
         heads = dict(await conn.fetch(HEADS_SQL, [row["version_id"] for row in rows], HEAD_CHARS))
         allowed = []
@@ -270,7 +270,9 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
                 continue
             meta = header[1]
             title = meta["title"] if isinstance(meta.get("title"), str) and meta["title"] else row["title"]
-            allowed.append((row, " ".join(tokenize_ko(title))))  # Same title choice as the chunk tsv (version_index_inputs).
+            if title not in title_tokens:  # Same title choice as the chunk tsv (version_index_inputs).
+                title_tokens[title] = " ".join(tokenize_ko(title))
+            allowed.append((row, title_tokens[title]))
         if not allowed:
             continue
         sql, args = render(CHUNK_CHECK_SQL, where=where, lexemes=lexemes, version_ids=[row["version_id"] for row, _ in allowed],
