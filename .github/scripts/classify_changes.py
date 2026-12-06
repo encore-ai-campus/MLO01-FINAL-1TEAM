@@ -23,7 +23,9 @@ DB_FIXTURES = {
     "infra/database/v2.2/login.sql",
 }
 
-MCP_INPUTS = {  # Inputs of the CI MCP step (contract mode); integration mode and its app code run outside CI.
+# MCP test files and their dependencies. CI runs contract mode only, so app code used only by
+# integration (apps/rag_pipeline) is not listed.
+MCP_INPUTS = {
     ".github/scripts/classify_changes.py",
     ".github/scripts/test_classify_changes.py",
     ".github/workflows/rag-ci.yml",
