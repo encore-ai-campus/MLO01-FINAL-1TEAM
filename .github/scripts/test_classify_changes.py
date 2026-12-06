@@ -77,6 +77,7 @@ class ChangeScopeTests(TestCase):
             "apps/rag_pipeline/pack_store.py": (True, True, True, False),
             "tests/unit/test_mcp_transport.py": (False, True, False, True),
             "tests/integration/conftest.py": (False, True, False, True),
+            "tests/unit/conftest.py": (False, True, False, True),
             "tests/mcp_fixture.py": (False, True, False, True),
             "pytest.ini": (False, True, False, True),
             "scripts/check_mcp.py": (False, True, False, True),

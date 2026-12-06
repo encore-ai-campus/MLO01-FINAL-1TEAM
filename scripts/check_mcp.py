@@ -1,4 +1,4 @@
-"""Run the required MCP SDK cases, with a disposable local v2.3 database if requested."""
+"""Run every MCP SDK test file of a mode, with a disposable local v2.3 database if requested."""
 
 import argparse
 import asyncio
@@ -42,6 +42,7 @@ CASES = {
         ),
     },
 }
+FILES = {"contract": "tests/unit/test_mcp_*.py", "integration": "tests/integration/test_mcp_*.py"}
 ENV = {
     "PATH": os.defpath,
     "LC_ALL": "C",
@@ -80,6 +81,14 @@ def required_sdk():
     if not spec or not spec.origin or Path(spec.origin).resolve() != sdk.locate_file("mcp/__init__.py").resolve():
         raise ValueError("MCP package does not match the pinned installation in requirements-mcp.txt")
     return sdk.version
+
+
+def selected_files(mode):
+    """Every MCP test file of the mode; an empty list would make pytest fall back to all of tests/."""
+    files = sorted(path.relative_to(ROOT).as_posix() for path in ROOT.glob(FILES[mode]))
+    if not files or not set(CASES[mode]) <= set(files):
+        raise ValueError(f"{FILES[mode]} must include the required files {', '.join(CASES[mode])}")
+    return files
 
 
 def isolated_python(entry, *args):
@@ -159,7 +168,7 @@ def prepared_environment(args, scratch, stop, smoke):
         }, port
 
 
-def pytest_child(mode, scratch, port):
+def pytest_child(scratch, port, *files):
     """Install the socket guard before any test modules load."""
     smoke = runtime()
     owned = weakref.WeakSet()
@@ -186,15 +195,14 @@ def pytest_child(mode, scratch, port):
 
     import pytest
 
-    node_ids = [f"{file}::{name}" for file, names in CASES[mode].items() for name in names]
     return pytest.main(["-q", "--tb=short", "-p", "no:cacheprovider", "-o", "junit_family=xunit2",
-                        f"--junitxml={work / 'pytest.xml'}", "--", *node_ids])
+                        f"--junitxml={work / 'pytest.xml'}", "--", *files])
 
 
-def run_pytest(mode, scratch, port, env, stop):
+def run_pytest(files, scratch, port, env, stop):
     entry = "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['pytest_child'](*sys.argv[2:]))"
     stop.check()
-    child = subprocess.Popen(isolated_python(entry, mode, str(scratch), str(port or "")),
+    child = subprocess.Popen(isolated_python(entry, str(scratch), str(port or ""), *files),
                              env=env, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
     deadline = time.monotonic() + TIMEOUT_SECONDS
     try:
@@ -220,11 +228,13 @@ def run_pytest(mode, scratch, port, env, stop):
         print("pytest process exited", flush=True)
 
 
-def verify_results(mode, report, pytest_status):
-    expected = {
+def verify_results(mode, files, report, pytest_status):
+    """Every case of the selected files passed once, and the required CASES are among them."""
+    required = {
         (file.removesuffix(".py").replace("/", "."), name)
         for file, names in CASES[mode].items() for name in names
     }
+    modules = {file.removesuffix(".py").replace("/", ".") for file in files}
     if pytest_status:
         print(f"pytest exit status: {pytest_status}", file=sys.stderr)
     root = ElementTree.parse(report).getroot()
@@ -242,25 +252,29 @@ def verify_results(mode, report, pytest_status):
         outcomes = [item.tag for item in case if item.tag in outcome_fields]
         for outcome in outcomes:
             totals[outcome_fields[outcome]] += 1
-        if key not in expected or key in observed or outcomes:
+        inside = any(key[0] == module or key[0].startswith(f"{module}.") for module in modules)  # .TestClass
+        if not inside or key in observed or outcomes:
             invalid = True
-            print(f"JUnit rejected {'.'.join(key)}: {', '.join(outcomes) or 'duplicate or unexpected ID'}",
+            print(f"JUnit rejected {'.'.join(key)}: {', '.join(outcomes) or 'duplicate or outside the selected files'}",
                   file=sys.stderr)
         observed.add(key)
-    for key in sorted(expected - observed):
+    for key in sorted(required - observed):
         print(f"JUnit missing {'.'.join(key)}", file=sys.stderr)
     if any(suite.get(field) != str(total) for field, total in totals.items()):
         raise ValueError("JUnit tests/errors/failures/skipped totals do not match the testcases")
-    if pytest_status or invalid or expected != observed:
-        raise ValueError("required MCP cases did not all pass")
-    return len(expected)
+    if pytest_status or invalid or not required <= observed:
+        raise ValueError("MCP cases did not all pass or required cases are missing")
+    return len(required), len(observed)
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    contract = modes.add_parser("contract", help="run the seven DB-free ASGI contract cases")
-    integration = modes.add_parser("integration", help="run the four SDK cases in a disposable PG 17")
+    required = {mode: sum(map(len, files.values())) for mode, files in CASES.items()}
+    contract = modes.add_parser("contract", help=f"run every {FILES['contract']} case "
+                                f"({required['contract']} required) without a database")
+    integration = modes.add_parser("integration", help=f"run every {FILES['integration']} case "
+                                   f"({required['integration']} required) in a disposable PG 17")
     integration.add_argument("--v23-sql", type=Path, required=True, help="approved v2.3 SQL; verified by SHA-256")
     integration.add_argument("--pg-bin", type=lambda value: Path(value).resolve(), required=True)
     integration.add_argument("--pg-library", type=lambda value: Path(value).resolve(),
@@ -279,19 +293,21 @@ def main():
         revision = git("rev-parse", "HEAD").decode().strip()
         if args.junit and args.junit.exists():
             raise ValueError("--junit output already exists")
+        files = selected_files(args.mode)
         print(f"MCP {args.mode}: Git {revision}, Python {sys.version.split()[0]}, SDK {sdk}", flush=True)
         temp_root = temporary_root()
         scratch = Path(tempfile.mkdtemp(prefix="rag-mcp-", dir=temp_root))
         with smoke.termination_signals() as stop, prepared_environment(args, scratch, stop, smoke) as (env, port):
-            status = run_pytest(args.mode, scratch, port, env, stop)
+            status = run_pytest(files, scratch, port, env, stop)
             report = scratch / "pytest.xml"
             if report.is_file() and args.junit:
                 with args.junit.open("xb") as output:
                     output.write(report.read_bytes())
             if (scratch / "network-violations.log").exists():
                 raise ValueError("test attempted a network connection outside this run")
-            count = verify_results(args.mode, report, status)
-        print(f"MCP {args.mode}: {count} required cases passed; unexpected network attempts: 0", flush=True)
+            required, total = verify_results(args.mode, files, report, status)
+        print(f"MCP {args.mode}: all {total} cases passed ({required} required, {len(files)} file(s)); "
+              "unexpected network attempts: 0", flush=True)
     except (ValueError, OSError, subprocess.SubprocessError, ElementTree.ParseError) as error:
         print(f"MCP check failed: {error}", file=sys.stderr)
         return 1

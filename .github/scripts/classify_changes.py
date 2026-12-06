@@ -23,7 +23,7 @@ DB_FIXTURES = {
     "infra/database/v2.2/login.sql",
 }
 
-MCP_INPUTS = {
+MCP_INPUTS = {  # Inputs of the CI MCP step (contract mode); integration mode and its app code run outside CI.
     ".github/scripts/classify_changes.py",
     ".github/scripts/test_classify_changes.py",
     ".github/workflows/rag-ci.yml",
@@ -39,6 +39,7 @@ MCP_INPUTS = {
     "tests/integration/test_api_rate_limits.py",
     "tests/mcp_fixture.py",
     "tests/openapi_check.py",
+    "tests/unit/conftest.py",
 }
 
 
