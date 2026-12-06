@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -177,10 +178,11 @@ def test_mcp_rejects_non_loopback_peer_before_auth(fixture):
     auth.assert_not_awaited()
 
 
-def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixture, monkeypatch):
+def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixture, monkeypatch, caplog):
     run, auth = fixture
     validation = AsyncMock(side_effect=AssertionError("invalid auth reached model validation"))
     monkeypatch.setattr(SearchRequest, "model_validate", validation)
+    traces = {}
 
     async def scenario(client):
         body, headers = wire(arguments={"query": ""})
@@ -197,15 +199,24 @@ def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixtur
             (None, [("X-User-Token", "bad-pack")], 503, "SERVICE_UNAVAILABLE"),
             (None, [("X-User-Token", "missing-id")], 503, "SERVICE_UNAVAILABLE"),
             (None, [("X-User-Token", "provider-down")], 503, "SERVICE_UNAVAILABLE"),
+            (None, [("X-User-Token", "provider-connect")], 503, "SERVICE_UNAVAILABLE"),
+            # 인증 모듈의 HTTPException 판정은 REST 와 같은 상태(code 는 공통 처리기의 지금 동작, 묶음 C 계획 7절 3)
+            (None, [("X-User-Token", "provider-http-401")], 401, "VALIDATION_FAILED"),
         ):
             r = await client.post(URL, json=body, headers=[*((k, v) for k, v in headers.items() if k != removed), *extra])
             assert r.status_code == status, r.text
             assert r.json()["error"]["code"] == code and "diagnostic" not in r.text
             assert r.headers["Cache-Control"] == "no-store"
+            traces[extra[-1][1] if extra else removed] = r.json()["error"]["trace_id"]
 
-    run(scenario)
+    with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
+        run(scenario)
     validation.assert_not_called()
-    assert auth.await_count == 10
+    assert auth.await_count == 12
+    # 인증 제공자의 일반 예외만 원인 로그 한 줄, 응답과 같은 trace_id
+    assert sorted((rec.trace_id, rec.code, type(rec.exc_info[1]).__name__) for rec in caplog.records) == sorted([
+        (traces["provider-down"], "RuntimeError", "RuntimeError"),
+        (traces["provider-connect"], "ConnectError", "ConnectError")])
 
 
 def test_qa_tool_enforces_active_before_validating_arguments(fixture, monkeypatch):

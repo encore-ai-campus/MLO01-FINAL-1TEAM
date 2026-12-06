@@ -97,13 +97,7 @@ class _Endpoint:
         users = request.headers.getlist("X-User-Token")
         if len(users) > 1 or (users and not users[0].strip()):
             raise unauthenticated()
-        try:
-            actor = await resolve_auth_context(request, self.resolver)
-        except ApiError:
-            raise
-        except Exception as exc:
-            log.warning("MCP 인증 확인 실패", extra={"trace_id": trace_id(request), "code": type(exc).__name__})
-            raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from None
+        actor = await resolve_auth_context(request, self.resolver)  # 일반 예외는 503 · 원인 로그(REST 와 같음)
         if actor.principal_type != ("user" if users else "system"):
             raise unauthenticated()
         versions = request.headers.getlist("MCP-Protocol-Version")

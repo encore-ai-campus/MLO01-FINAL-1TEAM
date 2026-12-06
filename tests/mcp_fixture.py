@@ -2,6 +2,8 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+import httpx
+from fastapi import HTTPException
 from mcp_types import CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY
 
 from rag_shared.auth_context import AuthContext, unauthenticated
@@ -28,6 +30,10 @@ async def authenticate(request):
         raise ApiError(403, "ACCOUNT_INACTIVE", "중지된 계정입니다.")
     if token == "provider-down":
         raise RuntimeError("synthetic auth diagnostic must stay private")
+    if token == "provider-connect":  # 연결 오류지만 OSError 가 아님
+        raise httpx.ConnectError("synthetic auth diagnostic must stay private")
+    if token == "provider-http-401":  # FastAPI 인증 도구(HTTPBearer 등)가 내는 모양
+        raise HTTPException(401, "Not authenticated")
     if token not in {None, "fin", "hr", "pending", "revision", "rejected", "bad-pack", "missing-id"}:
         raise unauthenticated()
     if token == "bad-pack":

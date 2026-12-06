@@ -1,10 +1,13 @@
 """공용 인증 접점을 두 앱의 기존 의존성과 라우트에서 확인합니다."""
 import json
+import logging
 from datetime import timedelta, timezone, tzinfo
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from asgi_client import post, request
+from fastapi import HTTPException
 
 from rag_api.auth import context
 from rag_api.documents import service as documents
@@ -65,6 +68,34 @@ def test_resolver_api_error_passes_through_both_apps(status, code):
         assert response.json()["error"]["message"] == "시험용 인증 응답"
         assert response.headers["x-auth-fixture"] == "preserved"
     assert not (pipe.state.intake.jobs or pipe.state.intake.reserved or pipe.state.intake.denied)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("synthetic auth diagnostic"),
+                                     httpx.ConnectError("synthetic auth diagnostic")],  # 연결 오류지만 OSError 아님
+                         ids=["runtime", "connect"])
+def test_provider_failure_is_503_and_the_cause_is_logged_with_the_response_trace(failure, caplog):
+    async def resolver(request):
+        raise failure
+
+    pipe = make_app(auth_resolver=resolver)
+    with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
+        replies = [post(api_app(resolver), QA, {"question": "정산"}), upload(pipe, NEW_DOC),
+                   request(pipe, "GET", f"{URL}/unused/events")]
+    for reply in replies:
+        assert_error(reply, 503, "SERVICE_UNAVAILABLE")
+        assert "diagnostic" not in reply.text
+    assert [(rec.trace_id, rec.code, rec.exc_info[1]) for rec in caplog.records] == [
+        (reply.json()["error"]["trace_id"], type(failure).__name__, failure) for reply in replies]
+    assert not (pipe.state.intake.jobs or pipe.state.intake.reserved or pipe.state.intake.denied)
+
+
+def test_provider_http_exception_keeps_its_status():
+    async def resolver(request):  # FastAPI 인증 도구(HTTPBearer 등)가 내는 모양
+        raise HTTPException(401, "Not authenticated")
+
+    pipe = make_app(auth_resolver=resolver)
+    for reply in (post(api_app(resolver), QA, {"question": "정산"}), upload(pipe, NEW_DOC)):
+        assert_error(reply, 401, "VALIDATION_FAILED")  # code 는 공통 처리기의 지금 동작(묶음 C 계획 7절 3)
 
 
 @pytest.mark.parametrize("account_status, code", [("PENDING", "ACCOUNT_PENDING"),

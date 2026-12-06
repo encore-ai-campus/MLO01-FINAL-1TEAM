@@ -7,7 +7,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
-from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, BaseModel, TypeAdapter
+from starlette.exceptions import HTTPException
 
 from rag_shared.errors import ApiError
 
@@ -54,8 +55,10 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
         # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
         ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
         _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
-    except ValidationError:
-        raise unavailable() from None
+    except (ApiError, HTTPException):  # 인증 모듈의 판정(401 · 403 등)은 그대로
+        raise
+    except Exception as exc:  # 모양이 틀린 응답 · 바깥 의존 장애(httpx 연결 오류 등): 지금 확인하지 못함. 원인은 api_error 처리기가 로그로
+        raise unavailable() from exc
 
     if ctx.active_pack != pack:
         raise unavailable()
