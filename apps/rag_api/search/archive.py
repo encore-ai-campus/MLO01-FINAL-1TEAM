@@ -270,6 +270,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
             if (header := body_start(row, depts, own)) is None:
                 continue
             meta = header[1]
+            # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
             title = meta["title"] if isinstance(meta.get("title"), str) and meta["title"] else row["title"]
             if title not in title_tokens:  # Same title choice as the chunk tsv (version_index_inputs).
                 title_tokens[title] = " ".join(tokenize_ko(title))
