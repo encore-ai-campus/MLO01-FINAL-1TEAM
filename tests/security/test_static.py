@@ -32,7 +32,12 @@ EXEMPT = {
     "DENIED_SQL": "{denied}",
     # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
     "ADMIN_DENIED_SQL": "{current}",
+    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
+    "LINEAGE_SQL": None,
+    # ADMIN 전용 팩 목록: 팩 이름만 읽음
+    "AVAILABLE_PACKS_SQL": None,
 }
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
@@ -46,12 +51,17 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                 text = "".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
                 if READS_DOCS.search(text):
                     violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts and READS_DOCS.search(node.value):
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts:
+                # 문서 조인이 `{lineage}` 자리로 들어가 READS_DOCS 에 안 잡힘: 그 SQL 의 열람 판정 열 · 현행 판 조건을 여기서 지킴
+                if "{lineage}" in node.value and not ("{visible}" in node.value and "{current}" in node.value):
+                    violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
+                if not READS_DOCS.search(node.value):
+                    continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
                     if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
                         violations.append(f"{name}:{node.lineno} {var}")
-                    if var in ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL") and re.search(r"\b(chunk|raw_markdown)\b", node.value):
+                    if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
                         violations.append("존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)")
                     exempted.add(var)
                     continue
