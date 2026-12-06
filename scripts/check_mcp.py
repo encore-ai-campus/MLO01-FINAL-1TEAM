@@ -280,7 +280,7 @@ def parse_args():
     integration.add_argument("--pg-library", type=lambda value: Path(value).resolve(),
                              help="local PostgreSQL library directory, if needed")
     for mode in (contract, integration):
-        mode.add_argument("--junit", type=Path, help="save synthetic pytest results to a new file")
+        mode.add_argument("--junit", type=Path, help="save the pytest JUnit to a new file, only when the check passes")
     return parser.parse_args()
 
 
@@ -300,12 +300,12 @@ def main():
         with smoke.termination_signals() as stop, prepared_environment(args, scratch, stop, smoke) as (env, port):
             status = run_pytest(files, scratch, port, env, stop)
             report = scratch / "pytest.xml"
-            if report.is_file() and args.junit:
-                with args.junit.open("xb") as output:
-                    output.write(report.read_bytes())
             if (scratch / "network-violations.log").exists():
                 raise ValueError("test attempted a network connection outside this run")
             required, total = verify_results(args.mode, files, report, status)
+            if args.junit:  # only a passing run leaves JUnit evidence
+                with args.junit.open("xb") as output:
+                    output.write(report.read_bytes())
         print(f"MCP {args.mode}: all {total} cases passed ({required} required, {len(files)} file(s)); "
               "unexpected network attempts: 0", flush=True)
     except (ValueError, OSError, subprocess.SubprocessError, ElementTree.ParseError) as error:
