@@ -41,7 +41,7 @@ BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL",
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, exempted, violations = 0, set(), []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
+    checked, exempted, violations = 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
     for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
@@ -63,15 +63,18 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                         violations.append(f"{name}:{node.lineno} {var}")
                     if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
                         violations.append("존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)")
-                    exempted.add(var)
+                    exempted.setdefault(var, []).append(f"{name}:{node.lineno}")
                     continue
                 if "{where}" in node.value:
                     checked += 1
                 else:
                     violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
+    violations += [f"{var} 예외가 {len(at)}곳에 적용됨(한 곳이어야 함): {', '.join(at)}"
+                   for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
     assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
-    assert exempted == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+    assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
 
 
 def imported(tree) -> list[tuple[int, str]]:
