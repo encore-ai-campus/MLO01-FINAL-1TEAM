@@ -333,6 +333,38 @@ def test_archive_chunk_versions_come_first_and_fill_limit_past_header_failures(a
     api(run)
 
 
+def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_docs, monkeypatch):
+    """같은 연결에서 같은 질의를 6번 넘게 돌려도 값 없이 짠 일반 계획을 쓰지 않음. C-1 실측에서 일반 계획은 지난 판 원문 부분 GIN 을
+    버리고 청크 경로 집계를 중첩 반복으로 돌려 드문 말 0.05→3.2초, 흔한 말 0.3→38초가 됨. 시간 기준은 흔들리고 계획 모양은
+    통계 · 시험 DB 설정(enable_seqscan off)에 따라 달라서, 검색 트랜잭션 안의 설정과 준비 문장별 일반 계획 실행 수를 봄."""
+    real, modes = archive.text_hits, []
+
+    async def text_hits(conn, *args):
+        modes.append(await conn.fetchval("SHOW plan_cache_mode"))
+        return await real(conn, *args)
+
+    monkeypatch.setattr(archive, "text_hits", text_hits)
+    ctx = AuthContext(principal_type="user", user_id=UUID(int=11), status="ACTIVE", role="EMPLOYEE",
+                      active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+    async def run():
+        pool = await asyncpg.create_pool(test_dsn, min_size=1, max_size=1)  # 모든 검색이 같은 연결 · 같은 준비 문장
+        try:
+            for _ in range(7):  # 청크 경로(지난 판 청크 하나)가 limit 을 못 채워 원문 경로도 돎
+                found = (await archive.search(pool, ArchiveSearchRequest(query="녹차단서", limit=5), ctx, "t", 120)).results
+                assert [(hit.doc_id, hit.doc_version) for hit in found] == [("AX-CN-OPEN", "v1.0")]
+            async with pool.acquire() as conn:
+                return await conn.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE"
+                                        " (statement LIKE '%WITH terms AS MATERIALIZED%' OR statement LIKE '%current_chunkless%')"
+                                        " AND statement NOT LIKE '%pg_prepared_statements%'")  # 이 조회 자신은 뺌
+        finally:
+            await pool.close()
+
+    plans = asyncio.run(run())
+    assert modes == ["force_custom_plan"] * 7  # 이 검색의 트랜잭션 안에서만(SET LOCAL)
+    assert [(p["generic_plans"], p["custom_plans"] >= 7) for p in plans] == [(0, True), (0, True)]  # 청크 경로 · 원문 경로 문장
+
+
 async def capture_plan(conn, query, output):
     await conn.execute(
         "INSERT INTO document_version(doc_id,doc_version,raw_markdown,content_hash,version_status)"
