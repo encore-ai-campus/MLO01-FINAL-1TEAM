@@ -20,7 +20,7 @@ from rag_api.documents.service import drain
 from rag_api.search import archive
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import today_kst
-from rag_shared.tokenize import tsv_source
+from rag_shared.tokenize import tokenize_ko, tsv_source
 from rag_shared.version_header import split_header
 from requester import headers, install
 
@@ -42,20 +42,22 @@ def front(body, depts="ALL_EMP", level="C", extra=""):
     return f"---\nallowed_depts: [{depts}]\nsecurity_level: {level}\n{extra}---\n{body}"
 
 
-async def add_chunks(conn, key, tag, vid, raw, title):
-    """운영처럼 그 판 머리말의 title(없으면 문서 제목)로 청크 tsv 를 만듦(tsv_source). 청크는 머리말 뒤 본문 하나."""
+async def add_chunks(conn, key, tag, vid, raw, title, chunks=None):
+    """운영처럼 그 판 머리말의 title(없으면 문서 제목)로 청크 tsv 를 만듦(tsv_source). 청크를 주지 않으면 머리말 뒤 본문 하나."""
     meta, body = split_header(raw)
     if isinstance(meta.get("title"), str) and meta["title"]:
         title = meta["title"]
-    await conn.execute(
-        "INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)"
-        " VALUES ($1,$2,$3,1,'본문',$4,to_tsvector('simple',$5),$6::halfvec)",
-        f"{key}::{tag}::c001", key, vid, body, tsv_source(title, "본문", body), VECTOR,
-    )
+    for i, (section, content) in enumerate(chunks or [("본문", body)], 1):
+        await conn.execute(
+            "INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)"
+            " VALUES ($1,$2,$3,$4,$5,$6,to_tsvector('simple',$7),$8::halfvec)",
+            f"{key}::{tag}::c{i:03d}", key, vid, i, section, content, tsv_source(title, section, content), VECTOR,
+        )
 
 
 async def add_document(conn, key, *, published="현행 별도 규정 문장", archived=None, level="C", depts="ALL_EMP",
-                       pack="base", current=True, until=None, title=None, old_status="archived"):
+                       pack="base", current=True, until=None, title=None, old_status="archived", chunks=None,
+                       archived_chunks=False):
     await conn.execute(
         "INSERT INTO document (doc_id,title,doc_type,source_tier,knowledge_pack,dept_owner,allowed_depts,security_level)"
         " VALUES ($1,$2,'official_policy',1,$3,'HR',ARRAY[$4]::varchar[],$5)",
@@ -67,12 +69,14 @@ async def add_document(conn, key, *, published="현행 별도 규정 문장", ar
             " VALUES ($1,'v2.0',$2,$3,'2024-01-01',$4) RETURNING version_id", key, published, "0" * 64, until,
         )
         await conn.execute("UPDATE document SET current_version_id=$1 WHERE doc_id=$2", vid, key)
-        await add_chunks(conn, key, "v2.0", vid, published, title or key)  # 현행 판에는 청크가 있음(불변식 4)
+        await add_chunks(conn, key, "v2.0", vid, published, title or key, chunks)  # 현행 판에는 청크가 있음(불변식 4)
     if archived is not None:
-        await conn.execute(
+        old = await conn.fetchval(
             "INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status,effective_from,effective_to)"
-            " VALUES ($1,'v1.0',$2,$3,$4,'2023-01-01','2023-12-31')", key, archived, "1" * 64, old_status,
+            " VALUES ($1,'v1.0',$2,$3,$4,'2023-01-01','2023-12-31') RETURNING version_id", key, archived, "1" * 64, old_status,
         )
+        if archived_chunks:  # 03:00 정리 전의 지난 판(N-1 등)
+            await add_chunks(conn, key, "v1.0", old, archived, title or key)
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +112,38 @@ def archive_docs(test_dsn):
             ))
             for doc_id, _, early, late in BOUNDARY_CASES:
                 await add_document(conn, doc_id, archived=front(f"{early} {late}"))
+            # 청크 경로: 청크가 있는 지난 판의 열람 · 판 상태
+            green = "녹차단서 안내 <b>굵게</b> & 끝"
+            await add_document(conn, "AX-CN-OPEN", archived=front(green), archived_chunks=True)
+            await add_document(conn, "AX-CN-NARROW", archived=front(green, "HR", "B"), archived_chunks=True)
+            await add_document(conn, "AX-CN-HEAD-A", archived=front(green, "HR", "A"), archived_chunks=True)
+            await add_document(conn, "AX-CN-PENDING", archived=front(green), archived_chunks=True, old_status="pending_review")
+            await add_document(conn, "AX-CN-REJECTED", archived=front(green), archived_chunks=True, old_status="rejected")
+            await add_document(conn, "AX-CN-OUTSIDE", archived=front(green), archived_chunks=True, pack="ecommerce")
+            await add_document(conn, "AX-CN-DOC-A", archived=front(green, "HR", "B"), archived_chunks=True, depts="HR", level="A")
+            await add_document(conn, "AX-CN-EXPIRED", archived=front(green), archived_chunks=True, until=date(2025, 1, 1))
+            await add_document(conn, "AX-CN-NO-POINTER", archived=front(green), archived_chunks=True, current=False)
+            # 청크 경로: 일치 규칙
+            await add_document(conn, "AX-CN-SPLIT", published="백두산 등반\n한라산 등반",
+                               chunks=[("가절", "백두산 등반"), ("나절", "한라산 등반")])
+            await add_document(conn, "AX-CN-HALF", published="백두산 등반")
+            await add_document(conn, "AX-CN-JOSA", published="출장 경비 정산 절차")
+            await add_document(conn, "AX-CN-TITLE", title="지리산 안내", published="다른 본문 문장")
+            await add_document(conn, "AX-CN-HEADER-TITLE", published=front("다른 본문 문장", extra="title: 계룡산 규정\n"))
+            await add_document(conn, "AX-CN-SECTION", title="산행 규정", published="## 속리산 절차\n신청서를 제출합니다",
+                               chunks=[("속리산 절차", "신청서를 제출합니다")])
+            await add_document(conn, "AX-CN-RENAMED", title="가야산 월출산 내장산 치악산",
+                               archived=front("치악산 탐방", extra="title: 덕유산\n"), archived_chunks=True)
+            await add_document(conn, "AX-CN-SPAN", title="신입 온보딩", published="## 체크리스트 안내\n서류 제출",
+                               chunks=[("체크리스트 안내", "서류 제출")])
+            await add_document(conn, "AX-CN-VERB", published="문을 닫았다")
+            await add_document(conn, "AX-CN-WIDE", published="ＡＢＣＤＥ 표기")
+            # 청크 경로: 순서 · limit
+            await add_document(conn, "AX-CN-TOP-A", published=front("설악산 " * 5, level="A"))
+            await add_document(conn, "AX-CN-NEXT", published="설악산 안내")
+            await add_document(conn, "AX-CN-FILL-A", published="금강산 안내")
+            await add_document(conn, "AX-CN-FILL-B", published="금강산 수확 금강산")
+            await add_document(conn, "AX-CN-FILL-OLD", archived=front("금강산 " * 8))
         finally:
             await conn.close()
 
@@ -218,6 +254,81 @@ def test_archive_trigram_excerpt_does_not_create_word_boundaries(api, archive_do
             assert tuple(checks) == (False, True, True)
             hit, = (await find(client, query=query, doc_id=doc_id))["results"]
             assert hit["snippet"] == f"{early} <mark>{late}</mark>"
+
+    api(run)
+
+
+def test_archive_chunk_path_applies_version_status_and_both_acl_filters(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, _):
+        # 청크가 있는 지난 판: 허용 · 머리말로 좁혀진 판 · 머리말 A, 검수 대기 · 반려 판, 팩 밖 · 문서 A급 · 종료 · 포인터 없음
+        for actor, docs in ((FIN, {"AX-CN-OPEN"}), (HR, {"AX-CN-OPEN", "AX-CN-NARROW"}), (ADMIN, {"AX-CN-OPEN", "AX-CN-NARROW"})):
+            rows = (await find(client, query="녹차단서", actor=actor, limit=50))["results"]
+            assert {(r["doc_id"], r["doc_version"], r["version_status"], r["is_current"]) for r in rows} == {
+                (doc, "v1.0", "archived", False) for doc in docs}
+        hit, = (await find(client, query="녹차단서"))["results"]
+        assert hit["snippet"] == "<mark>녹차</mark><mark>단서</mark> 안내 &lt;b&gt;굵게&lt;/b&gt; &amp; 끝"
+
+    api(run)
+
+
+def test_archive_chunk_path_matches_stored_tokens_without_the_title(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        async def versions(query, **params):
+            return [(r["doc_id"], r["doc_version"]) for r in (await find(client, query=query, **params))["results"]]
+
+        assert await versions("백두산 한라산") == [("AX-CN-SPLIT", "v2.0")]  # 토큰이 두 청크에 흩어짐. 한쪽만 있는 판은 안 나옴
+        # 조사 붙은 말: 원문 전문 검색 · 글자 조각으로는 안 맞고, 저장된 청크 토큰으로 맞음
+        raw = await conn.fetchrow("SELECT to_tsvector('simple', raw_markdown) @@ plainto_tsquery('simple', '정산을'),"
+                                  " raw_markdown %> '정산을' FROM document_version WHERE doc_id='AX-CN-JOSA'")
+        assert tuple(raw) == (False, False)
+        assert await versions("정산을", doc_id="AX-CN-JOSA") == [("AX-CN-JOSA", "v2.0")]
+        # 그 판 제목(머리말 title, 없으면 문서 제목)에만 있는 말은 안 나오고, 절 이름의 말은 나옴
+        assert await versions("지리산") == [] and await versions("계룡산") == []
+        assert await versions("속리산") == [("AX-CN-SECTION", "v2.0")]
+        # 이름이 바뀐 문서의 지난 판: 그 판 머리말 title(덕유산)로 경계를 셈. 지금 문서 제목(… 치악산)으로 세면 본문의 치악산이 빠짐
+        assert await versions("치악산", doc_id="AX-CN-RENAMED") == [("AX-CN-RENAMED", "v1.0")]
+        assert await versions("덕유산", doc_id="AX-CN-RENAMED") == []
+        # 제목 끝과 다음 줄에 걸친 사용자 사전 용어(남는 어긋남): 합쳐진 토큰은 본문으로 세고, 뒤 위치는 밀리지 않음
+        assert "온보딩체크리스트" in tsv_source("신입 온보딩", "체크리스트 안내", "서류 제출").split()
+        assert await versions("온보딩 체크리스트", doc_id="AX-CN-SPAN") == [("AX-CN-SPAN", "v2.0")]
+        assert await versions("안내", doc_id="AX-CN-SPAN") == [("AX-CN-SPAN", "v2.0")]
+        assert await versions("신입", doc_id="AX-CN-SPAN") == []
+        # 토큰이 빈 질의(동사만): 고치기 전 후보 SQL(청크 유무와 관계없이 원문)로 청크가 있는 현행 판도 찾음
+        assert tokenize_ko("닫았다") == []
+        assert await versions("닫았다", doc_id="AX-CN-VERB") == [("AX-CN-VERB", "v2.0")]
+        # 질의 글자가 청크 본문에 그대로 없으면(전각) 본문 앞부분
+        wide, = (await find(client, query="abcde", doc_id="AX-CN-WIDE"))["results"]
+        assert wide["snippet"] == "ＡＢＣＤＥ 표기"
+
+    api(run)
+
+
+def test_archive_chunk_versions_come_first_and_fill_limit_past_header_failures(api, archive_docs, monkeypatch):
+    install(monkeypatch)
+    real, calls = archive.text_hits, []
+
+    async def text_hits(*args):
+        calls.append(args[-2])  # 원문 경로에 남은 limit
+        return await real(*args)
+
+    monkeypatch.setattr(archive, "text_hits", text_hits)
+
+    async def run(client, conn):
+        # 앞 순위 청크 후보(머리말 A급)가 머리말 판정에서 빠져도 다음 후보로 limit 이 참
+        ranked = await conn.fetch("SELECT doc_id FROM chunk WHERE doc_id IN ('AX-CN-TOP-A', 'AX-CN-NEXT')"
+                                  " ORDER BY ts_rank_cd(tsv, '설악산'::tsquery) DESC")
+        assert [r["doc_id"] for r in ranked] == ["AX-CN-TOP-A", "AX-CN-NEXT"]
+        assert [r["doc_id"] for r in (await find(client, query="설악산", limit=1))["results"]] == ["AX-CN-NEXT"]
+        # 청크가 있는 판만으로 limit 이 차면 원문 경로를 돌리지 않고, 돌려도 앞부분은 같음. 청크 없는 옛 판은 원문 점수가 높아도 뒤
+        calls.clear()
+        two = [(r["doc_id"], r["doc_version"]) for r in (await find(client, query="금강산", limit=2))["results"]]
+        assert two == [("AX-CN-FILL-B", "v2.0"), ("AX-CN-FILL-A", "v2.0")] and calls == []
+        three = [(r["doc_id"], r["doc_version"]) for r in (await find(client, query="금강산", limit=3))["results"]]
+        assert three == [*two, ("AX-CN-FILL-OLD", "v1.0")] and calls == [1]
 
     api(run)
 
