@@ -95,8 +95,10 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
         rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_log"
                                 " WHERE action = 'acl_denied' ORDER BY created_at")
         assert len(rows) == before + 1 and rows[-1]["actor_user_id"] == uid and rows[-1]["target_user_id"] is None
-        detail = json.loads(rows[-1]["d"])
-        assert detail["doc_id"] == "T-HR" and detail["trace_id"] == body["trace_id"] and rows[-1]["ip_address"] == "127.0.0.1"
+        role = await conn.fetchval("SELECT lower(role) FROM user_account WHERE login_id = 'fin@company.com'")
+        assert json.loads(rows[-1]["d"]) == {"doc_id": "T-HR", "trace_id": body["trace_id"], "actor_role": role,  # 원문 보기 거부와 같은 모양
+                                             "reason": "dept_forbidden", "via": "qa_doc_ids"}
+        assert rows[-1]["ip_address"] == "127.0.0.1"
         assert "ACL_DENIED" not in json.dumps(body)
         # 고른 문서를 모두 볼 수 없으면 찾지 않고 근거 부족. 존재 공개 문서(T-HR)는 제목이 겹치면 안내
         body = (await ask(client, "fin@company.com", question="인사 규정 출장비 정산", doc_ids=["T-HR", "T-RETIRED"])).json()

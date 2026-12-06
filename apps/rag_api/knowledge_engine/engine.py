@@ -275,14 +275,14 @@ class KnowledgeEngine:
         visible = await channels.visible_docs(self.pool, where)
         return [d for d in dict.fromkeys(doc_ids) if d in visible]
 
-    async def hidden_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[str]:
-        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상).
-        없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 목록. 순서는 받은 대로."""
+    async def hidden_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> dict[str, str]:
+        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,
+        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 값. 순서는 받은 대로."""
         hidden = hidden_predicate(ctx, active_packs(ctx, False), today)
         if hidden is None:
-            return []
+            return {}
         found = await channels.visible_docs(self.pool, hidden + Sql(" AND d.doc_id = ANY($?::text[])", (doc_ids,)))
-        return [d for d in dict.fromkeys(doc_ids) if d in found]
+        return {d: found[d] for d in dict.fromkeys(doc_ids) if d in found}
 
     async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""

@@ -83,7 +83,7 @@ WHERE {hidden} AND d.is_discoverable
 # 협업 그래프 출처 문서(요청 문서·그래프 채널의 상위 문서). `{where}` 는 acl_predicate
 # 고른 문서 중 볼 수 있는 현행 문서(qa 5-13). `{where}` 에 doc_id 조건까지 들어 있음
 VISIBLE_DOCS_SQL = """
-SELECT d.doc_id
+SELECT d.doc_id, d.security_level
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
@@ -146,8 +146,9 @@ async def discoverable(pool, hidden: Sql) -> list:
     return await _fetch(pool, DISCOVERABLE_SQL, hidden=hidden)
 
 
-async def visible_docs(pool, where: Sql) -> set[str]:
-    return {r["doc_id"] for r in await _fetch(pool, VISIBLE_DOCS_SQL, where=where)}
+async def visible_docs(pool, where: Sql) -> dict[str, str]:
+    """조건에 드는 문서 ID → 등급(거부 감사의 reason 에 씀)."""
+    return {r["doc_id"]: r["security_level"] for r in await _fetch(pool, VISIBLE_DOCS_SQL, where=where)}
 
 
 def _hops(start: str, adj: dict[str, list[str]]) -> list[tuple[int, str]]:

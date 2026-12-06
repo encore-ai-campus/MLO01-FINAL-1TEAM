@@ -62,7 +62,8 @@ class FakeEngine:
     def __init__(self, *results, visible=None, hints=(), graph=None, hidden=()):
         self.cfg = Config(database_url="x")
         self.results, self.visible, self.hints, self.graph = list(results), visible, list(hints), graph or {}
-        self.hidden, self.hidden_calls = set(hidden), []  # 볼 수 없는 현행 문서(감사 ACL_DENIED 대상)
+        # 볼 수 없는 현행 문서 → 등급(감사 ACL_DENIED 대상). 집합으로 주면 B급
+        self.hidden, self.hidden_calls = hidden if isinstance(hidden, dict) else dict.fromkeys(hidden, "B"), []
         self.queries, self.visible_calls, self.graph_calls, self.todays, self.stale = [], [], [], [], set()
 
     async def retrieve(self, q, ctx, *, today):
@@ -78,7 +79,7 @@ class FakeEngine:
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
         self.todays.append(today)
-        return [d for d in doc_ids if d in self.hidden]
+        return {d: self.hidden[d] for d in doc_ids if d in self.hidden}
 
     async def unverified_doc_ids(self, doc_ids, ctx, *, today):
         self.todays.append(today)
@@ -319,12 +320,13 @@ def test_groupware_guide_by_menu_and_default():
 
 def test_doc_ids_keep_only_visible_and_audit_hidden_only():
     """뺀 문서 B(볼 수 없는 현행)·D(없음·옛 문서 등)·E(볼 수 없는 현행) 중 B·E 만 감사 ACL_DENIED 한 줄씩(감사 계획 3.2)."""
-    engine, pool = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B", "E"}), AuditPool()
+    engine, pool = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B": "B", "E": "A"}), AuditPool()
     ask(engine, pool=pool, doc_ids=["A", "B", "C", "D", "E", "B"])
     assert engine.queries[0].doc_ids == ("A", "C")  # 찾기는 볼 수 있는 고른 문서 안에서만
     uid = uuid.UUID(int=1)
-    assert pool.rows == [("acl_denied", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
-                         ("acl_denied", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
+    detail = '{{"doc_id": "{}", "trace_id": "qa-test", "actor_role": "employee", "reason": "{}", "via": "qa_doc_ids"}}'
+    assert pool.rows == [("acl_denied", uid, None, detail.format("B", "dept_forbidden"), "10.0.0.1"),  # 원문 보기 거부와 같은 모양
+                         ("acl_denied", uid, None, detail.format("E", "grade_a_denied"), "10.0.0.1")]
 
 
 def test_audit_failure_does_not_block_answer(caplog):

@@ -292,7 +292,8 @@ def test_older_version_opens_with_badge_and_header_check_per_requester():
     e = error(pool, doc_version="v1.0")  # FIN: 머리말 HR 만
     assert (e.http_status, e.code) == (404, "NOT_FOUND")
     assert [a[0] for a in pool.audit] == ["acl_denied"]  # 있는 판을 못 엶 → 감사
-    assert pool.audit[0][1:] == (UID, None, f'{{"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test"}}', "10.0.0.1")
+    assert pool.audit[0][1:] == (UID, None, '{"doc_id": "D", "trace_id": "doc-test", "actor_role": "employee", "reason": '
+                                 '"dept_forbidden", "via": "archive_view", "doc_version": "v1.0"}', "10.0.0.1")
     r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), doc_version="v1.0")
     assert (r.is_current, r.version_badge, r.workflow) == (False, "previous", None)
     assert [v.doc_version for v in r.versions] == ["v2.0", "v1.0"] and r.effective_to == date(2026, 5, 31)
@@ -393,8 +394,10 @@ def test_versions_list_order_and_only_openable():
 
 # --- 문서 문에서 걸림: 403 대 404, 감사 -------------------------------------------------------------------------
 
-def denied(discoverable=True):
-    return {"is_discoverable": discoverable, "dept_owner": "HR", "dept_name": "인사·노무"}
+def denied(discoverable=True, level="B", asked=None, asked_current=None):
+    """거부 판정 SQL 의 한 줄. asked · asked_current: 요청한 판(있을 때만, LEFT JOIN)."""
+    return {"is_discoverable": discoverable, "dept_owner": "HR", "dept_name": "인사·노무", "security_level": level,
+            "asked_version": asked, "asked_current": asked_current}
 
 
 def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
@@ -404,7 +407,40 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
     assert e.extra == {"dept_owner": "HR", "dept_name": "인사·노무",
                        "text": "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
                                "'문서 열람 협조전'을 신청해 주시기 바랍니다."}  # 약속서 00 4.2 예시와 같은 글
-    assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]
+    assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", '
+                                                     '"reason": "dept_forbidden", "via": "direct_view"}', "10.0.0.1")]
+
+
+@pytest.mark.parametrize("level, asked, asked_current, doc_version, via, reason", [
+    ("A", None, None, None, "direct_view", "grade_a_denied"),          # A급 현행
+    ("B", "v1.0", False, "v1.0", "archive_view", "dept_forbidden"),    # 볼 수 없는 문서의 있는 지난 판 지목
+    ("B", "v2.0", True, "v2.0", "direct_view", "dept_forbidden"),     # 현행 판을 판 이름으로 지목
+    ("B", None, None, "v9.9", "direct_view", "dept_forbidden"),       # 없는 판 지목: 넣은 판 이름을 감사에 쓰지 않음
+])
+def test_document_gate_denial_audit_has_via_reason_and_role(level, asked, asked_current, doc_version, via, reason):
+    pool = Pool(denied=denied(level=level, asked=asked, asked_current=asked_current))
+    error(pool, doc_id="HR-1", doc_version=doc_version)
+    assert len(pool.sqls) == 2 and "av.doc_version" in pool.sqls[-1]  # 요청한 판과 등급도 같은 거부 조회 하나로
+    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", "reason": reason, "via": via}
+    if via == "archive_view":
+        expected["doc_version"] = asked
+    (action, actor, target, detail, ip), = pool.audit
+    assert (action, actor, json.loads(detail)) == ("acl_denied", UID, expected)
+
+
+@pytest.mark.parametrize("c, head, reason", [
+    (FIN, HEAD.format("HR"), "dept_forbidden"),     # 그 판 머리말의 열람 범위 밖
+    (FIN, A_HEAD.format("HR"), "grade_a_denied"),   # 그 판이 A급
+    (FIN, "-", "header_unreadable"),                 # 머리말 없음: 열람 범위를 알 수 없어 닫힘
+    (ADMIN, "-", "header_unreadable"),               # ADMIN 에게도
+])
+def test_older_version_denial_audit_reason(c, head, reason):
+    cur, old = version("v2.0", True), version("v1.0", head=head)
+    pool = Pool([cur, old], body_for(cur, old))
+    error(pool, c=c, doc_version="v1.0")
+    (action, actor, target, detail, ip), = pool.audit
+    assert json.loads(detail) == {"doc_id": "D", "trace_id": "doc-test", "actor_role": c.role.lower(), "reason": reason,
+                                  "via": "archive_view", "doc_version": "v1.0"}
 
 
 def test_department_label_of_active_pack_wins_in_403():
@@ -426,7 +462,10 @@ def test_not_active_requesters_get_404_even_if_discoverable_but_audit_is_kept(wh
     pool = Pool(denied=denied(True))
     e = error(pool, c=who, doc_id="HR-1")
     assert (e.http_status, e.code, e.message, e.extra) == (404, "NOT_FOUND", "문서를 찾을 수 없습니다.", {})
-    assert pool.audit == [("acl_denied", who.user_id, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]  # 비로그인은 actor None
+    (action, actor, target, detail, ip), = pool.audit
+    assert (action, actor, target, ip) == ("acl_denied", who.user_id, None, "10.0.0.1")  # 비로그인은 actor None
+    assert json.loads(detail) == {"doc_id": "HR-1", "trace_id": "doc-test", "reason": "dept_forbidden", "via": "direct_view",
+                                  "actor_role": who.role.lower() if who.role else None}  # 역할이 없으면 null
 
 
 def test_not_discoverable_is_404_same_body_as_missing_and_audited():

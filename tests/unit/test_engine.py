@@ -476,7 +476,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition(monkeypatch):
 
 async def _record(ch, name, where):
     ch.calls[name] = where
-    return set()
+    return {}
 
 
 @pytest.mark.parametrize("call", [

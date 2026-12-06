@@ -57,8 +57,8 @@ def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d",
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열어도 감사·403 없이
-    404: ADMIN 의 A급 직접 열기를 감사할지는 메인기획 확인 대기)."""
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
+    감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
     depts = visible_set(ctx)
     if depts is None:
         return None

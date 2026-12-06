@@ -184,6 +184,7 @@ def test_open_matrix_status_audit_and_no_leak(api):
     async def run(client, conn):
         for who in WHO:
             actor = None if who == "anonymous" else await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = $1", WHO[who])
+            role = None if who == "anonymous" else await conn.fetchval("SELECT lower(role) FROM user_account WHERE login_id = $1", WHO[who])
             for doc_id in [*DOC_TABLE, "V-NOPE"]:
                 r = await open_doc(client, who, doc_id)
                 label = f"{who} {doc_id}"
@@ -201,7 +202,8 @@ def test_open_matrix_status_audit_and_no_leak(api):
                 assert len(rows) == int(audited), label
                 if audited:
                     assert (rows[0]["actor_user_id"], rows[0]["target_user_id"], rows[0]["ip_address"]) == (actor, None, "127.0.0.1"), label
-                    assert json.loads(rows[0]["detail"]) == {"doc_id": doc_id, "trace_id": trace}, label
+                    assert json.loads(rows[0]["detail"]) == {"doc_id": doc_id, "trace_id": trace, "actor_role": role,  # 표의 문서는 A급 없음
+                                                         "reason": "dept_forbidden", "via": "direct_view"}, label
                 if expected == 200:
                     assert r.json()["doc_id"] == doc_id and r.json()["is_current"] is True, label
                     assert r.headers["cache-control"] == "private, no-store"
@@ -216,6 +218,42 @@ def test_open_matrix_status_audit_and_no_leak(api):
                     assert set(err) == {"code", "message", "trace_id", "dept_owner", "dept_name", "text"}, label
                     assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"])
                     assert err["dept_name"] == name, label  # 활성 팩(it_service) 표시 이름
+    api(run)
+
+
+def test_user_denials_record_via_reason_and_role(api):
+    """일반 사용자 · 비로그인 거부도 관리자 거부와 같은 모양(audit.md:26): via · reason · actor_role(없으면 null) · 지난 판이면 doc_version.
+    응답(403 협조 안내 · 404)은 그대로."""
+    async def run(client, conn):
+        # A급은 존재 공개일 수 없음(chk_security_level_discoverable)
+        await conn.execute("UPDATE document SET security_level = 'A', is_discoverable = false WHERE doc_id = 'V-SLS'")
+        try:
+            for who, doc_id, params, status, detail in (
+                ("fin", "V-NARROW", {}, 403, {"via": "direct_view", "reason": "dept_forbidden"}),  # 다른 부서 B급 현행
+                ("fin", "V-SLS", {}, 404, {"via": "direct_view", "reason": "grade_a_denied"}),     # A급 현행
+                ("fin", "V-ALL", {"doc_version": "v2.0"}, 404,                                       # 머리말이 막는 지난 판
+                 {"via": "archive_view", "doc_version": "v2.0", "reason": "dept_forbidden"}),
+                ("fin", "V-ALL", {"doc_version": "v0.9"}, 404,                                       # 머리말 없는 지난 판
+                 {"via": "archive_view", "doc_version": "v0.9", "reason": "header_unreadable"}),
+                ("admin", "V-ALL", {"doc_version": "v0.9"}, 404,                                     # ADMIN 에게도 닫힘
+                 {"via": "archive_view", "doc_version": "v0.9", "reason": "header_unreadable"}),
+                ("anonymous", "V-NARROW", {}, 404, {"via": "direct_view", "reason": "dept_forbidden"}),  # 역할 null
+                ("fin", "V-NARROW", {"doc_version": "v1.0"}, 403,                                    # 볼 수 없는 문서의 있는 지난 판
+                 {"via": "archive_view", "doc_version": "v1.0", "reason": "dept_forbidden"}),
+                ("fin", "V-NARROW", {"doc_version": "v9.9"}, 403,                                    # 없는 판: 넣은 판 이름을 안 씀
+                 {"via": "direct_view", "reason": "dept_forbidden"}),
+            ):
+                r = await open_doc(client, who, doc_id, **params)
+                label = f"{who} {doc_id} {params}"
+                assert r.status_code == status, label
+                trace = r.json()["error"]["trace_id"]
+                actor, role = (None, None) if who == "anonymous" else tuple(await conn.fetchrow(
+                    "SELECT user_id, lower(role) FROM user_account WHERE login_id = $1", WHO[who]))
+                row, = await audit_rows(conn, trace)
+                assert row["actor_user_id"] == actor, label
+                assert json.loads(row["detail"]) == {"doc_id": doc_id, "trace_id": trace, "actor_role": role, **detail}, label
+        finally:
+            await conn.execute("UPDATE document SET security_level = 'B', is_discoverable = true WHERE doc_id = 'V-SLS'")
     api(run)
 
 
@@ -316,8 +354,11 @@ def test_direct_open_of_each_version_matches_selector_and_audits_header_blocks(a
                 rows = await audit_rows(conn, r.json()["error"]["trace_id"])
                 if ver["status"] == "pending_review":
                     assert rows == [], label  # 검수 대기 판은 없는 판과 같음(감사 없음)
-                else:
-                    assert [json.loads(x["detail"]) for x in rows] == [{"doc_id": doc_id, "doc_version": ver["tag"], "trace_id": r.json()["error"]["trace_id"]}], label
+                else:  # 표의 머리말에는 등급이 없고 문서도 A급이 아니어서, 머리말이 없으면 header_unreadable 그 밖은 dept_forbidden
+                    role = None if who == "anonymous" else await conn.fetchval("SELECT lower(role) FROM user_account WHERE login_id = $1", WHO[who])
+                    assert [json.loads(x["detail"]) for x in rows] == [{
+                        "doc_id": doc_id, "doc_version": ver["tag"], "trace_id": r.json()["error"]["trace_id"], "via": "archive_view",
+                        "reason": "header_unreadable" if ver["allowed"] is None else "dept_forbidden", "actor_role": role}], label
                 assert not title_leaks(r.text, set()) and "조항 본문" not in r.text, label
     api(run)
 

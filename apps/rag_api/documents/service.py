@@ -53,11 +53,15 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
-# 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서만. 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외)
+# 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서, 감사의 등급(reason)과 요청한 판(있으면 via · doc_version).
+# 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외). 요청한 판이 없으면 asked_version 이 NULL(사용자가 넣은 판 이름은 감사에 안 씀)
 DENIED_SQL = """
-SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name
+SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name, d.security_level,
+       av.doc_version AS asked_version, av.version_id = v.version_id AS asked_current
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN department dep ON dep.dept_code = d.dept_owner
+                 LEFT JOIN document_version av ON av.doc_id = d.doc_id AND av.doc_version = {doc_version}::varchar
+                                              AND av.version_status IN ('active', 'archived')
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
@@ -172,17 +176,20 @@ def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] =
             and bool(set(allowed) & set(own_depts if depts is None else depts)))
 
 
-def _is_grade_a_archive(head: str, doc_level: str) -> bool:
-    meta = split_header(head)[0]
-    return bool(meta) and version_level(meta, doc_level) == "A"
-
-
-def _audit_admin_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, trace_id: str, ip: str | None) -> None:
-    detail = {"doc_id": doc_id, "trace_id": trace_id, "actor_role": "admin", "reason": "grade_a_denied",
-              "via": "direct_view" if doc_version is None else "archive_view"}
+def denial_detail(ctx: AuthContext, doc_id: str, via: str, reason: str, trace_id: str, doc_version: str | None = None) -> dict:
+    """`acl_denied` 감사의 detail(audit.md:26, 16차 회신 Doc 1 #1): 경로 · 이유 · 요청자 역할(소문자, 없으면 null), 지난 판이면 그 판.
+    reason: `grade_a_denied`(그 판이 A급) · `dept_forbidden`(열람 범위 밖) · `header_unreadable`(머리말을 읽을 수 없는 지난 판)."""
+    detail = {"doc_id": doc_id, "trace_id": trace_id, "actor_role": ctx.role.lower() if ctx.role else None,
+              "reason": reason, "via": via}
     if doc_version is not None:
         detail["doc_version"] = doc_version
-    audit_later(pool, trace_id, ctx.user_id, detail, ip)
+    return detail
+
+
+def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, reason: str, trace_id: str,
+                  ip: str | None) -> None:
+    via = "direct_view" if doc_version is None else "archive_view"
+    audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
 
 
 async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
@@ -197,14 +204,17 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
                            doc_version=doc_version)
         target = await pool.fetchrow(sql, *args)
         if target is not None:
-            _audit_admin_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], trace_id, ip)
+            _audit_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], "grade_a_denied",
+                          trace_id, ip)
         raise not_found()
 
-    sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id)
+    sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id, doc_version=doc_version)
     row = await pool.fetchrow(sql, *args)
     if row is None:
         raise not_found()
-    audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "trace_id": trace_id}, ip)
+    archived = row["asked_version"] is not None and not row["asked_current"]
+    _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
+                  "grade_a_denied" if row["security_level"] == "A" else "dept_forbidden", trace_id, ip)
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
@@ -236,11 +246,11 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
-    if wanted not in openable:  # 있는 판인데 머리말이 막음
-        if depts is None and _is_grade_a_archive(wanted["head"], wanted["security_level"]):
-            _audit_admin_denial(pool, ctx, doc_id, wanted["doc_version"], trace_id, ip)
-        else:
-            audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
+    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
+        meta = split_header(wanted["head"])[0]
+        reason = ("header_unreadable" if not meta else
+                  "grade_a_denied" if version_level(meta, wanted["security_level"]) == "A" else "dept_forbidden")
+        _audit_denial(pool, ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
