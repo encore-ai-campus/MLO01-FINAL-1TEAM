@@ -260,8 +260,9 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
     where = archive_where(req, ctx, today)
     sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
     cursor = await conn.cursor(sql, *args)
-    hits, title_tokens = [], {}
-    while len(hits) < req.limit and (rows := await cursor.fetch(req.limit)):
+    hits, batch, title_tokens = [], req.limit, {}
+    while len(hits) < req.limit and (rows := await cursor.fetch(batch)):
+        batch *= 2  # Title-only words fail whole batches; doubling saves round trips and still checks every version in rank order.
         heads = dict(await conn.fetch(HEADS_SQL, [row["version_id"] for row in rows], HEAD_CHARS))
         allowed = []
         for row in rows:
