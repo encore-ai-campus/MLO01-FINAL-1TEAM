@@ -36,24 +36,30 @@ EXEMPT = {
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, exempted = 0, set()
+    checked, exempted, violations = 0, set(), []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
     for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
+        fparts = {id(p) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for p in n.values}  # f-string 조각은 f-string 으로 한 번만 셈
         for node in ast.walk(tree):
             if isinstance(node, ast.JoinedStr):  # f-string SQL 은 조각 자리를 감출 수 있어 막음
                 text = "".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
-                assert not READS_DOCS.search(text), f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음"
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and READS_DOCS.search(node.value):
+                if READS_DOCS.search(text):
+                    violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts and READS_DOCS.search(node.value):
                 var = assigned.get(id(node))
                 if var in EXEMPT:
-                    assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
-                        "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
+                    if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
+                        violations.append(f"{name}:{node.lineno} {var}")
+                    if var in ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL") and re.search(r"\b(chunk|raw_markdown)\b", node.value):
+                        violations.append("존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)")
                     exempted.add(var)
                     continue
-                assert "{where}" in node.value, f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음"
-                checked += 1
+                if "{where}" in node.value:
+                    checked += 1
+                else:
+                    violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
     assert exempted == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
 
