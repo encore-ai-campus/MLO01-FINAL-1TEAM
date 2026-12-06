@@ -304,7 +304,8 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        # A prepared statement can switch to a value-less generic plan from its 6th run, dropping the GIN indexes; plan with values here.
+        # shortcut: 같은 문장 6번째부터 일반 계획이 GIN 을 버려 이 검색만 매번 값으로 계획을 짬. 일반 계획에서도 색인을 쓰게 SQL 을 고쳐 쓰는
+        # 최적화는 추후 필요 시(계획 비용이 커질 때 · 다른 경로에서 같은 약점 확인 · 2단계로 SQL 을 다시 짤 때)
         await conn.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
         if lexemes:
