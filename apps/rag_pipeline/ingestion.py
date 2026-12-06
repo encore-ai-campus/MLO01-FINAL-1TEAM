@@ -312,8 +312,9 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
     await check_upload_context(request, ctx)
     try:
         return await _uploader(ctx)
-    except ApiError as e:
-        await _deny(request, ctx, {"doc_id": None, "mode": None, "code": e.code})
+    except ApiError as e:  # 다른 업로드 거부와 같은 모양. 역할 확인은 본문을 읽기 전이라 doc_id · mode 는 모름
+        await _deny(request, ctx, {"via": "upload", "doc_id": None, "mode": None, "http_status": e.http_status,
+                                   "reason": "role_required", "actor_role": ctx.role.lower()})
         raise
 
 

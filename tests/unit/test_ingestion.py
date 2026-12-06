@@ -275,9 +275,10 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     act_as(app, ctx)
     res = upload(app)
     assert (res.status_code, res.json()["error"]["code"]) == (status, code)
-    # 역할 거부만 감사 acl_denied(16차 2절 #1). 로그인 · 승인 전은 권한 거부가 아님
-    denied = [{"doc_id": None, "mode": None, "code": "ROLE_REQUIRED", "trace_id": res.json()["error"]["trace_id"]}]
-    assert app.state.intake.denied == (denied if code == "ROLE_REQUIRED" else [])
+    # 역할 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
+    denied = [{"via": "upload", "doc_id": None, "mode": None, "http_status": 403, "reason": "role_required",
+               "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}] if code == "ROLE_REQUIRED" else []
+    assert app.state.intake.denied == denied
 
 
 @pytest.mark.parametrize("ctx, kw, status", [

@@ -306,8 +306,10 @@ def test_acl_denied_is_written_to_the_audit_log(with_pool):
     assert json.loads(row["detail_json"])["reason"] == "not_found"
 
 
-@pytest.mark.parametrize("mode, status, reason", [("new", 403, "dept_forbidden"), ("new_version", 404, "not_found")])
-def test_upload_denial_is_unchanged_when_pgintake_cannot_write_audit(with_pool, caplog, mode, status, reason):
+@pytest.mark.parametrize("role, mode, status, reason", [("DEPT_MANAGER", "new", 403, "dept_forbidden"),
+                                                       ("DEPT_MANAGER", "new_version", 404, "not_found"),
+                                                       ("EMPLOYEE", "new", 403, "role_required")])
+def test_upload_denial_is_unchanged_when_pgintake_cannot_write_audit(with_pool, caplog, role, mode, status, reason):
     doc_id = "IT-HR-999"
     markdown = f"""---
 doc_id: {doc_id}
@@ -324,7 +326,7 @@ effective_from: "2026-12-01"
 
     async def go(pool):
         ctx = AuthContext(principal_type="user", user_id=await pool.fetchval(FIN), status="ACTIVE",
-                          dept_code="FIN", role="DEPT_MANAGER", active_pack="it_service", snapshot_at=datetime.now(UTC))
+                          dept_code="FIN", role=role, active_pack="it_service", snapshot_at=datetime.now(UTC))
 
         async def actor():
             return ctx
@@ -360,9 +362,10 @@ effective_from: "2026-12-01"
                 " WHERE action = 'acl_denied' AND detail_json->>'trace_id' = ANY($1::text[])",
                 [recorded_tid, failed_tid])
             assert len(rows) == 1 and rows[0]["actor_user_id"] == ctx.user_id
+            role_denied = reason == "role_required"  # 역할 확인은 본문을 읽기 전
             assert json.loads(rows[0]["detail_json"]) == {
-                "via": "upload", "doc_id": doc_id, "mode": mode, "http_status": status, "reason": reason,
-                "trace_id": recorded_tid, "actor_role": "dept_manager",
+                "via": "upload", "doc_id": None if role_denied else doc_id, "mode": None if role_denied else mode,
+                "http_status": status, "reason": reason, "trace_id": recorded_tid, "actor_role": role.lower(),
             }
             intake.reserve.assert_not_called()
             intake.record_intake.assert_not_called()
