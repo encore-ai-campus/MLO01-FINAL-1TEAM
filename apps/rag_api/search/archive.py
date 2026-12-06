@@ -12,6 +12,7 @@ from rag_api.documents.service import HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, visible_set
 from rag_shared.current_version import today_kst
 from rag_shared.sql import Sql, render
+from rag_shared.tokenize import tokenize_ko
 from rag_shared.version_header import split_header
 
 _CANDIDATES = """
@@ -29,6 +30,86 @@ CANDIDATE_SQL = f"""
 {_CANDIDATES} AND lv.version_status = 'archived'
 UNION ALL
 {_CANDIDATES} AND lv.version_id = v.version_id
+"""
+
+# Versions without chunks only. The current branch picks chunkless versions first (MATERIALIZED) because current
+# versions have no text index; the archived branch narrows with its partial text indexes before checking chunks.
+CHUNKLESS_CANDIDATE_SQL = """
+WITH current_chunkless AS MATERIALIZED (
+    SELECT lv.version_id, lv.doc_version, lv.version_status, lv.effective_from, lv.effective_to, lv.raw_markdown,
+           d.doc_id, d.title, d.doc_type, d.security_level
+    FROM document_version lv JOIN document d ON d.doc_id = lv.doc_id
+                             JOIN document_version v ON v.version_id = d.current_version_id
+    WHERE {where} AND lv.version_id = v.version_id
+      AND NOT EXISTS (SELECT FROM chunk c WHERE c.version_id = lv.version_id)
+)
+SELECT lv.version_id, lv.doc_version, lv.version_status, lv.effective_from, lv.effective_to,
+       lv.version_id = v.version_id AS is_current, left(lv.raw_markdown, {head_chars}) AS head,
+       d.doc_id, d.title, d.doc_type, d.security_level
+FROM document_version lv JOIN document d ON d.doc_id = lv.doc_id
+                         JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND lv.version_status = 'archived'
+  AND (to_tsvector('simple', lv.raw_markdown) @@ plainto_tsquery('simple', {query})
+       OR lv.raw_markdown %> {query}::text)
+  AND NOT EXISTS (SELECT FROM chunk c WHERE c.version_id = lv.version_id)
+UNION ALL
+SELECT version_id, doc_version, version_status, effective_from, effective_to, TRUE,
+       left(raw_markdown, {head_chars}), doc_id, title, doc_type, security_level
+FROM current_chunkless
+WHERE to_tsvector('simple', raw_markdown) @@ plainto_tsquery('simple', {query}) OR raw_markdown %> {query}::text
+"""
+
+LEXEMES_SQL = "SELECT coalesce(array_agg(lexeme), '{}') FROM unnest(to_tsvector('simple', $1))"
+
+# Versions whose stored chunk tokens hold every query lexeme (across chunks); score = sum of each chunk's OR-query rank.
+CHUNK_SQL = """
+WITH terms AS MATERIALIZED (
+    SELECT array_agg(quote_literal(term)::tsquery) AS each, string_agg(quote_literal(term), ' | ')::tsquery AS any
+    FROM unnest({lexemes}::text[]) AS term
+), hits AS (
+    SELECT c.version_id, c.chunk_id, c.chunk_index, ts_rank_cd(c.tsv, terms.any) AS score,
+           ARRAY(SELECT i FROM generate_subscripts(terms.each, 1) AS i WHERE c.tsv @@ terms.each[i]) AS found
+    FROM terms, chunk c JOIN document_version lv ON lv.version_id = c.version_id
+                        JOIN document d ON d.doc_id = lv.doc_id
+                        JOIN document_version v ON v.version_id = d.current_version_id
+    WHERE {where} AND lv.version_status IN ('active', 'archived') AND c.tsv @@ terms.any
+), covered AS (
+    SELECT version_id FROM hits, unnest(found) AS i
+    GROUP BY version_id HAVING count(DISTINCT i) = (SELECT cardinality(each) FROM terms)
+), ranked AS (
+    SELECT version_id, sum(score) AS score, (array_agg(chunk_id ORDER BY score DESC, chunk_index))[1] AS best_chunk
+    FROM hits WHERE version_id IN (SELECT version_id FROM covered) GROUP BY version_id
+)
+SELECT lv.version_id, lv.doc_version, lv.version_status, lv.effective_from, lv.effective_to,
+       lv.version_id = v.version_id AS is_current, d.doc_id, d.title, d.doc_type, d.security_level,
+       ranked.score, ranked.best_chunk
+FROM ranked JOIN document_version lv ON lv.version_id = ranked.version_id
+            JOIN document d ON d.doc_id = lv.doc_id
+            JOIN document_version v ON v.version_id = d.current_version_id
+ORDER BY ranked.score DESC, lv.effective_from DESC, d.doc_id, lv.doc_version, lv.version_id
+"""
+
+HEADS_SQL = "SELECT version_id, left(raw_markdown, $2) FROM document_version WHERE version_id = ANY($1::uuid[])"
+
+# A chunk tsv starts with the version title's positions (tsv_source). A lexeme also in that title counts only when
+# some chunk of the version has it after the title's last position.
+CHUNK_CHECK_SQL = """
+SELECT c.version_id, c.content, NOT EXISTS (
+           SELECT FROM unnest(title.tsv) AS word
+           WHERE word.lexeme = ANY({lexemes}::text[])
+             AND NOT EXISTS (SELECT FROM chunk own, unnest(own.tsv) AS term, unnest(term.positions) AS at
+                             WHERE own.version_id = c.version_id AND term.lexeme = word.lexeme AND at > title.last)
+       ) AS beyond_title
+FROM unnest({version_ids}::uuid[], {chunk_ids}::text[], {titles}::text[]) AS input(version_id, chunk_id, title_tokens)
+CROSS JOIN LATERAL (
+    SELECT tsv, (SELECT coalesce(max(at), 0) FROM unnest(tsv) AS word, unnest(word.positions) AS at) AS last
+    FROM to_tsvector('simple', input.title_tokens) AS tsv
+) AS title
+JOIN chunk c ON c.chunk_id = input.chunk_id AND c.version_id = input.version_id
+JOIN document_version lv ON lv.version_id = c.version_id
+JOIN document d ON d.doc_id = lv.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND lv.version_status IN ('active', 'archived')
 """
 
 RANK_SQL = """
@@ -90,14 +171,19 @@ ORDER BY inputs.n
 """
 
 
-def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date):
+def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> Sql:
     where = acl_predicate(ctx, active_packs(ctx, False), today) + Sql(" AND d.security_level <> 'A'")
     if req.doc_id is not None:
         where += Sql(" AND d.doc_id = $?", (req.doc_id,))
     if req.as_of_date is not None:
         where += Sql(" AND lv.effective_from <= $? AND (lv.effective_to IS NULL OR lv.effective_to >= $?)",
                      (req.as_of_date, req.as_of_date))
-    return render(CANDIDATE_SQL, where=where, head_chars=HEAD_CHARS, query=req.query)
+    return where
+
+
+def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date, chunkless: bool = False):
+    return render(CHUNKLESS_CANDIDATE_SQL if chunkless else CANDIDATE_SQL,
+                  where=archive_where(req, ctx, today), head_chars=HEAD_CHARS, query=req.query)
 
 
 def body_start(row, depts: list[str] | None, own: list[str]) -> int | None:
@@ -155,21 +241,72 @@ async def trigram_snippets(conn, bodies: list[str], query: str, snippet_chars: i
     return snippets
 
 
+def chunk_snippet(content: str, tokens: list[str], snippet_chars: int) -> str:
+    """Mark the query tokens' text around the first one in the chunk; without that text, show the chunk's start."""
+    words = "|".join(map(re.escape, sorted(set(tokens), key=len, reverse=True)))
+    first = re.search(words, content, re.I)
+    if first is None:
+        return escape(content[:snippet_chars]) + ("…" if len(content) > snippet_chars else "")
+    context = max(0, snippet_chars - (first.end() - first.start()))
+    left, right = max(0, first.start() - context // 2), min(len(content), first.end() + (context + 1) // 2)
+    parts = re.split(f"({words})", content[left:right], flags=re.I)
+    return (("…" if left else "") + "".join(f"<mark>{escape(p)}</mark>" if i % 2 else escape(p) for i, p in enumerate(parts))
+            + ("…" if right < len(content) else ""))
+
+
+async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet_chars) -> list[ArchiveHit]:
+    """Versions with chunks, best first; header and title checks run in that order only until `limit` versions pass."""
+    where = archive_where(req, ctx, today)
+    sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
+    cursor = await conn.cursor(sql, *args)
+    hits = []
+    while len(hits) < req.limit and (rows := await cursor.fetch(req.limit)):
+        heads = dict(await conn.fetch(HEADS_SQL, [row["version_id"] for row in rows], HEAD_CHARS))
+        allowed = []
+        for row in rows:
+            row = {**row, "head": heads[row["version_id"]]}
+            if body_start(row, depts, own) is None:
+                continue
+            meta, _ = split_header(row["head"])
+            title = meta["title"] if isinstance(meta.get("title"), str) and meta["title"] else row["title"]
+            allowed.append((row, " ".join(tokenize_ko(title))))  # Same title choice as the chunk tsv (version_index_inputs).
+        if not allowed:
+            continue
+        sql, args = render(CHUNK_CHECK_SQL, where=where, lexemes=lexemes, version_ids=[row["version_id"] for row, _ in allowed],
+                           chunk_ids=[row["best_chunk"] for row, _ in allowed], titles=[title for _, title in allowed])
+        checked = {row["version_id"]: row for row in await conn.fetch(sql, *args)}
+        for row, _ in allowed:
+            if (check := checked.get(row["version_id"])) and check["beyond_title"] and len(hits) < req.limit:
+                hits.append(ArchiveHit(**row, snippet=chunk_snippet(check["content"], tokens, snippet_chars)))
+    return hits
+
+
+async def text_hits(conn, req, ctx, today, depts, own, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
+    """Versions searched in their text: those without chunks, or every version when the query has no tokens."""
+    sql, args = candidate_query(req, ctx, today, chunkless)
+    allowed = {}
+    for row in await conn.fetch(sql, *args):
+        if (first := body_start(row, depts, own)) is not None:
+            allowed[row["version_id"]] = (row, first)
+    if not allowed:
+        return []
+    starts = [first for _, first in allowed.values()]
+    ranked = await conn.fetch(RANK_SQL, list(allowed), starts, req.query, limit)
+    exact = iter(await full_text_snippets(conn, [r["body"] for r in ranked if r["exact"]], req.query))
+    fuzzy = iter(await trigram_snippets(conn, [r["body"] for r in ranked if not r["exact"]], req.query, snippet_chars))
+    return [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy)) for row in ranked]
+
+
 async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: str, snippet_chars: int) -> ArchiveSearchResponse:
-    sql, args = candidate_query(req, ctx, today_kst())
+    today = today_kst()
     depts = visible_set(ctx)
     own = [code for code in (ctx.dept_code, *ctx.extra_depts) if code]
+    tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        allowed = {}
-        for row in await conn.fetch(sql, *args):
-            if (first := body_start(row, depts, own)) is not None:
-                allowed[row["version_id"]] = (row, first)
-        if allowed:
-            starts = [first for _, first in allowed.values()]
-            ranked = await conn.fetch(RANK_SQL, list(allowed), starts, req.query, req.limit)
-            exact = iter(await full_text_snippets(conn, [r["body"] for r in ranked if r["exact"]], req.query))
-            fuzzy = iter(await trigram_snippets(conn, [r["body"] for r in ranked if not r["exact"]], req.query, snippet_chars))
-            results = [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy))
-                       for row in ranked]
+        lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
+        if lexemes:
+            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet_chars)
+        if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
+            results += await text_hits(conn, req, ctx, today, depts, own, snippet_chars, req.limit - len(results), bool(lexemes))
     return ArchiveSearchResponse(results=results, status=Status(), trace_id=trace_id)
