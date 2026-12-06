@@ -12,13 +12,14 @@ from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
 # 이관된 두 배열은 서로 독립적으로 정렬될 수 있고 청크 본문은 이미 정리됐을 수 있음.
-LINEAGE = Sql("""
+LINEAGE_SQL = """
 unnest(f.cited_chunk_ids) AS ids(chunk_id)
 CROSS JOIN LATERAL regexp_match(ids.chunk_id, $?) AS matched(parts)
 JOIN document_version lv ON lv.version_id = ANY(f.cited_version_ids)
     AND lv.doc_id = matched.parts[1] AND lv.doc_version = matched.parts[2]
 JOIN document d ON d.doc_id = lv.doc_id
-""", (f"^{CHUNK_ID.pattern}$",))
+"""
+LINEAGE = Sql(LINEAGE_SQL, (f"^{CHUNK_ID.pattern}$",))
 
 PAGE_SQL = """
 SELECT f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
