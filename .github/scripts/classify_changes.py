@@ -47,13 +47,14 @@ def classify(paths):
     for path in paths:
         if path.lower().endswith(DOC_SUFFIXES):
             continue
-        if path in APP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "apps/ui/")):
+        # Dockerfile.dockerignore re-includes all of apps/ (`!apps/`), so every app folder is in the image.
+        if path in APP_INPUTS or path.startswith("apps/"):
             selected.update(SCOPES)
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))
         if path.startswith(("infra/app/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
             selected.add("app_ci")
-        if path.startswith(("tests/", "scripts/", "apps/pipeline/", "apps/rag_pipeline/", ".github/scripts/")) or path in {
+        if path.startswith(("tests/", "scripts/", ".github/scripts/")) or path in {
             "pytest.ini", ".github/workflows/rag-ci.yml",
         }:
             selected.add("rag_ci")

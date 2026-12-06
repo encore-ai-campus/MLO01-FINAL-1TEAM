@@ -18,7 +18,9 @@ class ChangeScopeTests(TestCase):
                 self.assertEqual(classify([path]), set())
 
     def test_api_shared_and_bundled_ui_affect_the_image(self):
+        # Dockerfile.dockerignore's `!apps/` puts everything under apps/ in the image, new folders included.
         for path in ("apps/rag_api/main.py", "apps/rag_shared/processing.py", "apps/ui/static/ui.js",
+                     "apps/rag_pipeline/worker.py", "apps/pipeline/x.py", "apps/new_app/x.py",
                      "requirements.txt", "infra/app/Dockerfile", ".dockerignore",
                      "infra/app/Dockerfile.dockerignore"):
             with self.subTest(path=path):
@@ -27,7 +29,6 @@ class ChangeScopeTests(TestCase):
     def test_changes_outside_the_image_run_only_relevant_checks(self):
         self.assertEqual(classify(["infra/app/pull-deploy.py"]), {"app_ci"})
         self.assertEqual(classify(["tests/unit/test_processing.py"]), {"rag_ci"})
-        self.assertEqual(classify(["apps/rag_pipeline/worker.py"]), {"rag_ci"})
         self.assertEqual(classify(["db/legacy/init-v1.12.sql"]), {"app_ci", "rag_ci"})
         self.assertEqual(classify([".github/workflows/app-ci.yml", ".github/workflows/rag-ci.yml"]),
                          {"app_ci", "rag_ci"})
@@ -73,6 +74,7 @@ class ChangeScopeTests(TestCase):
             "docs/api/mcp.md": (False, False, False, False),
             "apps/rag_api/main.py": (True, True, True, True),
             "apps/rag_shared/auth_context.py": (True, True, True, True),
+            "apps/rag_pipeline/pack_store.py": (True, True, True, False),
             "tests/unit/test_mcp_transport.py": (False, True, False, True),
             "tests/integration/conftest.py": (False, True, False, True),
             "tests/mcp_fixture.py": (False, True, False, True),
