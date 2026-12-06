@@ -20,6 +20,8 @@ from rag_api.documents.service import drain
 from rag_api.search import archive
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import today_kst
+from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import split_header
 from requester import headers, install
 
 PATH = "/api/v1/search/archive"
@@ -33,10 +35,23 @@ BOUNDARY_CASES = (
 FIN = headers("fin@company.com")
 HR = headers("hr@company.com")
 ADMIN = headers("admin@company.com")
+VECTOR = str([1.0] + [0.0] * 1023)
 
 
 def front(body, depts="ALL_EMP", level="C", extra=""):
     return f"---\nallowed_depts: [{depts}]\nsecurity_level: {level}\n{extra}---\n{body}"
+
+
+async def add_chunks(conn, key, tag, vid, raw, title):
+    """운영처럼 그 판 머리말의 title(없으면 문서 제목)로 청크 tsv 를 만듦(tsv_source). 청크는 머리말 뒤 본문 하나."""
+    meta, body = split_header(raw)
+    if isinstance(meta.get("title"), str) and meta["title"]:
+        title = meta["title"]
+    await conn.execute(
+        "INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)"
+        " VALUES ($1,$2,$3,1,'본문',$4,to_tsvector('simple',$5),$6::halfvec)",
+        f"{key}::{tag}::c001", key, vid, body, tsv_source(title, "본문", body), VECTOR,
+    )
 
 
 async def add_document(conn, key, *, published="현행 별도 규정 문장", archived=None, level="C", depts="ALL_EMP",
@@ -52,6 +67,7 @@ async def add_document(conn, key, *, published="현행 별도 규정 문장", ar
             " VALUES ($1,'v2.0',$2,$3,'2024-01-01',$4) RETURNING version_id", key, published, "0" * 64, until,
         )
         await conn.execute("UPDATE document SET current_version_id=$1 WHERE doc_id=$2", vid, key)
+        await add_chunks(conn, key, "v2.0", vid, published, title or key)  # 현행 판에는 청크가 있음(불변식 4)
     if archived is not None:
         await conn.execute(
             "INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status,effective_from,effective_to)"
@@ -134,7 +150,8 @@ def test_archive_date_edges_and_existing_document_view(api, archive_docs, monkey
         assert not (await find(client, doc_id="AX-ARCHIVED", as_of_date="2024-01-01"))["results"]
         assert not (await find(client, doc_id="AX-ARCHIVED", as_of_date="2022-12-31"))["results"]
         assert (await find(client, doc_id="AX-ARCHIVED"))["results"] == [hit]
-        assert not await conn.fetchval("SELECT EXISTS (SELECT FROM chunk WHERE doc_id='AX-ARCHIVED')")
+        assert not await conn.fetchval("SELECT EXISTS (SELECT FROM chunk JOIN document_version USING (version_id)"
+                                       " WHERE chunk.doc_id='AX-ARCHIVED' AND doc_version='v1.0')")
         assert not await conn.fetchval("SELECT EXISTS(SELECT FROM auth_audit_log WHERE detail_json->>'doc_id'='AX-ARCHIVED')")
         opened = await client.get(f"/api/v1/documents/{hit['doc_id']}", params={"doc_version":hit["doc_version"]}, headers=FIN)
         assert opened.status_code == 200 and opened.json()["doc_version"] == "v1.0", opened.text
