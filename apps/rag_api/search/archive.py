@@ -186,7 +186,8 @@ def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date, ch
                   where=archive_where(req, ctx, today), head_chars=HEAD_CHARS, query=req.query)
 
 
-def body_start(row, depts: list[str] | None, own: list[str]) -> int | None:
+def body_start(row, depts: list[str] | None, own: list[str]) -> tuple[int, dict] | None:
+    """Where the body starts and the header read once for every check; None when the version stays closed."""
     head = row["head"]
     try:
         meta, tail = split_header(head)
@@ -196,9 +197,9 @@ def body_start(row, depts: list[str] | None, own: list[str]) -> int | None:
         return None  # The opener exists, but there is no readable header within HEAD_CHARS.
     if version_level(meta, row["security_level"]) == "A":
         return None
-    if not row["is_current"] and not header_allows(head, depts, own, row["security_level"]):
+    if not row["is_current"] and not header_allows(head, depts, own, row["security_level"], meta):
         return None
-    return len(head) - len(tail) + 1  # PostgreSQL substr is 1-based.
+    return len(head) - len(tail) + 1, meta  # PostgreSQL substr is 1-based.
 
 
 async def full_text_snippets(conn, bodies: list[str], query: str) -> list[str]:
@@ -265,9 +266,9 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
         allowed = []
         for row in rows:
             row = {**row, "head": heads[row["version_id"]]}
-            if body_start(row, depts, own) is None:
+            if (header := body_start(row, depts, own)) is None:
                 continue
-            meta, _ = split_header(row["head"])
+            meta = header[1]
             title = meta["title"] if isinstance(meta.get("title"), str) and meta["title"] else row["title"]
             allowed.append((row, " ".join(tokenize_ko(title))))  # Same title choice as the chunk tsv (version_index_inputs).
         if not allowed:
@@ -286,8 +287,8 @@ async def text_hits(conn, req, ctx, today, depts, own, snippet_chars, limit, chu
     sql, args = candidate_query(req, ctx, today, chunkless)
     allowed = {}
     for row in await conn.fetch(sql, *args):
-        if (first := body_start(row, depts, own)) is not None:
-            allowed[row["version_id"]] = (row, first)
+        if (header := body_start(row, depts, own)) is not None:
+            allowed[row["version_id"]] = (row, header[0])
     if not allowed:
         return []
     starts = [first for _, first in allowed.values()]

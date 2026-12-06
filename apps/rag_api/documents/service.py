@@ -155,12 +155,14 @@ def version_level(meta: dict, doc_level: str) -> str:
     return level if level in SECURITY_LEVELS else doc_level
 
 
-def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "") -> bool:
+def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "",
+                  meta: dict | None = None) -> bool:
     """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지.
     머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
     `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
-    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정."""
-    meta = split_header(head)[0]
+    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정.
+    `meta` 는 같은 `head` 를 이미 읽은 `split_header(head)[0]`(주면 다시 읽지 않음)."""
+    meta = split_header(head)[0] if meta is None else meta
     if not meta:
         return False
     if depts is None and version_level(meta, doc_level) != "A":
