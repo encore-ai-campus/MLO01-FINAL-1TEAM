@@ -841,7 +841,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     async def run():
         async with isolated_db() as db:
             await db.owner.execute("""
-                GRANT SELECT ON document, document_version TO rag_app;
+                GRANT SELECT ON document, document_version, chunk TO rag_app;
                 INSERT INTO document(doc_id,title,doc_type,source_tier,knowledge_pack,dept_owner,allowed_depts,security_level)
                 VALUES ('AR-CURRENT','fixture archive','official_policy',1,'base','FIN',ARRAY['ALL_EMP'],'C');
                 INSERT INTO document_version(doc_id,doc_version,raw_markdown,content_hash,effective_from)
