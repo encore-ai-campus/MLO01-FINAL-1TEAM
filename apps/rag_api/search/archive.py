@@ -304,6 +304,8 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        # A prepared statement can switch to a value-less generic plan from its 6th run, dropping the GIN indexes; plan with values here.
+        await conn.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
         if lexemes:
             results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet_chars)
