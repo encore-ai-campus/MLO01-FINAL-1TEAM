@@ -9,7 +9,7 @@ from datetime import date
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, Status, discoverable_notices, version_badge
 from rag_api.contracts.search import ConceptChip, DocumentHit, SearchRequest, SearchResponse, Snippet, TermCard
-from rag_api.knowledge_engine.acl import active_packs
+from rag_api.knowledge_engine.acl import active_packs, usable_concepts
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
@@ -49,9 +49,9 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
     norm = lambda s: "".join(_normalize(s).split())
     q = norm(query)
     cards = []
-    for c in ontology.current().concepts:
+    for c in usable_concepts(ctx, ontology.current().concepts, packs):  # 비로그인·승인 전은 D급만, B급은 그 부서·ADMIN 만
         hit = next((t for t in (c.canonical_term, *c.synonyms) if norm(t) == q), None)
-        if hit and c.knowledge_pack in packs:
+        if hit:
             cards.append(TermCard(concept_id=c.concept_id, canonical_term=c.canonical_term, definition=c.description,
                                   matched_text=hit, dept_owner=c.dept_owner))
     mine = {ctx.dept_code, *ctx.extra_depts} - {None} if ctx.status == "ACTIVE" else set()

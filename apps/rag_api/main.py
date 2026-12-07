@@ -53,6 +53,19 @@ async def _refresh_term_stats(pool, every_s: float) -> None:
             log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s: %s", type(e).__name__, e)
 
 
+async def _refresh_ontology(pool, every_s: float) -> None:
+    """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
+    실패해도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            async with pool.acquire() as conn:
+                await ontology.reload_if_changed(conn)
+        except Exception as e:
+            log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
+                        extra={"event": "ontology.refresh_failed", "code": type(e).__name__})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = Config.from_env()
@@ -61,11 +74,11 @@ async def lifespan(app: FastAPI):
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
-    refresher = llm = None
+    refreshers: list[asyncio.Task] = []
+    llm = None
     try:
         async with pool.acquire() as conn:
-            # ponytail: 사전은 시작 때 한 번. 주기 다시 읽기(settings.ontology)는 사전 관리 기능을 만들 때
-            await ontology.reload_if_changed(conn)
+            await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             dept_names, app.state.qa_departments = await departments.load(conn, pack)
             await term_stats.refresh(conn)
         if cfg.vector_channel_enabled:
@@ -75,13 +88,15 @@ async def lifespan(app: FastAPI):
         app.state.engine = KnowledgeEngine(pool, embedder, cfg)
         # ponytail: 첫 호출의 모델 올리기(개발 약 6초)를 미리 하지 않음. 첫 답변이 시간 초과로 나오면 임베딩처럼 미리 부름
         app.state.llm = llm = LLMClient(cfg) if cfg.llm_base_url else None
-        refresher = asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s))
+        refreshers = [asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
+                      asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))]
         yield
     finally:
-        if refresher:
-            refresher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await refresher
+        for task in refreshers:
+            task.cancel()
+        # 작업마다 suppress(CancelledError) 로 기다리면 바깥 취소(종료 시간 상한)를 삼키고 남은 작업을 끝없이 기다림.
+        # gather 는 바깥 취소를 모든 작업에 전하고, 작업 쪽 CancelledError 는 값으로 받음
+        await asyncio.gather(*refreshers, return_exceptions=True)
         if llm:
             await llm.close()
         with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게

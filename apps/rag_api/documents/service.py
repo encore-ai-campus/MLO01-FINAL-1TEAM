@@ -25,7 +25,7 @@ HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(�
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
-SELECT d.title, d.doc_type, d.source_tier, d.dept_owner,
+SELECT d.title, d.doc_type, d.source_tier, d.dept_owner, d.security_level,
        lv.version_id, lv.doc_version, lv.effective_from, lv.effective_to,
        d.last_verified_at, v.created_at AS current_created_at,
        lv.version_id = d.current_version_id AS is_current, left(lv.raw_markdown, {head}) AS head
@@ -66,8 +66,8 @@ _pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
 
-def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> None:
-    """감사 ACL_DENIED 를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
+def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
+    """감사(`acl_denied`, 성공한 A·B급 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
     앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
@@ -78,7 +78,7 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None) -> Non
         if loop not in _slots:
             _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
         async with _slots[loop]:
-            await audit.try_record(pool, trace_id, "acl_denied", actor, None, detail, ip)
+            await audit.try_record(pool, trace_id, action, actor, None, detail, ip)
     task = loop.create_task(write())
     _pending.add(task)
     task.add_done_callback(_pending.discard)
@@ -214,6 +214,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
+    if wanted["security_level"] in ("A", "B"):  # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 검색어·질문은 남기지 않음
+        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
+                    ip, action="doc_view")
     owner: str = wanted["dept_owner"]
     return DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
