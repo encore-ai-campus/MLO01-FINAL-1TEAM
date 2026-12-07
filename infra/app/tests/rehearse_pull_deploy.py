@@ -136,6 +136,18 @@ if contract == "v2.2":
     runtime.preflight(good)
     print("PASS: missing authentication privilege blocked v2.2 preflight", flush=True)
 
+    def require_v23():
+        probe = (root / "verify_database.py").read_text(encoding="utf-8")
+        runtime.compose(good, ["run", "--rm", "-T", "--no-deps", "--pull", "never",
+                               "-e", "RAG_DB_CONTRACT=v2.3", "--entrypoint", "python", "rag-api", "-"],
+                        stdin=probe)
+
+    try:
+        require_v23()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("an explicit v2.3 configuration accepted the v2.2 database")
     for definition in ("text NOT NULL DEFAULT ''", "text[] DEFAULT '{}'",
                        "text[] NOT NULL", "text[] NOT NULL DEFAULT ARRAY['unexpected']"):
         subprocess.run(sql + [f"ALTER TABLE public.document_intake ADD COLUMN warnings {definition}"], check=True)
@@ -151,6 +163,7 @@ if contract == "v2.2":
     subprocess.run(sql + ["ALTER TABLE public.document_intake ADD COLUMN warnings text[] NOT NULL DEFAULT '{}'"], check=True)
     try:
         runtime.preflight(good)
+        require_v23()
     finally:
         subprocess.run(sql + ["ALTER TABLE public.document_intake DROP COLUMN warnings"], check=True)
     print("PASS: v2.2 APP accepts the additive v2.3 contract and blocks malformed warnings columns", flush=True)
