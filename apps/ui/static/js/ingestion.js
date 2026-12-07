@@ -18,13 +18,17 @@ function showJobStatus(job, data) {
   if (data?.job_id !== job.id || !jobLabels.has(data.status)) return false;
   jobBadge.hidden = false;
   jobBadge.textContent = jobLabels.get(data.status);
+  const finished = terminalStatuses.has(data.status);
   const info = [data.doc_id || job.docId];
   if (Number.isInteger(data.queue_position) && data.queue_position > 0) info.push(`대기 순번 ${data.queue_position}`);
   const warnings = data.warnings?.length || job.warnings;
   if (warnings) info.push(`경고 ${warnings}건`);
   if (Array.isArray(data.errors) && data.errors.length) info.push(data.errors.join(", "));
+  if (job.polling) {
+    info.push(finished ? "상태 조회로 확인했습니다." : "실시간 연결이 끊겨 상태를 주기적으로 확인합니다.");
+  }
   uploadDetail.textContent = info.filter(Boolean).join(" · ");
-  if (terminalStatuses.has(data.status)) endJob(job);
+  if (finished) endJob(job);
   return true;
 }
 
@@ -52,6 +56,7 @@ function pauseTracking(job, message) {
 function startPolling(job) {
   if (currentJob !== job) return;
   stopTracking(job);
+  job.polling = true;
   uploadDetail.textContent = "실시간 연결이 끊겨 상태를 주기적으로 확인합니다.";
   let remaining = 45;
 

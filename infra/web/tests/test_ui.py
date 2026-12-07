@@ -28,8 +28,11 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
-            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
-            self.assertIn("인사팀", home.text)
+            self.assertIn("업무톡 도움말", home.text)
+            self.assertIn("공개 도움말 검색어", home.text)
+            self.assertIn("주제별 도움말", home.text)
+            self.assertNotIn('id="desk-ask-panel"', home.text)
+            self.assertNotIn('id="work-chat"', home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
             self.assertIn('id="application-verification" method="post"', demo)
@@ -41,6 +44,35 @@ class UiTests(unittest.TestCase):
             self.assertEqual(client.get("/ui/demo").status_code, 404)
             self.assertNotIn("화면 시연", client.get("/ui").text)
 
+    def test_erp_landing_routes_by_role_and_protects_onboarding(self):
+        roles = {"new": "NEW_HIRE", "employee": "EMPLOYEE", "admin": "ADMIN", "lead": "DEPT_MANAGER"}
+
+        def handle(request):
+            role = roles.get(request.headers.get("Cookie", "").partition("=")[2])
+            return httpx.Response(200, json={
+                **CONTEXT, "authenticated": bool(role), "role": role, "account_dept": "HR" if role else None,
+                "ojt_questions": ["첫날 준비물은 무엇인가요?"] if role == "NEW_HIRE" else [],
+            })
+
+        with self.open_ui(handle) as client:
+            for session, destination in (("new", "/ui/onboarding"), ("employee", "/ui"),
+                                         ("admin", "/ui/console"), ("lead", "/ui/console")):
+                with self.subTest(session=session):
+                    headers = {"Cookie": f"{SESSION_COOKIE}={session}"}
+                    landing = client.get("/ui/start", headers=headers, follow_redirects=False)
+                    self.assertEqual(landing.headers["Location"], destination)
+            new_hire = client.get("/ui/onboarding", headers={"Cookie": f"{SESSION_COOKIE}=new"})
+            self.assertIn("첫날 준비물은 무엇인가요?", new_hire.text)
+            self.assertIn('hx-post="https://testserver/ui/qa"', new_hire.text)
+            employee = {"Cookie": f"{SESSION_COOKIE}=employee"}
+            self.assertEqual(client.get("/ui/onboarding", headers=employee).status_code, 403)
+            main = client.get("/ui", headers=employee)
+            self.assertIn('class="erp-sidebar"', main.text)
+            self.assertIn('class="erp-nav-menu"', main.text)
+            self.assertIn('id="work-chat-panel"', main.text)
+            self.assertIn('<div id="desk-ask-panel" hidden>', main.text)
+            self.assertNotIn("주제별 도움말", main.text)
+
     def test_local_login_page_is_rendered_only_by_enabled_web(self):
         handle = lambda request: httpx.Response(200, json=CONTEXT)
         with self.open_ui(handle) as client:
@@ -51,7 +83,35 @@ class UiTests(unittest.TestCase):
                 login = client.get("/login")
                 self.assertEqual(login.status_code, 200)
                 self.assertIn('id="credentials" method="post"', login.text)
+                self.assertNotIn('id="work-chat"', login.text)
                 self.assertEqual(client.get("/ui/static/login/login.js").status_code, 200)
+
+    def test_chat_reuses_qa_api_without_changing_normal_answer(self):
+        def handle(request):
+            self.assertEqual(request.url.path, "/api/v1/qa/answers")
+            self.assertEqual(json.loads(request.content), {"question": "출장비"})
+            if request.headers.get("Cookie") != f"{SESSION_COOKIE}=session-one":
+                return error(request, 401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+            return httpx.Response(200, json={
+                "result": "fallback_excerpts", "status": {"is_fallback": True}, "trace_id": "qa-chat",
+                "excerpts": [{"title": "출장비 규정", "text": "<근거>",
+                              "doc_id": "TRAVEL", "doc_version": "v1", "chunk_id": "c1"}],
+                "notices": [],
+            })
+
+        with self.open_ui(handle) as client:
+            data = {"question": "출장비", "surface": "chat"}
+            self.assertEqual(client.post("/ui/qa", headers=HX, data=data).status_code, 401)
+            headers = {**HX, "Cookie": f"{SESSION_COOKIE}=session-one"}
+            reply = client.post("/ui/qa", headers=headers, data=data)
+            self.assertEqual(reply.status_code, 200)
+            self.assertIn('class="work-chat-message"', reply.text)
+            self.assertIn("확인 가능한 원문 발췌", reply.text)
+            self.assertIn("&lt;근거&gt;", reply.text)
+            self.assertIn("chunk_id=c1", reply.text)
+            normal = client.post("/ui/qa", headers=headers, data={"question": "출장비"})
+            self.assertIn('aria-label="AI 답변"', normal.text)
+            self.assertNotIn('class="work-chat-message"', normal.text)
 
     def test_public_search_fallback_external_cases_and_filters(self):
         def handle(request):

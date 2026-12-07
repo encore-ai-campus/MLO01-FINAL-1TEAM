@@ -45,7 +45,7 @@ form.addEventListener("submit", async (event) => {
       notice.textContent = labels[data.status] || "신청 상태를 확인해 주세요.";
       password.value = "";
     } else if (data.authenticated === true) {
-      location.assign("/ui");
+      location.assign("/ui/start");
     } else {
       notice.textContent = "로그인 상태를 확인할 수 없습니다. 다시 시도해 주세요.";
     }

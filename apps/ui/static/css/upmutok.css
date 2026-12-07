@@ -242,10 +242,6 @@
     .form input,.form textarea,.form select,.field{width:100%;min-height:43px;border:1px solid var(--line);border-radius:7px;background:var(--paper);padding:7px 9px;font-weight:400;font-size:16px}
     .form textarea{resize:vertical}
     .form small,.small{font-size:13px;color:var(--quiet)}
-    .console{padding-block:24px}
-    .console [hidden]{display:none}
-    .console output{display:block;overflow-wrap:anywhere;margin-block:8px}
-    .console [role=status]:empty{display:none}
     .btn{min-height:42px;padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-size:14px;font-weight:700}
     .btn-wide,#draft-actions:not(:has(> button:not([hidden]) ~ button:not([hidden]))) > .btn{width:100%}
     .btn:hover{background:var(--blush)}
