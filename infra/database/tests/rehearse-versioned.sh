@@ -48,7 +48,8 @@ CREATE ROLE rag_pipeline LOGIN;
 CREATE ROLE rag_batch LOGIN;
 CREATE ROLE rag_admin LOGIN;
 CREATE ROLE rag_monitor LOGIN;
-CREATE ROLE rag_db_migrator NOLOGIN;
+CREATE ROLE rag_auth LOGIN;
+CREATE ROLE rag_db_migrator NOLOGIN NOINHERIT;
 CREATE DATABASE rag_v21_teamdev TEMPLATE template0;
 SQL
 {
@@ -66,15 +67,41 @@ ALTER TABLE public.db_cicd_fixture OWNER TO rag_db_migrator;
 CREATE SCHEMA upmutok_auth;
 CREATE TABLE upmutok_auth.db_cicd_identity (id integer PRIMARY KEY, handle text NOT NULL);
 INSERT INTO upmutok_auth.db_cicd_identity VALUES (1, 'isolated-identity');
+REVOKE ALL ON SCHEMA upmutok_auth FROM PUBLIC;
+GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth;
+GRANT SELECT ON upmutok_auth.db_cicd_identity TO rag_auth;
 SQL
-if [[ -d infra/database/migrations/v2.1 ]]; then
-    cp infra/database/migrations/v2.1/*.sql "$plan/"
-fi
 apply() { python3 infra/database/migrate_v21.py --fixture "$plan" --state "$state" --container "$container"; }
-apply
-for migration in "$plan"/*.sql; do
+v22=infra/database/migrations/v2.1/20261202_01_rag_v22.sql
+if [[ -f "$v22" ]]; then
+    psql_fixture -d "$db" <<'SQL'
+ALTER TABLE public.user_account ADD COLUMN login_id varchar(64);
+INSERT INTO public.user_account (user_id, login_id, email, name) VALUES
+ ('00000000-0000-4000-8000-000000000021', NULL, 'first@example.invalid', 'first fixture'),
+ ('00000000-0000-4000-8000-000000000022', 'second', 'second@example.invalid', 'second fixture');
+INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('doc_view', '{"fixture":"preserve"}');
+INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+VALUES ('fixture-doc', 'fixture', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP']);
+INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash)
+VALUES ('00000000-0000-4000-8000-000000000024', 'fixture-doc', 'v1', 'fixture content', 'fixture-version-hash');
+SQL
+    cp "$v22" "$plan/"
+    if apply; then echo 'Missing DDL ownership was accepted'; exit 1; fi
+    grep -Fl 'Migration role must own answer_feedback' "$state"/backup-*/deploy.log
+    psql_fixture -d "$db" < infra/rehearsal/fixtures/prepare-rag-v22-owners.sql
+    if apply; then echo 'Missing login mapping was accepted'; exit 1; fi
+    grep -Fl 'Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='SECOND' WHERE login_id IS NULL"
+    if apply; then echo 'Normalized login collision was accepted'; exit 1; fi
+    grep -Fl 'Existing login_id values collide' "$state"/backup-*/deploy.log
+    test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='first' WHERE login_id='SECOND'"
+fi
+for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
+    cp "$migration" "$plan/"
+    apply
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
 done
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")

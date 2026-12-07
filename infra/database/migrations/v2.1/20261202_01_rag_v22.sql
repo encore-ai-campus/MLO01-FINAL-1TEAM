@@ -33,6 +33,12 @@ BEGIN
     IF EXISTS (SELECT FROM public.user_account WHERE login_id IS NULL OR btrim(login_id) = '') THEN
         RAISE EXCEPTION 'Existing accounts require an approved login_id mapping before migration';
     END IF;
+    IF EXISTS (SELECT FROM public.user_account GROUP BY lower(btrim(login_id)) HAVING count(*) > 1) THEN
+        RAISE EXCEPTION 'Existing login_id values collide after login normalization';
+    END IF;
+    IF EXISTS (SELECT FROM public.user_account WHERE login_id <> lower(btrim(login_id))) THEN
+        RAISE EXCEPTION 'Existing login_id values require a reviewed mapping to canonical login IDs';
+    END IF;
     IF NOT EXISTS (
         SELECT FROM pg_constraint
         WHERE conrelid='public.user_account'::regclass AND contype IN ('u','p')
