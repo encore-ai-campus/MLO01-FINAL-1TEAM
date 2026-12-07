@@ -47,21 +47,44 @@ function submitAccountForm(form, status, action) {
 const registrationForm = document.querySelector("#team-registration");
 if (registrationForm) {
   const passwordPanel = document.querySelector("#initial-password");
+  const loginId = document.querySelector("#initial-login-id");
   const password = document.querySelector("#initial-password-value");
+  const copyButton = document.querySelector("#copy-registration");
+  const copyStatus = document.querySelector("#copy-registration-status");
   const clearPassword = () => {
+    loginId.textContent = "";
     password.textContent = "";
+    copyStatus.textContent = "";
     passwordPanel.hidden = true;
   };
   document.querySelector("#hide-password").addEventListener("click", clearPassword);
   window.addEventListener("pagehide", clearPassword);
+  copyButton.addEventListener("click", async () => {
+    const visiblePassword = password.textContent;
+    if (passwordPanel.hidden || !visiblePassword || copyButton.disabled) return;
+    copyButton.disabled = true;
+    let message;
+    try {
+      await navigator.clipboard.writeText(`아이디 · ${loginId.textContent}\n초기 비밀번호 · ${visiblePassword}`);
+      message = "아이디와 초기 비밀번호를 복사했습니다.";
+    } catch {
+      message = "복사할 수 없습니다. 화면에서 아이디와 비밀번호를 직접 복사해 주세요.";
+    } finally {
+      copyButton.disabled = false;
+    }
+    if (!passwordPanel.hidden && password.textContent === visiblePassword) copyStatus.textContent = message;
+  });
   submitAccountForm(registrationForm, accountStatus, async data => {
+    const identifier = data.identifier.trim().toLowerCase();
     const account = await accountRequest(applicationsPath, {
-      identifier: data.identifier.trim().toLowerCase(), name: data.name.trim(),
+      identifier, name: data.name.trim(),
     }, 201);
     if (account.status !== "pending" || !account.initial_password) {
       throw new Error("등록 결과를 확인해 주세요.");
     }
+    loginId.textContent = account.login_id || identifier;
     password.textContent = account.initial_password;
+    copyStatus.textContent = "";
     passwordPanel.hidden = false;
     registrationForm.reset();
     accountStatus.textContent = "등록했습니다. 관리자 승인 후 로그인할 수 있습니다.";

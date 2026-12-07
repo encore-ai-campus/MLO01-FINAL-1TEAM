@@ -27,9 +27,14 @@
         <div><button type="submit" class="btn btn-primary">등록하고 승인 요청</button></div>
       </form>
       <div id="initial-password" class="source-card" hidden>
-        <p>등록 직후에만 표시되는 초기 비밀번호입니다.</p>
+        <div class="row row-between">
+          <p>등록 직후에만 표시되는 초기 비밀번호입니다.</p>
+          <button type="button" class="btn" id="copy-registration">전체 복사</button>
+        </div>
+        <p>아이디 · <span id="initial-login-id"></span></p>
         <output id="initial-password-value"></output>
         <button type="button" class="btn" id="hide-password">숨기기</button>
+        <p id="copy-registration-status" role="status"></p>
       </div>
     {% else %}
       <div class="row row-between">
@@ -84,6 +89,6 @@
 </div>
 {% endblock %}
 {% block page_scripts %}
-<script defer src="{{ request.url_for('ui-static', path='js/console.js') }}"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/console.js').include_query_params(v='2') }}"></script>
 {% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js').include_query_params(v='2') }}"></script>{% endif %}
 {% endblock %}
