@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>업무톡 계정 등록 및 승인</title>
+  <link rel="stylesheet" href="/login-assets/ui.css?v=5">
+  <script src="/login-assets/registration.js" defer></script>
+</head>
+<body>
+  <header class="masthead"><div class="wrap"><a class="brand" href="/">업무톡</a></div></header>
+  <main class="wrap">
+    <section class="screen card">
+      <h1 class="frame-heading">계정 등록 및 승인</h1>
+      <p id="registration-notice" class="notice" role="status"></p>
+      <form class="form" id="team-registration" method="post" action="/api/v1/auth/applications" hidden>
+        <h2>1차 등록</h2>
+        <label>이름 <input name="name" maxlength="64" required></label>
+        <label>아이디 <input name="identifier" autocomplete="off" maxlength="64" pattern="[^@]+" required></label>
+        <button type="submit" class="btn btn-primary">대기 계정 등록</button>
+      </form>
+      <section id="admin-review" hidden>
+        <h2>2차 승인</h2>
+        <p>승인 대기 계정</p>
+        <ul id="pending-accounts"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>
