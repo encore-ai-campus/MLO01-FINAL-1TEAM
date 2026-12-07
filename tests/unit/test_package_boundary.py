@@ -1,20 +1,21 @@
-"""패키지 경계: 공용 패키지 `rag_shared` 는 서버(`rag_api`)·로컬 인증을 import 하지 않음.
-
-서버와 데이터 파이프라인이 같은 함수를 쓰되(경계 계약), 공용 쪽이 서버 코드에 묶이지 않게 합니다.
-파이프라인 앱(`rag_pipeline`)을 만들면 "rag_api 는 rag_pipeline 을, rag_pipeline 은 rag_api 를 import 하지 않음"을 여기 더합니다.
-"""
+"""패키지 경계(계획 0.4): 서버(`rag_api`)와 파이프라인(`rag_pipeline`)은 서로 import 하지 않고 공용은 `rag_shared` 로만 씀.
+`rag_shared` 는 둘 다(와 로컬 인증) import 하지 않음. 공용 쪽이 한 앱에 묶이지 않게 합니다."""
 import ast
 from pathlib import Path
 
-SHARED = Path(__file__).parents[2] / "apps" / "rag_shared"
-FORBIDDEN = ("rag_api", "rag_api_local_auth")
+import pytest
+
+APPS = Path(__file__).parents[2] / "apps"
+SERVER = ("rag_api", "rag_api_local_auth")
+FORBIDDEN = {"rag_shared": (*SERVER, "rag_pipeline"), "rag_pipeline": SERVER, "rag_api": ("rag_pipeline",)}
 
 
-def test_shared_does_not_import_server_packages():
+@pytest.mark.parametrize("package", FORBIDDEN)
+def test_package_does_not_import_across_the_boundary(package):
     found = []
-    for f in sorted(SHARED.rglob("*.py")):
+    for f in sorted((APPS / package).rglob("*.py")):
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
                 [node.module or ""] if isinstance(node, ast.ImportFrom) else []
-            found += [f"{f.name}:{node.lineno} {n}" for n in names if n.split(".")[0] in FORBIDDEN]
-    assert SHARED.is_dir() and not found, found
+            found += [f"{f.name}:{node.lineno} {n}" for n in names if n.split(".")[0] in FORBIDDEN[package]]
+    assert (APPS / package).is_dir() and not found, found

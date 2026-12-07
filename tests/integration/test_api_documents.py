@@ -20,7 +20,7 @@ from datetime import date
 
 import asyncpg
 import pytest
-from conftest import fake_vec
+from integration_common import fake_vec
 from requester import headers, install
 
 from rag_api.documents.service import drain
