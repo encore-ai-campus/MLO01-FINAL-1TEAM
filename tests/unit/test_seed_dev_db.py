@@ -1,12 +1,14 @@
 """개발 DB 시드가 원문(raw_markdown)을 경계 계약 5.1 모양으로 넣는지(원문 보기가 개발 DB 에서 되게), v2.1 입력을 맞추는지. DB·임베딩 없이 함수만.
 문서 값은 모두 시험용 합성 값."""
+import asyncio
 import json
 
 import pytest
 import yaml
 
-from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, graph_edges, header_row, law_header, load_concept_terms,
-                         pair_versions, render_raw)
+import seed_dev_db
+from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, graph_edges, header_row, law_header,
+                         load_concept_terms, main, pair_versions, render_raw, reset_refusal)
 
 from rag_api.documents.service import header_allows, locate, split_header
 from rag_shared import tokenize
@@ -288,3 +290,72 @@ def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     assert load_concept_terms(concepts) == "v9"
     words, _, version = tokenize._loaded_key
     assert words == {"가나다라", "가나"} and version == "v9"
+
+
+# --- --reset 보호: DB 없이 판정만(실제 DB 에 --reset 을 돌리지 않음) ---
+@pytest.mark.parametrize("dsn", [
+    "postgresql://postgres@10.0.0.5:5432/rag_v21",             # 다른 서버
+    "postgresql://postgres@db.example.invalid/rag_v21",        # 이름으로 적은 다른 서버
+    "postgresql://postgres@127.0.0.1,10.0.0.5:5432/rag_v21",   # 여러 호스트 중 하나라도 밖
+    "postgresql:///rag_v21?host=10.0.0.5",                     # ?host= 로 준 다른 서버
+    "postgresql://postgres@127.0.0.1:5432/rag_dev",            # 서비스 DB 이름(infra/app/.env.example)
+    "postgresql://postgres@127.0.0.1:5432/rag",
+    "postgresql://postgres@127.0.0.1:5432/postgres",           # 시스템 DB
+    "postgresql://postgres@127.0.0.1:5432/template1",
+    "postgresql://postgres@127.0.0.1:5432/rag_v21_prod",       # 규칙 밖 이름
+    "postgresql://postgres@127.0.0.1:5432/myapp",
+    "postgresql://postgres@127.0.0.1:5432/",                   # 이름 없음
+    "postgresql://postgres@127.0.0.1:5432/rag%5Fdev",          # 인코딩한 이름(create_db 는 이 글자 그대로 지움)
+])
+def test_reset_refuses_remote_hosts_and_names_outside_the_dev_rule(dsn):
+    assert reset_refusal(dsn, env={})
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://postgres@127.0.0.1:5432/rag_v21", "postgresql://postgres@localhost/rag_v22",
+    "postgresql://postgres@[::1]:5432/rag_v22", "postgresql://postgres@127.0.0.2/rag_test_0a1b2c3d",
+    "postgresql:///rag_v21", "postgresql:///rag_v21?host=/tmp", "postgresql://%2Ftmp/rag_v21",  # 유닉스 소켓
+])
+def test_reset_allows_local_dev_and_test_databases(dsn):
+    assert reset_refusal(dsn, env={}) is None
+
+
+def test_reset_without_a_host_in_the_url_follows_pghost():
+    assert reset_refusal("postgresql:///rag_v21", env={"PGHOST": "10.0.0.5"})
+    assert reset_refusal("postgresql:///rag_v21", env={"PGHOST": "/var/run/postgresql"}) is None
+
+
+def test_refused_reset_stops_before_reading_inputs_or_connecting(monkeypatch):
+    calls = []
+
+    async def connect(*args, **kwargs):
+        calls.append(args)
+    monkeypatch.setattr(seed_dev_db.asyncpg, "connect", connect)
+    remote = seed_dev_db.Config(database_url="postgresql://postgres@10.0.0.5:5432/rag_dev")
+    monkeypatch.setattr(seed_dev_db.Config, "from_env", classmethod(lambda cls: remote))  # 시험을 돌리는 환경 변수와 상관없이
+    monkeypatch.delenv("RAG_DATA_DIR", raising=False)  # 입력을 읽으러 가면 KeyError
+    with pytest.raises(SystemExit) as e:
+        asyncio.run(main(True, False))
+    assert str(e.value.code).startswith("--reset 거부") and calls == []
+
+
+def test_existing_db_without_reset_still_stops_and_drops_nothing(monkeypatch):
+    class Admin:
+        sql = []
+
+        async def fetchval(self, query, *args):
+            return 1
+
+        async def execute(self, query):
+            self.sql.append(query)
+
+        async def close(self):
+            pass
+    admin = Admin()
+
+    async def connect(dsn):
+        return admin
+    monkeypatch.setattr(seed_dev_db.asyncpg, "connect", connect)
+    with pytest.raises(SystemExit, match="이미 있습니다"):
+        asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=False))
+    assert admin.sql == []

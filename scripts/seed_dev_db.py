@@ -15,7 +15,8 @@
   KURE-v3 토크나이저로 길이를 세고 EMBED_MAX_TOKENS 를 넘는 조각 수를 경고로 남깁니다(경계 계약 3.4).
 
 환경 변수
-- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다
+- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다.
+  --reset 은 이 기기(localhost·127.0.0.0/8·::1·유닉스 소켓)의 개발·시험 이름(rag_v<숫자>·rag_test_<16진수>) DB 만 지웁니다
 - RAG_INIT_SQL: init.sql 경로
 - RAG_DATA_DIR: `rag_ready_v2` 폴더
 - RAG_CONFLICTS: 충돌 쌍 파일(기본 RAG_DATA_DIR/../dictionary/conflicts.yaml)
@@ -26,18 +27,21 @@
 - EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
 사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset] [--check]
-  --reset: 같은 이름의 DB 를 지우고 다시 만듦. --check: 입력만 읽고 맞춰 본 뒤 끝냄(DB·임베딩 없음)
+  --reset: 같은 이름의 DB 를 지우고 다시 만듦. 주소·이름이 위 규칙 밖이거나 rag·rag_dev·postgres·template0·template1 이면
+  DB 에 붙기 전에 거부하고 멈춤. --check: 입력만 읽고 맞춰 본 뒤 끝냄(DB·임베딩 없음)
 """
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import asyncpg
 import yaml
@@ -273,6 +277,31 @@ class EmbedCache:
         return [self.vectors[k] for k in keys]
 
 
+RESET_NAME = re.compile(r"rag_v\d+|rag_test_[0-9a-f]+")  # 개발 DB(rag_v21·rag_v22, 시연 DEMO_DB)·통합 시험 DB(conftest) 이름
+PROTECTED_DBS = {"rag", "rag_dev", "postgres", "template0", "template1"}  # 서비스(infra/app/.env.example)·시스템 DB
+
+
+def reset_refusal(dsn: str, env=os.environ) -> str | None:
+    """--reset 으로 지워도 되는지: 이 기기의 DB 이고 이름이 개발·시험 규칙에 맞을 때만 None, 아니면 거부 이유.
+    주소는 DSN 의 호스트(여럿이면 모두)·`?host=`, 없으면 PGHOST, 그것도 없으면 유닉스 소켓(이 기기)."""
+    url = urlsplit(dsn)
+    hosts = [h for h in url.netloc.rpartition("@")[2].split(",") if h] + parse_qs(url.query).get("host", [])
+    for h in hosts or [h for h in env.get("PGHOST", "").split(",") if h]:
+        host = unquote(h[1:h.find("]")] if h.startswith("[") else h.split(":")[0]).lower()
+        try:
+            local = host.startswith("/") or host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            return f"DB 주소 {host} 가 이 기기가 아님"
+    name = url.path.lstrip("/")  # create_db 가 지우는 이름 그대로(디코딩 안 함)
+    if name in PROTECTED_DBS:
+        return f"DB {name} 는 서비스·시스템 DB"
+    if not RESET_NAME.fullmatch(name):
+        return f"DB {name!r} 가 개발·시험 이름(rag_v<숫자>·rag_test_<16진수>)이 아님"
+    return None
+
+
 async def create_db(dsn: str, reset: bool) -> None:
     url = urlsplit(dsn)
     name = url.path.lstrip("/")
@@ -361,6 +390,8 @@ SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM docum
 
 async def main(reset: bool, check_only: bool) -> None:
     cfg = Config.from_env()
+    if reset and (why := reset_refusal(cfg.database_url)):  # 입력·임베딩·DB 연결 전에 멈춤(지우는 것 없음)
+        sys.exit(f"--reset 거부: {why}")
     data = Path(os.environ["RAG_DATA_DIR"])
     t0 = time.monotonic()
     inp = Inputs(data, Path(os.environ["RAG_REFINED_ROOT"]),
