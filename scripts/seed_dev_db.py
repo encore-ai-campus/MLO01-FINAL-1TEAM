@@ -61,7 +61,15 @@ EMBED_TIMEOUT_S = 60  # 계약 3.4 파이프라인 시간 제한(서버 질의�
 
 
 def load_yaml(path: Path) -> list[dict]:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    """깨진 파일이면 파일 이름 · 줄 · 열만 담은 ValueError. PyYAML 오류 글에는 그 줄의 본문이 들어가므로 쓰지 않음."""
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        marks = [(label, m) for label, m in (("", getattr(e, "problem_mark", None)), ("시작 ", getattr(e, "context_mark", None))) if m]
+        where = ", ".join(f"{label}{m.line + 1}줄 {m.column + 1}열" for label, m in marks) or "위치 모름"
+        kind = type(e).__name__
+    # 블록 밖에서 던짐: 안에서 던지면 __context__ 에 원인 예외(본문 줄 포함)가 남음(rag_shared/embed_tokens.py 와 같은 까닭)
+    raise ValueError(f"{path.name}: YAML 을 읽을 수 없음({kind}, {where})")
 
 
 def load_jsonl(path: Path) -> list[dict]:

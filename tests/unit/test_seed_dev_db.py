@@ -2,6 +2,8 @@
 문서 값은 모두 시험용 합성 값."""
 import asyncio
 import json
+import re
+import traceback
 
 import pytest
 import yaml
@@ -297,6 +299,18 @@ def test_mismatch_messages_name_ids_not_source_text_or_header_values(tmp_path, e
     with pytest.raises(ValueError) as e:
         Inputs(*write_inputs(tmp_path, edit))
     assert hidden not in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["document_versions_v2.yaml", "chunks_v2.yaml"])
+def test_broken_yaml_names_file_and_line_without_its_text(tmp_path, capsys, name):
+    """본문이 든 파일이 깨지면 PyYAML 오류 글에 그 줄이 나옴: 파일 이름 · 줄 · 열만 내고, 원인 예외도 매달지 않음."""
+    data, refined, conflicts = write_inputs(tmp_path)
+    (data / name).write_text('- version_id: "v1"\n  raw_markdown: "합성 본문 SECRET-7F3A 첫 줄\n  둘째 줄\n', encoding="utf-8")
+    with pytest.raises(ValueError) as e:
+        Inputs(data, refined, conflicts)
+    shown = "".join(traceback.format_exception(e.value)) + "".join(capsys.readouterr())
+    assert "SECRET-7F3A" not in shown and e.value.__context__ is None
+    assert str(e.value).startswith(f"{name}: YAML 을 읽을 수 없음") and re.search(r"\d+줄 \d+열", str(e.value))
 
 
 def test_chunk_pointing_at_another_documents_version_names_the_chunk_and_both_docs(tmp_path):
