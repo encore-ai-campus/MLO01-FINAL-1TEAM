@@ -1,7 +1,7 @@
 """검색을 HTTP 로(검색 API 계획 4.2). 시드 계정을 요청자로 넣어(requester.py) 검색. 앱은 conftest 의 `api`(가짜 임베더)로 띄움.
 볼 수 있는 문서는 test_retrieve 의 표(시험 문서로 적은 열람 표)를 씀."""
 import pytest
-from conftest import FakeEmbedder
+from integration_common import FakeEmbedder
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
