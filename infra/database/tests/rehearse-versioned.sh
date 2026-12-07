@@ -94,8 +94,15 @@ SQL
     psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='SECOND' WHERE login_id IS NULL"
     if apply; then echo 'Normalized login collision was accepted'; exit 1; fi
     grep -El '^ERROR: +Existing login_id values collide' "$state"/backup-*/deploy.log
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='local@example.invalid', status='active' WHERE login_id='SECOND'"
+    if apply; then echo 'Email-shaped LOCAL login was accepted'; exit 1; fi
+    grep -El '^ERROR: +Existing LOCAL login_id values are not accepted' "$state"/backup-*/deploy.log
     test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='first' WHERE login_id='SECOND'"
+    psql_fixture -d "$db" <<'SQL'
+UPDATE public.user_account SET login_id='first' WHERE login_id='local@example.invalid';
+INSERT INTO public.user_account(user_id,login_id,name,auth_provider)
+VALUES ('00000000-0000-4000-8000-000000000023','ad@example.invalid','AD fixture','ad');
+SQL
 fi
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue

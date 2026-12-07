@@ -39,6 +39,10 @@ BEGIN
     IF EXISTS (SELECT FROM public.user_account WHERE login_id <> lower(btrim(login_id))) THEN
         RAISE EXCEPTION 'Existing login_id values require a reviewed mapping to canonical login IDs';
     END IF;
+    -- LOCAL HTTP login rejects identifiers containing @. AD identifiers may be UPNs.
+    IF EXISTS (SELECT FROM public.user_account WHERE auth_provider = 'local' AND position('@' in login_id) > 0) THEN
+        RAISE EXCEPTION 'Existing LOCAL login_id values are not accepted by the application';
+    END IF;
     IF NOT EXISTS (
         SELECT FROM pg_constraint
         WHERE conrelid='public.user_account'::regclass AND contype IN ('u','p')
