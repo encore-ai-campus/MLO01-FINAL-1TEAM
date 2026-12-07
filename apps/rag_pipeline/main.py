@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI):
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
-        rows = await pool.fetch("SELECT dept_code, is_active FROM departments")
+        rows = await pool.fetch("SELECT dept_code, is_active FROM department")
         app.state.cfg, app.state.active_pack = cfg, pack
         app.state.departments = {r["dept_code"]: r["is_active"] for r in rows}
         app.state.lookup_doc = ingestion.pg_lookup(pool)

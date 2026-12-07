@@ -98,7 +98,7 @@ class DiscoverHint:
 
 @dataclass(frozen=True)
 class GraphItem:
-    """문서 하나의 ontology_graph_meta. 모양은 그대로이고 세 가지만 다릅니다(4차 회신 3번):
+    """문서 하나의 협업 그래프(옛 ontology_graph_meta 모양, 원천은 knowledge_assertion). 4차 회신 3번대로
     볼 수 없는 문서를 가리키는 항목은 뺌, is_active 는 현행 포인터로 다시 채움, 항목마다 source_doc_id."""
     source_doc_id: str
     meta: dict

@@ -20,7 +20,7 @@ HR = user("ACTIVE", "HR")
 @asynccontextmanager
 async def ends(conn, doc_id: str, end: date):
     """그 문서 현행 판의 종료일을 `end` 로(시험 뒤 비움)."""
-    sql = "UPDATE document_versions v SET effective_to = $2 FROM documents d WHERE d.current_version_id = v.version_id AND d.doc_id = $1"
+    sql = "UPDATE document_version v SET effective_to = $2 FROM document d WHERE d.current_version_id = v.version_id AND d.doc_id = $1"
     await conn.execute(sql, doc_id, end)
     try:
         yield
