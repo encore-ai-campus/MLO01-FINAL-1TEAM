@@ -15,6 +15,7 @@ import asyncpg
 from fastapi import FastAPI
 
 from rag_api.adapters.rest.routes import router
+from rag_api.adapters.rest.ui import mount_ui
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
@@ -123,6 +124,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.include_router(router)
+    mount_ui(app)
     install_error_handlers(app, trace_id)
     return app
 
