@@ -149,7 +149,7 @@ def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
 
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [
-    ("IT-FIN-851", "## 재무 장\n" + "다" * 600, 128, None, None),
+    ("IT-FIN-855", "## 재무 장\n" + "다" * 600, 128, None, None),  # 851 은 판 목록 쪽 넘기기 시험이 씀
     ("IT-FIN-852", f"## {'나' * 1100}\n| 값 |\n|---|\n| {'다' * 4096} |", 1024, "DATA:EMBED_TOKEN_LIMIT", None),
     ("IT-FIN-853", "".join(f"## 장 {i}\n본문.\n" for i in range(1000)), 1024, "DATA:TOO_MANY_CHUNKS", None),
     ("IT-FIN-854", f"## {'나' * 1001}\n켰다가나{'다' * 6}", 1024, None, ["켰다", "가", "나다"] + ["다"] * 5),
