@@ -100,8 +100,8 @@ SQL
     test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
     psql_fixture -d "$db" <<'SQL'
 UPDATE public.user_account SET login_id='first' WHERE login_id='local@example.invalid';
-INSERT INTO public.user_account(user_id,login_id,name,auth_provider)
-VALUES ('00000000-0000-4000-8000-000000000023','ad@example.invalid','AD fixture','ad');
+INSERT INTO public.user_account(user_id,login_id,email,name,auth_provider)
+VALUES ('00000000-0000-4000-8000-000000000023','ad@example.invalid','ad@example.invalid','AD fixture','ad');
 SQL
 fi
 for migration in infra/database/migrations/v2.1/*.sql; do
