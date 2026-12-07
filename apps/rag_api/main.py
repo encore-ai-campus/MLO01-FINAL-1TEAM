@@ -24,6 +24,8 @@ from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
+from rag_api.shared.llm_options import origin
+from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -81,6 +83,23 @@ async def _refresh_ontology(pool, every_s: float) -> None:
                         extra={"event": "ontology.refresh_failed", "code": type(e).__name__})
 
 
+def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTransfer | None, pack: str) -> None:
+    """원격 LLM 인데 답변(qa) 전송을 허용할 길이 기동 때 이미 없으면 한 줄(S4-5b-1). 없으면 답변마다 qa.fallback 만 남음.
+    등급 · 필드는 요청마다 갈려 보지 않음. invalid 는 정책을 읽을 때 qa.transfer_policy_invalid 가 이미 남음(이벤트는 한 곳에 한 번).
+    값은 스킴 · 호스트 · 포트 · 공급자 · 정책 상태만: 주소에 자격 증명 · 쿼리 · 조각이 있으면 설정을 읽을 때 거부됨(origin)."""
+    if not cfg.llm_url or cfg.llm_is_local:
+        return
+    destination = origin(cfg.llm_url)
+    if policy.status == "loaded":
+        blocked = not any(rule.provider == cfg.llm_provider and rule.origin == destination and "qa" in rule.purposes
+                          and pack in rule.packs for rule in policy.rules)
+    else:
+        blocked = policy.status == "unconfigured" and additional is None
+    if blocked:
+        log.warning("원격 LLM 으로 답변을 보낼 허용이 없어 답변은 원문 발췌 대체 응답이 됨: %s://%s:%s provider=%s policy=%s",
+                    *destination, cfg.llm_provider, policy.status, extra={"event": "startup.llm_egress", "code": policy.status})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
@@ -110,6 +129,7 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
         app.state.engine = KnowledgeEngine(pool, embedder, cfg)
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
+        _warn_llm_egress(cfg, policy, app.state.llm_approval, pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
         refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),

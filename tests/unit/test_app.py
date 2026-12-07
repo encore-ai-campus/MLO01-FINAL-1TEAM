@@ -2,6 +2,7 @@
 인증은 이 앱에 없다: 요청자 정보의 기본은 비로그인이고 인증 모듈이 바꿔 끼웁니다(auth/context.py)."""
 import asyncio
 import dataclasses
+import json
 import logging
 import time
 import uuid
@@ -22,6 +23,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.main import create_app
 from rag_api.settings import departments
 from rag_api.shared.config import Config
+from rag_shared.logs import JsonFormatter
 
 NOW = datetime.now(UTC)
 
@@ -324,6 +326,43 @@ def test_official_key_is_checked_before_database_startup(startup):
     with pytest.raises(ValueError, match="LLM_API_KEY"):
         startup(LLM_PROVIDER="openai", LLM_MODEL="gpt-4.1-mini", LLM_BASE_URL=None)
     assert startup.pool_calls == []
+
+
+REMOTE_LLM = "http://10.0.0.5:11434/v1"  # 사내 다른 서버의 모델 서버: compatible 이어도 원격 전송
+
+
+def policy_text(**changes):
+    rule = {"provider": "compatible", "origin": "http://10.0.0.5:11434", "purposes": ["qa"], "packs": ["it_service"],
+            "grades": ["D"], "fields": ["question", "evidence", "titles", "departments"]}
+    return json.dumps({"rules": [rule | changes]})
+
+
+@pytest.mark.parametrize("url, policy, approver, warned", [
+    pytest.param("http://127.0.0.1:1/v1", None, None, None, id="local"),
+    pytest.param(REMOTE_LLM, None, None, "unconfigured", id="unconfigured"),
+    pytest.param(REMOTE_LLM, None, lambda transfer: False, None, id="unconfigured-other-approver"),
+    pytest.param(REMOTE_LLM, "{", None, None, id="invalid"),  # 읽을 때의 qa.transfer_policy_invalid 한 줄뿐
+    pytest.param(REMOTE_LLM, policy_text(), None, None, id="loaded-qa-rule"),
+    pytest.param(REMOTE_LLM, policy_text(grades=["A"]), None, None, id="loaded-qa-rule-other-grades"),  # 등급은 요청마다
+    pytest.param(REMOTE_LLM, policy_text(purposes=["evaluation"]), None, "loaded", id="loaded-evaluation-only"),  # 예시 정책처럼
+    pytest.param(REMOTE_LLM, policy_text(packs=["ecommerce"]), None, "loaded", id="loaded-other-pack"),
+    pytest.param(REMOTE_LLM, policy_text(origin="http://10.0.0.6:11434"), None, "loaded", id="loaded-other-origin"),
+])
+def test_startup_warns_once_when_remote_answers_cannot_be_sent(monkeypatch, tmp_path, caplog, url, policy, approver, warned):
+    run = startup_runner(monkeypatch, lambda: create_app(llm_approval=approver))
+    file = tmp_path / "policy.json"
+    if policy is not None:
+        file.write_text(policy)
+    with caplog.at_level(logging.WARNING):
+        run(LLM_BASE_URL=url, LLM_API_KEY="synthetic-llm-secret", LLM_TRANSFER_POLICY_FILE=None if policy is None else str(file))
+    events = [r.event for r in caplog.records if getattr(r, "event", "") in ("startup.llm_egress", "qa.transfer_policy_invalid")]
+    assert events == (["qa.transfer_policy_invalid"] if policy == "{" else ["startup.llm_egress"] if warned else [])
+    # 운영 로그 형식 그대로: 스킴 · 호스트 · 포트 · 공급자 · 정책 상태만(열쇠 · 정책 파일 경로 · 규칙 없음)
+    lines = [json.loads(JsonFormatter("rag_api").format(r)) for r in caplog.records if getattr(r, "event", "") == "startup.llm_egress"]
+    assert [{k: v for k, v in line.items() if k != "ts"} for line in lines] == ([{
+        "level": "warning", "app": "rag_api", "logger": "rag_api.main", "event": "startup.llm_egress", "code": warned,
+        "msg": f"원격 LLM 으로 답변을 보낼 허용이 없어 답변은 원문 발췌 대체 응답이 됨: http://10.0.0.5:11434 provider=compatible policy={warned}",
+    }] if warned else [])
 
 
 def test_app_starts_when_llm_warm_up_fails(startup, caplog):
