@@ -4,7 +4,7 @@ import json
 import socket
 
 import pytest
-from conftest import CURRENT_LAWS
+from integration_common import CURRENT_LAWS
 from fakes import FakeLLM
 from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)

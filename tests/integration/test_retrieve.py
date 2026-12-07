@@ -4,7 +4,7 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from conftest import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
