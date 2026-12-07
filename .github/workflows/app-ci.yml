@@ -9,10 +9,13 @@ on:
       - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
-      - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
@@ -22,10 +25,13 @@ on:
       - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
-      - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
   merge_group:
 
@@ -39,7 +45,7 @@ jobs:
     outputs:
       app_ci: ${{ steps.scope.outputs.app_ci }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -59,7 +65,7 @@ jobs:
     needs: scope
     if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Require a successful change classification
@@ -67,7 +73,10 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
         run: test "$SCOPE_RESULT" = success
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Build API image
         run: |
@@ -81,5 +90,19 @@ jobs:
       - name: Verify pull deployment safety
         run: python3 -m unittest discover -s infra/app/tests -v
 
-      - name: Rehearse with disposable PostgreSQL and RAG containers
-        run: bash infra/app/tests/rehearse-deploy.sh
+      - name: Rehearse the existing v1.12 consumer
+        run: bash infra/app/tests/rehearse-deploy.sh v1.12
+
+      - name: Rehearse the v2.2 release candidate
+        run: bash infra/app/tests/rehearse-deploy.sh v2.2
+
+      - name: Rehearse the pre-cutover v2.1 consumer
+        run: |
+          set -euo pipefail
+          legacy=$(mktemp -d)
+          trap 'rm -rf -- "$legacy"' EXIT
+          # Last pre-cutover dev with the reviewed APP deployment checks.
+          git archive 450414504efd09baf9ed044a90a2ef19a306a98e | tar -x -C "$legacy"
+          cd "$legacy"
+          docker build -f infra/app/Dockerfile -t rag-api:ci .
+          bash infra/app/tests/rehearse-deploy.sh v2.1

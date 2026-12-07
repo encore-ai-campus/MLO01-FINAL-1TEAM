@@ -7,7 +7,8 @@ import re
 import subprocess
 
 
-SCOPES = ("app_ci", "rag_ci", "app_image")
+SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci")
+APP_SCOPES = {"app_ci", "rag_ci", "app_image"}
 APP_INPUTS = {
     ".dockerignore",
     "requirements.txt",
@@ -28,11 +29,16 @@ def classify(paths):
     for path in paths:
         if path.lower().endswith((".md", ".rst", ".adoc")):
             continue
-        if path in APP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "apps/ui/")):
-            selected.update(SCOPES)
+        if path in APP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/")):
+            selected.update(APP_SCOPES)
+        if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
+            ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/adapters/rest/", "apps/rag_api/auth/",
+             "apps/rag_api/contracts/", "apps/rag_shared/", ".github/scripts/")
+        ) or path == "apps/rag_api/main.py":
+            selected.add("web_ci")
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))
-        if path.startswith(("infra/app/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
+        if path.startswith(("infra/app/", "infra/rehearsal/fixtures/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
             selected.add("app_ci")
         if path.startswith(("tests/", "scripts/", "apps/pipeline/", "apps/rag_pipeline/", ".github/scripts/")) or path in {
             "pytest.ini", ".github/workflows/rag-ci.yml",

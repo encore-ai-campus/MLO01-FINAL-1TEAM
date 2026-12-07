@@ -1,0 +1,86 @@
+{% extends "layout.html" %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+{% endblock %}
+{% block body %}
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="{{ request.url_for('ui-home') }}">
+      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
+      <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
+    </a>
+    {% if demo_enabled %}<a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>{% endif %}
+    {% if local_login_enabled %}
+      {% if authenticated %}
+        <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>
+      {% else %}
+        <a class="nav-link" href="{{ request.url_for('ui-login') }}">로그인</a>
+      {% endif %}
+    {% endif %}
+  </div>
+</header>
+<main class="wrap" id="content">
+  <section id="question-desk-home" aria-labelledby="desk-title">
+    <div class="desk-shell">
+      <div class="desk-content">
+        <section class="desk-hero" aria-labelledby="desk-title">
+        <div class="desk-intro">
+          <div class="desk-greeting">사내 업무 도우미</div>
+          <h1 id="desk-title"><span class="desk-title-line">업무 중에 궁금한 게</span> <span class="desk-title-line">생겼나요<span class="desk-title-accent">?</span></span></h1>
+          <p>사내 규정과 업무 절차를 물어보세요.<span class="desk-source-intro"><br class="desk-line-break"> 답변에 근거가 된 원문도 함께 보여드려요.</span></p>
+        </div>
+        <section class="desk-work" aria-label="사내 지식 검색과 질문">
+          <div class="desk-modes" role="group" aria-label="찾는 방법">
+            <button type="button" data-mode="ask" aria-pressed="{{ 'true' if fragment == 'partials/answer.html' else 'false' }}" aria-controls="desk-ask-panel"><svg class="desk-mode-icon" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#422A23" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M13 5H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h1v3l4-3h5a3 3 0 0 0 3-3v-2"/>
+  <path d="M8 13h5M18 2.75l1.05 3.2 3.2 1.05-3.2 1.05L18 11.25l-1.05-3.2L13.75 7l3.2-1.05L18 2.75Z"/>
+</svg> AI 질문</button>
+            <button type="button" data-mode="search" aria-pressed="{{ 'false' if fragment == 'partials/answer.html' else 'true' }}" aria-controls="desk-search-panel"><svg class="desk-mode-icon" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#422A23" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17 9V7l-4-4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5"/>
+  <path d="M13 3v4h4M8 10h4M8 14h2"/>
+  <circle cx="16" cy="15.5" r="3.5"/>
+  <path d="m18.5 18 2.5 2.5"/>
+</svg> 문서 검색</button>
+          </div>
+          <div id="desk-search-panel"{% if fragment == 'partials/answer.html' %} hidden{% endif %}>
+            <form class="desk-form" method="post" action="{{ request.url_for('ui-search') }}"
+                  hx-post="{{ request.url_for('ui-search') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-disabled-elt="find button">
+              <label for="desk-keyword">문서·용어 바로 찾기</label>
+              <div class="desk-field">
+                <input id="desk-keyword" name="query" maxlength="200" value="{{ query|default('') }}" placeholder="문서 제목 또는 업무 용어" required>
+                <button type="submit" class="desk-submit">검색 <svg class="desk-search-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m14.5 14.5 4 4"/></svg></button>
+              </div>
+              <label class="desk-filter">검색 부서
+                <select name="dept_filter">
+                  <option value="">열람 가능 전체</option>
+                  {% for code, name in departments.items() %}
+                  <option value="{{ code }}" {% if code in dept_filter|default([]) %}selected{% endif %}>{{ '내 부서 · ' if code == account_dept else '' }}{{ name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="desk-filter"><input type="checkbox" name="include_benchmark" value="true" {% if include_benchmark %}checked{% endif %}> 외부 사례 포함</label>
+            </form>
+          </div>
+          <div id="desk-ask-panel"{% if fragment != 'partials/answer.html' %} hidden{% endif %}>
+            <form class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
+                  hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-indicator="#qa-wait">
+              <label for="desk-question">무엇이 궁금하세요?</label>
+              <div class="desk-field">
+                <input id="desk-question" name="question" maxlength="500" placeholder="출장비 정산에 어떤 서류가 필요해요?" required>
+                <button type="submit" class="desk-submit">질문하기 <span aria-hidden="true">↗</span></button>
+              </div>
+              <p class="ui-wait" id="qa-wait" role="status">답변을 준비하고 있어요.</p>
+            </form>
+          </div>
+        </section>
+        </section>
+        <div class="desk-result stack ui-result" id="ui-result" aria-live="polite">{% if fragment != "live.html" %}{% include fragment %}{% endif %}</div>
+      </div>
+    </div>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+{% endblock %}
