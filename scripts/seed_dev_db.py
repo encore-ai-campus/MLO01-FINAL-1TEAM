@@ -284,15 +284,20 @@ class EmbedCache:
         return [self.vectors[k] for k in keys]
 
 
-RESET_NAME = re.compile(r"rag_v\d+|rag_test_[0-9a-f]+")  # 개발 DB(rag_v21·rag_v22, 시연 DEMO_DB)·통합 시험 DB(conftest) 이름
+RESET_NAME = re.compile(r"rag_v[0-9]+|rag_test_[0-9a-f]+")  # 개발 DB(rag_v21·rag_v22, 시연 DEMO_DB)·통합 시험 DB(conftest) 이름
 PROTECTED_DBS = {"rag", "rag_dev", "postgres", "template0", "template1"}  # 서비스(infra/app/.env.example)·시스템 DB
 
 
 def reset_refusal(dsn: str, env=os.environ) -> str | None:
     """--reset 으로 지워도 되는지: 이 기기의 DB 이고 이름이 개발·시험 규칙에 맞을 때만 None, 아니면 거부 이유.
-    주소는 DSN 의 호스트(여럿이면 모두)·`?host=`, 없으면 PGHOST, 그것도 없으면 유닉스 소켓(이 기기)."""
+    주소는 DSN 의 호스트(여럿이면 모두)·`?host=`, 없으면 PGHOST, 그것도 없으면 유닉스 소켓(이 기기).
+    asyncpg(0.32.0 connect_utils)와 같게 읽음: netloc 은 첫 @ 에서 자르고, `?service=` 는 서비스 파일의 host 로 붙어 주소를 알 수 없어 거부."""
     url = urlsplit(dsn)
-    hosts = [h for h in url.netloc.rpartition("@")[2].split(",") if h] + parse_qs(url.query).get("host", [])
+    query = parse_qs(url.query)
+    if "service" in query:
+        return "DSN 의 service 는 서비스 파일의 주소로 붙어 이 기기인지 알 수 없음"
+    hostspec = url.netloc.partition("@")[2] if "@" in url.netloc else url.netloc
+    hosts = [h for h in hostspec.split(",") if h] + query.get("host", [])
     for h in hosts or [h for h in env.get("PGHOST", "").split(",") if h]:
         host = unquote(h[1:h.find("]")] if h.startswith("[") else h.split(":")[0]).lower()
         try:

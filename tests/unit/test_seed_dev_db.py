@@ -330,6 +330,9 @@ def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     "postgresql://postgres@127.0.0.1:5432/myapp",
     "postgresql://postgres@127.0.0.1:5432/",                   # 이름 없음
     "postgresql://postgres@127.0.0.1:5432/rag%5Fdev",          # 인코딩한 이름(create_db 는 이 글자 그대로 지움)
+    "postgresql:///rag_v22?service=team",                      # 서비스 파일(~/.pg_service.conf)의 host 로 붙음
+    "postgresql://u@db.example.invalid,z@localhost/rag_v21",   # asyncpg 는 첫 @ 에서 잘라 원격에 먼저 붙음
+    "postgresql://postgres@127.0.0.1:5432/rag_v\u0662\u0661",  # ASCII 밖 숫자(아랍-인도 숫자 ٢١)
 ])
 def test_reset_refuses_remote_hosts_and_names_outside_the_dev_rule(dsn):
     assert reset_refusal(dsn, env={})
