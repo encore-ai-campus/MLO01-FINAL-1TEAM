@@ -14,11 +14,6 @@ document.addEventListener("htmx:afterSwap", event => {
 function showRequestError(event) {
   const target = document.querySelector("#ui-result");
   if (!target || event.detail.xhr?.getResponseHeader("X-Upmutok-Fragment") === "true") return;
-  const loginUrl = document.querySelector("#ui-session")?.dataset.login;
-  if (event.detail.xhr?.status === 401 && loginUrl) {
-    window.location.replace(loginUrl);
-    return;
-  }
   const notice = document.createElement("p");
   notice.className = "state-note";
   notice.setAttribute("role", "alert");
@@ -38,7 +33,7 @@ document.querySelector("#ui-logout")?.addEventListener("submit", async event => 
   button.disabled = true;
   try {
     const response = await fetch(event.currentTarget.action, {method: "POST"});
-    if (response.ok) location.assign("/ui");
+    if (response.ok || response.status === 401) location.assign("/login");
     else showRequestError({detail: {}});
   } catch {
     showRequestError({detail: {}});
@@ -96,43 +91,4 @@ if (qaForm) {
     scope.hidden = true;
     questionInput.focus();
   });
-}
-
-const session = document.querySelector("#ui-session");
-if (session) {
-  const accountName = document.querySelector("#ui-session-name");
-  const logout = document.querySelector("#ui-session-logout");
-  const roleLinks = session.querySelectorAll("[data-session-role]");
-  const notice = document.querySelector("#ui-session-notice");
-  const signIn = () => window.location.replace(session.dataset.login);
-
-  async function refreshSession() {
-    try {
-      const response = await fetch(session.dataset.me, {cache: "no-store"});
-      if (response.status === 401) return signIn();
-      if (!response.ok) throw new Error();
-      const account = await response.json();
-      accountName.textContent = account.name || account.dept_code || "";
-      accountName.hidden = !accountName.textContent;
-      for (const link of roleLinks) link.hidden = link.dataset.sessionRole !== account.role;
-      logout.hidden = false;
-      notice.textContent = "";
-    } catch {
-      notice.textContent = "로그인 상태를 확인하지 못했어요.";
-    }
-  }
-
-  logout.addEventListener("click", async () => {
-    logout.disabled = true;
-    notice.textContent = "";
-    try {
-      const response = await fetch(session.dataset.logout, {method: "POST"});
-      if (response.status === 204 || response.status === 401) return signIn();
-      throw new Error();
-    } catch {
-      notice.textContent = "로그아웃에 실패했어요. 다시 시도해 주세요.";
-      logout.disabled = false;
-    }
-  });
-  window.addEventListener("pageshow", refreshSession);
 }

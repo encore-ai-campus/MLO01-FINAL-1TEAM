@@ -1,6 +1,5 @@
 """LOCAL account provisioning. The DB role can execute only the reviewed operations."""
 import json
-from secrets import token_urlsafe
 from typing import Literal
 from uuid import UUID
 
@@ -61,16 +60,12 @@ async def execute(request, statement, *args):
 
 
 @router.post("", status_code=201)
-async def register(request: Request, response: Response):
-    actor = await staff(request, "dept_manager")
+async def register(request: Request):
+    await staff(request, "dept_manager")
     data = await payload(request, Registration)
     if not data.name.strip() or "\x00" in data.name:
         raise ApiError(400, "INVALID_INPUT", "이름을 확인해 주세요.")
-    secret = token_urlsafe(24)
-    result = await execute(request, "SELECT upmutok_accounts.register($1,$2,$3,$4,$5)",
-                           actor, data.identifier, data.name, secret, request.client.host)
-    response.headers["Cache-Control"] = "no-store"
-    return {**result, "initial_password": secret}
+    raise ApiError(409, "ACCOUNT_POLICY_PENDING", "최초 자격증명 및 계정 활성화 정책을 검토 중입니다.")
 
 
 @router.get("")
@@ -81,14 +76,9 @@ async def pending(request: Request, response: Response):
 
 
 @router.post("/{user_id}/approve")
-async def approve(user_id: UUID, request: Request, response: Response):
-    actor = await staff(request, "admin")
+async def approve(user_id: UUID, request: Request):
+    await staff(request, "admin")
     data = await payload(request, Approval)
     if "\x00" in data.dept_code:
         raise ApiError(400, "INVALID_INPUT", "부서를 확인해 주세요.")
-    result = await execute(request, "SELECT upmutok_accounts.approve($1,$2,$3,$4,$5)",
-                           actor, user_id, data.dept_code, data.role, request.client.host)
-    if result is None:
-        raise ApiError(409, "APPROVAL_NOT_AVAILABLE", "대기 계정과 활성 부서를 다시 확인해 주세요.")
-    response.headers["Cache-Control"] = "no-store"
-    return result
+    raise ApiError(409, "ACCOUNT_POLICY_PENDING", "최초 자격증명 및 계정 활성화 정책을 검토 중입니다.")

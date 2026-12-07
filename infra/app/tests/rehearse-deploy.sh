@@ -35,6 +35,7 @@ ENV
 if [[ "$contract" == v2.2 ]]; then
     cat >>"$work/.env" <<'ENV'
 AUTH_MODE=local
+AUTH_REQUIRED=true
 AUTH_PUBLIC_ORIGIN=https://app-ci.example.invalid
 AUTH_HMAC_KEY=disposable-local-auth-key-only-for-ci
 AUTH_DATABASE_URL=postgresql://rag_auth:auth-fixture@rag-cd-db:5432/rag_v21_teamdev

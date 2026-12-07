@@ -12,6 +12,12 @@
     {% if demo_enabled %}<a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>{% endif %}
     {% if local_login_enabled %}
       {% if authenticated %}
+        {% if account and account.name %}<span id="ui-session-name">{{ account.name }}</span>{% endif %}
+        {% if account and account.role == "dept_manager" %}
+          <a class="nav-link" href="{{ request.url_for('ui-team-registration') }}">1차 등록</a>
+        {% elif account and account.role == "admin" %}
+          <a class="nav-link" href="{{ request.url_for('ui-admin-approval') }}">2차 승인</a>
+        {% endif %}
         <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>
       {% else %}
         <a class="nav-link" href="{{ request.url_for('ui-login') }}">로그인</a>
@@ -62,13 +68,18 @@
             </form>
           </div>
           <div id="desk-ask-panel"{% if fragment != 'partials/answer.html' %} hidden{% endif %}>
-            <form class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
+            <form id="desk-qa-form" class="desk-form" method="post" action="{{ request.url_for('ui-qa') }}"
                   hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result" hx-sync="#ui-result:replace" hx-indicator="#qa-wait">
               <label for="desk-question">무엇이 궁금하세요?</label>
               <div class="desk-field">
                 <input id="desk-question" name="question" maxlength="500" placeholder="출장비 정산에 어떤 서류가 필요해요?" required>
                 <button type="submit" class="desk-submit">질문하기 <span aria-hidden="true">↗</span></button>
               </div>
+              <input type="hidden" name="doc_ids" value="">
+              <p class="small" id="desk-qa-scope" hidden>
+                <span id="desk-qa-scope-title"></span>
+                <button type="button" class="btn" id="desk-qa-scope-clear">선택 해제</button>
+              </p>
               <p class="ui-wait" id="qa-wait" role="status">답변을 준비하고 있어요.</p>
             </form>
           </div>

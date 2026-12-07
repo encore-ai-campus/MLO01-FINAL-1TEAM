@@ -13,6 +13,11 @@ from rag_shared.auth_context import get_auth_context
 
 def install(app: FastAPI) -> None:
     mode = os.environ.get("AUTH_MODE")
+    required = os.environ.get("AUTH_REQUIRED", "false")
+    if required not in ("true", "false"):
+        raise RuntimeError("AUTH_REQUIRED must be true or false")
+    if required == "true" and mode != "local":
+        raise RuntimeError("AUTH_REQUIRED=true requires AUTH_MODE=local")
     settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL", "AUTH_ACCOUNT_DATABASE_URL")
     if mode in (None, "disabled"):
         if any(os.environ.get(name) for name in settings):

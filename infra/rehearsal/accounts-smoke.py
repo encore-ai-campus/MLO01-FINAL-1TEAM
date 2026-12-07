@@ -27,27 +27,21 @@ def main():
         assert admin.post(path, json=registration).status_code == 403
         assert manager.post(path, json=registration, headers={"Origin":"https://wrong.invalid"}).status_code == 403
         signup = manager.post(path, json=registration)
-        assert signup.status_code == 201, signup.status_code
-        assert signup.headers["Cache-Control"] == "no-store"
-        record = signup.json()
-        secret = record["initial_password"]
-        assert record["status"] == "pending" and record["requested_dept_code"] == "HR"
-        assert manager.post(path, json=registration).status_code == 409
-        assert login(applicant, identifier, secret).status_code == 403
+        assert signup.status_code == 409, signup.status_code
+        assert signup.json()["error"]["code"] == "ACCOUNT_POLICY_PENDING"
+        assert "initial_password" not in signup.json()
         assert manager.get(path).status_code == 403
         queue = admin.get(path).json()["applications"]
-        assert any(item["user_id"] == record["user_id"] for item in queue)
+        assert all(item["login_id"] != identifier for item in queue)
         assert all("initial_password" not in item and "password_hash" not in item for item in queue)
-        approval = f"{path}/{record['user_id']}/approve"
+        approval = f"{path}/{uuid4()}/approve"
         grant = {"role": "employee", "dept_code": "HR"}
         assert manager.post(approval, json=grant).status_code == 403
         assert admin.post(approval, json={**grant, "role": "admin"}).status_code == 400
-        assert admin.post(approval, json=grant).status_code == 200
-        assert admin.post(approval, json=grant).status_code == 409
-        assert login(applicant, identifier, secret).status_code == 200
-        assert applicant.post("/ui/qa", data={"question": "Fixture"}).status_code == 200
-        assert applicant.get("/ui/documents/P2-PRIVATE").status_code == 200
-    print("PASS: signup, pending, approval, duplicate/invalid-role/CSRF denial, login, QA and document ACL")
+        approval_result = admin.post(approval, json=grant)
+        assert approval_result.status_code == 409
+        assert approval_result.json()["error"]["code"] == "ACCOUNT_POLICY_PENDING"
+    print("PASS: role and CSRF denial, pending queue, signup and approval policy gate")
 
 
 if __name__ == "__main__":
