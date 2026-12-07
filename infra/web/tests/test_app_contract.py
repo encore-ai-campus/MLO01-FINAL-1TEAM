@@ -91,7 +91,7 @@ class AppContractTests(TestCase):
                     headers = {"Origin": web_origin, "HX-Request": "true", "X-Role": "ADMIN"}
                     home = client.get("/ui")
                     self.assertEqual(home.status_code, 200)
-                    self.assertIn("인사팀", home.text)
+                    self.assertIn("공개 도움말 검색어", home.text)
                     rendered = client.post("/ui/search", data={"query": "출장"}, headers=headers)
                     self.assertEqual(rendered.status_code, 200)
                     self.assertIn("일부 검색 기능에 제한", rendered.text)

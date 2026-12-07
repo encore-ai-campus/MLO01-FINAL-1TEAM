@@ -35,9 +35,9 @@
         <div class="row login-actions"><button class="btn btn-primary btn-wide" type="submit">로그인</button></div>
       </form>
       <p id="notice" class="notice" role="status"></p>
+      <a class="btn btn-wide login-guest" href="{{ request.url_for('ui-home') }}">비회원으로 보기</a>
       <nav class="login-links" aria-label="계정 메뉴">
         <button class="login-link" id="mode" type="button">신청 상태 확인</button>
-        <a class="login-link" href="{{ request.url_for('ui-home') }}">비회원으로 보기</a>
       </nav>
     </section>
   </main>

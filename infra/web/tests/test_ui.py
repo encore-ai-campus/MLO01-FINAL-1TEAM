@@ -28,8 +28,10 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
-            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
-            self.assertIn("인사팀", home.text)
+            self.assertIn("업무톡 도움말", home.text)
+            self.assertIn("공개 도움말 검색어", home.text)
+            self.assertIn("주제별 도움말", home.text)
+            self.assertNotIn('id="desk-ask-panel"', home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
             self.assertIn('id="application-verification" method="post"', demo)
@@ -40,6 +42,33 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
             self.assertEqual(client.get("/ui/demo").status_code, 404)
             self.assertNotIn("화면 시연", client.get("/ui").text)
+
+    def test_erp_landing_routes_by_role_and_protects_onboarding(self):
+        roles = {"new": "NEW_HIRE", "employee": "EMPLOYEE", "admin": "ADMIN", "lead": "DEPT_MANAGER"}
+
+        def handle(request):
+            role = roles.get(request.headers.get("Cookie", "").partition("=")[2])
+            return httpx.Response(200, json={
+                **CONTEXT, "authenticated": bool(role), "role": role, "account_dept": "HR" if role else None,
+                "ojt_questions": ["첫날 준비물은 무엇인가요?"] if role == "NEW_HIRE" else [],
+            })
+
+        with self.open_ui(handle) as client:
+            for session, destination in (("new", "/ui/onboarding"), ("employee", "/ui"),
+                                         ("admin", "/ui/console"), ("lead", "/ui/console")):
+                with self.subTest(session=session):
+                    headers = {"Cookie": f"{SESSION_COOKIE}={session}"}
+                    landing = client.get("/ui/start", headers=headers, follow_redirects=False)
+                    self.assertEqual(landing.headers["Location"], destination)
+            new_hire = client.get("/ui/onboarding", headers={"Cookie": f"{SESSION_COOKIE}=new"})
+            self.assertIn("첫날 준비물은 무엇인가요?", new_hire.text)
+            self.assertIn('hx-post="https://testserver/ui/qa"', new_hire.text)
+            employee = {"Cookie": f"{SESSION_COOKIE}=employee"}
+            self.assertEqual(client.get("/ui/onboarding", headers=employee).status_code, 403)
+            main = client.get("/ui", headers=employee)
+            self.assertIn('class="erp-sidebar"', main.text)
+            self.assertIn('<div id="desk-ask-panel" hidden>', main.text)
+            self.assertNotIn("주제별 도움말", main.text)
 
     def test_local_login_page_is_rendered_only_by_enabled_web(self):
         handle = lambda request: httpx.Response(200, json=CONTEXT)

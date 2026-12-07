@@ -25,7 +25,8 @@ def render(request, name, data=None, status_code=200):
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
     context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled,
-               "local_login_enabled": request.app.state.local_login_enabled, **(data or {})}
+               "local_login_enabled": request.app.state.local_login_enabled,
+               "ingestion_enabled": request.app.state.ingestion_enabled, **(data or {})}
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
@@ -129,6 +130,26 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def home(request: Request):
         return render(request, "live.html", await page_context(request))
 
+    @app.get("/ui/start", name="ui-start")
+    async def start(request: Request):
+        context = await page_context(request)
+        destination = "ui-home"
+        if context.get("authenticated"):
+            role = context.get("role")
+            if role == "NEW_HIRE":
+                destination = "ui-onboarding"
+            elif role in ("ADMIN", "DEPT_MANAGER"):
+                destination = "ui-console"
+        return RedirectResponse(request.url_for(destination).path, status_code=303,
+                                headers={"Cache-Control": "no-store"})
+
+    @app.get("/ui/onboarding", name="ui-onboarding")
+    async def onboarding(request: Request):
+        context = await page_context(request)
+        if not context.get("authenticated") or context.get("role") != "NEW_HIRE":
+            raise ApiFailure(403, "FORBIDDEN", "신입 계정으로 로그인해 주세요.")
+        return render(request, "onboarding.html", context)
+
     @app.get("/login", name="ui-login")
     async def login(request: Request):
         if not app.state.local_login_enabled:
@@ -149,9 +170,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         if role not in ("admin", "dept_manager"):
             raise ApiFailure(403, "FORBIDDEN", "부서장 또는 전사관리자 계정으로 로그인해 주세요.")
         context = await page_context(request)
-        return render(request, "console.html", {
-            **context, "console_role": role, "ingestion_enabled": app.state.ingestion_enabled,
-        })
+        return render(request, "console.html", {**context, "console_role": role})
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):

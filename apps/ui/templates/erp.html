@@ -1,0 +1,57 @@
+{% extends "layout.html" %}
+{% set role_labels = {'ADMIN': '전사관리자', 'DEPT_MANAGER': '부서장', 'EMPLOYEE': '일반직원', 'NEW_HIRE': '신입'} %}
+{% set staff = authenticated|default(false) %}
+{% set elevated = role in ('ADMIN', 'DEPT_MANAGER') %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/erp.css') }}">
+{% endblock %}
+{% block body %}
+<header class="masthead erp-masthead">
+  <div class="wrap">
+    <a class="brand" href="{{ request.url_for('ui-start' if staff else 'ui-home') }}">
+      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
+      <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
+    </a>
+    <div class="row erp-session">
+      {% if demo_enabled %}<a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>{% endif %}
+      {% if staff %}
+        {% if account_dept in departments %}<span class="badge">{{ departments[account_dept] }}</span>{% endif %}
+        {% if local_login_enabled %}
+          <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="btn" type="submit">로그아웃</button></form>
+        {% endif %}
+      {% elif local_login_enabled %}<a class="btn" href="{{ request.url_for('ui-login') }}">로그인</a>{% endif %}
+    </div>
+  </div>
+</header>
+<div class="erp-layout{% if staff %} erp-layout-staff{% endif %}">
+  {% if staff %}
+    <aside class="erp-sidebar">
+      <nav aria-label="업무 메뉴">
+        <p>{{ role_labels.get(role, '직원') }}</p>
+        <div class="erp-nav">
+          {% if elevated and local_login_enabled %}
+            <a href="{{ request.url_for('ui-console') }}"{% if erp_page == 'console' %} aria-current="page"{% endif %}>현황</a>
+          {% endif %}
+          {% if role == 'NEW_HIRE' %}
+            <a href="{{ request.url_for('ui-onboarding') }}"{% if erp_page == 'onboarding' %} aria-current="page"{% endif %}>입사 안내</a>
+          {% endif %}
+          <a href="{{ request.url_for('ui-home') }}"{% if erp_page == 'work' %} aria-current="page"{% endif %}>업무 찾기</a>
+          {% if elevated and local_login_enabled %}
+            <a href="{{ request.url_for('ui-console') }}#accounts">{{ '계정·권한' if role == 'ADMIN' else '팀원 가입 등록' }}</a>
+            {% if ingestion_enabled %}<a href="{{ request.url_for('ui-console') }}#document-ingestion">문서 적재</a>{% endif %}
+          {% endif %}
+        </div>
+      </nav>
+    </aside>
+  {% endif %}
+  <main class="erp-content{% if not staff %} erp-public{% endif %}" id="content">
+    {% block workspace %}{% endblock %}
+  </main>
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+{% block page_scripts %}{% endblock %}
+{% endblock %}

@@ -72,8 +72,13 @@ const pendingAccounts = document.querySelector("#pending-accounts");
 if (pendingAccounts) {
   const reload = document.querySelector("#reload-accounts");
   const template = document.querySelector("#approval-form");
+  const pendingCount = document.querySelector("#pending-account-count");
   const emptyText = "승인 대기 중인 계정이 없습니다.";
   let approvalsInProgress = 0;
+
+  function refreshCount() {
+    pendingCount.textContent = `${pendingAccounts.childElementCount}건`;
+  }
 
   function applicationCard(account) {
     const card = template.content.firstElementChild.cloneNode(true);
@@ -87,6 +92,7 @@ if (pendingAccounts) {
       try {
         await accountRequest(`${applicationsPath}/${encodeURIComponent(account.user_id)}/approve`, data);
         card.remove();
+        refreshCount();
         accountStatus.textContent = pendingAccounts.childElementCount ? "계정을 승인했습니다."
           : "계정을 승인했습니다. " + emptyText;
       } finally {
@@ -100,11 +106,13 @@ if (pendingAccounts) {
   async function loadApplications() {
     reload.disabled = true;
     pendingAccounts.replaceChildren();
+    pendingCount.textContent = "—";
     accountStatus.textContent = "승인 대기 목록을 불러오는 중입니다.";
     try {
       const result = await accountRequest(applicationsPath);
       if (!Array.isArray(result.applications)) throw new Error("승인 대기 목록을 확인할 수 없습니다.");
       pendingAccounts.replaceChildren(...result.applications.map(applicationCard));
+      refreshCount();
       accountStatus.textContent = result.applications.length ? "" : emptyText;
     } catch (error) {
       accountStatus.textContent = error.message;

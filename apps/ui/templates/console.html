@@ -1,21 +1,24 @@
-{% extends "layout.html" %}
-{% block body %}
-<header class="masthead">
-  <div class="wrap">
-    <a class="brand" href="{{ request.url_for('ui-home') }}">
-      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
-      <span>업무톡</span>
-    </a>
-    <div class="row">
-      <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무 찾기</a>
-      <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>
-    </div>
-  </div>
+{% extends "erp.html" %}
+{% set erp_page = "console" %}
+{% block workspace %}
+<header class="erp-page-header">
+  <h1>현황</h1>
+  <p>{{ '전체 부서 · 전사관리자' if console_role == 'admin' else departments.get(account_dept, '') ~ ' · 부서장' }}</p>
 </header>
-<main class="wrap stack console">
-  <h1>{{ '관리자 콘솔' if console_role == 'admin' else '부서 관리' }}</h1>
+<div class="stack erp-console">
   <div id="ui-result"></div>
-  <section class="card stack" aria-labelledby="accounts-heading">
+  <div class="erp-metrics" aria-label="관리 업무 바로가기">
+    {% if console_role == 'admin' %}
+      <a class="erp-metric" href="#accounts"><span>가입 승인 대기</span><strong id="pending-account-count">—</strong></a>
+    {% else %}
+      <a class="erp-metric" href="#accounts"><span>계정 관리</span><strong>팀원 가입 등록</strong></a>
+    {% endif %}
+    {% if ingestion_enabled %}
+      <a class="erp-metric" href="#document-ingestion"><span>문서 적재</span><strong>업로드 및 상태 확인</strong></a>
+    {% endif %}
+  </div>
+  <div class="erp-console-grid">
+  <section class="card stack" id="accounts" aria-labelledby="accounts-heading">
     {% if console_role == 'dept_manager' %}
       <h2 id="accounts-heading">팀원 가입 등록</h2>
       <form class="form" id="team-registration" method="post">
@@ -56,7 +59,7 @@
     <p id="account-status" role="status"></p>
   </section>
   {% if ingestion_enabled %}
-    <section class="card stack" aria-labelledby="upload-heading">
+    <section class="card stack" id="document-ingestion" aria-labelledby="upload-heading">
       <h2 id="upload-heading">문서 적재</h2>
       <form class="form" id="ingestion-upload" method="post" enctype="multipart/form-data">
         <label>업로드 유형
@@ -77,10 +80,10 @@
       </div>
     </section>
   {% endif %}
-</main>
+  </div>
+</div>
 {% endblock %}
-{% block scripts %}
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+{% block page_scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/console.js') }}"></script>
 {% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js') }}"></script>{% endif %}
 {% endblock %}

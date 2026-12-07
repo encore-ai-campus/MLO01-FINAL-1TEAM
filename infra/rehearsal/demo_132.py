@@ -19,7 +19,7 @@ from rag_api.contracts.common import trace_id
 from rag_shared.errors import ApiError, install_error_handlers
 from ui.main import create_app
 
-PORT = 8132
+PORT = 8142
 ORIGIN = f"http://localhost:{PORT}"
 TEST_PASSWORD = "Upmutok132!"
 DEPARTMENTS = {"HR": "인사팀", "IT": "IT팀"}
@@ -119,6 +119,18 @@ async def upstream(request):
                 "doc_type": doc_type, "dept_name": "인사팀", "effective_from": "2026-12-01"}
 
     public = sample("PUBLIC-132", "공개 입사 안내", "입사 첫날에는 안내 데스크에서 방문 등록을 해 주세요.", "ojt_guide")
+    project = sample("PUBLIC-PROJECT-132", "업무톡 프로젝트 소개",
+                     "업무톡에서 사내 규정과 업무 절차를 찾고 답변의 근거 문서를 확인할 수 있어요.", "ojt_guide")
+    qa_guide = sample("PUBLIC-QA-132", "오류 제보 방법",
+                      "수행한 동작, 발생한 문제, 기대 결과를 정리해 담당자에게 알려주세요.", "ojt_guide")
+    login_guide = sample("PUBLIC-LOGIN-132", "로그인 문제 해결",
+                         "관리자가 발급한 사내 계정을 사용하고, 로그인 문제가 있으면 계정 담당자에게 문의해 주세요.", "ojt_guide")
+    public_topics = [
+        (public, ("공개", "입사", "출근")),
+        (project, ("프로젝트", "서비스")),
+        (qa_guide, ("qa", "오류", "제보")),
+        (login_guide, ("계정", "로그인", "비밀번호")),
+    ]
     staff = sample("IT-HR-132", "출장비 정산 안내", "출장비 정산 요청에 영수증을 첨부해 주세요.")
     onboarding = sample("OJT-HR-132", "입사 첫날 OJT 안내",
                         "발급받은 계정으로 그룹웨어에 로그인하고 사내 메신저에서 부서 채널에 참여합니다.", "ojt_guide")
@@ -126,11 +138,9 @@ async def upstream(request):
     notice = {"kind": "discoverable", "title": "해외출장 경비 정산 세칙", "dept_owner": "IT", "dept_name": "IT팀",
               "text": "원문 열람이 필요하면 소관 부서에 업무협조전을 제출해 주세요."}
     if path == "/api/v1/search/documents":
-        query = json.loads(request.content)["query"]
+        query = json.loads(request.content)["query"].casefold()
         fallback = "키워드" in query
-        results = []
-        if "입사" in query or "공개" in query:
-            results.append(public)
+        results = [item for item, keywords in public_topics if any(keyword in query for keyword in keywords)]
         if account and "해외출장" not in query and ("출장" in query or fallback):
             results.append(staff)
         hits = [{**item, "snippets": [{"text": item["text"], "chunk_id": "c1", "section_path": "안내"}]} for item in results]
@@ -154,7 +164,9 @@ async def upstream(request):
             "evidence": [{**doc, "chunk_id": "c1", "clause_label": "안내", "source_tier": 1}],
         })
     if path.startswith("/api/v1/documents/"):
-        visible = (public, staff, onboarding, leave) if account else (public,)
+        visible = [item for item, _ in public_topics]
+        if account:
+            visible.extend((staff, onboarding, leave))
         doc = next((item for item in visible if path.endswith("/" + item["doc_id"])), None)
         if doc:
             return httpx.Response(200, json={
