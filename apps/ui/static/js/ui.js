@@ -56,3 +56,10 @@ for (const button of modes) {
 if (modes.length) {
   selectDeskMode(modes.find(button => button.getAttribute("aria-pressed") === "true"));
 }
+
+for (const form of document.querySelectorAll(".desk-ojt-form")) {
+  form.addEventListener("submit", () => {
+    selectDeskMode(modes.find(button => button.dataset.mode === "ask"));
+    document.querySelector("#desk-question").value = form.elements.question.value;
+  });
+}

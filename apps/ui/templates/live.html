@@ -75,6 +75,21 @@
               <p class="ui-wait" id="qa-wait" role="status">답변을 준비하고 있어요.</p>
             </form>
           </div>
+          {% if role == 'NEW_HIRE' and ojt_questions %}
+            <section class="desk-suggestions" aria-labelledby="desk-ojt-heading">
+              <p id="desk-ojt-heading">신입 OJT 추천 질문</p>
+              <div>
+                {% for question in ojt_questions %}
+                  <form class="desk-ojt-form" method="post" action="{{ request.url_for('ui-qa') }}"
+                        hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result"
+                        hx-sync="#ui-result:replace" hx-disabled-elt="find button" hx-indicator="#qa-wait">
+                    <input type="hidden" name="question" value="{{ question }}">
+                    <button type="submit">{{ question }}</button>
+                  </form>
+                {% endfor %}
+              </div>
+            </section>
+          {% endif %}
         </section>
         </section>
         <div class="desk-result stack ui-result" id="ui-result" aria-live="polite">{% if fragment != "live.html" %}{% include fragment %}{% endif %}</div>

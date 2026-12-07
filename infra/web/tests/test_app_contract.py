@@ -1,11 +1,13 @@
 """Run the WEB and APP entry points over independent loopback listeners."""
 from contextlib import contextmanager
+from datetime import UTC, datetime
 import socket
 from threading import Thread
 import time
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
+from fastapi import Request
 from fastapi.testclient import TestClient
 import httpx
 import uvicorn
@@ -13,6 +15,8 @@ import uvicorn
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app as create_api
+from rag_api.settings.departments import QADepartments
+from rag_shared.auth_context import AuthContext, get_auth_context
 from ui.main import create_app as create_web
 
 
@@ -39,6 +43,27 @@ def listen(app_factory, *, lifespan):
 
 
 class AppContractTests(TestCase):
+    def test_ojt_questions_are_scoped_to_the_signed_in_new_hires_department(self):
+        api = create_api()
+        api.state.departments = {"HR": "인사팀", "IT": "IT팀"}
+        api.state.qa_departments = QADepartments({}, {"HR": ["첫날 무슨 일을 하나요?"], "IT": ["IT 부서 질문"]})
+        roles = {"new": "NEW_HIRE", "staff": "EMPLOYEE"}
+
+        async def identity(request: Request):
+            role = roles.get(request.headers.get("x-fixture-user"))
+            if role is None:
+                return AuthContext(principal_type="anonymous", active_pack="fixture", snapshot_at=datetime.now(UTC))
+            return AuthContext(principal_type="user", status="ACTIVE", role=role, dept_code="HR",
+                               active_pack="fixture", snapshot_at=datetime.now(UTC))
+
+        api.dependency_overrides[get_auth_context] = identity
+        client = TestClient(api)
+        self.addCleanup(client.close)
+        for username, questions in (("new", ["첫날 무슨 일을 하나요?"]), ("staff", []), ("guest", [])):
+            response = client.get("/api/v1/ui/context", headers={"x-fixture-user": username})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["ojt_questions"], questions)
+
     def test_public_search_document_policy_and_qa_approval(self):
         api = create_api()
         api.state.active_pack = "fixture"
