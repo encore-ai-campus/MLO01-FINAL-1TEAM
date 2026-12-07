@@ -44,13 +44,22 @@ def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back(tmp_path)
     meta, rest = split_header(raw)
     assert rest == body  # 뷰어가 머리말을 떼면 정제 본문 그대로
     assert list(meta) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-                          "allowed_depts", "effective_from", "source_org", "source_url", "classification_method", "confidence_score",
-                          "review_reason"]  # 5.1 의 15키·순서
+                          "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
+                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id"]  # 5.1 의 19키·순서
+    assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == ("B", [], [], None)  # 부서 둘 → B
     assert meta["title"] == "시험 규정: 작성 및 정산" and meta["allowed_depts"] == ["FIN", "HR"] and meta["effective_from"] == "2026-12-01"
     assert meta["source_org"] is None and meta["source_url"] is None and meta["review_reason"] is None
     assert len(raw) - len(rest) > 250  # 판 목록이 본문 앞부분만 읽어도 머리말이 닫히는 길이대
     # 이전 판 열람 판정이 이 머리말로 되는지
     assert header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "FIN"]) and not header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "LGL"])
+
+
+def test_render_raw_writes_level_and_rule_edge_keys_from_the_row():
+    row = {**ROW, "allowed_depts": ["ALL_EMP"], "step_prev": ["T-DOC-007"], "step_next": ["T-DOC-009"], "required_form_id": "T-FORM-1"}
+    meta = split_header(render_raw(row, "본문"))[0]
+    assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == (
+        "C", ["T-DOC-007"], ["T-DOC-009"], "T-FORM-1")
+    assert split_header(render_raw({**row, "security_level": "A"}, "본문"))[0]["security_level"] == "A"  # 머리말 값이 앞섬
 
 
 def test_render_raw_is_valid_yaml_for_awkward_values():

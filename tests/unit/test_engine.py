@@ -233,8 +233,8 @@ def test_retrieve_hybrid(monkeypatch):
 
 
 @pytest.mark.parametrize("embedder, config, msg", [
-    (Embedder(fail=RuntimeError("down")), cfg(), "RuntimeError: down"),
-    (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError: EMBED_TIMEOUT_S 0.05초 초과"),
+    (Embedder(fail=RuntimeError("down")), cfg(), "RuntimeError"),
+    (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError"),
     (Embedder(), cfg(vector_channel_enabled=False), None),
 ])
 def test_retrieve_is_fallback(monkeypatch, caplog, embedder, config, msg):
@@ -245,7 +245,8 @@ def test_retrieve_is_fallback(monkeypatch, caplog, embedder, config, msg):
     if not config.vector_channel_enabled:
         assert embedder.texts == []
     assert all(r.exc_info is None for r in caplog.records)  # 요청마다 traceback 을 남기지 않음
-    assert [r.getMessage() for r in caplog.records] == ([f"임베딩 실패, 키워드 채널만 씀: {msg}"] if msg else [])
+    assert [(r.getMessage(), r.code) for r in caplog.records] == ([(f"임베딩 실패, 키워드 채널만 씀: {msg}", msg)] if msg else [])
+    assert "down" not in "".join(r.getMessage() for r in caplog.records)  # 예외 글은 로그에 없음
 
 
 def test_vector_top1_cosine_kept_outside_results(monkeypatch):

@@ -1,4 +1,8 @@
-"""통합 적재 API(약속서 03E v0.1, 재설계 v0.6 2.1): 권한 → 입력 검사 → 원본 저장 → 접수 기록 → `202`, 진행 상태.
+"""통합 적재 API(약속서 03E v0.2, 재설계 v0.6 2.1, 14·15·16차 회신, pipeline.md §3): 권한 → 입력 검사 → 작업 예약 → 원본 저장 →
+접수 확정 → `202`, 진행 상태.
+
+v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고, S3 에 저장한 뒤 한 트랜잭션에 접수 기록 `document_intake` +
+작업 `pending` + 감사 `doc_upload`(DB 계정 `rag_pipeline`). S3 저장이 실패하면 작업 결과 `abandoned` + 작업 행 지움 + `503`.
 
 반영(정제·마스킹·청크 분할·임베딩·게시)은 문서 처리 작업이 뒤에서 합니다. 여기서는 받기만 합니다.
 """
@@ -6,19 +10,22 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Any
-from urllib.parse import quote
 
+import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import UploadFile
 
+from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
+from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.processing import read_source
@@ -32,11 +39,30 @@ UPLOADERS = ("ADMIN", "DEPT_MANAGER")  # 11차 회신 3번
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to")
-PREFIX = {"standard_template": "standard/", "benchmark_reference": "benchmark/"}  # 원천 버킷 접두사(재설계 v0.6 2.1 표)
-FINAL = frozenset({"published", "pending_review", "skipped", "failed"})
+# 머리말 없는 새 문서의 문서 ID 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
+ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
+FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
+SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
+# 머리말 글 값의 개인정보(15차 1절 2번): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만. 머리말은 내용 해시에 들어가 가리지 않음
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
+HEADER_PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number", "card_number",
+                              "account_number"})
+FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
+REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
+# 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
+TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
+             asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError, OSError)
+RETRY_DELAYS_S = (0.2, 0.6, 1.2)  # 합쳐 2초 안 [제안]
 POLL_S = 1.0  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
 
 router = APIRouter(prefix="/admin/v1/ingestion/uploads")
+
+
+def trace_id(request: Request) -> str:
+    """요청마다 하나. 관리 기능과 같은 `adm-` 접두사(약속서 00 의 접두사 규칙, `/admin/v1`). 오류 본문과 `doc_upload` 가 같은 값을 씀."""
+    if not hasattr(request.state, "trace_id"):
+        request.state.trace_id = f"adm-{uuid.uuid4().hex}"
+    return request.state.trace_id
 
 
 @dataclass(frozen=True)
@@ -49,11 +75,12 @@ class DocInfo:
 @dataclass
 class Job:
     job_id: str
-    uploader: str
+    uploader: str | None  # 접수 기록이 없는 작업 결과(abandoned)는 모름 → 관리자만 봄
     doc_id: str
-    object_key: str
+    object_uri: str | None  # 접수 기록의 object_uri: `s3://<원천 버킷>/{doc_id}.md`(v2.2 DDL 176행 단일 키 규약)
     object_version: str | None  # 원천 버킷의 객체 버전(versionId). 버전 관리를 끈 저장소면 None
-    sha256: str
+    sha256: str | None
+    intake_id: str | None = None
     status: str = "accepted"
     doc_version: str | None = None
     version_id: str | None = None
@@ -62,35 +89,176 @@ class Job:
     warnings: list[str] = field(default_factory=list)
     accepted_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())  # 밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절)
     finished_at: str | None = None
+    trace_id: str | None = None
 
     def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람은 내보내지 않음."""
+        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
         out = asdict(self)
-        for k in ("uploader", "object_key", "object_version", "sha256"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id"):
             del out[k]
         return out
 
 
+def quarter(now: datetime) -> str:
+    """접수 기록의 `sync_quarter`: 한국 시각 기준 `YYYY-Qn`(16차 3절 #7)."""
+    now = now.astimezone(KST)
+    return f"{now.year}-Q{(now.month - 1) // 3 + 1}"
+
+
+def _conflict() -> ApiError:
+    return ApiError(409, "CONFLICT", "같은 문서 ID 의 업로드가 처리 중입니다.")
+
+
 class MemoryIntake:
-    """접수 기록(`record_intake`)과 작업 조회.
-    ponytail: 메모리. 재시작하면 작업을 잃고(원본은 버킷에 남아 일치 점검이 다시 넣음, 재설계 v0.6 2.4), 프로세스 하나만.
-    파이프라인 구성 덜어내기 회신 뒤 몸통만 바꿈(Delta 쓰기 큐 / PostgreSQL 테이블 한 행, 계획 C.5)."""
+    """시험용 접수 기록(메모리). 운영은 `PgIntake`. `doc_ids` 는 자동 채번이 피할 이미 있는 문서 ID."""
 
-    def __init__(self) -> None:
-        self.jobs: dict[str, Job] = {}
-        # 기존 문서 확인 → 저장 → 접수를 한 줄로. 처리 전의 새 문서를 다른 업로드가 같은 키로 덮지 못하게.
-        # ponytail: 프로세스 하나의 전역 잠금(업로드 저장 시간만큼 줄 섬). 여러 프로세스가 되면 접수 테이블의 유일 제약으로
-        self.lock = asyncio.Lock()
+    def __init__(self, doc_ids=()) -> None:
+        self.jobs: dict[str, Job] = {}  # 접수 확정된 작업
+        self.reserved: dict[str, str] = {}  # job_id → 문서 ID
+        self.abandoned: dict[str, tuple[str, str]] = {}  # job_id → (문서 ID, 결과 코드)
+        self.doc_ids = set(doc_ids)
 
-    async def pending_new(self, doc_id: str) -> bool:
-        """아직 끝나지 않은 같은 문서 ID 의 접수가 있음(처리 작업이 문서 표에 넣기 전의 새 문서)."""
-        return any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())
+    async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
+                      assign: str | None = None) -> str:
+        if assign:
+            used = [*self.doc_ids, *self.reserved.values(), *(j.doc_id for j in self.jobs.values()),
+                    *(d for d, _ in self.abandoned.values())]
+            doc_id = f"{assign}{max((int(k[len(assign):]) for k in used if k.startswith(assign) and k[len(assign):].isascii() and k[len(assign):].isdigit()), default=0) + 1:03d}"
+        if new_doc and (doc_id in self.reserved.values() or any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())):
+            raise _conflict()
+        self.reserved[job_id] = doc_id
+        return doc_id
 
-    async def record_intake(self, job: Job) -> None:
+    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str) -> None:
+        self.abandoned[job_id] = (self.reserved.pop(job_id), code)
+
+    async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
+        del self.reserved[job.job_id]
         self.jobs[job.job_id] = job
 
     async def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
+
+
+# 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
+NEXT_NUMBER_SQL = """
+SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
+    SELECT doc_id AS k FROM document UNION ALL SELECT doc_lineage_key FROM document_intake
+    UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
+WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
+
+ACTIVE_JOB_SQL = """
+SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
+       i.file_hash, i.intake_id,
+       CASE WHEN j.job_status = 'pending' THEN
+           (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
+       END AS ahead
+FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
+WHERE j.job_id = $1"""
+
+RESULT_SQL = """
+SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
+       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
+       v.doc_version, v.version_status
+FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
+LEFT JOIN document_version v ON v.version_id = r.version_id
+WHERE r.job_id = $1"""
+
+
+def _kst(ts: datetime | None) -> str | None:
+    # asyncpg 는 TIMESTAMPTZ 를 연결 시간대와 관계없이 UTC 로 돌려줌 → 밖으로 낼 때 한국 시간 +09:00(api/common.md 5절)
+    return ts.astimezone(KST).isoformat() if ts else None
+
+
+def _str(v: Any) -> str | None:
+    return str(v) if v is not None else None
+
+
+class PgIntake:
+    """작업 예약 · 접수 확정 · 포기 · 진행 상태(pipeline.md §3.1 9~11 · §3.2 · §3.3). 계보 키는 단건 업로드라 `doc_id`(15차 2절 4번).
+    같은 문서의 새 문서 동시 접수는 예약 트랜잭션의 계보 키 잠금(`pg_advisory_xact_lock(5, …)`, §3.2)으로 막아 업로드 서버가 여럿이어도 됨."""
+
+    def __init__(self, pool) -> None:
+        self.pool = pool
+
+    async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
+                      assign: str | None = None) -> str:
+        """작업 행을 `reserved` 로 넣고 문서 ID 를 돌려줌. `assign`(`IT-FIN-` 같은 접두사)이면 같은 트랜잭션에서 순번을 매김.
+        순번 잠금(6)을 커밋까지 쥐고 예약 행을 넣으므로, 다음 업로드는 이 예약을 보고 다음 번호를 받음."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            if assign:
+                await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", assign)
+                doc_id = f"{assign}{int(await conn.fetchval(NEXT_NUMBER_SQL, assign)):03d}"
+            await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", doc_id)
+            if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
+                raise _conflict()
+            await conn.execute(
+                "INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id) VALUES ($1, 'ingest', 'reserved', $2, $3)",
+                uuid.UUID(job_id), doc_id, trace_id)
+        return doc_id
+
+    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str) -> None:
+        """S3 저장 실패: 작업 결과 `abandoned` 를 남기고 작업 행을 지움(§3.1 10)."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome, result_code, error_message, trace_id)"
+                " VALUES ($1, 'ingest', $2, 'abandoned', $3, $4, $5)", uuid.UUID(job_id), doc_id, code, code, trace_id)
+            await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", uuid.UUID(job_id))
+
+    async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
+        """접수 확정. 일시 오류면 다시 씀. 앞 시도가 커밋됐는데 응답만 잃었으면 같은 `intake_id` 가 있어 성공으로 봄.
+        다 실패하면 503(§3.2). 작업 행이 `reserved` 로 남아 대조(§5)가 S3 와 견줘 확정하거나 포기함."""
+        for delay in (*RETRY_DELAYS_S, None):
+            try:
+                return await self._record(job, source_type, detail, ip)
+            except asyncpg.UniqueViolationError:
+                if await self.pool.fetchval("SELECT EXISTS (SELECT 1 FROM document_intake WHERE intake_id = $1)",
+                                            uuid.UUID(job.intake_id)):
+                    return
+                raise
+            except TRANSIENT:
+                if delay is None:
+                    raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
+                await asyncio.sleep(delay)
+
+    async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
+                " object_version_id, file_hash, uploaded_by, trace_id) VALUES ($1, 'ingest', 'upload', $2, $3, $4, $5, $6, $7, $8, $9)",
+                uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
+                job.sha256, uuid.UUID(job.uploader), job.trace_id)
+            done = await conn.execute("UPDATE pipeline_job SET job_status = 'pending', intake_id = $2"
+                                      " WHERE job_id = $1 AND job_status = 'reserved'", uuid.UUID(job.job_id), uuid.UUID(job.intake_id))
+            if done != "UPDATE 1":  # 대조가 이미 포기함(10분 넘게 걸림). 되돌리고 500
+                raise RuntimeError("예약한 작업 행이 없습니다")
+            await audit.record(conn, "doc_upload", uuid.UUID(job.uploader), None, detail, ip)
+
+    async def get(self, job_id: str) -> Job | None:
+        """작업(진행 중) → 작업 결과(끝남) → 판 순서로 읽음(§3.3). `reserved` 는 아직 `job_id` 를 돌려주기 전이라 없는 것으로 봄."""
+        try:
+            jid = uuid.UUID(job_id)
+        except ValueError:
+            return None
+        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL, jid):
+            if row["job_status"] == "reserved":
+                return None
+            return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
+                       row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
+                       queue_position=row["ahead"], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
+        row = await self.pool.fetchrow(RESULT_SQL, jid)
+        if not row:
+            return None  # 없거나 90일 보관이 지남
+        outcome, vs = row["outcome"], row["version_status"]
+        if outcome == "done":  # 판의 지금 상태. 게시 뒤 대체되어 archived 여도 published
+            status = "pending_review" if vs == "pending_review" else "rejected" if vs in (None, "rejected") else "published"
+        else:
+            status = "skipped" if outcome == "skipped" else "failed"  # abandoned 도 failed(+ 결과 코드)
+        errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
+        return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
+                   row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
+                   version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
+                   finished_at=_kst(row["finished_at"]), trace_id=row["trace_id"])
 
 
 def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
@@ -104,10 +272,12 @@ def _line(key: str, value: Any) -> str:
     return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
 
 
-def _form_meta(form) -> dict[str, Any]:
-    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음."""
-    meta: dict[str, Any] = {}
+def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
+    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
+    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
     for key in FORM_KEYS:
+        if key in meta:
+            continue
         if key == "allowed_depts":
             value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
         else:
@@ -128,10 +298,10 @@ def _parse(text: str) -> dict[str, Any]:
         raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
-def _with_header(text: str, form) -> tuple[str, dict[str, Any]]:
+def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
-    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음."""
-    given = _form_meta(form)
+    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
+    given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
         raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
@@ -154,39 +324,52 @@ def _with_header(text: str, form) -> tuple[str, dict[str, Any]]:
     return text, given
 
 
-def _object_key(meta: dict[str, Any]) -> str:
-    return f"{PREFIX.get(meta['doc_type'], '')}{meta['doc_id']}.md"
+def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. 본문 마스킹과 같은 탐지를 머리말 글 값에 씀."""
+    block, warn = [], []
+    for key in HEADER_TEXT_KEYS:
+        value = meta.get(key)
+        text = " ".join(value) if isinstance(value, list) else value
+        if not text:
+            continue
+        for kind, n in mask_pii(cleanse(str(text)))[1].items():
+            if n:
+                (block if kind in HEADER_PII_BLOCK else warn).append(f"PII_IN_HEADER:{key}:{kind}")
+    return [f"DATA:{c}" for c in block], [f"WARN:{c}" for c in warn]
 
 
-async def put_raw(state, key: str, data: bytes, *, uploader: str, reason: str) -> tuple[str | None, str]:
-    """원천 버킷에 원본 저장 → (객체 버전, SHA-256 hex). 저장소가 체크섬을 맞춰 보고 틀리면 거부함.
-    객체 메타데이터는 ASCII 만 되므로 까닭은 퍼센트 인코딩."""
+async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str) -> tuple[str | None, str]:
+    """원천 버킷에 원본 저장 → (객체 버전, SHA-256 hex). 저장소가 체크섬을 맞춰 보고 틀리면 거부함. 키는 `{doc_id}.md` 하나(16차 3절 #10).
+    메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
     digest = hashlib.sha256(data)
     kw: dict[str, Any] = {"Bucket": state.cfg.raw_bucket, "Key": key, "Body": data, "ContentType": "text/markdown; charset=utf-8",
                           "ChecksumSHA256": base64.b64encode(digest.digest()).decode(),
-                          "Metadata": {"uploader": uploader, "reason": quote(reason, safe="")}}
+                          "Metadata": {"intake_id": intake_id, "uploaded_by": uploaded_by}}
     if state.cfg.kms_key_id:  # 운영 S3: 버킷 정책이 이 키의 SSE-KMS 가 아닌 업로드를 거부(재설계 v0.6 2.1 표). RustFS 시험은 없음
         kw |= {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": state.cfg.kms_key_id}
     res = await asyncio.to_thread(state.s3.put_object, **kw)
-    return res.get("VersionId"), digest.hexdigest()
+    if not res.get("VersionId"):  # 판을 지정해 읽고 같은 판 중복 접수를 막는 데 필요(경계 계약 v2.1 1.1). 운영 오류 → 500
+        raise RuntimeError("원천 버킷이 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
+    return res["VersionId"], digest.hexdigest()
 
 
 def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: DocInfo | None) -> None:
-    """409·404·403. 부서 관리자는 소관 부서가 자기 부서인 문서만(새 버전은 기존 문서와 새 머리말 둘 다).
+    """409·404·403·422. 부서 관리자는 소관 부서가 자기 부서인 문서만(새 버전은 기존 문서와 새 머리말 둘 다).
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄."""
     if mode == "new" and existing:
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
-    if ctx.role == "ADMIN":
-        if mode == "new_version" and not existing:
-            raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
-        return
     if mode == "new_version":
-        sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
-        if not existing or not sees & set(existing.allowed_depts):
+        if ctx.role != "ADMIN":
+            sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
+            if not existing or not sees & set(existing.allowed_depts):
+                raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
+            if existing.dept_owner != ctx.dept_code:
+                raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
+        elif not existing:
             raise ApiError(404, "NOT_FOUND", "없는 문서입니다.")
-        if existing.dept_owner != ctx.dept_code:
-            raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
-    if meta["dept_owner"] != ctx.dept_code:
+        if meta["dept_owner"] != existing.dept_owner:  # 관리자도. 소관 부서는 관리 화면에서 먼저 바꿈(15차 2절 3번)
+            raise _invalid(["DATA:DEPT_OWNER_CHANGED"], "소관 부서를 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
+    if ctx.role != "ADMIN" and meta["dept_owner"] != ctx.dept_code:
         raise ApiError(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.")
 
 
@@ -211,10 +394,16 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
     if mode == "new_version" and not target:
         raise _invalid(["DATA:MISSING_FIELD:doc_id"])
     try:
-        text = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        raw = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
         raise _invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
-    text, given = _with_header(text, form)
+    assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
+    if mode == "new" and not raw.startswith("---"):
+        if target and not FORM_DOC_ID.fullmatch(target):
+            raise _invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
+        if not target:
+            assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
+    text, given = _with_header(raw, form, assign and assign + "000")
     source = read_source(text)
     if source.parse_error:
         raise _invalid([source.parse_error])
@@ -222,23 +411,38 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
     if errors:
         raise _invalid(errors)
     meta = source.meta
+    pii_block, pii_warn = header_pii(meta)
+    if pii_block:
+        raise ApiError(400, "VALIDATION_FAILED", "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
+                       {"issues": pii_block})
+    warnings = [*warnings, *pii_warn]
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
+    intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
+    existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
+    _check_access(ctx, mode, meta, existing)
+    job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
+    doc_id = await intake.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid, assign=assign)
+    if assign:  # 매긴 ID 로 머리말을 다시 씀(검사한 값과 문서 ID 만 다름)
+        text, given = _with_header(raw, form, doc_id)
     data = text.encode("utf-8") if given else await _original(file)
-    intake = request.app.state.intake
-    async with intake.lock:
-        existing = await request.app.state.lookup_doc(meta["doc_id"])
-        if mode == "new" and not existing and await intake.pending_new(meta["doc_id"]):
-            raise ApiError(409, "CONFLICT", "같은 문서 ID 의 업로드가 처리 중입니다.")
-        _check_access(ctx, mode, meta, existing)
-        key = _object_key(meta)
-        object_version, sha = await put_raw(request.app.state, key, data, uploader=str(ctx.user_id),
-                                            reason=str(form.get("reason") or ""))
-        job = Job(str(uuid.uuid4()), str(ctx.user_id), meta["doc_id"], key, object_version, sha, warnings=warnings)
-        await intake.record_intake(job)
+    key = f"{doc_id}.md"
+    try:
+        object_version, sha = await put_raw(request.app.state, key, data, uploaded_by=uploader, intake_id=intake_id)
+    except Exception as e:  # 되돌리려고 S3 판을 지우지 않음(§3.2). 판 ID 를 안 주는 저장소(설정 오류)는 500, 그 밖의 저장 실패는 503
+        await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
+        if isinstance(e, RuntimeError):
+            raise
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
+    job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
+              warnings=warnings, trace_id=tid)
+    detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
+              "sha256": sha, "reason": str(form.get("reason") or "")[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
+    await intake.record_intake(job, source_type=SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"]), detail=detail,
+                               ip=audit.client_ip(request))
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
-    return {"job_id": job.job_id, "status": job.status, "status_url": base, "events_url": f"{base}/events",
-            "warnings": warnings}
+    return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
+            "warnings": warnings, "trace_id": tid}
 
 
 async def _original(file: UploadFile) -> bytes:

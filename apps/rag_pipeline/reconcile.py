@@ -1,7 +1,7 @@
-"""일치 점검(재설계 v0.6 2.4): 원천 버킷의 현재 객체와 브론즈 계층의 원본 목록을 양쪽으로 비교.
+"""일치 점검(재설계 v0.6 2.4): 원천 버킷의 현재 객체와 PG 적재 큐(`document_ingest_queue`)에 접수된 원본 목록을 양쪽으로 비교.
 
-비교만 순수 함수로 둡니다. 버킷 목록 읽기(페이지 넘기기)와 브론즈 목록 읽기는 따로 두며, 목록이 Delta 테이블이든
-PostgreSQL 테이블이든 같은 함수를 씁니다(계획 D). 직접 업로드를 막았으므로 평소에는 둘 다 비어야 하고, 나오면 경고합니다.
+비교만 순수 함수로 둡니다. 버킷 목록 읽기(페이지 넘기기)와 큐 목록 읽기는 따로 두며, 목록의 출처가 달라도 같은 함수를 씁니다(계획 D).
+직접 업로드를 막았으므로 평소에는 둘 다 비어야 하고, 나오면 경고합니다.
 """
 from collections.abc import Iterable
 from typing import NamedTuple
@@ -14,7 +14,7 @@ class RawObject(NamedTuple):
 
 
 class Registered(NamedTuple):
-    """브론즈 계층의 원본 한 행. 지움 요청도 한 행(`is_deleted`)으로 쌓임."""
+    """적재 큐에 접수된 원본 한 행. 지움 요청도 한 행(`is_deleted`)으로 쌓임."""
     key: str
     version_id: str | None
     is_deleted: bool = False

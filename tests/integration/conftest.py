@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import asyncpg
 import httpx
 import pytest
-from fakes import FakeLLM
+from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_common import CONCEPTS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
@@ -146,6 +146,7 @@ def api(test_dsn, monkeypatch):
         monkeypatch.delenv(f.name.upper(), raising=False)
     for k, v in {"DATABASE_URL": test_dsn, "ACTIVE_PACKS": "base,it_service",
                  "VECTOR_CHANNEL_ENABLED": "true", "EMBED_BASE_URL": "http://unused.invalid/v1",
+                 "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),  # 서버는 토크나이저 없이는 시작하지 않음(계약 3.4)
                  "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}.items():
         monkeypatch.setenv(k, v)
 

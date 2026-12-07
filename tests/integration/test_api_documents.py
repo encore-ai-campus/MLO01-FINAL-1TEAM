@@ -281,10 +281,10 @@ def test_validation_errors_never_audit_or_read(api):
 
 VERSIONS = {  # (문서, 요청자) → 판 선택기에 있어야 하는 판
     ("V-PUB", "anonymous"): ["v2.0", "v1.0", "v1.5", "v0.5"], ("V-PUB", "fin"): ["v2.0", "v1.0", "v1.5", "v0.5"],  # 시행일 내림차순
-    ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘
+    ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘(ADMIN 도)
     ("V-ALL", "fin"): ["v3.0", "v1.0"],                 # v2.0: 머리말이 HR 만
     ("V-ALL", "pln_sls"): ["v3.0", "v1.0"],
-    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0", "v0.9"],  # ADMIN 은 머리말을 보지 않음
+    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0"],       # ADMIN 도 머리말 없는 v0.9 는 못 엶(등급을 모름, 계약 4.14)
     ("V-NARROW", "hr"): ["v2.0", "v1.0"], ("V-NARROW", "admin"): ["v2.0", "v1.0"],
     ("V-PEND", "anonymous"): ["v1.0"], ("V-PEND", "admin"): ["v1.0"],  # 검수 대기 v2.0 은 ADMIN 에게도 안 나옴(관리 화면 몫)
 }
@@ -333,9 +333,9 @@ def test_old_version_needs_both_current_doc_and_its_own_header(api):
         # 현행이 더 넓은 문서(V-ALL)의 옛 좁은 판(HR): 문서 문은 넘지만 머리말이 막음
         assert (await open_doc(client, "fin", "V-ALL", doc_version="v2.0")).status_code == 404
         assert (await open_doc(client, "hr", "V-ALL", doc_version="v2.0")).status_code == 200
-        # 머리말 없는 옛 판: 닫힘(ADMIN 만)
-        assert (await open_doc(client, "hr", "V-ALL", doc_version="v0.9")).status_code == 404
-        assert (await open_doc(client, "admin", "V-ALL", doc_version="v0.9")).status_code == 200
+        # 머리말 없는 옛 판: 누구에게나 닫힘(ADMIN 포함, 그 판의 등급을 알 수 없음)
+        for who in ("hr", "admin"):
+            assert (await open_doc(client, who, "V-ALL", doc_version="v0.9")).status_code == 404, who
     api(run)
 
 
@@ -458,13 +458,13 @@ def test_search_hit_chunk_ids_open_in_viewer(api):
     api(run)
 
 
-def test_fixture_old_version_without_header_is_closed_except_admin(api):
-    """고정물 T-PUB 의 옛 판 v0.9 는 머리말이 없는 원문('-')이라 닫힘."""
+def test_fixture_old_version_without_header_is_closed_for_everyone_including_admin(api):
+    """고정물 T-PUB 의 옛 판 v0.9 는 머리말이 없는 원문('-')(conftest 가 모든 판에 넣는 자리표시 글, 머리말을 보려는 고정물이 아님)이라
+    ADMIN 도 닫힘. 머리말 없는 판 자체는 위 V-ALL v0.9 가 일부러 만든 것이고, 이 시험은 그 규칙이 conftest 고정물에도 같음을 봄."""
     async def run(client, conn):
-        for who in ("anonymous", "hr"):
+        for who in ("anonymous", "hr", "admin"):
             assert (await open_doc(client, who, "T-PUB", chunk_id="T-PUB::v0.9::c001")).status_code == 404, who
-        r = await open_doc(client, "admin", "T-PUB", chunk_id="T-PUB::v0.9::c001")
-        assert r.status_code == 200 and r.json()["location"]["found"] is True and r.json()["body"] == "-"
+        assert (await open_doc(client, "admin", "T-PUB", chunk_id="T-PUB::v1.0::c001")).status_code == 200  # 현행 판은 그대로
     api(run)
 
 

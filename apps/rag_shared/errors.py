@@ -49,7 +49,8 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
         return _error(request, exc.status_code, code, str(exc.detail), exc.headers)  # 405 의 Allow 등
 
     async def db_unavailable(request: Request, exc: Exception):
-        log.error("DB 에 연결하지 못함 trace_id=%s", trace_id(request), exc_info=exc)
+        log.error("DB 에 연결하지 못함", exc_info=exc,
+                  extra={"event": "request.error", "trace_id": trace_id(request), "code": "SERVICE_UNAVAILABLE"})
         return _error(request, 503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
     for exc_type in DB_UNAVAILABLE:
@@ -59,11 +60,13 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
     async def db_error(request: Request, exc: asyncpg.PostgresError):
         # 클래스·sqlstate·제약 이름만. asyncpg 오류 글의 DETAIL 에는 실패한 행 전체(이메일·해시 등)가 들어 있음.
         # 연결 장애(DB_UNAVAILABLE)는 더 구체적인 위 처리기가 먼저 받음
-        log.error("처리하지 못한 DB 오류 trace_id=%s %s sqlstate=%s constraint=%s", trace_id(request), type(exc).__name__,
-                  getattr(exc, "sqlstate", None), getattr(exc, "constraint_name", None))
+        log.error("처리하지 못한 DB 오류 %s sqlstate=%s constraint=%s", type(exc).__name__, getattr(exc, "sqlstate", None),
+                  getattr(exc, "constraint_name", None), extra={"event": "request.error", "trace_id": trace_id(request),
+                                                                "code": getattr(exc, "sqlstate", None)})
         return _error(request, 500, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
-        log.error("처리하지 못한 오류 trace_id=%s", trace_id(request), exc_info=exc)
+        log.error("처리하지 못한 오류", exc_info=exc,
+                  extra={"event": "request.error", "trace_id": trace_id(request), "code": type(exc).__name__})
         return _error(request, 500, "INTERNAL_ERROR", "서버 오류입니다. trace_id 와 함께 문의해 주세요.")

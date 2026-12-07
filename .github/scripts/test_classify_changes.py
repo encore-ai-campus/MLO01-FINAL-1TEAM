@@ -43,8 +43,19 @@ class ChangeScopeTests(TestCase):
     def test_dockerfile_copy_and_context_allowlist_are_covered(self):
         app_dir = self.root / "infra/app"
         dockerfile = (app_dir / "Dockerfile").read_text(encoding="utf-8")
-        self.assertEqual([line for line in dockerfile.splitlines() if line.startswith(("COPY ", "ADD "))],
+        self.assertEqual([line for line in dockerfile.splitlines() if line.startswith("COPY ")],
                          ["COPY requirements.txt .", "COPY apps ./apps"])
+        assets = [line.split() for line in dockerfile.splitlines() if line.startswith("ADD ")]
+        allowed_assets = {"tokenizer.json", "LICENSE", "LICENSE-OpenMDW-1.1", "NOTICE", "THIRD_PARTY_NOTICES.md"}
+        source = "https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/"
+        self.assertEqual(len(assets), len(allowed_assets))
+        self.assertEqual({url.rsplit("/", 1)[-1] for _, _, url, _ in assets}, allowed_assets)
+        for _, checksum, url, destination in assets:
+            with self.subTest(asset=url):
+                self.assertRegex(checksum, r"^--checksum=sha256:[a-f0-9]{64}$")
+                filename = url.rsplit("/", 1)[-1]
+                self.assertEqual(url, source + filename)
+                self.assertEqual(destination, "/app/model/" + filename)
         allow = {line.removeprefix("!") for line in
                  (app_dir / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
                  if line.startswith("!")}

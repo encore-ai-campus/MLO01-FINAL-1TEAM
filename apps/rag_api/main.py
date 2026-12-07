@@ -25,6 +25,8 @@ from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import LLMClient
+from rag_shared import logs
+from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 
 log = logging.getLogger(__name__)
@@ -39,7 +41,9 @@ def _warm_up(cfg: Config) -> None:
         OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s,
                               cfg.embed_api_key).embed_query("준비")
     except Exception as e:
-        log.warning("임베딩 미리 부르기 실패, 그대로 시작: %s: %s", type(e).__name__, e)
+        # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만
+        log.warning("임베딩 미리 부르기 실패, 그대로 시작: %s", type(e).__name__,
+                    extra={"event": "startup.warmup", "code": type(e).__name__})
 
 
 async def _refresh_term_stats(pool, every_s: float) -> None:
@@ -50,7 +54,8 @@ async def _refresh_term_stats(pool, every_s: float) -> None:
             async with pool.acquire() as conn:
                 await term_stats.refresh(conn)
         except Exception as e:
-            log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s: %s", type(e).__name__, e)
+            log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s", type(e).__name__,
+                        extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
 async def _refresh_ontology(pool, every_s: float) -> None:
@@ -68,7 +73,10 @@ async def _refresh_ontology(pool, every_s: float) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logs.setup("rag_api")
     cfg = Config.from_env()
+    # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
+    load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     pack = departments.active_pack(cfg.active_packs)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
