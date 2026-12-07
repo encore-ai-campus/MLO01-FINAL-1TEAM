@@ -126,7 +126,7 @@ def test_provider_http_exception_keeps_its_status():
 
     pipe = make_app(auth_resolver=resolver)
     for reply in (post(api_app(resolver), QA, {"question": "정산"}), upload(pipe, NEW_DOC)):
-        assert_error(reply, 401, "VALIDATION_FAILED")  # code 는 공통 처리기의 지금 동작(묶음 C 계획 7절 3)
+        assert_error(reply, 401, "UNAUTHENTICATED")  # 화면이 로그인으로 보내는 code · WWW-Authenticate: Bearer(묶음 C 계획 8절)
 
 
 @pytest.mark.parametrize("account_status, code", [("PENDING", "ACCOUNT_PENDING"),

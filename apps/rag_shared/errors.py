@@ -96,8 +96,10 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
         return _error(request, 422, "VALIDATION_FAILED", message)
 
     @app.exception_handler(HTTPException)
-    async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405) 등
-        code = "NOT_FOUND" if exc.status_code == 404 else "VALIDATION_FAILED" if exc.status_code < 500 else "INTERNAL_ERROR"
+    async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405)·인증 모듈의 401 등
+        # 401 은 인증 모듈(FastAPI HTTPBearer 등)이 내는 거절: 화면이 로그인으로 보내는 code(공통 명세 4절)
+        code = ("UNAUTHENTICATED" if exc.status_code == 401 else "NOT_FOUND" if exc.status_code == 404
+                else "VALIDATION_FAILED" if exc.status_code < 500 else "INTERNAL_ERROR")
         return _error(request, exc.status_code, code, str(exc.detail), exc.headers)  # 405 의 Allow 등
 
     async def db_unavailable(request: Request, exc: Exception):

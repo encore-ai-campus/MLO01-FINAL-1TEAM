@@ -200,13 +200,14 @@ def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixtur
             (None, [("X-User-Token", "missing-id")], 503, "SERVICE_UNAVAILABLE"),
             (None, [("X-User-Token", "provider-down")], 503, "SERVICE_UNAVAILABLE"),
             (None, [("X-User-Token", "provider-connect")], 503, "SERVICE_UNAVAILABLE"),
-            # 인증 모듈의 HTTPException 판정은 REST 와 같은 상태(code 는 공통 처리기의 지금 동작, 묶음 C 계획 7절 3)
-            (None, [("X-User-Token", "provider-http-401")], 401, "VALIDATION_FAILED"),
+            # 인증 모듈의 HTTPException(401) 은 REST 와 같은 401 · UNAUTHENTICATED(묶음 C 계획 8절, MCP 명세 :20)
+            (None, [("X-User-Token", "provider-http-401")], 401, "UNAUTHENTICATED"),
         ):
             r = await client.post(URL, json=body, headers=[*((k, v) for k, v in headers.items() if k != removed), *extra])
             assert r.status_code == status, r.text
             assert r.json()["error"]["code"] == code and "diagnostic" not in r.text
             assert r.headers["Cache-Control"] == "no-store"
+            assert r.headers.get("WWW-Authenticate") == ("Bearer" if status == 401 else None)
             traces[extra[-1][1] if extra else removed] = r.json()["error"]["trace_id"]
 
     with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
