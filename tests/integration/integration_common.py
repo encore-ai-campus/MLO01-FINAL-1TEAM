@@ -3,12 +3,34 @@ import json
 import math
 import unicodedata
 import zlib
+from datetime import date
 from pathlib import Path
 
 from rag_shared.embedding import EMBED_DIM, embed_text
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
+
+# 관련 법령(참고, 경계 계약 4.15) 합성 판: (법령 코드, 판, 상태, 시행일, 종료일, 조각들). 모두 "출장비 정산" 이 들어 있어
+# 판 고르기가 없으면 다 나옴. 시행 중인 것은 LAW-T-001 v2(조각 둘)·005·006·007 → 법령마다 하나, 최대 3건
+LAWS = [
+    ("LAW-T-001", "v2", "active", "2026-01-01", None, ["출장비 정산 기준은 실비로 한다", "출장비 정산 기한은 귀임 후 14일로 한다"]),
+    ("LAW-T-001", "v1", "active", "2020-01-01", "2025-12-31", ["출장비 정산 끝난 판 조문"]),  # 끝난 판
+    ("LAW-T-003", "v1", "active", "2030-01-01", None, ["출장비 정산 시행 전 조문"]),         # 시행 전 판
+    ("LAW-T-004", "v1", "repealed", "2020-01-01", None, ["출장비 정산 폐지된 조문"]),         # active 아님
+    ("LAW-T-002", "v1", "scheduled", "2026-01-01", None, ["출장비 정산 예정 조문"]),          # active 아님(날짜는 시행 중)
+    ("LAW-T-005", "v1", "active", "2026-01-01", "2030-12-31", ["출장비 정산 증빙 조문"]),
+    ("LAW-T-006", "v1", "active", "2025-06-01", None, ["출장비 정산 회계 조문"]),
+    ("LAW-T-007", "v1", "active", "2024-01-01", None, ["출장비 정산 세무 조문"]),
+    # 판 경계(BOUNDARY_DAY 에 오늘 시행·오늘 종료는 시행 중, 내일 시행·어제 종료는 아님). 시험이 today=BOUNDARY_DAY 로 부름
+    ("LAW-T-101", "v1", "active", "2031-03-10", None, ["경계표지 갑"]),
+    ("LAW-T-102", "v1", "active", "2020-01-01", "2031-03-10", ["경계표지 을"]),
+    ("LAW-T-103", "v1", "active", "2031-03-11", None, ["경계표지 병"]),
+    ("LAW-T-104", "v1", "active", "2020-01-01", "2031-03-09", ["경계표지 정"]),
+]
+BOUNDARY_DAY = date(2031, 3, 10)
+# 시험의 오늘(2026-11-25 · 실제 날짜, BOUNDARY_DAY 전)에 시행 중인 (법령 코드, 판). 경계 행 102·104 는 2031년까지라 여기에 듦
+CURRENT_LAWS = {("LAW-T-001", "v2"), ("LAW-T-005", "v1"), ("LAW-T-006", "v1"), ("LAW-T-007", "v1"), ("LAW-T-102", "v1"), ("LAW-T-104", "v1")}
 
 
 def fake_vec(text: str) -> list[float]:

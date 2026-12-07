@@ -33,7 +33,7 @@ def test_search_partial_displays_notice_with_no_matches(monkeypatch):
         assert body.include_benchmark
         assert ctx.principal_type == "anonymous"
         return SearchResponse(total=0, active_pack="test", documents=[], reference_templates=[], reference_cases=[],
-                              term_cards=[], concepts=[], next_cursor=None, status=Status(), trace_id="test",
+                              term_cards=[], concepts=[], related_laws=[], next_cursor=None, status=Status(), trace_id="test",
                               notices=[DiscoverableNotice(kind="discoverable", title="<문서>", dept_owner="HR",
                                                           dept_name="인사팀", text="협조전 제출")])
 
@@ -65,7 +65,7 @@ def test_qa_renders_header_and_external_evidence(monkeypatch):
                        "section_path": "표준 양식", "clause_label": "표준 양식", "text": "양식 본문",
                        "doc_type": "standard_template", "source_tier": 2, "source_badge": None, "version_id": "1d78f4dc-51c0-4449-a786-bde813339735",
                        "doc_version": "v1", "effective_from": "2026-11-24", "version_badge": None}],
-            conflict_clauses=[], notices=[], status=Status(), trace_id="test",
+            conflict_clauses=[], notices=[], related_laws=[], status=Status(), trace_id="test",
         )
 
     monkeypatch.setattr(ui, "qa_answers", answer)
@@ -115,7 +115,7 @@ def test_search_displays_external_case_when_it_is_the_only_match(monkeypatch):
                 "effective_from": "2026-11-24", "version_badge": "unverified",
                 "snippets": [{"chunk_id": "c1", "section_path": "제1조", "text": "외부 사례 근거"}],
             }],
-            term_cards=[], concepts=[], notices=[], next_cursor=None, status=Status(), trace_id="test",
+            term_cards=[], concepts=[], notices=[], related_laws=[], next_cursor=None, status=Status(), trace_id="test",
         )
 
     monkeypatch.setattr(ui, "search_documents", search)
@@ -131,7 +131,7 @@ def test_search_fallback_notice(monkeypatch, fallback):
     async def search(body, request, ctx):
         return SearchResponse(
             total=0, active_pack="test", documents=[], reference_templates=[], reference_cases=[],
-            term_cards=[], concepts=[], notices=[], next_cursor=None, status=Status(is_fallback=fallback),
+            term_cards=[], concepts=[], notices=[], related_laws=[], next_cursor=None, status=Status(is_fallback=fallback),
             trace_id="test",
         )
 

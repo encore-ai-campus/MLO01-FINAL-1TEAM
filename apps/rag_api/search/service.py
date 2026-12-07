@@ -69,7 +69,7 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
-                                               req.include_benchmark), ctx, today=today)
+                                               req.include_benchmark, with_laws=first), ctx, today=today)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], ctx, today=today)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
@@ -84,5 +84,5 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
         term_cards=term_cards(req.query, ctx, active_packs(ctx, req.include_benchmark)) if first else [],
         concepts=[ConceptChip(concept_id=c.concept_id, canonical_term=c.canonical_term)
                   for c in res.matched_concepts] if first else [],
-        notices=notices, next_cursor=str(end) if end < len(documents) else None,
+        notices=notices, related_laws=res.related_laws, next_cursor=str(end) if end < len(documents) else None,
         status=Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes)), trace_id=trace_id)

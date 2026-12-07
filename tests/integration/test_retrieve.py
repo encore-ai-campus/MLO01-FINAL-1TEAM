@@ -4,7 +4,7 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from integration_common import DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
@@ -282,3 +282,92 @@ def test_term_stats_match_fixture(with_pool):
     df = Counter(t for src in current for t in set(tokenize_ko("\n".join(src))))
     assert st.n == len(current) == 27  # 1×10(T-LGL-ECO 포함) + T-HR-SAL 5 + T-PUB-SAL 4 + T-EX 8
     assert st.df == dict(df)
+
+
+# --- 관련 법령(참고, 경계 계약 4.15): 실제 BM25·HNSW 색인과 판 고르기 ---------------------------------------------------
+
+def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_pool):
+    async def run(pool):
+        out = {}
+        for who in ("anonymous", "hr", "admin"):
+            res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+                RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS[who], today=TODAY)
+            out[who] = res
+        plain = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
+        down = await KnowledgeEngine(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).retrieve(
+            RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        return out, plain, down
+
+    out, plain, down = with_pool(run)
+    laws = out["anonymous"].related_laws
+    assert len(laws) == 3 and len({x.doc_code for x in laws}) == 3  # 법령마다 하나, 최대 3건(시행 중인 법령은 넷)
+    assert {(x.doc_code, x.law_version) for x in laws} <= CURRENT_LAWS  # 시행 전·끝난 판·active 아닌 판은 없음
+    assert all(out[who].related_laws == laws for who in out)  # 누구에게나 같음
+    law_ids = {f"{code}::{ver}::c{i:03d}" for code, ver, *_, chunks in LAWS for i in range(1, len(chunks) + 1)}
+    # 사내 결과에 안 섞임. "LAW-" 접두로 보지 않음: 실데이터에는 doc_id 가 LAW- 로 시작하는 사내 표준 양식이 있음(LAW-COMMON-016 등)
+    assert all(c.chunk_id not in law_ids and c.doc.doc_id not in {code for code, *_ in LAWS} for res in out.values() for c in res.chunks)
+    assert plain.related_laws == []
+    assert down.status.is_fallback and len(down.related_laws) == 3  # 임베딩 장애: 키워드만으로
+    assert {(x.doc_code, x.law_version) for x in down.related_laws} <= CURRENT_LAWS
+
+
+def test_law_channels_see_only_versions_in_force(with_pool):
+    where, query = channels.law_current(TODAY), " ".join(tokenize_ko("출장비 정산"))
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, query, 100, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec("출장비 정산"), 100, channels.LAW_VECTOR_SQL)
+        return kw, vec
+
+    kw, vec = with_pool(run)
+    want = {"LAW-T-001::v2::c001", "LAW-T-001::v2::c002", "LAW-T-005::v1::c001", "LAW-T-006::v1::c001", "LAW-T-007::v1::c001"}
+    assert {r["chunk_id"] for r in kw} == want  # 키워드는 검색어가 든 조각만
+    assert {r["chunk_id"] for r in vec} == want | {"LAW-T-102::v1::c001", "LAW-T-104::v1::c001"}  # 벡터는 시행 중인 조각 전부(k=100)
+    assert all({"bm25", "law_version", "effective_from"} <= set(r.keys()) for r in kw)
+
+
+@pytest.mark.parametrize("query", ["경계표지", "경계표지 병", "경계표지 정"])
+def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
+    """판 고르기의 경계(경계 계약 4.15): 오늘 시행(LAW-T-101)·오늘 종료(102)는 나오고, 내일 시행(103)·어제 종료(104)는 안 나옴.
+    "병"·"정" 질의는 빠져야 할 판이 벡터로 가장 가까워, 법령 찾기의 키워드·벡터 어느 쪽이 판 조건을 빠뜨려도 결과에 들어옴."""
+    bound = {"LAW-T-101", "LAW-T-102", "LAW-T-103", "LAW-T-104"}
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 100, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 100, channels.LAW_VECTOR_SQL)
+        res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+            RetrievalQuery(query, with_laws=True), REQUESTERS["anonymous"], today=BOUNDARY_DAY)
+        return kw, vec, res
+
+    kw, vec, res = with_pool(run)
+    assert {r["doc_code"] for r in kw} & bound == {r["doc_code"] for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
+    assert {x.doc_code for x in res.related_laws} & bound <= {"LAW-T-101", "LAW-T-102"}
+
+
+@pytest.mark.parametrize("query, want", [("경계표지 을", "LAW-T-102::v1::c001"), ("경계표지 갑", "LAW-T-101::v1::c001")])
+def test_law_channels_return_the_best_match_first(with_pool, query, want):
+    """채널마다 정렬 상위 k(ORDER BY … LIMIT k). k=1 이면 가장 잘 맞는 조각 하나: 정렬이 빠지면 아무 조각이나 옴."""
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 1, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 1, channels.LAW_VECTOR_SQL)
+        return kw, vec
+
+    kw, vec = with_pool(run)
+    assert [r["chunk_id"] for r in kw] == [want] and [r["chunk_id"] for r in vec] == [want]
+
+
+@pytest.mark.parametrize("embedder", [FakeEmbedder(), FakeEmbedder(fail=RuntimeError("down"))], ids=["vector", "keyword_only"])
+def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
+    """관련 법령 노출 하한(18차 회신 2절 2): 관련 없는 질문은 벡터 코사인이 하한 아래 · 키워드 일치도 없어 빈 목록.
+    관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
+    async def run(pool):
+        eng = KnowledgeEngine(pool, embedder, cfg())
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        return far, near
+    far, near = with_pool(run)
+    assert far.related_laws == []
+    assert near.related_laws and {(x.doc_code, x.law_version) for x in near.related_laws} <= CURRENT_LAWS

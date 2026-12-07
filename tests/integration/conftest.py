@@ -9,6 +9,7 @@ import dataclasses
 import json
 import os
 import uuid
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,10 +17,11 @@ import asyncpg
 import httpx
 import pytest
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
-from integration_common import CONCEPTS, DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
+from rag_shared.embedding import embed_text
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 
@@ -77,6 +79,22 @@ async def _load(conn) -> None:
                 security_level(d), d["allowed_depts"])
 
 
+async def _load_laws(conn) -> None:
+    for code, ver, status, start, end, chunks in LAWS:
+        title = f"[법령 원문] {code} 시험법"
+        lvid = await conn.fetchval(
+            "INSERT INTO law_reference (doc_code, law_version, title, effective_from, effective_to, content_markdown, status)"
+            " VALUES ($1, $2, $3, $4, $5, '-', $6) RETURNING law_version_id",
+            code, ver, title, date.fromisoformat(start), end and date.fromisoformat(end), status)
+        for i, content in enumerate(chunks, 1):
+            section = f"제{i}조"
+            await conn.execute(
+                "INSERT INTO law_chunk (law_chunk_id, law_version_id, doc_code, chunk_index, section_path, content, tsv, embedding)"
+                " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)",
+                f"{code}::{ver}::c{i:03d}", lvid, code, i, section, content, tsv_source(title, section, content),
+                str(fake_vec(embed_text(title, None, None, section, content))))
+
+
 @pytest.fixture(scope="session")
 def test_dsn():
     url, init_sql = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -109,6 +127,7 @@ def test_dsn():
         ontology._current = None
         await ontology.reload_if_changed(conn)  # init.sql 시드 + 시험 개념으로 사전을 올림
         await _load(conn)
+        await _load_laws(conn)
         await conn.close()
 
     async def teardown():

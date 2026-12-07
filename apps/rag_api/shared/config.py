@@ -43,7 +43,7 @@ class Config:
     # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
     # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
     insufficient_coverage_min: float = 0.40
-    insufficient_cosine_min: float = 0.21
+    insufficient_cosine_min: float = 0.21  # 관련 법령(related_laws) 노출 하한도 같은 값(18차 회신 2절 2, 검색 · 답변 공통)
     insufficient_coverage_chunks: int = 10
     # 검색 응답(약속서 03A, 검색 API 계획 6절)
     snippet_chars: int = 200

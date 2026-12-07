@@ -1,13 +1,16 @@
 """찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6)."""
 import asyncio
 import logging
+import re
 from datetime import date
 from functools import lru_cache
+
+import asyncpg
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
 from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept,
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
@@ -15,6 +18,12 @@ from rag_api.shared.config import Config
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
+LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
+# 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
+# 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로
+LAW_EF_SEARCH = 200
+# 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
+LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
 
 @lru_cache(maxsize=4096)
@@ -119,6 +128,43 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
     return sorted(found.values(), key=lambda c: (-round(c.final, 12), c.doc.source_tier != 1, c.chunk_id))[: cfg.result_top_n]
 
 
+async def gather_or_cancel(*aws):
+    """asyncio.gather 와 같되, 하나가 실패하면 나머지를 취소하고 그 예외를 그대로 올림(남은 채널 질의가 끝까지 돌지 않게).
+    TaskGroup 은 ExceptionGroup 으로 싸서 DB 오류 처리기(503·500 구분)와 맞지 않아 쓰지 않음."""
+    tasks = [asyncio.ensure_future(a) for a in aws]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        raise
+
+
+def fuse_laws(keyword_rows: list, vector_rows: list | None, k: int, chars: int, min_cosine: float) -> list[RelatedLaw]:
+    """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건.
+    법령은 doc_code 끝 -Pnn 을 뗀 값으로 묶음(나눈 파일이 여러 칸을 차지하지 않게, 백엔드 결정). 응답 doc_code 는 맞은 부분 값 그대로,
+    제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠).
+    노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 `min_cosine` 이상인 조각이 하나라도 있는 법령만. 임베딩이 없어
+    벡터 채널을 못 돌면(`vector_rows` None) 키워드 일치 점수(bm25) > 0 인 법령만. 넘는 법령이 없으면 빈 목록. 순서는 RRF 그대로."""
+    if vector_rows is None:
+        shown = {LAW_PART.sub("", r["doc_code"]) for r in keyword_rows if (r["bm25"] or 0) > 0}
+        vector_rows = []
+    else:  # 근거 부족 판정의 코사인과 같은 계산(1 - 거리, 기준보다 작으면 뺌)
+        shown = {LAW_PART.sub("", r["doc_code"]) for r in vector_rows if not 1 - r["distance"] < min_cosine}
+    score: dict[str, float] = {}
+    rows: dict[str, dict] = {}
+    for ranked in (keyword_rows, vector_rows):
+        for rank, r in enumerate(ranked, 1):
+            score[r["chunk_id"]] = score.get(r["chunk_id"], 0.0) + 1 / (k + rank)
+            rows[r["chunk_id"]] = r
+    best: dict[str, dict] = {}
+    for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
+        if (law := LAW_PART.sub("", rows[cid]["doc_code"])) in shown:
+            best.setdefault(law, rows[cid])
+    return [RelatedLaw(r["doc_code"], TITLE_PART.sub("", r["title"]), r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
+            for r in list(best.values())[:RELATED_LAWS_MAX]]
+
+
 class KnowledgeEngine:
     def __init__(self, pool, embedder, cfg: Config):
         self.pool, self.embedder, self.cfg = pool, embedder, cfg
@@ -144,8 +190,14 @@ class KnowledgeEngine:
                                              cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
         query = " ".join(t.token for t in kw_tokens)
 
-        keyword_rows, vector_rows = await asyncio.gather(self._keyword(where, query, related),
-                                                         self._vector(q.text, where))
+        # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
+        vec = asyncio.ensure_future(self._embed(q.text))
+        try:
+            keyword_rows, vector_rows, laws = await gather_or_cancel(
+                self._keyword(where, query, related), self._vector(vec, where, cfg.vector_top_k),
+                self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
+        finally:
+            vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
         status = Status() if vector_rows is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
         vector_rows = vector_rows or []
         kw_set = {t.token for t in kw_tokens}
@@ -157,7 +209,7 @@ class KnowledgeEngine:
         trace = Trace(dict_version, tuple(kw_tokens), len(keyword_rows), len(vector_rows), len(graph_rows))
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # channels.vector 가 거리순으로 줌
-        return RetrievalResult(chunks, concepts_out, trace, status, top1)
+        return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
     async def _keyword(self, where: Sql, query: str, related: list[str]) -> list:
         if not query:
@@ -169,19 +221,42 @@ class KnowledgeEngine:
             rows += await channels.representative(self.pool, where, missing, query)
         return rows
 
-    async def _vector(self, text: str, where: Sql) -> list | None:
-        """임베딩을 못 쓰면 None(키워드만, is_fallback)."""
+    async def _embed(self, text: str) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            vec = await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
+            return await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
             return None
-        return await channels.vector(self.pool, where, vec, self.cfg.vector_top_k)
+
+    async def _vector(self, vec: asyncio.Future, where: Sql, k: int, sql: str = channels.VECTOR_SQL,
+                      ef_search: int | None = None) -> list | None:
+        """사내·법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 둘이 같은 임베딩을 기다리므로 shield: 법령 쪽이 취소돼도(DB 오류)
+        사내 쪽이 쓰는 임베딩은 남김. 임베딩 자체의 취소는 retrieve 가 함."""
+        v = await asyncio.shield(vec)
+        return None if v is None else await channels.vector(self.pool, where, v, k, sql, ef_search)
+
+    async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
+        """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
+        쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
+        참고 칸이라 법령 찾기만의 DB 오류는 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정, search_documents.md 5절):
+        SQL 오류(표·색인·권한 없음), 질의 도중 끊긴 연결(InterfaceError), 새 연결 실패(OSError). 그 밖의 예외는 올림.
+        풀이 닫힌 경우 등은 사내 채널도 같이 실패해 요청 전체가 오류 응답이 됨."""
+        where = channels.law_current(today)
+        try:
+            keyword_rows, vector_rows = await gather_or_cancel(
+                channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
+                self._vector(vec, where, LAW_TOP_K, channels.LAW_VECTOR_SQL, LAW_EF_SEARCH))
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as e:
+            # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
+            log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})
+            return []
+        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
 
     async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`where`)을

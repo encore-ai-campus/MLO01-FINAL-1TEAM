@@ -162,6 +162,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     analysis = analyze(req.question, rules, qa_depts.name_parts)
     # 개인·실시간 조회(근거 부족 응답)·개인 수치(답변)의 그룹웨어 안내. 메뉴별 처음 맞는 것, 없으면 일반 문구
     guide = next((t for p, t in rules.groupware_guides if p.search(req.question)), rules.groupware_guide_default)
+    # 관련 법령(참고, 경계 계약 4.15): 이번 질문으로 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
+    laws: list = []
 
     async def discoverable() -> list:
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
@@ -175,7 +177,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
             notices.append(GuideNotice(kind="personal_data_guide", text=guide))
         return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
                                     suggested_questions=qa_depts.ojt_questions.get(ctx.dept_code or "", []),
-                                    status=status, trace_id=trace_id)
+                                    related_laws=laws, status=status, trace_id=trace_id)
 
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
@@ -199,7 +201,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # R3 판정 토큰은 늘 이번 질문의 tokenize_ko(확장 토큰 아님). 재검색도 이번 질문으로 판정: 앞 질문 토큰까지 넣으면
     # 앞 질문이 덮는 몫만큼 덮음이 올라 막아야 할 질문이 통과함(1단계 검토: 처음 막힌 28문항 중 15문항)
     tokens = tokenize_ko(req.question)
-    res = await engine.retrieve(RetrievalQuery(req.question, strategy, doc_ids=doc_ids), ctx, today=today)
+    res = await engine.retrieve(RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True), ctx, today=today)
+    laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
     lacking = term_stats.insufficient(res, tokens, stats, cfg)
     if lacking and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
         res = await engine.retrieve(RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids), ctx, today=today)
@@ -216,7 +219,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in evidence],
-            notices=await discoverable(),
+            notices=await discoverable(), related_laws=laws,
             status=Status(is_fallback=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
 
     if llm is None:
@@ -271,4 +274,4 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
                            source_badge="official" if c.doc.source_tier == 1 else None,
                            version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in cited],
         conflict_clauses=[ConflictClause.model_validate(c) for c in cards.values()],  # 엔진 안쪽 키(target_dept_owner)는 버림
-        notices=notices, status=status, trace_id=trace_id)
+        notices=notices, related_laws=laws, status=status, trace_id=trace_id)
