@@ -1,6 +1,7 @@
 """개발 DB 시드가 원문(raw_markdown)을 경계 계약 5.1 모양으로 넣는지(원문 보기가 개발 DB 에서 되게), v2.1 입력을 맞추는지. DB·임베딩 없이 함수만.
 문서 값은 모두 시험용 합성 값."""
 import asyncio
+import ipaddress
 import json
 import re
 import traceback
@@ -345,6 +346,7 @@ def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     "postgresql://postgres@127.0.0.1:5432/",                   # 이름 없음
     "postgresql://postgres@127.0.0.1:5432/rag%5Fdev",          # 인코딩한 이름(create_db 는 이 글자 그대로 지움)
     "postgresql:///rag_v22?service=team",                      # 서비스 파일(~/.pg_service.conf)의 host 로 붙음
+    "postgresql:///rag_v21?host=/tmp,db.example.invalid",      # ?host= 의 쉼표 목록: 소켓이 없으면 다음 원격에 붙음
     "postgresql://u@db.example.invalid,z@localhost/rag_v21",   # asyncpg 는 첫 @ 에서 잘라 원격에 먼저 붙음
     "postgresql://postgres@127.0.0.1:5432/rag_v\u0662\u0661",  # ASCII 밖 숫자(아랍-인도 숫자 ٢١)
 ])
@@ -380,23 +382,47 @@ def test_refused_reset_stops_before_reading_inputs_or_connecting(monkeypatch):
     assert str(e.value.code).startswith("--reset 거부") and calls == []
 
 
-def test_existing_db_without_reset_still_stops_and_drops_nothing(monkeypatch):
-    class Admin:
-        sql = []
+class FakeAdmin:
+    """create_db 의 admin 연결 대신: DB 는 이미 있고, inet_server_addr() 는 주어진 값(유닉스 소켓이면 None)."""
 
-        async def fetchval(self, query, *args):
-            return 1
+    def __init__(self, server_addr=None):
+        self.server_addr, self.queries, self.sql = server_addr, [], []
 
-        async def execute(self, query):
-            self.sql.append(query)
+    async def fetchval(self, query, *args):
+        self.queries.append(query)
+        return self.server_addr if "inet_server_addr" in query else 1
 
-        async def close(self):
-            pass
-    admin = Admin()
+    async def execute(self, query):
+        self.sql.append(query)
 
+    async def close(self):
+        pass
+
+
+def use_admin(monkeypatch, admin):
     async def connect(dsn):
         return admin
     monkeypatch.setattr(seed_dev_db.asyncpg, "connect", connect)
+
+
+def test_existing_db_without_reset_still_stops_and_drops_nothing(monkeypatch):
+    use_admin(monkeypatch, admin := FakeAdmin())
     with pytest.raises(SystemExit, match="이미 있습니다"):
         asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=False))
-    assert admin.sql == []
+    assert admin.sql == [] and not any("inet_server_addr" in q for q in admin.queries)
+
+
+@pytest.mark.parametrize("addr", [ipaddress.ip_address("10.0.0.5"), ipaddress.ip_address("2001:db8::5")])
+def test_reset_refuses_to_drop_when_the_connected_server_is_remote(monkeypatch, addr):
+    """주소 판정을 빠져나가도(여기선 127.0.0.1 로 적었지만 실제로 붙은 서버가 원격) DROP 은 돌지 않음."""
+    use_admin(monkeypatch, admin := FakeAdmin(addr))
+    with pytest.raises(SystemExit) as e:
+        asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=True))
+    assert str(e.value.code) == f"--reset 거부: 붙은 DB 서버 {addr} 가 이 기기가 아님" and admin.sql == []
+
+
+@pytest.mark.parametrize("addr", [None, ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")])
+def test_reset_drops_once_when_the_connected_server_is_this_machine(monkeypatch, addr):
+    use_admin(monkeypatch, admin := FakeAdmin(addr))  # None = 유닉스 소켓
+    asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=True))
+    assert admin.sql == ['DROP DATABASE "rag_v21" WITH (FORCE)', 'CREATE DATABASE "rag_v21"']
