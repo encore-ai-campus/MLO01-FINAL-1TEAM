@@ -26,3 +26,33 @@ function showRequestError(event) {
 document.addEventListener("htmx:responseError", showRequestError);
 document.addEventListener("htmx:sendError", showRequestError);
 document.querySelector("#ui-citation")?.focus();
+
+document.querySelector("#ui-logout")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button");
+  button.disabled = true;
+  try {
+    const response = await fetch(event.currentTarget.action, {method: "POST"});
+    if (response.ok) location.assign("/ui");
+    else showRequestError({detail: {}});
+  } catch {
+    showRequestError({detail: {}});
+  } finally {
+    button.disabled = false;
+  }
+});
+
+const modes = [...document.querySelectorAll("#question-desk-home .desk-modes button")];
+function selectDeskMode(selected) {
+  for (const button of modes) {
+    const active = button === selected;
+    button.setAttribute("aria-pressed", String(active));
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+for (const button of modes) {
+  button.addEventListener("click", () => selectDeskMode(button));
+}
+if (modes.length) {
+  selectDeskMode(modes.find(button => button.getAttribute("aria-pressed") === "true"));
+}

@@ -488,7 +488,8 @@ def test_server_account_can_only_insert_restore_jobs(with_pool):
                         raise asyncio.CancelledError  # 넣은 행은 되돌림
                 except asyncio.CancelledError:
                     out.append("ok")
-                except asyncpg.RaiseError:
+                except asyncpg.InsufficientPrivilegeError:
+                    # The reviewed v2.2 role guard uses SQLSTATE 42501.
                     out.append("blocked")
             return out
     assert with_pool(go) == ["blocked", "blocked", "ok"]

@@ -23,6 +23,15 @@ Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 
 
+@router.get("/ui/context", include_in_schema=False)
+async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | bool | None]:
+    """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
+    response.headers["Cache-Control"] = "private, no-store"
+    active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
+    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
+            "authenticated": active}
+
+
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
              responses=error_responses({401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(검색은 비로그인도 됨)", 413: None,
                                         422: "VALIDATION_FAILED: 검색 입력 형식 또는 요청 스키마의 제한을 위반함",

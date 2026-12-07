@@ -24,6 +24,10 @@ class Config:
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
     embed_max_tokens: int = EMBED_MAX_TOKENS
+    # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
+    auth_app_origin: str = ""
+    auth_public_origin: str = ""
+    auth_ca_file: str = ""
 
     def __post_init__(self) -> None:
         if self.embed_max_tokens < 1:
@@ -34,6 +38,13 @@ class Config:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
         if not 0 < self.embed_timeout_s < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
             raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
+
+    def pipe_auth_enabled(self) -> bool:
+        """PIPE 인증 설정 셋(PIPE_AUTH_*)은 함께 채우거나 함께 비움. 접수 앱 시작만 부름(워커는 쓰지 않음)"""
+        settings = (self.auth_app_origin, self.auth_public_origin, self.auth_ca_file)
+        if any(settings) and not all(settings):
+            raise ValueError("Set PIPE_AUTH_APP_ORIGIN, PIPE_AUTH_PUBLIC_ORIGIN and PIPE_AUTH_CA_FILE together")
+        return any(settings)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -51,4 +62,6 @@ class Config:
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
                    number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
-                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)))
+                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)),
+                   auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
+                   auth_ca_file=e("PIPE_AUTH_CA_FILE", ""))
