@@ -26,7 +26,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
-            "authenticated": active}
+            "authenticated": active, "role": ctx.role if active else None}
 
 
 @router.post("/search/documents")

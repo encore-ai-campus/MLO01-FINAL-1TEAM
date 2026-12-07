@@ -8,6 +8,7 @@ services:
       WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:?set the public HTTPS origin}
       WEB_DEMO_ENABLED: "false"
       WEB_LOCAL_LOGIN_ENABLED: ${WEB_LOCAL_LOGIN_ENABLED:-false}
+      WEB_INGESTION_ENABLED: ${WEB_INGESTION_ENABLED:-false}
     read_only: true
     cap_drop:
       - ALL

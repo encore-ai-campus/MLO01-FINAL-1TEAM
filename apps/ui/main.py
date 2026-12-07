@@ -89,8 +89,11 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.demo_enabled = os.getenv("WEB_DEMO_ENABLED") == "true" if demo_enabled is None else demo_enabled
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.ingestion_enabled = os.getenv("WEB_INGESTION_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
+    if app.state.ingestion_enabled and not app.state.local_login_enabled:
+        raise ValueError("Document ingestion requires LOCAL login")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
     app.mount("/ui/static", StaticFiles(directory=UI_ROOT / "static"), name="ui-static")
 
@@ -131,6 +134,24 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         return render(request, "login.html")
+
+    @app.get("/ui/console", name="ui-console")
+    async def console(request: Request):
+        if not app.state.local_login_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
+        try:
+            account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        except ApiFailure as error:
+            if error.http_status == 401:
+                return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
+            raise
+        role = account.get("role")
+        if role not in ("admin", "dept_manager"):
+            raise ApiFailure(403, "FORBIDDEN", "부서장 또는 전사관리자 계정으로 로그인해 주세요.")
+        context = await page_context(request)
+        return render(request, "console.html", {
+            **context, "console_role": role, "ingestion_enabled": app.state.ingestion_enabled,
+        })
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):

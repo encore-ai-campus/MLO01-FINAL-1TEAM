@@ -84,6 +84,66 @@ class UiTests(unittest.TestCase):
             self.assertIn('id="ui-result"', full.text)
             self.assertIn("협조전 제출", full.text)
 
+    def test_console_uses_app_session_role_and_hides_unconfigured_upload(self):
+        roles = {"manager": "dept_manager", "admin": "admin", "employee": "employee"}
+
+        def handle(request):
+            session = request.headers.get("Cookie", "").partition("=")[2]
+            role = roles.get(session)
+            if request.url.path == "/api/v1/auth/me":
+                if not role:
+                    return error(request, 401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+                return httpx.Response(200, json={"role": role})
+            self.assertEqual(request.url.path, "/api/v1/ui/context")
+            return httpx.Response(200, json={
+                **CONTEXT, "authenticated": bool(role), "role": role.upper() if role else None,
+            })
+
+        with self.open_ui(handle) as client:
+            self.assertEqual(client.get("/ui/console").status_code, 404)
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true", "WEB_INGESTION_ENABLED": "false"}):
+            with self.open_ui(handle) as client:
+                employee = {"Cookie": f"{SESSION_COOKIE}=employee", "X-Role": "ADMIN"}
+                self.assertEqual(client.get("/ui/console", headers=employee).status_code, 403)
+                self.assertNotIn("/ui/console", client.get("/ui", headers=employee).text)
+                anonymous = client.get("/ui/console", follow_redirects=False)
+                self.assertEqual((anonymous.status_code, anonymous.headers["Location"]), (303, "/login"))
+                manager = {"Cookie": f"{SESSION_COOKIE}=manager"}
+                page = client.get("/ui/console", headers=manager)
+                self.assertIn('id="team-registration"', page.text)
+                self.assertNotIn('id="pending-accounts"', page.text)
+                self.assertNotIn('id="ingestion-upload"', page.text)
+                self.assertIn("/ui/console", client.get("/ui", headers=manager).text)
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true", "WEB_INGESTION_ENABLED": "true"}):
+            with self.open_ui(handle) as client:
+                page = client.get("/ui/console", headers={"Cookie": f"{SESSION_COOKIE}=admin"})
+                self.assertIn('id="pending-accounts"', page.text)
+                self.assertNotIn('id="team-registration"', page.text)
+                self.assertIn('id="ingestion-upload"', page.text)
+                self.assertEqual(page.headers["Cache-Control"], "private, no-store")
+
+    def test_embedding_and_inference_fallback_keep_the_available_content(self):
+        def handle(request):
+            if request.url.path == "/api/v1/search/documents":
+                return httpx.Response(200, json={
+                    "total": 0, "status": {"is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]},
+                    "documents": [], "reference_templates": [], "reference_cases": [], "term_cards": [], "notices": [],
+                })
+            return httpx.Response(200, json={
+                "result": "fallback_excerpts", "status": {"is_fallback": True}, "trace_id": "qa-fixture",
+                "excerpts": [{"title": "출장비 규정", "text": "영수증을 제출합니다.",
+                              "doc_id": "TRAVEL", "doc_version": "v1", "chunk_id": "c1"}],
+                "notices": [],
+            })
+
+        with self.open_ui(handle) as client:
+            search = client.post("/ui/search", data={"query": "출장비"}, headers=HX)
+            self.assertIn("키워드 검색 결과", search.text)
+            qa = client.post("/ui/qa", data={"question": "출장비"}, headers=HX)
+            self.assertIn("확인 가능한 원문 발췌", qa.text)
+            self.assertIn("영수증을 제출합니다.", qa.text)
+            self.assertIn("chunk_id=c1", qa.text)
+
     def test_qa_auth_and_no_cross_request_cookie_state(self):
         def handle(request):
             seen.append(request)
