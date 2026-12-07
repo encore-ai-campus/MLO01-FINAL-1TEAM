@@ -472,9 +472,11 @@
           <img class="login-mascot" src="images/cozy_1.png" width="1536" height="1024" alt="">
         </div>
       </header>
-      <form class="form" id="login-form" data-auth-view="login">
+      <form class="form" id="login-form" data-auth-view="login" method="dialog" autocomplete="off">
+        <p class="small">정적 시안입니다. 아래 예시 계정과 demo-password만 사용해 주세요.</p>
+        <noscript><p class="notice">시안에 로그인하려면 JavaScript를 켜 주세요.</p></noscript>
         <label>사내 이메일 <input id="login-email" type="email" value="employee@example.com" required autocomplete="off"></label>
-        <label>비밀번호 <input name="password" type="password" value="demo-password" required autocomplete="off"></label>
+        <label>비밀번호 <input id="login-password" type="password" value="demo-password" required autocomplete="off"></label>
         <div id="first-login-notice" class="state-note stack" hidden>
           <strong>관리자 발급 계정 첫 로그인</strong>
           <p>서비스 이용 전 <a id="first-login-privacy-link" href="#first-login-privacy">개인정보 처리방침</a>을 확인해 주세요.</p>
@@ -503,9 +505,10 @@
         <div class="row"><button class="btn btn-primary btn-wide" id="signup-submit" type="submit">가입 신청</button></div>
       </form>
       <div data-auth-view="status" class="stack" hidden>
-        <form class="form" id="application-verification">
-          <label>신청 이메일 <input name="email" type="email" required autocomplete="email"></label>
-          <label>비밀번호 <input name="password" type="password" required autocomplete="current-password"></label>
+        <form class="form" id="application-verification" method="dialog" autocomplete="off">
+          <p class="small">신청 상태 확인에는 시안용 계정 정보만 사용해 주세요.</p>
+          <label>신청 이메일 <input id="application-email" type="email" required autocomplete="off"></label>
+          <label>비밀번호 <input id="application-password" type="password" required autocomplete="off"></label>
           <div class="row"><button class="btn btn-primary btn-wide" type="submit">신청 상태 확인</button></div>
         </form>
         <div id="application-status" class="stack" hidden></div>
@@ -2113,7 +2116,7 @@
       event.preventDefault();
       const enteredEmail = normalizeEmail(loginEmail.value);
       const email = enteredEmail === "demo@example.com" ? "employee@example.com" : enteredEmail;
-      if (event.currentTarget.elements.password.value !== demoPassword) {
+      if (get("#login-password").value !== demoPassword) {
         firstLoginAccount = undefined;
         firstLoginNotice.hidden = true;
         note("#auth-notice","비밀번호를 확인해 주세요.");
@@ -2164,7 +2167,8 @@
     verificationForm.addEventListener("submit",event => {
       event.preventDefault();
       if (sessionRole) return;
-      const {email,password} = verificationForm.elements;
+      const email = get("#application-email");
+      const password = get("#application-password");
       const account = findAccount(normalizeEmail(email.value));
       if (!account || password.value !== demoPassword) {
         note("#application-notice","이메일과 비밀번호를 확인해 주세요.");
