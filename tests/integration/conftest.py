@@ -45,6 +45,7 @@ USERS = [
     ("rejected@company.com", "최거절", "SLS", None, [], "employee", "rejected"),
 ]
 
+
 async def _load(conn) -> None:
     for d in DOCS:
         evidence = None

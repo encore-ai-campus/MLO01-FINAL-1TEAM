@@ -32,6 +32,9 @@ class UiTests(unittest.TestCase):
             self.assertIn("인사팀", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
+            demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
+            self.assertIn('id="demo-login-password"', demo_login)
+            self.assertNotIn("name=", demo_login)
             self.assertIn('id="application-verification" method="post"', demo)
             self.assertNotIn('name="password" type="password" value=', demo)
             for path in ("js/htmx.min.js", "css/upmutok.css", "images/question-desk-favicon.png"):
@@ -83,6 +86,25 @@ class UiTests(unittest.TestCase):
             full = client.post("/ui/search", data=data, headers={"Origin": ORIGIN})
             self.assertIn('id="ui-result"', full.text)
             self.assertIn("협조전 제출", full.text)
+
+    def test_public_search_with_no_matches_keeps_access_notice(self):
+        for fallback in (False, True):
+            def handle(request):
+                self.assertNotIn("Cookie", request.headers)
+                return httpx.Response(200, json={
+                    "total": 0, "status": {"is_fallback": fallback}, "documents": [],
+                    "reference_templates": [], "reference_cases": [], "term_cards": [],
+                    "notices": [{"kind": "discoverable", "title": "<문서>", "dept_name": "인사팀",
+                                 "text": "협조전 제출"}],
+                })
+
+            with self.subTest(fallback=fallback), self.open_ui(handle) as client:
+                fragment = client.post("/ui/search", data={"query": "출장"}, headers=HX)
+                self.assertEqual(fragment.status_code, 200)
+                self.assertIn("0건", fragment.text)
+                self.assertIn("협조전 제출", fragment.text)
+                self.assertIn("&lt;문서&gt;", fragment.text)
+                self.assertEqual("일부 검색 기능에 제한" in fragment.text, fallback)
 
     def test_qa_auth_and_no_cross_request_cookie_state(self):
         def handle(request):

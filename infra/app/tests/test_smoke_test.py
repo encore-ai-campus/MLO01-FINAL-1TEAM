@@ -37,8 +37,19 @@ class SearchSmokeTest(unittest.TestCase):
         paths = {path: {} for path in (smoke_test.SEARCH, smoke_test.QA, smoke_test.AUTH_LOGIN, smoke_test.AUTH_ME)}
         challenge = (401, {"WWW-Authenticate": "Bearer"}, None)
         search = (200, {}, {"total": 0, "status": {"is_fallback": False}})
-        with patch.object(smoke_test, "request", side_effect=[(200, {}, {"paths": paths}), search, challenge, challenge]):
+        responses = [(200, {}, {"paths": paths}), search, challenge, challenge]
+        with patch.object(smoke_test, "request", side_effect=responses) as request:
             smoke_test.smoke()
+            self.assertEqual([call.args[0] for call in request.call_args_list],
+                             ["/openapi.json", smoke_test.SEARCH, smoke_test.AUTH_ME, smoke_test.QA])
+
+        for index, check in ((2, "Anonymous session"), (3, "Anonymous QA")):
+            with self.subTest(check=check):
+                allowed = responses.copy()
+                allowed[index] = (200, {}, {})
+                with patch.object(smoke_test, "request", side_effect=allowed):
+                    with self.assertRaisesRegex(smoke_test.SmokeCheckError, check):
+                        smoke_test.smoke()
 
     def test_logout_accepts_no_content(self):
         with patch.object(smoke_test, "urlopen") as urlopen:
