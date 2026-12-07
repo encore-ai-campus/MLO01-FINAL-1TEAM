@@ -15,7 +15,10 @@
 - 검증한 토크나이저로 `passage: `를 포함한 임베딩 입력을 세고 EMBED_MAX_TOKENS 초과를 거부합니다(경계 계약 3.4).
 
 환경 변수
-- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다
+- DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다.
+  --reset 은 이 기기(localhost·127.0.0.0/8·::1·유닉스 소켓)의 개발·시험 이름(rag_v<숫자>·rag_test_<16진수>) DB 만 지웁니다.
+  붙은 뒤 DROP 직전에 서버 주소(inet_server_addr)를 한 번 더 확인합니다. ssh 터널처럼 원격을 루프백으로 끌어온 경우는
+  이 확인으로 못 막고 이름 규칙이 벽입니다
 - RAG_INIT_SQL: init.sql 경로
 - RAG_DATA_DIR: `rag_ready_v2` 폴더
 - RAG_CONFLICTS: 충돌 쌍 파일(기본 RAG_DATA_DIR/../dictionary/conflicts.yaml)
@@ -26,10 +29,12 @@
 - EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
 사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset] [--check]
-  --reset: 같은 이름의 DB 를 지우고 다시 만듦. --check: 입력만 읽고 맞춰 본 뒤 끝냄(DB·임베딩 없음)
+  --reset: 같은 이름의 DB 를 지우고 다시 만듦. 주소·이름이 위 규칙 밖이거나 rag·rag_dev·postgres·template0·template1 이면
+  DB 에 붙기 전에 거부하고 멈춤. --check: 입력만 읽고 맞춰 본 뒤 끝냄(DB·임베딩 없음)
 """
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -39,7 +44,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from operator import itemgetter
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import asyncpg
 import yaml
@@ -94,7 +99,15 @@ class SeedYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
 
 
 def load_yaml(path: Path):
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=SeedYamlLoader)
+    """깨진 파일이면 파일 이름 · 줄 · 열만 담은 ValueError. PyYAML 오류 글에는 그 줄의 본문이 들어가므로 쓰지 않음."""
+    try:
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=SeedYamlLoader)
+    except yaml.YAMLError as e:
+        marks = [(label, m) for label, m in (("", getattr(e, "problem_mark", None)), ("시작 ", getattr(e, "context_mark", None))) if m]
+        where = ", ".join(f"{label}{m.line + 1}줄 {m.column + 1}열" for label, m in marks) or "위치 모름"
+        kind = type(e).__name__
+    # 블록 밖에서 던짐: 안에서 던지면 __context__ 에 원인 예외(본문 줄 포함)가 남음(rag_shared/embed_tokens.py 와 같은 까닭)
+    raise ValueError(f"{path.name}: YAML 을 읽을 수 없음({kind}, {where})")
 
 
 def verify_manifest(data: Path) -> int:
@@ -468,6 +481,37 @@ class EmbedCache:
         return [self.vectors[k] for k in keys]
 
 
+RESET_NAME = re.compile(r"rag_v[0-9]+|rag_test_[0-9a-f]+")  # 개발 DB(rag_v21·rag_v22, 시연 DEMO_DB)·통합 시험 DB(conftest) 이름
+PROTECTED_DBS = {"rag", "rag_dev", "postgres", "template0", "template1"}  # 서비스(infra/app/.env.example)·시스템 DB
+
+
+def reset_refusal(dsn: str, env=os.environ) -> str | None:
+    """--reset 으로 지워도 되는지: 이 기기의 DB 이고 이름이 개발·시험 규칙에 맞을 때만 None, 아니면 거부 이유.
+    주소는 DSN 의 호스트(여럿이면 모두)·`?host=`, 없으면 PGHOST, 그것도 없으면 유닉스 소켓(이 기기).
+    asyncpg(0.32.0 connect_utils)와 같게 읽음: netloc 은 첫 @ 에서 자르고, `?service=` 는 서비스 파일의 host 로 붙어 주소를 알 수 없어 거부.
+    문자열 판정이라 붙은 뒤 create_db 가 DROP 직전에 서버 주소를 한 번 더 확인함(원격을 루프백으로 끌어온 터널은 이름 규칙만 막음)."""
+    url = urlsplit(dsn)
+    query = parse_qs(url.query)
+    if "service" in query:
+        return "DSN 의 service 는 서비스 파일의 주소로 붙어 이 기기인지 알 수 없음"
+    hostspec = url.netloc.partition("@")[2] if "@" in url.netloc else url.netloc
+    hosts = [h for h in hostspec.split(",") if h] + [h for v in query.get("host", []) for h in v.split(",") if h]
+    for h in hosts or [h for h in env.get("PGHOST", "").split(",") if h]:
+        host = unquote(h[1:h.find("]")] if h.startswith("[") else h.split(":")[0]).lower()
+        try:
+            local = host.startswith("/") or host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            return f"DB 주소 {host} 가 이 기기가 아님"
+    name = url.path.lstrip("/")  # create_db 가 지우는 이름 그대로(디코딩 안 함)
+    if name in PROTECTED_DBS:
+        return f"DB {name} 는 서비스·시스템 DB"
+    if not RESET_NAME.fullmatch(name):
+        return f"DB {name!r} 가 개발·시험 이름(rag_v<숫자>·rag_test_<16진수>)이 아님"
+    return None
+
+
 async def create_db(dsn: str, reset: bool) -> None:
     url = urlsplit(dsn)
     name = url.path.lstrip("/")
@@ -476,6 +520,10 @@ async def create_db(dsn: str, reset: bool) -> None:
         if await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
             if not reset:
                 sys.exit(f"DB {name} 가 이미 있습니다. 다시 만들려면 --reset")
+            # 마지막 벽: 문자열 판정을 어떤 길로 빠져나가도 실제로 붙은 서버가 원격이면 지우지 않음
+            addr = await admin.fetchval("SELECT inet_server_addr()")  # 유닉스 소켓이면 NULL. asyncpg 는 ipaddress 값으로 줌
+            if addr is not None and not ipaddress.ip_interface(str(addr)).ip.is_loopback:
+                sys.exit(f"--reset 거부: 붙은 DB 서버 {addr} 가 이 기기가 아님")
             await admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
         await admin.execute(f'CREATE DATABASE "{name}"')
     finally:
@@ -556,6 +604,8 @@ SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM docum
 
 async def main(reset: bool, check_only: bool) -> None:
     cfg = Config.from_env()
+    if reset and (why := reset_refusal(cfg.database_url)):  # 입력·임베딩·DB 연결 전에 멈춤(지우는 것 없음)
+        sys.exit(f"--reset 거부: {why}")
     data = Path(os.environ["RAG_DATA_DIR"])
     t0 = time.monotonic()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)

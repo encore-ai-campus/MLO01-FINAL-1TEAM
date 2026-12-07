@@ -2,16 +2,19 @@
 문서 값은 모두 시험용 합성 값."""
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
+import re
+import traceback
 from dataclasses import fields
 
 import pytest
 import yaml
 
 import seed_dev_db
-from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, graph_edges, header_row, law_header, load_concept_terms,
-                         load_yaml, pair_versions, render_raw)
+from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, graph_edges, header_row, law_header,
+                         load_concept_terms, load_yaml, main, pair_versions, render_raw, reset_refusal)
 
 from rag_api.documents.service import header_allows, locate, split_header
 from rag_shared import tokenize
@@ -304,11 +307,42 @@ def _doc_without_current_row(files):
     _doc_without_current_row,                                                      # 현행 행이 없는 문서
     _set("law_chunk_v2_1.jsonl", 0, embed_text="[[법령 원문] 시험법 | ch01 | 제1조 (목적 | 정의)]\n법 본문"),  # 장 이름 없음 → 다시 만든 입력이 다름
     _set("chunks_v2.yaml", 0, version_id="v-없음"),                                 # 없는 판의 청크
+    _set("chunks_v2.yaml", 0, version_id="vb2"),                                   # 다른 문서(T-B-002)의 판을 가리키는 청크
     _add("conflicts", {"source_doc_id": "T-A-001", "target_doc_id": "T-없음", "clause_pair": "", "priority_rule": ""}),  # 없는 문서
-], ids=["body", "header_version", "header_doc", "no_current_row", "law_text", "chunk_version", "conflict_target"])
+], ids=["body", "header_version", "header_doc", "no_current_row", "law_text", "chunk_version", "chunk_other_doc", "conflict_target"])
 def test_inputs_refuse_mismatches_before_touching_the_db(tmp_path, edit):
     with pytest.raises(ValueError):
         Inputs(*write_inputs(tmp_path, edit))
+
+
+@pytest.mark.parametrize("edit, hidden", [
+    (_replace("refined_docs/a.md", "가 본문", "가 바뀐 본문"), "바뀐"),                      # 본문
+    (_replace("refined_docs/a.md", '"T-A-001"', '"T-A-999"'), "T-A-999"),               # 머리말 doc_id 값
+    (_replace("refined_docs/b_v0.9_archived.md", '"v0.9"', '"v0.8"'), "v0.8"),          # 머리말 판 값
+    (_set("chunks_v2.yaml", 0, embed_text="[가 규정 | ch01 규정 장 | 제1조]\n표지-본문-7F3A"), "표지-본문-7F3A"),  # 임베딩 입력
+], ids=["body", "header_doc", "header_version", "embed_text"])
+def test_mismatch_messages_name_ids_not_source_text_or_header_values(tmp_path, edit, hidden):
+    with pytest.raises(ValueError) as e:
+        Inputs(*write_inputs(tmp_path, edit))
+    assert hidden not in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["document_versions_v2.yaml", "chunks_v2.yaml"])
+def test_broken_yaml_names_file_and_line_without_its_text(tmp_path, capsys, name):
+    """본문이 든 파일이 깨지면 PyYAML 오류 글에 그 줄이 나옴: 파일 이름 · 줄 · 열만 내고, 원인 예외도 매달지 않음."""
+    data, refined, conflicts = write_inputs(tmp_path)
+    (data / name).write_text('- version_id: "v1"\n  raw_markdown: "합성 본문 SECRET-7F3A 첫 줄\n  둘째 줄\n', encoding="utf-8")
+    with pytest.raises(ValueError) as e:
+        Inputs(data, refined, conflicts)
+    shown = "".join(traceback.format_exception(e.value)) + "".join(capsys.readouterr())
+    assert "SECRET-7F3A" not in shown and e.value.__context__ is None
+    assert str(e.value).startswith(f"{name}: YAML 을 읽을 수 없음") and re.search(r"\d+줄 \d+열", str(e.value))
+
+
+def test_chunk_pointing_at_another_documents_version_names_the_chunk(tmp_path):
+    with pytest.raises(ValueError) as e:
+        Inputs(*write_inputs(tmp_path, _set("chunks_v2.yaml", 0, version_id="vb2")))
+    assert str(e.value) == "T-A-001::v1.0::c001: 판과 문서 식별자가 다름"  # 이 구조(group_chunks)의 문구: 청크 ID, 값 없음
 
 
 def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
@@ -466,3 +500,100 @@ def test_seed_preflight_stops_before_cache_client_and_db(tmp_path, monkeypatch, 
     with pytest.raises((FileNotFoundError, ValueError), match=message):
         asyncio.run(seed_dev_db.main(reset=False, check_only=check_only))
     assert not cache.exists()
+
+
+# --- --reset 보호: DB 없이 판정만(실제 DB 에 --reset 을 돌리지 않음) ---
+@pytest.mark.parametrize("dsn", [
+    "postgresql://postgres@10.0.0.5:5432/rag_v21",             # 다른 서버
+    "postgresql://postgres@db.example.invalid/rag_v21",        # 이름으로 적은 다른 서버
+    "postgresql://postgres@127.0.0.1,10.0.0.5:5432/rag_v21",   # 여러 호스트 중 하나라도 밖
+    "postgresql:///rag_v21?host=10.0.0.5",                     # ?host= 로 준 다른 서버
+    "postgresql://postgres@127.0.0.1:5432/rag_dev",            # 서비스 DB 이름(infra/app/.env.example)
+    "postgresql://postgres@127.0.0.1:5432/rag",
+    "postgresql://postgres@127.0.0.1:5432/postgres",           # 시스템 DB
+    "postgresql://postgres@127.0.0.1:5432/template1",
+    "postgresql://postgres@127.0.0.1:5432/rag_v21_prod",       # 규칙 밖 이름
+    "postgresql://postgres@127.0.0.1:5432/myapp",
+    "postgresql://postgres@127.0.0.1:5432/",                   # 이름 없음
+    "postgresql://postgres@127.0.0.1:5432/rag%5Fdev",          # 인코딩한 이름(create_db 는 이 글자 그대로 지움)
+    "postgresql:///rag_v22?service=team",                      # 서비스 파일(~/.pg_service.conf)의 host 로 붙음
+    "postgresql:///rag_v21?host=/tmp,db.example.invalid",      # ?host= 의 쉼표 목록: 소켓이 없으면 다음 원격에 붙음
+    "postgresql://u@db.example.invalid,z@localhost/rag_v21",   # asyncpg 는 첫 @ 에서 잘라 원격에 먼저 붙음
+    "postgresql://postgres@127.0.0.1:5432/rag_v\u0662\u0661",  # ASCII 밖 숫자(아랍-인도 숫자 ٢١)
+])
+def test_reset_refuses_remote_hosts_and_names_outside_the_dev_rule(dsn):
+    assert reset_refusal(dsn, env={})
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://postgres@127.0.0.1:5432/rag_v21", "postgresql://postgres@localhost/rag_v22",
+    "postgresql://postgres@[::1]:5432/rag_v22", "postgresql://postgres@127.0.0.2/rag_test_0a1b2c3d",
+    "postgresql:///rag_v21", "postgresql:///rag_v21?host=/tmp", "postgresql://%2Ftmp/rag_v21",  # 유닉스 소켓
+])
+def test_reset_allows_local_dev_and_test_databases(dsn):
+    assert reset_refusal(dsn, env={}) is None
+
+
+def test_reset_without_a_host_in_the_url_follows_pghost():
+    assert reset_refusal("postgresql:///rag_v21", env={"PGHOST": "10.0.0.5"})
+    assert reset_refusal("postgresql:///rag_v21", env={"PGHOST": "/var/run/postgresql"}) is None
+
+
+def test_refused_reset_stops_before_reading_inputs_or_connecting(monkeypatch):
+    calls = []
+
+    async def connect(*args, **kwargs):
+        calls.append(args)
+    monkeypatch.setattr(seed_dev_db.asyncpg, "connect", connect)
+    remote = seed_dev_db.Config(database_url="postgresql://postgres@10.0.0.5:5432/rag_dev")
+    monkeypatch.setattr(seed_dev_db.Config, "from_env", classmethod(lambda cls: remote))  # 시험을 돌리는 환경 변수와 상관없이
+    monkeypatch.delenv("RAG_DATA_DIR", raising=False)  # 입력을 읽으러 가면 KeyError
+    with pytest.raises(SystemExit) as e:
+        asyncio.run(main(True, False))
+    assert str(e.value.code).startswith("--reset 거부") and calls == []
+
+
+class FakeAdmin:
+    """create_db 의 admin 연결 대신: DB 는 이미 있고, inet_server_addr() 는 주어진 값(유닉스 소켓이면 None)."""
+
+    def __init__(self, server_addr=None):
+        self.server_addr, self.queries, self.sql = server_addr, [], []
+
+    async def fetchval(self, query, *args):
+        self.queries.append(query)
+        return self.server_addr if "inet_server_addr" in query else 1
+
+    async def execute(self, query):
+        self.sql.append(query)
+
+    async def close(self):
+        pass
+
+
+def use_admin(monkeypatch, admin):
+    async def connect(dsn):
+        return admin
+    monkeypatch.setattr(seed_dev_db.asyncpg, "connect", connect)
+
+
+def test_existing_db_without_reset_still_stops_and_drops_nothing(monkeypatch):
+    use_admin(monkeypatch, admin := FakeAdmin())
+    with pytest.raises(SystemExit, match="이미 있습니다"):
+        asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=False))
+    assert admin.sql == [] and not any("inet_server_addr" in q for q in admin.queries)
+
+
+@pytest.mark.parametrize("addr", [ipaddress.ip_address("10.0.0.5"), ipaddress.ip_address("2001:db8::5")])
+def test_reset_refuses_to_drop_when_the_connected_server_is_remote(monkeypatch, addr):
+    """주소 판정을 빠져나가도(여기선 127.0.0.1 로 적었지만 실제로 붙은 서버가 원격) DROP 은 돌지 않음."""
+    use_admin(monkeypatch, admin := FakeAdmin(addr))
+    with pytest.raises(SystemExit) as e:
+        asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=True))
+    assert str(e.value.code) == f"--reset 거부: 붙은 DB 서버 {addr} 가 이 기기가 아님" and admin.sql == []
+
+
+@pytest.mark.parametrize("addr", [None, ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")])
+def test_reset_drops_once_when_the_connected_server_is_this_machine(monkeypatch, addr):
+    use_admin(monkeypatch, admin := FakeAdmin(addr))  # None = 유닉스 소켓
+    asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=True))
+    assert admin.sql == ['DROP DATABASE "rag_v21" WITH (FORCE)', 'CREATE DATABASE "rag_v21"']

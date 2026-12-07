@@ -4,34 +4,77 @@ on:
   pull_request:
     branches: [main, dev]
     paths:
+      # Emit the existing validate check on every PR. The scope job controls
+      # whether the validation steps are needed.
+      - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
     branches: [dev, 'infra/app-*']
     paths:
+      # Scope also decides which validation runs on pushes.
+      - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
       - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
+  merge_group:
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app_ci: ${{ steps.scope.outputs.app_ci }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify service changes
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 && "$GITHUB_REF" == refs/heads/infra/app-* ]]; then
+            BASE=$(git merge-base origin/dev "$HEAD")
+          fi
+          python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
+
   validate:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
+      - name: Require a successful change classification
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+        run: test "$SCOPE_RESULT" = success
+
       - uses: actions/checkout@v5
 
       - name: Build API image
@@ -47,4 +90,17 @@ jobs:
         run: python3 -m unittest discover -s infra/app/tests -v
 
       - name: Rehearse with disposable PostgreSQL and RAG containers
-        run: bash infra/app/tests/rehearse-deploy.sh
+        run: |
+          # The image's startup query identifies its RAG schema during the v2.1 transition.
+          ontology=apps/rag_api/settings/ontology.py
+          if grep -Eq 'FROM ontology_concept\b' "$ontology"; then
+            bash infra/app/tests/rehearse-deploy.sh v2.1
+          elif grep -Eq 'FROM ontology_concepts\b' "$ontology"; then
+            bash infra/app/tests/rehearse-deploy.sh v1.12
+          else
+            echo "Cannot identify the RAG schema used by the startup query" >&2
+            exit 1
+          fi
+          if [[ -f apps/rag_api/auth/login.py || -f infra/database/v2.2/login.sql ]]; then
+            bash infra/app/tests/rehearse-deploy.sh v2.2
+          fi
