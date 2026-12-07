@@ -1,0 +1,86 @@
+{% extends "layout.html" %}
+{% block body %}
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="{{ request.url_for('ui-home') }}">
+      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
+      <span>업무톡</span>
+    </a>
+    <div class="row">
+      <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무 찾기</a>
+      <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>
+    </div>
+  </div>
+</header>
+<main class="wrap stack console">
+  <h1>{{ '관리자 콘솔' if console_role == 'admin' else '부서 관리' }}</h1>
+  <div id="ui-result"></div>
+  <section class="card stack" aria-labelledby="accounts-heading">
+    {% if console_role == 'dept_manager' %}
+      <h2 id="accounts-heading">팀원 가입 등록</h2>
+      <form class="form" id="team-registration" method="post">
+        <label>아이디 <input name="identifier" maxlength="64" pattern="[a-z0-9._\-]+" autocapitalize="none" spellcheck="false" required></label>
+        <label>이름 <input name="name" maxlength="64" required></label>
+        <div><button type="submit" class="btn btn-primary">등록하고 승인 요청</button></div>
+      </form>
+      <div id="initial-password" class="source-card" hidden>
+        <p>등록 직후에만 표시되는 초기 비밀번호입니다.</p>
+        <output id="initial-password-value"></output>
+        <button type="button" class="btn" id="hide-password">숨기기</button>
+      </div>
+    {% else %}
+      <div class="row row-between">
+        <h2 id="accounts-heading">가입 승인 대기</h2>
+        <button type="button" class="btn" id="reload-accounts">새로고침</button>
+      </div>
+      <div id="pending-accounts" class="stack"></div>
+      <template id="approval-form">
+        <article class="source-card">
+          <h3></h3>
+          <form class="form" method="post">
+            <label>확정 부서
+              <select name="dept_code" required>
+                <option value="">선택하세요</option>
+                {% for code, name in departments.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>역할
+              <select name="role"><option value="employee">일반직원</option><option value="new_hire">신입</option></select>
+            </label>
+            <div><button class="btn btn-primary" type="submit">승인</button></div>
+          </form>
+          <p role="status"></p>
+        </article>
+      </template>
+    {% endif %}
+    <p id="account-status" role="status"></p>
+  </section>
+  {% if ingestion_enabled %}
+    <section class="card stack" aria-labelledby="upload-heading">
+      <h2 id="upload-heading">문서 적재</h2>
+      <form class="form" id="ingestion-upload" method="post" enctype="multipart/form-data">
+        <label>업로드 유형
+          <select name="mode"><option value="new">새 문서</option><option value="new_version">새 버전</option></select>
+        </label>
+        <label id="ingestion-doc-id" hidden>기존 문서 ID <input name="doc_id" maxlength="64" disabled></label>
+        <label>파일 <input type="file" name="file" accept=".md" required></label>
+        <small>필수 머리말이 포함된 UTF-8 Markdown(.md) 파일을 올려 주세요.</small>
+        <label>업로드 사유 <input name="reason" maxlength="200"></label>
+        <div class="row">
+          <button class="btn btn-primary" type="submit">문서 올리기</button>
+          <button class="btn" type="button" id="refresh-upload" hidden>상태 다시 확인</button>
+        </div>
+      </form>
+      <div role="status" aria-live="polite">
+        <span class="badge" id="ingestion-badge" hidden></span>
+        <p id="ingestion-detail"></p>
+      </div>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/console.js') }}"></script>
+{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js') }}"></script>{% endif %}
+{% endblock %}
