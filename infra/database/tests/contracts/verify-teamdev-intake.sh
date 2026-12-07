@@ -2,10 +2,11 @@
 set -euo pipefail
 container=$1 database=$2 version=$3
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
-test "$(psql_fixture -c "SELECT count(*) FROM public.user_account WHERE login_id IN ('first','second')")" = 2
+test "$(psql_fixture -c "SELECT count(*) FROM public.user_account WHERE (user_id::text, login_id) IN (('00000000-0000-4000-8000-000000000021','first'),('00000000-0000-4000-8000-000000000022','second'))")" = 2
 test "$(psql_fixture -c "SELECT count(*) FROM public.auth_audit_log WHERE detail_json->>'fixture'='preserve'")" = 1
 test "$(psql_fixture -c "SELECT has_table_privilege('rag_auth','upmutok_auth.db_cicd_identity','SELECT') AND NOT has_table_privilege('rag_pipeline','upmutok_auth.db_cicd_identity','SELECT')")" = t
 test "$(psql_fixture -c "SELECT NOT (rolcanlogin OR rolinherit OR rolsuper OR rolcreaterole OR rolcreatedb) FROM pg_roles WHERE rolname='rag_db_migrator'")" = t
+test "$(psql_fixture -c "SELECT NOT has_table_privilege('rag_db_migrator','public.auth_audit_log','TRUNCATE') AND NOT has_table_privilege('rag_db_migrator','public.department','SELECT')")" = t
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.prosecdef AND p.proowner='rag_db_migrator'::regrole AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'] AND NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname IN ('rag_app','rag_batch','rag_pipeline','rag_auth') AND has_function_privilege(r.oid,p.oid,'EXECUTE'))")" = 7
 expected="'20261202_01'"
 if [[ $version == v2.3 ]]; then

@@ -58,9 +58,7 @@ SQL
 } | psql_fixture -d "$db"
 psql_fixture -d "$db" <<'SQL'
 GRANT USAGE, CREATE ON SCHEMA public TO rag_db_migrator;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO rag_db_migrator;
 ALTER TABLE public.document OWNER TO rag_db_migrator;
-ALTER TABLE public.department OWNER TO rag_db_migrator;
 CREATE TABLE public.db_cicd_fixture (id integer PRIMARY KEY, payload text NOT NULL);
 INSERT INTO public.db_cicd_fixture VALUES (1, 'pre-existing data');
 ALTER TABLE public.db_cicd_fixture OWNER TO rag_db_migrator;
@@ -88,7 +86,9 @@ SQL
     cp "$v22" "$plan/"
     if apply; then echo 'Missing DDL ownership was accepted'; exit 1; fi
     grep -El '^ERROR: +Migration role must own answer_feedback' "$state"/backup-*/deploy.log
-    psql_fixture -d "$db" < infra/rehearsal/fixtures/prepare-rag-v22-owners.sql
+    # Archive maintenance is held, so the migrator does not need to own the audit table.
+    sed '/^ALTER TABLE public.auth_audit_log OWNER TO /d' infra/rehearsal/fixtures/prepare-rag-v22-owners.sql |
+        psql_fixture -d "$db"
     if apply; then echo 'Missing login mapping was accepted'; exit 1; fi
     grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
     psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='SECOND' WHERE login_id IS NULL"
