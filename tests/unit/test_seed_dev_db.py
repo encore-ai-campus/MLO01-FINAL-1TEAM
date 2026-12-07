@@ -274,11 +274,18 @@ def _doc_without_current_row(files):
     _doc_without_current_row,                                                      # 현행 행이 없는 문서
     _set("law_chunk_v2_1.jsonl", 0, embed_text="[[법령 원문] 시험법 | ch01 | 제1조 (목적 | 정의)]\n법 본문"),  # 장 이름 없음 → 다시 만든 입력이 다름
     _set("chunks_v2.yaml", 0, version_id="v-없음"),                                 # 없는 판의 청크
+    _set("chunks_v2.yaml", 0, version_id="vb2"),                                   # 다른 문서(T-B-002)의 판을 가리키는 청크
     _add("conflicts", {"source_doc_id": "T-A-001", "target_doc_id": "T-없음", "clause_pair": "", "priority_rule": ""}),  # 없는 문서
-], ids=["body", "header_version", "header_doc", "no_current_row", "law_text", "chunk_version", "conflict_target"])
+], ids=["body", "header_version", "header_doc", "no_current_row", "law_text", "chunk_version", "chunk_other_doc", "conflict_target"])
 def test_inputs_refuse_mismatches_before_touching_the_db(tmp_path, edit):
     with pytest.raises(ValueError):
         Inputs(*write_inputs(tmp_path, edit))
+
+
+def test_chunk_pointing_at_another_documents_version_names_the_chunk_and_both_docs(tmp_path):
+    with pytest.raises(ValueError) as e:
+        Inputs(*write_inputs(tmp_path, _set("chunks_v2.yaml", 0, version_id="vb2")))
+    assert "T-A-001::v1.0::c001: 버전 vb2 은 문서 T-B-002 의 판(청크 문서 T-A-001)" in str(e.value)
 
 
 def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):

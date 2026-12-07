@@ -199,8 +199,12 @@ class Inputs:
         self.doc_rows = {d["doc_id"]: d for d in self.docs if d["current_version_id"]}
         if missing := {d["doc_id"] for d in self.docs} - self.doc_rows.keys():
             problems.append(f"현행 버전이 없는 문서: {sorted(missing)}")
-        version_ids = {v["version_id"] for v in self.versions}
-        problems += [f"{c['chunk_id']}: 버전 {c['version_id']} 없음" for c in self.chunks if c["version_id"] not in version_ids]
+        version_docs = {v["version_id"]: v["doc_id"] for v in self.versions}
+        for c in self.chunks:
+            if (owner := version_docs.get(c["version_id"])) is None:
+                problems.append(f"{c['chunk_id']}: 버전 {c['version_id']} 없음")
+            elif owner != c["doc_id"]:  # 다른 문서의 판을 가리키면 원문 보기 · 판 목록이 엉뚱한 문서를 엶
+                problems.append(f"{c['chunk_id']}: 버전 {c['version_id']} 은 문서 {owner} 의 판(청크 문서 {c['doc_id']})")
         if unknown := {t for src in self.conflicts.values() for t, _ in src} - self.doc_rows.keys():
             problems.append(f"충돌 쌍의 없는 문서: {sorted(unknown)}")
 
