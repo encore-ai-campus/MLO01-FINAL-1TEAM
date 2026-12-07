@@ -9,6 +9,8 @@
     "web-system": null,
     "web-http": null,
     "web-https": null,
+    "web-ui-health": null,
+    "web-ui-ready": null,
     "pki-crl": null,
     "web-metrics": null,
     "app-system": null,

@@ -18,10 +18,14 @@
   #question-desk-home .desk-work, #question-desk-home .desk-result-card { min-width:0; border:1px solid var(--line); border-radius:15px; background:var(--sheet); }
   #question-desk-home .desk-work { display:grid; align-content:start; padding:clamp(10px,2.3vw,19px); gap:13px; box-shadow:0 4px 0 #f2d9ce; }
   #question-desk-home .desk-modes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; padding:4px; border-radius:10px; background:var(--blush); }
-  #question-desk-home button, #question-desk-home input { font:inherit; }
-  #question-desk-home button { color:var(--ink); cursor:pointer; }
   #question-desk-home .desk-modes button { display:flex; align-items:center; justify-content:center; gap:5px; min-height:42px; padding:5px 4px; border:1px solid transparent; border-radius:7px; background:transparent; font-size:13px; font-weight:700; white-space:nowrap; }
   #question-desk-home .desk-mode-icon { display:block; width:16px; height:16px; flex:none; }
+  @media (min-width:691px) {
+    #question-desk-home .desk-modes { grid-area:1 / 1; }
+    #question-desk-home :is(#desk-ask-panel,#desk-search-panel) { grid-area:2 / 1; align-self:start; min-width:0; }
+    /* Keep both panels in the same grid cell so its height follows the taller form. */
+    #question-desk-home :is(#desk-ask-panel,#desk-search-panel)[hidden] { display:block !important; visibility:hidden; }
+  }
   #question-desk-home .desk-modes button[aria-pressed="true"] { background:var(--coral); }
   #question-desk-home .desk-form label:first-child { display:block; margin-block-end:6px; font-size:14px; font-weight:800; }
   #question-desk-home .desk-field { display:flex; align-items:stretch; gap:5px; padding:4px; border:1px solid var(--line); border-radius:9px; background:var(--sheet); }
@@ -80,8 +84,6 @@
   #qd-docs h1 { margin:0; color:inherit; font:700 clamp(29px,4.5vw,43px)/1.18 "Gowun Batang",Batang,serif; letter-spacing:-.045em; word-break:keep-all; overflow-wrap:anywhere; }
   #qd-docs h2 { margin:0; color:inherit; font-size:16px; font-weight:800; }
   #qd-docs p { margin:0; }
-  #qd-docs button, #qd-docs input { color:inherit; font:inherit; }
-  #qd-docs button, #qd-docs input[type="checkbox"] { cursor:pointer; }
   #qd-docs .qd-search-head, #qd-docs .qd-doc-head { display:grid; gap:12px; padding:clamp(18px,3.6vw,32px) clamp(14px,4.5vw,45px); background:var(--blush); }
   #qd-docs .qd-search-form { max-width:650px; }
   #qd-docs .qd-field { display:flex; align-items:center; gap:8px; padding:4px 4px 4px 10px; border:1px solid var(--line); border-radius:9px; background:var(--sheet); }
@@ -195,6 +197,8 @@
     .login-mascot{position:absolute;inset-block-start:50%;inset-inline-start:50%;display:block;width:150%;max-width:none;height:auto;transform:translate(-50%,-50%)}
     .login-card .notice{margin:0}
     .login-actions{margin-block:16px 8px}
+    .login-links{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 16px;font-size:13px}
+    .login-link{border:0;background:none;color:var(--cocoa);padding:4px 0;text-decoration:underline;text-underline-offset:3px}
     .source-card{min-width:0;padding:10px 12px;border:1px solid #CBD5E1;border-radius:9px;font-size:13px;overflow-wrap:anywhere}
     .source-card strong{display:block;margin-block:4px 2px}
     #qd-docs .qd-result[data-source="official"],#question-desk-home .desk-evidence[data-source="official"],.source-card[data-source="official"]{background:#FFF;border:1px solid var(--line);border-inline-start:5px solid #1D4ED8}
@@ -219,8 +223,6 @@
     .split{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.25fr);gap:14px;align-items:start}
     .split > *{min-width:0}
     @media(min-width:681px){
-      [data-screen="application"] .split{align-items:stretch}
-      [data-screen="application"] .card{align-content:start}
     }
     .card{display:grid;gap:11px;padding:clamp(12px,2.4vw,20px);border:1px solid var(--line);border-radius:11px;background:var(--paper)}
     .card h2{font-size:18px}
@@ -337,3 +339,6 @@
       #question-desk-home .desk-response{padding:2px 1px;gap:3px}
     }
     @media(max-width:410px){.brand{font-size:17px;gap:4px}.brand-logo{width:31px;height:31px}.nav-link,.nav-trigger{font-size:13px}}
+
+#question-desk-home .desk-filter select { min-width: 0; }
+#question-desk-home .desk-submit:disabled { opacity: .65; cursor: wait; }

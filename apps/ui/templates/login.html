@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>업무톡 로그인</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&amp;family=Noto+Sans+KR:wght@400;500;600;700;800&amp;display=swap">
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/ui.css') }}">
+  <script src="{{ request.url_for('ui-static', path='login/login.js') }}" defer></script>
+</head>
+<body>
+  <header class="masthead"><div class="wrap"><a class="brand" href="/login">
+      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
+      <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
+    </a></div></header>
+  <main class="wrap">
+    <section class="screen card login-card">
+      <header class="login-heading">
+        <div><h1 id="title" class="frame-heading">로그인</h1><p>아이디와 비밀번호로 로그인하세요.</p></div>
+        <div class="login-mascot-frame">
+          <img class="login-mascot" src="{{ request.url_for('ui-static', path='images/cozy_1.png') }}" width="1536" height="1024" alt="">
+        </div>
+      </header>
+      <form class="form" id="credentials" method="post" autocomplete="on">
+        <div class="login-field">
+          <label for="identifier">아이디</label>
+          <input id="identifier" name="identifier" type="text" autocapitalize="none" spellcheck="false" autocomplete="username" maxlength="64" pattern="[^@]+" required>
+        </div>
+        <div class="login-field">
+          <label for="password">비밀번호</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <div class="row login-actions"><button class="btn btn-primary btn-wide" type="submit">로그인</button></div>
+      </form>
+      <p id="notice" class="notice" role="status"></p>
+      <nav class="login-links" aria-label="계정 메뉴">
+        <button class="login-link" id="mode" type="button">신청 상태 확인</button>
+      </nav>
+    </section>
+  </main>
+</body>
+</html>

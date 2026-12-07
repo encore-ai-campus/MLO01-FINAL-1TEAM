@@ -1,0 +1,27 @@
+# Private listener. Allow only WEB01 on this port at the host firewall as well.
+server {
+    listen 192.168.0.157:PIPE01_TLS_PORT ssl;
+    server_name PIPE01_TLS_FQDN;
+    ssl_certificate /etc/nginx/ssl/PIPE01_INTERNAL_CERT.crt;
+    ssl_certificate_key /etc/nginx/ssl/PIPE01_INTERNAL_CERT.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    allow 192.168.0.151;
+    deny all;
+    access_log off;
+
+    location ~ "^/admin/v1/ingestion/uploads(?:/[0-9a-f-]{36}(?:/events)?)?$" {
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:8021;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Proto "";
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 90s;
+    }
+    location / { return 404; }
+}

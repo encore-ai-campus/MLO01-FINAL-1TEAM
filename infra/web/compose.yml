@@ -1,0 +1,21 @@
+services:
+  ui:
+    image: ${WEB_IMAGE:?set WEB_IMAGE to the reviewed release digest}
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      APP_API_ORIGIN: ${APP_API_ORIGIN:?set the reviewed APP API origin}
+      WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:?set the public HTTPS origin}
+      WEB_DEMO_ENABLED: "false"
+      WEB_LOCAL_LOGIN_ENABLED: ${WEB_LOCAL_LOGIN_ENABLED:-false}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; from urllib.parse import urlsplit; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8010/healthz', headers={'Host': urlsplit(os.environ['WEB_PUBLIC_ORIGIN']).netloc}), timeout=2).close()"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
