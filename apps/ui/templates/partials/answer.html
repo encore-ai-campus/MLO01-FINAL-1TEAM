@@ -37,7 +37,11 @@
     <p>{{ result.message }}</p>
     {% if result.suggested_questions %}
       <h3>추천 질문</h3>
-      <ul>{% for question in result.suggested_questions %}<li>{{ question }}</li>{% endfor %}</ul>
+      <ul>
+        {% for question in result.suggested_questions %}
+          <li>{{ question }} <button type="button" class="btn" data-qa-suggestion="{{ question }}" hidden>질문에 넣기</button></li>
+        {% endfor %}
+      </ul>
     {% endif %}
   {% endif %}
   {{ cards.notices(result.notices) }}
