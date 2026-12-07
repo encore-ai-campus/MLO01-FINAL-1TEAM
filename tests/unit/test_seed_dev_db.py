@@ -7,8 +7,8 @@ import pytest
 import yaml
 
 import seed_dev_db
-from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, graph_edges, header_row, law_header,
-                         load_concept_terms, main, pair_versions, render_raw, reset_refusal)
+from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, first_diff, graph_edges, header_row,
+                         law_header, load_concept_terms, main, pair_versions, render_raw, reset_refusal)
 
 from rag_api.documents.service import header_allows, locate, split_header
 from rag_shared import tokenize
@@ -280,6 +280,23 @@ def _doc_without_current_row(files):
 def test_inputs_refuse_mismatches_before_touching_the_db(tmp_path, edit):
     with pytest.raises(ValueError):
         Inputs(*write_inputs(tmp_path, edit))
+
+
+def test_first_diff_reports_position_and_lengths_without_text():
+    out = first_diff("공통 앞부분 비밀 본문 가", "공통 앞부분 다른 본문 나나")
+    assert out == "@7: 길이 파일 14 / 우리 15"
+    assert first_diff("가나", "가나다") == "@2: 길이 파일 2 / 우리 3"  # 한쪽이 다른 쪽의 앞부분
+
+
+@pytest.mark.parametrize("edit, hidden", [
+    (_replace("refined_docs/a.md", "가 본문", "가 바뀐 본문"), "바뀐"),                      # 본문
+    (_replace("refined_docs/a.md", '"T-A-001"', '"T-A-999"'), "T-A-999"),               # 머리말 doc_id 값
+    (_replace("refined_docs/b_v0.9_archived.md", '"v0.9"', '"v0.8"'), "v0.8"),          # 머리말 판 값
+], ids=["body", "header_doc", "header_version"])
+def test_mismatch_messages_name_ids_not_source_text_or_header_values(tmp_path, edit, hidden):
+    with pytest.raises(ValueError) as e:
+        Inputs(*write_inputs(tmp_path, edit))
+    assert hidden not in str(e.value)
 
 
 def test_chunk_pointing_at_another_documents_version_names_the_chunk_and_both_docs(tmp_path):

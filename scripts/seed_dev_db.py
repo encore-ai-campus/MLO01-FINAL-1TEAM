@@ -190,8 +190,10 @@ class Inputs:
             front, body = parse_source((refined_root / d["relative_path"]).read_text(encoding="utf-8"))
             if body != v["raw_markdown"].strip():
                 problems.append(f"{v['version_id']}: 정제 원문 본문이 v2 raw_markdown 과 다름")
-            if (front.get("doc_id"), str(front.get("doc_version"))) != (v["doc_id"], v["doc_version"]):
-                problems.append(f"{v['version_id']}: 머리말 {front.get('doc_id')} {front.get('doc_version')} ≠ v2 {v['doc_id']} {v['doc_version']}")
+            differ = [k for k, theirs, ours in (("doc_id", front.get("doc_id"), v["doc_id"]),
+                                                ("doc_version", str(front.get("doc_version")), v["doc_version"])) if theirs != ours]
+            if differ:  # 머리말 값은 내지 않고 다른 키 이름만(정제 원문 내용이 진단에 남지 않게)
+                problems.append(f"{v['version_id']}: 정제 원문 머리말의 {'·'.join(differ)} 가 v2 {v['doc_id']} {v['doc_version']} 와 다름")
             row = header_row(d, v, front)
             self.raw[v["version_id"]] = render_raw(row, body)
             if d["current_version_id"] == v["version_id"]:
@@ -228,9 +230,10 @@ class Inputs:
         return [(c["chunk_id"], c["embed_text"], t) for c, t in zip(self.chunks, self.chunk_texts) if c["embed_text"] != t]
 
 
-def first_diff(a: str, b: str, width: int = 40) -> str:
+def first_diff(a: str, b: str) -> str:
+    """처음 어긋나는 글자 번호와 두 글의 길이만. 본문 글은 내지 않음(진단 출력에 문서 내용이 남지 않게)."""
     i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-    return f"@{i}: 파일 {a[max(0, i - 10):i + width]!r} / 우리 {b[max(0, i - 10):i + width]!r}"
+    return f"@{i}: 길이 파일 {len(a)} / 우리 {len(b)}"
 
 
 class EmbedCache:
