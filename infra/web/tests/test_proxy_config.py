@@ -3,9 +3,12 @@ import re
 from unittest import TestCase
 
 
+PROXY = Path(__file__).resolve().parents[2] / "reverse-proxy"
+
+
 class SearchProxyConfigTest(TestCase):
     def test_public_search_route_has_verified_app_tls(self):
-        config = Path(__file__).resolve().parents[2] / "reverse-proxy" / "web01-ui-candidate.conf"
+        config = PROXY / "web01-ui-candidate.conf"
         search = re.search(r"location = /api/v1/search/documents\s*\{([^{}]+)\}", config.read_text())
         self.assertIsNotNone(search)
         directives = {line.strip() for line in search[1].splitlines()}
@@ -21,3 +24,27 @@ class SearchProxyConfigTest(TestCase):
         ):
             with self.subTest(directive=expected):
                 self.assertIn(expected, directives)
+
+    def test_auth_chain_replaces_external_forwarding_headers(self):
+        edge = (PROXY / "web01-local-auth.conf.example").read_text()
+        app = (PROXY / "app01-internal-tls.conf.example").read_text()
+        legacy = (PROXY / "app01.conf").read_text()
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", edge)
+        self.assertIn("default $remote_addr;", app)
+        self.assertIn("192.168.0.151 $http_x_forwarded_for;", app)
+        self.assertIn("proxy_set_header X-Forwarded-For $upmutok_app_client_ip;", app)
+        self.assertNotIn("$proxy_add_x_forwarded_for", legacy)
+
+    def test_pipe_path_is_scoped_and_streams_through_both_proxies(self):
+        edge = (PROXY / "web01-pipe-intake.conf.example").read_text()
+        pipe = (PROXY / "pipe01-internal-tls.conf.example").read_text()
+        web = (PROXY / "web01-ui-candidate.conf").read_text()
+        self.assertIn("include /etc/nginx/snippets/upmutok-pipe/*.conf;", web)
+        self.assertIn("proxy_ssl_verify on;", edge)
+        self.assertIn("allow 192.168.0.151;", pipe)
+        self.assertIn("deny all;", pipe)
+        self.assertIn("proxy_pass http://127.0.0.1:8021;", pipe)
+        for config in (edge, pipe):
+            self.assertIn("/admin/v1/ingestion/uploads", config)
+            self.assertIn("proxy_buffering off;", config)
+            self.assertIn("proxy_cache off;", config)

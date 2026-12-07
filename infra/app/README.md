@@ -105,3 +105,8 @@ disable the timer, wait for the service to finish, and remove only that digest's
 `failed` entry from `state.json` using an atomic root-owned replacement. Then run
 a manual check and deployment. A separate migration is required when the
 database contract changes. The helper performs no migrations.
+# LOCAL 프록시 IP 검증
+
+LOCAL 전환 전에 APP01의 승인된 사용자로 `docker inspect rag-api --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}'`를 실행하고 Nginx에서 루프백으로 연결했을 때 APP이 보는 소켓 피어와 대조합니다. 릴리스 환경의 `FORWARDED_ALLOW_IPS`에는 확인된 단일 Docker 게이트웨이 IP를 지정합니다. 루프백 리허설에서는 `127.0.0.1`을 사용합니다. 컨테이너 네트워크를 다시 만들면 값을 다시 확인합니다.
+
+WEB01 인증 프록시는 수신한 전달 헤더를 버리고 접속자의 소켓 주소를 보냅니다. APP01 내부 TLS는 WEB01의 소켓 주소에서 온 전달 값만 사용합니다. PIPE01에서 들어오는 세션 조회와 기존 8001 경로는 직접 연결 주소를 사용합니다. 별도 전면 프록시를 추가하려면 신뢰 경계를 먼저 재검토합니다.

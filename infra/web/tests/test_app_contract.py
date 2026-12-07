@@ -1,5 +1,6 @@
 """Run the WEB and APP entry points over independent loopback listeners."""
 from contextlib import contextmanager
+import os
 import socket
 from threading import Thread
 import time
@@ -11,6 +12,8 @@ import httpx
 import uvicorn
 
 from rag_api.contracts.common import ApiError
+from rag_api.auth.login import COOKIE
+from rag_api.contracts.documents import DocumentResponse
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app as create_api
 from ui.main import create_app as create_web
@@ -39,6 +42,56 @@ def listen(app_factory, *, lifespan):
 
 
 class AppContractTests(TestCase):
+    def test_expired_session_keeps_public_acl_and_requires_auth_for_qa(self):
+        origin = "https://upmutok.test"
+        settings = {"AUTH_MODE": "local", "AUTH_PUBLIC_ORIGIN": origin,
+                    "AUTH_HMAC_KEY": "fixture-hmac-key-for-tests-only-12345",
+                    "AUTH_DATABASE_URL": "postgresql://rag_auth@localhost/fixture",
+                    "FORWARDED_ALLOW_IPS": "127.0.0.1"}
+        with patch.dict(os.environ, settings):
+            api = create_api()
+        api.state.active_pack = "fixture"
+        api.state.departments = {}
+        api.state.engine = api.state.rules = api.state.pool = None
+        api.state.login_service = AsyncMock()
+        api.state.login_service.session.return_value = None
+        result = SearchResponse(
+            active_pack="fixture", documents=[], reference_templates=[], reference_cases=[],
+            term_cards=[], concepts=[], related_laws=[], notices=[], next_cursor=None, total=0,
+            status={"is_fallback": False}, trace_id="srch-fixture",
+        )
+        search = AsyncMock(return_value=result)
+
+        async def view(engine, pool, departments, rules, doc_id, version, chunk, ctx, trace, *, ip):
+            self.assertEqual(ctx.principal_type, "anonymous")
+            if doc_id == "PRIVATE":
+                raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없습니다.")
+            return DocumentResponse(doc_id=doc_id, title="공개 문서", doc_type="official_policy",
+                                    source_tier=1, dept_owner="HR", dept_name="인사팀",
+                                    version_id="1d78f4dc-51c0-4449-a786-bde813339735",
+                                    doc_version="v1", effective_from="2026-11-24", effective_to=None,
+                                    is_current=True, version_badge=None, body="공개", versions=[],
+                                    workflow=None, trace_id=trace, location=None)
+
+        client = TestClient(api, base_url=origin, headers={"Cookie": f"{COOKIE}=expired"})
+        self.addCleanup(client.close)
+        with patch("rag_api.search.service.search_documents", search), patch("rag_api.documents.service.view", view):
+            self.assertFalse(client.get("/api/v1/ui/context").json()["authenticated"])
+            self.assertEqual(client.post("/api/v1/search/documents", json={"query": "출장"}).status_code, 200)
+            self.assertEqual(search.await_args.args[4].principal_type, "anonymous")
+            self.assertEqual(client.get("/api/v1/documents/PUBLIC").status_code, 200)
+            self.assertEqual(client.get("/api/v1/documents/PRIVATE").status_code, 404)
+            self.assertEqual(client.post("/api/v1/qa/answers", json={"question": "출장"}).status_code, 401)
+            self.assertEqual(client.get("/api/v1/auth/me").status_code, 401)
+            self.assertEqual(client.post("/api/v1/auth/logout", headers={"Origin": "https://other.test"}).status_code, 403)
+            api.state.login_service.logout.assert_not_awaited()
+
+    def test_forwarded_proxy_allowlist_rejects_nonliteral_peers(self):
+        for peer in ("*", "172.18.0.0/16", "proxy.internal", "0.0.0.0"):
+            with self.subTest(peer=peer), patch.dict(os.environ, {"FORWARDED_ALLOW_IPS": peer}):
+                with self.assertRaisesRegex(RuntimeError, "explicit proxy IP"):
+                    create_api()
+
     def test_public_search_document_policy_and_qa_approval(self):
         api = create_api()
         api.state.active_pack = "fixture"
