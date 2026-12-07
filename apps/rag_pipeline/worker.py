@@ -132,10 +132,10 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
 
 
 def s3_order(s3, bucket: str, key: str) -> list[str]:
-    """그 키의 판 ID, 새것부터(불변식 7: 순서의 기준은 원천 버킷의 판 순서).
-    shortcut: 한 쪽(1,000판)만 읽음. 한 문서가 1,000판을 넘으면 쪽 넘기기를 더함"""
-    res = s3.list_object_versions(Bucket=bucket, Prefix=key)
-    return [v["VersionId"] for v in sorted((v for v in res.get("Versions", []) if v["Key"] == key),
+    """그 키의 판 ID, 새것부터(불변식 7: 순서의 기준은 원천 버킷의 판 순서). 목록은 끝 쪽까지 읽음(한 쪽 1,000판):
+    목록에 없는 끝난 판은 새 판으로 보므로(_superseded), 옛 판이 뒤 쪽에 있으면 새 판이 건너뛰어짐."""
+    pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=key)
+    return [v["VersionId"] for v in sorted((v for page in pages for v in page.get("Versions", []) if v["Key"] == key),
                                            key=lambda v: v["LastModified"], reverse=True)]
 
 

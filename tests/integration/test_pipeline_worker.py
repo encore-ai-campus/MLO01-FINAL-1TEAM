@@ -30,12 +30,14 @@ def doc(doc_id, *, title="외주 대금 정산 안내", body="## 제1조 (목적
 
 
 class FakeS3:
-    """판을 매기는 원천 버킷. `fail` 을 주면 그 동작에서 그 오류."""
+    """판을 매기는 원천 버킷. `fail` 을 주면 그 동작에서 그 오류. 판 목록은 S3 처럼 쪽으로 나눔(`page_size`, S3 기본 1,000):
+    키 순, 한 키 안에서는 새 판부터. list_object_versions 한 번은 첫 쪽만, paginator 는 끝 쪽까지."""
 
-    def __init__(self):
+    def __init__(self, page_size: int = 1000):
         self.versions: dict[str, list[tuple[str, bytes, datetime]]] = {}
         self.fail: dict[str, Exception] = {}
         self.t = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        self.page_size = page_size
 
     def put(self, key: str, data: bytes) -> str:
         self.t += timedelta(seconds=1)
@@ -51,9 +53,22 @@ class FakeS3:
                 return {"Body": io.BytesIO(data)}
         raise ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject")
 
+    def _pages(self, Prefix):
+        rows = sorted(((k, v, t) for k, vs in self.versions.items() if k.startswith(Prefix) for v, _, t in vs),
+                      key=lambda r: (r[0], -r[2].timestamp()))
+        for i in range(0, max(len(rows), 1), self.page_size):
+            yield {"Versions": [{"Key": k, "VersionId": v, "LastModified": t} for k, v, t in rows[i:i + self.page_size]],
+                   "IsTruncated": i + self.page_size < len(rows)}
+
     def list_object_versions(self, Bucket, Prefix):
-        return {"Versions": [{"Key": k, "VersionId": v, "LastModified": t} for k, vs in self.versions.items() if k.startswith(Prefix)
-                             for v, _, t in vs]}
+        return next(self._pages(Prefix))
+
+    def get_paginator(self, operation):  # boto3: client.get_paginator("list_object_versions").paginate(Bucket=…, Prefix=…)
+        assert operation == "list_object_versions"
+        return self
+
+    def paginate(self, Bucket, Prefix):
+        yield from self._pages(Prefix)
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -480,6 +495,22 @@ def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok)
         await run_all(pool, w)
         return await result(pool, old)
     assert with_pool(go)["result_code"] == "SKIP:SUPERSEDED"
+
+
+def test_old_version_on_a_later_listing_page_does_not_skip_the_new_version(with_pool, tok):
+    """판 목록은 끝 쪽까지 읽음(팀 리뷰 3): 게시된 옛 판이 둘째 쪽에 있어도 새 판은 SKIP:SUPERSEDED 가 아니라 게시됨.
+    첫 쪽만 읽으면 목록에 없는 끝난 판(옛 판)을 더 새 판으로 봐서 새 판을 건너뜀."""
+    async def go(pool):
+        s3 = FakeS3(page_size=1)  # 쪽마다 한 판: 새 판이 첫 쪽, 옛 판이 둘째 쪽
+        old = await upload(pool, s3, doc("IT-FIN-851", title="옛 판"), "IT-FIN-851")
+        w = make(pool, s3, tok)
+        assert await run_all(pool, w) == 1
+        new = await upload(pool, s3, doc("IT-FIN-851", title="새 판"), "IT-FIN-851")
+        assert await run_all(pool, w) == 1
+        title = await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-851'")
+        return await result(pool, old), await result(pool, new), title
+    old, new, title = with_pool(go)
+    assert old["outcome"] == "done" and (new["outcome"], new["result_code"]) == ("done", None) and title == "새 판"
 
 
 def test_source_without_header_or_with_another_doc_id_fails(with_pool, tok):
