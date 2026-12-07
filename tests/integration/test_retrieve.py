@@ -4,7 +4,7 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from conftest import DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import DOCS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
