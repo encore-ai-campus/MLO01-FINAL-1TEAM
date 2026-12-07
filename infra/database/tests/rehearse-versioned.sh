@@ -33,7 +33,7 @@ PY
 cleanup() {
     status=$?
     if [[ $status != 0 ]]; then
-        find "$state" -name deploy.log -exec tail -n 100 {} + 2>/dev/null || true
+        find "$state" -name deploy.log -exec grep -HE '^(ERROR|FATAL|DETAIL|HINT):' {} + 2>/dev/null || true
     fi
     docker rm -fv "$container" >/dev/null 2>&1 || true
     rm -rf -- "$work"
@@ -87,13 +87,13 @@ VALUES ('00000000-0000-4000-8000-000000000024', 'fixture-doc', 'v1', 'fixture co
 SQL
     cp "$v22" "$plan/"
     if apply; then echo 'Missing DDL ownership was accepted'; exit 1; fi
-    grep -Fl 'Migration role must own answer_feedback' "$state"/backup-*/deploy.log
+    grep -El '^ERROR: +Migration role must own answer_feedback' "$state"/backup-*/deploy.log
     psql_fixture -d "$db" < infra/rehearsal/fixtures/prepare-rag-v22-owners.sql
     if apply; then echo 'Missing login mapping was accepted'; exit 1; fi
-    grep -Fl 'Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
+    grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
     psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='SECOND' WHERE login_id IS NULL"
     if apply; then echo 'Normalized login collision was accepted'; exit 1; fi
-    grep -Fl 'Existing login_id values collide' "$state"/backup-*/deploy.log
+    grep -El '^ERROR: +Existing login_id values collide' "$state"/backup-*/deploy.log
     test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
     psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='first' WHERE login_id='SECOND'"
 fi
