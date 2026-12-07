@@ -88,6 +88,7 @@ def test_provider_failure_is_503_and_the_cause_is_logged_with_the_response_trace
         assert "diagnostic" not in reply.text
     assert [(rec.trace_id, rec.code, rec.exc_info[1]) for rec in caplog.records] == [
         (reply.json()["error"]["trace_id"], type(failure).__name__, failure) for reply in replies]
+    assert not any("diagnostic" in JsonFormatter("test").format(rec) for rec in caplog.records)  # 운영 로그 줄에도 원인 글(detail) 없음
     assert not (pipe.state.intake.jobs or pipe.state.intake.reserved or pipe.state.intake.denied)
 
 
