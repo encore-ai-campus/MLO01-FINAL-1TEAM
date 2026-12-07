@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, Request
 from pydantic import AwareDatetime, BaseModel, TypeAdapter
 from starlette.exceptions import HTTPException
 
-from rag_shared.errors import ApiError
+from rag_shared.errors import ApiError, CheckFailed
 
 
 class AuthContext(BaseModel):
@@ -39,34 +39,37 @@ async def get_auth_context(request: Request) -> AuthContext:
 
 
 async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
-    """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다."""
+    """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다. 503 은 늘 원인(from)과 함께 올려
+    api_error 처리기가 응답과 같은 trace_id 로 로그 한 줄을 남기게 합니다(검사에 막히면 값 없는 고정 문구)."""
     def unavailable() -> ApiError:
         return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
     pack = getattr(request.app.state, "active_pack", None)
     if not isinstance(pack, str) or not pack.strip():
-        raise unavailable()
+        raise unavailable() from CheckFailed("활성 팩이 정해지지 않음")
 
     try:
         pending = resolver(request)
         result = await pending if isawaitable(pending) else None
         if not isinstance(result, AuthContext) or result.model_extra:
-            raise unavailable()
+            raise unavailable() from CheckFailed("인증 제공자 응답이 AuthContext 가 아니거나 모르는 키가 있음")
         # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
         ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
         _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
-    except (ApiError, HTTPException):  # 인증 모듈의 판정(401 · 403 등)은 그대로
-        raise
-    except Exception as exc:  # 모양이 틀린 응답 · 바깥 의존 장애(httpx 연결 오류 등): 지금 확인하지 못함. 원인은 api_error 처리기가 로그로
+    except Exception as exc:
+        # 인증 모듈의 판정(ApiError, HTTPException 4xx)과 위 검사의 503 은 그대로. 그 밖(모양이 틀린 응답, 바깥 의존 장애,
+        # detail 글이 응답에 나가면 안 되는 HTTPException 5xx)은 지금 확인하지 못함: 503, 원인은 api_error 처리기가 로그로
+        if isinstance(exc, ApiError) or isinstance(exc, HTTPException) and exc.status_code < 500:
+            raise
         raise unavailable() from exc
 
     if ctx.active_pack != pack:
-        raise unavailable()
+        raise unavailable() from CheckFailed("인증 제공자 응답의 팩이 활성 팩과 다름")
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
-            raise unavailable()
+            raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
     elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
-        raise unavailable()
+        raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     return ctx
 
 

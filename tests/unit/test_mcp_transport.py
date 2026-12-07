@@ -213,8 +213,10 @@ def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixtur
         run(scenario)
     validation.assert_not_called()
     assert auth.await_count == 12
-    # 인증 제공자의 일반 예외만 원인 로그 한 줄, 응답과 같은 trace_id
+    # 503 마다 원인 로그 한 줄(인증 제공자의 일반 예외, 검사에 막힘), 응답과 같은 trace_id
     assert sorted((rec.trace_id, rec.code, type(rec.exc_info[1]).__name__) for rec in caplog.records) == sorted([
+        (traces["bad-pack"], "CheckFailed", "CheckFailed"),
+        (traces["missing-id"], "CheckFailed", "CheckFailed"),
         (traces["provider-down"], "RuntimeError", "RuntimeError"),
         (traces["provider-connect"], "ConnectError", "ConnectError")])
 

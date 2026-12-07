@@ -67,6 +67,11 @@ class ApiError(Exception):
         self.headers = headers
 
 
+class CheckFailed(Exception):
+    """검사에 막혀 내는 5xx 의 원인(`raise ApiError(503, …) from CheckFailed("…")`). 글은 값 없는 고정 문구라 처리기가 로그 글에 씀.
+    다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
+
+
 def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> None:
     """앱이 내는 4xx·5xx 를 모두 `{"error": {"code", "message", "trace_id"}}` 로(약속서 00 4절). `trace_id` 는 앱마다 접두사가 다름."""
 
@@ -79,9 +84,9 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
-        if exc.http_status >= 500 and exc.__cause__ is not None:  # 예외를 감싼 5xx(인증 제공자 장애 등): 응답과 같은 trace_id 로
-            log.error("요청을 처리하지 못함", exc_info=exc.__cause__,
-                      extra={"event": "request.error", "trace_id": trace_id(request), "code": type(exc.__cause__).__name__})
+        if exc.http_status >= 500 and (cause := exc.__cause__) is not None:  # 원인이 있는 5xx(인증 제공자 장애 등): 응답과 같은 trace_id 로
+            log.error("요청을 처리하지 못함%s", f": {cause}" if isinstance(cause, CheckFailed) else "", exc_info=cause,
+                      extra={"event": "request.error", "trace_id": trace_id(request), "code": type(cause).__name__})
         return _error(request, exc.http_status, exc.code, exc.message, headers=exc.headers, extra=exc.extra)
 
     @app.exception_handler(RequestValidationError)

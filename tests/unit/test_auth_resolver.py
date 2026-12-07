@@ -14,6 +14,7 @@ from rag_api.documents import service as documents
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context, install_auth_resolver
 from rag_shared.errors import ApiError
+from rag_shared.logs import JsonFormatter
 from test_documents import HEAD, Engine, Pool, version
 from test_ingestion import DOC, URL, make_app, upload, who
 from test_qa import CASE_STATUS, DEPTS, QA_DEPTS, RULES, FakeEngine
@@ -71,8 +72,9 @@ def test_resolver_api_error_passes_through_both_apps(status, code):
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("synthetic auth diagnostic"),
-                                     httpx.ConnectError("synthetic auth diagnostic")],  # 연결 오류지만 OSError 아님
-                         ids=["runtime", "connect"])
+                                     httpx.ConnectError("synthetic auth diagnostic"),  # 연결 오류지만 OSError 아님
+                                     HTTPException(500, "synthetic auth diagnostic")],  # 5xx 는 detail 글을 내지 않고 503
+                         ids=["runtime", "connect", "http-500"])
 def test_provider_failure_is_503_and_the_cause_is_logged_with_the_response_trace(failure, caplog):
     async def resolver(request):
         raise failure
@@ -87,6 +89,34 @@ def test_provider_failure_is_503_and_the_cause_is_logged_with_the_response_trace
     assert [(rec.trace_id, rec.code, rec.exc_info[1]) for rec in caplog.records] == [
         (reply.json()["error"]["trace_id"], type(failure).__name__, failure) for reply in replies]
     assert not (pipe.state.intake.jobs or pipe.state.intake.reserved or pipe.state.intake.denied)
+
+
+@pytest.mark.parametrize("make_result, why", [
+    pytest.param(None, "활성 팩이 정해지지 않음", id="app-pack"),
+    pytest.param(lambda: who().model_dump(), "인증 제공자 응답이 AuthContext 가 아니거나 모르는 키가 있음", id="shape"),
+    pytest.param(lambda: who().model_copy(update={"active_pack": "ecommerce"}), "인증 제공자 응답의 팩이 활성 팩과 다름", id="pack"),
+    pytest.param(lambda: who().model_copy(update={"user_id": None}), "사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐",
+                 id="user-subject"),
+    pytest.param(lambda: AuthContext(principal_type="system", active_pack="it_service", snapshot_at=who().snapshot_at, dept_code="FIN"),
+                 "사용자가 아닌 응답에 사용자 값이 있음", id="non-user-subject"),
+])
+def test_check_failures_are_503_and_log_a_fixed_reason_without_values(make_result, why, caplog):
+    async def resolver(request):
+        return make_result()
+
+    api, pipe = api_app(resolver), make_app(auth_resolver=resolver)
+    if make_result is None:
+        del api.state.active_pack, pipe.state.active_pack
+    with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
+        replies = [post(api, QA, {"question": "정산"}), upload(pipe, NEW_DOC)]
+    for reply in replies:
+        assert_error(reply, 503, "SERVICE_UNAVAILABLE")
+    # 운영 로그 형식 그대로: 고정 문구만, 값(user_id · 팩 · 부서)과 위치 없음
+    lines = [json.loads(JsonFormatter("test").format(rec)) for rec in caplog.records]
+    assert [{k: v for k, v in line.items() if k != "ts"} for line in lines] == [
+        {"level": "error", "app": "test", "logger": "rag_shared.errors", "msg": f"요청을 처리하지 못함: {why}",
+         "event": "request.error", "trace_id": reply.json()["error"]["trace_id"], "code": "CheckFailed",
+         "exc": {"type": "CheckFailed", "at": []}} for reply in replies]
 
 
 def test_provider_http_exception_keeps_its_status():
