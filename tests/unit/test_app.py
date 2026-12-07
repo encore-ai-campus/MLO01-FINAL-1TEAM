@@ -203,12 +203,20 @@ def startup_runner(monkeypatch, create_app):
     async def no_depts(conn, pack):
         return {}, departments.QADepartments({}, {})
 
-    class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2)
+    class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2). warm_up_error 를 주면 미리 부르기가 그 예외를 냄
+        warm_up_error: Exception | None = None
+
         def __init__(self, cfg):
-            self.cfg, self.closed = cfg, False
+            self.cfg, self.closed, self.warmed = cfg, False, 0
+
+        async def warm_up(self):
+            self.warmed += 1
+            if FakeLLM.warm_up_error:
+                raise FakeLLM.warm_up_error
 
         async def close(self):
             self.closed = True
+    run_llm = FakeLLM
 
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
@@ -234,7 +242,7 @@ def startup_runner(monkeypatch, create_app):
             app.state.leftover_tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             return app
         return asyncio.run(asyncio.wait_for(go(), 10))  # 종료 때 작업을 안 취소하는 변형이 멈추지 않고 TimeoutError 로 실패하게
-    run.pool_calls = pool_calls
+    run.pool_calls, run.llm = pool_calls, run_llm
     return run
 
 
@@ -293,7 +301,20 @@ def test_startup_reads_pool_and_rules_settings(startup, tmp_path):
 def test_llm_client_from_settings_closed_at_end(startup):
     app = startup()
     assert app.state.llm.cfg.llm_base_url == "http://unused.invalid/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
+    assert app.state.llm.warmed == 1  # 시작 때 한 번 미리 부름(4단계 검토 P2-2)
     assert startup(LLM_BASE_URL=None, LLM_MODEL=None).state.llm is None  # 주소가 비면 LLM 없이(qa 가 대체 응답)
+
+
+def test_app_starts_when_llm_warm_up_fails(startup, caplog):
+    startup.llm.warm_up_error = ConnectionError("LLM 서버 없음 비밀값")
+    try:
+        with caplog.at_level(logging.WARNING, logger="rag_api.main"):
+            app = startup()  # 미리 부르기가 실패해도 시작함
+    finally:
+        startup.llm.warm_up_error = None
+    assert app.state.engine is not None and app.state.llm.warmed == 1
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+        ("LLM 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글은 없음
 
 
 def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
