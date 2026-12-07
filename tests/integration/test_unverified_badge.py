@@ -92,7 +92,7 @@ def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
 
 def test_unverified_lookup_only_for_visible_current_docs(with_pool):
     """`unverified_doc_ids` 는 요청자가 볼 수 있는 현행 문서만 계산 대상: 볼 수 없는 문서·현행이 아닌 문서·종료된 문서·없는 ID 는 낡았어도 빈 집합."""
-    from conftest import FakeEmbedder
+    from integration_common import FakeEmbedder
     from test_current_version import ends
     from test_retrieve import cfg, user
 
