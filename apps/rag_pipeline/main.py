@@ -4,6 +4,7 @@
 로그인 판정은 인증 모듈(보안 담당)이 `dependency_overrides[get_auth_context]` 로 끼웁니다. 끼우지 않으면 늘 비로그인이라 401.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
+import math
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -29,12 +30,38 @@ class Config:
     kms_key_id: str | None = None    # 운영 S3 의 SSE-KMS 키. RustFS 시험은 비움
     embed_tokenizer_path: str = ""   # 임베딩 토크나이저 파일. 없으면 시작하지 않음(계약 3.4)
     embed_tokenizer_sha256: str = KURE_V3_TOKENIZER_SHA256  # 그 파일의 기대 SHA-256. 다르면 시작하지 않음
+    # 문서 처리 워커(rag_pipeline.worker)만 씀
+    embed_base_url: str = "http://localhost:11434/v1"  # OpenAI 호환 임베딩 런타임(경계 계약 3.1)
+    embed_model: str = "nlpai-lab/KURE-v3"
+    embed_api_key: str = "unused"
+    embed_timeout_s: float = 30.0    # 파이프라인 묶음 시간 제한(경계 계약 3.4)
+    worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
+    embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
+
+    def __post_init__(self):
+        # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
+        for name, value in (("WORKER_CONCURRENCY", self.worker_concurrency), ("EMBED_SLOTS", self.embed_slots)):
+            if value < 1:
+                raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
+        if not 0 < self.embed_timeout_s < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
+            raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
 
     @classmethod
     def from_env(cls) -> "Config":
+        e = os.environ.get
+
+        def number(name: str, typ: type, default):  # int("abc") 의 글에는 변수 이름이 없어 이름을 붙임. 빈 값도 거부
+            raw = e(name)
+            try:
+                return default if raw is None else typ(raw)
+            except ValueError:
+                raise ValueError(f"{name}: {'정수' if typ is int else '수'}여야 합니다 ({raw!r})") from None
         return cls(os.environ["DATABASE_URL"], os.environ["ACTIVE_PACKS"], os.environ["RAW_BUCKET"],
-                   os.environ.get("S3_ENDPOINT_URL") or None, os.environ.get("KMS_KEY_ID") or None,
-                   os.environ.get("EMBED_TOKENIZER_PATH", ""), os.environ.get("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256))
+                   e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
+                   e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
+                   e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
+                   number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
+                   number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots))
 
 
 @asynccontextmanager

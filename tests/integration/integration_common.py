@@ -1,4 +1,8 @@
-"""통합 시험이 함께 쓰는 fixture 데이터와 가짜 임베딩 도우미."""
+"""통합 시험 공용 값 · 도우미: 시험 데이터(retrieval_docs.json · 합성 법령)와 글자로 정해지는 가짜 임베딩.
+conftest 가 아닌 것은, tests/unit · tests/integration 두 conftest 가 같은 모듈 이름 `conftest` 를 써서(__init__.py 없음)
+`from conftest import` 가 어느 쪽을 가져갈지 수집 순서에 달려서(전체 수집 때 unit 쪽). 시험 파일은 여기서 가져감
+(tests/security/test_static.py 가 `conftest` import 를 막음).
+"""
 import json
 import math
 import unicodedata

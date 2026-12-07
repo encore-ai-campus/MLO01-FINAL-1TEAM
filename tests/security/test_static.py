@@ -104,3 +104,12 @@ def test_body_does_not_import_the_local_auth_package():
     for name, tree in trees():
         for lineno, m in imported(tree):
             assert not m.startswith("rag_api_local_auth"), f"{name}:{lineno} {m}"
+
+
+def test_tests_do_not_import_conftest():
+    """tests/unit · tests/integration 두 conftest 는 같은 모듈 이름 `conftest`(__init__.py 없음)라 `from conftest import` 는
+    수집 순서에 따라 다른 쪽을 가져감. 시험 공용 값 · 도우미는 conftest 밖 모듈(asgi_client · integration_common)에 둠."""
+    tests = Path(__file__).parents[1]
+    found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
+             for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
+    assert found == []
