@@ -11,8 +11,10 @@ sys.path.insert(0, str(root))
 spec = importlib.util.spec_from_file_location("pull_deploy", root / "pull-deploy.py")
 cd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cd)
+from smoke_test import AUTH_LOGIN, AUTH_ME, SEARCH, SmokeCheckError, request, verify_search
 
-app = Path(sys.argv[1])
+app_dir, contract, database = sys.argv[1:]
+app = Path(app_dir)
 state = app / "state"
 state.mkdir()
 env_before = (app / ".env").read_bytes()
@@ -24,7 +26,35 @@ if os.environ.get("DOCKER_HOST") == "unix:///tmp/upmutok-phase2/docker.sock":
                         if key in os.environ})
 subprocess.run(["docker", "compose", "version"], env=runtime.env, check=True)
 source = cd.Deployment(runtime, state)
+
+
+def smoke_with_fixture_login():
+    smoke()
+    headers = {"Origin": "https://app-ci.example.invalid"}
+    password = (app / "login-password").read_text().strip()
+    status, response_headers, body = request(AUTH_LOGIN, {"identifier": "app-ci", "password": password},
+                                             headers=headers)
+    cookie = response_headers.get("Set-Cookie", "").split(";", 1)[0]
+    if status != 200 or not cookie or body != {"authenticated": True}:
+        raise SmokeCheckError(f"Fixture login failed (HTTP {status})")
+    headers["Cookie"] = cookie
+    status, _, _ = request(AUTH_ME, headers=headers)
+    if status != 200:
+        raise SmokeCheckError(f"Fixture session verification failed (HTTP {status})")
+    status, _, result = request(SEARCH, {"query": "출장비"}, headers=headers)
+    verify_search(status, result)
+    status, _, _ = request("/api/v1/auth/logout", {}, headers=headers)
+    if status != 204:
+        raise SmokeCheckError(f"Fixture logout failed (HTTP {status})")
+
+
+if contract == "v2.2":
+    smoke = cd.smoke
+    cd.smoke = smoke_with_fixture_login
+
+print(f"Checking initial image against {contract}", flush=True)
 initial = runtime.preserve()
+runtime.preflight(initial)
 runtime.verify(initial)
 
 def image(ref, token):
@@ -60,6 +90,7 @@ with patch.object(runtime, "verify", side_effect=verify_broken_image):
         apply(source, bad)
     except RuntimeError as error:
         assert "did not stabilize" in str(error), error
+        print(f"Expected broken-image failure: {error}", flush=True)
     else:
         raise AssertionError("broken HTTP image unexpectedly succeeded")
 assert source.state["failed"][bad["digest"]] == bad["sha"]
@@ -67,7 +98,6 @@ assert runtime.live()[0] == good["image_id"]
 runtime.verify(good)
 print("PASS: real HTTP failure rolled back to the previous healthy image", flush=True)
 
-contract, database = sys.argv[2:4]
 if contract == "v1.12":
     wrong_contract = image("rag-api:ci", "d")
     try:
@@ -92,5 +122,37 @@ try:
     assert runtime.live()[0] == good["image_id"]
 finally:
     subprocess.run(sql + [f"ALTER TABLE {table} RENAME COLUMN isolated_missing TO allowed_depts"], check=True)
+if contract == "v2.2":
+    subprocess.run(sql + ["REVOKE UPDATE (expires_at) ON upmutok_auth.session FROM rag_auth"], check=True)
+    try:
+        try:
+            runtime.preflight(good)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("v2.2 preflight accepted missing session UPDATE privilege")
+    finally:
+        subprocess.run(sql + ["GRANT UPDATE (expires_at) ON upmutok_auth.session TO rag_auth"], check=True)
+    runtime.preflight(good)
+    print("PASS: missing authentication privilege blocked v2.2 preflight", flush=True)
+
+    for definition in ("text NOT NULL DEFAULT ''", "text[] DEFAULT '{}'",
+                       "text[] NOT NULL", "text[] NOT NULL DEFAULT ARRAY['unexpected']"):
+        subprocess.run(sql + [f"ALTER TABLE public.document_intake ADD COLUMN warnings {definition}"], check=True)
+        try:
+            try:
+                runtime.preflight(good)
+            except RuntimeError as error:
+                assert "preflight" in str(error).lower(), error
+            else:
+                raise AssertionError(f"preflight accepted malformed warnings column: {definition}")
+        finally:
+            subprocess.run(sql + ["ALTER TABLE public.document_intake DROP COLUMN warnings"], check=True)
+    subprocess.run(sql + ["ALTER TABLE public.document_intake ADD COLUMN warnings text[] NOT NULL DEFAULT '{}'"], check=True)
+    try:
+        runtime.preflight(good)
+    finally:
+        subprocess.run(sql + ["ALTER TABLE public.document_intake DROP COLUMN warnings"], check=True)
+    print("PASS: v2.2 APP accepts the additive v2.3 contract and blocks malformed warnings columns", flush=True)
 assert (app / ".env").read_bytes() == env_before
 print("PASS: incompatible DB schema blocked the switch and .env stayed byte-identical", flush=True)

@@ -1,6 +1,7 @@
 """Entry points for attaching web authentication to the backend application."""
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -12,6 +13,13 @@ from rag_shared.auth_context import get_auth_context
 
 
 def install(app: FastAPI) -> None:
+    trusted = os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1")
+    try:
+        if any(ip_address(peer).is_unspecified for peer in trusted.split(",")):
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("FORWARDED_ALLOW_IPS must contain only explicit proxy IP addresses") from None
+
     mode = os.environ.get("AUTH_MODE")
     settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL", "AUTH_ACCOUNT_DATABASE_URL")
     if mode in (None, "disabled"):

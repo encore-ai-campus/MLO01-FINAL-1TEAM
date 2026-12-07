@@ -1,5 +1,6 @@
 """Loopback-only PIPE fixture. Test identity and deterministic embeddings."""
 from datetime import UTC, datetime
+import os
 from uuid import UUID
 
 from fastapi import Request
@@ -16,7 +17,8 @@ async def fixture_actor():
                        snapshot_at=datetime.now(UTC))
 
 
-app.dependency_overrides[get_auth_context] = fixture_actor
+if not os.environ.get("PIPE_AUTH_APP_ORIGIN"):
+    app.dependency_overrides[get_auth_context] = fixture_actor
 
 
 @app.post("/v1/embeddings")

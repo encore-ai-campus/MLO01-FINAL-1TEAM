@@ -195,6 +195,9 @@ def test_persisted_warning_codes_exclude_uploaded_key_text():
     assert persisted_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",
         "WARN:PII_IN_HEADER:title:phone_number",
+        "WARN:PII_IN_HEADER:uploaded_name:phone_number",
+        "WARN:PII_IN_HEADER:title:private_text",
+        "WARN:PII_IN_HEADER:title:resident_registration_number",
         "raw uploaded text",
     ]) == ["WARN:UNKNOWN_KEY:unrecognized", "WARN:PII_IN_HEADER:title:phone_number"]
 

@@ -11,7 +11,11 @@ on:
       - 'apps/rag_shared/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
 
   push:
@@ -23,7 +27,11 @@ on:
       - 'apps/rag_shared/**'
       - 'infra/app/**'
       - 'requirements.txt'
+      - 'db/init.sql'
       - 'db/legacy/init-v1.12.sql'
+      - 'infra/database/compose.yml'
+      - 'infra/database/schema-v2.1-roles.sql'
+      - 'infra/database/v2.2/login.sql'
       - '.github/workflows/app-ci.yml'
   merge_group:
 
@@ -57,7 +65,7 @@ jobs:
     needs: scope
     if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Require a successful change classification
@@ -87,3 +95,14 @@ jobs:
 
       - name: Rehearse the v2.2 release candidate
         run: bash infra/app/tests/rehearse-deploy.sh v2.2
+
+      - name: Rehearse the pre-cutover v2.1 consumer
+        run: |
+          set -euo pipefail
+          legacy=$(mktemp -d)
+          trap 'rm -rf -- "$legacy"' EXIT
+          # Last pre-cutover dev with the reviewed APP deployment checks.
+          git archive 450414504efd09baf9ed044a90a2ef19a306a98e | tar -x -C "$legacy"
+          cd "$legacy"
+          docker build -f infra/app/Dockerfile -t rag-api:ci .
+          bash infra/app/tests/rehearse-deploy.sh v2.1

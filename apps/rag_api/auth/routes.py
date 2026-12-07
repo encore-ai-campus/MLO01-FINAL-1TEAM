@@ -55,7 +55,9 @@ async def authenticated_context(request: Request):
         return await get_auth_context(request)
     account = await current_account(request)
     if not account:
-        raise unauthenticated()
+        # Public routes may continue with their usual anonymous ACL. Protected
+        # routes still require an active account or call current_account directly.
+        return await get_auth_context(request)
     return AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
                        role=account["role"].upper(), dept_code=account["dept_code"],
                        extra_depts=account["extra_depts"], active_pack=request.app.state.active_pack,

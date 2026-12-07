@@ -25,7 +25,7 @@ from starlette.datastructures import UploadFile
 
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
-from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.processing import read_source
@@ -357,8 +357,12 @@ def persisted_warning_codes(warnings: list[str]) -> list[str]:
         if warning.startswith("WARN:UNKNOWN_KEY:"):
             # The key comes from uploaded text and can itself contain PII.
             result.append("WARN:UNKNOWN_KEY:unrecognized")
-        elif re.fullmatch(r"WARN:PII_IN_HEADER:[a-z_]+:[a-z_]+", warning):
-            result.append(warning)
+        else:
+            prefix, *parts = warning.split(":")
+            if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
+                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in DEFAULT_PII_TYPES
+                    and parts[2] not in HEADER_PII_BLOCK):
+                result.append(warning)
     return result
 
 

@@ -26,6 +26,41 @@ async def expire_fixture_session():
         await conn.close()
 
 
+def verify_client_ips(tls):
+    async def execute(sql):
+        conn = await asyncpg.connect(DB)
+        try:
+            return await conn.fetch(sql)
+        finally:
+            await conn.close()
+
+    asyncio.run(execute("""
+        INSERT INTO upmutok_auth.ip_limit (address, created_at, is_allowed)
+        SELECT '127.0.0.2'::inet, clock_timestamp(), true FROM generate_series(1, 59)
+    """))
+    headers = {"Origin": ORIGIN, "X-Forwarded-For": "192.0.2.99", "Forwarded": "for=192.0.2.99"}
+    for address, expected in (("127.0.0.2", 429), ("127.0.0.3", 200)):
+        transport = httpx.HTTPTransport(verify=tls, local_address=address)
+        with httpx.Client(base_url=ORIGIN, transport=transport, headers=headers, trust_env=False) as client:
+            wrong = {"identifier": PAYLOAD["identifier"], "password": "wrong-password"}
+            assert client.post(AUTH + "/login", json=wrong).status_code == 401
+            pending = {"identifier": "phase2pending", "password": PAYLOAD["password"]}
+            assert client.post(AUTH + "/applications/status", json=pending).status_code == expected
+    # A direct connection from outside the allowlist may not set its own peer address.
+    with httpx.Client(base_url="http://127.0.0.1:28000", headers=headers,
+                      transport=httpx.HTTPTransport(local_address="127.0.0.3"), trust_env=False) as client:
+        assert client.post(AUTH + "/login", json=wrong).status_code == 401
+    rows = asyncio.run(execute("""
+        SELECT host(address) AS ip, count(*) FILTER (WHERE is_allowed) AS allowed,
+               count(*) FILTER (WHERE NOT is_allowed) AS denied
+        FROM upmutok_auth.ip_limit
+        WHERE address IN ('127.0.0.2', '127.0.0.3', '192.0.2.99')
+        GROUP BY address ORDER BY address
+    """))
+    assert [tuple(row) for row in rows] == [("127.0.0.2", 60, 1), ("127.0.0.3", 3, 0)], rows
+    print("PASS: two client IP counters, one-client throttling and forged-header rejection")
+
+
 def main():
     ctx = ssl.create_default_context(cafile="/fixture/tls.crt")
     with httpx.Client(base_url=ORIGIN, verify=ctx, trust_env=False, timeout=15) as client:
@@ -56,6 +91,15 @@ def main():
         assert client.post(AUTH + "/login", json=PAYLOAD).status_code == 200
         asyncio.run(expire_fixture_session())
         assert client.get(AUTH + "/me").status_code == 401
+        assert client.cookies.get(COOKIE)
+        assert client.get("/ui").status_code == 200
+        assert client.get("/readyz").status_code == 200
+        assert client.post("/ui/search", data={"query": "phase2"}).status_code == 200
+        assert client.get("/ui/documents/P2-PUBLIC").status_code == 200
+        assert client.get("/ui/documents/P2-PRIVATE").status_code == 404
+        assert client.post("/ui/qa", data={"question": "phase2"}).status_code == 401
+        assert client.post("/ui/search", data={"query": "phase2"},
+                           headers={"Origin": "https://other.invalid"}).status_code == 403
         client.cookies.clear()
         pending = {"identifier": "phase2pending", "password": PAYLOAD["password"]}
         assert client.post(AUTH + "/applications/status", json=pending).json()["status"] == "pending"
@@ -63,6 +107,7 @@ def main():
         incorrect = {"identifier": f"phase2-lock-{uuid4().hex}", "password": "incorrect-fixture"}
         codes = [client.post(AUTH + "/login", json=incorrect).status_code for _ in range(5)]
         assert codes == [401, 401, 401, 401, 429], codes
+    verify_client_ips(ctx)
     print("PASS: Nginx TLS, WEB assets and public RAG, authenticated QA/ACL, cookie, CSRF, logout/expiry and lockout")
 
 
