@@ -212,7 +212,8 @@ async def upload(request: Request):
             raise ApiError(422, "INVALID_INPUT", "Markdown 파일과 업로드 유형을 확인해 주세요.")
         job_id = uuid4()
         doc_id = body.get("doc_id") or "IT-HR-132"
-    jobs[job_id] = (viewer["user_id"], monotonic(), name, doc_id)
+        scenario = "poll.md" if body.get("reason") == "SSE 재조회 테스트" else name
+    jobs[job_id] = (viewer["user_id"], monotonic(), scenario, doc_id)
     return {"job_id": str(job_id), "status": "accepted", "doc_id": doc_id}
 
 

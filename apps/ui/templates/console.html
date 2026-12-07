@@ -85,5 +85,5 @@
 {% endblock %}
 {% block page_scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/console.js') }}"></script>
-{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js') }}"></script>{% endif %}
+{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js').include_query_params(v='2') }}"></script>{% endif %}
 {% endblock %}

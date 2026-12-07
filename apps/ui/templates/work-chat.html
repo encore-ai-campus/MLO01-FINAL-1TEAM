@@ -1,0 +1,29 @@
+{% set mascot = request.url_for('ui-static', path='images/question-desk-mascot-logo.png') %}
+<aside id="work-chat" aria-label="업무톡 챗봇">
+  <div class="work-chat-hint" aria-hidden="true">
+    <strong><img src="{{ mascot }}" alt="">업무톡</strong>
+    안녕하세요! 업무톡입니다.<br>궁금하신 내용을 편하게 물어보세요.
+  </div>
+  <section class="work-chat-panel" id="work-chat-panel" aria-labelledby="work-chat-title" hidden>
+    <header class="work-chat-head">
+      <img src="{{ mascot }}" alt="">
+      <strong id="work-chat-title">업무톡</strong>
+    </header>
+    <div class="work-chat-log" id="work-chat-log" role="log" aria-label="대화 내용">
+      <div class="work-chat-message">안녕하세요! 업무톡입니다.<br>궁금하신 내용을 편하게 물어보세요.</div>
+    </div>
+    <p class="ui-wait" id="work-chat-wait" role="status">답변을 준비하고 있어요.</p>
+    <form class="work-chat-compose" method="post" action="{{ request.url_for('ui-qa') }}"
+          hx-post="{{ request.url_for('ui-qa') }}" hx-target="#work-chat-log" hx-swap="beforeend"
+          hx-sync="this:drop" hx-indicator="#work-chat-wait" hx-disabled-elt="find button">
+      <input type="hidden" name="surface" value="chat">
+      <input name="question" aria-label="메시지 입력" placeholder="메시지를 입력하세요" maxlength="500" autocomplete="off" required>
+      <button type="submit" aria-label="메시지 보내기">↑</button>
+    </form>
+  </section>
+  <button class="work-chat-launcher" type="button" aria-label="업무톡 채팅 열기"
+          aria-expanded="false" aria-controls="work-chat-panel">
+    <img src="{{ mascot }}" alt="">
+    <span aria-hidden="true" hidden>×</span>
+  </button>
+</aside>

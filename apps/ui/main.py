@@ -194,10 +194,13 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def qa(request: Request):
         check_origin(request)
         async with request.form(max_fields=8) as fields:
-            result = await call(request, "POST", "/api/v1/qa/answers", json={"question": fields.get("question", "")})
+            question = fields.get("question", "")
+            chat = fields.get("surface") == "chat" and request.headers.get("HX-Request") == "true"
+        result = await call(request, "POST", "/api/v1/qa/answers", json={"question": question})
         if "status" not in result or "trace_id" not in result:
             raise invalid_response()
-        return await render_result(request, "partials/answer.html", {"result": result})
+        template = "partials/chat-answer.html" if chat else "partials/answer.html"
+        return await render_result(request, template, {"result": result})
 
     @app.get("/ui/documents/{doc_id}", name="ui-document")
     async def document(request: Request, doc_id: Annotated[str, RoutePath(min_length=1, max_length=64)],
