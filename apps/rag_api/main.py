@@ -15,6 +15,7 @@ import asyncpg
 from fastapi import FastAPI
 
 from rag_api.adapters.rest.routes import admin_router, router
+from rag_api.adapters.rest.ui import mount_ui
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
@@ -154,6 +155,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     app.state.llm_approval = llm_approval
     app.include_router(router)
     app.include_router(admin_router)
+    mount_ui(app)
     install_error_handlers(app, trace_id)
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
