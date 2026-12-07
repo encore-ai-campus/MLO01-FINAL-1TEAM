@@ -34,7 +34,7 @@ from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
 MAX_BODY_BYTES = request_limit("max_body_bytes")
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기 · 골라 묻기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
 
 
 def _warm_up(cfg: Config) -> None:
