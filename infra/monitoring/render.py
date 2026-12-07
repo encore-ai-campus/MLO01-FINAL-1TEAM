@@ -202,6 +202,7 @@ def render(output, site):
                 scrape_config["metric_relabel_configs"][0]["regex"] += (
                     "|pki_crl_(valid|expiry_timestamp_seconds)|pki_root_ca_expiry_timestamp_seconds"
                     "|pki_last_check_timestamp_seconds|node_textfile_scrape_error"
+                    "|teamdev_db_schema_info|teamdev_db_migration_(pending|last_success|failed|blocked|recovery_required)"
                 )
             jobs.append(scrape_config)
     config = {
