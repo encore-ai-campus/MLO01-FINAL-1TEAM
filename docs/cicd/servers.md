@@ -4,25 +4,31 @@
 
 | 서버 | 현재 상태와 관측 | 개선 방향 |
 | --- | --- | --- |
-| WEB01 | Nginx와 시연 경로 관측. `dev`에 WEB CI·수동 GHCR 발행. WEB 이미지의 현장 Pull 및 자동 교체 미검증 | 검토된 변경 자동 발행, 승인된 Digest Pull |
+| WEB01 | Nginx와 시연 경로 관측. `dev`에 WEB CI와 수동 GHCR 발행 코드가 있다. 기본 브랜치 `main`의 워크플로 부재로 수동 실행이 막혀 있고 발행 이력은 확인되지 않았다. 현장 Pull·자동 교체 미검증 | 검토된 변경 자동 발행, 승인된 Digest Pull |
 | APP01 | `dev` 변경에 따라 RAG 이미지 자동 발행·증명. 승인 파일 기반 Pull과 롤백 구현. 현장 구버전에서 `/health` 404 기록 | 기존 배포 검증·복구 유지, 최신판과 종단 기능 확인 |
 | PIPE01 | PIPE CI와 Intake·Worker 이미지 빌드 검증, DB v2.2/v2.3 격리 종단 시험. 운영 워커 기동과 JWT·감사 종단 검증 미확인 | 이미지 자동 발행과 작업 보호형 Pull |
-| DB01 | CI·개발 DB Pull 구현. 12월 8일 팀 개발 DB v2.1 실측, v2.3은 격리 적용. 현장 자동 전환 보류 | 소유권·서비스 검사·복구 검증 후 자동 배포 정상화 검토 |
+| DB01 | PR의 Database CI와 개발 DB Pull 구현. 12월 8일 팀 개발 DB v2.1 실측. v2.3 격리 검증과 별개로 Database CD 정책이 v2.2·v2.3 릴리스를 보류 | 소유권·서비스 검사·복구 검증 후 자동 배포 정상화 검토 |
 | MON01 | 중앙 스택과 Runner 현장 관측. `main` 수동 CD는 최초 설치용 제약이 있음 | 사이트 보존형 갱신 리허설과 제한된 Runner 재사용 |
 | DC01 | MON01 위치에서 DNS·LDAP 및 Exporter 관측. 관리자 변경 | 인증·DNS 변경 승인, 백업과 복구 검증 |
 | FW01 | OPNsense 인벤토리와 관측 후보. 실제 정책과 관리 접속 경로 미확인. 관리자 변경 | 정책 변경 승인, 백업 및 관리 경로 복구 검증 |
 
 ## WEB01
 
-사용자 HTTPS 종단과 Nginx, UI·정적 자산이 대상이다. [WEB CI](../../.github/workflows/web-ci.yml)는 `dev`와 `main`을 대상으로 PR·push 설정을 갖추고 있다. 이 워크플로 파일은 기준 `dev`에 있다. 변경 경로를 판정해 UI·APP HTTP 계약, 이미지와 Compose를 검증한다. `workflow_dispatch`의 발행 작업은 `dev` 또는 `main`을 고른 뒤 검증된 이미지를 GHCR에 올리고 Digest를 기록한다. 별도 서버 승인이 필요한 이유는 UI 교체와 HTTPS 라우팅·내부 APP 계약을 한 번에 확인해야 하기 때문이다.
+사용자 HTTPS 종단과 Nginx, UI·정적 자산이 대상이다. 기준 `dev`의 [WEB CI](../../.github/workflows/web-ci.yml)는 PR·push에서 변경 경로를 판정해 UI·APP HTTP 계약, 이미지와 Compose를 검증한다. 워크플로에는 `workflow_dispatch`로 `dev` 또는 `main`을 선택하고, 해당 실행의 검증이 성공하면 이미지를 GHCR에 올려 Digest를 기록하는 작업이 구현돼 있다.
+
+수동 실행에는 워크플로 파일이 기본 브랜치에 있어야 한다. 기준일에 기본 브랜치 `main`에는 `.github/workflows/web-ci.yml`이 없고, GitHub Actions 조회에서도 WEB 수동 이미지 발행 실행 이력이 확인되지 않았다. 수동 발행 절차는 워크플로가 `main`에 반영된 후 사용할 수 있다. WEB01 적용에는 별도 승인과 HTTPS 라우팅·내부 APP 계약 검증이 필요하다. [GitHub의 수동 실행 이벤트 요건](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
 
 기존 기록에는 HTTPS 리디렉션과 Nginx 시연 경로, 조사 시점의 Docker 명령 부재가 있다. WEB 컨테이너나 자동 Pull의 실제 운영 적용은 확인되지 않았다. 변경 전 Nginx 설정과 정상 이미지가 있다면 그 Digest를 보존한다. 변경 후 TLS·경로·검색·QA·세션과 APP 오류 시 UI 응답을 확인한다. 실패하면 두 버전의 계약을 대조하고 이전 이미지 및 Nginx 설정을 복원한다. [WEB 배포 준비](../../infra/web/README.md) · [7대 서버 관측](../server-boundaries.md).
 
 ```mermaid
 flowchart LR
-    PR["WEB 변경 PR"] --> CI["UI·APP 계약 / 이미지 검사"]
-    CI --> Manual["승인된 수동 발행"]
-    Manual --> GHCR["GHCR Digest"]
+    PR["WEB 변경 PR · dev 기준"] --> CI["UI·APP 계약 / 이미지 검사"]
+    Request["WEB 이미지 수동 발행 요청"] --> Main{"기본 브랜치 main에 web-ci.yml 존재?"}
+    Main -->|"아니오 · 현재 상태"| Hold["수동 실행 불가 · 발행 실행 이력 없음"]
+    Main -->|"예 · 반영 후"| Dispatch["dev 또는 main 선택 · workflow_dispatch"]
+    Dispatch --> Verify["선택한 릴리스의 검증"]
+    Verify -->|"성공"| GHCR["GHCR 발행 · Digest 기록"]
+    Verify -->|"실패"| Stop["발행 중단"]
     GHCR -.-> Goal["개선 방향 · WEB01 승인 Pull"]
     Goal -.-> Smoke["HTTPS와 APP 종단 스모크"]
 ```
@@ -60,17 +66,29 @@ flowchart LR
 
 ## DB01
 
-PostgreSQL 팀 개발 DB의 버전 마이그레이션이 Pull 대상이다. [Database CI](../../.github/workflows/database-ci.yml)는 변경 여부와 필수 검사 결과를 기록한다. [Database CD](../../.github/workflows/database-cd.yml)는 보호된 `dev`의 유효한 push와 `infra/database/migrations/v2.1/`에 추가된 버전 SQL을 확인하고 릴리스를 격리 리허설한다. DB01의 로컬 서비스는 보호 규칙, 병합 PR 승인, 동일 SHA의 두 워크플로 성공, 대상 DB 식별, 활성화와 정책 요건을 확인한다. 운영 DB는 대상·백업·복구를 DBA가 승인한 별도 작업이다.
+PostgreSQL 팀 개발 DB의 버전 마이그레이션이 Pull 대상이다. [Database CI](../../.github/workflows/database-ci.yml)는 PR과 `dev` push를 분류한다. DB 변경이면 마이그레이션 계획을 `--rehearsal`로 검사하고 격리 검증을 수행한다. 필수 검사 `Verify versioned DB migrations`는 CI 검증 결과를 기록한다.
 
-12월 8일 기록에서는 팀 개발 DB가 PostgreSQL 17.12의 v2.1이며 버전 이력은 비어 있다. 같은 환경의 격리 복원본은 원본 소유권 상태에서 사전 조건에 막혔다. 격리본의 필요한 소유권을 조정한 후 v2.2→v2.3 적용, 이력과 `warnings` 계약, 백업 재복원 검증을 통과했다. 기준 `dev`의 [릴리스 정책](../../infra/database/release_policy.py)은 두 후보 버전을 보류한다. 타이머의 현재 동작과 운영 DB·서비스 설정은 적용 영수증 및 현장 증빙으로 확인한다. [DB CI/CD 상세](../../infra/database/db-cicd.md) · [GitHub PR #83 — infra(db): 버전별 마이그레이션 CI 및 개발 DB 배포 구성](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/83) · [GitHub PR #115 — infra(db): review staged team development v2.2 and v2.3 migrations](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/115).
+[Database CD](../../.github/workflows/database-cd.yml)는 보호된 `dev`의 유효한 push에서 `infra/database/migrations/v2.1/`의 추가 버전과 순서를 확인한다. [변경 계획 검사기](../../infra/database/tests/check_migration_plan.py)가 격리 리허설 전에 [릴리스 정책](../../infra/database/release_policy.py)을 적용한다. 현재 v2.2(`20261202_01`)와 v2.3(`20261203_01`)은 이 단계에서 차단된다. 정책을 통과한 신규 버전은 CD 리허설까지 성공해야 릴리스 적격으로 기록된다. 정책 차단 시 CD 리허설과 적격 판정을 진행하지 않으며 DB01 데이터베이스는 변경되지 않는다.
+
+DB01의 로컬 Pull 서비스는 별도로 활성화와 대상 DB 식별, 복구 보류, 로컬 릴리스 정책, 보호 규칙과 병합 PR의 독립 승인, 같은 마이그레이션 SHA의 Database CI·CD 성공, APP01·PIPE01 서비스 검사 구성을 확인한다. 검증 실패나 복구 보류 시 적용을 중단한다. 운영 DB는 대상·백업·복구를 DBA가 승인한 별도 작업이다.
+
+12월 8일 기록에서는 팀 개발 DB가 PostgreSQL 17.12의 v2.1이며 버전 이력은 비어 있다. 같은 환경의 격리 복원본은 원본 소유권 상태에서 사전 조건에 막혔다. 격리본의 필요한 소유권을 조정한 후 v2.2→v2.3 적용, 이력과 `warnings` 계약, 백업 재복원 검증을 통과했다. 이 격리 검증은 CD 정책 통과나 DB01 적용 영수증과 별도로 기록한다. 타이머의 현재 동작과 운영 DB·서비스 설정은 적용 영수증 및 현장 증빙으로 확인한다. [DB CI/CD 상세](../../infra/database/db-cicd.md) · [GitHub PR #83 — infra(db): 버전별 마이그레이션 CI 및 개발 DB 배포 구성](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/83) · [GitHub PR #115 — infra(db): review staged team development v2.2 and v2.3 migrations](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/115).
 
 ```mermaid
 flowchart LR
-    SQL["보호 dev의 신규 버전 SQL"] --> CI["DB CI·CD 리허설"]
-    CI --> Pull["DB01 로컬 Pull"]
-    Pull --> Allow{"대상·승인·정책·서비스 검사 통과?"}
-    Allow -->|예| Apply["백업·격리 복원 후 트랜잭션 적용"]
-    Allow -->|아니오| Hold["보류 · 서버 변경 없음"]
+    CIInput["PR · dev push"] --> CI["Database CI · 범위 판정 / DB 변경 격리 검증"]
+    CI --> Check["필수 검사 결과 기록"]
+    CDInput["보호 dev push · 추가 버전 SQL"] --> Plan["Database CD · 마이그레이션 경로와 순서 검사"]
+    Plan --> Policy{"릴리스 정책 통과?"}
+    Policy -->|"아니오 · 현재 v2.2·v2.3"| CDHold["적격 판정 없음 · DB01 변경 없음"]
+    Policy -->|"예"| Rehearse["Database CD 격리 리허설"]
+    Rehearse -->|"성공"| Eligible["릴리스 적격 기록"]
+    Rehearse -->|"실패"| CDHold
+    Check --> Pull["DB01 로컬 Pull 검증"]
+    Eligible --> Pull
+    Pull --> Allow{"활성화·대상·복구 보류·정책·독립 승인·동일 SHA CI/CD·서비스 검사 충족?"}
+    Allow -->|"예"| Apply["백업·격리 복원 후 DB01 트랜잭션 적용"]
+    Allow -->|"아니오"| Hold["로컬 보류 · DB01 변경 없음"]
     Apply --> Audit["이력과 서비스 계약 확인"]
 ```
 

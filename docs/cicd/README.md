@@ -32,7 +32,8 @@ flowchart LR
         DC["DC01 · AD / DNS"]
         FW["FW01 · OPNsense"]
     end
-    CI -->|"APP 자동 · WEB 수동 발행"| Registry
+    CI -->|"APP 자동 발행·증명"| Registry
+    CI -.->|"WEB 수동 발행 · 기본 브랜치 등록 후"| Registry
     App -->|"승인 Digest로 HTTPS Pull"| Registry
     App -->|"GitHub API로 CI·증명 확인"| GH
     DB -->|"보호 dev의 SQL과 CI 확인"| GH
@@ -40,7 +41,7 @@ flowchart LR
     Mon -.->|"승인된 지표·프로브"| Web & App & Pipe & DB & DC & FW
 ```
 
-화살표는 시작 주체에서 목적지를 향한다. 실선은 저장소에 정의된 릴리스 경로 또는 GitHub 흐름이다. 점선은 MON01이 사이트별로 켠 관측 경로다. DB01 자동 적용과 MON01의 반복 배포에는 [서버별 제약](servers.md)이 있다. WEB01의 GHCR 사용은 승인된 수동 발행과 향후 서버 Pull 후보 단계다.
+화살표는 시작 주체에서 목적지를 향한다. 실선은 저장소에 정의된 릴리스 경로 또는 GitHub 흐름이다. 점선은 WEB의 기본 브랜치 등록 후 발행 경로와 MON01의 사이트별 관측 경로다. 기준 `dev`에 WEB 수동 발행 코드가 있지만 기본 브랜치 `main`에 워크플로 파일이 없어 수동 실행이 막혀 있고, 발행 실행 이력도 확인되지 않았다. DB01 자동 적용과 MON01의 반복 배포에는 [서버별 제약](servers.md)이 있다.
 
 ## 목표 배포 흐름
 
@@ -75,11 +76,19 @@ sequenceDiagram
     CI-->>GH: 검사 결과
     Ops->>GH: 리뷰 후 보호 브랜치에 병합
     GH->>CI: 병합으로 생성된 push 이벤트
-    opt APP 이미지 또는 DB 변경 범위에 해당
-        CI->>Repo: APP 이미지 발행·증명 또는 DB 릴리스 검증
+    opt APP 이미지가 발행 범위에 해당
+        CI->>Repo: APP 이미지 발행·증명
+    end
+    opt 보호 dev에 신규 DB 마이그레이션 추가
+        CI->>CI: Database CD의 변경 계획·릴리스 정책 검사
+        alt 정책 통과
+            CI->>CI: 격리 리허설 후 릴리스 적격 기록
+        else 현재 v2.2·v2.3 후보
+            CI-->>Ops: 릴리스 차단 · DB01 변경 없음
+        end
     end
     Ops->>Host: 적용 환경과 릴리스 승인 또는 기존 보류 유지
-    opt 승인을 충족한 APP01 또는 활성화된 DB01
+    opt APP01 승인 또는 DB01 로컬 적용 조건 충족
         Host->>Repo: SHA 또는 Digest로 검증 및 Pull
         Host->>Host: 사전 검사 → 적용 → 스모크·이력
         Host-->>Ops: 성공, 차단 또는 복구 증빙

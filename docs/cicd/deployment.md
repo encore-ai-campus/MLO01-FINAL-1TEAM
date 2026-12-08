@@ -34,10 +34,10 @@ CI의 검사 범위와 운영 배포 대상을 별도로 판단한다. 예를 �
 
 | 변화 | 현재 검증과 배포 판단 |
 | --- | --- |
-| `apps/ui/`, `infra/web/`, `infra/reverse-proxy/` | WEB 검사. UI 또는 프록시 런타임이 달라질 때 WEB01을 대상으로 지정한다. APP 계약 변화가 함께 있으면 APP 스모크를 추가한다. |
+| `apps/ui/`, `infra/web/`, `infra/reverse-proxy/` | WEB 검사. UI 또는 프록시 런타임이 달라질 때 WEB01을 대상으로 지정한다. APP 계약 변화가 함께 있으면 APP 스모크를 추가한다. WEB 수동 발행은 기본 브랜치 `main`에 워크플로 파일이 반영된 후 사용할 수 있다. |
 | `apps/rag_api/`, `apps/rag_shared/`, APP 이미지 입력 | APP·RAG 검사 및 `dev` push에서 발행 대상 판정. WEB·PIPE가 공유 계약을 사용하는 범위도 검증한다. APP01 적용은 승인된 Digest에 한한다. |
 | PIPE 코드, `infra/pipeline/` 및 공유 코드 | PIPE 입구·Worker·이미지 검증. 큐 또는 권한 변경이면 DB 리허설을 추가한다. PIPE01 발행·Pull은 후속 설계다. |
-| `infra/database/migrations/v2.1/`과 DB 검증 입력 | Database CI의 최종 검사를 남긴다. 보호된 `dev`에 추가된 버전 SQL만 Database CD 릴리스 판정 대상이다. 초기화, 별도 DBA SQL 및 비가역 변경은 별도 계획으로 다룬다. |
+| `infra/database/migrations/v2.1/`과 DB 검증 입력 | Database CI의 필수 격리 검증 결과를 남긴다. 보호된 `dev`의 신규 버전 SQL은 Database CD 정책을 먼저 검사하고, 통과할 때 CD 리허설과 적격 판정을 진행한다. 현재 v2.2·v2.3은 보류된다. 초기화, 별도 DBA SQL 및 비가역 변경은 별도 계획으로 다룬다. |
 | `infra/monitoring/` | Monitoring CI 범위에 해당하면 검사한다. 모니터링 런타임 또는 대상·경보 설정의 실제 변경이 필요한 경우에 MON01 배포를 신청한다. |
 | AD·DNS·방화벽·PKI 정책 | 영향을 받는 연결 계약을 검증하고 담당자 승인 업무로 처리한다. GitHub 이미지 발행과 분리한다. |
 | 문서 | 공통 또는 필수 검사 판정은 기록될 수 있다. 이미지·스키마·서버 교체 대상은 없다. |

@@ -12,11 +12,11 @@
 
 | 구분 | GitHub Actions | 실제 변경 권한 |
 | --- | --- | --- |
-| PR | GitHub-hosted 임시 DB. 저장소 읽기 권한 | 없음 |
-| `dev` 변경 | 보호 브랜치 push에서 추가 SQL을 판정하고 동일 계획을 리허설. 문서만 변경되면 배포 검증을 건너뜀 | 관리자가 활성화한 로컬 서비스가 해당 SHA의 성공 작업을 조회한 뒤 `rag_v21_teamdev`에만 적용 |
+| PR | Database CI의 `--rehearsal` 계획 검사와 GitHub-hosted 임시 DB 검증. 저장소 읽기 권한 | 없음 |
+| `dev` 변경 | Database CD가 보호 브랜치 push의 추가 SQL과 릴리스 정책을 확인. 정책을 통과한 신규 버전은 격리 리허설 성공 후 릴리스 적격 기록. 문서만 변경되면 CD 검증을 건너뜀 | 관리자가 활성화한 로컬 서비스가 해당 SHA의 성공 작업을 조회한 뒤 `rag_v21_teamdev`에만 적용 |
 | 운영 | 운영 배포 트리거 및 자격증명 없음 | DBA가 대상·SHA·백업·복구 책임자를 승인한 유지보수 창에서 수동 실행 |
 
-병합과 GitHub 검증 성공은 배포 가능 상태를 나타낸다. 실제 결과는 DB01의 서비스 로그, `db_release.migration_history`의 버전·파일명·SHA-256·커밋·시각으로 확인한다. 로컬 Plane 브리지는 기존 업무의 GitHub 링크와 CI/CD 결과를 내부 댓글로 갱신한다. 운영 전환 완료는 실제 서버 증빙을 확인한 뒤 담당자가 업무 상태에 반영한다.
+Database CI 성공은 격리 검증 결과를 나타낸다. Database CD는 계획 검사에서 `release_policy.py`를 먼저 적용하므로 현재 v2.2·v2.3 후보는 CD 리허설과 릴리스 적격 판정 전에 보류된다. 이 경우 DB01은 변경되지 않는다. CD가 릴리스 적격을 기록한 버전도 DB01의 별도 Pull 검증을 통과해야 적용된다. 실제 결과는 DB01의 서비스 로그, `db_release.migration_history`의 버전·파일명·SHA-256·커밋·시각으로 확인한다. 로컬 Plane 브리지는 기존 업무의 GitHub 링크와 CI/CD 결과를 내부 댓글로 갱신한다. 운영 전환 완료는 실제 서버 증빙을 확인한 뒤 담당자가 업무 상태에 반영한다.
 
 병합 SHA의 Database CI와 Database CD가 둘 다 성공해야 한다. Pull 서비스는 보호 규칙과 병합된 PR의 승인도 확인한다. `release_policy.py`는 접수·게시 권한과 변경 대상·아카이브 증빙 계약이 해결될 때까지 현재 v2.2/v2.3 후보 버전을 차단한다. 신규 배포에는 APP01과 PIPE01 양쪽의 동작을 확인할 수 있는 설치된 서비스 검사가 필요하다. DB01에서 `journalctl -u db-migrations.service`로 `migration_inventory`, `migration_blocked`, `migration_start`, `migration_success`, `migration_failed`와 복구 표식 상태를 조회한다. 인벤토리에 마지막 성공 시각과 미적용 버전이 포함된다. 이력에는 파일별 실행 시간(`duration_ms`)과 성공 결과도 남긴다. 실패 시도는 롤백되는 이력과 별도로 journal과 비공개 배포 로그에 기록한다.
 
