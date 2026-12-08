@@ -421,7 +421,8 @@ def test_pack_apply_cli_uses_named_login_and_validated_bytes(with_pool, test_dsn
 
 
 def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool, test_dsn, tmp_path):
-    from rag_pipeline.index_dictionary import lock_dictionary
+    from rag_pipeline.chunk_history import promote_version_chunks
+    from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
     from rag_pipeline.worker import Worker
     from rag_shared.chunking import Chunk
 
@@ -443,8 +444,10 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
                 current = await seed_index_doc(owner, "PACK-ACL-CASE", "C", ["ALL_EMP"], "합성 제목", "제1조", body)
                 untouched = await seed_index_doc(owner, "PACK-ACL-OTHER", "C", ["ALL_EMP"], "무관", "제1조", "무관")
                 await owner.execute("UPDATE document SET knowledge_pack='it_service' WHERE doc_id='PACK-ACL-CASE'")
-                await owner.execute("GRANT INSERT (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv,"
-                                    " embedding, concept_ids, applied_dict_version) ON chunk TO rag_pipeline")
+                await owner.execute(
+                    "GRANT SELECT, INSERT, DELETE ON chunk_history TO rag_pipeline;"
+                    "GRANT INSERT ON chunk TO rag_pipeline;"
+                )
                 head = {"title": "합성 제목", "security_level": "B", "allowed_depts": ["FIN"], "knowledge_pack": "ecommerce"}
                 version = await owner.fetchval("""
                     INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status)
@@ -455,41 +458,53 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
                     await lock_dictionary(login)
                     await Worker(None, None, None, None)._insert_chunks(
                         login, "PACK-ACL-CASE", version, head,
-                        [Chunk(pending, "제1조", body, "synthetic")], {"synthetic": [1.0] + [0.0] * 1023})
-                # A legacy pending version can lack the proposal ACL completely.
-                await seed_index_doc(owner, "PACK-ACL-LEGACY", "C", ["ALL_EMP"], "합성 제목", "제1조", "무관")
-                legacy_version = await owner.fetchval("""
-                    INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status)
-                    VALUES ('PACK-ACL-LEGACY','v2.0',$1,$2,'pending_review') RETURNING version_id
-                """, render_header({"title": "합성 제목"}) + body, "0" * 64)
-                legacy = "PACK-ACL-LEGACY::v2.0::c001"
-                await owner.execute("UPDATE document SET knowledge_pack='it_service' WHERE doc_id='PACK-ACL-LEGACY'")
-                await owner.execute("""
-                    INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
-                    VALUES ($1,'PACK-ACL-LEGACY',$2,1,'제1조',$3,to_tsvector('simple',$4),$5::halfvec)
-                """, legacy, legacy_version, body, tsv_source("합성 제목", "제1조", body), str([1.0] + [0.0] * 1023))
+                        [Chunk(pending, "제1조", body, "synthetic")], {"synthetic": [1.0] + [0.0] * 1023},
+                        pending=True, table="chunk_history",
+                    )
 
                 async def snapshot():
                     rows = await owner.fetch("""
                         SELECT c.chunk_id,c.tsv::text AS tsv,c.concept_ids,c.applied_dict_version AS stamp,
-                               md5(v.raw_markdown) AS raw_hash,md5(c.embedding::text) AS vector_hash
+                               md5(v.raw_markdown) AS raw_hash,md5(c.embedding::text) AS vector_hash,'chunk' AS src
                         FROM chunk c JOIN document_version v USING(version_id) WHERE c.chunk_id=ANY($1)
-                    """, [current, pending, untouched, legacy])
+                        UNION ALL
+                        SELECT c.chunk_id,c.tsv::text AS tsv,c.concept_ids,c.applied_dict_version AS stamp,
+                               md5(v.raw_markdown) AS raw_hash,md5(c.embedding::text) AS vector_hash,'chunk_history' AS src
+                        FROM chunk_history c JOIN document_version v USING(version_id) WHERE c.chunk_id=ANY($1)
+                    """, [current, pending, untouched])
                     return {r["chunk_id"]: {k: r[k] for k in r.keys() if k != "chunk_id"} for r in rows}
 
                 before = await snapshot()
+                assert before[pending]["src"] == "chunk_history"
                 assert before[pending]["concept_ids"] == ["ACL-B"] and "rv1" in before[pending]["stamp"]
                 result = await apply_pack(login, update, target)
                 after = await snapshot()
-                assert result["retagged_chunks"] == 3
-                assert after[current]["concept_ids"] == ["ACL-C"]
-                assert after[pending]["concept_ids"] == ["ACL-B"] and after[legacy]["concept_ids"] == []
-                assert {after[key]["stamp"] for key in (current, pending, legacy)} == {"rv2"}
-                assert all(after[key]["tsv"] != before[key]["tsv"] for key in (current, pending, legacy))
+                # 1단계 동기 재태깅은 현행 chunk 만 대상; chunk_history 의 검수 대기 판은 그대로 둔다.
+                assert result["retagged_chunks"] == 1
+                assert after[current]["concept_ids"] == ["ACL-C"] and after[current]["stamp"] == "rv2"
+                assert after[current]["tsv"] != before[current]["tsv"]
+                assert after[pending] == before[pending]
                 assert after[untouched] == before[untouched]
                 for key in after:
                     for field in ("raw_hash", "vector_hash"):
                         assert before[key][field] == after[key][field]
+
+                # 승격(A) 시 현행 사전과 현행 문서 ACL 로 세 열이 다시 계산된다.
+                doc_row = await owner.fetchrow(
+                    "SELECT title, knowledge_pack, allowed_depts, security_level FROM document WHERE doc_id='PACK-ACL-CASE'"
+                )
+                async with login.transaction():
+                    await lock_dictionary(login)
+                    await login.fetchval("SELECT 1 FROM document WHERE doc_id='PACK-ACL-CASE' FOR UPDATE")
+                    assert await promote_version_chunks(login, "PACK-ACL-CASE", version, head, doc_row) == 1
+                promoted = await snapshot()
+                expected_version = (await IndexDictionary.load(owner)).version
+                assert promoted[pending]["src"] == "chunk"
+                assert promoted[pending]["concept_ids"] == ["ACL-C"]
+                assert promoted[pending]["stamp"] == expected_version
+                assert promoted[pending]["stamp"] != before[pending]["stamp"]
+                assert promoted[pending]["tsv"] != before[pending]["tsv"]
+                assert promoted[pending]["vector_hash"] == before[pending]["vector_hash"]
                 print(json.dumps({"version_comparison": after}, ensure_ascii=False, sort_keys=True))
             finally:
                 await login.close()

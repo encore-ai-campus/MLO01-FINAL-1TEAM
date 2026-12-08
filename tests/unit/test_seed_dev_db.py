@@ -597,3 +597,60 @@ def test_reset_drops_once_when_the_connected_server_is_this_machine(monkeypatch,
     use_admin(monkeypatch, admin := FakeAdmin(addr))  # None = 유닉스 소켓
     asyncio.run(create_db("postgresql://postgres@127.0.0.1:5432/rag_v21", reset=True))
     assert admin.sql == ['DROP DATABASE "rag_v21" WITH (FORCE)', 'CREATE DATABASE "rag_v21"']
+
+
+def test_insert_all_routes_noncurrent_chunks_to_chunk_history_and_counts_both():
+    class FakeTx:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeConn:
+        def __init__(self):
+            self.many = []
+
+        def transaction(self):
+            return FakeTx()
+
+        async def execute(self, sql, *args):
+            return None
+
+        async def executemany(self, sql, rows):
+            self.many.append((sql, list(rows)))
+
+    class FakeInputs:
+        doc_rows = {
+            "D1": {
+                "doc_id": "D1", "title": "제목", "doc_type": "official_policy", "source_tier": 1,
+                "knowledge_pack": "base", "dept_owner": "HR", "allowed_depts": ["ALL_EMP"],
+                "security_level": "C", "classification_method": "manual_frontmatter",
+                "is_admin_review_needed": False, "review_reason": "", "is_discoverable": False,
+                "replaced_by_doc_id": "", "sync_quarter": "2026-Q4", "last_verified_at": "",
+                "current_version_id": "v-cur", "updated_at": "2026-12-01T00:00:00Z",
+            },
+        }
+        versions = []
+        raw = {}
+        chunks = [
+            {"chunk_id": "D1::v2.0::c001", "doc_id": "D1", "version_id": "v-cur", "chunk_index": 1,
+             "title": "제목", "section_path": "제1조", "content": "현행"},
+            {"chunk_id": "D1::v1.0::c001", "doc_id": "D1", "version_id": "v-old", "chunk_index": 1,
+             "title": "제목", "section_path": "제1조", "content": "이전"},
+        ]
+        concepts = []
+        head = {}
+        conflicts = {}
+        laws = []
+        law_chunks = []
+        law_titles = {}
+
+    tokenize.load_dictionary([], "v2.3")
+    conn = FakeConn()
+    asyncio.run(seed_dev_db.insert_all(conn, FakeInputs(), [[0.1], [0.2]], [], "v2.3"))
+    chunk_inserts = [rows for sql, rows in conn.many if sql.startswith("INSERT INTO chunk (")]
+    history_inserts = [rows for sql, rows in conn.many if sql.startswith("INSERT INTO chunk_history (")]
+    assert [[r[0] for r in rows] for rows in chunk_inserts] == [["D1::v2.0::c001"]]
+    assert [[r[0] for r in rows] for rows in history_inserts] == [["D1::v1.0::c001"]]
+    assert "FROM chunk_history) AS history_chunks" in seed_dev_db.COUNT_SQL

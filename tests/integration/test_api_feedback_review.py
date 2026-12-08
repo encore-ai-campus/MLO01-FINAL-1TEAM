@@ -149,7 +149,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             """, removed_user, ISOLATED_LOGIN["review_deleted"])
             empty = await add_feedback(owner, 107, reporter=removed_user, dept="FIN", pack="ecommerce")
             await owner.execute("DELETE FROM user_account WHERE user_id=$1", removed_user)
-            await owner.execute("DELETE FROM chunk WHERE chunk_id=$1", old_fin[0])
+            await owner.execute("DELETE FROM chunk_history WHERE chunk_id=$1", old_fin[0])
             await owner.execute("DELETE FROM document WHERE doc_id='RV-GONE'")
 
             limiter = RateLimiter(pool, KEY, sample())

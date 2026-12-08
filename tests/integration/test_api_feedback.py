@@ -49,8 +49,9 @@ async def add_version(conn, doc_id, *, version="v1.0", status="active", pack="ba
     if current:
         await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", doc_id, version_id)
     chunk_id = f"{doc_id}::{version}::c001"
-    await conn.execute("""
-        INSERT INTO chunk(chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
+    chunk_table = "chunk" if current else "chunk_history"
+    await conn.execute(f"""
+        INSERT INTO {chunk_table}(chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)
         VALUES($1,$2,$3,1,'fixture','synthetic evidence',to_tsvector('simple','synthetic evidence'),$4::halfvec)
     """, chunk_id, doc_id, version_id, str([1.] + [0.] * 1023))
     return chunk_id, version_id
@@ -64,7 +65,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
             assert not await owner.fetchval("SELECT has_table_privilege('rag_app','answer_feedback','DELETE')")
             assert not await owner.fetchval("SELECT has_column_privilege('rag_app','user_account','password_hash','SELECT')")
             await owner.execute("REVOKE ALL ON answer_feedback FROM rag_app")
-            await owner.execute("GRANT SELECT ON document, document_version, chunk TO rag_app")
+            await owner.execute("GRANT SELECT ON document, document_version, chunk, chunk_history TO rag_app")
             await owner.execute(FEEDBACK_GRANTS)
             supplemented = dict(await owner.fetchrow(PRIVILEGES))
             assert supplemented["insert_parent"] and supplemented["select_id"]

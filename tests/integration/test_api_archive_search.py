@@ -43,14 +43,14 @@ def front(body, depts="ALL_EMP", level="C", extra=""):
     return f"---\nallowed_depts: [{depts}]\nsecurity_level: {level}\n{extra}---\n{body}"
 
 
-async def add_chunks(conn, key, tag, vid, raw, title, chunks=None):
+async def add_chunks(conn, key, tag, vid, raw, title, chunks=None, *, table="chunk"):
     """운영처럼 그 판 머리말의 title(없으면 문서 제목)로 청크 tsv 를 만듦(tsv_source). 청크를 주지 않으면 머리말 뒤 본문 하나."""
     meta, body = split_header(raw)
     if isinstance(meta.get("title"), str) and meta["title"]:
         title = meta["title"]
     for i, (section, content) in enumerate(chunks or [("본문", body)], 1):
         await conn.execute(
-            "INSERT INTO chunk (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)"
+            f"INSERT INTO {table} (chunk_id,doc_id,version_id,chunk_index,section_path,content,tsv,embedding)"
             " VALUES ($1,$2,$3,$4,$5,$6,to_tsvector('simple',$7),$8::halfvec)",
             f"{key}::{tag}::c{i:03d}", key, vid, i, section, content, tsv_source(title, section, content), VECTOR,
         )
@@ -76,8 +76,8 @@ async def add_document(conn, key, *, published="현행 별도 규정 문장", ar
             "INSERT INTO document_version (doc_id,doc_version,raw_markdown,content_hash,version_status,effective_from,effective_to)"
             " VALUES ($1,'v1.0',$2,$3,$4,'2023-01-01','2023-12-31') RETURNING version_id", key, archived, "1" * 64, old_status,
         )
-        if archived_chunks:  # 03:00 정리 전의 지난 판(N-1 등)
-            await add_chunks(conn, key, "v1.0", old, archived, title or key)
+        if archived_chunks:  # 03:00 정리 전의 지난 판(chunk_history)
+            await add_chunks(conn, key, "v1.0", old, archived, title or key, table="chunk_history")
 
 
 @pytest.fixture(scope="module")
@@ -189,6 +189,8 @@ def test_archive_date_edges_and_existing_document_view(api, archive_docs, monkey
         assert (await find(client, doc_id="AX-ARCHIVED"))["results"] == [hit]
         assert not await conn.fetchval("SELECT EXISTS (SELECT FROM chunk JOIN document_version USING (version_id)"
                                        " WHERE chunk.doc_id='AX-ARCHIVED' AND doc_version='v1.0')")
+        assert not await conn.fetchval("SELECT EXISTS (SELECT FROM chunk_history JOIN document_version USING (version_id)"
+                                       " WHERE chunk_history.doc_id='AX-ARCHIVED' AND doc_version='v1.0')")
         assert not await conn.fetchval("SELECT EXISTS(SELECT FROM auth_audit_log WHERE detail_json->>'doc_id'='AX-ARCHIVED')")
         opened = await client.get(f"/api/v1/documents/{hit['doc_id']}", params={"doc_version":hit["doc_version"]}, headers=FIN)
         assert opened.status_code == 200 and opened.json()["doc_version"] == "v1.0", opened.text

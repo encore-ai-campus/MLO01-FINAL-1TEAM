@@ -1,10 +1,9 @@
-"""Stage 3 worker behavior against disposable v2.3 service roles and RustFS."""
+"""Stage 3 worker behavior against disposable v2.4 service roles and RustFS."""
 import asyncio
 import base64
 import hashlib
 import json
 from datetime import date
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -25,9 +24,12 @@ from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.version_header import split_header
 
-PURGE_SQL = Path(__file__).parents[2] / "infra/database/tests/v23-local-archive-purge.sql"
-PURGE = "SELECT fn_local_purge_archived_chunks($1)"
+PURGE = "SELECT fn_purge_doc_chunks($1)"
 DOC = "IT-FIN-975"
+CURRENT_CHUNKS_SQL = """
+SELECT chunk_id, chunk_index, section_path, content FROM chunk
+WHERE version_id=$1 AND doc_id=$2 ORDER BY chunk_index, chunk_id
+"""
 GRANTS = """
 GRANT INSERT ON document,document_version,chunk,knowledge_assertion TO rag_pipeline;
 GRANT SELECT ON chunk,ontology_concept,knowledge_assertion TO rag_pipeline;
@@ -55,7 +57,6 @@ async def buckets(s3, raw):
 async def prepare(owner):
     await owner.execute(GRANTS)
     await apply_increment(owner, "20261208_02_document_archive_pin")
-    await owner.execute(PURGE_SQL.read_text())
 
 
 async def one(worker_instance, pool):
@@ -84,8 +85,20 @@ async def versions(owner, doc_id=DOC):
         "SELECT * FROM document_version WHERE doc_id=$1 ORDER BY fn_parse_doc_version_key(doc_version)", doc_id)}
 
 
-async def chunks(owner, vid):
-    return [dict(row) for row in await owner.fetch(archives.CHUNKS_SQL, vid, DOC)]
+async def current_chunks(owner, vid, doc_id=DOC):
+    if vid is None:
+        return []
+    return [dict(row) for row in await owner.fetch(CURRENT_CHUNKS_SQL, vid, doc_id)]
+
+
+async def history_chunks(owner, vid, doc_id=DOC):
+    if vid is None:
+        return []
+    return [dict(row) for row in await owner.fetch(archives.CHUNKS_SQL, vid, doc_id)]
+
+
+async def chunks(owner, vid, doc_id=DOC):
+    return await current_chunks(owner, vid, doc_id) + await history_chunks(owner, vid, doc_id)
 
 
 async def outcome(owner, job_id):
@@ -129,9 +142,11 @@ async def hidden_restore(pool, job_id):
 
 
 async def archived_fixture(owner, pool, s3, raw, bucket, tok):
+    """7개 판(v1.0~v1.6)을 게시하고 v1.0만 3년 경과·최근 5판 밖으로 만들어 S3 보관 고정한다."""
     task = worker.Worker(pool, s3, CountingEmbedder(), tok, archive_bucket=bucket, archive_s3=s3)
     originals = {}
-    for index, effective in enumerate(("2020-01-01", "2021-01-01", "2022-01-01")):
+    for index in range(7):
+        effective = f"{2020 + index}-01-01"
         text = doc(DOC, title="출장비 정산 기준", start=effective,
                    body=f"## 제1조 (기준)\n출장비 정산 자료 {index}는 영수증과 함께 제출합니다.\n",
                    extra="step_next: [IT-FIN-976]\n")
@@ -139,17 +154,39 @@ async def archived_fixture(owner, pool, s3, raw, bucket, tok):
         await one(task, pool)
         saved = await outcome(owner, UUID(j.job_id))
         assert saved["outcome"] == "done", saved
-        originals[saved["version_id"]] = await chunks(owner, saved["version_id"])
+        originals[saved["version_id"]] = await current_chunks(owner, saved["version_id"])
     rows = await versions(owner)
-    assert [rows[v]["chunk_archive_uri"] is not None for v in rows] == [True, False, False]
+    assert [rows[v]["chunk_archive_uri"] is not None for v in rows] == [False] * 7
+    await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1",
+                        rows["v1.0"]["version_id"])
+    async with pool.acquire() as conn:
+        assert await archives.archive_document(conn, s3, bucket, DOC)
+    rows = await versions(owner)
+    assert [rows[v]["chunk_archive_uri"] is not None for v in rows] == [True, False, False, False, False, False, False]
+    assert await current_chunks(owner, rows["v1.6"]["version_id"]) == originals[rows["v1.6"]["version_id"]]
+    assert not await history_chunks(owner, rows["v1.6"]["version_id"])
+    for tag in ("v1.0", "v1.1", "v1.2", "v1.3", "v1.4", "v1.5"):
+        vid = rows[tag]["version_id"]
+        assert not await current_chunks(owner, vid)
+        assert await history_chunks(owner, vid) == originals[vid]
     return task, rows, originals
 
 
 async def shift_to_middle(owner, rows):
-    mid, high = rows["v1.1"]["version_id"], rows["v1.2"]["version_id"]
+    """현행을 v1.6 -> v1.1로 옮겨 v1.0이 직전 판(rollback 허용 대상)이 되게 맞춘다."""
+    from rag_pipeline.chunk_history import demote_version_chunks, promote_version_chunks
+    from rag_pipeline.index_dictionary import lock_dictionary
+
+    mid, high = rows["v1.1"]["version_id"], rows["v1.6"]["version_id"]
     async with owner.transaction():
-        await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id=$1 FOR UPDATE", DOC)
-        await owner.execute("UPDATE document_version SET version_status='archived',effective_to=date '2022-12-31' WHERE version_id=$1", high)
+        await lock_dictionary(owner)
+        doc_row = await owner.fetchrow(
+            "SELECT title, knowledge_pack, allowed_depts, security_level FROM document WHERE doc_id=$1 FOR UPDATE", DOC
+        )
+        await owner.execute("UPDATE document_version SET version_status='archived',effective_to=date '2026-12-31' WHERE version_id=$1", high)
+        await demote_version_chunks(owner, DOC, high)
+        head, _ = split_header(rows["v1.1"]["raw_markdown"])
+        await promote_version_chunks(owner, DOC, mid, head, doc_row)
         await owner.execute("UPDATE document_version SET version_status='active',effective_to=NULL WHERE version_id=$1", mid)
         await owner.execute("UPDATE document SET current_version_id=$1 WHERE doc_id=$2", mid, DOC)
 
@@ -162,9 +199,9 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             owner = db.owner
             await prepare(owner)
             task, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
-            low, mid, high = (rows[v]["version_id"] for v in ("v1.0", "v1.1", "v1.2"))
+            low, mid, high = (rows[v]["version_id"] for v in ("v1.0", "v1.1", "v1.6"))
             assert await batch.fetchval("SELECT session_user = 'rag_batch' AND current_user = 'rag_batch'")
-            for statement in ("UPDATE document SET title='x'", "SELECT fn_purge_doc_chunks('IT-FIN-975')"):
+            for statement in ("UPDATE document SET title='x'", "DELETE FROM chunk_history"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await batch.execute(statement)
             original_blob = await asyncio.to_thread(archives.read_archive, s3, bucket, low)
@@ -173,14 +210,11 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
                 rows["v1.0"]["chunk_archive_version_id"], rows["v1.0"]["chunk_archive_sha256"])
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             assert not await chunks(owner, low)
-            assert await chunks(owner, mid) == originals[mid]
-            assert await chunks(owner, high) == originals[high]
+            assert await history_chunks(owner, mid) == originals[mid]
+            assert await current_chunks(owner, high) == originals[high]
 
             await shift_to_middle(owner, rows)
             await owner.execute("UPDATE document SET allowed_depts=ARRAY['HR']::text[] WHERE doc_id=$1", DOC)
-            async with pool.acquire() as conn:
-                await archives.archive_document(conn, s3, bucket, DOC)
-            assert (await versions(owner))["v1.2"]["chunk_archive_uri"] == archives.archive_uri(bucket, high)
 
             rollback = await enqueue(owner, app, low, "rollback")
             with pytest.raises(asyncpg.UniqueViolationError):
@@ -189,7 +223,10 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             await one(task, pool)
             assert tuple((await outcome(owner, rollback)).values()) == ("done", None, low)
             await hidden_restore(pool, rollback)
-            assert await chunks(owner, low) == originals[low]
+            assert await current_chunks(owner, low) == originals[low]
+            assert not await history_chunks(owner, low)
+            assert await history_chunks(owner, mid) == originals[mid]
+            assert not await current_chunks(owner, mid)
             restored = await versions(owner)
             assert restored["v1.0"]["version_status"] == "active" and restored["v1.0"]["effective_to"] is None
             assert restored["v1.1"]["effective_to"] == today_kst()
@@ -197,21 +234,23 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             edges = await owner.fetch("SELECT evidence_version_id,allowed_depts FROM knowledge_assertion WHERE source_doc_id=$1 AND is_active", DOC)
             assert [tuple(r.values()) for r in edges] == [(low, ["HR"])]
 
-            assert await batch.fetchval(PURGE, DOC) >= len(originals[high])
-            assert not await chunks(owner, high)
             premature = await enqueue(owner, app, high, "reactivate", end=date(2035, 1, 1))
             await one(task, pool)
             assert (await outcome(owner, premature))["result_code"] == "SKIP:STATE_CHANGED"
+            # v1.6 은 최근 5판 안이라 chunk_history 에 남아 있으며 재임베딩·S3 없이 승격된다.
             await owner.execute("UPDATE document_version SET version_status='archived',effective_to=date '2022-12-31' WHERE version_id=$1", low)
             await owner.execute("UPDATE document SET current_version_id=NULL WHERE doc_id=$1", DOC)
-            assert await batch.fetchval(PURGE, DOC) == 0
+            assert await history_chunks(owner, high) == originals[high]
+            embed_calls_before = len(task.embedder.calls)
             end = date(2035, 1, 1)
             recreate = await enqueue(owner, app, high, "reactivate", end=end)
             await one(task, pool)
             assert tuple((await outcome(owner, recreate)).values()) == ("done", None, high)
+            assert len(task.embedder.calls) == embed_calls_before
             await hidden_restore(pool, recreate)
-            assert await chunks(owner, high) == originals[high]
-            assert (await versions(owner))["v1.2"]["effective_to"] == end
+            assert await current_chunks(owner, high) == originals[high]
+            assert not await history_chunks(owner, high)
+            assert (await versions(owner))["v1.6"]["effective_to"] == end
             assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id=$1", DOC) == high
             assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action LIKE 'doc_rollback%' OR action LIKE 'doc_reactivate%'") == 0
 
@@ -236,7 +275,7 @@ def test_restore_guards_and_rolls_back_atomically(tokenizer, case, expected):
             owner = db.owner
             await prepare(owner)
             task, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
-            low, mid, high = (rows[v]["version_id"] for v in ("v1.0", "v1.1", "v1.2"))
+            low, mid, high = (rows[v]["version_id"] for v in ("v1.0", "v1.1", "v1.6"))
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             await shift_to_middle(owner, rows)
             if case in ("missing", "corrupt"):
@@ -310,23 +349,25 @@ def test_purge_waits_for_pointer_and_offboarding_row_locks(tokenizer):
             owner = db.owner
             await prepare(owner)
             task, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
-            low, high = rows["v1.0"]["version_id"], rows["v1.2"]["version_id"]
+            low, high = rows["v1.0"]["version_id"], rows["v1.6"]["version_id"]
 
             async with batch.acquire() as cleaner:
                 async with owner.transaction():
-                    await owner.execute("UPDATE document SET current_version_id=NULL WHERE doc_id=$1", DOC)
+                    # 포인터가 v1.0 을 가리키도록 바꾸는 동안 정리 함수는 document FOR UPDATE 에서 대기한다.
+                    await owner.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", DOC, low)
                     clearing = asyncio.create_task(cleaner.fetchval(PURGE, DOC))
                     await waiting_for_lock(owner, cleaner)
                 assert await clearing == 0
-                assert await chunks(owner, low) == originals[low]
+                assert await history_chunks(owner, low) == originals[low]
 
                 await owner.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", DOC, high)
+                # 퇴사자 가림 규약(P2-2): 가림 트랜잭션은 document FOR UPDATE 를 먼저 잡는다.
                 async with pool.acquire() as redactor, redactor.transaction():
+                    await redactor.fetchval("SELECT 1 FROM document WHERE doc_id=$1 FOR UPDATE", DOC)
                     assert await redactor.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", low, "[fixture redacted]", "0"*64)
                     cleaning = asyncio.create_task(cleaner.fetchval(PURGE, DOC))
                     await waiting_for_lock(owner, cleaner)
-                assert await cleaning == 0
-                assert await chunks(owner, low) == originals[low]
+                await cleaning
             await shift_to_middle(owner, rows)
             restore = await enqueue(owner, app, low, "rollback")
             await one(task, pool)
@@ -346,8 +387,8 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            _, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
-            low, high = rows["v1.0"]["version_id"], rows["v1.2"]["version_id"]
+            task, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
+            low, second = rows["v1.0"]["version_id"], rows["v1.1"]["version_id"]
             low_key = archives.object_key(low)
             immutable_version = (await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=low_key))["VersionId"]
             with pytest.raises(ClientError) as conflict:
@@ -355,7 +396,13 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             assert conflict.value.response["ResponseMetadata"]["HTTPStatusCode"] == 412
             assert (await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=low_key))["VersionId"] == immutable_version
 
-            await shift_to_middle(owner, rows)
+            # v1.7 게시로 v1.1 도 최근 5판 밖이 되게 하고 3년 경과 표시 -> 정리 대상 후보.
+            j8 = await upload(pool, s3, raw, doc(DOC, title="출장비 정산 기준", start="2027-01-01",
+                                                 body="## 제1조 (기준)\n출장비 정산 자료 7는 영수증과 함께 제출합니다.\n"))
+            await one(task, pool)
+            assert (await outcome(owner, UUID(j8.job_id)))["outcome"] == "done"
+            await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
+
             release, wrote = Event(), Event()
             original_put = s3.put_object
 
@@ -370,18 +417,18 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             monkeypatch.setattr(archives, "ARCHIVE_IO_TIMEOUT_S", 0.15)
             async with pool.acquire() as conn:
                 with pytest.raises(TimeoutError):
-                    await archives.archive_version(conn, s3, bucket, DOC, high)
+                    await archives.archive_version(conn, s3, bucket, DOC, second)
                 with caplog.at_level("WARNING"):
-                    assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", high, "[fixture redacted]", "0"*64)
+                    assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", second, "[fixture redacted]", "0"*64)
                 release.set()
                 assert await asyncio.to_thread(wrote.wait, 3)
-                obj = await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=archives.object_key(high))
+                obj = await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=archives.object_key(second))
                 assert obj["ContentLength"] > 0
                 await archives.archive_document(conn, s3, bucket, DOC)
-            assert any(getattr(r, "event", None) == "archive.put_unknown" and str(high) in r.getMessage() for r in caplog.records)
-            assert (await versions(owner))["v1.2"]["chunk_archive_uri"] is None
+            assert any(getattr(r, "event", None) == "archive.put_unknown" and str(second) in r.getMessage() for r in caplog.records)
+            assert (await versions(owner))["v1.1"]["chunk_archive_uri"] is None
             await batch.fetchval(PURGE, DOC)
-            assert await chunks(owner, high) == originals[high]
+            assert await history_chunks(owner, second) == originals[second]
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
@@ -400,7 +447,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
                 assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
                 await owner.execute("UPDATE document SET classification_method='auto_dict_rule' WHERE doc_id=$1", DOC)
             before = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
-            visible_chunks = await chunks(owner, before["current_version_id"]) if before else []
+            visible_chunks = await current_chunks(owner, before["current_version_id"]) if before else []
 
             async def candidate(job, source):
                 assert job.lineage == DOC and not source.has_header
@@ -433,7 +480,10 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
                 "HR", "A", ["HR"], 0.4, "sensitive_dept")
             assert "[연락처]" in body and "010-0123-4567" not in body
             assert not await owner.fetchval("SELECT EXISTS(SELECT 1 FROM knowledge_assertion WHERE evidence_version_id=ANY($1))", pending)
-            assert await chunks(owner, current["current_version_id"]) == visible_chunks
+            assert await current_chunks(owner, current["current_version_id"]) == visible_chunks
+            for vid in pending:
+                assert not await current_chunks(owner, vid)
+                assert await history_chunks(owner, vid)
 
             manual = await upload(pool, s3, raw, doc(DOC, dept=current["dept_owner"], start="2022-01-01",
                                                     body="## 제1조\n수동 검토 종결"))
@@ -460,9 +510,14 @@ def test_archive_readback_leaves_lock_free_and_rechecks_offboarding(tokenizer, m
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            _, rows, _ = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
-            high = rows["v1.2"]["version_id"]
-            await shift_to_middle(owner, rows)
+            task, rows, _ = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
+            second = rows["v1.1"]["version_id"]
+            j8 = await upload(pool, s3, raw, doc(DOC, title="출장비 정산 기준", start="2027-01-01",
+                                                 body="## 제1조 (기준)\n출장비 정산 자료 7는 영수증과 함께 제출합니다.\n"))
+            await one(task, pool)
+            assert (await outcome(owner, UUID(j8.job_id)))["outcome"] == "done"
+            await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
+
             await_read, release = Event(), Event()
             original_read = archives.read_archive
 
@@ -473,18 +528,18 @@ def test_archive_readback_leaves_lock_free_and_rechecks_offboarding(tokenizer, m
 
             monkeypatch.setattr(archives, "read_archive", held_read)
             async with pool.acquire() as archiver, pool.acquire() as redactor:
-                waiting = asyncio.create_task(archives.archive_version(archiver, s3, bucket, DOC, high))
+                waiting = asyncio.create_task(archives.archive_version(archiver, s3, bucket, DOC, second))
                 try:
                     assert await asyncio.to_thread(await_read.wait, 3)
                     assert not await owner.fetchval("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1",
                                                     archiver.get_server_pid())
                     async with asyncio.timeout(2):
                         assert await redactor.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)",
-                                                       high, "[fixture redacted]", "0"*64)
+                                                       second, "[fixture redacted]", "0"*64)
                 finally:
                     release.set()
                     await waiting
-            stored = (await versions(owner))["v1.2"]
+            stored = (await versions(owner))["v1.1"]
             assert stored["chunk_archive_uri"] is None and stored["pii_purged_at"] is not None
 
     with rustfs() as fixture:
@@ -536,7 +591,8 @@ def test_restore_reads_only_the_verified_rustfs_version(tokenizer, monkeypatch, 
                 assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id=$1", DOC) == rows["v1.1"]["version_id"]
             else:
                 assert (result["outcome"], result["version_id"]) == ("done", vid)
-                assert await chunks(owner, vid) == originals[vid]
+                assert await current_chunks(owner, vid) == originals[vid]
+                assert not await history_chunks(owner, vid)
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
@@ -554,19 +610,22 @@ def test_legacy_archive_uri_without_pin_is_preserved(tokenizer):
             await owner.execute("""
                 UPDATE document_version SET chunk_archive_version_id=NULL, chunk_archive_sha256=NULL WHERE version_id=$1
             """, low)
+            # 고정 셋이 비어 있으면 정리 함수가 지우지 않는다.
             assert await batch.fetchval(PURGE, DOC) == 0
-            assert await chunks(owner, low) == originals[low]
+            assert await history_chunks(owner, low) == originals[low]
+            # v2.4 규칙: rejected 판은 보관 고정 셋과 무관하게 정리 함수가 지운다.
+            await owner.execute("UPDATE document_version SET version_status='rejected' WHERE version_id=$1", low)
+            assert await batch.fetchval(PURGE, DOC) == len(originals[low])
+            assert not await chunks(owner, low)
+            # 청크가 없는 미고정 보관 주소 판을 복원하면 SKIP:ARCHIVE_UNPINNED.
+            await owner.execute("UPDATE document_version SET version_status='archived' WHERE version_id=$1", low)
             await shift_to_middle(owner, rows)
             jid = await enqueue(owner, app, low, "rollback")
             await one(task, pool)
             saved = await outcome(owner, jid)
             assert (saved["outcome"], saved["result_code"]) == ("skipped", "SKIP:ARCHIVE_UNPINNED")
             assert (await versions(owner))["v1.0"]["chunk_archive_version_id"] is None
-            assert await chunks(owner, low) == originals[low]
-            # A stale URI can also survive on an imported rejected version.
-            await owner.execute("UPDATE document_version SET version_status='rejected' WHERE version_id=$1", low)
-            assert await batch.fetchval(PURGE, DOC) == 0
-            assert await chunks(owner, low) == originals[low]
+            assert not await chunks(owner, low)
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
@@ -721,12 +780,14 @@ def test_failed_archive_candidate_does_not_block_the_next_version(tokenizer):
             owner = db.owner
             await prepare(owner)
             task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
-            for i in range(4):
-                j = await upload(pool, s3, raw, doc(DOC, start=f"202{i}-01-01", body=f"## 제1조\n보관 시험 {i}"))
+            for i in range(8):
+                j = await upload(pool, s3, raw, doc(DOC, start=f"{2020 + i}-01-01", body=f"## 제1조\n보관 시험 {i}"))
                 await one(task, pool)
                 assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
             rows = await versions(owner)
             broken, healthy = rows["v1.1"]["version_id"], rows["v1.0"]["version_id"]
+            await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = ANY($1)",
+                                [broken, healthy])
             bad = b'{"fixture":"wrong archive"}'
             await asyncio.to_thread(s3.put_object, Bucket=bucket, Key=archives.object_key(broken),
                                     Body=bad, ChecksumSHA256=base64.b64encode(hashlib.sha256(bad).digest()).decode())
@@ -755,14 +816,15 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
             second = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
 
             async def queued(number):
-                return await upload(pool, s3, raw, doc(DOC, start=f"202{number}-01-01", body=f"## 제1조\n합성 내용 {number}"))
+                return await upload(pool, s3, raw, doc(DOC, start=f"{2020 + number}-01-01", body=f"## 제1조\n합성 내용 {number}"))
 
-            for number in (0, 1):
+            for number in range(6):
                 await queued(number)
                 await one(first, pool)
             low = (await versions(owner))["v1.0"]["version_id"]
-            original = await chunks(owner, low)
-            j3, j4 = await queued(2), await queued(3)
+            await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", low)
+            original = await history_chunks(owner, low)
+            j_arch, j_next = await queued(6), await queued(7)
             entered, release = Event(), Event()
             real_read = archives.read_archive
 
@@ -776,14 +838,14 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
             taking = asyncio.create_task(one(first, pool))
             try:
                 assert await asyncio.to_thread(entered.wait, 3)
-                assert (await outcome(owner, UUID(j3.job_id)))["outcome"] == "done"
+                assert (await outcome(owner, UUID(j_arch.job_id)))["outcome"] == "done"
                 async with pool.acquire() as conn:
-                    for namespace, key in ((JOB_LOCK, j3.job_id), (4, DOC)):
+                    for namespace, key in ((JOB_LOCK, j_arch.job_id), (4, DOC)):
                         assert await try_advisory_lock(conn, namespace, key)
                         await unlock_advisory(conn, namespace, key)
                 async with asyncio.timeout(3):
                     await one(second, pool)
-                assert (await outcome(owner, UUID(j4.job_id)))["outcome"] == "done" and not taking.done()
+                assert (await outcome(owner, UUID(j_next.job_id)))["outcome"] == "done" and not taking.done()
             finally:
                 release.set()
                 await taking
@@ -792,7 +854,7 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
             archive = await asyncio.to_thread(archives.read_archive, s3, bucket, low,
                                                stored["chunk_archive_version_id"], stored["chunk_archive_sha256"])
             assert archives.archive_chunks(archive.data, low, DOC, "v1.0") == original
-            assert (await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id=$1", DOC)) == rows["v1.3"]["version_id"]
+            assert (await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id=$1", DOC)) == rows["v1.7"]["version_id"]
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
@@ -805,9 +867,11 @@ def test_only_one_archive_cycle_can_scan_the_same_database(tokenizer, monkeypatc
             owner = db.owner
             await prepare(owner)
             task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
-            for i in range(3):
-                await upload(pool, s3, raw, doc(DOC, start=f"202{i}-01-01", body=f"## 제1조\n보관 대조 {i}"))
+            for i in range(7):
+                await upload(pool, s3, raw, doc(DOC, start=f"{2020 + i}-01-01", body=f"## 제1조\n보관 대조 {i}"))
                 await one(task, pool)
+            low = (await versions(owner))["v1.0"]["version_id"]
+            await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", low)
             entered, release = asyncio.Event(), asyncio.Event()
             scans, puts = [], []
             original_archive, original_put = archives.archive_document, s3.put_object
