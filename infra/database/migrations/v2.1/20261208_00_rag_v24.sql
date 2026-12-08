@@ -5,6 +5,37 @@
 --   ALTER FUNCTION public.tsv_to_text(tsvector) OWNER TO rag_db_migrator;
 -- Ontology data rows (53 concepts) are handled separately by migrate_ontology_v2.3.sql.
 
+DO $gate$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'law_chunk'
+          AND c.relowner = 'rag_db_migrator'::regrole
+    ) THEN
+        RAISE EXCEPTION 'Migration role rag_db_migrator must own public.law_chunk before applying v2.4';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = 'update_updated_at_column'
+          AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+          AND p.proowner = 'rag_db_migrator'::regrole
+    ) THEN
+        RAISE EXCEPTION 'Migration role rag_db_migrator must own public.update_updated_at_column() before applying v2.4';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = 'tsv_to_text'
+          AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'tsvector'
+          AND p.proowner = 'rag_db_migrator'::regrole
+    ) THEN
+        RAISE EXCEPTION 'Migration role rag_db_migrator must own public.tsv_to_text(tsvector) before applying v2.4';
+    END IF;
+END;
+$gate$;
+
 ALTER TABLE public.document_version
     ADD COLUMN chunk_archive_version_id VARCHAR(128),
     ADD COLUMN chunk_archive_sha256 VARCHAR(64);

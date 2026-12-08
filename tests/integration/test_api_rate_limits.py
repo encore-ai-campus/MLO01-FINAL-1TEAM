@@ -17,6 +17,7 @@ import httpx
 import pytest
 import yaml
 from fastapi import Request
+from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment
 from openapi_check import check, sse_items
 
@@ -93,7 +94,8 @@ async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_in
             """)
             await owner.executemany(
                 "INSERT INTO user_account (user_id,login_id,name,requested_dept_code,dept_code,role,status,approved_at)"
-                " VALUES ($1,$2,$2,$3,$3,'dept_manager','active',now())", [(FIN, "d1-fin", "FIN"), (HR, "d1-hr", "HR")])
+                " VALUES ($1,$2,$2,$3,$3,'dept_manager','active',now())",
+                [(FIN, ISOLATED_LOGIN["d1_fin"], "FIN"), (HR, ISOLATED_LOGIN["d1_hr"], "HR")])
             yield Database(owner, root, name)
         finally:
             await owner.close()
