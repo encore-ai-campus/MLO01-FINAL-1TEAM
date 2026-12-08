@@ -34,3 +34,9 @@ ACCOUNTS = {
     "rejected": Account("rejected", "최거절", "SLS", None, [], "employee", "rejected"),
 }
 LOGIN = {key: account.login_id for key, account in ACCOUNTS.items()}
+
+# 격리 DB 시험이 직접 넣는 계정 로그인 ID 도 이 파일 한 곳에만 둠.
+ISOLATED_LOGIN = {
+    "d1_fin": "d1-fin",
+    "d1_hr": "d1-hr",
+}
