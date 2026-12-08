@@ -191,7 +191,7 @@ class Worker:
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
-    hooks: dict = field(default_factory=dict)  # 시험용: "before_publish" 에 async fn(conn, job, processed)
+    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
     embed_max_tokens: int = EMBED_MAX_TOKENS
     archive_bucket: str | None = None
     archive_s3: Any = None
@@ -694,6 +694,7 @@ async def main() -> None:
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
+    # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
