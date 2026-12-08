@@ -47,7 +47,9 @@ def main():
         record = next(item for item in queue if item["login_id"] == identifier)
         assert record["requested_dept_code"] == "HR"
         assert all("initial_password" not in item and "password_hash" not in item for item in queue)
-        assert secret not in admin.get(admin_page).text
+        pending_page = admin.get(admin_page)
+        assert pending_page.status_code == 200 and identifier in pending_page.text
+        assert secret not in pending_page.text
         approval = f"{path}/{record['user_id']}/approve"
         approval_form = f"{admin_page}/{record['user_id']}/approve"
         grant = {"role": "employee", "dept_code": "HR"}

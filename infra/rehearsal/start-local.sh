@@ -59,6 +59,7 @@ docker run -d --name upmutok-p2-app --network host \
   -e AUTH_HMAC_KEY=phase2-isolated-only-example-key-12345678 \
   -e AUTH_DATABASE_URL="postgresql://rag_auth:phase2-auth@127.0.0.1:25432/$database" \
   -e AUTH_ACCOUNT_DATABASE_URL \
+  -e AUTH_ACCOUNT_WRITES_ENABLED \
   -e ACTIVE_PACKS=base,it_service -e VECTOR_CHANNEL_ENABLED=false "$app_image" \
   uvicorn rag_api.main:app --host 127.0.0.1 --port 28000 --no-access-log >/dev/null
 docker run -d --name upmutok-p2-web --network host \

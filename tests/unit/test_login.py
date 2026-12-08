@@ -115,6 +115,7 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
     from rag_api.auth import account_operations
 
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
     ops_client = create_app()
     assert ops_client.state.account_database_url != ops_client.state.login_database_url
 
@@ -148,6 +149,18 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
         assert result.headers["Cache-Control"] == "no-store"
         assert "Set-Cookie" not in result.headers
     assert execute.await_count == 2
+    ops_client.state.account_writes_enabled = False
+    blocked = request(ops_client, "POST", path, json={"identifier": "fixture01", "name": "Fixture"},
+                      headers={"Origin": ORIGIN, "Cookie": f"{COOKIE}=dept_manager"})
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "ACCOUNT_POLICY_PENDING"
+    assert execute.await_count == 2
+
+
+def test_account_writes_require_dedicated_database(monkeypatch, app):
+    monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    with pytest.raises(RuntimeError, match="requires LOCAL and AUTH_ACCOUNT_DATABASE_URL"):
+        create_app()
 
 
 def test_account_operations_cannot_use_login_role(app, monkeypatch):

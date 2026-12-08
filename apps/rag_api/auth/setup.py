@@ -26,6 +26,12 @@ def install(app: FastAPI) -> None:
         raise RuntimeError("AUTH_REQUIRED must be true or false")
     if required == "true" and mode != "local":
         raise RuntimeError("AUTH_REQUIRED=true requires AUTH_MODE=local")
+    account_url = os.environ.get("AUTH_ACCOUNT_DATABASE_URL")
+    account_writes = os.environ.get("AUTH_ACCOUNT_WRITES_ENABLED", "false")
+    if account_writes not in ("true", "false"):
+        raise RuntimeError("AUTH_ACCOUNT_WRITES_ENABLED must be true or false")
+    if account_writes == "true" and (mode != "local" or not account_url):
+        raise RuntimeError("AUTH_ACCOUNT_WRITES_ENABLED requires LOCAL and AUTH_ACCOUNT_DATABASE_URL")
     settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL", "AUTH_ACCOUNT_DATABASE_URL")
     if mode in (None, "disabled"):
         if any(os.environ.get(name) for name in settings):
@@ -55,7 +61,6 @@ def install(app: FastAPI) -> None:
     app.state.login_database_url = database_url
     app.dependency_overrides[get_auth_context] = routes.authenticated_context
     app.include_router(routes.router)
-    account_url = os.environ.get("AUTH_ACCOUNT_DATABASE_URL")
     if account_url:
         try:
             accounts = urlsplit(account_url)
@@ -65,6 +70,7 @@ def install(app: FastAPI) -> None:
                 or (accounts.hostname, accounts.port, accounts.path) != (dsn.hostname, dsn.port, dsn.path)):
             raise RuntimeError("AUTH_ACCOUNT_DATABASE_URL must use the dedicated login on the LOCAL database")
         app.state.account_database_url = account_url
+        app.state.account_writes_enabled = account_writes == "true"
         app.include_router(account_operations.router)
 
 
