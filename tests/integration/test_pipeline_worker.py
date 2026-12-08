@@ -13,6 +13,7 @@ import httpx
 import openai
 import pytest
 from botocore.exceptions import ClientError
+from integration_accounts import LOGIN
 from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
@@ -25,7 +26,7 @@ from rag_pipeline.main import create_app
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 
-FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
+FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
 
 
 def doc(doc_id, *, title="외주 대금 정산 안내", body="## 제1조 (목적)\n외주 대금 정산 절차를 정한다.\n\n## 제2조 (기한)\n대금은 검수 후 30일 안에 정산한다.\n",
@@ -173,7 +174,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
 
         w = make(pool, s3, tok, embed_max_tokens=app.state.cfg.embed_max_tokens, hooks={"before_publish": before_publish})
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers("fin@company.com")) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["fin"])) as client:
             response = await client.post("/admin/v1/ingestion/uploads", data={"mode": "new", "doc_id": doc_id},
                                          files={"file": ("test.md", source, "text/markdown")})
             check(app, response)
@@ -506,11 +507,11 @@ def test_upload_to_worker_to_published_to_search(api, monkeypatch, tok, test_dsn
             j = await upload(pool, s3, doc("IT-FIN-830", title="시연 소모품 정산 안내",
                                            body="## 제1조 (정산)\n소모품 구매 비용은 구매일로부터 10영업일 안에 정산한다.\n"), "IT-FIN-830")
             before = (await client.post("/api/v1/search/documents", json={"query": "소모품 정산", "limit": 30},
-                                        headers=headers("fin@company.com"))).json()
+                                        headers=headers(LOGIN["fin"]))).json()
             await run_all(pool, make(pool, s3, tok))
             status = (await PgIntake(pool).get(j.job_id)).status
             after = (await client.post("/api/v1/search/documents", json={"query": "소모품 정산", "limit": 30},
-                                       headers=headers("fin@company.com"))).json()
+                                       headers=headers(LOGIN["fin"]))).json()
             return before, status, after
         finally:
             await pool.close()
