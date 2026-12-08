@@ -12,16 +12,17 @@
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
-결과에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음).
+      [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD]
+결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
 """
+import argparse
 import asyncio
 import json
 import os
 import statistics
-import sys
 import time
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import asyncpg
@@ -37,7 +38,59 @@ from rag_shared.current_version import today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.tokenize import tokenize_ko
 
+REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 21)
+
+
+def outside_repo(path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved.is_relative_to(REPO):
+        raise SystemExit(f"캐시·스냅샷 파일은 저장소 안({REPO})에 둘 수 없습니다: {resolved}")
+    return resolved
+
+
+class CachedEmbedder:
+    """문항 ID 만 키로 쓰는 질의 임베딩 캐시(질의 원문 미저장). 읽기 모드에서 미스면 바로 멈춥니다."""
+
+    def __init__(self, path: Path, model: str, live: OpenAIEmbeddingClient | None):
+        self.path = outside_repo(path)
+        self.model = model
+        self._live = live
+        self._readonly = self.path.exists()
+        self._vectors: dict[str, list[float]] = {}
+        self._current_id: str | None = None
+        self._current_text: str | None = None
+        if self._readonly:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if data.get("model") != model:
+                raise SystemExit(f"임베딩 캐시 모델 불일치: 기대={model}, 파일={data.get('model')}")
+            self._vectors = {k: [float(x) for x in v] for k, v in data["vectors"].items()}
+
+    @property
+    def readonly(self) -> bool:
+        return self._readonly
+
+    def set_case(self, case_id: str, query_text: str) -> None:
+        self._current_id = case_id
+        self._current_text = query_text
+
+    def embed_query(self, text: str) -> list[float]:
+        if self._current_id is None or text != self._current_text:
+            raise RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={self._current_id})")
+        if self._current_id in self._vectors:
+            return self._vectors[self._current_id]
+        if self._readonly or self._live is None:
+            raise RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {self._current_id}")
+        vec = [float(x) for x in self._live.embed_query(text)]
+        self._vectors[self._current_id] = vec
+        return vec
+
+    def save(self) -> None:
+        if self._readonly:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"model": self.model, "vectors": {k: self._vectors[k] for k in sorted(self._vectors)}}
+        self.path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def actor(case: dict) -> AuthContext:
@@ -79,57 +132,170 @@ def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
     return bool(set(d["allowed_depts"]) & groups) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
 
 
-async def open_engine(cfg: Config) -> tuple[asyncpg.Pool, KnowledgeEngine]:
+def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config) -> dict:
+    return {
+        "chunks": [
+            {
+                "chunk_id": c.chunk_id,
+                "rrf": round(c.rrf, 12),
+                "bm25": c.bm25,
+                "cosine": c.cosine,
+                "keyword_rank": c.keyword_rank,
+                "graph_rank": c.graph_rank,
+            }
+            for c in res.chunks
+        ],
+        "vector_top1_cosine": res.vector_top1_cosine,
+        "insufficient": term_stats.insufficient(res, tokens, stats, cfg),
+        "is_fallback": res.status.is_fallback,
+    }
+
+
+async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
+                      today: date | None = None) -> tuple[asyncpg.Pool, KnowledgeEngine]:
     """개발 DB 풀, 온톨로지 사전·검색 통계 적재, 임베딩 예열, KnowledgeEngine. eval_qa 도 씀."""
     pool = await asyncpg.create_pool(cfg.database_url)
     async with pool.acquire() as conn:
         await ontology.reload_if_changed(conn)
-        await term_stats.refresh(conn)
-    # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
-    OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
-    embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        await term_stats.refresh(conn, today=today)
+    if embedder is None:
+        if warmup:
+            # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
+            OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
+        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
     return pool, KnowledgeEngine(pool, embedder, cfg)
 
 
-async def main(out: Path) -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Golden QA v2 검색 평가")
+    parser.add_argument("out", nargs="?", default="eval/results/retrieval_eval.json", help="평가 결과 JSON 경로")
+    parser.add_argument("--snapshot", type=Path, default=None, help="결정적 비교 스냅샷 JSON 경로(저장소 밖)")
+    parser.add_argument("--embed-cache", type=Path, default=None, help="문항 ID 기반 질의 임베딩 캐시 경로(저장소 밖)")
+    parser.add_argument("--bench", type=int, default=0, help="임베딩 제외 retrieve 반복 측정 횟수(strategy 별)")
+    parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
+    return parser.parse_args(argv)
+
+
+async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
+               bench: int = 0, today: date | None = None) -> None:
     cfg = Config.from_env()
     meta = load_meta(Path(os.environ["RAG_DATA_DIR"]))
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
-    pool, engine = await open_engine(cfg)
+    today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
+    if snapshot is not None:
+        snapshot = outside_repo(snapshot)
+
+    cached: CachedEmbedder | None = None
+    embedder = None
+    warmup = True
+    if embed_cache is not None:
+        cache_path = outside_repo(embed_cache)
+        if cache_path.exists():
+            warmup = False
+            cached = CachedEmbedder(cache_path, cfg.embed_model, None)
+        else:
+            OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
+            live = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+            cached = CachedEmbedder(cache_path, cfg.embed_model, live)
+            warmup = False
+        embedder = cached
+
+    pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
-    today = today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
 
     rows = []
-    for case in cases:
-        ctx = actor(case)
-        row = {"id": case["id"], "category": case["category"], "mode": case["mode"], "actor": case["actor_dept"],
-               "pack": ctx.active_pack, "expected": case["expected_doc_ids"]}
-        for strategy in ("hybrid", "graph_hybrid"):
-            t = time.perf_counter()
-            res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
-            ms = (time.perf_counter() - t) * 1000
-            docs = doc_order([c.chunk_id for c in res.chunks])
-            key = "" if strategy == "hybrid" else "graph_"
-            row[key + "top_docs"] = docs[:10]
-            if case["expected_doc_ids"]:
-                row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
-            if strategy != "hybrid":
-                continue
+    snap_questions = []
+    try:
+        for case in cases:
+            ctx = actor(case)
+            if cached is not None:
+                cached.set_case(case["id"], case["query"])
+            row = {"id": case["id"], "category": case["category"], "mode": case["mode"], "actor": case["actor_dept"],
+                   "pack": ctx.active_pack, "expected": case["expected_doc_ids"]}
             tokens = tokenize_ko(case["query"])
-            coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
-            cosine = res.vector_top1_cosine
-            row.update(
-                latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
-                leaks=sum(not visible(meta, case, c.doc.doc_id) for c in res.chunks),
-                # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
-                non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
-                coverage=None if coverage is None else round(coverage, 3),
-                cosine=None if cosine is None else round(cosine, 3),
-                insufficient=term_stats.insufficient(res, tokens, stats, cfg))  # qa 와 같은 판정 함수
-        if case["id"] == "GQA-ACL-003":
-            row["discoverable_hints"] = [h.doc_id for h in await engine.discoverable_hints(case["query"], ctx, today=today)]
-        rows.append(row)
-    await pool.close()
+            snap_row = {"id": case["id"], "actor": case["actor_dept"], "pack": ctx.active_pack}
+            for strategy in ("hybrid", "graph_hybrid"):
+                t = time.perf_counter()
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
+                ms = (time.perf_counter() - t) * 1000
+                if snapshot is not None:
+                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, cfg)
+                docs = doc_order([c.chunk_id for c in res.chunks])
+                key = "" if strategy == "hybrid" else "graph_"
+                row[key + "top_docs"] = docs[:10]
+                if case["expected_doc_ids"]:
+                    row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
+                if strategy != "hybrid":
+                    continue
+                coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
+                cosine = res.vector_top1_cosine
+                row.update(
+                    latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
+                    leaks=sum(not visible(meta, case, c.doc.doc_id) for c in res.chunks),
+                    # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
+                    non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
+                    coverage=None if coverage is None else round(coverage, 3),
+                    cosine=None if cosine is None else round(cosine, 3),
+                    insufficient=term_stats.insufficient(res, tokens, stats, cfg))  # qa 와 같은 판정 함수
+            if snapshot is not None:
+                law_res = await engine.retrieve(
+                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True), ctx, today=today)
+                snap_row["related_laws"] = [
+                    {
+                        "doc_code": law.doc_code,
+                        "title": law.title,
+                        "law_version": law.law_version,
+                        "section_path": law.section_path,
+                        "text": law.text,
+                        "effective_from": law.effective_from.isoformat(),
+                    }
+                    for law in law_res.related_laws
+                ]
+            if case["id"] == "GQA-ACL-003":
+                hints = [h.doc_id for h in await engine.discoverable_hints(case["query"], ctx, today=today)]
+                row["discoverable_hints"] = hints
+                if snapshot is not None:
+                    snap_row["discoverable_hints"] = hints
+            rows.append(row)
+            if snapshot is not None:
+                snap_questions.append(snap_row)
+
+        if cached is not None:
+            cached.save()
+
+        bench_summary = None
+        if bench > 0:
+            if cached is None:
+                raise SystemExit("--bench 는 임베딩 시간을 빼려고 --embed-cache 와 함께 써야 합니다")
+            bench_summary = {}
+            for strategy in ("hybrid", "graph_hybrid"):
+                samples = []
+                for _ in range(bench):
+                    for case in cases:
+                        cached.set_case(case["id"], case["query"])
+                        t = time.perf_counter()
+                        await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), actor(case), today=today)
+                        samples.append((time.perf_counter() - t) * 1000)
+                samples.sort()
+                bench_summary[strategy] = {
+                    "runs": bench,
+                    "samples": len(samples),
+                    "p50_ms": round(samples[len(samples) // 2], 3),
+                    "p95_ms": round(samples[min(len(samples) - 1, int(len(samples) * 0.95))], 3),
+                    "mean_ms": round(statistics.mean(samples), 3),
+                    "max_ms": round(samples[-1], 3),
+                }
+    finally:
+        await pool.close()
+
+    if snapshot is not None:
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        snap_payload = {
+            "today": today.isoformat(),
+            "term_stats": {"n": stats.n, "df": dict(sorted(stats.df.items()))},
+            "questions": snap_questions,
+        }
+        snapshot.write_text(json.dumps(snap_payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
     ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
           and r["mode"] != "history_view" and r["expected"]]
@@ -141,6 +307,7 @@ async def main(out: Path) -> None:
     for r in ev:
         by_cat[r["category"]].append(r["recall5"])
     summary = {
+        "today": today.isoformat(),
         "evaluated": len(ev), "reachable": len(reach),
         **{s: {name: {"recall5": mean(r[key + "recall5"] for r in rs), "mrr10": mean(r[key + "rr10"] for r in rs)}
                for name, rs in (("all", ev), ("reachable", reach))}
@@ -160,6 +327,8 @@ async def main(out: Path) -> None:
                "wrong": [r["id"] for r in answered if r["insufficient"]]},
         "term_stats": {"n": stats.n, "vocabulary": len(stats.df)},
     }
+    if bench_summary is not None:
+        summary["bench"] = bench_summary
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"config": {"keyword_top_k": cfg.keyword_top_k, "vector_top_k": cfg.vector_top_k,
                                           "rrf_k": cfg.rrf_k, "result_top_n": cfg.result_top_n,
@@ -170,4 +339,11 @@ async def main(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(sys.argv[1] if len(sys.argv) > 1 else "eval/results/retrieval_eval.json")))
+    args = parse_args()
+    asyncio.run(main(
+        Path(args.out),
+        snapshot=args.snapshot,
+        embed_cache=args.embed_cache,
+        bench=args.bench,
+        today=date.fromisoformat(args.today) if args.today else None,
+    ))
