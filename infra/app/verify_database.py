@@ -176,7 +176,7 @@ async def verify_accounts(database):
                    AND has_function_privilege('upmutok_accounts.setup_issue(uuid,uuid,bytea,boolean)', 'EXECUTE')
                    AND has_function_privilege('upmutok_accounts.setup_token(bytea,text)', 'EXECUTE')
                    AND has_function_privilege('upmutok_accounts.setup_limit(inet)', 'EXECUTE')
-                   AND to_regprocedure('upmutok_accounts.approval_actor_role(uuid)') IS NOT NULL
+                   AND has_function_privilege('upmutok_accounts.review_application(uuid,uuid,text,text,text)', 'EXECUTE')
                    AND NOT has_table_privilege('upmutok_accounts.password_setup_token', 'SELECT, INSERT, UPDATE, DELETE')
                    AND NOT has_any_column_privilege('public.user_account', 'SELECT, INSERT, UPDATE')
                    AND NOT has_table_privilege('public.user_account', 'DELETE, TRUNCATE')

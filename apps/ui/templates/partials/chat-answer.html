@@ -1,0 +1,24 @@
+<div class="work-chat-message">
+  {% if result.result == "answered" %}
+    {% for sentence in result.answer %}<p>{{ sentence.text }}</p>{% endfor %}
+    {% set sources = result.evidence %}
+  {% elif result.result == "fallback_excerpts" %}
+    <p>AI 답변을 제공하기 어려워 확인 가능한 원문 발췌를 보여드려요.</p>
+    {% for excerpt in result.excerpts %}<p>{{ excerpt.text }}</p>{% endfor %}
+    {% set sources = result.excerpts %}
+  {% else %}
+    <p>{{ result.message or "답변을 찾지 못했어요. 업무 찾기에서 관련 문서를 검색해 주세요." }}</p>
+  {% endif %}
+  {% if sources %}
+    <ul aria-label="출처">
+      {% for source in sources %}
+        {% set href = request.url_for('ui-document', doc_id=source.doc_id).include_query_params(chunk_id=source.chunk_id) %}
+        {% if source.doc_version %}{% set href = href.include_query_params(doc_version=source.doc_version) %}{% endif %}
+        <li><a href="{{ href }}">출처 · {{ source.title }}</a></li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% for notice in result.notices %}
+    <p>{% if notice.kind == 'discoverable' %}<strong>협조전 안내 · {{ notice.title }}</strong><br>{% endif %}{{ notice.text }}</p>
+  {% endfor %}
+</div>

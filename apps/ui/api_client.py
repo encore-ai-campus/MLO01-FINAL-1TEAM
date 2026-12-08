@@ -48,7 +48,7 @@ def invalid_response():
     return ApiFailure(502, "INVALID_UPSTREAM_RESPONSE", "서버 응답을 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
 
-async def call(request: Request, method: str, path: str, *, deadline=95, success_status=200, origin=None, **kwargs) -> dict:
+async def call(request: Request, method: str, path: str, *, deadline=95, success_status=200, origin=None, anonymous=False, **kwargs) -> dict:
     headers = {"Accept": "application/json", "X-Request-ID": request.state.request_id}
     api = request.app.state.api
     if api.base_url.scheme == "https":
@@ -59,12 +59,13 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
                 headers["X-Forwarded-For"] = str(ip_address(request.client.host if request.client else None))
             except ValueError:
                 raise ApiFailure(400, "INVALID_CLIENT_IP", "요청한 연결을 확인할 수 없습니다.") from None
-        authorization = request.headers.get("Authorization", "")
-        if authorization.startswith("Bearer "):
-            headers["Authorization"] = authorization
-        session = request.cookies.get(SESSION_COOKIE)
-        if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
-            headers["Cookie"] = f"{SESSION_COOKIE}={session}"
+        if not anonymous:
+            authorization = request.headers.get("Authorization", "")
+            if authorization.startswith("Bearer "):
+                headers["Authorization"] = authorization
+            session = request.cookies.get(SESSION_COOKIE)
+            if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
+                headers["Cookie"] = f"{SESSION_COOKIE}={session}"
 
     status = None
     trace = None

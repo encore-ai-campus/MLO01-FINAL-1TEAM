@@ -27,7 +27,8 @@ def render(request, name, data=None, status_code=200):
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
     context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled,
-               "local_login_enabled": request.app.state.local_login_enabled, **(data or {})}
+               "local_login_enabled": request.app.state.local_login_enabled,
+               "ingestion_enabled": request.app.state.ingestion_enabled, **(data or {})}
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
@@ -38,7 +39,10 @@ async def page_context(request: Request) -> dict:
     if not isinstance(data.get("departments"), dict):
         raise invalid_response()
     if request.app.state.local_login_enabled and data.get("authenticated"):
-        data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        data["account"] = account
+        data["role"] = str(account.get("role", "")).upper()
+        data["account_dept"] = account.get("dept_code") or data.get("account_dept")
     return data
 
 
@@ -101,6 +105,9 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.demo_enabled = os.getenv("WEB_DEMO_ENABLED") == "true" if demo_enabled is None else demo_enabled
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.ingestion_enabled = os.getenv("WEB_INGESTION_ENABLED") == "true"
+    if app.state.ingestion_enabled and not app.state.local_login_enabled:
+        raise ValueError("Document ingestion requires LOCAL login")
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
@@ -143,6 +150,46 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def home(request: Request):
         return render(request, "live.html", await page_context(request))
 
+    @app.get("/ui/guest", name="ui-guest")
+    async def guest(request: Request):
+        return render(request, "live.html", {"authenticated": False, "guest_mode": True})
+
+    @app.get("/ui/start", name="ui-start")
+    async def start(request: Request):
+        context = await page_context(request)
+        role = context.get("role") if context.get("authenticated") else None
+        destination = {
+            "ADMIN": "ui-console", "DEPT_MANAGER": "ui-console", "NEW_HIRE": "ui-onboarding",
+        }.get(role, "ui-home")
+        return RedirectResponse(request.url_for(destination).path, status_code=303,
+                                headers={"Cache-Control": "no-store"})
+
+    @app.get("/ui/console", name="ui-console")
+    async def console(request: Request):
+        context = await page_context(request)
+        account = context.get("account")
+        if not account:
+            raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+        if account.get("role") not in ("admin", "dept_manager"):
+            raise ApiFailure(403, "FORBIDDEN", "부서장 또는 전사관리자 계정으로 로그인해 주세요.")
+        count = 0
+        if account.get("can_approve_applications") is True:
+            pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
+            applications = pending.get("applications")
+            if not isinstance(applications, list):
+                raise invalid_response()
+            count = len(applications)
+        return render(request, "erp-overview.html", {**context, "pending_count": count})
+
+    @app.get("/ui/onboarding", name="ui-onboarding")
+    async def onboarding(request: Request):
+        context = await page_context(request)
+        if not context.get("authenticated"):
+            raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+        if context.get("role") != "NEW_HIRE":
+            raise ApiFailure(403, "FORBIDDEN", "신입 계정으로 로그인해 주세요.")
+        return render(request, "onboarding.html", context)
+
     @app.get("/login", name="ui-login")
     async def login(request: Request):
         if not app.state.local_login_enabled:
@@ -168,18 +215,19 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         account = await account_for(request, *roles, approval=approval)
         applications = []
         departments = {}
-        hr_approval = approval and account["role"] == "dept_manager"
         if approval:
             pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
             applications = pending.get("applications")
             if not isinstance(applications, list):
                 raise invalid_response()
-            if not hr_approval:
-                departments = (await page_context(request))["departments"]
+            departments = (await page_context(request))["departments"]
         return render(request, "account-registration.html", {
             "approval_page": approval,
-            "hr_approval": hr_approval,
-            "account_name": account.get("name"),
+            "cross_department_approved": approval and request.query_params.get("result") == "approved",
+            "authenticated": True,
+            "account": account,
+            "role": account["role"].upper(),
+            "account_dept": account.get("dept_code"),
             "account_writes_enabled": account.get("account_writes_enabled") is True,
             "applications": applications,
             "departments": departments,
@@ -213,13 +261,28 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
     async def approve_account(request: Request, user_id: UUID):
         check_origin(request)
-        await account_for(request, "admin", "dept_manager", write=True, approval=True)
+        account = await account_for(request, "admin", "dept_manager", write=True, approval=True)
         async with request.form(max_fields=4) as fields:
             data = {"dept_code": fields.get("dept_code"), "role": fields.get("role")}
         await call(request, "POST", f"/api/v1/auth/applications/{user_id}/approve",
                    origin=app.state.public_origin, deadline=10, json=data)
-        return RedirectResponse("/account-registration/password-setup", status_code=303,
+        location = "/account-registration/password-setup"
+        if account["role"] == "dept_manager" and data["dept_code"] != account["dept_code"]:
+            location = "/account-registration/admin?result=approved"
+        return RedirectResponse(location, status_code=303,
                                 headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/account-registration/admin/{user_id}/review", name="ui-review-account")
+    async def review_account(request: Request, user_id: UUID):
+        check_origin(request)
+        await account_for(request, "admin", "dept_manager", write=True, approval=True)
+        async with request.form(max_fields=4) as fields:
+            data = {"decision": fields.get("decision"), "reason": fields.get("reason")}
+        await call(request, "POST", f"/api/v1/auth/applications/{user_id}/review",
+                   origin=app.state.public_origin, deadline=10, json=data)
+        return RedirectResponse("/account-registration/admin", status_code=303,
+                                headers={"Cache-Control": "private, no-store"})
+
 
     password_setup.install(app, render, check_origin, account_for)
 
@@ -230,29 +293,36 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         return render(request, "demo.html")
 
     @app.post("/ui/search", name="ui-search")
+    @app.post("/ui/guest/search", name="ui-guest-search")
     async def search(request: Request):
+        guest_mode = request.scope["route"].name == "ui-guest-search"
         check_origin(request)
         async with request.form(max_fields=32) as fields:
             payload = {"query": fields.get("query", ""), "include_benchmark": fields.get("include_benchmark") == "true",
                        "dept_filter": [code for code in fields.getlist("dept_filter") if code],
                        "cursor": fields.get("cursor")}
-        result = await call(request, "POST", "/api/v1/search/documents", json=payload)
+        result = await call(request, "POST", "/api/v1/search/documents", anonymous=guest_mode, json=payload)
         if not {"total", "status", "documents", "reference_templates", "reference_cases", "term_cards", "notices"} <= result.keys():
             raise invalid_response()
-        return await render_result(request, "partials/search.html", {"result": result, **payload})
+        data = {"result": result, **payload}
+        if guest_mode:
+            data.update(authenticated=False, guest_mode=True)
+        return await render_result(request, "partials/search.html", data)
 
     @app.post("/ui/qa", name="ui-qa")
     async def qa(request: Request):
         check_origin(request)
         async with request.form(max_fields=11) as fields:
             payload = {"question": fields.get("question", "")}
+            chat = fields.get("surface") == "chat" and request.headers.get("HX-Request") == "true"
             doc_ids = [value for value in fields.getlist("doc_ids") if value]
             if doc_ids:
                 payload["doc_ids"] = doc_ids
         result = await call(request, "POST", "/api/v1/qa/answers", json=payload)
         if "status" not in result or "trace_id" not in result:
             raise invalid_response()
-        return await render_result(request, "partials/answer.html", {"result": result})
+        template = "partials/chat-answer.html" if chat else "partials/answer.html"
+        return await render_result(request, template, {"result": result})
 
     @app.get("/ui/documents/{doc_id}", name="ui-document")
     async def document(request: Request, doc_id: Annotated[str, RoutePath(min_length=1, max_length=64)],

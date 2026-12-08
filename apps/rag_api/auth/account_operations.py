@@ -27,7 +27,7 @@ class Registration(BaseModel):
 class Approval(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dept_code: str = Field(min_length=1, max_length=32)
-    role: Literal["employee", "new_hire"]
+    role: Literal["employee", "new_hire", "admin", "dept_manager"]
 
 
 async def payload(request, model):
@@ -97,10 +97,36 @@ async def approve(user_id: UUID, request: Request, response: Response):
     require_account_writes(request)
     result = await execute(request, "SELECT upmutok_accounts.approve($1,$2,$3,$4,$5)",
                            actor, user_id, data.dept_code, data.role, request.client.host)
-    if result is None:
-        raise ApiError(409, "APPROVAL_NOT_AVAILABLE", "대기 계정과 활성 부서를 다시 확인해 주세요.")
     response.headers["Cache-Control"] = "no-store"
+    return application_result(result)
+
+
+class Review(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["request_revision", "reject"]
+    reason: str = Field(min_length=1, max_length=200)
+
+
+def application_result(result):
+    if result is None:
+        raise ApiError(409, "APPROVAL_NOT_AVAILABLE", "이미 처리되었거나 처리할 수 없는 신청입니다.")
+    if result["status"] == "role_required":
+        raise ApiError(403, "ROLE_REQUIRED", "직원과 신입 계정의 가입 신청만 처리할 수 있습니다.")
     return result
+
+
+@router.post("/{user_id}/review")
+async def review(user_id: UUID, request: Request, response: Response):
+    actor = await staff(request, "admin", "dept_manager", approval=True)
+    data = await payload(request, Review)
+    if not data.reason.strip() or "\x00" in data.reason:
+        raise ApiError(400, "INVALID_INPUT", "신청 처리 사유를 확인해 주세요.")
+    require_account_writes(request)
+    result = await execute(request, "SELECT upmutok_accounts.review_application($1,$2,$3,$4,$5)",
+                           actor, user_id, data.decision, data.reason.strip(), request.client.host)
+    response.headers["Cache-Control"] = "no-store"
+    return application_result(result)
+
 
 class SetupToken(BaseModel):
     model_config = ConfigDict(extra="forbid")

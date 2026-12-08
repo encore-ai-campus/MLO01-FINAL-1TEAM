@@ -1,41 +1,16 @@
-{% extends "layout.html" %}
-{% block head %}
-<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
-{% endblock %}
-{% block body %}
-<header class="masthead">
-  <div class="wrap">
-    <a class="brand" href="{{ request.url_for('ui-home') }}">
-      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
-      <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
-    </a>
-    {% if demo_enabled %}<a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>{% endif %}
-    {% if local_login_enabled %}
-      {% if authenticated %}
-        {% if account and account.name %}<span id="ui-session-name">{{ account.name }}</span>{% endif %}
-        {% if account and account.account_management_available is sameas true and account.role == "dept_manager" %}
-          <a class="nav-link" href="{{ request.url_for('ui-team-registration') }}">1차 등록</a>
-        {% endif %}
-        {% if account and account.can_approve_applications is sameas true %}
-          <a class="nav-link" href="{{ request.url_for('ui-admin-approval') }}">2차 승인</a>
-        {% endif %}
-        <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>
-      {% else %}
-        <a class="nav-link" href="{{ request.url_for('ui-login') }}">로그인</a>
-      {% endif %}
-    {% endif %}
-  </div>
-</header>
-<main class="wrap" id="content">
+{% extends "erp.html" %}
+{% set erp_page = "work" %}
+{% block workspace %}
+{% if not staff %}
+  {% include "erp-public.html" %}
+{% else %}
+  <header class="erp-page-header">
+    <h1 id="desk-title">업무 찾기</h1>
+    <p>사내 규정과 업무 절차를 검색하거나 질문하세요.</p>
+  </header>
   <section id="question-desk-home" aria-labelledby="desk-title">
     <div class="desk-shell">
       <div class="desk-content">
-        <section class="desk-hero" aria-labelledby="desk-title">
-        <div class="desk-intro">
-          <div class="desk-greeting">사내 업무 도우미</div>
-          <h1 id="desk-title"><span class="desk-title-line">업무 중에 궁금한 게</span> <span class="desk-title-line">생겼나요<span class="desk-title-accent">?</span></span></h1>
-          <p>사내 규정과 업무 절차를 물어보세요.<span class="desk-source-intro"><br class="desk-line-break"> 답변에 근거가 된 원문도 함께 보여드려요.</span></p>
-        </div>
         <section class="desk-work" aria-label="사내 지식 검색과 질문">
           <div class="desk-modes" role="group" aria-label="찾는 방법">
             <button type="button" data-mode="ask" aria-pressed="{{ 'true' if fragment == 'partials/answer.html' else 'false' }}" aria-controls="desk-ask-panel"><svg class="desk-mode-icon" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#422A23" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -85,14 +60,9 @@
             </form>
           </div>
         </section>
-        </section>
-        <div class="desk-result stack ui-result" id="ui-result" aria-live="polite">{% if fragment != "live.html" %}{% include fragment %}{% endif %}</div>
       </div>
     </div>
   </section>
-</main>
-{% endblock %}
-{% block scripts %}
-<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+{% endif %}
+<div class="stack ui-result erp-results" id="ui-result" aria-live="polite">{% if fragment != "live.html" %}{% include fragment %}{% endif %}</div>
 {% endblock %}

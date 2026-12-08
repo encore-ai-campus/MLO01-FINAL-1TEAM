@@ -27,7 +27,8 @@
   {% if not result.documents and not result.reference_templates and not reference_cases and not result.term_cards and not result.notices %}<p>조건에 맞는 문서가 없어요.</p>{% endif %}
   {{ cards.notices(result.notices) }}
   {% if result.next_cursor %}
-    <form method="post" action="{{ request.url_for('ui-search') }}" hx-post="{{ request.url_for('ui-search') }}"
+    {% set search_route = 'ui-guest-search' if guest_mode else 'ui-search' %}
+    <form method="post" action="{{ request.url_for(search_route) }}" hx-post="{{ request.url_for(search_route) }}"
           hx-target="#ui-result" hx-sync="#ui-result:replace" hx-disabled-elt="find button">
       <input type="hidden" name="query" value="{{ query }}">
       {% for code in dept_filter %}<input type="hidden" name="dept_filter" value="{{ code }}">{% endfor %}

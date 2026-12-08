@@ -1,0 +1,77 @@
+{% extends "layout.html" %}
+{% set role_labels = {'ADMIN': '전사관리자', 'DEPT_MANAGER': '부서장', 'EMPLOYEE': '일반직원', 'NEW_HIRE': '신입'} %}
+{% set staff = authenticated|default(false) %}
+{% set elevated = role in ('ADMIN', 'DEPT_MANAGER') %}
+{% set on_ingestion = erp_page == 'console' and ingestion_enabled and request.query_params.get('view') == 'ingestion' %}
+{% macro menu_links() %}
+  {% if elevated and local_login_enabled %}
+    <a href="{{ request.url_for('ui-console') }}"{% if erp_page == 'console' and not on_ingestion %} aria-current="page"{% endif %}>현황</a>
+  {% endif %}
+  {% if role == 'NEW_HIRE' %}
+    <a href="{{ request.url_for('ui-onboarding') }}"{% if erp_page == 'onboarding' %} aria-current="page"{% endif %}>입사 안내</a>
+  {% endif %}
+  <a href="{{ request.url_for('ui-home') }}"{% if erp_page == 'work' %} aria-current="page"{% endif %}>업무 찾기</a>
+  {% if elevated and ingestion_enabled %}
+    <a href="{{ request.url_for('ui-console').include_query_params(view='ingestion') }}#document-ingestion"{% if on_ingestion %} aria-current="page"{% endif %}>문서 적재</a>
+  {% endif %}
+  {% if account and account.account_management_available is sameas true %}
+    {% if role == 'DEPT_MANAGER' %}
+      <a href="{{ request.url_for('ui-team-registration') }}"{% if erp_page == 'team' %} aria-current="page"{% endif %}>1차 등록</a>
+    {% endif %}
+    {% if account.can_approve_applications is sameas true %}
+      <a href="{{ request.url_for('ui-admin-approval') }}"{% if erp_page == 'approval' %} aria-current="page"{% endif %}>2차 승인</a>
+    {% endif %}
+    {% if elevated %}
+      <a href="{{ request.url_for('ui-setup-links') }}">비밀번호 설정 링크</a>
+    {% endif %}
+  {% endif %}
+{% endmacro %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/erp.css').include_query_params(v='menu-2') }}">
+{% if staff %}<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/work-chat.css') }}">{% endif %}
+{% endblock %}
+{% block body %}
+<header class="masthead erp-masthead">
+  <div class="wrap">
+    <a class="brand" href="{{ request.url_for('ui-start' if staff else 'ui-home') }}">
+      <img class="brand-logo" src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" width="38" height="38" alt="">
+      <span class="brand-copy"><span>업무톡</span><span class="brand-team">오피스 만렙들</span></span>
+    </a>
+    <div class="row erp-session">
+      {% if demo_enabled %}<a class="nav-link" href="{{ request.url_for('ui-demo') }}">화면 시연</a>{% endif %}
+      {% if staff %}
+        {% if account and account.name %}<span id="ui-session-name">{{ account.name }}</span>{% endif %}
+        {% if account_dept in departments %}<span class="badge">{{ departments[account_dept] }}</span>{% endif %}
+        {% if local_login_enabled %}
+          <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="btn" type="submit">로그아웃</button></form>
+        {% endif %}
+      {% elif local_login_enabled %}<a class="btn" href="{{ request.url_for('ui-login') }}">로그인</a>{% endif %}
+    </div>
+  </div>
+</header>
+<div class="erp-layout{% if staff %} erp-layout-staff{% endif %}">
+  {% if staff %}
+    <aside class="erp-sidebar">
+      <nav aria-label="업무 메뉴">
+        <p>{{ role_labels.get(role, '직원') }}</p>
+        <div class="erp-nav erp-nav-desktop">{{ menu_links() }}</div>
+        <details class="erp-nav-menu">
+          <summary class="btn">메뉴</summary>
+          <div class="erp-nav erp-nav-popover">{{ menu_links() }}</div>
+        </details>
+      </nav>
+    </aside>
+  {% endif %}
+  <main class="erp-content{% if not staff %} erp-public{% endif %}" id="content">
+    {% block workspace %}{% endblock %}
+  </main>
+</div>
+{% if staff %}{% include "work-chat.html" %}{% endif %}
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}"></script>
+{% if staff %}<script defer src="{{ request.url_for('ui-static', path='js/work-chat.js') }}"></script>{% endif %}
+{% block page_scripts %}{% endblock %}
+{% endblock %}

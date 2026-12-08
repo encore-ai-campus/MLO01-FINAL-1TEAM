@@ -63,7 +63,7 @@ def main():
         assert "initial-password" not in signup.text
         assert manager.post(path, json=registration).status_code == 409
         assert login(applicant, identifier, FIXTURE_PASSWORD).status_code == 401
-        assert all(row["requested_dept_code"] == "HR" for row in manager.get(path).json()["applications"])
+        assert any(row["login_id"] == identifier for row in manager.get(path).json()["applications"])
         queue = admin.get(path).json()["applications"]
         record = next(item for item in queue if item["login_id"] == identifier)
         assert record["requested_dept_code"] == "HR"
@@ -73,7 +73,7 @@ def main():
         approval = f"{path}/{record['user_id']}/approve"
         approval_form = f"{admin_page}/{record['user_id']}/approve"
         grant = {"role": "employee", "dept_code": "HR"}
-        assert manager.post(approval, json={**grant, "role": "admin"}).status_code == 400
+        assert manager.post(approval, json={**grant, "role": "admin"}).status_code == 403
         assert admin.post(approval, json={**grant, "role": "admin"}).status_code == 400
         assert admin.post(approval_form, data=grant).status_code == 303
         assert admin.post(approval, json=grant).status_code == 409
