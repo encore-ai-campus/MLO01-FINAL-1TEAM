@@ -74,18 +74,11 @@ jobs:
 
           pr = github_get(pr_endpoint)
 
-          # Only internal pull requests targeting dev
-          if (
-              (pr["head"].get("repo") or {}).get("full_name") != repository
-              or pr["base"]["ref"] != "dev"
-          ):
-              print("PR outside notification scope.")
+          if (pr["head"].get("repo") or {}).get("full_name") != repository:
+              print("PR is from a fork. Notification skipped.")
               raise SystemExit(0)
 
           author = pr["user"]["login"]
-
-          
-          # Resolve notification recipients
           body = comment.get("body") or "댓글 내용이 없습니다."
 
           # Detect explicit GitHub mentions
@@ -98,9 +91,9 @@ jobs:
               login.lower(): login for login in user_map
           }
 
-          
-          # Verify sender authorization
-          if sender not in {author, manager}:
+          # Limit Discord mentions to the PR author, manager, and reviewers.
+          can_mention = sender in {author, manager}
+          if not can_mention:
               reviewers = {
                   reviewer["login"]
                   for reviewer in pr.get("requested_reviewers", [])
@@ -124,23 +117,17 @@ jobs:
 
                   page += 1
 
-              if sender not in reviewers:
-                  print("Sender is not a PR reviewer.")
-                  raise SystemExit(0)
+              can_mention = sender in reviewers
 
-          # Resolve notification targets
+          # A team member's comment can still be posted without a mention.
           targets = []
-
-          if mentions:
-              for mention in mentions:
-                  target = login_map.get(mention.lower())
-
-                  if target and target != sender:
-                      if target not in targets:
+          if can_mention:
+              if mentions:
+                  for mention in mentions:
+                      target = login_map.get(mention.lower())
+                      if target and target != sender and target not in targets:
                           targets.append(target)
-
-          else:
-              if sender == author:
+              elif sender == author:
                   targets = [manager]
               else:
                   targets = [author]
@@ -167,22 +154,17 @@ jobs:
                       f"{recipient.get('name', target)} ({target})"
                   )
 
-          if not discord_ids:
-              print("No eligible recipients. Notification skipped.")
-              raise SystemExit(0)
-
           sender_name = user_map[sender].get("name", sender)
-          target_name = ", ".join(target_names)
+          target_name = ", ".join(target_names) or "채널 알림"
           discord_mentions = " ".join(
               f"<@{discord_id}>" for discord_id in discord_ids
           )
-
 
           if len(body) > 3500:
               body = body[:3500] + "\n\n... (GitHub에서 확인)"
 
           payload = {
-              "content": f"{discord_mentions} PR에 새로운 댓글이 등록되었습니다.",
+              "content": f"{discord_mentions} PR에 새로운 댓글이 등록되었습니다.".strip(),
               "embeds": [
                   {
                       "title": f"PR #{number} | {pr['title']}"[:256],
@@ -201,7 +183,7 @@ jobs:
                           },
                           {
                               "name": "알림 대상",
-                              "value": f"{target_name} ({target})"[:256],
+                              "value": target_name[:256],
                               "inline": True
                           },
                           {
