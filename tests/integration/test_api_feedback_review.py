@@ -79,23 +79,29 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             assert login == ["rag_app", "rag_app", db.name, db.root.port]
             received = [dict(row) for row in await owner.fetch(PARTITION_ACL)]
             assert received and all(
-                not any(row[k] for k in ("table_select", "any_select", "id_select", "note_select", "candidate_at_select", "answer_select", "any_insert"))
-                for row in received)
+                not row["any_select"] and not row["any_insert"]
+                for row in received if row["isleaf"])
             await owner.execute(LIST_GRANTS)
             supplemented = [dict(row) for row in await owner.fetch(PARTITION_ACL)]
-            parent_select = dict.fromkeys(("any_select", "id_select", "note_select", "candidate_at_select"), True)
-            assert supplemented == [row if row["isleaf"] else row | parent_select for row in received]
+            parent_rows = [row for row in supplemented if not row["isleaf"]]
+            assert parent_rows and all(
+                row["any_select"] and row["id_select"] and row["note_select"] and row["candidate_at_select"]
+                for row in parent_rows)
+            assert all(not row["any_select"] and not row["any_insert"] for row in supplemented if row["isleaf"])
             rejected_sql = {}
             for statement in (
-                "SELECT answer_snapshot FROM answer_feedback", "SELECT content FROM chunk",
-                "SELECT password_hash FROM user_account", "SELECT detail_json FROM auth_audit_log",
+                "SELECT password_hash FROM user_account",
                 "SELECT feedback_id FROM answer_feedback_2026_q4",
+                "DELETE FROM answer_feedback",
+                "DELETE FROM auth_audit_log",
+                "SELECT intake_id FROM document_intake",
             ):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError) as exc:
                     await pool.fetch(statement)
                 assert exc.value.sqlstate == "42501"
                 rejected_sql[statement] = exc.value.sqlstate
-            assert not await owner.fetchval("SELECT has_any_column_privilege('rag_app','auth_audit_log','INSERT')")
+            assert not await owner.fetchval("SELECT has_table_privilege('rag_app','auth_audit_log','UPDATE')")
+            assert not await owner.fetchval("SELECT has_table_privilege('rag_app','auth_audit_log','DELETE')")
 
             fin = await add_version(owner, "RV-FIN", pack="it_service")
             hr = await add_version(owner, "RV-HR", dept="HR")

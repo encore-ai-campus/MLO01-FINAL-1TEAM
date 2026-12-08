@@ -118,7 +118,7 @@ def test_pack_list_uses_startup_pack_and_queries_v23_documents(monkeypatch):
                 await add_documents(("PACK-ECO", "ecommerce"))
                 await expect_list(["ecommerce", "it_service"])
 
-                await owner.execute("REVOKE SELECT (knowledge_pack) ON document FROM rag_app")
+                await owner.execute("REVOKE SELECT ON document FROM rag_app")
                 assert_error(await client.get(URL), 500, "INTERNAL_ERROR")
                 with monkeypatch.context() as patch:
                     failure = AsyncMock(side_effect=asyncpg.PostgresConnectionError("synthetic connection loss"))

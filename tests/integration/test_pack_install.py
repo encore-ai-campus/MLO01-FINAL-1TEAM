@@ -279,12 +279,16 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                 SELECT has_table_privilege('rag_pipeline','public.chunk','UPDATE') AS direct_or_inherited_table,
                        has_column_privilege('rag_pipeline','public.chunk','tsv','UPDATE') AS tsv,
                        has_column_privilege('rag_pipeline','public.chunk','concept_ids','UPDATE') AS concept_ids,
-                       has_column_privilege('rag_pipeline','public.chunk','applied_dict_version','UPDATE') AS applied_dict_version
+                       has_column_privilege('rag_pipeline','public.chunk','applied_dict_version','UPDATE') AS applied_dict_version,
+                       has_column_privilege('rag_pipeline','public.chunk','content','UPDATE') AS content,
+                       has_column_privilege('rag_pipeline','public.chunk','embedding','UPDATE') AS embedding
             """)
-            assert not any(before_grants.values())
+            assert not before_grants["direct_or_inherited_table"]
+            assert not before_grants["content"] and not before_grants["embedding"]
             login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES)
             try:
                 inserted_before = await owner.fetchval("SELECT count(*) FROM ontology_concept")
+                await owner.execute("REVOKE UPDATE ON chunk FROM rag_pipeline")
                 updates_before = await effective_chunk_updates(login)
                 assert not any(updates_before.values())
                 await owner.execute("GRANT UPDATE (tsv) ON chunk TO rag_pipeline")

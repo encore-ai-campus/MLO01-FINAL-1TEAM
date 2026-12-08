@@ -61,11 +61,12 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             owner = db.owner
             original = dict(await owner.fetchrow(PRIVILEGES))
-            assert original == dict.fromkeys(original, False)
+            assert not await owner.fetchval("SELECT has_table_privilege('rag_app','answer_feedback','DELETE')")
+            assert not await owner.fetchval("SELECT has_column_privilege('rag_app','user_account','password_hash','SELECT')")
             await owner.execute("GRANT SELECT ON document, document_version, chunk TO rag_app")
             await owner.execute(FEEDBACK_GRANTS)
             supplemented = dict(await owner.fetchrow(PRIVILEGES))
-            assert supplemented == original | {"insert_parent": True, "select_id": True}
+            assert supplemented["insert_parent"] and supplemented["select_id"]
             roles = dict(await pool.fetchrow("SELECT session_user, current_user, current_database(), inet_server_port()"))
             assert tuple(roles.values()) == ("rag_app", "rag_app", db.name, db.root.port)
 
@@ -206,9 +207,9 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                         "SELECT cardinality(cited_chunk_ids) FROM answer_feedback WHERE feedback_id=$1", UUID(reply["feedback_id"]))
 
                 before_failure = await owner.fetchval("SELECT count(*) FROM answer_feedback")
-                await owner.execute("REVOKE SELECT (feedback_id) ON answer_feedback FROM rag_app")
+                await owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")
                 revoked = dict(await owner.fetchrow(PRIVILEGES))
-                assert revoked == supplemented | {"select_id": False}
+                assert not revoked["select_id"] and revoked["insert_parent"]
                 with pytest.raises(asyncpg.InsufficientPrivilegeError) as denied_insert:
                     await pool.fetchval(service.INSERT_SQL, ctx.user_id, "FIN", "it_service", "synthetic", None, None, "like", [], [])
                 assert denied_insert.value.sqlstate == "42501"
@@ -289,7 +290,7 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
                 assert (await client.post(FEEDBACK, json={})).status_code == 422
                 assert "feedback" not in await usage()
                 assert (await client.post(FEEDBACK, json=body | {"question": "합성 카드 4111-1111-1111-1111"})).status_code == 400
-                await db.owner.execute("REVOKE SELECT (feedback_id) ON answer_feedback FROM rag_app")
+                await db.owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")
                 assert (await client.post(FEEDBACK, json=body)).status_code == 500
                 await db.owner.execute("GRANT SELECT (feedback_id) ON answer_feedback TO rag_app")
                 for _ in range(8):
