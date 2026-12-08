@@ -106,6 +106,7 @@ BEGIN
           dv.version_status = 'rejected'
           OR (
               dv.version_status = 'archived'
+              AND dv.pii_purged_at IS NULL
               AND NOT (dv.version_id = ANY(v_keep_ids))
               AND dv.created_at < NOW() - INTERVAL '3 years'
               AND dv.chunk_archive_uri IS NOT NULL
