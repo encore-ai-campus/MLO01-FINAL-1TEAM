@@ -8,10 +8,15 @@
   (가림 함수는 문서 행을 잠그지 않아 `promote_version_chunks` 와 겹치면 가리지 않은 청크가 `chunk` 에 남을 수 있다).
 """
 import json
+import logging
 from collections.abc import Mapping
 
-from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_shared.tokenize import tsv_source
+
+log = logging.getLogger(__name__)
+DEMOTE_RECONCILE_KEY = "chunk-history-demote"
 
 # fn_purge_doc_chunks(init_v2.4.sql:761-788) 와 동일한 최근 5판 보존 집합.
 TOP5_ARCHIVED_SQL = """
@@ -132,3 +137,67 @@ async def retag_current_version_chunks(conn, doc_id: str, version_id, head: Mapp
     dictionary = await IndexDictionary.load(conn)
     payload = _retag_payload(rows, dictionary, head, document)
     return _row_count(await conn.execute(RETAG_CURRENT_SQL, payload, dictionary.version, doc_id, version_id))
+
+
+NONCURRENT_DOCS_SQL = """
+SELECT DISTINCT c.doc_id
+FROM chunk c
+JOIN document d ON d.doc_id = c.doc_id
+JOIN document_version v ON v.version_id = c.version_id AND v.doc_id = c.doc_id
+WHERE d.current_version_id IS DISTINCT FROM c.version_id
+  AND v.version_status IN ('archived', 'pending_review')
+ORDER BY c.doc_id
+"""
+
+NONCURRENT_VERSIONS_SQL = """
+SELECT c.version_id, count(*)::int AS chunk_count
+FROM chunk c
+JOIN document_version v ON v.version_id = c.version_id AND v.doc_id = c.doc_id
+WHERE c.doc_id = $1
+  AND v.version_id IS DISTINCT FROM $2::uuid
+  AND v.version_status IN ('archived', 'pending_review')
+GROUP BY c.version_id
+ORDER BY c.version_id
+"""
+
+
+async def demote_noncurrent_document_chunks(conn, doc_id: str, *, dry_run: bool = False) -> tuple[int, int]:
+    """문서 하나의 `chunk` 에 남은 `archived`·`pending_review` 판을 `chunk_history` 로 내린다.
+
+    반환: `(옮긴 판 수, 옮긴 청크 수)`. `rejected` 판은 건드리지 않는다(03:00 정리 함수가 `chunk` 에서도 삭제).
+    """
+    if dry_run:
+        curr = await conn.fetchrow("SELECT current_version_id FROM document WHERE doc_id = $1", doc_id)
+        if curr is None:
+            return 0, 0
+        rows = await conn.fetch(NONCURRENT_VERSIONS_SQL, doc_id, curr["current_version_id"])
+        return len(rows), sum(row["chunk_count"] for row in rows)
+    async with conn.transaction():
+        await lock_dictionary(conn)
+        curr = await conn.fetchrow("SELECT current_version_id FROM document WHERE doc_id = $1 FOR UPDATE", doc_id)
+        if curr is None:
+            return 0, 0
+        rows = await conn.fetch(NONCURRENT_VERSIONS_SQL, doc_id, curr["current_version_id"])
+        moved_chunks = 0
+        for row in rows:
+            moved_chunks += await demote_version_chunks(conn, doc_id, row["version_id"])
+        return len(rows), moved_chunks
+
+
+async def reconcile_noncurrent_chunks(pool) -> int:
+    """5분 대조: 워커 밖에서 현행이 내려간 `archived`·`pending_review` 판 청크를 `chunk_history` 로 내린다."""
+    moved_versions = 0
+    async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, DEMOTE_RECONCILE_KEY) as owns_cycle:
+        if not owns_cycle:
+            return 0
+        docs = await conn.fetch(NONCURRENT_DOCS_SQL)
+        for doc in docs:
+            try:
+                versions_moved, _ = await demote_noncurrent_document_chunks(conn, doc["doc_id"])
+                moved_versions += versions_moved
+            except Exception as exc:
+                log.warning("지난 판 청크 내리기 실패",
+                            extra={"event": "chunk_history.demote_failed", "code": type(exc).__name__})
+                if connection_lost(conn) or conn.is_in_transaction():
+                    return moved_versions
+    return moved_versions

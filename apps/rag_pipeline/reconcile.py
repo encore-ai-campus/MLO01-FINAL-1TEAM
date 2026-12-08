@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from time import monotonic
 from typing import NamedTuple
 
+from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 
@@ -130,6 +131,11 @@ async def watch_reservations(pool, s3, bucket: str) -> None:
         except Exception as exc:
             log.warning("예약 대조 주기를 완료하지 못했습니다",
                         extra={"event": "ingest.reconcile_cycle_failed", "code": type(exc).__name__})
+        try:
+            await reconcile_noncurrent_chunks(pool)
+        except Exception as exc:
+            log.warning("지난 판 청크 내리기 대조 주기를 완료하지 못했습니다",
+                        extra={"event": "chunk_history.demote_reconcile_failed", "code": type(exc).__name__})
 
 
 class RawObject(NamedTuple):
