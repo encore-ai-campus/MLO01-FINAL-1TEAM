@@ -56,6 +56,19 @@ def test_existing_override_is_a_configuration_error(legacy):
     assert app.dependency_overrides[get_auth_context] is previous
 
 
+def test_local_auth_and_explicit_resolver_is_a_configuration_error(monkeypatch):
+    monkeypatch.setenv("AUTH_MODE", "local")
+    monkeypatch.setenv("AUTH_PUBLIC_ORIGIN", "https://work.example")
+    monkeypatch.setenv("AUTH_DATABASE_URL", "postgresql://rag_auth@localhost/auth")
+    monkeypatch.setenv("AUTH_HMAC_KEY", "x" * 32)
+
+    async def resolver(request):
+        return who()
+
+    with pytest.raises(RuntimeError, match="get_auth_context already has"):
+        create_app(auth_resolver=resolver)
+
+
 @pytest.mark.parametrize("status, code", [(401, "UNAUTHENTICATED"), (403, "ACCOUNT_INACTIVE"),
                                          (503, "SERVICE_UNAVAILABLE")])
 def test_resolver_api_error_passes_through_both_apps(status, code):
