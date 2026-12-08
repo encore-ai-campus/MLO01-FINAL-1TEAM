@@ -135,6 +135,8 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
         head, body = split_header(raw)
     except (ValueError, RecursionError):
         raise _SkipVersion("invalid_header") from None
+    if raw.startswith(("---\n", "---\r")) and not head:
+        raise _SkipVersion("invalid_header")
     if not head or head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
         raise _SkipVersion("missing_header")
 
