@@ -235,7 +235,7 @@ def test_normalized_warning_codes_exclude_uploaded_key_text():
 
 
 def test_intake_insert_retains_warning_codes(monkeypatch):
-    # 접수 확정은 v2.3 2단계 예약(20261205_01)을 읽은 뒤라 경고 열이 늘 있음 → 열 없는 경우는 없음
+    # 접수 확정은 2단계 예약(20261208_01)을 읽은 뒤라 경고 열이 늘 있음 → 열 없는 경우는 없음
     job = Job(str(uuid.uuid4()), str(uuid.uuid4()), "IT-FIN-008", None, None, "0" * 64, str(uuid.uuid4()),
               warnings=["WARN:UNKNOWN_KEY:person@example.test"])
     conn = MagicMock()
