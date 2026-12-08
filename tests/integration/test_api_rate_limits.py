@@ -77,7 +77,7 @@ async def isolated_db():
             await owner.execute(Path(path).read_text())
             assert await owner.fetchval(
                 "SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_name='document_intake' AND column_name='warnings')")
-            await apply_increment(owner, "20261203_01_api_rate_limits")
+            await apply_increment(owner, "20261208_03_api_rate_limits")
             await owner.execute("""
                 GRANT SELECT (dept_code,is_active) ON department TO rag_pipeline;
                 GRANT SELECT ON document,document_version TO rag_pipeline;

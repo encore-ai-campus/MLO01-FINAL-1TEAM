@@ -64,10 +64,10 @@ def chunk_embed_text(doc: dict, section: str, content: str) -> str:
     return embed_text(doc["title"], None, None, section, content)
 
 
-MIGRATIONS = Path(__file__).parents[2] / "infra" / "database" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "infra" / "database" / "migrations" / "v2.1"
 # 우리 증분(이름 → 그 증분이 만드는 객체가 있는지). 받은 기준 DB(RAG_INIT_SQL)에 이미 들어 있으면 다시 넣지 않고 그 DB 를 따라감
 INCREMENTS = {
-    "20261203_01_api_rate_limits": "SELECT to_regnamespace('api_rate') IS NOT NULL",
+    "20261208_03_api_rate_limits": "SELECT to_regclass('api_rate.policy') IS NOT NULL",
 }
 
 
@@ -75,5 +75,12 @@ async def apply_increment(conn, name: str) -> bool:
     """증분이 기준 DB 에 없을 때만 소유자 연결로 넣음. 넣었으면 True."""
     if await conn.fetchval(INCREMENTS[name]):
         return False
+    if name == "20261208_03_api_rate_limits":
+        # 22차 회신 5-1: api_rate 스키마와 USAGE 권한은 DBA 가 미리 만듦
+        await conn.execute(
+            "CREATE SCHEMA IF NOT EXISTS api_rate;"
+            " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
+            " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
+        )
     await conn.execute((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
     return True
