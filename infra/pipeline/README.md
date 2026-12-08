@@ -15,6 +15,8 @@ docker compose --env-file RELEASE_ENV -f infra/pipeline/compose.yml --profile wo
 
 먼저 일회용 v2.2 DB와 버전 관리가 켜진 시험 버킷을 준비합니다. `RAG_TEST_DATABASE_URL`과 `RAG_INIT_SQL`에 해당 시험 인스턴스와 승인된 DDL을 지정하여 `pytest -q tests/integration/test_pipeline_*.py`로 접수·재시도·게시를 검증합니다. 시험은 임시 DB를 생성하고 삭제하므로 테스트 전용 PostgreSQL 관리자만 사용합니다.
 
+v2.3에서는 정규화한 접수 경고를 저장하고 진행·완료 조회와 SSE에도 같은 배열을 반환합니다. v2.2에서는 최초 202 응답에만 경고를 반환합니다. 저장 열이 없으므로 이후 조회와 SSE는 빈 배열을 반환하며, v2.3으로 전환한 뒤에도 기존 v2.2 접수 기록의 배열은 비어 있습니다.
+
 ## 승인 후 pull 배포
 
 1. 릴리스 설정에 `PIPE_AUTH_APP_ORIGIN=https://app01.ad.officemanlab.com:8443`, `PIPE_AUTH_PUBLIC_ORIGIN`(공식 브라우저 HTTPS), `PIPE_AUTH_CA_HOST_FILE=/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt`를 지정합니다. PIPE01 호스트와 intake 컨테이너에서 내부 DNS가 이 이름을 해석해야 합니다. APP01 내부 TLS는 PIPE01 출발지에 `GET /api/v1/auth/me`만 허용합니다. APP01에 LOCAL을 활성화한 뒤 익명 세션 조회가 401을 반환하는지 확인합니다. 루프백 intake의 `/healthz`와 DB·버킷을 확인합니다. 승인된 동일 출처 인입 경로는 브라우저 세션 Cookie와 Origin을 보존해야 합니다. PIPE는 APP이 판정한 활성 관리자·부서 관리자만 허용하며, APP 연결·응답이 실패하면 쓰기를 차단합니다.

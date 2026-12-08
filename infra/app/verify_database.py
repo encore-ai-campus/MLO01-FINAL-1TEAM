@@ -6,13 +6,38 @@ import re
 import asyncpg
 
 
+SCHEMA_RELEASE_SQL = """
+WITH markers AS (
+    SELECT to_regclass('public.document_ingest_queue') IS NOT NULL AS legacy_queue,
+           to_regclass('public.document_intake') AS intake,
+           to_regclass('public.pipeline_job') IS NOT NULL AS jobs,
+           to_regclass('public.pipeline_job_result') IS NOT NULL AS results
+), contract AS (
+    SELECT *, EXISTS (SELECT FROM pg_attribute WHERE attrelid = intake
+                         AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped) AS warnings,
+           EXISTS (SELECT FROM pg_attribute a JOIN pg_attrdef d
+                     ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                    WHERE a.attrelid = intake AND a.attname = 'warnings' AND NOT a.attisdropped
+                      AND a.atttypid = 'text[]'::regtype AND a.attnotnull
+                      AND pg_get_expr(d.adbin, d.adrelid) = '''{}''::text[]') AS valid_warnings
+    FROM markers
+)
+SELECT CASE WHEN intake IS NOT NULL AND jobs AND results AND valid_warnings THEN 'v2.3'
+            WHEN intake IS NOT NULL AND jobs AND results AND NOT warnings THEN 'v2.2'
+            WHEN intake IS NULL AND NOT jobs AND NOT results AND legacy_queue THEN 'v2.1'
+       END
+FROM contract
+"""
+
+
 async def check():
     contract = os.environ.get("RAG_DB_CONTRACT", "v1.12")
     database = os.environ.get("RAG_DB_NAME", "rag_dev")
     required = os.environ.get("APP_IMAGE_DB_CONTRACT")
-    if required and contract != required:
+    compatible = {"v2.1": {"v2.1"}, "v2.2": {"v2.2", "v2.3"}, "v2.3": {"v2.3"}}
+    if required and contract not in compatible.get(required, {required}):
         raise RuntimeError("Image and configured database contract differ")
-    if required == "v2.2":
+    if required in {"v2.2", "v2.3"}:
         from rag_api.shared.config import Config
         from rag_shared.embed_tokens import load_verified_tokenizer
 
@@ -22,24 +47,26 @@ async def check():
     if not (
         (contract == "v1.12" and database == "rag_dev")
         or (contract == "v2.1" and re.fullmatch(r"rag_v21_[a-z0-9_]{1,40}", database))
-        or (contract == "v2.2" and (database == "rag_v21_teamdev"
-                                      or re.fullmatch(r"rag_v22_[a-z0-9_]{1,40}", database)))
+        or (contract in {"v2.2", "v2.3"} and (database == "rag_v21_teamdev"
+              or re.fullmatch(r"rag_v2[23]_[a-z0-9_]{1,40}", database)))
     ):
         raise RuntimeError("Unrecognized DB contract and database pairing")
-    if local_auth and contract != "v2.2":
-        raise RuntimeError("LOCAL authentication requires the v2.2 contract")
+    if local_auth and contract not in {"v2.2", "v2.3"}:
+        raise RuntimeError("LOCAL authentication requires v2.2 or v2.3")
     conn = await asyncpg.connect(os.environ["DATABASE_URL"], timeout=10)
     try:
         async with conn.transaction(readonly=True):
             identity = await conn.fetchrow("SELECT current_user, current_database()")
             if tuple(identity) != ("rag_app", database):
                 raise RuntimeError("Unexpected DB identity")
-            if contract in ("v2.1", "v2.2"):
+            if contract in compatible:
+                actual = await conn.fetchval(SCHEMA_RELEASE_SQL)
+                if actual not in compatible[contract]:
+                    raise RuntimeError(f"Expected DB contract {contract}; detected {actual or 'unknown/partial'}")
                 await verify_v21(conn)
-                if contract == "v2.2":
+                if actual in {"v2.2", "v2.3"}:
                     await conn.fetch("SELECT is_abandoned, abandoned_at FROM public.document LIMIT 0")
-                    if not await conn.fetchval("SELECT to_regclass('public.pipeline_job') IS NOT NULL"):
-                        raise RuntimeError("Missing v2.2 pipeline contract")
+                print(f"Verified RAG DB schema {actual}")
             else:
                 await verify_legacy(conn)
     finally:
