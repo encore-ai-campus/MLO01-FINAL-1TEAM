@@ -16,6 +16,7 @@ import httpx
 import pytest
 import yaml
 from fastapi import Request
+from integration_common import apply_increment
 from openapi_check import check, sse_items
 
 from rag_api import main as api_main
@@ -32,7 +33,6 @@ from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
 
-ROOT = Path(__file__).parents[2]
 KEY = bytes(range(32))
 SEARCH = "/api/v1/search/documents"
 QA = "/api/v1/qa/answers"
@@ -77,7 +77,7 @@ async def isolated_db():
             await owner.execute(Path(path).read_text())
             assert await owner.fetchval(
                 "SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_name='document_intake' AND column_name='warnings')")
-            await owner.execute((ROOT / "infra/database/migrations/20261203_01_api_rate_limits.sql").read_text())
+            await apply_increment(owner, "20261203_01_api_rate_limits")
             await owner.execute("""
                 GRANT SELECT (dept_code,is_active) ON department TO rag_pipeline;
                 GRANT SELECT ON document,document_version TO rag_pipeline;
