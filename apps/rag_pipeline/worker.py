@@ -29,6 +29,7 @@ import openai
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
                                            archive_uri, read_archive, require_versioning, watch_archives)
@@ -458,9 +459,10 @@ class Worker:
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
         start = date.fromisoformat(meta["effective_from"]) if meta.get("effective_from") else today  # 표준 양식 · 벤치마크는 적재일(4.4)
-        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived, 종료일 = 새 시행일 - 1일(4.4)
+        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived + chunk_history 내리기, 종료일 = 새 시행일 - 1일(4.4)
             await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
                                state.current_version_id, start - timedelta(days=1))
+            await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 더 새 판이 게시됨(4.3)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
@@ -478,7 +480,8 @@ class Worker:
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
             sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending)
+        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending,
+                                  table="chunk_history" if pending else "chunk")
         if pending:
             if planned is not None:
                 await self._set_review_flags(conn, doc, meta["review_reason"])
@@ -520,7 +523,10 @@ class Worker:
             UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
         """, doc_id, reason is not None, reason)
 
-    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *, document=None, pending=False) -> None:
+    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *,
+                             document=None, pending=False, table: str = "chunk") -> None:
+        if table not in ("chunk", "chunk_history"):
+            raise ValueError(f"unsupported chunk table: {table}")
         dictionary = await IndexDictionary.load(conn)
         title, acl = version_index_inputs(head, head if document is None else document, pending=pending)
         rows = []
@@ -531,7 +537,7 @@ class Worker:
                          source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
                          concepts, dictionary.version))
         await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+            f"INSERT INTO {table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
             " concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
             rows)
 
