@@ -36,8 +36,8 @@ class Fixture:
             raise ValueError("unexpected candidate")
         return NEW
 
-    def preflight(self, target):
-        if self.schema_error or (target == OLD and self.rollback_schema_error):
+    def preflight(self, target, *, rollback=False):
+        if self.schema_error or (rollback and target == OLD and self.rollback_schema_error):
             raise RuntimeError("database contract failed")
 
     def preserve(self):
@@ -153,6 +153,14 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "recorded image ID"):
                 runtime.preflight(NEW)
             compose.assert_not_called()
+
+    def test_strict_database_probe_applies_only_to_rollback(self):
+        runtime = cd.Runtime(self.path)
+        with patch.object(runtime, "image_id", return_value=OLD["image_id"]), patch.object(runtime, "compose") as compose:
+            runtime.preflight(OLD)
+            runtime.preflight(OLD, rollback=True)
+        self.assertNotIn("APP_ROLLBACK_DB_CHECK=1", compose.call_args_list[1].args[1])
+        self.assertIn("APP_ROLLBACK_DB_CHECK=1", compose.call_args_list[3].args[1])
 
     def test_concurrent_invocation_does_not_acquire_lock(self):
 

@@ -172,13 +172,15 @@ class Runtime:
                "--env-file", str(self.app / ".env"), "-f", str(self.app / "compose.yml")]
         return command(cmd + args, env={**self.env, "RAG_IMAGE": target["ref"]}, **kwargs)
 
-    def preflight(self, target):
+    def preflight(self, target, *, rollback=False):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
         self.compose(target, ["config", "--quiet"])
         probe = Path(__file__).with_name("verify_database.py").read_text()
-        self.compose(target, ["run", "--rm", "-T", "--no-deps", "--pull", "never",
-                              "--entrypoint", "python", "rag-api", "-"], stdin=probe, timeout=90)
+        flags = ["run", "--rm", "-T", "--no-deps", "--pull", "never"]
+        if rollback:
+            flags.extend(("-e", "APP_ROLLBACK_DB_CHECK=1"))
+        self.compose(target, flags + ["--entrypoint", "python", "rag-api", "-"], stdin=probe, timeout=90)
 
     def activate(self, target):
         if self.image_id(target["ref"]) != target["image_id"]:
@@ -227,7 +229,7 @@ class Deployment:
         pending = self.state["pending"]
         previous, target = pending["previous"], pending["target"]
         try:
-            self.runtime.preflight(previous)
+            self.runtime.preflight(previous, rollback=True)
             self.runtime.activate(previous)
             self.runtime.verify(previous)
         except (RuntimeError, OSError, subprocess.SubprocessError):
@@ -271,7 +273,7 @@ class Deployment:
             preserved = self.runtime.preserve()
             if current["image_id"] != preserved["image_id"]:
                 raise RuntimeError("Running image differs from deploy state; review manual drift")
-            self.runtime.preflight(previous)
+            self.runtime.preflight(previous, rollback=True)
             if current.get("digest"):
                 self.state.setdefault("failed", {})[current["digest"]] = current["sha"]
             self.switch(previous, {**current, **preserved})
