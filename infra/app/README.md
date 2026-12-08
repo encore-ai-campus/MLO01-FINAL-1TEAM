@@ -70,6 +70,19 @@ disposable v2.2 CI rehearsal also exercises login, authenticated search,
 session lookup and logout using a fixture account.
 A replacement uses the existing port, so allow a short interruption.
 
+For local troubleshooting, `curl -fsS http://127.0.0.1:8000/health` checks
+whether the candidate app can handle HTTP requests. The endpoint reports
+process liveness only. The deployment smoke checks above still verify API and
+database readiness and support rolling back to images without `/health`.
+
+MON01's existing `web-https-policy` Blackbox probe checks the public gateway's
+`/openapi.json`. The monitoring inventory also defines an optional
+`app-health` target, left unset in the example site configuration. APP01's
+local listener is loopback-only and WEB01 selectively publishes routes. A
+future APP liveness probe needs an approved route and certificate. The
+existing gateway probe, DB exporter and deployment smoke checks keep their own
+coverage. In Prometheus, check both `probe_success` and scrape `up`.
+
 The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
 rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
 alongside the candidate `DATABASE_URL`. For v2.2, set
