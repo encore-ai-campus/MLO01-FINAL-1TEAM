@@ -20,6 +20,9 @@ def main():
     with httpx.Client(**options) as manager, httpx.Client(**options) as admin, httpx.Client(**options) as applicant:
         assert login(manager, "phase3manager").status_code == 200
         assert login(admin, "phase3admin").status_code == 200
+        assert manager.get("/account-registration/team").status_code == 200
+        assert manager.get("/account-registration/admin").status_code == 403
+        assert admin.get("/account-registration/team").status_code == 403
         identifier = "account-" + uuid4().hex
         registration = {"identifier": identifier, "name": "Phase Three Fixture"}
         path = AUTH + "/applications"
@@ -37,6 +40,9 @@ def main():
         assert manager.get(path).status_code == 403
         queue = admin.get(path).json()["applications"]
         assert any(item["user_id"] == record["user_id"] for item in queue)
+        pending_page = admin.get("/account-registration/admin")
+        assert pending_page.status_code == 200 and identifier in pending_page.text
+        assert secret not in pending_page.text
         assert all("initial_password" not in item and "password_hash" not in item for item in queue)
         approval = f"{path}/{record['user_id']}/approve"
         grant = {"role": "employee", "dept_code": "HR"}

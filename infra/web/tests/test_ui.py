@@ -197,5 +197,57 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(client.get("/healthz").status_code, 200)
 
 
+    def test_scoped_questions_forward_document_ids_and_handle_expired_session(self):
+        def handle(request):
+            self.assertEqual(request.url.path, "/api/v1/qa/answers")
+            self.assertEqual(json.loads(request.content), {"question": "Q", "doc_ids": ["A", "B"]})
+            status = 403 if request.headers.get("Cookie") == f"{SESSION_COOKIE}=employee" else 401
+            return error(request, status, "DENIED", "Test denial")
+
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            data = {"question": "Q", "doc_ids": ["A", "B"]}
+            normal = client.post("/ui/qa", data=data, headers={"Origin": ORIGIN}, follow_redirects=False)
+            fragment = client.post("/ui/qa", data=data, headers=HX, follow_redirects=False)
+            denied = client.post("/ui/qa", data=data, headers={**HX, "Cookie": f"{SESSION_COOKIE}=employee"})
+            self.assertEqual((normal.status_code, normal.headers["Location"]), (303, "/login"))
+            self.assertEqual((fragment.status_code, fragment.headers["HX-Redirect"], fragment.content), (204, "/login", b""))
+            self.assertEqual(fragment.headers["Cache-Control"], "private, no-store")
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotIn("HX-Redirect", denied.headers)
+
+    def test_account_pages_and_navigation_follow_app_session_role(self):
+        def handle(request):
+            path = request.url.path
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role)})
+            if path == "/api/v1/auth/me":
+                if not role:
+                    return error(request, 401, "UNAUTHENTICATED", "No session")
+                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>"})
+            self.assertEqual(path, "/api/v1/auth/applications")
+            self.assertEqual(role, "admin")
+            return httpx.Response(200, json={"applications": [
+                {"name": "Pending <user>", "login_id": "fixture", "requested_dept_code": "HR"},
+            ]})
+
+        paths = ["/account-registration/team", "/account-registration/admin"]
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            self.assertEqual([client.get(path, follow_redirects=False).status_code for path in paths], [303, 303])
+            for role, expected in (("employee", [403, 403]), ("dept_manager", [200, 403]), ("admin", [403, 200])):
+                with self.subTest(role=role):
+                    headers = {"Cookie": f"{SESSION_COOKIE}={role}"}
+                    home = client.get("/ui", headers=headers)
+                    self.assertIn("Fixture &lt;operator&gt;", home.text)
+                    for path, code in zip(paths, expected, strict=True):
+                        result = client.get(path, headers=headers)
+                        self.assertEqual(result.status_code, code)
+                        self.assertEqual(path in home.text, code == 200)
+                        self.assertEqual(result.headers["Cache-Control"], "private, no-store")
+                        if code == 200:
+                            self.assertNotIn("<form", result.text)
+                    if role == "admin":
+                        self.assertIn("Pending &lt;user&gt;", result.text)
+
 if __name__ == "__main__":
     unittest.main()

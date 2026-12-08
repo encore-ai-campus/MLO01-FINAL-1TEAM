@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block body %}
+<main class="wrap">
+  <section class="card stack">
+    <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무톡으로 돌아가기</a>
+    <h1>{{ "계정 1차 등록" if account_role == "dept_manager" else "계정 2차 승인" }}</h1>
+    {% if account_name %}<p>{{ account_name }}</p>{% endif %}
+    <p role="status">최초 자격증명 전달과 계정 활성화 정책을 검토 중입니다. 등록&middot;승인 요청은 아직 사용할 수 없습니다.</p>
+    {% if account_role == "admin" and applications %}
+      <h2>대기 계정</h2>
+      <ul>
+        {% for application in applications %}
+          <li>{{ application.name }} &middot; {{ application.login_id }} &middot; {{ application.requested_dept_code }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

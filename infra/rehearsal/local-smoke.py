@@ -71,7 +71,8 @@ def main():
         assert client.post("/ui/search", data={"query": "phase2"}).status_code == 200
         assert client.get("/ui/documents/P2-PUBLIC").status_code == 200
         assert client.get("/ui/documents/P2-PRIVATE").status_code == 404
-        assert client.post("/ui/qa", data={"question": "phase2"}).status_code == 401
+        protected = client.post("/ui/qa", data={"question": "phase2"})
+        assert protected.status_code == 303 and protected.headers["Location"] == "/login"
         assert client.post(AUTH + "/login", json=PAYLOAD, headers={"Origin": "https://other.invalid"}).status_code == 403
         assert client.post("/ui/qa", data={"question": "phase2"},
                            headers={"Origin": "https://other.invalid"}).status_code == 403
@@ -97,9 +98,12 @@ def main():
         assert client.post("/ui/search", data={"query": "phase2"}).status_code == 200
         assert client.get("/ui/documents/P2-PUBLIC").status_code == 200
         assert client.get("/ui/documents/P2-PRIVATE").status_code == 404
-        assert client.post("/ui/qa", data={"question": "phase2"}).status_code == 401
+        protected = client.post("/ui/qa", data={"question": "phase2"})
+        assert protected.status_code == 303 and protected.headers["Location"] == "/login"
         assert client.post("/ui/search", data={"query": "phase2"},
                            headers={"Origin": "https://other.invalid"}).status_code == 403
+        fragment = client.post("/ui/qa", data={"question": "phase2"}, headers={"HX-Request": "true"})
+        assert fragment.status_code == 204 and fragment.headers["HX-Redirect"] == "/login"
         client.cookies.clear()
         pending = {"identifier": "phase2pending", "password": PAYLOAD["password"]}
         assert client.post(AUTH + "/applications/status", json=pending).json()["status"] == "pending"

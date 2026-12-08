@@ -7,7 +7,7 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Path as RoutePath, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateError
@@ -35,6 +35,8 @@ async def page_context(request: Request) -> dict:
     data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
     if not isinstance(data.get("departments"), dict):
         raise invalid_response()
+    if request.app.state.local_login_enabled and data.get("authenticated"):
+        data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
     return data
 
 
@@ -105,6 +107,11 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
 
     @app.exception_handler(ApiFailure)
     async def api_error(request, error):
+        if error.http_status == 401 and app.state.local_login_enabled:
+            headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
+            if request.headers.get("HX-Request") == "true":
+                return Response(status_code=204, headers={**headers, "HX-Redirect": "/login"})
+            return RedirectResponse("/login", status_code=303, headers=headers)
         return render(request, "partials/error.html",
                       {"error": error, "trace_id": error.trace_id or request.state.request_id}, error.http_status)
 
@@ -132,6 +139,37 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         return render(request, "login.html")
 
+    async def account_page(request: Request, role: str):
+        if not app.state.local_login_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
+        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        if account.get("role") != role:
+            raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
+        applications = []
+        if role == "admin":
+            try:
+                pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
+            except ApiFailure as error:
+                if error.http_status != 404:
+                    raise
+            else:
+                applications = pending.get("applications")
+                if not isinstance(applications, list):
+                    raise invalid_response()
+        return render(request, "account-registration.html", {
+            "account_role": role,
+            "account_name": account.get("name"),
+            "applications": applications,
+        })
+
+    @app.get("/account-registration/team", name="ui-team-registration")
+    async def team_registration(request: Request):
+        return await account_page(request, "dept_manager")
+
+    @app.get("/account-registration/admin", name="ui-admin-approval")
+    async def admin_approval(request: Request):
+        return await account_page(request, "admin")
+
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):
         if not app.state.demo_enabled:
@@ -154,7 +192,11 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def qa(request: Request):
         check_origin(request)
         async with request.form(max_fields=8) as fields:
-            result = await call(request, "POST", "/api/v1/qa/answers", json={"question": fields.get("question", "")})
+            payload = {"question": fields.get("question", "")}
+            doc_ids = [value for value in fields.getlist("doc_ids") if value]
+            if doc_ids:
+                payload["doc_ids"] = doc_ids
+        result = await call(request, "POST", "/api/v1/qa/answers", json=payload)
         if "status" not in result or "trace_id" not in result:
             raise invalid_response()
         return await render_result(request, "partials/answer.html", {"result": result})

@@ -17,5 +17,6 @@ from rag_api.main import app
 
 assert not Path("/app/apps/ui").exists()
 assert find_spec("jinja2") is None
+assert find_spec("rag_api.adapters.rest.ui") is None
 assert all(not getattr(route, "path", "").startswith("/ui") for route in app.routes)
 '
