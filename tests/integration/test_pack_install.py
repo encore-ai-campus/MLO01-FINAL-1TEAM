@@ -263,8 +263,6 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
     pack = load_pack(root)
     denied = load_pack(write_pack(tmp_path / "wider", "ontology", "fixture-ontology-wider",
                                   concepts=[concept("FIX-WIDE", "넓어진개념", source_doc_id="PACK-PRIVATE")]))
-    too_long = load_pack(write_pack(tmp_path / "long", "ontology", "fixture-ontology-long",
-                                    concepts=[concept("FIX-LONG", "긴버전개념", dict_version="v" * 32)]))
 
     async def run(pool):
         async with pool.acquire() as owner:
@@ -310,11 +308,9 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                     with pytest.raises(asyncpg.InsufficientPrivilegeError) as exc:
                         await login.execute(f"UPDATE chunk SET {col}=NULL WHERE chunk_id=$1", cid)
                     assert exc.value.sqlstate == "42501"
-                for candidate, expected in ((denied, "current source document grade or ACL"),
-                                            (too_long, "32 characters")):
-                    with pytest.raises(InstallError, match=expected):
-                        await apply_pack(login, candidate, target)
-                    assert await history(owner, candidate) == (None, 0)
+                with pytest.raises(InstallError, match="current source document grade or ACL"):
+                    await apply_pack(login, denied, target)
+                assert await history(owner, denied) == (None, 0)
                 before = await owner.fetchrow("""
                     SELECT c.tsv::text,c.content,c.embedding::text,v.raw_markdown,d.current_version_id
                     FROM chunk c JOIN document_version v USING(version_id) JOIN document d ON d.doc_id=c.doc_id WHERE c.chunk_id=$1

@@ -1,4 +1,5 @@
 """The installed dictionary and its writer/readers' shared lock."""
+import hashlib
 import json
 from dataclasses import dataclass
 
@@ -30,11 +31,42 @@ async def lock_dictionary(conn, *, shared=True):
         await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", DICTIONARY_LOCK)
 
 
+APPLIED_DICT_VERSION_MAX = 32
+
+
 def combined_version(rows) -> str:
-    version = ",".join(sorted({r["dict_version"] for r in rows}))
-    if len(version) > 32:
-        raise ValueError("combined dictionary version exceeds applied_dict_version")
-    return version
+    """활성 사전의 distinct dict_version 집합을 applied_dict_version VARCHAR(32) 안에 맞게 표기.
+
+    전체 쉼표 연결 문자열이 32자 이하면 그대로 반환하고, 32자를 넘으면
+    '+<생략수>,<뒤쪽판들>#<전체정렬문자열 SHA-256 앞8자리>' 꼴로 줄여 32자 안에서
+    최신 판과 전체 판 조합의 변경 여부를 모두 추적할 수 있게 유지한다.
+    """
+    versions = sorted({r["dict_version"] for r in rows})
+    if not versions:
+        return ""
+    if any(len(v) > APPLIED_DICT_VERSION_MAX for v in versions):
+        raise ValueError("dictionary version exceeds applied_dict_version")
+    full = ",".join(versions)
+    if len(full) <= APPLIED_DICT_VERSION_MAX:
+        return full
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
+    tail: list[str] = []
+    for idx in range(len(versions) - 1, -1, -1):
+        candidate = [versions[idx], *tail]
+        omitted = idx
+        prefix = f"+{omitted}," if omitted else ""
+        rendered = f"{prefix}{','.join(candidate)}#{digest}"
+        if len(rendered) <= APPLIED_DICT_VERSION_MAX:
+            tail = candidate
+        else:
+            break
+    if tail:
+        omitted = len(versions) - len(tail)
+        return f"+{omitted},{','.join(tail)}#{digest}"
+    omitted = len(versions) - 1
+    prefix = f"+{omitted},"
+    budget = APPLIED_DICT_VERSION_MAX - len(prefix) - 1 - len(digest)
+    return f"{prefix}{versions[-1][:budget]}#{digest}"
 
 
 @dataclass(frozen=True)
