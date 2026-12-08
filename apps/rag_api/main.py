@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import router
 from rag_api.auth import setup as local_auth
@@ -127,6 +128,11 @@ def create_app() -> FastAPI:
     app.include_router(router)
     install_error_handlers(app, trace_id)
     local_auth.install(app)
+
+    @app.get("/health", include_in_schema=False)
+    async def health() -> JSONResponse:
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
     return app
 
 
