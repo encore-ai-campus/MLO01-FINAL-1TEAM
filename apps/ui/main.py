@@ -1,6 +1,7 @@
 """Jinja2 and HTMX application for WEB01."""
 import os
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlsplit
@@ -76,6 +77,14 @@ def configured_origin(value):
 
 
 def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transport=None) -> FastAPI:
+    # Like APP, Uvicorn may only accept forwarding headers from named proxy peers.
+    trusted = os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1")
+    try:
+        if any(ip_address(peer).is_unspecified for peer in trusted.split(",")):
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("FORWARDED_ALLOW_IPS must contain only explicit proxy IP addresses") from None
+
     @asynccontextmanager
     async def lifespan(app):
         upstream = configured_origin(api_origin or os.environ["APP_API_ORIGIN"])
@@ -139,12 +148,16 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         return render(request, "login.html")
 
-    async def account_for(request: Request, role: str):
+    async def account_for(request: Request, role: str, *, write: bool = False):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
         if account.get("role") != role:
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
+        if account.get("account_management_available") is not True:
+            raise ApiFailure(404, "NOT_FOUND", "계정관리 기능을 사용할 수 없습니다.")
+        if write and account.get("account_writes_enabled") is not True:
+            raise ApiFailure(409, "ACCOUNT_POLICY_PENDING", "계정 등록·승인은 활성화 정책 승인 후 사용할 수 있습니다.")
         return account
 
     async def account_page(request: Request, role: str):
@@ -160,6 +173,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         return render(request, "account-registration.html", {
             "account_role": role,
             "account_name": account.get("name"),
+            "account_writes_enabled": account.get("account_writes_enabled") is True,
             "applications": applications,
             "departments": departments,
         })
@@ -175,7 +189,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.post("/account-registration/team", name="ui-create-account")
     async def create_account(request: Request):
         check_origin(request)
-        await account_for(request, "dept_manager")
+        await account_for(request, "dept_manager", write=True)
         async with request.form(max_fields=4) as fields:
             data = {"identifier": fields.get("identifier"), "name": fields.get("name")}
         result = await call(request, "POST", "/api/v1/auth/applications", success_status=201,
@@ -192,7 +206,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
     async def approve_account(request: Request, user_id: UUID):
         check_origin(request)
-        await account_for(request, "admin")
+        await account_for(request, "admin", write=True)
         async with request.form(max_fields=4) as fields:
             data = {"dept_code": fields.get("dept_code"), "role": fields.get("role")}
         await call(request, "POST", f"/api/v1/auth/applications/{user_id}/approve",

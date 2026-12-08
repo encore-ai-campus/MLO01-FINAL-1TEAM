@@ -5,11 +5,14 @@
     <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무톡으로 돌아가기</a>
     <h1>{{ "계정 1차 등록" if account_role == "dept_manager" else "계정 2차 승인" }}</h1>
     {% if account_name %}<p>{{ account_name }}</p>{% endif %}
+    {% if not account_writes_enabled %}
+      <p role="status">계정 등록·승인은 최초 자격증명 전달 및 활성화 정책 승인 후 사용할 수 있습니다.</p>
+    {% endif %}
     {% if account_role == "dept_manager" %}
       <form method="post" action="/account-registration/team" class="stack">
         <label>로그인 아이디 <input name="identifier" required maxlength="64" pattern="[a-z0-9._\-]+" autocomplete="off"></label>
         <label>이름 <input name="name" required maxlength="64" autocomplete="off"></label>
-        <button class="btn" type="submit">계정 등록</button>
+        <button class="btn" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>계정 등록</button>
       </form>
     {% else %}
       <h2>대기 계정</h2>
@@ -24,7 +27,7 @@
             </select>
           </label>
           <label>역할 <select name="role"><option value="employee">직원</option><option value="new_hire">신입</option></select></label>
-          <button class="btn" type="submit">승인</button>
+          <button class="btn" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>승인</button>
         </form>
       {% else %}
         <p>승인 대기 중인 계정이 없습니다.</p>

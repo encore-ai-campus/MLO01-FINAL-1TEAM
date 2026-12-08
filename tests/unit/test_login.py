@@ -156,6 +156,23 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
     assert execute.await_count == 2
 
 
+@pytest.mark.parametrize(("account_database", "writable"), [(False, False), (True, False), (True, True)])
+def test_session_reports_account_management_settings(app, monkeypatch, account_database, writable):
+    monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", str(writable).lower())
+    if account_database:
+        monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    configured = create_app()
+    configured.state.login_service = app.state.login_service
+    configured.state.login_service.token = TOKEN
+    response = request(configured, "GET", "/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={TOKEN}"})
+    assert response.status_code == 200
+    assert response.json()["account_management_available"] is account_database
+    assert response.json()["account_writes_enabled"] is writable
+    if not account_database:
+        assert request(configured, "GET", "/api/v1/auth/applications").status_code == 404
+
+
 def test_account_writes_require_dedicated_database(monkeypatch, app):
     monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
     monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")

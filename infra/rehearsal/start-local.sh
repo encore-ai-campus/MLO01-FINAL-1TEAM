@@ -65,8 +65,8 @@ docker run -d --name upmutok-p2-app --network host \
 docker run -d --name upmutok-p2-web --network host \
   -v "$r/tls/tls.crt:/fixture/tls.crt:ro" -e APP_API_CA_FILE=/fixture/tls.crt \
   -e APP_API_ORIGIN=https://127.0.0.1:28444 -e WEB_PUBLIC_ORIGIN="$origin" \
-  -e WEB_LOCAL_LOGIN_ENABLED=true "$web_image" \
-  uvicorn ui.main:app --host 127.0.0.1 --port 28010 --no-access-log --no-proxy-headers >/dev/null
+  -e FORWARDED_ALLOW_IPS=127.0.0.1 -e WEB_LOCAL_LOGIN_ENABLED=true "$web_image" \
+  uvicorn ui.main:app --host 127.0.0.1 --port 28010 --no-access-log --proxy-headers >/dev/null
 docker run -d --name upmutok-p2-nginx --network host \
   -v "$PWD/infra/rehearsal/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
   -v "$r/tls:/fixture:ro" nginx:stable-alpine >/dev/null

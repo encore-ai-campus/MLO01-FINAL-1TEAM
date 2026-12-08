@@ -7,6 +7,7 @@ import ssl
 from time import monotonic
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
+from ipaddress import ip_address
 
 import httpx
 from fastapi import Request
@@ -53,6 +54,11 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
     if api.base_url.scheme == "https":
         if origin is not None:
             headers["Origin"] = origin
+            # Uvicorn resolves the peer through WEB's trusted proxy policy.
+            try:
+                headers["X-Forwarded-For"] = str(ip_address(request.client.host if request.client else None))
+            except ValueError:
+                raise ApiFailure(400, "INVALID_CLIENT_IP", "요청한 연결을 확인할 수 없습니다.") from None
         authorization = request.headers.get("Authorization", "")
         if authorization.startswith("Bearer "):
             headers["Authorization"] = authorization
