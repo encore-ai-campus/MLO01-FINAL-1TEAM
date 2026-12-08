@@ -21,6 +21,7 @@ DECLARE
     jid uuid := '00000000-0000-4000-8000-000000000041';
     iid uuid := '00000000-0000-4000-8000-000000000042';
     uid uuid := '00000000-0000-4000-8000-000000000021';
+    cname text;
 BEGIN
     -- Partial reservation identity is rejected.
     BEGIN
@@ -39,6 +40,21 @@ BEGIN
         VALUES (jid, 'ingest', 'pending', 'fixture-doc', iid, uid, 'official_policy', ARRAY[]::text[]);
         RAISE EXCEPTION 'reservation metadata on pending job accepted';
     EXCEPTION WHEN check_violation THEN NULL;
+    END;
+
+    -- Reservation columns on non-ingest job are rejected by chk_pipeline_job_reservation.
+    BEGIN
+        INSERT INTO public.pipeline_job (
+            job_id, job_type, job_status, doc_lineage_key,
+            reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings
+        )
+        VALUES (jid, 'delete', 'reserved', 'fixture-doc', iid, uid, 'official_policy', ARRAY[]::text[]);
+        RAISE EXCEPTION 'reservation metadata on non-ingest job accepted';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS cname = CONSTRAINT_NAME;
+        IF cname <> 'chk_pipeline_job_reservation' THEN
+            RAISE EXCEPTION 'unexpected check_violation constraint: %', cname;
+        END IF;
     END;
 
     -- Valid reserved insert succeeds.
