@@ -217,7 +217,8 @@ def test_related_laws_also_when_documents_are_picked(api):
 def test_qa_excludes_it_service_pack_benchmark_reference(api):
     """21·22차 회신: it_service 팩에 속한 benchmark_reference 문서는 기본 QA 와 doc_ids 지정 QA 모두에서 0건,
     부서 제한 benchmark_reference 도 QA 범위 밖이라 acl_denied 감사를 남기지 않음."""
-    text = "출장비 정산 기준 IT서비스 외부 벤치마크 가이드"
+    unique = "IT서비스외부벤치마크고유표식"
+    text = f"{QUESTION} {unique}"
 
     async def run(client, conn):
         await conn.execute(
@@ -240,16 +241,19 @@ def test_qa_excludes_it_service_pack_benchmark_reference(api):
             await conn.execute(
                 "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
                 " VALUES ('T-ITS-BENCH::v1.0::c001', 'T-ITS-BENCH', $1, 1, '제1조', $2, to_tsvector('simple', $3), $4::halfvec)",
-                vid, text, toks, str(fake_vec(text))
+                vid, text, toks, str(fake_vec(QUESTION))
             )
-            # 일반 QA: it_service 팩이 켜져 있어도 benchmark_reference 는 evidence 에 0건
-            opened = (await ask(client, LOGIN["fin"], question=text)).json()
+            # 일반 QA: it_service 팩이 켜져 있고 정확히 일치하는 청크여도 benchmark_reference 는 evidence 에 0건
+            opened = (await ask(client, LOGIN["fin"])).json()
             assert opened["result"] == "answered"
             assert "T-ITS-BENCH" not in {e["doc_id"] for e in opened["evidence"]}
+            # 참고 사례에만 있는 고유 질의는 근거 부족
+            only_bm_q = (await ask(client, LOGIN["fin"], question=unique)).json()
+            assert only_bm_q["result"] == "insufficient_evidence"
             # doc_ids 에 넣어도 제외
             picked = (await ask(client, LOGIN["fin"], doc_ids=["T-ITS-BENCH", "T-FIN"])).json()
             assert picked["result"] == "answered" and {e["doc_id"] for e in picked["evidence"]} == {"T-FIN"}
-            only_bm = (await ask(client, LOGIN["fin"], question=text, doc_ids=["T-ITS-BENCH"])).json()
+            only_bm = (await ask(client, LOGIN["fin"], doc_ids=["T-ITS-BENCH"])).json()
             assert only_bm["result"] == "insufficient_evidence"
             # 부서 제한 benchmark_reference 는 QA 범위 밖이라 acl_denied 감사를 남기지 않음
             before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
