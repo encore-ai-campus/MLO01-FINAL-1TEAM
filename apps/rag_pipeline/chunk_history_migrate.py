@@ -245,12 +245,14 @@ async def migrate_chunk_history(
                         doc_id,
                     )
                     if doc is None:
+                        report.add_skip(doc_id, vid, doc_version, "state_changed")
                         continue
                     still_candidate = await conn.fetchval(
                         STILL_BACKFILL_CANDIDATE_SQL,
                         doc_id, vid, row["raw_markdown"], source_kind == "raw",
                     )
                     if not still_candidate:
+                        report.add_skip(doc_id, vid, doc_version, "state_changed")
                         continue
                     dictionary = await IndexDictionary.load(conn)
                     title, acl = _backfill_index_inputs(head, doc)
