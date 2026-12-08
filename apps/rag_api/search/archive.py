@@ -51,7 +51,7 @@ FROM document_version lv JOIN document d ON d.doc_id = lv.doc_id
 WHERE {where} AND lv.version_status = 'archived'
   AND (to_tsvector('simple', lv.raw_markdown) @@ plainto_tsquery('simple', {query})
        OR lv.raw_markdown %> {query}::text)
-  AND NOT EXISTS (SELECT FROM chunk c WHERE c.version_id = lv.version_id)
+  AND NOT EXISTS (SELECT FROM chunk_history c WHERE c.version_id = lv.version_id)
 UNION ALL
 SELECT version_id, doc_version, version_status, effective_from, effective_to, TRUE,
        left(raw_markdown, {head_chars}), doc_id, title, doc_type, security_level
@@ -72,7 +72,14 @@ WITH terms AS MATERIALIZED (
     FROM terms, chunk c JOIN document_version lv ON lv.version_id = c.version_id
                         JOIN document d ON d.doc_id = lv.doc_id
                         JOIN document_version v ON v.version_id = d.current_version_id
-    WHERE {where} AND lv.version_status IN ('active', 'archived') AND c.tsv @@ terms.any
+    WHERE {where} AND lv.version_id = v.version_id AND lv.version_status = 'active' AND c.tsv @@ terms.any
+    UNION ALL
+    SELECT c.version_id, c.chunk_id, c.chunk_index, ts_rank_cd(c.tsv, terms.any) AS score,
+           ARRAY(SELECT i FROM generate_subscripts(terms.each, 1) AS i WHERE c.tsv @@ terms.each[i]) AS found
+    FROM terms, chunk_history c JOIN document_version lv ON lv.version_id = c.version_id
+                                JOIN document d ON d.doc_id = lv.doc_id
+                                JOIN document_version v ON v.version_id = d.current_version_id
+    WHERE {where} AND lv.version_id <> v.version_id AND lv.version_status = 'archived' AND c.tsv @@ terms.any
 ), covered AS (
     SELECT version_id FROM hits, unnest(found) AS i
     GROUP BY version_id HAVING count(DISTINCT i) = (SELECT cardinality(each) FROM terms)
@@ -94,22 +101,39 @@ HEADS_SQL = "SELECT version_id, left(raw_markdown, $2) FROM document_version WHE
 # A chunk tsv starts with the version title's positions (tsv_source). A lexeme also in that title counts only when
 # some chunk of the version has it after the title's last position.
 CHUNK_CHECK_SQL = """
+WITH inputs AS MATERIALIZED (
+    SELECT input.version_id, input.chunk_id, title.tsv, title.last
+    FROM unnest({version_ids}::uuid[], {chunk_ids}::text[], {titles}::text[]) AS input(version_id, chunk_id, title_tokens)
+    CROSS JOIN LATERAL (
+        SELECT tsv, (SELECT coalesce(max(at), 0) FROM unnest(tsv) AS word, unnest(word.positions) AS at) AS last
+        FROM to_tsvector('simple', input.title_tokens) AS tsv
+    ) AS title
+)
 SELECT c.version_id, c.content, NOT EXISTS (
-           SELECT FROM unnest(title.tsv) AS word
+           SELECT FROM unnest(inputs.tsv) AS word
            WHERE word.lexeme = ANY({lexemes}::text[])
              AND NOT EXISTS (SELECT FROM chunk own, unnest(own.tsv) AS term, unnest(term.positions) AS at
-                             WHERE own.version_id = c.version_id AND term.lexeme = word.lexeme AND at > title.last)
+                             WHERE own.version_id = c.version_id AND term.lexeme = word.lexeme AND at > inputs.last)
        ) AS beyond_title
-FROM unnest({version_ids}::uuid[], {chunk_ids}::text[], {titles}::text[]) AS input(version_id, chunk_id, title_tokens)
-CROSS JOIN LATERAL (
-    SELECT tsv, (SELECT coalesce(max(at), 0) FROM unnest(tsv) AS word, unnest(word.positions) AS at) AS last
-    FROM to_tsvector('simple', input.title_tokens) AS tsv
-) AS title
-JOIN chunk c ON c.chunk_id = input.chunk_id AND c.version_id = input.version_id
+FROM inputs
+JOIN chunk c ON c.chunk_id = inputs.chunk_id AND c.version_id = inputs.version_id
 JOIN document_version lv ON lv.version_id = c.version_id
 JOIN document d ON d.doc_id = lv.doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
-WHERE {where} AND lv.version_status IN ('active', 'archived')
+WHERE {where} AND lv.version_id = v.version_id AND lv.version_status = 'active'
+UNION ALL
+SELECT c.version_id, c.content, NOT EXISTS (
+           SELECT FROM unnest(inputs.tsv) AS word
+           WHERE word.lexeme = ANY({lexemes}::text[])
+             AND NOT EXISTS (SELECT FROM chunk_history own, unnest(own.tsv) AS term, unnest(term.positions) AS at
+                             WHERE own.version_id = c.version_id AND term.lexeme = word.lexeme AND at > inputs.last)
+       ) AS beyond_title
+FROM inputs
+JOIN chunk_history c ON c.chunk_id = inputs.chunk_id AND c.version_id = inputs.version_id
+JOIN document_version lv ON lv.version_id = c.version_id
+JOIN document d ON d.doc_id = lv.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND lv.version_id <> v.version_id AND lv.version_status = 'archived'
 """
 
 RANK_SQL = """

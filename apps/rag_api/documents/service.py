@@ -46,10 +46,14 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
 BODY_SQL = """
-SELECT lv.raw_markdown, c.chunk_id, c.section_path, c.content
+SELECT lv.raw_markdown,
+       coalesce(c.chunk_id, ch.chunk_id) AS chunk_id,
+       coalesce(c.section_path, ch.section_path) AS section_path,
+       coalesce(c.content, ch.content) AS content
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
                  LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
+                 LEFT JOIN chunk_history ch ON ch.version_id = lv.version_id AND ch.chunk_id = {chunk_id}
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
