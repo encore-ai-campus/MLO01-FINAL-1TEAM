@@ -14,6 +14,7 @@ import pytest
 from asgi_client import post, request
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fastapi import Request
+from integration.integration_accounts import LOGIN
 from test_rules import rules_file
 
 from rag_api import main
@@ -53,7 +54,7 @@ def test_default_requester_is_always_anonymous(app):
     클라이언트가 보낸 값으로 채우지 않음."""
     for headers in ({}, {"Authorization": "Bearer abc.def.ghi"}, {"Authorization": "Basic Zm9vOmJhcg=="},
                     {"X-Dept-Code": "HR", "X-Role": "ADMIN", "X-User-Id": str(uuid.UUID(int=2)), "Cookie": "token=x",
-                     "X-Test-User": "admin@company.com"}):  # 마지막은 본체 DB 시험이 쓰는 헤더: 앱 코드가 읽으면 안 됨
+                     "X-Test-User": LOGIN["admin"]}):  # 마지막은 본체 DB 시험이 쓰는 헤더: 앱 코드가 읽으면 안 됨
         ctx = get_context(app, headers)
         assert (ctx.principal_type, ctx.user_id, ctx.status, ctx.dept_code, ctx.extra_depts, ctx.role, ctx.active_pack) == (
             "anonymous", None, None, None, [], None, "it_service"), headers

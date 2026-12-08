@@ -4,6 +4,7 @@ import json
 import socket
 
 import pytest
+from integration_accounts import LOGIN
 from integration_common import CURRENT_LAWS
 from fakes import FakeLLM
 from requester import headers
@@ -21,8 +22,8 @@ async def ask(client, email, **body):
 
 
 @pytest.mark.parametrize("email, status, code", [
-    (None, 401, "UNAUTHENTICATED"), ("pending@company.com", 403, "ACCOUNT_PENDING"),
-    ("revision@company.com", 403, "ACCOUNT_PENDING"), ("rejected@company.com", 403, "ACCOUNT_REJECTED")])
+    (None, 401, "UNAUTHENTICATED"), (LOGIN["pending"], 403, "ACCOUNT_PENDING"),
+    (LOGIN["revision"], 403, "ACCOUNT_PENDING"), (LOGIN["rejected"], 403, "ACCOUNT_REJECTED")])
 def test_only_active_accounts(api, email, status, code):
     async def run(client, conn):
         for body in ({}, {"question": ""}):  # 본문이 틀려도 계정 확인이 먼저
@@ -52,7 +53,7 @@ def test_no_llm_address_is_stage1_fallback(api, monkeypatch):
     monkeypatch.delenv("LLM_MODEL")
 
     async def run(client, conn):
-        body = (await ask(client, "fin@company.com")).json()
+        body = (await ask(client, LOGIN["fin"])).json()
         assert body["result"] == "fallback_excerpts"
         assert body["status"] == {"complete": True, "is_fallback": True, "reason_codes": ["LLM_UNAVAILABLE"]}
         assert {e["doc_id"] for e in body["excerpts"]} <= REQUESTERS["fin"][1]
@@ -68,7 +69,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
         monkeypatch.setenv("LLM_TIMEOUT_S", "0.3")
 
         async def run(client, conn):
-            r = await ask(client, "fin@company.com")
+            r = await ask(client, LOGIN["fin"])
             assert r.status_code == 200 and r.json()["result"] == "fallback_excerpts"
             assert r.json()["status"] == {"complete": True, "is_fallback": True, "reason_codes": ["LLM_TIMEOUT"]}
         api(run, llm=LLMClient)
@@ -76,7 +77,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
 
 def test_insufficient_evidence_with_ojt_questions(api):
     async def run(client, conn):
-        body = (await ask(client, "fin@company.com", question="회사 근처 점심 맛집 추천해 줘")).json()
+        body = (await ask(client, LOGIN["fin"], question="회사 근처 점심 맛집 추천해 줘")).json()
         ojt = json.loads(await conn.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'FIN'"))
         assert body["result"] == "insufficient_evidence" and body["message"] == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
         assert body["suggested_questions"] == ojt and ojt  # 요청자 주 부서(FIN)의 OJT 추천 질문
@@ -86,9 +87,9 @@ def test_insufficient_evidence_with_ojt_questions(api):
 
 def test_doc_ids_narrow_to_visible_selected_docs(api):
     async def run(client, conn):
-        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'")
+        uid = await conn.fetchval(f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'")
         before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
-        body = (await ask(client, "fin@company.com", doc_ids=["T-HR", "T-FIN", "없는-문서", "T-LGL-ECO", "T-LGL-OLD", "T-LGL-BAD",
+        body = (await ask(client, LOGIN["fin"], doc_ids=["T-HR", "T-FIN", "없는-문서", "T-LGL-ECO", "T-LGL-OLD", "T-LGL-BAD",
                                                               "T-ECO", "T-BADPTR", "T-BENCH"])).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 T-HR 만 감사 로그 ACL_DENIED 한 줄. 없는 ID·다른 팩(T-LGL-ECO 는 부서로도 못 봄)·
@@ -103,7 +104,7 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
         assert rows[-1]["ip_address"] == "127.0.0.1"
         assert "ACL_DENIED" not in json.dumps(body)
         # 고른 문서를 모두 볼 수 없으면 찾지 않고 근거 부족. 존재 공개 문서(T-HR)는 제목이 겹치면 안내
-        body = (await ask(client, "fin@company.com", question="인사 규정 출장비 정산", doc_ids=["T-HR", "T-RETIRED"])).json()
+        body = (await ask(client, LOGIN["fin"], question="인사 규정 출장비 정산", doc_ids=["T-HR", "T-RETIRED"])).json()
         assert body["result"] == "insufficient_evidence"
         assert [(n["kind"], n["title"], n["dept_owner"]) for n in body["notices"]] == [("discoverable", "인사 규정", "HR")]
         assert "T-HR" not in json.dumps(body["suggested_questions"], ensure_ascii=False)
@@ -113,7 +114,7 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
 def test_doc_ids_cannot_widen_scope(api):
     async def run(client, conn):
         # 볼 수 없는 문서·다른 팩·벤치마크를 골라도 근거는 볼 수 있는 현행 문서만
-        body = (await ask(client, "pln@company.com", doc_ids=["T-HR", "T-ECO", "T-BENCH", "T-ALL"])).json()
+        body = (await ask(client, LOGIN["pln"], doc_ids=["T-HR", "T-ECO", "T-BENCH", "T-ALL"])).json()
         assert {e["doc_id"] for e in body["evidence"]} <= ALL_EMP | {"T-LGL"}
         assert {e["doc_id"] for e in body["evidence"]} == {"T-ALL"}
     api(run)
@@ -132,12 +133,12 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
         return body["conflict_clauses"]
 
     async def run(client, conn):
-        assert await cards(client, "hr@company.com", "출장비 정산 기준") == [card]  # 질문자 HR. 검수 대기 T-PENDING 은 빠짐
-        assert await cards(client, "admin@company.com", "출장비 정산 기준") == []  # 기준 부서 아님
-        assert await cards(client, "admin@company.com", "인사팀 세칙의 출장비 정산 기준") == [card]  # 인사 지목
-        assert await cards(client, "fin@company.com", "인사팀 세칙의 출장비 정산 기준") == []  # 지목해도 T-HR 을 볼 수 없음
+        assert await cards(client, LOGIN["hr"], "출장비 정산 기준") == [card]  # 질문자 HR. 검수 대기 T-PENDING 은 빠짐
+        assert await cards(client, LOGIN["admin"], "출장비 정산 기준") == []  # 기준 부서 아님
+        assert await cards(client, LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준") == [card]  # 인사 지목
+        assert await cards(client, LOGIN["fin"], "인사팀 세칙의 출장비 정산 기준") == []  # 지목해도 T-HR 을 볼 수 없음
         # 7차 회신 3절: 기준 부서가 아니어도 부서 세칙 T-HR 자체가 근거에 있으면 카드(같은 쌍은 COMMON 문서의 항목 한 장)
-        assert await cards(client, "admin@company.com", "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
+        assert await cards(client, LOGIN["admin"], "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
     api(run)
 
 
@@ -147,7 +148,7 @@ def test_answered_also_gets_discoverable_notice(api, monkeypatch):
     monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
 
     async def run(client, conn):
-        body = (await ask(client, "fin@company.com", question="인사 규정 출장비 정산 기준")).json()
+        body = (await ask(client, LOGIN["fin"], question="인사 규정 출장비 정산 기준")).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} <= REQUESTERS["fin"][1]
         assert [(n["kind"], n["title"], n["dept_owner"]) for n in body["notices"] if n["kind"] == "discoverable"] == [
             ("discoverable", "인사 규정", "HR")]
@@ -166,10 +167,10 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
                                       " VALUES ('T-BENCH-HR', 'v1.0', '-', $1, 'active') RETURNING version_id", "0" * 64)
             await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-BENCH-HR'", vid)
             before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
-            await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-BENCH-HR"])
+            await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-BENCH-HR"])
             await drain()  # 거부 감사는 응답 뒤에 써짐
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
-            await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-HR"])  # 같은 요청에 현행 활성 팩 문서가 있으면 그것만 남음
+            await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-HR"])  # 같은 요청에 현행 활성 팩 문서가 있으면 그것만 남음
             await drain()
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before + 1
         finally:
@@ -191,7 +192,7 @@ def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insu
         if not law_tables:
             await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
         try:
-            r = await ask(client, "fin@company.com")
+            r = await ask(client, LOGIN["fin"])
         finally:
             if not law_tables:
                 await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
@@ -206,7 +207,7 @@ def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insu
 
 def test_related_laws_also_when_documents_are_picked(api):
     async def run(client, conn):
-        body = (await ask(client, "fin@company.com", doc_ids=["T-FIN"])).json()
+        body = (await ask(client, LOGIN["fin"], doc_ids=["T-FIN"])).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         assert 1 <= len(body["related_laws"]) <= 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
     api(run)

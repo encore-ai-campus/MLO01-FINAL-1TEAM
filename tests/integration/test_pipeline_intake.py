@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import asyncpg
 import httpx
 import pytest
+from integration_accounts import LOGIN
 from openapi_check import check
 
 from rag_pipeline import ingestion, intake_store
@@ -17,7 +18,7 @@ from rag_pipeline.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 
-FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
+FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
 
 
 def job(uploader, doc_id="IT-FIN-901", key=None) -> Job:

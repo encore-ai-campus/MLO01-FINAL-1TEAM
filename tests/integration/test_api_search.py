@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from integration_accounts import LOGIN
 from integration_common import CURRENT_LAWS, FakeEmbedder
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
@@ -17,10 +18,10 @@ COOPERATION_REQUEST = values.load().cooperation_request
 # 시험 동안만: 표준 양식 두 건(PUBLIC 하나·FIN 하나)과 SLS 문서 하나(겸직 SLS 인 pln@ 만 볼 수 있음)
 TEMP = {"T-PUB": ("standard_template", None), "T-FIN": ("standard_template", None), "T-LGL": (None, ["SLS"])}
 REQUESTERS = {  # 이름 → (시드 계정 이메일, 볼 수 있는 현행 문서)
-    "anonymous": (None, PUBLIC), "pending": ("pending@company.com", PUBLIC),
-    "hr": ("hr@company.com", ALL_EMP | {"T-HR", "T-HR-SAL"}), "fin": ("fin@company.com", ALL_EMP | {"T-FIN"}),
-    "pln_sls": ("pln@company.com", ALL_EMP | {"T-LGL"}),
-    "admin": ("admin@company.com", ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"}),
+    "anonymous": (None, PUBLIC), "pending": (LOGIN["pending"], PUBLIC),
+    "hr": (LOGIN["hr"], ALL_EMP | {"T-HR", "T-HR-SAL"}), "fin": (LOGIN["fin"], ALL_EMP | {"T-FIN"}),
+    "pln_sls": (LOGIN["pln"], ALL_EMP | {"T-LGL"}),
+    "admin": (LOGIN["admin"], ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"}),
 }
 
 
@@ -104,7 +105,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
 
 def test_embedding_failure_is_200_is_fallback(api):
     async def run(client, conn):
-        r = await search(client, "fin@company.com", query="출장비 정산 기준")
+        r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
         body = r.json()
         assert r.status_code == 200 and body["status"] == {"complete": True, "is_fallback": True,
                                                            "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
@@ -114,7 +115,7 @@ def test_embedding_failure_is_200_is_fallback(api):
 
 def test_term_card_and_concepts_from_test_dictionary(api):
     async def run(client, conn):
-        body = (await search(client, "fin@company.com", query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
+        body = (await search(client, LOGIN["fin"], query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
@@ -129,7 +130,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
 
     async def run(client, conn):
         ids = [cid for cid, _ in rows]
-        admin = "admin@company.com"
+        admin = LOGIN["admin"]
         previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", admin)
         try:
             await conn.executemany(
@@ -144,7 +145,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
 
             expected = {
                 None: [0, 1, 2, 3, 4],
-                "pln@company.com": [3, 4, 0, 1, 2],
+                LOGIN["pln"]: [3, 4, 0, 1, 2],
                 admin: [4, 0, 1, 2, 3],
             }
             for login, order in expected.items():
@@ -169,11 +170,11 @@ def test_concepts_follow_the_requesters_visible_set(api):
         async def ids(email, query):
             body = (await search(client, email, query=query)).json()
             return {c["concept_id"] for c in body["term_cards"]}, {c["concept_id"] for c in body["concepts"]}
-        for who in (None, "pending@company.com"):
+        for who in (None, LOGIN["pending"]):
             assert await ids(who, "지결") == (set(), set()), who
             assert await ids(who, "출장여비") == ({"CON-T-001"}, {"CON-T-001"}), who
-        assert await ids("fin@company.com", "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
-        for who, sees in ((None, False), ("fin@company.com", False), ("hr@company.com", True), ("admin@company.com", True)):
+        assert await ids(LOGIN["fin"], "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
+        for who, sees in ((None, False), (LOGIN["fin"], False), (LOGIN["hr"], True), (LOGIN["admin"], True)):
             cards, chips = await ids(who, "연봉밴드")
             assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
     api(run)
@@ -203,7 +204,7 @@ def test_search_is_200_without_law_tables(api):
     async def run(client, conn):
         await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
         try:
-            r = await search(client, "fin@company.com", query="출장비 정산 기준")
+            r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
             body = r.json()
             assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
             assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
@@ -225,7 +226,7 @@ def test_search_is_200_when_the_law_query_connection_drops(api, monkeypatch):
     monkeypatch.setattr(channels, "vector", vector)
 
     async def run(client, conn):
-        r = await search(client, "fin@company.com", query="출장비 정산 기준")
+        r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
         body = r.json()
         assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
         assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
