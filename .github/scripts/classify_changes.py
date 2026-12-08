@@ -11,11 +11,9 @@ SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci", "web_image", "pipe_ci", "pi
 APP_SCOPES = {"app_ci", "rag_ci", "app_image"}
 WEB_IMAGE_INPUTS = {
     "infra/web/Dockerfile", "infra/web/Dockerfile.dockerignore", "infra/web/requirements.txt",
-    ".github/workflows/web-ci.yml", ".github/workflows/container-publish.yml",
 }
 PIPE_IMAGE_INPUTS = {
     "requirements.txt", "infra/pipeline/Dockerfile", "infra/pipeline/Dockerfile.dockerignore",
-    ".github/workflows/pipeline-ci.yml", ".github/workflows/container-publish.yml",
 }
 PIPE_CI_PATHS = re.compile(
     r"^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|db/|tests/integration/|"
@@ -53,7 +51,9 @@ def classify(paths):
             selected.update(("web_ci", "web_image"))
         if path in PIPE_IMAGE_INPUTS or path.startswith(("apps/rag_pipeline/", "apps/rag_shared/")):
             selected.update(("pipe_ci", "pipe_image"))
-        if PIPE_CI_PATHS.match(path):
+        if path == ".github/workflows/container-publish.yml":
+            selected.update(("web_ci", "pipe_ci"))
+        if path == ".github/workflows/pipeline-ci.yml" or PIPE_CI_PATHS.match(path):
             selected.add("pipe_ci")
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))

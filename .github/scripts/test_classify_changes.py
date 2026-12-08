@@ -30,6 +30,11 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"pipe_ci", "pipe_image"})
         self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"pipe_ci"})
 
+    def test_publication_workflow_changes_only_validate_images(self):
+        self.assertEqual(classify([".github/workflows/container-publish.yml"]), {"web_ci", "pipe_ci"})
+        self.assertEqual(classify([".github/workflows/web-ci.yml"]), {"web_ci"})
+        self.assertEqual(classify([".github/workflows/pipeline-ci.yml"]), {"pipe_ci"})
+
     def test_changes_outside_the_image_run_only_relevant_checks(self):
         self.assertEqual(classify(["infra/app/pull-deploy.py"]), {"app_ci"})
         self.assertEqual(classify(["tests/unit/test_processing.py"]), {"rag_ci"})
