@@ -50,6 +50,7 @@ if [[ "$contract" == v2.2 ]]; then
     auth_password=$(openssl rand -hex 24)
     cat >>"$work/.env" <<ENV
 AUTH_MODE=local
+AUTH_REQUIRED=true
 AUTH_PUBLIC_ORIGIN=https://app-ci.example.invalid
 AUTH_HMAC_KEY=$(openssl rand -hex 32)
 AUTH_DATABASE_URL=postgresql://rag_auth:$auth_password@rag-cd-db:5432/$database

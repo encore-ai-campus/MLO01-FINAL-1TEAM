@@ -1,4 +1,4 @@
-"""PostgreSQL-backed authentication for the v2.2 account schema."""
+"""PostgreSQL-backed LOCAL authentication for the v2.2 and v2.3 account schema."""
 import hashlib
 import hmac
 import re
@@ -123,10 +123,13 @@ class LoginService:
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                         f"upmutok-login-user:{account['user_id']}",
                     )
-                    status = await conn.fetchval(
-                        "SELECT status FROM public.user_account WHERE user_id = $1", account["user_id"],
+                    eligible = await conn.fetchval(
+                        """SELECT EXISTS (
+                           SELECT FROM public.user_account WHERE user_id = $1 AND status = 'active'
+                             AND auth_provider = 'local' AND password_hash = $2
+                        )""", account["user_id"], stored,
                     )
-                    if status != "active":
+                    if not eligible:
                         raise ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
                     token = secrets.token_urlsafe(32)
                     issued_at = await conn.fetchval("SELECT clock_timestamp()")
@@ -159,6 +162,7 @@ class LoginService:
                    FROM public.user_account AS a
                    WHERE s.token_hash = $1 AND s.user_id = a.user_id AND s.revoked_at IS NULL
                      AND s.expires_at > clock_timestamp() AND a.status = 'active'
+                     AND a.auth_provider = 'local'
                    RETURNING a.user_id, a.name, a.dept_code, a.extra_depts, a.role""", digest(token), IDLE,
             )
 

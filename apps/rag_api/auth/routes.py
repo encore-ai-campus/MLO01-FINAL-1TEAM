@@ -91,7 +91,10 @@ async def me(request: Request, response: Response):
     if not account:
         raise unauthenticated()
     response.headers["Cache-Control"] = "no-store"
-    return dict(account)
+    state = request.app.state
+    available = hasattr(state, "account_database_url")
+    return {**dict(account), "account_management_available": available,
+            "account_writes_enabled": available and state.account_writes_enabled}
 
 
 @router.post("/api/v1/auth/logout", status_code=204)

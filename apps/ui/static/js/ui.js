@@ -33,7 +33,7 @@ document.querySelector("#ui-logout")?.addEventListener("submit", async event => 
   button.disabled = true;
   try {
     const response = await fetch(event.currentTarget.action, {method: "POST"});
-    if (response.ok) location.assign("/ui");
+    if (response.ok || response.status === 401) location.assign("/login");
     else showRequestError({detail: {}});
   } catch {
     showRequestError({detail: {}});
@@ -55,4 +55,40 @@ for (const button of modes) {
 }
 if (modes.length) {
   selectDeskMode(modes.find(button => button.getAttribute("aria-pressed") === "true"));
+}
+
+const qaForm = document.querySelector("#desk-qa-form");
+if (qaForm) {
+  const questionInput = qaForm.elements.question;
+  const documentInput = qaForm.elements.doc_ids;
+  const scope = document.querySelector("#desk-qa-scope");
+  const scopeTitle = document.querySelector("#desk-qa-scope-title");
+  const askMode = modes.find(button => button.dataset.mode === "ask");
+
+  function revealQuestionActions(container) {
+    for (const button of container.querySelectorAll("[data-ask-doc], [data-qa-suggestion]")) {
+      button.hidden = false;
+    }
+  }
+
+  revealQuestionActions(document);
+  document.addEventListener("htmx:afterSwap", event => revealQuestionActions(event.detail.target));
+  document.addEventListener("click", event => {
+    const action = event.target.closest("[data-ask-doc], [data-qa-suggestion]");
+    if (!action) return;
+    if (action.dataset.askDoc) {
+      documentInput.value = action.dataset.askDoc;
+      scopeTitle.textContent = "선택 문서 · " + action.dataset.docTitle;
+      scope.hidden = false;
+    } else {
+      questionInput.value = action.dataset.qaSuggestion;
+    }
+    selectDeskMode(askMode);
+    questionInput.focus();
+  });
+  document.querySelector("#desk-qa-scope-clear").addEventListener("click", () => {
+    documentInput.value = "";
+    scope.hidden = true;
+    questionInput.focus();
+  });
 }

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import httpx
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from ui.api_client import MAX_RESPONSE_BYTES, SESSION_COOKIE
 from ui.main import create_app
@@ -12,6 +13,7 @@ from ui.main import create_app
 ORIGIN = "https://testserver"
 HX = {"Origin": ORIGIN, "HX-Request": "true"}
 CONTEXT = {"departments": {"HR": "인사팀"}, "account_dept": None}
+WRITABLE_ACCOUNTS = {"account_management_available": True, "account_writes_enabled": True}
 
 
 def error(request, status, code, message, **extra):
@@ -19,10 +21,11 @@ def error(request, status, code, message, **extra):
 
 
 class UiTests(unittest.TestCase):
-    def open_ui(self, handle, *, demo=False):
+    def open_ui(self, handle, *, demo=False, client_ip="198.51.100.44"):
         app = create_app(api_origin="https://app.test", public_origin=ORIGIN, demo_enabled=demo,
                          transport=httpx.MockTransport(handle))
-        return TestClient(app, base_url=ORIGIN)
+        app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+        return TestClient(app, base_url=ORIGIN, client=(client_ip, 50000))
 
     def test_pages_assets_demo_and_readiness(self):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
@@ -195,6 +198,161 @@ class UiTests(unittest.TestCase):
                 self.assertNotIn("internal-only details", fragment.text)
                 self.assertIn("문의 번호", fragment.text)
                 self.assertEqual(client.get("/healthz").status_code, 200)
+
+
+    def test_scoped_questions_forward_document_ids_and_handle_expired_session(self):
+        def handle(request):
+            self.assertEqual(request.url.path, "/api/v1/qa/answers")
+            self.assertEqual(json.loads(request.content), {"question": "Q", "doc_ids": ["A", "B"]})
+            status = 403 if request.headers.get("Cookie") == f"{SESSION_COOKIE}=employee" else 401
+            return error(request, status, "DENIED", "Test denial")
+
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            data = {"question": "Q", "doc_ids": ["A", "B"]}
+            normal = client.post("/ui/qa", data=data, headers={"Origin": ORIGIN}, follow_redirects=False)
+            fragment = client.post("/ui/qa", data=data, headers=HX, follow_redirects=False)
+            denied = client.post("/ui/qa", data=data, headers={**HX, "Cookie": f"{SESSION_COOKIE}=employee"})
+            self.assertEqual((normal.status_code, normal.headers["Location"]), (303, "/login"))
+            self.assertEqual((fragment.status_code, fragment.headers["HX-Redirect"], fragment.content), (204, "/login", b""))
+            self.assertEqual(fragment.headers["Cache-Control"], "private, no-store")
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotIn("HX-Redirect", denied.headers)
+
+    def test_account_pages_and_navigation_follow_app_session_role(self):
+        def handle(request):
+            path = request.url.path
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role)})
+            if path == "/api/v1/auth/me":
+                if not role:
+                    return error(request, 401, "UNAUTHENTICATED", "No session")
+                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>", **WRITABLE_ACCOUNTS})
+            self.assertEqual(path, "/api/v1/auth/applications")
+            self.assertEqual(role, "admin")
+            return httpx.Response(200, json={"applications": [
+                {"name": "Pending <user>", "login_id": "fixture", "requested_dept_code": "HR",
+                 "user_id": "00000000-0000-0000-0000-000000000021"},
+            ]})
+
+        paths = ["/account-registration/team", "/account-registration/admin"]
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            self.assertEqual([client.get(path, follow_redirects=False).status_code for path in paths], [303, 303])
+            for role, expected in (("employee", [403, 403]), ("dept_manager", [200, 403]), ("admin", [403, 200])):
+                with self.subTest(role=role):
+                    headers = {"Cookie": f"{SESSION_COOKIE}={role}"}
+                    home = client.get("/ui", headers=headers)
+                    self.assertIn("Fixture &lt;operator&gt;", home.text)
+                    for path, code in zip(paths, expected, strict=True):
+                        result = client.get(path, headers=headers)
+                        self.assertEqual(result.status_code, code)
+                        self.assertEqual(path in home.text, code == 200)
+                        self.assertEqual(result.headers["Cache-Control"], "private, no-store")
+                        if code == 200:
+                            self.assertIn("<form", result.text)
+                    if role == "admin":
+                        self.assertIn("Pending &lt;user&gt;", result.text)
+
+    def test_account_forms_use_verified_session_and_confine_initial_password(self):
+        team = "/account-registration/team"
+        approval = "/account-registration/admin/00000000-0000-0000-0000-000000000021/approve"
+        secret = "fixture-initial-only"
+        calls = []
+
+        def handle(request):
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": role, **WRITABLE_ACCOUNTS}) if role else error(
+                    request, 401, "UNAUTHENTICATED", "No session",
+                )
+            self.assertEqual(request.headers["Origin"], ORIGIN)
+            self.assertNotIn("Forwarded", request.headers)
+            data = json.loads(request.content)
+            calls.append((role, data, request.headers["X-Forwarded-For"]))
+            if request.url.path.endswith("/approve"):
+                self.assertEqual(role, "admin")
+                return httpx.Response(200, json={"status": "active"})
+            self.assertEqual(role, "dept_manager")
+            return httpx.Response(201, json={"login_id": data["identifier"], "initial_password": secret})
+
+        signup = {"identifier": "fixture", "name": "Fixture"}
+        grant = {"dept_code": "HR", "role": "employee"}
+        def headers(role, origin=ORIGIN):
+            return {"Origin": origin, "Cookie": f"{SESSION_COOKIE}={role}"}
+
+        forged = {"Forwarded": "for=192.0.2.99", "X-Forwarded-For": "192.0.2.99"}
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            self.assertEqual(client.post(team, data=signup, headers=headers("employee")).status_code, 403)
+            self.assertEqual(client.post(team, data=signup, headers=headers("dept_manager", "https://other.test")).status_code, 403)
+            self.assertEqual(client.post(approval, data=grant, headers=headers("dept_manager")).status_code, 403)
+            result = client.post(team, data=signup, headers={**headers("dept_manager"), **forged})
+            self.assertEqual(result.status_code, 201)
+            self.assertIn(secret, result.text)
+            self.assertEqual(result.headers["Cache-Control"], "private, no-store")
+            self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("default-src 'none'", result.headers["Content-Security-Policy"])
+            self.assertNotIn("Set-Cookie", result.headers)
+            self.assertNotIn(secret, client.get(team, headers=headers("dept_manager")).text)
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(
+            handle, client_ip="127.0.0.1",
+        ) as client:
+            approved = client.post(approval, data=grant, follow_redirects=False, headers={
+                **headers("admin"), "X-Forwarded-For": "198.51.100.60", "Forwarded": forged["Forwarded"],
+            })
+            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/admin"))
+            self.assertNotIn(secret, approved.text)
+        self.assertEqual(calls, [("dept_manager", signup, "198.51.100.44"), ("admin", grant, "198.51.100.60")])
+
+    def test_local_login_without_account_db_hides_navigation_and_blocks_direct_routes(self):
+        self.check_account_management(available=False)
+
+    def test_read_only_account_management_disables_forms_and_blocks_direct_writes(self):
+        self.check_account_management(available=True)
+
+    def check_account_management(self, *, available):
+        user_id = "00000000-0000-0000-0000-000000000021"
+        team = "/account-registration/team"
+        approval = "/account-registration/admin"
+
+        def handle(request):
+            path = request.url.path
+            role = request.headers["Cookie"].partition("=")[2]
+            if path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": role, "name": "Fixture",
+                                                 "account_management_available": available,
+                                                 "account_writes_enabled": False})
+            self.assertTrue(available)
+            self.assertEqual((request.method, path, role), ("GET", "/api/v1/auth/applications", "admin"))
+            return httpx.Response(200, json={"applications": [
+                {"name": "Applicant", "login_id": "fixture", "requested_dept_code": "HR", "user_id": user_id},
+            ]})
+
+        actions = (
+            ("dept_manager", team, team, {"identifier": "fixture", "name": "Fixture"}),
+            ("admin", approval, f"{approval}/{user_id}/approve", {"dept_code": "HR", "role": "employee"}),
+        )
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            for role, page, path, form in actions:
+                with self.subTest(role=role, available=available):
+                    headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}={role}"}
+                    home = client.get("/ui", headers=headers)
+                    self.assertIn("로그아웃", home.text)
+                    self.assertEqual(page in home.text, available)
+                    accounts = client.get(page, headers=headers)
+                    self.assertEqual(accounts.status_code, 200 if available else 404)
+                    if available:
+                        self.assertIn('type="submit" disabled', accounts.text)
+                        self.assertIn("활성화 정책 승인 후", accounts.text)
+                    post = client.post(path, data=form, headers=headers)
+                    self.assertEqual(post.status_code, 409 if available else 404)
+
+    def test_web_rejects_wildcard_proxy_trust(self):
+        with patch.dict(os.environ, {"FORWARDED_ALLOW_IPS": "*"}), self.assertRaisesRegex(
+            RuntimeError, "only explicit proxy IP",
+        ):
+            create_app(api_origin="https://app.test", public_origin=ORIGIN)
 
 
 if __name__ == "__main__":
