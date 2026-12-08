@@ -185,21 +185,30 @@ def test_effective_to_is_written_into_an_existing_header(app):
 
 
 def test_unknown_header_key_is_a_warning(app):
-    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\n---\n#"), stored=[])
-    assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:owner_note"]
+    raw = DOC.replace("IT-FIN-008", "IT-FIN-010").replace(
+        "---\n#", '"person@example.test": "private uploaded text"\n---\n#',
+    )
+    res = upload(app, raw, stored=[])
+    assert res.status_code == 202
+    receipt = res.json()
+    assert receipt["warnings"] == ["WARN:UNKNOWN_KEY:redacted"]
+    status = request(app, "GET", receipt["status_url"])
+    assert status.json()["warnings"] == receipt["warnings"]
+    for response in (res, status):
+        assert "person@example.test" not in response.text and "private uploaded text" not in response.text
 
 
-def test_persisted_warning_codes_exclude_uploaded_key_text():
-    from rag_pipeline.ingestion import persisted_warning_codes
+def test_normalized_warning_codes_exclude_uploaded_key_text():
+    from rag_pipeline.ingestion import normalize_warning_codes
 
-    assert persisted_warning_codes([
+    assert normalize_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",
         "WARN:PII_IN_HEADER:title:phone_number",
         "WARN:PII_IN_HEADER:uploaded_name:phone_number",
         "WARN:PII_IN_HEADER:title:private_text",
         "WARN:PII_IN_HEADER:title:resident_registration_number",
         "raw uploaded text",
-    ]) == ["WARN:UNKNOWN_KEY:unrecognized", "WARN:PII_IN_HEADER:title:phone_number"]
+    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number"]
 
 
 @pytest.mark.parametrize("has_warnings", [False, True])
@@ -218,10 +227,29 @@ def test_intake_insert_retains_warning_codes_when_column_exists(monkeypatch, has
     query, *args = conn.execute.await_args_list[0].args
     assert ("$10::text[]" in query) is has_warnings
     if has_warnings:
-        assert args[-1] == ["WARN:UNKNOWN_KEY:unrecognized"]
+        assert args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
     else:
         assert len(args) == 9
     assert "person@example.test" not in repr(conn.execute.await_args_list)
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("has_warnings", [False, True])
+def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
+    now = datetime.now(UTC)
+    row = dict(job_status="pending", uploaded_by=None, doc_lineage_key="IT-FIN-008",
+               object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
+               ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
+               result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None)
+    pool = MagicMock()
+    pool.fetchval = AsyncMock(return_value=has_warnings)
+    pool.fetchrow = AsyncMock(side_effect=[None, row] if completed else [row])
+    job = asyncio.run(ingestion.PgIntake(pool).get(str(uuid.uuid4())))
+    assert job.status == ("published" if completed else "accepted")
+    assert job.warnings == (["WARN:UNKNOWN_KEY:redacted"] if has_warnings else [])
+    assert all(("i.warnings AS warnings" if has_warnings else "NULL::text[] AS warnings") in call.args[0]
+               for call in pool.fetchrow.await_args_list)
 
 
 def test_new_version_of_an_existing_document(app):

@@ -91,6 +91,9 @@ class Job:
     finished_at: str | None = None
     trace_id: str | None = None
 
+    def __post_init__(self) -> None:
+        self.warnings = normalize_warning_codes(self.warnings)
+
     def view(self) -> dict[str, Any]:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
         out = asdict(self)
@@ -149,7 +152,7 @@ WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id,
+       i.file_hash, i.intake_id, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
        END AS ahead
@@ -159,10 +162,17 @@ WHERE j.job_id = $1"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
-       v.doc_version, v.version_status
+       v.doc_version, v.version_status, {warnings} AS warnings
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1"""
+
+HAS_WARNINGS_SQL = """
+SELECT EXISTS (
+    SELECT FROM pg_catalog.pg_attribute
+    WHERE attrelid = pg_catalog.to_regclass('public.document_intake')
+      AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped
+)"""
 
 
 def _kst(ts: datetime | None) -> str | None:
@@ -223,19 +233,13 @@ class PgIntake:
 
     async def _record(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
-            stores_warnings = await conn.fetchval("""
-                SELECT EXISTS (
-                    SELECT FROM pg_catalog.pg_attribute
-                    WHERE attrelid = pg_catalog.to_regclass('public.document_intake')
-                      AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped
-                )
-            """)
+            stores_warnings = await conn.fetchval(HAS_WARNINGS_SQL)
             args = (uuid.UUID(job.intake_id), job.doc_id, quarter(datetime.now(KST)), source_type,
                     job.object_uri, job.object_version, job.sha256, uuid.UUID(job.uploader), job.trace_id)
             warning_column, warning_value = "", ""
             if stores_warnings:
                 warning_column, warning_value = ", warnings", ", $10::text[]"
-                args += (persisted_warning_codes(job.warnings),)
+                args += (job.warnings,)
             await conn.execute(
                 "INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,"
                 f" object_version_id, file_hash, uploaded_by, trace_id{warning_column})"
@@ -252,13 +256,17 @@ class PgIntake:
             jid = uuid.UUID(job_id)
         except ValueError:
             return None
-        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL, jid):
+        # v2.2 cannot retain receipt warnings. The v2.3 default also gives
+        # existing receipts an empty array when the column is first added.
+        warnings = "i.warnings" if await self.pool.fetchval(HAS_WARNINGS_SQL) else "NULL::text[]"
+        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid):
             if row["job_status"] == "reserved":
                 return None
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
-                       queue_position=row["ahead"], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
-        row = await self.pool.fetchrow(RESULT_SQL, jid)
+                       queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
+                       warnings=row["warnings"] or [], trace_id=row["trace_id"])
+        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
             return None  # 없거나 90일 보관이 지남
         outcome, vs = row["outcome"], row["version_status"]
@@ -270,7 +278,7 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), trace_id=row["trace_id"])
+                   finished_at=_kst(row["finished_at"]), warnings=row["warnings"] or [], trace_id=row["trace_id"])
 
 
 def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
@@ -350,13 +358,13 @@ def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
     return [f"DATA:{c}" for c in block], [f"WARN:{c}" for c in warn]
 
 
-def persisted_warning_codes(warnings: list[str]) -> list[str]:
+def normalize_warning_codes(warnings: list[str]) -> list[str]:
     """Keep machine-generated warning codes without retaining uploaded field names."""
     result = []
     for warning in warnings:
         if warning.startswith("WARN:UNKNOWN_KEY:"):
             # The key comes from uploaded text and can itself contain PII.
-            result.append("WARN:UNKNOWN_KEY:unrecognized")
+            result.append("WARN:UNKNOWN_KEY:redacted")
         else:
             prefix, *parts = warning.split(":")
             if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
@@ -465,12 +473,12 @@ async def upload(request: Request, ctx: Uploader) -> dict[str, Any]:
     job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
               warnings=warnings, trace_id=tid)
     detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
-              "sha256": sha, "reason": str(form.get("reason") or "")[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
+              "sha256": sha, "reason": str(form.get("reason") or "")[:REASON_MAX], "warnings": len(job.warnings), "trace_id": tid}
     await intake.record_intake(job, source_type=SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"]), detail=detail,
                                ip=audit.client_ip(request))
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
-            "warnings": warnings, "trace_id": tid}
+            "warnings": job.warnings, "trace_id": tid}
 
 
 async def _original(file: UploadFile) -> bytes:
