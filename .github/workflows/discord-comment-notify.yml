@@ -11,9 +11,7 @@ permissions:
 
 jobs:
   discord-comment:
-    if: >-
-      github.event.issue.pull_request != null &&
-      github.event.comment.user.type == 'User'
+    if: github.event.issue.pull_request != null
 
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -31,12 +29,9 @@ jobs:
           import os
           import re
           import json
-          import urllib.request
           import urllib.error
-
-          webhook = os.environ["DISCORD_WEBHOOK_URL"]
-          user_map = json.loads(os.environ["DISCORD_USER_MAP"])
-          manager = os.environ["PR_MANAGER"]
+          import urllib.parse
+          import urllib.request
 
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
               event = json.load(file)
@@ -44,18 +39,37 @@ jobs:
           issue = event["issue"]
           comment = event["comment"]
           number = int(issue["number"])
-          sender = comment["user"]["login"]
+          comment_id = comment["id"]
           repository = os.environ["GITHUB_REPOSITORY"]
+          log_context = f"PR #{number}, comment_id={comment_id}"
 
-          if sender not in user_map:
-              print("Unregistered sender. Notification skipped.")
+          def skip(reason):
+              print(f"SKIPPED {log_context}: {reason}")
               raise SystemExit(0)
 
-          if comment.get("author_association") not in {
-              "OWNER", "MEMBER", "COLLABORATOR"
-          }:
-              print("External sender. Notification skipped.")
-              raise SystemExit(0)
+          def fail(reason):
+              raise SystemExit(f"FAILED {log_context}: {reason}") from None
+
+          if comment["user"]["type"] != "User":
+              skip("sender is a bot or application")
+
+          if comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+              skip("sender is outside the repository team")
+
+          try:
+              user_map = json.loads(os.environ["DISCORD_USER_MAP"])
+          except ValueError:
+              fail("DISCORD_USER_MAP is not valid JSON")
+          if not isinstance(user_map, dict):
+              fail("DISCORD_USER_MAP must be a JSON object")
+
+          login_map = {login.lower(): login for login in user_map}
+          sender = login_map.get(comment["user"]["login"].lower())
+          if sender is None:
+              skip("sender has no Discord user mapping")
+
+          manager_login = os.environ["PR_MANAGER"]
+          manager = login_map.get(manager_login.lower(), manager_login)
 
           api = os.environ["GITHUB_API_URL"]
           pr_endpoint = f"{api}/repos/{repository}/pulls/{number}"
@@ -69,16 +83,23 @@ jobs:
                       "User-Agent": "TEAM1-GitHub-Notifications"
                   }
               )
-              with urllib.request.urlopen(request, timeout=15) as response:
-                  return json.load(response)
+              try:
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  fail(f"GitHub returned HTTP {error.code}")
+              except (urllib.error.URLError, TimeoutError):
+                  fail("GitHub connection failed")
+              except ValueError:
+                  fail("GitHub returned an invalid JSON response")
 
           pr = github_get(pr_endpoint)
 
           if (pr["head"].get("repo") or {}).get("full_name") != repository:
-              print("PR is from a fork. Notification skipped.")
-              raise SystemExit(0)
+              skip("PR is from a fork or its source repository was deleted")
 
-          author = pr["user"]["login"]
+          author_login = pr["user"]["login"]
+          author = login_map.get(author_login.lower(), author_login)
           body = comment.get("body") or "댓글 내용이 없습니다."
 
           # Detect explicit GitHub mentions
@@ -87,54 +108,45 @@ jobs:
               body
           )
 
-          login_map = {
-              login.lower(): login for login in user_map
-          }
-
-          # Limit Discord mentions to the PR author, manager, and reviewers.
-          can_mention = sender in {author, manager}
-          if not can_mention:
+          targets = []
+          if mentions:
+              for mention in mentions:
+                  login = mention.lower()
+                  if login in {"everyone", "here"}:
+                      continue
+                  target = login_map.get(login)
+                  if target and target != sender and target not in targets:
+                      targets.append(target)
+          elif sender == author:
+              targets = [manager]
+          elif sender == manager:
+              targets = [author]
+          else:
               reviewers = {
-                  reviewer["login"]
+                  reviewer["login"].lower()
                   for reviewer in pr.get("requested_reviewers", [])
               }
-
               page = 1
-
-              while sender not in reviewers:
+              while sender.lower() not in reviewers:
                   reviews = github_get(
                       f"{pr_endpoint}/reviews?per_page=100&page={page}"
                   )
-
                   reviewers.update(
-                      review["user"]["login"]
+                      review["user"]["login"].lower()
                       for review in reviews
                       if review.get("user")
                   )
-
                   if len(reviews) < 100:
                       break
-
                   page += 1
 
-              can_mention = sender in reviewers
-
-          # A team member's comment can still be posted without a mention.
-          targets = []
-          if can_mention:
-              if mentions:
-                  for mention in mentions:
-                      target = login_map.get(mention.lower())
-                      if target and target != sender and target not in targets:
-                          targets.append(target)
-              elif sender == author:
-                  targets = [manager]
-              else:
+              if sender.lower() in reviewers:
                   targets = [author]
 
           # Validate Discord recipients
           discord_ids = []
           target_names = []
+          sender_discord_id = user_map[sender].get("discord_id")
 
           for target in targets:
               if target == sender:
@@ -148,7 +160,7 @@ jobs:
               ):
                   continue
 
-              if discord_id not in discord_ids:
+              if discord_id != sender_discord_id and discord_id not in discord_ids:
                   discord_ids.append(discord_id)
                   target_names.append(
                       f"{recipient.get('name', target)} ({target})"
@@ -213,8 +225,21 @@ jobs:
             }
           }
 
+          try:
+              webhook = urllib.parse.urlsplit(os.environ["DISCORD_WEBHOOK_URL"])
+          except ValueError:
+              fail("DISCORD_WEBHOOK_URL is invalid")
+          if webhook.scheme != "https" or not webhook.hostname:
+              fail("DISCORD_WEBHOOK_URL must be an HTTPS URL")
+          query = [
+              (key, value)
+              for key, value in urllib.parse.parse_qsl(webhook.query, keep_blank_values=True)
+              if key != "wait"
+          ]
+          query.append(("wait", "true"))
+          webhook_url = webhook._replace(query=urllib.parse.urlencode(query)).geturl()
           request = urllib.request.Request(
-              webhook,
+              webhook_url,
               data=json.dumps(payload).encode("utf-8"),
               headers={
                   "Content-Type": "application/json",
@@ -225,13 +250,21 @@ jobs:
 
           try:
               with urllib.request.urlopen(request, timeout=15) as response:
-                  print(f"Discord API response: {response.status}")
-
+                  message = json.load(response)
           except urllib.error.HTTPError as error:
-              raise SystemExit(
-                  f"Discord HTTP error: {error.code}"
-              ) from None
-
+              fail(f"Discord returned HTTP {error.code}")
           except (urllib.error.URLError, TimeoutError):
-              raise SystemExit("Discord connection failed.") from None
+              fail("Discord connection failed before confirming a message")
+          except ValueError:
+              fail("Discord did not return a valid message response")
+
+          message_id = message.get("id") if isinstance(message, dict) else None
+          if not isinstance(message_id, str) or not re.fullmatch(r"[0-9]{17,20}", message_id):
+              fail("Discord response did not contain a valid message ID")
+
+          confirmed_mentions = len(message.get("mentions", []))
+          print(
+              f"SENT {log_context}: discord_message_id={message_id}, "
+              f"requested_mentions={len(discord_ids)}, confirmed_mentions={confirmed_mentions}"
+          )
           PY
