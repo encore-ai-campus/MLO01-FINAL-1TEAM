@@ -17,7 +17,7 @@ from rag_pipeline import ingestion
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.auth_context import AuthResolver, get_auth_context, install_auth_resolver
+from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
@@ -69,11 +69,9 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
-    app.dependency_overrides[get_auth_context] = pipeline_auth_context
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
-    if auth_resolver is not None:
-        install_auth_resolver(app, auth_resolver)
+    install_auth_resolver(app, auth_resolver or pipeline_auth_context)
     generate = app.openapi
 
     def openapi() -> dict:  # 조회 · SSE 는 경로 인자뿐이라 나올 수 없는 422 를 FastAPI 가 기본으로 적음 → 뺌
