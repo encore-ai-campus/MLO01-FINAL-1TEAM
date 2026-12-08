@@ -81,15 +81,19 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             assert received and all(
                 not row["any_select"] and not row["any_insert"]
                 for row in received if row["isleaf"])
+            await owner.execute("REVOKE ALL ON answer_feedback FROM rag_app")
             await owner.execute(LIST_GRANTS)
             supplemented = [dict(row) for row in await owner.fetch(PARTITION_ACL)]
             parent_rows = [row for row in supplemented if not row["isleaf"]]
             assert parent_rows and all(
-                row["any_select"] and row["id_select"] and row["note_select"] and row["candidate_at_select"]
+                not row["table_select"] and row["any_select"] and row["id_select"]
+                and row["note_select"] and row["candidate_at_select"]
+                and not row["answer_select"] and not row["any_insert"]
                 for row in parent_rows)
             assert all(not row["any_select"] and not row["any_insert"] for row in supplemented if row["isleaf"])
             rejected_sql = {}
             for statement in (
+                "SELECT answer_snapshot FROM answer_feedback",
                 "SELECT password_hash FROM user_account",
                 "SELECT feedback_id FROM answer_feedback_2026_q4",
                 "DELETE FROM answer_feedback",

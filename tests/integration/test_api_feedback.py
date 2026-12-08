@@ -63,10 +63,13 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
             original = dict(await owner.fetchrow(PRIVILEGES))
             assert not await owner.fetchval("SELECT has_table_privilege('rag_app','answer_feedback','DELETE')")
             assert not await owner.fetchval("SELECT has_column_privilege('rag_app','user_account','password_hash','SELECT')")
+            await owner.execute("REVOKE ALL ON answer_feedback FROM rag_app")
             await owner.execute("GRANT SELECT ON document, document_version, chunk TO rag_app")
             await owner.execute(FEEDBACK_GRANTS)
             supplemented = dict(await owner.fetchrow(PRIVILEGES))
             assert supplemented["insert_parent"] and supplemented["select_id"]
+            assert not supplemented["select_text"]
+            assert not await owner.fetchval("SELECT has_column_privilege('rag_app','answer_feedback','answer_snapshot','SELECT')")
             roles = dict(await pool.fetchrow("SELECT session_user, current_user, current_database(), inet_server_port()"))
             assert tuple(roles.values()) == ("rag_app", "rag_app", db.name, db.root.port)
 
