@@ -193,6 +193,67 @@ class Receipt:
     observed_at: datetime
 
 
+@dataclass(frozen=True)
+class DBHistory:
+    oid: int
+    system_identifier: str
+    sequence: int
+    manifest_hash: str
+    artifact_key: str
+    digest: str
+    observed_at: datetime
+    entries: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class DBResolution:
+    manifest_hash: str
+    history_hash: str
+    successor_hash: str | None
+    issued_at: datetime
+    expires_at: datetime
+
+
+def read_db_history(raw, verifier):
+    row = _decode(raw, "database", "oid", "system_identifier", "sequence", "manifest_sha256",
+                  "artifact_key", "observed_at", "migrations")
+    if row["database"] != "rag_v21_teamdev" or type(row["oid"]) is not int or not 1 <= row["oid"] <= 2**32 - 1:
+        raise InvalidRelease("unexpected recovery database")
+    system_identifier = _pattern(row["system_identifier"], r"[0-9]{1,20}", "database system identifier")
+    versions = []
+    for entry in _list(row["migrations"], 500):
+        entry = _object(entry, "version", "sha256")
+        version = _pattern(entry["version"], r"[0-9]{8}_[0-9]{2}", "migration version")
+        versions.append((version, _sha(entry["sha256"])))
+    ids = [version for version, _ in versions]
+    if ids != sorted(set(ids)):
+        raise InvalidRelease("database recovery history must be unique and ordered")
+    proof = DBHistory(
+        row["oid"], system_identifier, _sequence(row["sequence"]), _sha(row["manifest_sha256"]),
+        _pattern(row["artifact_key"], r"sql:[0-9a-f]{64}", "migration batch"),
+        sha256(raw), _time(row["observed_at"]), tuple(versions),
+    )
+    verifier.verify(raw, "receipt")
+    return proof
+
+
+def read_db_resolution(raw, verifier):
+    row = _decode(raw, "manifest_sha256", "history_sha256", "successor_manifest_sha256",
+                  "mode", "issued_at", "expires_at")
+    if row["mode"] != "independent":
+        raise InvalidRelease("database resolution requires independent approval")
+    successor = row["successor_manifest_sha256"]
+    approval = DBResolution(
+        _sha(row["manifest_sha256"]), _sha(row["history_sha256"]),
+        None if successor is None else _sha(successor),
+        _time(row["issued_at"]), _time(row["expires_at"]),
+    )
+    if not timedelta(0) < approval.expires_at - approval.issued_at <= timedelta(hours=4):
+        raise InvalidRelease("database resolution exceeds its approval window")
+    verifier.verify(raw, "authorization")
+    return approval
+
+
 def _artifact(service, value):
     if service in IMAGES:
         image = _object(value, "image", "digest")

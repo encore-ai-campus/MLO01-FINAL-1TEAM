@@ -2,9 +2,9 @@
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from .contract import Authorization, InvalidRelease, require_eligible
+from .contract import MAX_OBSERVATION_AGE, Authorization, InvalidRelease, require_eligible
 
 
 class Journal:
@@ -40,6 +40,14 @@ class Journal:
                     mode TEXT NOT NULL,
                     issued_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS db_resolutions (
+                    sequence INTEGER PRIMARY KEY REFERENCES manifests(sequence),
+                    history_hash TEXT NOT NULL,
+                    successor INTEGER REFERENCES manifests(sequence),
+                    reconciled_at TEXT NOT NULL
                 )
             """)
             db.execute("""
@@ -151,7 +159,7 @@ class Journal:
             if service == "DB01":
                 pending = db.execute("""
                     SELECT 1 FROM deployments WHERE service = ? AND sequence < ?
-                    AND state != 'DEPLOYED'
+                    AND state NOT IN ('DEPLOYED', 'SUPERSEDED')
                 """, (service, manifest.sequence)).fetchone()
                 if pending:
                     raise InvalidRelease("an earlier database release needs resolution")
@@ -173,6 +181,80 @@ class Journal:
                 "UPDATE deployments SET state = 'DEPLOYING' WHERE sequence = ? AND service = ?",
                 (manifest.sequence, service),
             )
+            return True
+
+    def reconcile_db(self, manifest, history, approval, *, identity, now, successor=None):
+        """Resolve one failed or revoked DB release using signed database evidence."""
+        if identity != {
+            "database": "rag_v21_teamdev", "oid": history.oid, "system_identifier": history.system_identifier,
+        }:
+            raise InvalidRelease("recovery history does not match the enrolled database")
+        target = manifest.target("DB01")
+        if (history.sequence, history.manifest_hash, history.artifact_key) != (
+            manifest.sequence, manifest.digest, target.artifact_key
+        ):
+            raise InvalidRelease("database history concerns another release")
+        if (approval.manifest_hash, approval.history_hash) != (manifest.digest, history.digest):
+            raise InvalidRelease("database resolution approval does not match its history")
+        if not approval.issued_at <= now < approval.expires_at:
+            raise InvalidRelease("database resolution approval expired or not yet applicable")
+        if not timedelta(0) <= now - history.observed_at <= MAX_OBSERVATION_AGE:
+            raise InvalidRelease("database recovery history is stale")
+
+        expected = tuple((version, digest) for version, _, digest in target.artifact.entries)
+        recorded = dict(history.entries)
+        if history.entries[-len(expected):] == expected:
+            next_state = "DEPLOYED"
+            if successor is not None or approval.successor_hash is not None:
+                raise InvalidRelease("an applied database batch cannot be superseded")
+        else:
+            if any(version in recorded for version, _ in expected) or (
+                history.entries and history.entries[-1][0] >= expected[0][0]
+            ):
+                raise InvalidRelease("database history only partly matches the reviewed batch")
+            if successor is None or approval.successor_hash != successor.digest:
+                raise InvalidRelease("database recovery needs an independently approved replacement")
+            replacement = successor.target("DB01").artifact.entries
+            if replacement[:len(expected)] != target.artifact.entries:
+                raise InvalidRelease("replacement does not preserve the original migration order and hashes")
+            next_state = "SUPERSEDED"
+
+        with self._transaction() as db:
+            state = self._deployment_state(db, manifest, "DB01")
+            resolution = db.execute(
+                "SELECT history_hash, successor FROM db_resolutions WHERE sequence = ?",
+                (manifest.sequence,),
+            ).fetchone()
+            successor_sequence = successor.sequence if successor is not None else None
+            if resolution == (history.digest, successor_sequence):
+                return False
+            if resolution:
+                raise InvalidRelease("database release already has a recorded resolution")
+
+            revoked = db.execute("""
+                SELECT 1 FROM authorizations WHERE manifest_hash = ? AND service = 'DB01'
+                AND decision = 'revoke'
+            """, (manifest.digest,)).fetchone()
+            if state not in ("FAILED", "ROLLED_BACK", "RECOVERY_REQUIRED") and not (
+                state == "PENDING" and revoked
+            ):
+                raise InvalidRelease("database release is not awaiting recovery")
+
+            if successor is not None:
+                replacement_state = self._deployment_state(db, successor, "DB01")
+                (next_sequence,) = db.execute("""
+                    SELECT MIN(sequence) FROM deployments WHERE service = 'DB01' AND sequence > ?
+                """, (manifest.sequence,)).fetchone()
+                if replacement_state != "PENDING" or next_sequence != successor_sequence:
+                    raise InvalidRelease("replacement must be the next pending database release")
+
+            db.execute(
+                "INSERT INTO db_resolutions VALUES (?, ?, ?, ?)",
+                (manifest.sequence, history.digest, successor_sequence, now.isoformat()),
+            )
+            db.execute("""
+                UPDATE deployments SET state = ? WHERE sequence = ? AND service = 'DB01'
+            """, (next_state, manifest.sequence))
             return True
 
     def verifying(self, manifest, service):

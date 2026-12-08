@@ -11,6 +11,8 @@ from .contract import (
     GitHubAttestations,
     InvalidRelease,
     read_authorization,
+    read_db_history,
+    read_db_resolution,
     read_manifest,
     read_receipt,
     require_eligible,
@@ -22,6 +24,7 @@ NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
 SOURCE = "1" * 40
 APP_IMAGE = "ghcr.io/encore-ai-campus/mlo01-final-1team/rag-api"
 PIPE_IMAGE = "ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-pipe"
+DB_IDENTITY = {"database": "rag_v21_teamdev", "oid": 16384, "system_identifier": "329159267"}
 
 
 def document(**fields):
@@ -198,6 +201,89 @@ class ReleaseTest(unittest.TestCase):
                 reopened.start(second, "APP01", {}, observed_at=NOW, now=NOW)
             self.assertTrue(reopened.start(third, "APP01", {}, observed_at=NOW, now=NOW))
             self.assertEqual(reopened.state(second, "APP01"), "SUPERSEDED")
+
+    def db_recovery_proof(self, release, entries=()):
+        return read_db_history(document(
+            database="rag_v21_teamdev", oid=16384, system_identifier="329159267",
+            sequence=release.sequence, manifest_sha256=release.digest,
+            artifact_key=release.target("DB01").artifact_key,
+            observed_at="2026-12-08T11:59:00Z",
+            migrations=[{"version": version, "sha256": digest} for version, digest in entries],
+        ), self.verifier)
+
+    def db_resolution(self, release, proof, successor=None):
+        return read_db_resolution(document(
+            manifest_sha256=release.digest, history_sha256=proof.digest,
+            successor_manifest_sha256=successor.digest if successor else None,
+            mode="independent", issued_at="2026-12-08T11:59:00Z", expires_at="2026-12-08T14:00:00Z",
+        ), self.verifier)
+
+    def test_failed_db_release_with_verified_commit_can_be_reconciled(self):
+        release = self.manifest(database(), risk="high")
+        proof = self.db_recovery_proof(release, [("20261202_01", "2" * 64)])
+        approval = self.db_resolution(release, proof)
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(Path(directory) / "release.db")
+            journal.add_manifest(release)
+            journal.add_authorization(self.authorization(release, "DB01", mode="independent"))
+            journal.start(release, "DB01", {}, observed_at=NOW, now=NOW)
+            journal.finish(release, self.receipt(release, "DB01", status="FAILED"))
+            with self.assertRaisesRegex(InvalidRelease, "enrolled database"):
+                journal.reconcile_db(release, proof, approval, identity={**DB_IDENTITY, "oid": 16385}, now=NOW)
+            with self.assertRaisesRegex(InvalidRelease, "stale"):
+                journal.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW + timedelta(minutes=7))
+            self.assertTrue(journal.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW))
+            self.assertFalse(journal.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW))
+            self.assertEqual(journal.state(release, "DB01"), "DEPLOYED")
+
+    def test_revoked_db_release_resumes_through_exact_pending_replacement(self):
+        original = self.manifest(database(), risk="high")
+        replacement = self.manifest(database(), sequence=2, previous=original.digest, risk="high")
+        future = self.manifest(database("20261203_01"), sequence=3, previous=replacement.digest, risk="high")
+        proof = self.db_recovery_proof(original)
+        approval = self.db_resolution(original, proof, replacement)
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(Path(directory) / "release.db")
+            for release in (original, replacement, future):
+                journal.add_manifest(release)
+            journal.add_authorization(self.authorization(original, "DB01", decision="revoke", mode="independent"))
+            journal.add_authorization(self.authorization(replacement, "DB01", sequence=2, mode="independent"))
+            journal.add_authorization(self.authorization(future, "DB01", sequence=3, mode="independent"))
+            with self.assertRaisesRegex(InvalidRelease, "earlier database release"):
+                journal.start(replacement, "DB01", {}, observed_at=NOW, now=NOW)
+            bad_proof = self.db_recovery_proof(original, [("20261202_01", "9" * 64)])
+            with self.assertRaisesRegex(InvalidRelease, "partly matches"):
+                journal.reconcile_db(
+                    original, bad_proof, self.db_resolution(original, bad_proof, replacement),
+                    identity=DB_IDENTITY, successor=replacement, now=NOW,
+                )
+            with self.assertRaisesRegex(InvalidRelease, "approved replacement"):
+                journal.reconcile_db(original, proof, approval, identity=DB_IDENTITY, successor=future, now=NOW)
+            self.assertTrue(journal.reconcile_db(
+                original, proof, approval, identity=DB_IDENTITY, successor=replacement, now=NOW,
+            ))
+            self.assertEqual(journal.state(original, "DB01"), "SUPERSEDED")
+            with self.assertRaisesRegex(InvalidRelease, "earlier database release"):
+                journal.start(future, "DB01", {}, observed_at=NOW, now=NOW)
+            self.assertTrue(journal.start(replacement, "DB01", {}, observed_at=NOW, now=NOW))
+
+    def test_failed_db_release_cannot_replace_sql_with_newer_batch(self):
+        original = self.manifest(database(), risk="high")
+        replacement = self.manifest(database("20261203_01"), sequence=2, previous=original.digest, risk="high")
+        proof = self.db_recovery_proof(original)
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(Path(directory) / "release.db")
+            journal.add_manifest(original)
+            journal.add_manifest(replacement)
+            journal.add_authorization(self.authorization(original, "DB01", mode="independent"))
+            journal.start(original, "DB01", {}, observed_at=NOW, now=NOW)
+            journal.finish(original, self.receipt(original, "DB01", status="FAILED"))
+            with self.assertRaisesRegex(InvalidRelease, "preserve the original migration"):
+                journal.reconcile_db(
+                    original, proof, self.db_resolution(original, proof, replacement),
+                    identity=DB_IDENTITY, successor=replacement, now=NOW,
+                )
+            self.assertEqual(journal.state(original, "DB01"), "FAILED")
 
     def test_journal_refuses_to_skip_database_release(self):
         first = self.manifest(database(), risk="high")
