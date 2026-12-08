@@ -10,6 +10,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 import yaml
+from integration_accounts import feedback_fixture_login
 from test_api_rate_limits import KEY, NOW, app_state, assert_429, http, isolated_db, role_pool, user
 
 from rag_api import main
@@ -185,7 +186,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                     await owner.execute("""
                         INSERT INTO user_account(user_id,login_id,name,dept_code,role,status)
                         VALUES($1,$2,'synthetic','FIN',$3,'active')
-                    """, uid, f"feedback-fixture-{i}", role.lower())
+                    """, uid, feedback_fixture_login(i), role.lower())
                     ctx = original_ctx.model_copy(update={"role": role, "user_id": uid})
                     candidates = [outside[j][0] for j in (2, 3, -1)] if role == "ADMIN" else []
                     reply = await send(201, feedback_type=kind, question="x" * 500, answer="x" * 8000,

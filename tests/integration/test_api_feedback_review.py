@@ -8,6 +8,7 @@ from uuid import UUID
 
 import asyncpg
 import pytest
+from integration_accounts import ISOLATED_LOGIN
 from test_api_feedback import HEADER, add_version
 from test_api_rate_limits import FIN, HR, KEY, http, isolated_db, role_pool, sample, user
 
@@ -134,8 +135,8 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             removed_user = UUID(int=599)
             await owner.execute("""
                 INSERT INTO user_account(user_id,login_id,name,dept_code,status)
-                VALUES($1,'review-deleted-fixture','synthetic','FIN','active')
-            """, removed_user)
+                VALUES($1,$2,'synthetic','FIN','active')
+            """, removed_user, ISOLATED_LOGIN["review_deleted"])
             empty = await add_feedback(owner, 107, reporter=removed_user, dept="FIN", pack="ecommerce")
             await owner.execute("DELETE FROM user_account WHERE user_id=$1", removed_user)
             await owner.execute("DELETE FROM chunk WHERE chunk_id=$1", old_fin[0])
@@ -191,7 +192,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                 rows, _ = await fetch()
                 assert set(rows) == {mixed, old_only, off_only}
                 shown = rows[mixed]
-                assert shown["reporter"] == {"user_id": str(HR), "name": "d1-hr", "dept_code": "HR"}
+                assert shown["reporter"] == {"user_id": str(HR), "name": ISOLATED_LOGIN["d1_hr"], "dept_code": "HR"}
                 assert shown["resolved_by"] == str(FIN) and shown["resolved_at"].endswith("+09:00")
                 assert shown["created_at"].endswith("+09:00")
                 assert shown["resolution_note"] == RESOLUTION_NOTE

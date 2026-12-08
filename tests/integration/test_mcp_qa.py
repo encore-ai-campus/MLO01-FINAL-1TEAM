@@ -15,6 +15,7 @@ import yaml
 pytest.importorskip("mcp")
 
 from fakes import SENT_CHUNK
+from integration_accounts import ISOLATED_LOGIN
 from jsonschema import Draft202012Validator
 from mcp import MCPError
 from mcp_fixture import FIN, HR, QA_TOOL, TOOL, authenticate
@@ -77,8 +78,8 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
             """)
             await owner.execute("""
                 INSERT INTO user_account(user_id,login_id,name,dept_code,status,role)
-                VALUES($1,'mcp-qa-fin','synthetic','FIN','active','employee') ON CONFLICT (user_id) DO NOTHING
-            """, FIN)
+                VALUES($1,$2,'synthetic','FIN','active','employee') ON CONFLICT (user_id) DO NOTHING
+            """, FIN, ISOLATED_LOGIN["mcp_qa_fin"])
             app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=authenticate, llm_approval=approve)
             async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, _), (
                 httpx.AsyncClient(base_url=base_url, trust_env=False)
