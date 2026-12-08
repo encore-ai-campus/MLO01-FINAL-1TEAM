@@ -61,3 +61,52 @@ def test_reservation_watch_runs_on_five_minute_ticks(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(reconcile.watch_reservations("pool", "s3", "bucket"))
     assert observed == [300, ("pool", "s3", "bucket"), 300]
+
+
+def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
+    """P2-1: E′ 내리기 대조가 오래 걸려도 독립 task 로 돌아 예약 대조 주기를 막지 않는다."""
+    import asyncio
+
+    from rag_pipeline import chunk_history, reconcile
+
+    monkeypatch.setattr(reconcile, "RECONCILE_PERIOD_S", 0.01)
+    monkeypatch.setattr(chunk_history, "RECONCILE_PERIOD_S", 0.01)
+
+    async def run():
+        demote_started = asyncio.Event()
+        demote_finished = asyncio.Event()
+        release_demote = asyncio.Event()
+        three_reservation_ticks = asyncio.Event()
+        reservation_runs = 0
+
+        async def slow_demote(pool):
+            demote_started.set()
+            await release_demote.wait()
+            demote_finished.set()
+            return 1
+
+        async def fast_reservations(pool, s3, bucket):
+            nonlocal reservation_runs
+            reservation_runs += 1
+            if reservation_runs >= 3:
+                three_reservation_ticks.set()
+
+        monkeypatch.setattr(chunk_history, "reconcile_noncurrent_chunks", slow_demote)
+        monkeypatch.setattr(reconcile, "reconcile_reservations", fast_reservations)
+
+        demote_task = asyncio.create_task(chunk_history.watch_noncurrent_chunks("pool"))
+        reserve_task = asyncio.create_task(reconcile.watch_reservations("pool", "s3", "bucket"))
+        try:
+            await asyncio.wait_for(demote_started.wait(), 2.0)
+            await asyncio.wait_for(three_reservation_ticks.wait(), 2.0)
+            # 예약 대조가 3주기를 마칠 때까지 E′ 는 첫 주기에 머물러 있어도 서로 막지 않는다.
+            assert reservation_runs >= 3
+            assert not demote_finished.is_set()
+            release_demote.set()
+            await asyncio.wait_for(demote_finished.wait(), 2.0)
+        finally:
+            demote_task.cancel()
+            reserve_task.cancel()
+            await asyncio.gather(demote_task, reserve_task, return_exceptions=True)
+
+    asyncio.run(run())

@@ -29,7 +29,8 @@ import openai
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from rag_pipeline.chunk_history import demote_version_chunks, promote_version_chunks, retag_current_version_chunks
+from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_chunks,
+                                        retag_current_version_chunks, watch_noncurrent_chunks)
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
                                            archive_uri, read_archive, require_versioning, watch_archives)
@@ -685,7 +686,7 @@ async def main() -> None:
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
+    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
         recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
@@ -697,6 +698,7 @@ async def main() -> None:
                 await require_versioning(recovery_s3, cfg.chunk_archive_bucket)
                 background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
             background.append(asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket)))
+            background.append(asyncio.create_task(watch_noncurrent_chunks(pool)))
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
