@@ -21,7 +21,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       database: ${{ steps.scope.outputs.database }}
-      migrations: ${{ steps.plan.outputs.has_migrations }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -50,7 +49,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
             BASE=$(git merge-base origin/dev "$HEAD")
           fi
-          python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD"
+          python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD" --rehearsal
 
   validate:
     name: Validate Database Configuration
