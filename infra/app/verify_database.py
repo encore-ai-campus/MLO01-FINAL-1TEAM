@@ -153,6 +153,9 @@ async def verify_auth(database):
                    AND has_column_privilege('upmutok_auth.login_failure', 'identifier_key', 'INSERT')
                    AND has_column_privilege('upmutok_auth.ip_limit', 'address', 'INSERT')
                    AND NOT has_any_column_privilege('public.user_account', 'INSERT, UPDATE')
+                   AND NOT has_any_column_privilege('public.auth_audit_log', 'INSERT, UPDATE')
+                   AND NOT has_table_privilege('public.user_account', 'DELETE, TRUNCATE')
+                   AND NOT has_table_privilege('public.auth_audit_log', 'DELETE, TRUNCATE')
             """):
                 raise RuntimeError("Unexpected LOCAL authentication permissions")
     finally:
@@ -170,7 +173,10 @@ async def verify_accounts(database):
                    AND has_function_privilege('upmutok_accounts.pending(uuid)', 'EXECUTE')
                    AND has_function_privilege('upmutok_accounts.approve(uuid,uuid,text,text,text)', 'EXECUTE')
                    AND NOT has_any_column_privilege('public.user_account', 'SELECT, INSERT, UPDATE')
-                   AND NOT has_table_privilege('public.user_account', 'DELETE')
+                   AND NOT has_table_privilege('public.user_account', 'DELETE, TRUNCATE')
+                   AND NOT has_any_column_privilege('public.auth_audit_log', 'INSERT, UPDATE')
+                   AND NOT has_table_privilege('public.auth_audit_log', 'DELETE, TRUNCATE')
+                   AND NOT has_schema_privilege('upmutok_auth', 'USAGE')
             """):
                 raise RuntimeError("Unexpected account administration permissions")
     finally:

@@ -17,3 +17,8 @@ location ~ ^/api/v1/auth/(login|logout|me|applications(/status|/[0-9a-f-]+/appro
 location = /login {
     include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
 }
+
+location ~ ^/account-registration/(team|admin(/[0-9a-f-]+/approve)?)$ {
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}

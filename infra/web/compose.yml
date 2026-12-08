@@ -7,6 +7,7 @@ services:
       APP_API_ORIGIN: ${APP_API_ORIGIN:?set the reviewed APP API origin}
       WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:?set the public HTTPS origin}
       WEB_DEMO_ENABLED: "false"
+      FORWARDED_ALLOW_IPS: ${WEB_FORWARDED_ALLOW_IPS:-127.0.0.1}
       WEB_LOCAL_LOGIN_ENABLED: ${WEB_LOCAL_LOGIN_ENABLED:-false}
     read_only: true
     cap_drop:
