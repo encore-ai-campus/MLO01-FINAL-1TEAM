@@ -39,7 +39,7 @@ def combined_version(rows) -> str:
 
     전체 쉼표 연결 문자열이 32자 이하면 그대로 반환하고, 32자를 넘으면
     '+<생략수>,<뒤쪽판들>#<전체정렬문자열 SHA-256 앞8자리>' 꼴로 줄여 32자 안에서
-    최신 판과 전체 판 조합의 변경 여부를 모두 추적할 수 있게 유지한다.
+    글자 순 뒤쪽 판과 전체 판 조합의 변경 여부를 모두 추적할 수 있게 유지한다.
     """
     versions = sorted({r["dict_version"] for r in rows})
     if not versions:
