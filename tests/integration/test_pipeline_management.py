@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import httpx
 import pytest
+from integration_common import apply_increment
 from openapi_check import check
 from test_api_rate_limits import FIN, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
@@ -25,8 +26,6 @@ from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.version_header import split_header
 
 PURGE_SQL = Path(__file__).parents[2] / "infra/database/tests/v23-local-archive-purge.sql"
-PIN_SQL = PURGE_SQL.parents[1] / "migrations/20261205_02_document_archive_pin.sql"
-REVIEW_SQL = PURGE_SQL.parents[1] / "migrations/20261205_03_local_review_flag_grants.sql"
 PURGE = "SELECT fn_local_purge_archived_chunks($1)"
 DOC = "IT-FIN-975"
 GRANTS = """
@@ -55,8 +54,8 @@ async def buckets(s3, raw):
 
 async def prepare(owner):
     await owner.execute(GRANTS)
-    await owner.execute(PIN_SQL.read_text())
-    await owner.execute(REVIEW_SQL.read_text())
+    await apply_increment(owner, "20261205_02_document_archive_pin")
+    await apply_increment(owner, "20261205_03_local_review_flag_grants")
     await owner.execute(PURGE_SQL.read_text())
 
 

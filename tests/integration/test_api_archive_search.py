@@ -22,6 +22,7 @@ from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import tokenize_ko, tsv_source
 from rag_shared.version_header import split_header
+from integration_accounts import LOGIN
 from requester import headers, install
 
 PATH = "/api/v1/search/archive"
@@ -32,9 +33,9 @@ BOUNDARY_CASES = (
     ("AX-BOUNDARY-LATIN", "abcdefg", "xbcdefgh", "abcde"),
     ("AX-BOUNDARY-KOREAN", "가나다라마바사", "아나다라마바사홍", "가나다라마"),
 )
-FIN = headers("fin@company.com")
-HR = headers("hr@company.com")
-ADMIN = headers("admin@company.com")
+FIN = headers(LOGIN["fin"])
+HR = headers(LOGIN["hr"])
+ADMIN = headers(LOGIN["admin"])
 VECTOR = str([1.0] + [0.0] * 1023)
 
 

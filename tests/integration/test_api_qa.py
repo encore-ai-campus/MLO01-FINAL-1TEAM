@@ -98,7 +98,7 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
         rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_log"
                                 " WHERE action = 'acl_denied' ORDER BY created_at")
         assert len(rows) == before + 1 and rows[-1]["actor_user_id"] == uid and rows[-1]["target_user_id"] is None
-        role = await conn.fetchval("SELECT lower(role) FROM user_account WHERE login_id = 'fin@company.com'")
+        role = await conn.fetchval(f"SELECT lower(role) FROM user_account WHERE login_id = '{LOGIN['fin']}'")
         assert json.loads(rows[-1]["d"]) == {"doc_id": "T-HR", "trace_id": body["trace_id"], "actor_role": role,  # 원문 보기 거부와 같은 모양
                                              "reason": "dept_forbidden", "via": "qa_doc_ids"}
         assert rows[-1]["ip_address"] == "127.0.0.1"

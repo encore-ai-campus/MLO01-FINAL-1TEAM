@@ -68,6 +68,12 @@ MIGRATIONS = Path(__file__).parents[2] / "infra" / "database" / "migrations"
 # 우리 증분(이름 → 그 증분이 만드는 객체가 있는지). 받은 기준 DB(RAG_INIT_SQL)에 이미 들어 있으면 다시 넣지 않고 그 DB 를 따라감
 INCREMENTS = {
     "20261203_01_api_rate_limits": "SELECT to_regnamespace('api_rate') IS NOT NULL",
+    "20261205_01_ingest_reservation_recovery": "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass("
+                                               "'public.pipeline_job') AND attname = 'reservation_intake_id' AND NOT attisdropped)",
+    "20261205_02_document_archive_pin": "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass("
+                                        "'public.document_version') AND attname = 'chunk_archive_version_id' AND NOT attisdropped)",
+    "20261205_03_local_review_flag_grants": "SELECT has_column_privilege('rag_pipeline', 'public.review_task', 'target_dept_owner', 'INSERT')"
+                                            " AND has_column_privilege('rag_pipeline', 'public.review_task', 'status', 'SELECT')",
 }
 
 
