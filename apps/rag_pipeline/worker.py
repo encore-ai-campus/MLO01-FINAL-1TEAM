@@ -385,6 +385,8 @@ class Worker:
         async with conn.transaction():
             await lock_dictionary(conn)
             doc, target = await self._restore_state(conn, job, request, lock=True)
+            if hook := self.hooks.get("in_restore_lock"):
+                await hook(conn, job, target)
             in_history = await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
             )

@@ -173,7 +173,50 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
     """P1-2 경합 3종: (1) 정리 함수와 경합, (2) S3 경로 중 소급 유입, (3) 보관 고정 셋 채워짐."""
     async def go(s3, raw):
         bucket = await buckets(s3, raw)
-        # (1) 되살리기/되돌리기 도중 정리 함수가 대상 판을 지워도 청크 0개 현행 판이 생기지 않는다.
+        # (1) 되살리기/되돌리기와 정리 함수가 실제로 document FOR UPDATE 에서 엇갈려 대기하는 양방향 경합(P3-2).
+        async def wait_pg_lock(owner_conn, waiter_pid, other_task):
+            async with asyncio.timeout(3):
+                while not await owner_conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND NOT granted)",
+                    waiter_pid,
+                ):
+                    if other_task.done():
+                        pytest.fail("lock contention did not occur in pg_locks")
+                    await asyncio.sleep(0.02)
+
+        # (1-a) 복원이 먼저 문서 행 잠금을 잡으면 정리 함수가 pg_locks 에서 기다린 뒤 승격된 현행 판을 건드리지 못한다.
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, \
+                   role_pool(db, "rag_app") as app, role_pool(db, "rag_batch") as batch:
+            owner = db.owner
+            await prepare(owner)
+            task, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
+            low = rows["v1.0"]["version_id"]
+            await shift_to_middle(owner, rows)
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def hold_restore_lock(conn, job, target):
+                entered.set()
+                await release.wait()
+
+            task.hooks["in_restore_lock"] = hold_restore_lock
+            jid = await enqueue(owner, app, low, "rollback")
+            async with batch.acquire() as cleaner:
+                restoring = asyncio.create_task(one(task, pool))
+                purging = None
+                try:
+                    await asyncio.wait_for(entered.wait(), 3)
+                    purging = asyncio.create_task(cleaner.fetchval(PURGE, DOC))
+                    await wait_pg_lock(owner, cleaner.get_server_pid(), purging)
+                    assert not purging.done()
+                finally:
+                    release.set()
+                await restoring
+                assert await purging == 0
+            assert tuple((await outcome(owner, jid)).values()) == ("done", None, low)
+            assert await current_chunks(owner, low) == originals[low]
+            assert not await history_chunks(owner, low)
+
+        # (1-b) 정리 함수가 먼저 문서 행 잠금을 쥐고 지우면 복원이 pg_locks 에서 기다린 뒤 S3 경로로 안전하게 복원한다.
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, \
                    role_pool(db, "rag_app") as app, role_pool(db, "rag_batch") as batch:
             owner = db.owner
@@ -182,9 +225,13 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
             low = rows["v1.0"]["version_id"]
             await shift_to_middle(owner, rows)
             jid = await enqueue(owner, app, low, "rollback")
-            # 정리 함수가 먼저 v1.0 을 지우고 곧바로 워커가 돌면 S3 경로로 안전하게 복원(청크 0개 현행 없음).
-            assert await batch.fetchval(PURGE, DOC) == len(originals[low])
-            await one(task, pool)
+            async with batch.acquire() as cleaner, pool.acquire() as worker_conn:
+                async with cleaner.transaction():
+                    assert await cleaner.fetchval(PURGE, DOC) == len(originals[low])
+                    restoring = asyncio.create_task(task.run_once(worker_conn))
+                    await wait_pg_lock(owner, worker_conn.get_server_pid(), restoring)
+                    assert not restoring.done()
+                assert await restoring
             assert tuple((await outcome(owner, jid)).values()) == ("done", None, low)
             assert await current_chunks(owner, low) == originals[low]
             assert not await history_chunks(owner, low)
@@ -558,6 +605,85 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             assert (second.demoted, second.backfilled_archive, second.backfilled_raw, second.skipped, second.failed) == (0, 0, 0, 4, 0)
             assert len(embedder.calls) == embed_after_first
             assert await owner.fetchval("SELECT count(*) FROM chunk_history") == total_hist_before
+
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))
+
+
+def test_chunk_history_migrate_reports_state_changed_skip(tokenizer):
+    """P3-4: 소급 임베딩 중 대상 판 상태(원문)가 바뀌면 커밋을 건너뛰고 state_changed 로 집계한다."""
+    async def go(s3, raw):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
+            owner = db.owner
+            await prepare(owner)
+            await owner.execute("""
+                INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)
+                VALUES ('MIG-RACE', '경합 문서', 'official_policy', 1, 'base', 'FIN', ARRAY['ALL_EMP']::text[], 'C')
+            """)
+            hdr = render_header({
+                "doc_id": "MIG-RACE", "title": "경합 문서", "doc_type": "official_policy",
+                "source_tier": 1, "knowledge_pack": "base", "dept_owner": "FIN",
+                "allowed_depts": ["ALL_EMP"], "security_level": "C", "effective_from": "2024-01-01",
+            })
+            cur = await owner.fetchval("""
+                INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)
+                VALUES ('MIG-RACE', 'v1.1', $1, repeat('a', 64), 'active') RETURNING version_id
+            """, hdr + "## 제1조\n현행\n")
+            await owner.execute("UPDATE document SET current_version_id=$1 WHERE doc_id='MIG-RACE'", cur)
+            old = await owner.fetchval("""
+                INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)
+                VALUES ('MIG-RACE', 'v1.0', $1, repeat('b', 64), 'archived') RETURNING version_id
+            """, hdr + "## 제1조\n소급 대상 본문\n")
+
+            loop = asyncio.get_running_loop()
+            base_embedder = CountingEmbedder()
+
+            class MutatingEmbedder:
+                def embed_passages(self, texts):
+                    fut = asyncio.run_coroutine_threadsafe(
+                        owner.execute(
+                            "UPDATE document_version SET raw_markdown=$2 WHERE version_id=$1",
+                            old, hdr + "## 제1조\n임베딩 도중 가림된 본문\n",
+                        ),
+                        loop,
+                    )
+                    fut.result(timeout=3)
+                    return base_embedder.embed_passages(texts)
+
+            async with pool.acquire() as conn:
+                report = await chunk_history_migrate.migrate_chunk_history(
+                    conn, embedder=MutatingEmbedder(), tok=tokenizer, dry_run=False,
+                )
+            assert (report.demoted, report.backfilled_archive, report.backfilled_raw, report.skipped, report.failed) == (0, 0, 0, 1, 0)
+            assert report.skip_details == [{
+                "doc_id": "MIG-RACE", "version_id": str(old), "doc_version": "v1.0", "reason": "state_changed",
+            }]
+            assert not await history_chunks(owner, old, doc_id="MIG-RACE")
+
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))
+
+
+def test_restore_pg_path_rejects_missing_header_like_s3_path(tokenizer):
+    """P3-6: PG 승격 경로에서도 머리말이 없거나 깨진 판은 S3 경로와 동일하게 DATA:ARCHIVE_INVALID 로 실패한다."""
+    async def go(s3, raw):
+        bucket = await buckets(s3, raw)
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
+            owner = db.owner
+            await prepare(owner)
+            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            for idx, start in enumerate(("2024-01-01", "2025-01-01")):
+                j = await upload(pool, s3, raw, doc(DOC, title="머리말 검증", start=start, body=f"## 제1조\n본문 {idx}\n"))
+                await one(task, pool)
+                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+            rows = await versions(owner)
+            v10 = rows["v1.0"]["version_id"]
+            await owner.execute("UPDATE document_version SET raw_markdown='머리말 없는 옛 본문' WHERE version_id=$1", v10)
+            jid = await enqueue(owner, app, v10, "rollback")
+            await one(task, pool)
+            res = await outcome(owner, jid)
+            assert (res["outcome"], res["result_code"], res["version_id"]) == ("failed", "DATA:ARCHIVE_INVALID", None)
+            assert await history_chunks(owner, v10) and not await current_chunks(owner, v10)
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
