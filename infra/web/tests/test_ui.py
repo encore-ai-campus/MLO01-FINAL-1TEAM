@@ -30,9 +30,9 @@ class UiTests(unittest.TestCase):
     def test_pages_assets_demo_and_readiness(self):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
-            self.assertIn('hx-post="https://testserver/ui/search"', home.text)
-            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
-            self.assertIn("인사팀", home.text)
+            self.assertIn('hx-post="https://testserver/ui/guest/search"', home.text)
+            self.assertNotIn("desk-ask-panel", home.text)
+            self.assertIn("업무톡 도움말", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
             demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
@@ -46,6 +46,27 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
             self.assertEqual(client.get("/ui/demo").status_code, 404)
             self.assertNotIn("화면 시연", client.get("/ui").text)
+
+    def test_guest_search_drops_credentials_and_stays_public_on_pagination(self):
+        forwarded = []
+
+        def handle(request):
+            self.assertEqual(request.url.path, "/api/v1/search/documents")
+            forwarded.append((request.headers.get("Cookie"), request.headers.get("Authorization")))
+            return httpx.Response(200, json={
+                "total": 1, "status": {}, "documents": [], "reference_templates": [],
+                "reference_cases": [], "term_cards": [], "notices": [], "next_cursor": "fixture-cursor",
+            })
+
+        session = f"{SESSION_COOKIE}=fixture-session"
+        headers = {**HX, "Cookie": session, "Authorization": "Bearer fixture"}
+        with self.open_ui(handle) as client:
+            public = client.post("/ui/guest/search", data={"query": "프로젝트"}, headers=headers)
+            normal = client.post("/ui/search", data={"query": "프로젝트"}, headers=headers)
+        self.assertEqual((public.status_code, normal.status_code), (200, 200))
+        self.assertIn('hx-post="https://testserver/ui/guest/search"', public.text)
+        self.assertIn('hx-post="https://testserver/ui/search"', normal.text)
+        self.assertEqual(forwarded, [(None, None), (session, "Bearer fixture")])
 
     def test_local_login_page_is_rendered_only_by_enabled_web(self):
         handle = lambda request: httpx.Response(200, json=CONTEXT)
@@ -389,7 +410,7 @@ class UiTests(unittest.TestCase):
 
 
 
-    def test_hr_manager_sees_both_account_actions_and_only_hr_assignment(self):
+    def test_hr_manager_reviews_applications_and_assigns_departments(self):
         approval = "/account-registration/admin"
         user_id = "00000000-0000-0000-0000-000000000021"
         seen = []
@@ -406,7 +427,7 @@ class UiTests(unittest.TestCase):
                     {"name": "HR applicant", "login_id": "hr-fixture", "requested_dept_code": "HR",
                      "user_id": user_id},
                 ]})
-            self.assertEqual(path, f"/api/v1/auth/applications/{user_id}/approve")
+            self.assertIn(path, (f"/api/v1/auth/applications/{user_id}/approve", f"/api/v1/auth/applications/{user_id}/review"))
             seen.append(json.loads(request.content))
             return httpx.Response(200, json={"status": "password_setup_pending"})
 
@@ -417,14 +438,25 @@ class UiTests(unittest.TestCase):
             self.assertIn("/account-registration/team", home.text)
             page = client.get(approval, headers=headers)
             self.assertIn("HR applicant", page.text)
-            self.assertIn('type="hidden" name="dept_code" value="HR"', page.text)
-            self.assertNotIn('<select name="dept_code"', page.text)
+            self.assertIn('<select name="dept_code"', page.text)
+            self.assertIn("보완 요청", page.text)
+            self.assertIn("거절", page.text)
             self.assertNotIn('<option value="admin">', page.text)
             self.assertNotIn('<option value="dept_manager">', page.text)
             response = client.post(f"{approval}/{user_id}/approve", headers=headers,
                                    data={"dept_code": "HR", "role": "employee"}, follow_redirects=False)
             self.assertEqual(response.status_code, 303)
-        self.assertEqual(seen, [{"dept_code": "HR", "role": "employee"}])
+            reviewed = client.post(f"{approval}/{user_id}/review", headers=headers,
+                                   data={"decision": "request_revision", "reason": "부서 정보 확인"},
+                                   follow_redirects=False)
+            self.assertEqual((reviewed.status_code, reviewed.headers["Location"]), (303, approval))
+            assigned = client.post(f"{approval}/{user_id}/approve", headers=headers,
+                                   data={"dept_code": "IT", "role": "new_hire"}, follow_redirects=False)
+            self.assertEqual(assigned.headers["Location"], approval + "?result=approved")
+            self.assertIn("가입을 승인했습니다", client.get(assigned.headers["Location"], headers=headers).text)
+        self.assertEqual(seen, [{"dept_code": "HR", "role": "employee"},
+                                {"decision": "request_revision", "reason": "부서 정보 확인"},
+                                {"dept_code": "IT", "role": "new_hire"}])
 
 
 if __name__ == "__main__":

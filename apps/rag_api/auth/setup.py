@@ -106,7 +106,7 @@ async def lifespan(app: FastAPI):
                 SELECT to_regprocedure('upmutok_accounts.register(uuid,text,text,text)') IS NOT NULL
                    AND to_regprocedure('upmutok_accounts.setup_token(bytea,text)') IS NOT NULL
                    AND to_regprocedure('upmutok_accounts.setup_limit(inet)') IS NOT NULL
-                   AND to_regprocedure('upmutok_accounts.approval_actor_role(uuid)') IS NOT NULL
+                   AND to_regprocedure('upmutok_accounts.review_application(uuid,uuid,text,text,text)') IS NOT NULL
             """):
                 raise RuntimeError("Apply the reviewed LOCAL account operations DB migrations before enabling account writes")
             app.state.account_pool = account_pool

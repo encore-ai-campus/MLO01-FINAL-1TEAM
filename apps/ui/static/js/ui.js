@@ -92,3 +92,18 @@ if (qaForm) {
     questionInput.focus();
   });
 }
+
+const compactMenu = document.querySelector(".erp-nav-menu");
+if (compactMenu) {
+  document.addEventListener("click", event => {
+    if (!compactMenu.contains(event.target) || event.target.closest(".erp-nav-popover a")) {
+      compactMenu.open = false;
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && compactMenu.open) {
+      compactMenu.open = false;
+      compactMenu.querySelector("summary").focus();
+    }
+  });
+}

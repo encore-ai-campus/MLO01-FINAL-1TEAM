@@ -1,0 +1,31 @@
+<section class="card erp-help" aria-labelledby="public-heading">
+  <header class="erp-page-header">
+    <h1 id="public-heading">업무톡 도움말</h1>
+  </header>
+  <form class="erp-guest-search" method="post" action="{{ request.url_for('ui-guest-search') }}"
+        hx-post="{{ request.url_for('ui-guest-search') }}" hx-target="#ui-result"
+        hx-sync="#ui-result:replace" hx-disabled-elt="find button" role="search" aria-label="공개 도움말 검색">
+    <input class="field" type="search" name="query" aria-label="공개 도움말 검색어"
+           placeholder="프로젝트, QA, 계정 등 검색" maxlength="200" value="{{ query|default('') }}" required>
+    <button class="btn btn-primary" type="submit">검색</button>
+  </form>
+  <h2>주제별 도움말</h2>
+  <div class="erp-guest-topics">
+    {% for title, description, icon in [
+      ("프로젝트", "업무톡 소개와 서비스 범위", "P"),
+      ("QA", "오류 문의와 제보 방법", "QA"),
+      ("계정·로그인", "사내 계정과 로그인 문제", "ID"),
+      ("입사 안내", "첫 출근 준비물", "OJT")
+    ] %}
+      <form method="post" action="{{ request.url_for('ui-guest-search') }}"
+            hx-post="{{ request.url_for('ui-guest-search') }}" hx-target="#ui-result"
+            hx-sync="#ui-result:replace" hx-disabled-elt="find button">
+        <input type="hidden" name="query" value="{{ title }}">
+        <button class="erp-topic" type="submit">
+          <span class="erp-topic-icon" aria-hidden="true">{{ icon }}</span>
+          <span><strong>{{ title }}</strong><small>{{ description }}</small></span>
+        </button>
+      </form>
+    {% endfor %}
+  </div>
+</section>

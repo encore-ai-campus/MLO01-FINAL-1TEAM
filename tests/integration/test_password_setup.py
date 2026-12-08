@@ -4,7 +4,7 @@ import json
 import os
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
@@ -37,7 +37,8 @@ async def exercise(dsn):
             asyncpg.create_pool(user="rag_auth", **settings) as auth,
         ):
             async def command(function, *args):
-                return json.loads(await ops.fetchval(function, *args))
+                result = await ops.fetchval(function, *args)
+                return json.loads(result) if result is not None else None
 
             suffix = uuid4().hex[:10]
             dept, other = f"one{suffix}", f"two{suffix}"
@@ -76,21 +77,46 @@ async def exercise(dsn):
             approval = "SELECT upmutok_accounts.approve($1,$2,$3,$4,$5)"
             assert str(target) in {row["user_id"] for row in await command(queue, admin)}
             hr_queue = await command(queue, hr)
-            assert str(hr_target) in {row["user_id"] for row in hr_queue}
-            assert all(row["requested_dept_code"] == "HR" for row in hr_queue)
+            assert {str(hr_target), str(target)} <= {row["user_id"] for row in hr_queue}
             with pytest.raises(asyncpg.InsufficientPrivilegeError):
                 await command(queue, outsider)
-            for actor, applicant, department in (
-                (hr, target, "HR"), (hr, hr_target, dept), (outsider, hr_target, "HR"),
-            ):
-                with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                    await command(approval, actor, applicant, department, "employee", address)
-            with pytest.raises(asyncpg.InvalidParameterValueError):
-                await command(approval, hr, hr_target, "HR", "admin", address)
-            hr_approved = await command(approval, hr, hr_target, "HR", "new_hire", address)
-            assert hr_approved["status"] == "password_setup_pending"
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await command(approval, outsider, hr_target, "HR", "employee", address)
+            assert (await command(approval, hr, hr_target, dept, "admin", address))["status"] == "role_required"
+            assert await owner.fetchval(
+                "SELECT count(*) FROM auth_audit_log WHERE target_user_id=$1 AND action='acl_denied' "
+                "AND detail_json->>'reason'='role_required'", hr_target,
+            ) == 1
+            hr_approved = await command(approval, hr, hr_target, dept, "new_hire", address)
+            assert hr_approved["status"] == "password_setup_pending" and hr_approved["dept_code"] == dept
             assert await owner.fetchval("SELECT approved_by FROM user_account WHERE user_id=$1", hr_target) == hr
             assert str(hr_target) not in {row["user_id"] for row in await command(queue, hr)}
+
+            review = "SELECT upmutok_accounts.review_application($1,$2,$3,$4,$5)"
+            registration = "SELECT upmutok_accounts.register($1,$2,$3,$4)"
+            for action, status, audit in (
+                ("request_revision", "revision_requested", "signup_revision_requested"),
+                ("reject", "rejected", "signup_reject"),
+            ):
+                applicant = await command(registration, manager, f"{action}-{suffix}", "Fixture", address)
+                applicant_id = UUID(applicant["user_id"])
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await command(review, outsider, applicant_id, action, "부서 정보 확인", address)
+                changed = await command(review, hr, applicant_id, action, "부서 정보 확인", address)
+                assert changed["status"] == status
+                assert await command(review, hr, applicant_id, action, "중복 요청", address) is None
+                row = await owner.fetchrow(
+                    "SELECT actor_user_id, detail_json FROM auth_audit_log WHERE target_user_id=$1 AND action=$2",
+                    applicant_id, audit,
+                )
+                assert row["actor_user_id"] == hr and json.loads(row["detail_json"])["reason"] == "부서 정보 확인"
+
+            elevated = await command(registration, manager, f"elevated-{suffix}", "Fixture", address)
+            elevated_id = UUID(elevated["user_id"])
+            await owner.execute("UPDATE user_account SET role='dept_manager' WHERE user_id=$1", elevated_id)
+            assert str(elevated_id) not in {row["user_id"] for row in await command(queue, hr)}
+            assert (await command(review, hr, elevated_id, "reject", "부서 정보 확인", address))["status"] == "role_required"
+
 
             first, second = (digest(token_urlsafe(32)) for _ in range(2))
             setup_token = token_urlsafe(32)

@@ -1,11 +1,9 @@
-{% extends "layout.html" %}
-{% block body %}
-<main class="wrap">
+{% extends "erp.html" %}
+{% set erp_page = "approval" if approval_page else "team" %}
+{% block workspace %}
   <section class="card stack">
-    <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무톡으로 돌아가기</a>
     <h1>{{ "계정 2차 승인" if approval_page else "계정 1차 등록" }}</h1>
     <a class="nav-link" href="/account-registration/password-setup">비밀번호 설정 링크 관리</a>
-    {% if account_name %}<p>{{ account_name }}</p>{% endif %}
     {% if not account_writes_enabled %}
       <p role="status">계정 등록·승인은 최초 자격증명 전달 및 활성화 정책 승인 후 사용할 수 있습니다.</p>
     {% endif %}
@@ -16,14 +14,11 @@
         <button class="btn" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>계정 등록</button>
       </form>
     {% else %}
-      <h2>{{ "HR 가입 승인 대기" if hr_approval else "대기 계정" }}</h2>
+      {% if cross_department_approved %}<p role="status">가입을 승인했습니다. 배정 부서에서 비밀번호 설정 링크를 발급할 수 있습니다.</p>{% endif %}
+      <h2>가입 승인 대기</h2>
       {% for application in applications %}
         <form method="post" action="{{ request.url_for('ui-approve-account', user_id=application.user_id).path }}" class="stack">
           <p>{{ application.name }} &middot; {{ application.login_id }} &middot; {{ application.requested_dept_code }}</p>
-          {% if hr_approval %}
-          <p>배정 부서 · 인사팀</p>
-          <input type="hidden" name="dept_code" value="HR">
-          {% else %}
           <label>배정 부서
             <select name="dept_code" required>
               {% for code, label in departments.items() %}
@@ -31,14 +26,19 @@
               {% endfor %}
             </select>
           </label>
-          {% endif %}
           <label>역할 <select name="role"><option value="employee">직원</option><option value="new_hire">신입</option></select></label>
           <button class="btn" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>승인</button>
+        </form>
+        <form method="post" action="{{ request.url_for('ui-review-account', user_id=application.user_id).path }}" class="stack">
+          <label>처리 사유 <input name="reason" required maxlength="200"></label>
+          <div class="row">
+            <button class="btn" name="decision" value="request_revision" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>보완 요청</button>
+            <button class="btn" name="decision" value="reject" type="submit"{% if not account_writes_enabled %} disabled{% endif %}>거절</button>
+          </div>
         </form>
       {% else %}
         <p>승인 대기 중인 계정이 없습니다.</p>
       {% endfor %}
     {% endif %}
   </section>
-</main>
 {% endblock %}

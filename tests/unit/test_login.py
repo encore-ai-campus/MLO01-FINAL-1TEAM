@@ -249,7 +249,7 @@ def test_hr_primary_department_gates_approval(app, monkeypatch):
                     "dept_code": "HR" if token == "primary" else "IT", "extra_depts": ["HR"]}
 
     configured.state.login_service = Session()
-    sql = AsyncMock(side_effect=[[], {"status": "password_setup_pending"}])
+    sql = AsyncMock(side_effect=[[], {"status": "password_setup_pending"}, {"status": "role_required"}, {"status": "rejected"}])
     monkeypatch.setattr(account_operations, "execute", sql)
     path = "/api/v1/auth/applications"
     approval = f"{path}/{UUID(int=2)}/approve"
@@ -259,4 +259,10 @@ def test_hr_primary_department_gates_approval(app, monkeypatch):
         assert request(configured, "GET", "/api/v1/auth/me", headers=headers).json()["can_approve_applications"] is allowed
         assert request(configured, "GET", path, headers=headers).status_code == (200 if allowed else 403)
         assert request(configured, "POST", approval, headers=headers, json=form).status_code == (200 if allowed else 403)
-    assert sql.await_count == 2
+    headers = {"Origin": ORIGIN, "Cookie": f"{COOKIE}=primary"}
+    forbidden = request(configured, "POST", approval, headers=headers, json={**form, "role": "admin"})
+    assert forbidden.status_code == 403 and forbidden.json()["error"]["code"] == "ROLE_REQUIRED"
+    reviewed = request(configured, "POST", f"{path}/{UUID(int=2)}/review", headers=headers,
+                       json={"decision": "reject", "reason": "소속 확인"})
+    assert reviewed.status_code == 200 and reviewed.json()["status"] == "rejected"
+    assert sql.await_count == 4

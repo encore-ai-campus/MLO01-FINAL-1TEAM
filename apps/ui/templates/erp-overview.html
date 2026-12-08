@@ -1,0 +1,46 @@
+{% extends "erp.html" %}
+{% set erp_page = "console" %}
+{% block workspace %}
+<header class="erp-page-header">
+  <h1>현황</h1>
+  <p>{{ departments.get(account_dept, '') }} · {{ role_labels.get(role, '직원') }}</p>
+</header>
+<div class="erp-metrics" aria-label="관리 업무 바로가기">
+  {% if account.account_management_available is sameas true %}
+    {% if role == 'DEPT_MANAGER' %}
+      <a class="erp-metric" href="{{ request.url_for('ui-team-registration') }}"><span>1차 등록</span><strong>팀원 가입 등록</strong></a>
+    {% endif %}
+    {% if account.can_approve_applications is sameas true %}
+      <a class="erp-metric" href="{{ request.url_for('ui-admin-approval') }}"><span>2차 승인 대기</span><strong>{{ pending_count }}건</strong></a>
+    {% endif %}
+    <a class="erp-metric" href="{{ request.url_for('ui-setup-links') }}"><span>계정 활성화</span><strong>비밀번호 설정 링크</strong></a>
+  {% endif %}
+  <a class="erp-metric" href="{{ request.url_for('ui-home') }}"><span>업무 찾기</span><strong>문서 검색 · AI 질문</strong></a>
+</div>
+  {% if ingestion_enabled %}
+    <section class="card stack" id="document-ingestion" aria-labelledby="upload-heading">
+      <h2 id="upload-heading">문서 적재</h2>
+      <form class="form" id="ingestion-upload" method="post" enctype="multipart/form-data">
+        <label>업로드 유형
+          <select name="mode"><option value="new">새 문서</option><option value="new_version">새 버전</option></select>
+        </label>
+        <label id="ingestion-doc-id" hidden>기존 문서 ID <input name="doc_id" maxlength="64" disabled></label>
+        <label>파일 <input type="file" name="file" accept=".md" required></label>
+        <small>필수 머리말이 포함된 UTF-8 Markdown(.md) 파일을 올려 주세요.</small>
+        <label>업로드 사유 <input name="reason" maxlength="200"></label>
+        <div class="row">
+          <button class="btn btn-primary" type="submit">문서 올리기</button>
+          <button class="btn" type="button" id="refresh-upload" hidden>상태 다시 확인</button>
+        </div>
+      </form>
+      <div role="status" aria-live="polite">
+        <span class="badge" id="ingestion-badge" hidden></span>
+        <p id="ingestion-detail"></p>
+      </div>
+    </section>
+  {% endif %}
+<div class="ui-result" id="ui-result" aria-live="polite"></div>
+{% endblock %}
+{% block page_scripts %}
+{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js') }}"></script>{% endif %}
+{% endblock %}
