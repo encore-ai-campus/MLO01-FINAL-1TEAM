@@ -33,7 +33,51 @@ test "$(psql_fixture -c "SELECT has_function_privilege('rag_app','public.fn_pars
 test "$(psql_fixture -c "SELECT has_function_privilege('rag_pipeline','public.fn_parse_doc_version_key(text)','EXECUTE') AND has_function_privilege('rag_pipeline','public.tsv_to_text(tsvector)','EXECUTE') AND has_function_privilege('rag_pipeline','public.fn_redact_offboarded_version(uuid,text,varchar,text)','EXECUTE') AND has_function_privilege('rag_pipeline','public.fn_redact_offboarded_chunk(varchar,text,tsvector,public.halfvec)','EXECUTE') AND NOT has_function_privilege('rag_pipeline','public.fn_purge_doc_chunks(varchar)','EXECUTE') AND NOT has_function_privilege('rag_pipeline','public.fn_ensure_next_quarter_partitions()','EXECUTE') AND NOT has_function_privilege('rag_pipeline','public.fn_detach_archived_partition(text,text)','EXECUTE')")" = t
 test "$(psql_fixture -c "SELECT has_function_privilege('rag_batch','public.fn_parse_doc_version_key(text)','EXECUTE') AND has_function_privilege('rag_batch','public.tsv_to_text(tsvector)','EXECUTE') AND has_function_privilege('rag_batch','public.fn_purge_doc_chunks(varchar)','EXECUTE') AND has_function_privilege('rag_batch','public.fn_ensure_next_quarter_partitions()','EXECUTE') AND has_function_privilege('rag_batch','public.fn_detach_archived_partition(text,text)','EXECUTE') AND NOT has_function_privilege('rag_batch','public.fn_redact_offboarded_version(uuid,text,varchar,text)','EXECUTE') AND NOT has_function_privilege('rag_batch','public.fn_redact_offboarded_chunk(varchar,text,tsvector,public.halfvec)','EXECUTE')")" = t
 
-# 5. Migration history and prior fixture data preservation.
+# 5. fn_purge_doc_chunks preserves pii_purged_at archived versions beyond retention while purging non-purged ones (rolled back).
+psql_fixture <<'SQL'
+BEGIN;
+INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+VALUES ('purge-pii-fixture', 'purge pii fixture', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP']);
+
+INSERT INTO public.document_version (
+    version_id, doc_id, doc_version, raw_markdown, content_hash, version_status,
+    created_at, chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, pii_purged_at
+)
+VALUES
+    ('00000000-0000-4000-8000-000000000051', 'purge-pii-fixture', 'v1', 'v1', 'h1', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v1.json', 'av1', repeat('a', 64), NULL),
+    ('00000000-0000-4000-8000-000000000052', 'purge-pii-fixture', 'v2', 'v2', 'h2', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v2.json', 'av2', repeat('b', 64), NOW() - INTERVAL '1 day'),
+    ('00000000-0000-4000-8000-000000000053', 'purge-pii-fixture', 'v3', 'v3', 'h3', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v3.json', 'av3', repeat('c', 64), NULL),
+    ('00000000-0000-4000-8000-000000000054', 'purge-pii-fixture', 'v4', 'v4', 'h4', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v4.json', 'av4', repeat('d', 64), NULL),
+    ('00000000-0000-4000-8000-000000000055', 'purge-pii-fixture', 'v5', 'v5', 'h5', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v5.json', 'av5', repeat('e', 64), NULL),
+    ('00000000-0000-4000-8000-000000000056', 'purge-pii-fixture', 'v6', 'v6', 'h6', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v6.json', 'av6', repeat('f', 64), NULL),
+    ('00000000-0000-4000-8000-000000000057', 'purge-pii-fixture', 'v7', 'v7', 'h7', 'archived', NOW() - INTERVAL '4 years', 's3://archive/v7.json', 'av7', repeat('0', 64), NULL);
+
+INSERT INTO public.chunk_history (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)
+VALUES
+    ('purge-pii-v1-c0', 'purge-pii-fixture', '00000000-0000-4000-8000-000000000051', 0, 's1', 'archived purgeable', to_tsvector('simple', 'archived purgeable'), ('[' || repeat('0,', 1023) || '0]')::public.halfvec(1024)),
+    ('purge-pii-v2-c0', 'purge-pii-fixture', '00000000-0000-4000-8000-000000000052', 0, 's1', 'offboarded redacted', to_tsvector('simple', 'offboarded redacted'), ('[' || repeat('0,', 1023) || '0]')::public.halfvec(1024));
+
+SET LOCAL ROLE rag_batch;
+DO $purge_check$
+DECLARE
+    deleted_cnt int;
+BEGIN
+    deleted_cnt := public.fn_purge_doc_chunks('purge-pii-fixture');
+    IF deleted_cnt <> 1 THEN
+        RAISE EXCEPTION 'expected fn_purge_doc_chunks to delete 1 row, got %', deleted_cnt;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.chunk_history WHERE chunk_id = 'purge-pii-v1-c0') THEN
+        RAISE EXCEPTION 'non-pii-purged archived version beyond retention was not purged';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.chunk_history WHERE chunk_id = 'purge-pii-v2-c0') THEN
+        RAISE EXCEPTION 'pii_purged_at archived version was wrongly purged';
+    END IF;
+END;
+$purge_check$;
+ROLLBACK;
+SQL
+
+# 6. Migration history and prior fixture data preservation.
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00' FROM db_release.migration_history WHERE result='success'")" = t
 test "$(psql_fixture -c "SELECT count(*) FROM public.document WHERE doc_id='fixture-doc'")" = 1
 test "$(psql_fixture -c "SELECT count(*) FROM public.document_version WHERE version_id='00000000-0000-4000-8000-000000000024'")" = 1
