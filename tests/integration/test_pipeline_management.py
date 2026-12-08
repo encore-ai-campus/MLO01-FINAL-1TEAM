@@ -367,9 +367,9 @@ def test_purge_waits_for_pointer_and_offboarding_row_locks(tokenizer):
                     assert await redactor.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", low, "[fixture redacted]", "0"*64)
                     cleaning = asyncio.create_task(cleaner.fetchval(PURGE, DOC))
                     await waiting_for_lock(owner, cleaner)
-                # v2.4 fn_purge_doc_chunks 는 pii_purged_at 을 보지 않아(계획 7절 후속 요청 후보) 고정된 가림 판도 삭제한다.
-                assert await cleaning == len(originals[low])
-                assert await history_chunks(owner, low) == []
+                # v2.4 fn_purge_doc_chunks 는 퇴사자 폐기(pii_purged_at) 판을 보관 JSON 삭제 뒤에도 chunk_history 에 보존한다.
+                assert await cleaning == 0
+                assert await history_chunks(owner, low) == originals[low]
             await shift_to_middle(owner, rows)
             restore = await enqueue(owner, app, low, "rollback")
             await one(task, pool)
