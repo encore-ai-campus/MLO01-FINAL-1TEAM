@@ -9,26 +9,21 @@ DO $gate$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public' AND c.relname = 'law_chunk'
+        WHERE c.oid = pg_catalog.to_regclass('public.law_chunk')
           AND c.relowner = 'rag_db_migrator'::regrole
     ) THEN
         RAISE EXCEPTION 'Migration role rag_db_migrator must own public.law_chunk before applying v2.4';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public' AND p.proname = 'update_updated_at_column'
-          AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+        WHERE p.oid = pg_catalog.to_regprocedure('public.update_updated_at_column()')
           AND p.proowner = 'rag_db_migrator'::regrole
     ) THEN
         RAISE EXCEPTION 'Migration role rag_db_migrator must own public.update_updated_at_column() before applying v2.4';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public' AND p.proname = 'tsv_to_text'
-          AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'tsvector'
+        WHERE p.oid = pg_catalog.to_regprocedure('public.tsv_to_text(tsvector)')
           AND p.proowner = 'rag_db_migrator'::regrole
     ) THEN
         RAISE EXCEPTION 'Migration role rag_db_migrator must own public.tsv_to_text(tsvector) before applying v2.4';
