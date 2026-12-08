@@ -24,23 +24,44 @@ $gate$;
 
 ALTER TABLE public.user_account ADD COLUMN IF NOT EXISTS login_id varchar(64);
 DO $account$
+DECLARE
+    -- The code points stripped by Python str.strip() in LOCAL login.
+    boundary_spaces CONSTANT text := U&'\0009\000A\000B\000C\000D\001C\001D\001E\001F\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000';
+    missing_mapping boolean;
+    normalized_collision boolean;
+    noncanonical_local boolean;
+    invalid_local boolean;
 BEGIN
     IF (SELECT format_type(atttypid,atttypmod) FROM pg_attribute
         WHERE attrelid='public.user_account'::regclass AND attname='login_id' AND NOT attisdropped)
         IS DISTINCT FROM 'character varying(64)' THEN
         RAISE EXCEPTION 'Existing login_id is incompatible with v2.2';
     END IF;
-    IF EXISTS (SELECT FROM public.user_account WHERE login_id IS NULL OR btrim(login_id) = '') THEN
+    WITH ids AS (
+        SELECT login_id COLLATE "C" AS original, auth_provider = 'local' AS is_local,
+               btrim(login_id, boundary_spaces) AS trimmed
+        FROM public.user_account
+    ), normalized AS (
+        SELECT *, CASE WHEN is_local THEN lower(trimmed COLLATE pg_catalog."und-x-icu") COLLATE "C"
+                      ELSE original END AS canonical
+        FROM ids
+    )
+    SELECT EXISTS (SELECT FROM normalized WHERE trimmed IS NULL OR trimmed = ''),
+           EXISTS (SELECT FROM normalized GROUP BY canonical HAVING count(*) > 1),
+           EXISTS (SELECT FROM normalized WHERE is_local AND original <> canonical),
+           EXISTS (SELECT FROM normalized WHERE is_local AND position('@' in original) > 0)
+    INTO missing_mapping, normalized_collision, noncanonical_local, invalid_local;
+    IF missing_mapping THEN
         RAISE EXCEPTION 'Existing accounts require an approved login_id mapping before migration';
     END IF;
-    IF EXISTS (SELECT FROM public.user_account GROUP BY lower(btrim(login_id)) HAVING count(*) > 1) THEN
+    IF normalized_collision THEN
         RAISE EXCEPTION 'Existing login_id values collide after login normalization';
     END IF;
-    IF EXISTS (SELECT FROM public.user_account WHERE login_id <> lower(btrim(login_id))) THEN
+    IF noncanonical_local THEN
         RAISE EXCEPTION 'Existing login_id values require a reviewed mapping to canonical login IDs';
     END IF;
     -- LOCAL HTTP login rejects identifiers containing @. AD identifiers may be UPNs.
-    IF EXISTS (SELECT FROM public.user_account WHERE auth_provider = 'local' AND position('@' in login_id) > 0) THEN
+    IF invalid_local THEN
         RAISE EXCEPTION 'Existing LOCAL login_id values are not accepted by the application';
     END IF;
     IF NOT EXISTS (

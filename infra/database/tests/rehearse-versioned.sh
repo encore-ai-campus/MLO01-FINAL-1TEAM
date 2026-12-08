@@ -91,18 +91,36 @@ SQL
         psql_fixture -d "$db"
     if apply; then echo 'Missing login mapping was accepted'; exit 1; fi
     grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='SECOND' WHERE login_id IS NULL"
+    for blank in "E'\\t\\n'" "U&'\\00A0\\2003\\3000'" "'   '"; do
+        psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=$blank WHERE name='first fixture'"
+        if apply; then echo 'Whitespace-only LOCAL login was accepted'; exit 1; fi
+        grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
+    done
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\0009SECOND\\00A0' WHERE name='first fixture'"
     if apply; then echo 'Normalized login collision was accepted'; exit 1; fi
     grep -El '^ERROR: +Existing login_id values collide' "$state"/backup-*/deploy.log
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='local@example.invalid', status='active' WHERE login_id='SECOND'"
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\000Afirst\\202F' WHERE name='first fixture'"
+    if apply; then echo 'Noncanonical LOCAL login was accepted'; exit 1; fi
+    grep -El '^ERROR: +Existing login_id values require a reviewed mapping' "$state"/backup-*/deploy.log
+    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='local@example.invalid', status='active' WHERE name='first fixture'"
     if apply; then echo 'Email-shaped LOCAL login was accepted'; exit 1; fi
     grep -El '^ERROR: +Existing LOCAL login_id values are not accepted' "$state"/backup-*/deploy.log
     test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
     psql_fixture -d "$db" <<'SQL'
 UPDATE public.user_account SET login_id='first' WHERE login_id='local@example.invalid';
 INSERT INTO public.user_account(user_id,login_id,email,name,auth_provider)
-VALUES ('00000000-0000-4000-8000-000000000023','ad@example.invalid','ad@example.invalid','AD fixture','ad');
+VALUES ('00000000-0000-4000-8000-000000000023','AD.User@Example.Invalid','ad@example.invalid','AD fixture','ad');
+INSERT INTO public.document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash,process_status)
+VALUES ('old-pending','official_policy','fixture','fixture','pending'),
+       ('old-processing','official_policy','fixture','fixture','processing');
 SQL
+    if psql_fixture -d "$db" <infra/database/v23-cutover-readiness.sql; then
+        echo 'Legacy queue cutover readiness accepted outstanding work'
+        exit 1
+    fi
+    # Simulate the old consumer completing both jobs before cutover.
+    psql_fixture -d "$db" -c "UPDATE public.document_ingest_queue SET process_status='processed' WHERE doc_lineage_key IN ('old-pending','old-processing')"
+    psql_fixture -d "$db" <infra/database/v23-cutover-readiness.sql
 fi
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
