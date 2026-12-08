@@ -27,6 +27,7 @@ class Fixture:
         self.active = OLD
         self.switches = []
         self.schema_error = False
+        self.rollback_schema_error = False
         self.api_error = False
         self.interrupted = False
 
@@ -36,7 +37,7 @@ class Fixture:
         return NEW
 
     def preflight(self, target):
-        if self.schema_error:
+        if self.schema_error or (target == OLD and self.rollback_schema_error):
             raise RuntimeError("database contract failed")
 
     def preserve(self):
@@ -119,7 +120,42 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(self.runtime.switches, [])
         self.assertEqual(self.deploy()["failed"], {DIGEST: SHA})
 
+    def test_incompatible_fallback_requires_operator_before_new_attempts(self):
+        self.runtime.api_error = True
+        self.runtime.rollback_schema_error = True
+        with self.assertRaisesRegex(RuntimeError, "database contract failed"):
+            self.deploy()
+        self.assertEqual(self.runtime.switches, [NEW])
+        state = cd.read_state(self.path / "state.json")
+        self.assertTrue(state["recovery_required"])
+        self.assertEqual(state["pending"]["previous"], OLD)
+
+        self.runtime.rollback_schema_error = False
+        with self.assertRaisesRegex(RuntimeError, "requires operator verification"):
+            self.deploy()
+        self.assertEqual(self.runtime.switches, [NEW])
+        state = self.deploy("rollback", None)
+        self.assertNotIn("recovery_required", state)
+        self.assertEqual(self.runtime.switches, [NEW, OLD])
+        self.assertEqual(state["failed"], {DIGEST: SHA})
+
+    def test_incompatible_manual_rollback_keeps_the_active_release(self):
+        self.deploy()
+        self.runtime.rollback_schema_error = True
+        with self.assertRaisesRegex(RuntimeError, "database contract failed"):
+            self.deploy("rollback", None)
+        self.assertEqual(self.runtime.switches, [NEW])
+        self.assertEqual(cd.read_state(self.path / "state.json")["current"], NEW)
+
+    def test_preflight_rejects_changed_local_image_before_running_a_probe(self):
+        runtime = cd.Runtime(self.path)
+        with patch.object(runtime, "image_id", return_value=OLD["image_id"]), patch.object(runtime, "compose") as compose:
+            with self.assertRaisesRegex(RuntimeError, "recorded image ID"):
+                runtime.preflight(NEW)
+            compose.assert_not_called()
+
     def test_concurrent_invocation_does_not_acquire_lock(self):
+
         with cd.locked(self.path / "deploy.lock") as first, cd.locked(self.path / "deploy.lock") as second:
             self.assertTrue(first)
             self.assertFalse(second)

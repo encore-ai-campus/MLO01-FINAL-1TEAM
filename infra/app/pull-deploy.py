@@ -173,6 +173,8 @@ class Runtime:
         return command(cmd + args, env={**self.env, "RAG_IMAGE": target["ref"]}, **kwargs)
 
     def preflight(self, target):
+        if self.image_id(target["ref"]) != target["image_id"]:
+            raise RuntimeError("Local image does not match the recorded image ID")
         self.compose(target, ["config", "--quiet"])
         probe = Path(__file__).with_name("verify_database.py").read_text()
         self.compose(target, ["run", "--rm", "-T", "--no-deps", "--pull", "never",
@@ -219,13 +221,22 @@ class Deployment:
             os.fsync(log.fileno())
         print(event, image.get("sha", image["image_id"]), flush=True)
 
-    def recover(self):
+    def recover(self, *, operator_retry=False):
+        if self.state.get("recovery_required") and not operator_retry:
+            raise RuntimeError("Recovery requires operator verification; deployment remains held")
         pending = self.state["pending"]
-        previous = pending["previous"]
-        self.runtime.activate(previous)
-        self.runtime.verify(previous)
+        previous, target = pending["previous"], pending["target"]
+        try:
+            self.runtime.preflight(previous)
+            self.runtime.activate(previous)
+            self.runtime.verify(previous)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            self.state["recovery_required"] = True
+            self.save()
+            self.audit("recovery-required", target)
+            raise
+        self.state.pop("recovery_required", None)
         self.state["current"] = previous
-        target = pending["target"]
         if target.get("digest"):
             self.state.setdefault("failed", {})[target["digest"]] = target["sha"]
         del self.state["pending"]
@@ -251,7 +262,7 @@ class Deployment:
         if "pending" in self.state:
             if mode == "check":
                 raise RuntimeError("Recovery pending; run the deployment service to recover")
-            self.recover()
+            self.recover(operator_retry=mode == "rollback")
             return
         if mode == "rollback":
             current, previous = self.state.get("current"), self.state.get("previous")
@@ -260,6 +271,7 @@ class Deployment:
             preserved = self.runtime.preserve()
             if current["image_id"] != preserved["image_id"]:
                 raise RuntimeError("Running image differs from deploy state; review manual drift")
+            self.runtime.preflight(previous)
             if current.get("digest"):
                 self.state.setdefault("failed", {})[current["digest"]] = current["sha"]
             self.switch(previous, {**current, **preserved})

@@ -33,9 +33,10 @@ FROM contract
 async def check():
     contract = os.environ.get("RAG_DB_CONTRACT", "v1.12")
     database = os.environ.get("RAG_DB_NAME", "rag_dev")
-    required = os.environ.get("APP_IMAGE_DB_CONTRACT")
+    # Images predating the declared contract used the legacy database.
+    required = os.environ.get("APP_IMAGE_DB_CONTRACT", "v1.12")
     compatible = {"v2.1": {"v2.1"}, "v2.2": {"v2.2", "v2.3"}, "v2.3": {"v2.3"}}
-    if required and contract not in compatible.get(required, {required}):
+    if contract not in compatible.get(required, {required}):
         raise RuntimeError("Image and configured database contract differ")
     if required in {"v2.2", "v2.3"}:
         from rag_api.shared.config import Config
