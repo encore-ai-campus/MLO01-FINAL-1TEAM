@@ -569,8 +569,6 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         where = "머리말 글 값" if pii_block else "업로드 사유"
         raise ApiError(400, "VALIDATION_FAILED", f"{where}에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
                        {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
-    # 접수 원장에는 업로드 파일에서 읽은 키 이름을 남기지 않습니다.
-    warnings = ["WARN:UNKNOWN_KEY:redacted" if code.startswith("WARN:UNKNOWN_KEY:") else code for code in warnings]
     warnings = [*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)]
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
