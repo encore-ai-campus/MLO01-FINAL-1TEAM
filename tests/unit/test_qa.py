@@ -492,29 +492,23 @@ def test_answered_standard_template_header(enough):
     assert [e.doc_id for e in r.evidence] == ["S1", "S2"] and "([S1 제목])" in (r.header or "")
 
 
-def test_header_follows_the_first_cited_documents_type_and_cards_say_which_tier_of_evidence(enough):
-    """공식 사규 없이 인용: 첫 인용 문서가 외부 참고 사례면 그 문구, 표준 양식이면 표준 양식 문구. 사규가 하나라도 있으면 머리말 없음.
-    카드의 doc_type 으로 사규·표준 양식·외부 참고 사례를 가름(source_tier 는 둘 다 2)."""
-    bm = lambda d, n=1: chunk(d, n, tier=2, doc_type="benchmark_reference")  # noqa: E731
-    engine = FakeEngine(result([bm("B0"), chunk("S0", tier=2), chunk("S1", 2, tier=2), bm("B1", 3)]))  # 근거 E1~E4
-    benchmark = "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 외부 참고 사례([B0 제목])를 기준으로 안내합니다."
+def test_header_follows_standard_template_and_cards_say_which_tier_of_evidence(enough):
+    """공식 사규 없이 인용하면 표준 양식 머리말, 사규가 하나라도 있으면 머리말 없음.
+    21·22차 회신: 외부 참고 사례는 QA 후보에서 제외되어 표준 양식 머리말만 씀."""
+    engine = FakeEngine(result([chunk("S0", tier=2), chunk("S1", 2, tier=2)]))  # 근거 E1~E2
     r = ask(engine, llm=FakeLLM(sentences(("답.", [1]))))
-    assert r.header == benchmark and [e.doc_type for e in r.evidence] == ["benchmark_reference"]
-    assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
-    r = ask(engine, llm=FakeLLM(sentences(("답.", [4]), ("또.", [2]))))  # E2(S0)·E4(B1): 근거 순서의 첫 문서가 표준 양식
     assert r.header == RULES.standard_template_header.format(title="S0 제목")
-    assert [e.doc_type for e in r.evidence] == ["standard_template", "benchmark_reference"]
-    r = ask(engine, llm=FakeLLM(sentences(("답.", [1, 2]))))  # 첫 문서 B0 → 외부 참고 사례 문구(다음 문서가 양식이어도)
-    assert r.header == benchmark
-    r = ask(FakeEngine(result([chunk("P0"), bm("B0")])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
-    assert r.header is None and [e.doc_type for e in r.evidence] == ["official_policy", "benchmark_reference"]
+    assert [e.doc_type for e in r.evidence] == ["standard_template"]
+    assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
+    r = ask(FakeEngine(result([chunk("P0"), chunk("S0", tier=2)])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
+    assert r.header is None and [e.doc_type for e in r.evidence] == ["official_policy", "standard_template"]
 
 
 def test_fallback_excerpts_carry_doc_type_too():
-    engine = FakeEngine(result([chunk("S0", tier=2), chunk("B0", tier=2, doc_type="benchmark_reference"), chunk("P0")], is_fallback=True))
+    engine = FakeEngine(result([chunk("S0", tier=2), chunk("O0", doc_type="ojt_guide"), chunk("P0")], is_fallback=True))
     r = ask(engine)  # LLM 없음 → 대체 응답, 1순위 먼저
     assert [(e.doc_id, e.doc_type) for e in r.excerpts] == [
-        ("P0", "official_policy"), ("S0", "standard_template"), ("B0", "benchmark_reference")]
+        ("O0", "ojt_guide"), ("P0", "official_policy"), ("S0", "standard_template")]
 
 
 def test_citation_validation(enough):

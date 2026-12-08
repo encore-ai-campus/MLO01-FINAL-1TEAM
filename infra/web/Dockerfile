@@ -8,4 +8,4 @@ COPY apps/ui ./apps/ui
 RUN useradd --create-home --uid 10001 webuser
 USER webuser
 EXPOSE 8010
-CMD ["uvicorn", "ui.main:app", "--host", "0.0.0.0", "--port", "8010", "--no-access-log", "--no-proxy-headers"]
+CMD ["uvicorn", "ui.main:app", "--host", "0.0.0.0", "--port", "8010", "--no-access-log", "--proxy-headers"]

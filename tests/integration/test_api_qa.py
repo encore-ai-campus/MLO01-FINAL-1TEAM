@@ -5,7 +5,7 @@ import socket
 
 import pytest
 from integration_accounts import LOGIN
-from integration_common import CURRENT_LAWS
+from integration_common import CURRENT_LAWS, fake_vec
 from fakes import FakeLLM
 from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
@@ -13,6 +13,7 @@ from test_retrieve import ALL_EMP
 
 from rag_api.documents.service import drain
 from rag_api.shared.llm import LLMClient
+from rag_shared.tokenize import tokenize_ko
 
 QUESTION = "출장비 정산 기준을 알려 주세요"
 
@@ -210,4 +211,54 @@ def test_related_laws_also_when_documents_are_picked(api):
         body = (await ask(client, LOGIN["fin"], doc_ids=["T-FIN"])).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         assert 1 <= len(body["related_laws"]) <= 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
+    api(run)
+
+
+def test_qa_excludes_it_service_pack_benchmark_reference(api):
+    """21·22차 회신: it_service 팩에 속한 benchmark_reference 문서는 기본 QA 와 doc_ids 지정 QA 모두에서 0건,
+    부서 제한 benchmark_reference 도 QA 범위 밖이라 acl_denied 감사를 남기지 않음."""
+    text = "출장비 정산 기준 IT서비스 외부 벤치마크 가이드"
+
+    async def run(client, conn):
+        await conn.execute(
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+            " VALUES ('T-ITS-BENCH', 'IT서비스 외부 벤치마크', 'benchmark_reference', 2, 'it_service', 'COMMON', '{PUBLIC}', 'D'),"
+            "        ('T-ITS-BENCH-HR', 'IT서비스 부서 벤치마크', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')"
+        )
+        try:
+            vid = await conn.fetchval(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('T-ITS-BENCH', 'v1.0', $1, $2, 'active') RETURNING version_id", text, "0" * 64
+            )
+            vid_hr = await conn.fetchval(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('T-ITS-BENCH-HR', 'v1.0', '-', $1, 'active') RETURNING version_id", "0" * 64
+            )
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-ITS-BENCH'", vid)
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-ITS-BENCH-HR'", vid_hr)
+            toks = " ".join(tokenize_ko(f"IT서비스 외부 벤치마크\n{text}"))
+            await conn.execute(
+                "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                " VALUES ('T-ITS-BENCH::v1.0::c001', 'T-ITS-BENCH', $1, 1, '제1조', $2, to_tsvector('simple', $3), $4::halfvec)",
+                vid, text, toks, str(fake_vec(text))
+            )
+            # 일반 QA: it_service 팩이 켜져 있어도 benchmark_reference 는 evidence 에 0건
+            opened = (await ask(client, LOGIN["fin"], question=text)).json()
+            assert opened["result"] == "answered"
+            assert "T-ITS-BENCH" not in {e["doc_id"] for e in opened["evidence"]}
+            # doc_ids 에 넣어도 제외
+            picked = (await ask(client, LOGIN["fin"], doc_ids=["T-ITS-BENCH", "T-FIN"])).json()
+            assert picked["result"] == "answered" and {e["doc_id"] for e in picked["evidence"]} == {"T-FIN"}
+            only_bm = (await ask(client, LOGIN["fin"], question=text, doc_ids=["T-ITS-BENCH"])).json()
+            assert only_bm["result"] == "insufficient_evidence"
+            # 부서 제한 benchmark_reference 는 QA 범위 밖이라 acl_denied 감사를 남기지 않음
+            before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
+            await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-ITS-BENCH-HR"])
+            await drain()
+            assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
+        finally:
+            await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id IN ('T-ITS-BENCH', 'T-ITS-BENCH-HR')")
+            await conn.execute("DELETE FROM chunk WHERE doc_id IN ('T-ITS-BENCH', 'T-ITS-BENCH-HR')")
+            await conn.execute("DELETE FROM document_version WHERE doc_id IN ('T-ITS-BENCH', 'T-ITS-BENCH-HR')")
+            await conn.execute("DELETE FROM document WHERE doc_id IN ('T-ITS-BENCH', 'T-ITS-BENCH-HR')")
     api(run)

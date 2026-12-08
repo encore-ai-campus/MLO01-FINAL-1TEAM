@@ -1,7 +1,6 @@
--- D1 on v2.3. Apply as schema owner after DBA review.
-BEGIN;
-
-CREATE SCHEMA api_rate;
+-- API rate limiting tables and counter cleanup function (22nd reply 5-1).
+-- Requires DBA-precreated api_rate schema with USAGE, CREATE granted to rag_db_migrator
+-- and USAGE granted to rag_app, rag_pipeline, rag_batch.
 
 CREATE TABLE api_rate.policy (
     singleton boolean PRIMARY KEY CHECK (singleton),
@@ -48,12 +47,8 @@ AS $$
     SELECT count(*) FROM removed
 $$;
 
-REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;
 REVOKE ALL ON FUNCTION api_rate.purge_expired_counters() FROM PUBLIC;
-GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;
 GRANT SELECT, INSERT, UPDATE ON api_rate.counter TO rag_app, rag_pipeline;
 GRANT SELECT ON api_rate.policy TO rag_app, rag_pipeline;
 GRANT INSERT, UPDATE ON api_rate.policy TO rag_app;
 GRANT EXECUTE ON FUNCTION api_rate.purge_expired_counters() TO rag_batch;
-
-COMMIT;

@@ -97,3 +97,90 @@ def test_partial_auth_configuration_cannot_leave_auth_disabled(monkeypatch):
     monkeypatch.setenv("AUTH_PUBLIC_ORIGIN", ORIGIN)
     with pytest.raises(RuntimeError, match="AUTH_MODE"):
         create_app()
+
+
+@pytest.mark.parametrize("mode", ["disabled", "ad", None])
+def test_required_local_auth_rejects_other_modes(monkeypatch, mode):
+    monkeypatch.setenv("AUTH_REQUIRED", "true")
+    if mode is None:
+        monkeypatch.delenv("AUTH_MODE", raising=False)
+    else:
+        monkeypatch.setenv("AUTH_MODE", mode)
+    with pytest.raises(RuntimeError, match="AUTH_REQUIRED=true requires AUTH_MODE=local"):
+        create_app()
+
+
+def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
+    from unittest.mock import AsyncMock
+    from rag_api.auth import account_operations
+
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    ops_client = create_app()
+    assert ops_client.state.account_database_url != ops_client.state.login_database_url
+
+    class Session:
+        async def session(self, token):
+            if token in ("dept_manager", "admin", "employee"):
+                return {"user_id": UUID(int=1), "role": token}
+            return None
+
+    ops_client.state.login_service = Session()
+    execute = AsyncMock(side_effect=[
+        {"login_id": "fixture01", "status": "pending"},
+        {"login_id": "fixture01", "status": "active"},
+    ])
+    monkeypatch.setattr(account_operations, "execute", execute)
+    path = "/api/v1/auth/applications"
+    commands = [
+        (path, {"identifier": "fixture01", "name": "Fixture"}, "dept_manager", "admin"),
+        (path + "/" + str(UUID(int=2)) + "/approve", {"dept_code": "IT", "role": "employee"}, "admin", "dept_manager"),
+    ]
+    for (url, payload, allowed, denied), expected in zip(commands, (201, 200), strict=True):
+        assert request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN}).status_code == 401
+        rejected = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, "Cookie": f"{COOKIE}={denied}"})
+        assert rejected.status_code == 403
+        cookie = {"Cookie": f"{COOKIE}={allowed}"}
+        rejected = request(ops_client, "POST", url, json=payload, headers={"Origin": "https://other.test", **cookie})
+        assert rejected.status_code == 403
+        result = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, **cookie})
+        assert result.status_code == expected
+        assert ("initial_password" in result.json()) == (expected == 201)
+        assert result.headers["Cache-Control"] == "no-store"
+        assert "Set-Cookie" not in result.headers
+    assert execute.await_count == 2
+    ops_client.state.account_writes_enabled = False
+    blocked = request(ops_client, "POST", path, json={"identifier": "fixture01", "name": "Fixture"},
+                      headers={"Origin": ORIGIN, "Cookie": f"{COOKIE}=dept_manager"})
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "ACCOUNT_POLICY_PENDING"
+    assert execute.await_count == 2
+
+
+@pytest.mark.parametrize(("account_database", "writable"), [(False, False), (True, False), (True, True)])
+def test_session_reports_account_management_settings(app, monkeypatch, account_database, writable):
+    monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", str(writable).lower())
+    if account_database:
+        monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    configured = create_app()
+    configured.state.login_service = app.state.login_service
+    configured.state.login_service.token = TOKEN
+    response = request(configured, "GET", "/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={TOKEN}"})
+    assert response.status_code == 200
+    assert response.json()["account_management_available"] is account_database
+    assert response.json()["account_writes_enabled"] is writable
+    if not account_database:
+        assert request(configured, "GET", "/api/v1/auth/applications").status_code == 404
+
+
+def test_account_writes_require_dedicated_database(monkeypatch, app):
+    monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    with pytest.raises(RuntimeError, match="requires LOCAL and AUTH_ACCOUNT_DATABASE_URL"):
+        create_app()
+
+
+def test_account_operations_cannot_use_login_role(app, monkeypatch):
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_auth@localhost/auth")
+    with pytest.raises(RuntimeError, match="dedicated login"):
+        create_app()

@@ -321,9 +321,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 지금 데이터는 양쪽에 적힘
     cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))
     return Answered(
-        header=None if any(c.doc.source_tier == 1 for c in cited) else (  # 공식 사규를 인용하지 않음: 첫 문서 종류에 맞는 문구
-            rules.benchmark_reference_header if cited[0].doc.doc_type == "benchmark_reference" else rules.standard_template_header
-        ).format(title=cited[0].doc.title),
+        header=None if any(c.doc.source_tier == 1 for c in cited) else rules.standard_template_header.format(
+            title=cited[0].doc.title),
         answer=[Sentence(text=t, citations=[evidence[i].chunk_id for i in idx]) for t, idx in kept],
         evidence=[Evidence(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                            dept_name=departments.get(c.doc.dept_owner, c.doc.dept_owner),

@@ -4,7 +4,7 @@ import json
 
 import pytest
 from integration_accounts import LOGIN
-from integration_common import CURRENT_LAWS, FakeEmbedder
+from integration_common import CURRENT_LAWS, FakeEmbedder, fake_vec
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
@@ -12,6 +12,7 @@ from rag_api.knowledge_engine import channels
 from rag_api.rules import values
 from rag_api.settings import ontology
 from rag_shared.source_check import security_level
+from rag_shared.tokenize import tokenize_ko
 
 COOPERATION_REQUEST = values.load().cooperation_request
 
@@ -230,4 +231,44 @@ def test_search_is_200_when_the_law_query_connection_drops(api, monkeypatch):
         body = r.json()
         assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
         assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
+    api(run)
+
+
+def test_it_service_pack_benchmark_reference_excluded_unless_requested(api):
+    """21·22차 회신: it_service 팩 소속 benchmark_reference 는 include_benchmark=false 기본 검색에서 doc_type 으로 0건,
+    include_benchmark=true 검색에서만 reference_cases[] 로 반환되고 원문 열기(GET /documents)는 그대로 동작."""
+    text = "IT서비스 업종 벤치마크 클라우드 운영 참고사례"
+
+    async def run(client, conn):
+        await conn.execute(
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+            " VALUES ('T-ITS-BENCH', 'IT서비스 외부 참고사례', 'benchmark_reference', 2, 'it_service', 'COMMON', '{PUBLIC}', 'D')"
+        )
+        try:
+            vid = await conn.fetchval(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('T-ITS-BENCH', 'v1.0', $1, $2, 'active') RETURNING version_id", text, "0" * 64
+            )
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-ITS-BENCH'", vid)
+            toks = " ".join(tokenize_ko(f"IT서비스 외부 참고사례\n{text}"))
+            await conn.execute(
+                "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                " VALUES ('T-ITS-BENCH::v1.0::c001', 'T-ITS-BENCH', $1, 1, '제1조', $2, to_tsvector('simple', $3), $4::halfvec)",
+                vid, text, toks, str(fake_vec(text))
+            )
+            ids = lambda r, key: {d["doc_id"] for d in r[key]}  # noqa: E731
+            for who in (None, LOGIN["fin"]):
+                off = (await search(client, who, query=text)).json()
+                assert off["reference_cases"] == [], who
+                assert "T-ITS-BENCH" not in ids(off, "documents") | ids(off, "reference_templates"), who
+                on = (await search(client, who, query=text, include_benchmark=True)).json()
+                assert "T-ITS-BENCH" in ids(on, "reference_cases"), who
+                assert "T-ITS-BENCH" not in ids(on, "documents") | ids(on, "reference_templates"), who
+            doc_resp = await client.get("/api/v1/documents/T-ITS-BENCH", headers=headers(LOGIN["fin"]))
+            assert doc_resp.status_code == 200
+        finally:
+            await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM chunk WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM document WHERE doc_id = 'T-ITS-BENCH'")
     api(run)

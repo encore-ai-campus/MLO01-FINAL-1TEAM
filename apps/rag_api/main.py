@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import admin_router, router
 from rag_api.auth import setup as local_auth
@@ -164,6 +165,11 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
         from rag_api.adapters.mcp.endpoint import install_mcp
 
         install_mcp(app, mcp_auth_resolver, MAX_BODY_BYTES)
+
+    @app.get("/health", include_in_schema=False)
+    async def health() -> JSONResponse:
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
     return app
 
 
