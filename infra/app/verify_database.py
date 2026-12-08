@@ -34,9 +34,6 @@ async def check():
     contract = os.environ.get("RAG_DB_CONTRACT", "v1.12")
     database = os.environ.get("RAG_DB_NAME", "rag_dev")
     required = os.environ.get("APP_IMAGE_DB_CONTRACT")
-    if not required and os.environ.get("APP_ROLLBACK_DB_CHECK") == "1":
-        # Automated rollback has no separate evidence for an unmarked image.
-        required = "v1.12"
     compatible = {"v2.1": {"v2.1"}, "v2.2": {"v2.2", "v2.3"}, "v2.3": {"v2.3"}}
     if required and contract not in compatible.get(required, {required}):
         raise RuntimeError("Image and configured database contract differ")

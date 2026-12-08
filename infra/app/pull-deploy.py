@@ -22,6 +22,7 @@ IMAGE = "ghcr.io/encore-ai-campus/mlo01-final-1team/rag-api"
 WORKFLOW = ".github/workflows/rag-ci.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+DB_CONTRACTS = frozenset({"v1.12", "v2.1", "v2.2", "v2.3"})
 APP = Path("/opt/app")
 STATE_DIR = APP / "cd-state"
 APPROVAL = APP / "cd" / "approved.json"
@@ -70,6 +71,22 @@ def approval(path):
     if (set(data) != {"sha", "digest"} or not SHA.fullmatch(data["sha"])
             or not DIGEST.fullmatch(data["digest"])):
         raise RuntimeError("Approval must contain a full Git SHA and OCI sha256 digest")
+    return data
+
+
+def read_rollback_contracts(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return {}
+    if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+        raise RuntimeError("Rollback history must be a root-owned, non-writable-by-others regular file")
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or any(
+        not DIGEST.fullmatch(image_id) or not isinstance(contract, str) or contract not in DB_CONTRACTS
+        for image_id, contract in data.items()
+    ):
+        raise RuntimeError("Rollback history requires image IDs and recognized DB contracts")
     return data
 
 
@@ -172,14 +189,35 @@ class Runtime:
                "--env-file", str(self.app / ".env"), "-f", str(self.app / "compose.yml")]
         return command(cmd + args, env={**self.env, "RAG_IMAGE": target["ref"]}, **kwargs)
 
+    def rollback_contract(self, image_id):
+        variables = json.loads(self.run(
+            ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image_id],
+            capture=True,
+        ))
+        if variables is not None and not isinstance(variables, list):
+            raise RuntimeError("Unexpected image environment")
+        declared = [
+            variable.partition("=")[2] for variable in (variables or [])
+            if variable.startswith("APP_IMAGE_DB_CONTRACT=")
+        ]
+        if declared:
+            if len(declared) != 1 or declared[0] not in DB_CONTRACTS:
+                raise RuntimeError("Rollback image has an invalid DB contract")
+            return declared[0]
+        history = read_rollback_contracts(self.app / "cd" / "rollback-contracts.json")
+        if image_id not in history:
+            raise RuntimeError("Rollback image DB contract could not be verified")
+        return history[image_id]
+
     def preflight(self, target, *, rollback=False):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
-        self.compose(target, ["config", "--quiet"])
-        probe = Path(__file__).with_name("verify_database.py").read_text()
         flags = ["run", "--rm", "-T", "--no-deps", "--pull", "never"]
         if rollback:
-            flags.extend(("-e", "APP_ROLLBACK_DB_CHECK=1"))
+            contract = self.rollback_contract(target["image_id"])
+            flags.extend(("-e", f"APP_IMAGE_DB_CONTRACT={contract}"))
+        self.compose(target, ["config", "--quiet"])
+        probe = Path(__file__).with_name("verify_database.py").read_text()
         self.compose(target, flags + ["--entrypoint", "python", "rag-api", "-"], stdin=probe, timeout=90)
 
     def activate(self, target):

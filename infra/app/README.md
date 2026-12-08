@@ -102,7 +102,14 @@ restore. An interrupted switch is recovered before any new deployment. An
 incompatible image or failed restore leaves the pending state and the
 `recovery_required` marker in place. After an operator verifies the database
 and fallback image, `--rollback` rechecks compatibility and resumes recovery.
-Keep the local `rag-api:cd-rollback-*` images available for this check.
+Keep the local `rag-api:cd-rollback-*` images available for this check. A
+rollback candidate uses the DB contract declared in its image. For a legacy
+image without that declaration, record the exact local image ID and its
+verified contract in the root-owned `/opt/app/cd/rollback-contracts.json`
+file. Use mode 0600 and exact image IDs, for example
+`{"sha256:<64 hex digits>": "v2.1"}`. Enroll the contract only after checking
+the same image against its DB in an approved rehearsal. An unknown image
+contract leaves recovery held before Compose changes any container.
 
 To roll back by hand, stop the timer to pause new updates and run:
 

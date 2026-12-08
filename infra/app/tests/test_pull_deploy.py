@@ -154,13 +154,51 @@ class DeploymentTest(unittest.TestCase):
                 runtime.preflight(NEW)
             compose.assert_not_called()
 
-    def test_strict_database_probe_applies_only_to_rollback(self):
+    def test_standard_preflight_preserves_existing_contract_resolution(self):
         runtime = cd.Runtime(self.path)
-        with patch.object(runtime, "image_id", return_value=OLD["image_id"]), patch.object(runtime, "compose") as compose:
+        with (
+            patch.object(runtime, "image_id", return_value=OLD["image_id"]),
+            patch.object(runtime, "rollback_contract") as contract,
+            patch.object(runtime, "compose"),
+        ):
             runtime.preflight(OLD)
+            contract.assert_not_called()
+
+    def test_unmarked_legacy_images_use_enrolled_contract_for_their_image_id(self):
+        runtime = cd.Runtime(self.path)
+        legacy_contracts = {OLD["image_id"]: "v1.12", NEW["image_id"]: "v2.1"}
+        with (
+            patch.object(runtime, "image_id", side_effect=[OLD["image_id"], NEW["image_id"]]),
+            patch.object(runtime, "run", return_value='["PATH=/usr/bin"]') as inspect,
+            patch.object(cd, "read_rollback_contracts", return_value=legacy_contracts),
+            patch.object(runtime, "compose") as compose,
+        ):
             runtime.preflight(OLD, rollback=True)
-        self.assertNotIn("APP_ROLLBACK_DB_CHECK=1", compose.call_args_list[1].args[1])
-        self.assertIn("APP_ROLLBACK_DB_CHECK=1", compose.call_args_list[3].args[1])
+            runtime.preflight(NEW, rollback=True)
+        self.assertIn("APP_IMAGE_DB_CONTRACT=v1.12", compose.call_args_list[1].args[1])
+        self.assertIn("APP_IMAGE_DB_CONTRACT=v2.1", compose.call_args_list[3].args[1])
+        self.assertEqual([call.args[0][-1] for call in inspect.call_args_list], [OLD["image_id"], NEW["image_id"]])
+
+    def test_unmarked_without_matching_history_is_held_before_compose(self):
+        runtime = cd.Runtime(self.path)
+        with (
+            patch.object(runtime, "image_id", return_value=OLD["image_id"]),
+            patch.object(runtime, "run", return_value="null"),
+            patch.object(cd, "read_rollback_contracts", return_value={NEW["image_id"]: "v1.12"}),
+            patch.object(runtime, "compose") as compose,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+                runtime.preflight(OLD, rollback=True)
+            compose.assert_not_called()
+
+    def test_declared_image_contract_takes_precedence_over_host_history(self):
+        runtime = cd.Runtime(self.path)
+        with (
+            patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.2"]'),
+            patch.object(cd, "read_rollback_contracts") as history,
+        ):
+            self.assertEqual(runtime.rollback_contract(NEW["image_id"]), "v2.2")
+            history.assert_not_called()
 
     def test_concurrent_invocation_does_not_acquire_lock(self):
 
