@@ -4,6 +4,7 @@
   <section class="card stack">
     <a class="nav-link" href="{{ request.url_for('ui-home') }}">업무톡으로 돌아가기</a>
     <h1>{{ "계정 1차 등록" if account_role == "dept_manager" else "계정 2차 승인" }}</h1>
+    <a class="nav-link" href="/account-registration/password-setup">비밀번호 설정 링크 관리</a>
     {% if account_name %}<p>{{ account_name }}</p>{% endif %}
     {% if not account_writes_enabled %}
       <p role="status">계정 등록·승인은 최초 자격증명 전달 및 활성화 정책 승인 후 사용할 수 있습니다.</p>

@@ -253,7 +253,7 @@ class UiTests(unittest.TestCase):
                     if role == "admin":
                         self.assertIn("Pending &lt;user&gt;", result.text)
 
-    def test_account_forms_use_verified_session_and_confine_initial_password(self):
+    def test_account_forms_use_verified_session_and_return_approval_waiting_receipt(self):
         team = "/account-registration/team"
         approval = "/account-registration/admin/00000000-0000-0000-0000-000000000021/approve"
         secret = "fixture-initial-only"
@@ -287,7 +287,8 @@ class UiTests(unittest.TestCase):
             self.assertEqual(client.post(approval, data=grant, headers=headers("dept_manager")).status_code, 403)
             result = client.post(team, data=signup, headers={**headers("dept_manager"), **forged})
             self.assertEqual(result.status_code, 201)
-            self.assertIn(secret, result.text)
+            self.assertNotIn(secret, result.text)
+            self.assertIn("관리자 승인 대기 중입니다", result.text)
             self.assertEqual(result.headers["Cache-Control"], "private, no-store")
             self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
             self.assertIn("default-src 'none'", result.headers["Content-Security-Policy"])
@@ -299,7 +300,7 @@ class UiTests(unittest.TestCase):
             approved = client.post(approval, data=grant, follow_redirects=False, headers={
                 **headers("admin"), "X-Forwarded-For": "198.51.100.60", "Forwarded": forged["Forwarded"],
             })
-            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/admin"))
+            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/password-setup"))
             self.assertNotIn(secret, approved.text)
         self.assertEqual(calls, [("dept_manager", signup, "198.51.100.44"), ("admin", grant, "198.51.100.60")])
 
@@ -353,6 +354,37 @@ class UiTests(unittest.TestCase):
             RuntimeError, "only explicit proxy IP",
         ):
             create_app(api_origin="https://app.test", public_origin=ORIGIN)
+
+
+
+    def test_setup_link_response_is_private_and_only_issued_once(self):
+        token = "T" * 43
+        user_id = "00000000-0000-0000-0000-000000000021"
+        setup = "/account-registration/password-setup"
+
+        def handle(request):
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", **WRITABLE_ACCOUNTS})
+            if request.url.path == "/api/v1/auth/applications/password-setup":
+                return httpx.Response(200, json={"accounts": []})
+            self.assertEqual(request.headers["Origin"], ORIGIN)
+            self.assertNotIn(token, str(request.url))
+            return httpx.Response(201, json={"token": token, "expires_at": "2026-12-09T02:00:00Z"})
+
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            page = client.get("/password-setup")
+            self.assertIn('id="setup-form"', page.text)
+            self.assertNotIn("fonts.googleapis.com", page.text)
+            self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("connect-src 'self'", page.headers["Content-Security-Policy"])
+            headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=dept_manager"}
+            issued = client.post(f"{setup}/{user_id}/issue", data={}, headers={
+                **headers, "Content-Type": "application/x-www-form-urlencoded",
+            })
+            self.assertEqual(issued.status_code, 201)
+            self.assertIn(f"{ORIGIN}/password-setup#{token}", issued.text)
+            self.assertNotIn(token, client.get(setup, headers=headers).text)
+            self.assertIn("비밀번호 설정이 완료되었습니다", client.get("/login?setup=complete").text)
 
 
 if __name__ == "__main__":

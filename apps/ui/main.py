@@ -15,6 +15,7 @@ from jinja2 import TemplateError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ui.api_client import ApiFailure, call, invalid_response, make_client
+from ui import password_setup
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
@@ -146,13 +147,13 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def login(request: Request):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        return render(request, "login.html")
+        return render(request, "login.html", {"setup_complete": request.query_params.get("setup") == "complete"})
 
-    async def account_for(request: Request, role: str, *, write: bool = False):
+    async def account_for(request: Request, *roles: str, write: bool = False):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
-        if account.get("role") != role:
+        if account.get("role") not in roles:
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         if account.get("account_management_available") is not True:
             raise ApiFailure(404, "NOT_FOUND", "계정관리 기능을 사용할 수 없습니다.")
@@ -194,13 +195,13 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             data = {"identifier": fields.get("identifier"), "name": fields.get("name")}
         result = await call(request, "POST", "/api/v1/auth/applications", success_status=201,
                             origin=app.state.public_origin, deadline=10, json=data)
-        if not all(isinstance(result.get(key), str) and result[key] for key in ("login_id", "initial_password")):
+        if not isinstance(result.get("login_id"), str) or not result["login_id"]:
             raise invalid_response()
         response = render(request, "account-receipt.html", {
-            "login_id": result["login_id"], "initial_password": result["initial_password"],
+            "login_id": result["login_id"], "local_assets_only": True,
         }, 201)
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
         return response
 
     @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
@@ -211,8 +212,10 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             data = {"dept_code": fields.get("dept_code"), "role": fields.get("role")}
         await call(request, "POST", f"/api/v1/auth/applications/{user_id}/approve",
                    origin=app.state.public_origin, deadline=10, json=data)
-        return RedirectResponse("/account-registration/admin", status_code=303,
+        return RedirectResponse("/account-registration/password-setup", status_code=303,
                                 headers={"Cache-Control": "private, no-store"})
+
+    password_setup.install(app, render, check_origin, account_for)
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):

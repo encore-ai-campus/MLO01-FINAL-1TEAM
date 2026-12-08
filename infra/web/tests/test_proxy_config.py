@@ -30,6 +30,7 @@ class SearchProxyConfigTest(TestCase):
         app = (PROXY / "app01-internal-tls.conf.example").read_text()
         legacy = (PROXY / "app01.conf").read_text()
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", edge)
+        self.assertIn("/password-setup/(verify|complete)", edge)
         self.assertIn("default $remote_addr;", app)
         self.assertIn("192.168.0.151 $http_x_forwarded_for;", app)
         self.assertIn("proxy_set_header X-Forwarded-For $upmutok_app_client_ip;", app)

@@ -60,10 +60,9 @@ def main():
         assert signup.headers["Cache-Control"] == "private, no-store"
         assert signup.headers["Referrer-Policy"] == "no-referrer"
         assert "default-src 'none'" in signup.headers["Content-Security-Policy"]
-        secret = re.search(r'<code id="initial-password">([A-Za-z0-9_-]+)</code>', signup.text)[1]
-        assert secret not in manager.get(team).text
+        assert "initial-password" not in signup.text
         assert manager.post(path, json=registration).status_code == 409
-        assert login(applicant, identifier, secret).status_code == 403
+        assert login(applicant, identifier, FIXTURE_PASSWORD).status_code == 401
         assert manager.get(path).status_code == 403
         queue = admin.get(path).json()["applications"]
         record = next(item for item in queue if item["login_id"] == identifier)
@@ -71,7 +70,6 @@ def main():
         assert all("initial_password" not in item and "password_hash" not in item for item in queue)
         pending_page = admin.get(admin_page)
         assert pending_page.status_code == 200 and identifier in pending_page.text
-        assert secret not in pending_page.text
         approval = f"{path}/{record['user_id']}/approve"
         approval_form = f"{admin_page}/{record['user_id']}/approve"
         grant = {"role": "employee", "dept_code": "HR"}
@@ -79,7 +77,22 @@ def main():
         assert admin.post(approval, json={**grant, "role": "admin"}).status_code == 400
         assert admin.post(approval_form, data=grant).status_code == 303
         assert admin.post(approval, json=grant).status_code == 409
-        assert login(applicant, identifier, secret).status_code == 200
+        assert login(applicant, identifier, FIXTURE_PASSWORD).status_code == 401
+        setup_links = "/account-registration/password-setup"
+        assert identifier in manager.get(setup_links).text
+        issued = manager.post(f"{setup_links}/{record['user_id']}/issue", content="",
+                              headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert issued.status_code == 201
+        token = re.search(r'/password-setup#([A-Za-z0-9_-]{43})', issued.text)[1]
+        assert token not in manager.get(setup_links).text
+        assert applicant.get("/password-setup").status_code == 200
+        verified = applicant.post(path + "/password-setup/verify", json={"token": token})
+        assert verified.json()["login_id"] == identifier
+        password = "phase3-activation-fixture-only"
+        payload = {"token": token, "password": password, "confirmation": password}
+        assert applicant.post(path + "/password-setup/complete", json=payload).json() == {"status": "completed"}
+        assert applicant.post(path + "/password-setup/complete", json=payload).json() == {"status": "used"}
+        assert login(applicant, identifier, password).status_code == 200
         assert applicant.get(team).status_code == 403 and applicant.get(admin_page).status_code == 403
         assert applicant.post("/ui/search", data={"query": "phase2"}).status_code == 200
         assert applicant.post("/ui/qa", data={"question": "Fixture", "doc_ids": "P2-PRIVATE"}).status_code == 200
