@@ -54,8 +54,7 @@ async def buckets(s3, raw):
 
 async def prepare(owner):
     await owner.execute(GRANTS)
-    await apply_increment(owner, "20261205_02_document_archive_pin")
-    await apply_increment(owner, "20261205_03_local_review_flag_grants")
+    await apply_increment(owner, "20261208_02_document_archive_pin")
     await owner.execute(PURGE_SQL.read_text())
 
 

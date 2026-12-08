@@ -115,7 +115,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
     monkeypatch.setenv("RAG_INIT_SQL", raw)
 
     async def go(s3, bucket):
-        async with isolated_db(increments=("20261203_01_api_rate_limits",)) as db, \
+        async with isolated_db(increments=("20261208_03_api_rate_limits",)) as db, \
                 role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner, intake = db.owner, PgIntake(pool)
             legacy = job("IT-FIN-961", bucket)
@@ -126,7 +126,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
             before = await snapshot(owner, legacy)
             migration_notices = []
             owner.add_log_listener(lambda _, event: migration_notices.append(event.message))
-            assert await apply_increment(owner, "20261205_01_ingest_reservation_recovery")  # 증분 전 DB 에 넣는 경로를 봄
+            assert await apply_increment(owner, "20261208_01_ingest_reservation_recovery")  # 증분 전 DB 에 넣는 경로를 봄
             after = await snapshot(owner, legacy)
             assert after == before | dict.fromkeys(after.keys() - before.keys())
             assert any("1 legacy ingest reservations" in line for line in migration_notices)
