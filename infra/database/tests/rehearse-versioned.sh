@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The legacy migration is part of db/init.sql and is never replayed as v2.1.
+legacy=infra/database/migrations/20261126_01_review_reason.sql
+if [[ "$(git hash-object "$legacy")" != c9894f252c58ef3e64e21efc1367e5f9007d7c85 ]]; then
+    echo '::error::The archived v1.12 migration is immutable; add a new migration.'
+    exit 1
+fi
+
+work=$(mktemp -d)
+plan="$work/plan"
+state="$work/state"
+mkdir "$plan"
+db=rag_v21_teamdev
+container="db-cd-fixture-$$-$RANDOM"
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+PYTHONPATH=infra/database python3 - <<'PY'
+from migrate_v21 import read_plan
+from release_policy import verify_release
+
+for name in ("20261202_01_rag_v22.sql", "20261203_01_rag_v23.sql", "20261204_01_rag_v23.sql"):
+    candidate = read_plan({name: b"SELECT 1;\n"})
+    try:
+        verify_release(candidate)
+    except ValueError as error:
+        assert "Release held" in str(error)
+    else:
+        raise AssertionError(f"Incompatible migration accepted for release: {name}")
+PY
+
+cleanup() {
+    status=$?
+    if [[ $status != 0 ]]; then
+        find "$state" -name deploy.log -exec tail -n 100 {} + 2>/dev/null || true
+    fi
+    docker rm -fv "$container" >/dev/null 2>&1 || true
+    rm -rf -- "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+bash infra/database/tests/start-fixture.sh "$container" --no-publish
+psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 "$@"; }
+psql_fixture -d postgres <<'SQL'
+CREATE ROLE rag_app LOGIN;
+CREATE ROLE rag_pipeline LOGIN;
+CREATE ROLE rag_batch LOGIN;
+CREATE ROLE rag_admin LOGIN;
+CREATE ROLE rag_monitor LOGIN;
+CREATE ROLE rag_db_migrator NOLOGIN;
+CREATE DATABASE rag_v21_teamdev TEMPLATE template0;
+SQL
+{
+    cat db/init.sql infra/database/schema-v2.1-roles.sql
+    printf '\n'
+} | psql_fixture -d "$db"
+psql_fixture -d "$db" <<'SQL'
+GRANT USAGE, CREATE ON SCHEMA public TO rag_db_migrator;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO rag_db_migrator;
+ALTER TABLE public.document OWNER TO rag_db_migrator;
+ALTER TABLE public.department OWNER TO rag_db_migrator;
+CREATE TABLE public.db_cicd_fixture (id integer PRIMARY KEY, payload text NOT NULL);
+INSERT INTO public.db_cicd_fixture VALUES (1, 'pre-existing data');
+ALTER TABLE public.db_cicd_fixture OWNER TO rag_db_migrator;
+CREATE SCHEMA upmutok_auth;
+CREATE TABLE upmutok_auth.db_cicd_identity (id integer PRIMARY KEY, handle text NOT NULL);
+INSERT INTO upmutok_auth.db_cicd_identity VALUES (1, 'isolated-identity');
+SQL
+if [[ -d infra/database/migrations/v2.1 ]]; then
+    cp infra/database/migrations/v2.1/*.sql "$plan/"
+fi
+apply() { python3 infra/database/migrate_v21.py --fixture "$plan" --state "$state" --container "$container"; }
+apply
+for migration in "$plan"/*.sql; do
+    [[ -f "$migration" ]] || continue
+    name=${migration##*/}
+    bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
+done
+applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
+base_count=0
+if [[ $applied_before == t ]]; then
+    base_count=$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')
+fi
+cat >"$plan/99991230_01_add_fixture_note.sql" <<'SQL'
+ALTER TABLE public.db_cicd_fixture ADD COLUMN note text;
+DO $verify$
+BEGIN
+    IF NOT EXISTS (SELECT FROM public.db_cicd_fixture WHERE id=1 AND payload='pre-existing data')
+       OR current_user <> 'rag_db_migrator' THEN
+        RAISE EXCEPTION 'Unexpected fixture, data or migration identity';
+    END IF;
+END;
+$verify$;
+SQL
+cat >"$plan/99991230_02_add_fixture_index.sql" <<'SQL'
+CREATE INDEX db_cicd_fixture_note_idx ON public.db_cicd_fixture(note);
+SQL
+apply
+apply
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
+test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM db_release.migration_history WHERE duration_ms >= 0 AND result='success'")" = "$((base_count + 2))"
+test "$(psql_fixture -d "$db" -c 'SELECT handle FROM upmutok_auth.db_cicd_identity')" = isolated-identity
+test "$(psql_fixture -d "$db" -c "SELECT to_regclass('public.db_cicd_fixture_note_idx') IS NOT NULL")" = t
+test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
+for backup in "$state"/backup-*; do
+    (cd "$backup" && sha256sum -c before.dump.sha256)
+done
+(
+    flock -x 9
+    if apply; then echo 'An overlapping deploy was accepted'; exit 1; fi
+) 9>"$state/deploy.lock"
+printf '\n-- edited\n' >>"$plan/99991230_01_add_fixture_note.sql"
+if apply; then echo 'Edited historical migration was accepted'; exit 1; fi
+sed -i '$d' "$plan/99991230_01_add_fixture_note.sql"
+sed -i '$d' "$plan/99991230_01_add_fixture_note.sql"
+cat >"$plan/99991231_01_mutates_existing_data.sql" <<'SQL'
+ALTER TABLE public.db_cicd_fixture ADD COLUMN must_roll_back integer;
+UPDATE public.db_cicd_fixture SET payload='changed';
+SQL
+if apply; then echo 'Data-changing migration was accepted'; exit 1; fi
+test ! -e "$state/recovery-required"
+grep -Fl 'Migration modified or removed existing application data' "$state"/backup-*/deploy.log
+test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
+test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
+test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
+touch "$state/recovery-required"
+if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
+test -z "$(docker ps -aq --filter name=db-cd-restore-)"
+rm "$state/recovery-required" "$plan/99991231_01_mutates_existing_data.sql"
+PYTHONPATH=infra/database python3 infra/database/tests/verify_deployment_safety.py "$container" "$state" "$plan"

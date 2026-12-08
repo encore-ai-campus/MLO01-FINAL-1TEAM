@@ -5,8 +5,6 @@
 !apps/rag_api/**
 !apps/rag_shared/
 !apps/rag_shared/**
-!apps/ui/
-!apps/ui/**
 
 # Keep local configuration and generated files out even under allowed apps.
 **/.env

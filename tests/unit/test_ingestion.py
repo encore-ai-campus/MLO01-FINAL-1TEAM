@@ -1,0 +1,513 @@
+"""통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
+import base64
+import hashlib
+import json
+import uuid
+from datetime import UTC, datetime
+
+import asyncpg
+import boto3
+import pytest
+from asgi_client import request
+from botocore.stub import ANY, Stubber
+
+from rag_pipeline import ingestion
+from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
+from rag_pipeline.main import Config, create_app
+from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.version_header import parse_source
+
+URL = "/admin/v1/ingestion/uploads"
+DEPTS = {"FIN": True, "HR": True, "OLD": False}
+HEADER = ('---\ndoc_id: IT-FIN-008\ntitle: "지출결의서 작성 매뉴얼"\ndoc_type: official_policy\nsource_tier: 1\n'
+          'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\neffective_from: "2026-12-01"\n---\n')
+DOC = HEADER + "# 지출결의서\n\n## 제1조 (목적)\n본문.\n"
+FORM = {"doc_id": "IT-FIN-009", "title": "외주 대금 정산", "doc_type": "official_policy", "source_tier": "1",
+        "knowledge_pack": "it_service", "dept_owner": "FIN", "allowed_depts": "FIN,HR", "effective_from": "2026-12-01"}
+
+
+def who(role="ADMIN", dept="FIN", status="ACTIVE", n=1) -> AuthContext:
+    return AuthContext(principal_type="user", user_id=uuid.UUID(int=n), status=status, dept_code=dept, role=role,
+                       active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+
+@pytest.fixture
+def app():
+    app = create_app()  # lifespan 대신 상태를 직접 둠
+    docs: dict[str, DocInfo] = {"IT-FIN-008": DocInfo("FIN", ("FIN",)), "IT-HR-001": DocInfo("HR", ("ALL_EMP",)),
+                                "IT-HR-002": DocInfo("HR", ("HR",))}
+
+    async def lookup(doc_id):
+        return docs.get(doc_id)
+    app.state.cfg = Config("x", "base,it_service", "raw")
+    app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
+    app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+    app.state.intake = MemoryIntake(docs)
+    act_as(app, who())
+    return app
+
+
+def act_as(app, ctx: AuthContext):
+    async def fake():
+        return ctx
+    app.dependency_overrides[get_auth_context] = fake
+
+
+def upload(app, text: str | bytes = DOC, mode="new", name="a.md", stored: list | None = None, **form):
+    """올리기. `stored` 를 주면 저장소가 받은 put_object 인자를 담음(주지 않으면 저장소를 부르면 안 됨)."""
+    data = text.encode() if isinstance(text, str) else text
+    with Stubber(app.state.s3) as stub:
+        if stored is not None:
+            stub.add_response("put_object", {"VersionId": "ver-1"}, {k: ANY for k in (
+                "Bucket", "Key", "Body", "ContentType", "ChecksumSHA256", "Metadata",
+                *(("ServerSideEncryption", "SSEKMSKeyId") if app.state.cfg.kms_key_id else ()))})
+            stub_hook(app, stored)
+        res = request(app, "POST", URL, files={"file": (name, data, "text/markdown")}, data={"mode": mode, **form})
+        if res.status_code == 202:
+            stub.assert_no_pending_responses()
+    return res
+
+
+def stub_hook(app, stored: list):
+    app.state.s3.meta.events.register("before-parameter-build.s3.PutObject", lambda params, **_: stored.append(dict(params)))
+
+
+def issues(res) -> list[str]:
+    return res.json()["error"].get("issues", [])
+
+
+def test_no_version_id_from_raw_bucket_is_not_accepted(app):
+    """저장소가 판 ID 를 돌려주지 않으면(버전 관리 꺼짐) 접수하지 않음 — 운영 오류 500(경계 계약 v2.1 1.1)."""
+    with Stubber(app.state.s3) as stub:
+        stub.add_response("put_object", {}, None)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
+                      data={"mode": "new"})
+    assert res.status_code == 500, res.text
+    assert app.state.intake.jobs == {}
+
+
+# --- 받기 ---------------------------------------------------------------------------------------------------
+
+def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
+    stored: list = []
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored, reason="정산 기한 개정 (제6조)")
+    assert res.status_code == 202, res.text
+    body = res.json()
+    assert body["status"] == "accepted" and body["status_url"] == f"{URL}/{body['job_id']}"
+    assert body["events_url"] == f"{URL}/{body['job_id']}/events" and body["warnings"] == []
+    assert body["doc_id"] == "IT-FIN-010" and body["trace_id"].startswith("adm-")
+    put = stored[0]
+    data = DOC.replace("IT-FIN-008", "IT-FIN-010").encode()
+    assert (put["Bucket"], put["Key"], put["Body"]) == ("raw", "IT-FIN-010.md", data)  # 올린 바이트 그대로
+    assert put["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(data).digest()).decode()
+    job = app.state.intake.jobs[body["job_id"]]
+    # 메타데이터는 대조용 접수 기록 ID · 올린 사람만. 사유는 감사에만(16차 2절 #7, pipeline.md §9)
+    assert put["Metadata"] == {"intake_id": job.intake_id, "uploaded_by": str(uuid.UUID(int=1))} and job.intake_id != job.job_id
+    assert (job.object_uri, job.object_version, job.sha256, job.doc_id) == (
+        "s3://raw/IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
+
+
+def test_form_fields_become_the_header(app):
+    stored: list = []
+    assert upload(app, "# 외주 대금\n\n본문.\n", stored=stored, **FORM, effective_to="2027-06-30").status_code == 202
+    meta, body = parse_source(stored[0]["Body"].decode())
+    expect = {**FORM, "source_tier": 1, "allowed_depts": ["FIN", "HR"], "effective_to": "2027-06-30"}
+    assert {k: meta[k] for k in expect} == expect and body == "# 외주 대금\n\n본문."
+
+
+def test_every_document_type_goes_to_one_key_doc_id_md(app):
+    """원천 키는 `{doc_id}.md` 하나(16차 3절 #10, 옛 standard/·benchmark/ 접두사 폐지)."""
+    stored: list = []
+    form = {**FORM, "doc_type": "standard_template", "source_tier": "2"}
+    form.pop("effective_from")
+    assert upload(app, "양식 본문\n", stored=stored, **form).status_code == 202
+    assert stored[0]["Key"] == "IT-FIN-009.md"
+
+
+# --- 문서 ID 자동 채번(명세 v0.5 2절) ---------------------------------------------------------------------------
+
+def test_headerless_new_document_gets_the_next_number_of_its_prefix_and_department(app):
+    """`{접두사}-{소관 부서}-{순번}`: 같은 접두사의 가장 큰 번호 + 1, 세 자리. 처리 중인(문서 표에 아직 없는) 번호도 피함."""
+    form = {k: v for k, v in FORM.items() if k != "doc_id"}
+    got = []
+    for doc_type, extra in [("official_policy", {}), ("official_policy", {}), ("ojt_guide", {}),
+                            ("standard_template", {"source_tier": "2"}), ("benchmark_reference", {"source_tier": "2"})]:
+        stored: list = []
+        res = upload(app, "# 본문\n\n내용.\n", stored=stored, **{**form, "doc_type": doc_type, **extra})
+        assert res.status_code == 202, res.text
+        meta = parse_source(stored[0]["Body"].decode())[0]
+        assert meta["doc_id"] == res.json()["doc_id"] and stored[0]["Key"] == f"{meta['doc_id']}.md"
+        assert app.state.intake.jobs[res.json()["job_id"]].doc_id == meta["doc_id"]
+        got.append(meta["doc_id"])
+    assert got == ["IT-FIN-009", "IT-FIN-010", "IT-FIN-011", "STD-FIN-001", "BM-FIN-001"]  # IT-FIN-008 이 이미 있음
+    act_as(app, who("DEPT_MANAGER", "HR"))
+    res = upload(app, "본문\n", stored=[], **{**form, "dept_owner": "HR", "allowed_depts": "HR"})
+    assert res.json()["doc_id"] == "IT-HR-003"  # IT-HR-001 · 002 가 있음
+
+
+def test_number_goes_to_four_digits_after_999(app):
+    app.state.intake.doc_ids.add("IT-FIN-999")
+    res = upload(app, "본문\n", stored=[], **{k: v for k, v in FORM.items() if k != "doc_id"})
+    assert res.json()["doc_id"] == "IT-FIN-1000"
+
+
+@pytest.mark.parametrize("doc_id", ["it-fin-031", "IT-FIN-31", "XX-FIN-031", "IT-FIN-031a", "IT-FIN-０３１"])
+def test_doc_id_typed_for_a_headerless_new_document_must_have_the_form(app, doc_id):
+    res = upload(app, "본문\n", **{**FORM, "doc_id": doc_id})
+    assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:doc_id"]
+
+
+def test_typed_doc_id_that_exists_is_409(app):
+    assert upload(app, "본문\n", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 409
+
+
+def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
+    """S3 저장 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
+    with Stubber(app.state.s3) as stub:
+        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
+                      data={"mode": "new"})
+    assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert app.state.intake.jobs == {} and app.state.intake.reserved == {}
+    assert list(app.state.intake.abandoned.values()) == [("IT-FIN-010", "OPS:RAW_PUT_FAILED")]
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202  # 다시 올릴 수 있음
+
+
+def test_effective_to_is_written_into_an_existing_header(app):
+    stored: list = []
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored, effective_to="2027-01-31").status_code == 202
+    assert parse_source(stored[0]["Body"].decode())[0]["effective_to"] == "2027-01-31"
+    other = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", 'effective_to: "2027-03-31"\n---\n#')
+    res = upload(app, other, effective_to="2027-01-31")
+    assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:effective_to"]
+
+
+def test_unknown_header_key_is_a_warning(app):
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\n---\n#"), stored=[])
+    assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:owner_note"]
+
+
+def test_new_version_of_an_existing_document(app):
+    assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+
+
+# --- 입력 검사(422) ----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kw, expect", [
+    ({"name": "a.docx"}, ["DATA:INVALID_VALUE:file"]),
+    ({"text": "머리말 없음".encode("cp949")}, ["DATA:INVALID_VALUE:file"]),
+    ({"mode": "replace"}, ["DATA:INVALID_VALUE:mode"]),
+    ({"mode": "new_version"}, ["DATA:MISSING_FIELD:doc_id"]),
+    ({"mode": "new_version", "doc_id": "IT-FIN-001"}, ["DATA:INVALID_VALUE:doc_id"]),  # 고른 문서 ≠ 머리말
+    ({"title": "다른 제목"}, ["DATA:INVALID_VALUE:title"]),  # 머리말이 있는데 화면 입력
+    ({"text": DOC.replace("dept_owner: FIN", "dept_owner: OLD")}, ["DATA:UNKNOWN_DEPT"]),  # 폐지 부서
+    ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"\n', "")}, ["DATA:MISSING_FIELD:title"]),
+    ({"text": "---\n: :\n본문"}, ["DATA:FRONTMATTER_PARSE"]),
+    # 값 모양이 틀려도 500 이 아니라 422(목록은 집합·사전 조회에서, 어긋난 대괄호 주소는 urlsplit 에서 예외가 났었음)
+    ({"text": DOC.replace("doc_type: official_policy", "doc_type: [official_policy, ojt_guide]")}, ["DATA:INVALID_VALUE:doc_type"]),
+    ({"text": DOC.replace("knowledge_pack: it_service", "knowledge_pack: [it_service, base]")}, ["DATA:INVALID_VALUE:knowledge_pack"]),
+    ({"text": DOC.replace("dept_owner: FIN", "dept_owner: [FIN, HR]")}, ["DATA:INVALID_VALUE:dept_owner"]),
+    ({"text": DOC.replace("dept_owner: FIN\n", "dept_owner: FIN\nsource_url: http://[::1\n")}, ["DATA:INVALID_VALUE:source_url"]),
+    # 숫자 읽기(`isdigit` 은 "²" 도 참, int 는 아주 긴 숫자를 거절)가 500 이던 화면 입력 경로
+    ({"text": DOC.replace("source_tier: 1", "source_tier: ²"), "effective_to": "2027-01-01"}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "source_tier": "²"}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "source_tier": "9" * 5000}, ["DATA:INVALID_VALUE:source_tier"]),
+    ({"text": "본문\n", **FORM, "title": "제목\nchapter_id: ²\n끝"}, ["DATA:INVALID_VALUE:title"]),  # 줄바꿈으로 키를 끼움
+    # 숫자로만 된 값은 자릿수와 관계없이 같은 판정(정수로 읽혀 문서 ID·source_tier 가 아님), 정수 변환 상한을 넘으면 읽기 오류
+    *(({"text": DOC.replace("doc_id: IT-FIN-008", f"doc_id: {n}")}, ["DATA:INVALID_VALUE:doc_id"]) for n in ("1" * 9, "1" * 10, "1" * 4300)),
+    *(({"text": DOC.replace("source_tier: 1", f"source_tier: {n}")}, ["DATA:INVALID_VALUE:source_tier"]) for n in ("1" * 9, "1" * 10)),
+    ({"text": DOC.replace("doc_id: IT-FIN-008", "doc_id: " + "1" * 5000)}, ["DATA:FRONTMATTER_PARSE"]),
+    ({"text": DOC.replace("source_tier: 1", "source_tier: " + "1" * 5000), "effective_to": "2027-01-01"}, ["DATA:FRONTMATTER_PARSE"]),  # 화면 입력이 있을 때의 다시 읽기
+])
+def test_rejected_input(app, kw, expect):
+    res = upload(app, **kw)
+    assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_FAILED" and issues(res) == expect, res.text
+
+
+def test_form_values_that_would_not_read_back_are_rejected(app):
+    """큰따옴표·쉼표가 든 값은 머리말로 쓰면 다르게 읽혀 받지 않음."""
+    res = upload(app, "본문\n", **{**FORM, "title": '"외주" 정산'})
+    assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:title"]
+    res = upload(app, "본문\n", **{k: v for k, v in FORM.items() if k != "title"})
+    assert res.status_code == 422 and issues(res) == ["DATA:MISSING_FIELD:title"]
+
+
+def test_too_large_is_413(app):
+    assert upload(app, DOC + "가" * ingestion.MAX_UPLOAD_BYTES).status_code == 413
+
+
+# --- 권한 ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ctx, status, code", [
+    (AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC)), 401, "UNAUTHENTICATED"),
+    (who(status="PENDING"), 403, "ACCOUNT_PENDING"),
+    (who("EMPLOYEE"), 403, "ROLE_REQUIRED"),
+    (who("NEW_HIRE"), 403, "ROLE_REQUIRED"),
+])
+def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
+    act_as(app, ctx)
+    res = upload(app)
+    assert (res.status_code, res.json()["error"]["code"]) == (status, code)
+
+
+@pytest.mark.parametrize("ctx, kw, status", [
+    (who(), {}, 409),                                                          # 새 문서인데 이미 있음
+    (who("DEPT_MANAGER", "HR"), {}, 409),                                      # 볼 수 없어도 ID 는 겹칠 수 없음
+    (who(), {"mode": "new_version", "doc_id": "IT-FIN-999", "text": DOC.replace("IT-FIN-008", "IT-FIN-999")}, 404),
+    (who("DEPT_MANAGER", "HR"), {"text": DOC.replace("IT-FIN-008", "IT-FIN-010")}, 403),  # 다른 부서 새 문서
+    (who("DEPT_MANAGER", "FIN"), {"mode": "new_version", "doc_id": "IT-HR-001",  # 볼 수 있는 다른 부서 문서
+                                  "text": DOC.replace("IT-FIN-008", "IT-HR-001")}, 403),
+    (who("DEPT_MANAGER", "FIN"), {"mode": "new_version", "doc_id": "IT-HR-002",  # 볼 수 없는 문서는 404
+                                  "text": DOC.replace("IT-FIN-008", "IT-HR-002")}, 404),
+    (who("DEPT_MANAGER", "FIN"), {"mode": "new_version", "doc_id": "IT-FIN-008",  # 자기 문서를 다른 부서로 넘김
+                                  "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
+    (who(), {"mode": "new_version", "doc_id": "IT-FIN-008",                    # 관리자도 새 판으로 소관 부서를 못 바꿈(15차 2절 3번)
+             "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
+])
+def test_access(app, ctx, kw, status):
+    act_as(app, ctx)
+    res = upload(app, **kw)
+    assert res.status_code == status, res.text
+    if status == 422:
+        assert issues(res) == ["DATA:DEPT_OWNER_CHANGED"]
+    assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
+
+
+def test_dept_manager_uploads_own_department(app):
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202
+
+
+def test_kms_key_is_sent_when_configured(app):
+    app.state.cfg = Config("x", "base,it_service", "raw", kms_key_id="arn:aws:kms:key/1")
+    stored: list = []
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored).status_code == 202
+    assert (stored[0]["ServerSideEncryption"], stored[0]["SSEKMSKeyId"]) == ("aws:kms", "arn:aws:kms:key/1")
+
+
+# --- 진행 상태 -------------------------------------------------------------------------------------------------
+
+def add_job(app, uploader=1, status="accepted") -> Job:
+    job = Job(str(uuid.uuid4()), str(uuid.UUID(int=uploader)), "IT-FIN-008", "IT-FIN-008.md", "ver-1", "ab", status=status)
+    app.state.intake.jobs[job.job_id] = job
+    return job
+
+
+def test_status_shows_only_contract_fields(app):
+    job = add_job(app)
+    body = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert body["status"] == "accepted" and body["job_id"] == job.job_id
+    assert not {"uploader", "object_uri", "object_version", "sha256", "intake_id"} & set(body)
+
+
+def test_status_of_someone_elses_job_is_404(app):
+    job = add_job(app, uploader=2)
+    act_as(app, who("DEPT_MANAGER"))
+    assert request(app, "GET", f"{URL}/{job.job_id}").status_code == 404
+    assert request(app, "GET", f"{URL}/{job.job_id}/events").status_code == 404
+    act_as(app, who())  # 관리자는 모두
+    assert request(app, "GET", f"{URL}/{job.job_id}").status_code == 200
+    assert request(app, "GET", f"{URL}/{uuid.uuid4()}").status_code == 404
+
+
+def test_events_send_each_change_and_close_on_final(app, monkeypatch):
+    job = add_job(app)
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    real_get, calls = app.state.intake.get, []
+
+    async def get(job_id):  # 두 번째로 볼 때 처리 중, 세 번째에 반영 완료
+        calls.append(job_id)
+        job.status = {2: "processing", 3: "published"}.get(len(calls), job.status)
+        return await real_get(job_id)
+    app.state.intake.get = get
+    res = request(app, "GET", f"{URL}/{job.job_id}/events")
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["x-accel-buffering"] == "no"  # 웹 앞단(nginx)이 모아 보내지 않게
+    events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
+    assert [e["status"] for e in events] == ["accepted", "processing", "published"]
+    assert res.text.count("event: status") == 3
+
+
+def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(app):
+    """처리 전(문서 표에 없음)인 새 문서와 같은 ID 의 새 문서는 409: 다른 부서가 같은 키를 덮어 소관을 가로채지 못함."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010")
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    assert upload(app, text, stored=[]).status_code == 202
+    act_as(app, who("DEPT_MANAGER", "HR", n=2))
+    res = upload(app, text.replace("dept_owner: FIN", "dept_owner: HR").replace("[FIN]", "[HR]"))
+    assert res.status_code == 409 and len(app.state.intake.jobs) == 1
+    next(iter(app.state.intake.jobs.values())).status = "failed"  # 앞의 접수가 끝나면(실패) 다시 올릴 수 있음
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    assert upload(app, text, stored=[]).status_code == 202
+
+
+# --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, code", [
+    ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
+    ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
+    ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
+])
+def test_header_pii_blocks_upload(app, line, code):
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n# 지출", f"{line}\n---\n# 지출"))
+    assert (res.status_code, res.json()["error"]["code"]) == (400, "VALIDATION_FAILED"), res.text
+    assert code in issues(res) and app.state.intake.jobs == {}
+
+
+def test_header_phone_and_salary_only_warn(app):
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
+    res = upload(app, text, stored=[])
+    assert res.status_code == 202, res.text
+    assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
+
+
+def test_body_pii_is_not_checked_at_the_gate(app):
+    """본문은 워커가 가림(입구에서 막지 않음)."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("본문.", "주민번호 900101-1234567")
+    assert upload(app, text, stored=[]).status_code == 202
+
+
+# --- 접수 기록에 넘기는 값(PgIntake 가 큐 · doc_upload 에 씀) --------------------------------------------------
+
+def test_intake_gets_source_type_and_audit_detail(app):
+    seen = []
+
+    class Capture(MemoryIntake):
+        async def record_intake(self, job, *, source_type, detail, ip):
+            seen.append((source_type, detail, ip))
+            await super().record_intake(job, source_type=source_type, detail=detail, ip=ip)
+    app.state.intake = Capture()
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("official_policy", "benchmark_reference")
+    res = upload(app, text, stored=[], reason="분기 개정")
+    assert res.status_code == 202, res.text
+    source_type, detail, _ = seen[0]
+    assert source_type == "benchmark"  # benchmark_reference → benchmark(15차 2절 5번)
+    assert detail["intake_id"] == app.state.intake.jobs[res.json()["job_id"]].intake_id and detail["doc_id"] == "IT-FIN-010"
+    assert detail["object_key"] == "IT-FIN-010.md" and detail["reason"] == "분기 개정"
+    assert detail["trace_id"].startswith("adm-") and detail["mode"] == "new"
+
+
+def test_reason_is_cut_to_200_chars_in_audit(app):
+    seen = []
+
+    class Capture(MemoryIntake):
+        async def record_intake(self, job, *, source_type, detail, ip):
+            seen.append(detail)
+            await super().record_intake(job, source_type=source_type, detail=detail, ip=ip)
+    app.state.intake = Capture()
+    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="가" * 300).status_code == 202
+    assert seen[0]["reason"] == "가" * 200
+
+
+
+# --- 앱 시작 ------------------------------------------------------------------------------------------------------
+
+def test_pipeline_does_not_start_without_the_tokenizer(monkeypatch, tmp_path):
+    """계약 3.4: 토크나이저가 없으면(경로 없음·빈 값·없는 파일) 900자 추정으로 대신하지 않고 DB 에 붙기 전에 멈춤. 있으면 DB 연결로 넘어감."""
+    import asyncio
+
+    from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
+
+    from rag_pipeline import main as pipeline_main
+
+    pools = []
+
+    async def create_pool(dsn, **kw):
+        pools.append(dsn)
+        raise ConnectionError("pool")  # 시작이 여기까지 왔다는 표시(진짜 DB 없이)
+
+    async def start():
+        async with pipeline_main.app.router.lifespan_context(pipeline_main.app):
+            pass
+
+    monkeypatch.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
+    for k, v in {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service", "RAW_BUCKET": "raw"}.items():
+        monkeypatch.setenv(k, v)
+    for value in (None, "", str(tmp_path / "없음.json")):
+        monkeypatch.delenv("EMBED_TOKENIZER_PATH", raising=False) if value is None else monkeypatch.setenv("EMBED_TOKENIZER_PATH", value)
+        with pytest.raises(FileNotFoundError, match="EMBED_TOKENIZER_PATH"):
+            asyncio.run(start())
+    assert pools == []
+    monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())
+    with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256"):  # 파일은 있는데 판이 다름(기본 기대값은 실제 KURE-v3 판)
+        asyncio.run(start())
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256"):
+        asyncio.run(start())
+    assert pools == []
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", tiny_tokenizer_sha256())
+    with pytest.raises(ConnectionError, match="pool"):
+        asyncio.run(start())
+    assert pools == ["postgresql://unused/x"]
+
+
+def test_a_header_read_error_after_the_form_is_applied_is_422_not_500(app, monkeypatch):
+    """머리말을 쓰거나 고친 뒤 다시 읽다 ValueError 가 나도(지금은 닿는 입력이 없지만) 500 이 아니라 `DATA:FRONTMATTER_PARSE` 422."""
+    def broken(text):
+        raise ValueError("x")
+    monkeypatch.setattr(ingestion, "parse_source", broken)
+    for kw in ({"text": DOC, "effective_to": "2027-01-01"}, {"text": "본문\n", **FORM}):
+        res = upload(app, **kw)
+        assert res.status_code == 422 and issues(res) == ["DATA:FRONTMATTER_PARSE"], res.text
+
+
+def test_times_in_responses_are_korean_time(app):
+    """밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절, 서비스 시간대는 Asia/Seoul 하나)."""
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[])
+    body = request(app, "GET", f"{URL}/{res.json()['job_id']}").json()
+    assert body["accepted_at"].endswith("+09:00"), body["accepted_at"]
+
+
+def test_pipeline_db_connections_use_korean_time(monkeypatch):
+    """DB 연결의 시간대도 Asia/Seoul(rag_api 와 같음): 설치의 DB 기본 시간대가 빠져도 시간대 없는 값을 한국 시각으로 읽고 씀."""
+    import asyncio
+
+    from fastapi import FastAPI
+
+    from rag_pipeline import main
+    seen = {}
+
+    async def create_pool(*args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("여기서 멈춤")
+    monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
+    monkeypatch.setenv("ACTIVE_PACKS", "base,it_service")
+    monkeypatch.setenv("RAW_BUCKET", "raw")
+    from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256  # 시작은 토크나이저 확인 뒤에 DB 에 붙음(실제 판 없이)
+    monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())
+    monkeypatch.setenv("EMBED_TOKENIZER_SHA256", tiny_tokenizer_sha256())
+
+    async def start():
+        async with main.lifespan(FastAPI()):
+            pass
+    with pytest.raises(RuntimeError, match="여기서 멈춤"):
+        asyncio.run(start())
+    assert seen["server_settings"] == {"timezone": "Asia/Seoul"}
+
+
+def test_sync_quarter_is_korean_time_year_and_quarter():
+    """접수 기록의 sync_quarter 는 한국 시각 기준(16차 3절 #7). UTC 3월 31일 밤은 한국 4월 1일."""
+    assert [ingestion.quarter(datetime(*d, tzinfo=UTC)) for d in [(2026, 1, 1, 0), (2026, 3, 31, 14, 59), (2026, 3, 31, 15, 0),
+                                                                    (2026, 12, 31, 14, 59), (2026, 12, 31, 15, 0)]] == [
+        "2026-Q1", "2026-Q1", "2026-Q2", "2026-Q4", "2027-Q1"]
+
+
+@pytest.mark.parametrize("exc", [asyncpg.SerializationError("x"), asyncpg.DeadlockDetectedError("x"), asyncpg.InterfaceError("x"),
+                                 ConnectionResetError()])
+def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeypatch, exc):
+    """접수 확정의 일시 오류: 같은 요청 안에서 다시 쓰고(§3.2), 그래도 실패하면 503(SERVICE_UNAVAILABLE). 500 이 아님."""
+    import asyncio
+    calls = []
+
+    async def fail(*_):
+        calls.append(1)
+        raise exc
+    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+    intake = ingestion.PgIntake(None)
+    monkeypatch.setattr(intake, "_record", fail)
+    job = Job(str(uuid.uuid4()), str(uuid.UUID(int=1)), "IT-FIN-010", "s3://raw/IT-FIN-010.md", "ver-1", "ab", str(uuid.uuid4()))
+    with pytest.raises(ingestion.ApiError) as e:
+        asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))
+    assert (e.value.http_status, e.value.code, len(calls)) == (503, "SERVICE_UNAVAILABLE", 4)
