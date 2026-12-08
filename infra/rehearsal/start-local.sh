@@ -11,11 +11,30 @@ database=${PHASE2_DATABASE:-rag_v21_teamdev}
 mkdir -p "$r/tls"
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=127.0.0.1' \
   -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' -keyout "$r/tls/tls.key" -out "$r/tls/tls.crt" 2>/dev/null
+proxy=infra/reverse-proxy
+sed -e 's/APP01_TLS_FQDN/localhost/g' -e 's/APP01_TLS_PORT/28444/g' \
+    -e 's|/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt|/fixture/tls.crt|' \
+    -e 's|/etc/nginx/snippets/upmutok-web-ui-proxy.conf|/fixture/web-ui-proxy.conf|' \
+    "$proxy/web01-local-auth.conf.example" >"$r/tls/web-local-auth.conf"
+sed 's/:8010/:28010/' "$proxy/upmutok-web-ui-proxy.conf" >"$r/tls/web-ui-proxy.conf"
+sed -e 's/192\.168\.0\.[0-9]\+/127.0.0.1/g' -e 's/APP01_TLS_FQDN/localhost/g' \
+    -e 's/APP01_TLS_PORT/28444/g' -e 's/:8000;/:28000;/' \
+    -e 's|/etc/nginx/ssl/APP01_INTERNAL_CERT\.|/fixture/tls.|' \
+    "$proxy/app01-internal-tls.conf.example" >"$r/tls/app-internal-tls.conf"
+sed -e 's/PIPE01_TLS_FQDN/localhost/g' -e 's/PIPE01_TLS_PORT/28445/g' \
+    -e 's|/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt|/fixture/tls.crt|' \
+    "$proxy/web01-pipe-intake.conf.example" >"$r/tls/web-pipe-intake.conf"
+sed -e 's/192\.168\.0\.[0-9]\+/127.0.0.1/g' -e 's/PIPE01_TLS_FQDN/localhost/g' \
+    -e 's/PIPE01_TLS_PORT/28445/g' -e 's/:8021;/:28021;/' \
+    -e 's|/etc/nginx/ssl/PIPE01_INTERNAL_CERT\.|/fixture/tls.|' \
+    "$proxy/pipe01-internal-tls.conf.example" >"$r/tls/pipe-internal-tls.conf"
 docker exec -i --user postgres upmutok-p2-db psql -XwqAt -p 25432 -U postgres \
   -v ON_ERROR_STOP=1 -d "$database" <<'SQL'
 INSERT INTO user_account(login_id,name,password_hash,requested_dept_code,dept_code,status,role,approved_at)
 VALUES ('phase2employee','Fixture employee',crypt('phase2-only-password',gen_salt('bf',4)),
         'HR','HR','active','employee',now()),
+       ('phase2manager','Fixture manager',crypt('phase2-only-password',gen_salt('bf',4)),
+        'FIN','FIN','active','dept_manager',now()),
        ('phase2pending','Fixture application',crypt('phase2-only-password',gen_salt('bf',4)),
         'HR',NULL,'pending','new_hire',NULL)
 ON CONFLICT (login_id) DO NOTHING;
@@ -33,6 +52,7 @@ app_image=${PHASE2_APP_IMAGE:-upmutok-phase2/app:local}
 web_image=${PHASE2_WEB_IMAGE:-upmutok-phase2/web:local}
 origin=https://127.0.0.1:28443
 docker run -d --name upmutok-p2-app --network host \
+  -e FORWARDED_ALLOW_IPS=127.0.0.1 \
   -v "$r/tokenizer.json:/fixture/tokenizer.json:ro" -e EMBED_TOKENIZER_PATH=/fixture/tokenizer.json \
   -e DATABASE_URL="postgresql://rag_app:phase2-app@127.0.0.1:25432/$database" \
   -e AUTH_MODE=local -e AUTH_PUBLIC_ORIGIN="$origin" \

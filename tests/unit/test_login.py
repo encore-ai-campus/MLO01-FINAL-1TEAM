@@ -110,7 +110,10 @@ def test_required_local_auth_rejects_other_modes(monkeypatch, mode):
         create_app()
 
 
-def test_account_policy_gate_never_writes_or_issues_credentials(app, monkeypatch):
+def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
+    from unittest.mock import AsyncMock
+    from rag_api.auth import account_operations
+
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
     ops_client = create_app()
     assert ops_client.state.account_database_url != ops_client.state.login_database_url
@@ -122,19 +125,29 @@ def test_account_policy_gate_never_writes_or_issues_credentials(app, monkeypatch
             return None
 
     ops_client.state.login_service = Session()
+    execute = AsyncMock(side_effect=[
+        {"login_id": "fixture01", "status": "pending"},
+        {"login_id": "fixture01", "status": "active"},
+    ])
+    monkeypatch.setattr(account_operations, "execute", execute)
     path = "/api/v1/auth/applications"
     commands = [
         (path, {"identifier": "fixture01", "name": "Fixture"}, "dept_manager", "admin"),
         (path + "/" + str(UUID(int=2)) + "/approve", {"dept_code": "IT", "role": "employee"}, "admin", "dept_manager"),
     ]
-    for url, payload, allowed, denied in commands:
+    for (url, payload, allowed, denied), expected in zip(commands, (201, 200), strict=True):
         assert request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN}).status_code == 401
         rejected = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, "Cookie": f"{COOKIE}={denied}"})
         assert rejected.status_code == 403
-        blocked = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, "Cookie": f"{COOKIE}={allowed}"})
-        assert blocked.status_code == 409
-        assert blocked.json()["error"]["code"] == "ACCOUNT_POLICY_PENDING"
-        assert "initial_password" not in blocked.text and "Set-Cookie" not in blocked.headers
+        cookie = {"Cookie": f"{COOKIE}={allowed}"}
+        rejected = request(ops_client, "POST", url, json=payload, headers={"Origin": "https://other.test", **cookie})
+        assert rejected.status_code == 403
+        result = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, **cookie})
+        assert result.status_code == expected
+        assert ("initial_password" in result.json()) == (expected == 201)
+        assert result.headers["Cache-Control"] == "no-store"
+        assert "Set-Cookie" not in result.headers
+    assert execute.await_count == 2
 
 
 def test_account_operations_cannot_use_login_role(app, monkeypatch):

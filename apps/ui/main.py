@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Path as RoutePath, Query, Request
 from fastapi.responses import RedirectResponse, Response
@@ -139,27 +139,29 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         return render(request, "login.html")
 
-    async def account_page(request: Request, role: str):
+    async def account_for(request: Request, role: str):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
         if account.get("role") != role:
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
+        return account
+
+    async def account_page(request: Request, role: str):
+        account = await account_for(request, role)
         applications = []
+        departments = {}
         if role == "admin":
-            try:
-                pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
-            except ApiFailure as error:
-                if error.http_status != 404:
-                    raise
-            else:
-                applications = pending.get("applications")
-                if not isinstance(applications, list):
-                    raise invalid_response()
+            pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
+            applications = pending.get("applications")
+            if not isinstance(applications, list):
+                raise invalid_response()
+            departments = (await page_context(request))["departments"]
         return render(request, "account-registration.html", {
             "account_role": role,
             "account_name": account.get("name"),
             "applications": applications,
+            "departments": departments,
         })
 
     @app.get("/account-registration/team", name="ui-team-registration")
@@ -169,6 +171,34 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.get("/account-registration/admin", name="ui-admin-approval")
     async def admin_approval(request: Request):
         return await account_page(request, "admin")
+
+    @app.post("/account-registration/team", name="ui-create-account")
+    async def create_account(request: Request):
+        check_origin(request)
+        await account_for(request, "dept_manager")
+        async with request.form(max_fields=4) as fields:
+            data = {"identifier": fields.get("identifier"), "name": fields.get("name")}
+        result = await call(request, "POST", "/api/v1/auth/applications", success_status=201,
+                            origin=app.state.public_origin, deadline=10, json=data)
+        if not all(isinstance(result.get(key), str) and result[key] for key in ("login_id", "initial_password")):
+            raise invalid_response()
+        response = render(request, "account-receipt.html", {
+            "login_id": result["login_id"], "initial_password": result["initial_password"],
+        }, 201)
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        return response
+
+    @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
+    async def approve_account(request: Request, user_id: UUID):
+        check_origin(request)
+        await account_for(request, "admin")
+        async with request.form(max_fields=4) as fields:
+            data = {"dept_code": fields.get("dept_code"), "role": fields.get("role")}
+        await call(request, "POST", f"/api/v1/auth/applications/{user_id}/approve",
+                   origin=app.state.public_origin, deadline=10, json=data)
+        return RedirectResponse("/account-registration/admin", status_code=303,
+                                headers={"Cache-Control": "private, no-store"})
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):
@@ -191,7 +221,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.post("/ui/qa", name="ui-qa")
     async def qa(request: Request):
         check_origin(request)
-        async with request.form(max_fields=8) as fields:
+        async with request.form(max_fields=11) as fields:
             payload = {"question": fields.get("question", "")}
             doc_ids = [value for value in fields.getlist("doc_ids") if value]
             if doc_ids:

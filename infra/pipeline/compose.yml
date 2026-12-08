@@ -31,12 +31,12 @@ services:
       EMBED_TOKENIZER_PATH: /opt/upmutok/tokenizer.json
       PIPE_AUTH_APP_ORIGIN: ${PIPE_AUTH_APP_ORIGIN:?set the verified APP HTTPS origin}
       PIPE_AUTH_PUBLIC_ORIGIN: ${PIPE_AUTH_PUBLIC_ORIGIN:?set the browser HTTPS origin}
-      PIPE_AUTH_CA_FILE: /etc/upmutok/pki/root-ca.crt
+      PIPE_AUTH_CA_FILE: /etc/upmutok/pki/internal-root-ca.crt
     volumes:
       - *tokenizer
       - type: bind
-        source: ${PIPE_AUTH_CA_HOST_FILE:?set the path to the OfficeManLab Root CA}
-        target: /etc/upmutok/pki/root-ca.crt
+        source: ${PIPE_AUTH_CA_HOST_FILE:?set the path to the OfficeManLab Internal Root CA}
+        target: /etc/upmutok/pki/internal-root-ca.crt
         read_only: true
         bind:
           create_host_path: false

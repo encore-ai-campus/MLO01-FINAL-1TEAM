@@ -1,4 +1,10 @@
 # Render placeholders with the approved address, port, and DNS SAN before nginx -t.
+# Only the WEB01 socket peer may supply the address sanitized by the public edge.
+map $remote_addr $upmutok_app_client_ip {
+    default $remote_addr;
+    192.168.0.151 $http_x_forwarded_for;
+}
+
 server {
     listen 192.168.0.158:APP01_TLS_PORT ssl;
     server_name APP01_TLS_FQDN;
@@ -15,7 +21,7 @@ server {
     proxy_set_header Host $host;
     proxy_set_header Forwarded "";
     proxy_set_header X-Forwarded-Host "";
-    proxy_set_header X-Forwarded-For $http_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $upmutok_app_client_ip;
     proxy_set_header X-Forwarded-Proto https;
     proxy_read_timeout 105s;
 

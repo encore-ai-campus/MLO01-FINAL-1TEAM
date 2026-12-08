@@ -32,6 +32,9 @@ class UiTests(unittest.TestCase):
             self.assertIn("인사팀", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
+            demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
+            self.assertIn('id="demo-login-password"', demo_login)
+            self.assertNotIn("name=", demo_login)
             self.assertIn('id="application-verification" method="post"', demo)
             self.assertNotIn('name="password" type="password" value=', demo)
             for path in ("js/htmx.min.js", "css/upmutok.css", "images/question-desk-favicon.png"):
@@ -83,6 +86,25 @@ class UiTests(unittest.TestCase):
             full = client.post("/ui/search", data=data, headers={"Origin": ORIGIN})
             self.assertIn('id="ui-result"', full.text)
             self.assertIn("협조전 제출", full.text)
+
+    def test_public_search_with_no_matches_keeps_access_notice(self):
+        for fallback in (False, True):
+            def handle(request):
+                self.assertNotIn("Cookie", request.headers)
+                return httpx.Response(200, json={
+                    "total": 0, "status": {"is_fallback": fallback}, "documents": [],
+                    "reference_templates": [], "reference_cases": [], "term_cards": [],
+                    "notices": [{"kind": "discoverable", "title": "<문서>", "dept_name": "인사팀",
+                                 "text": "협조전 제출"}],
+                })
+
+            with self.subTest(fallback=fallback), self.open_ui(handle) as client:
+                fragment = client.post("/ui/search", data={"query": "출장"}, headers=HX)
+                self.assertEqual(fragment.status_code, 200)
+                self.assertIn("0건", fragment.text)
+                self.assertIn("협조전 제출", fragment.text)
+                self.assertIn("&lt;문서&gt;", fragment.text)
+                self.assertEqual("일부 검색 기능에 제한" in fragment.text, fallback)
 
     def test_qa_auth_and_no_cross_request_cookie_state(self):
         def handle(request):
@@ -206,7 +228,8 @@ class UiTests(unittest.TestCase):
             self.assertEqual(path, "/api/v1/auth/applications")
             self.assertEqual(role, "admin")
             return httpx.Response(200, json={"applications": [
-                {"name": "Pending <user>", "login_id": "fixture", "requested_dept_code": "HR"},
+                {"name": "Pending <user>", "login_id": "fixture", "requested_dept_code": "HR",
+                 "user_id": "00000000-0000-0000-0000-000000000021"},
             ]})
 
         paths = ["/account-registration/team", "/account-registration/admin"]
@@ -223,9 +246,52 @@ class UiTests(unittest.TestCase):
                         self.assertEqual(path in home.text, code == 200)
                         self.assertEqual(result.headers["Cache-Control"], "private, no-store")
                         if code == 200:
-                            self.assertNotIn("<form", result.text)
+                            self.assertIn("<form", result.text)
                     if role == "admin":
                         self.assertIn("Pending &lt;user&gt;", result.text)
+
+    def test_account_forms_use_verified_session_and_confine_initial_password(self):
+        team = "/account-registration/team"
+        approval = "/account-registration/admin/00000000-0000-0000-0000-000000000021/approve"
+        secret = "fixture-initial-only"
+        calls = []
+
+        def handle(request):
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": role}) if role else error(
+                    request, 401, "UNAUTHENTICATED", "No session",
+                )
+            self.assertEqual(request.headers["Origin"], ORIGIN)
+            data = json.loads(request.content)
+            calls.append((role, data))
+            if request.url.path.endswith("/approve"):
+                self.assertEqual(role, "admin")
+                return httpx.Response(200, json={"status": "active"})
+            self.assertEqual(role, "dept_manager")
+            return httpx.Response(201, json={"login_id": data["identifier"], "initial_password": secret})
+
+        signup = {"identifier": "fixture", "name": "Fixture"}
+        grant = {"dept_code": "HR", "role": "employee"}
+        def headers(role, origin=ORIGIN):
+            return {"Origin": origin, "Cookie": f"{SESSION_COOKIE}={role}"}
+
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            self.assertEqual(client.post(team, data=signup, headers=headers("employee")).status_code, 403)
+            self.assertEqual(client.post(team, data=signup, headers=headers("dept_manager", "https://other.test")).status_code, 403)
+            self.assertEqual(client.post(approval, data=grant, headers=headers("dept_manager")).status_code, 403)
+            result = client.post(team, data=signup, headers=headers("dept_manager"))
+            self.assertEqual(result.status_code, 201)
+            self.assertIn(secret, result.text)
+            self.assertEqual(result.headers["Cache-Control"], "private, no-store")
+            self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("default-src 'none'", result.headers["Content-Security-Policy"])
+            self.assertNotIn("Set-Cookie", result.headers)
+            self.assertNotIn(secret, client.get(team, headers=headers("dept_manager")).text)
+            approved = client.post(approval, data=grant, headers=headers("admin"), follow_redirects=False)
+            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/admin"))
+            self.assertNotIn(secret, approved.text)
+        self.assertEqual(calls, [("dept_manager", signup), ("admin", grant)])
 
 if __name__ == "__main__":
     unittest.main()

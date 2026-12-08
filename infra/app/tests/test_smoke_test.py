@@ -32,3 +32,42 @@ class SearchSmokeTest(unittest.TestCase):
             with self.subTest(status=status):
                 with self.assertRaisesRegex(RuntimeError, "fallback status"):
                     self.check_response(status)
+
+    def test_login_keeps_public_search_and_checks_anonymous_session_and_qa(self):
+        paths = {path: {} for path in (smoke_test.SEARCH, smoke_test.QA, smoke_test.AUTH_LOGIN, smoke_test.AUTH_ME)}
+        challenge = (401, {"WWW-Authenticate": "Bearer"}, None)
+        search = (200, {}, {"total": 0, "status": {"is_fallback": False}})
+        responses = [(200, {}, {"paths": paths}), search, challenge, challenge]
+        with patch.object(smoke_test, "request", side_effect=responses) as request:
+            smoke_test.smoke()
+            self.assertEqual([call.args[0] for call in request.call_args_list],
+                             ["/openapi.json", smoke_test.SEARCH, smoke_test.AUTH_ME, smoke_test.QA])
+
+        for index, check in ((2, "Anonymous session"), (3, "Anonymous QA")):
+            with self.subTest(check=check):
+                allowed = responses.copy()
+                allowed[index] = (200, {}, {})
+                with patch.object(smoke_test, "request", side_effect=allowed):
+                    with self.assertRaisesRegex(smoke_test.SmokeCheckError, check):
+                        smoke_test.smoke()
+
+    def test_logout_accepts_no_content(self):
+        with patch.object(smoke_test, "urlopen") as urlopen:
+            response = urlopen.return_value.__enter__.return_value
+            response.status = 204
+            status, _, body = smoke_test.request("/api/v1/auth/logout", {})
+        self.assertEqual(urlopen.call_args.args[0].get_method(), "POST")
+        self.assertEqual(status, 204)
+        self.assertIsNone(body)
+
+    def test_timeout_reports_safe_check_details(self):
+        for error, expected in (
+            (smoke_test.SmokeCheckError("Search verification failed (HTTP 503)"), "HTTP 503"),
+            (RuntimeError("private details"), "RuntimeError"),
+        ):
+            with self.subTest(expected=expected), patch.object(
+                smoke_test.time, "monotonic", side_effect=[0, 0, 2]
+            ), patch.object(smoke_test.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, expected) as caught:
+                    smoke_test.wait_healthy(lambda: (_ for _ in ()).throw(error), timeout=1)
+                self.assertNotIn("private details", str(caught.exception))

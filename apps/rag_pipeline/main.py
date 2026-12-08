@@ -4,6 +4,7 @@
 접수 서비스는 APP01에서 LOCAL 세션을 검증합니다. APP 연결 없이 실행한 개발 인스턴스는 익명 요청만 처리합니다.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
+import math
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -42,15 +43,30 @@ class Config:
     auth_public_origin: str = ""
     auth_ca_file: str = ""
 
+    def __post_init__(self):
+        # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
+        for name, value in (("WORKER_CONCURRENCY", self.worker_concurrency), ("EMBED_SLOTS", self.embed_slots)):
+            if value < 1:
+                raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
+        if not 0 < self.embed_timeout_s < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
+            raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
+
     @classmethod
     def from_env(cls) -> "Config":
         e = os.environ.get
+
+        def number(name: str, typ: type, default):  # int("abc") 의 글에는 변수 이름이 없어 이름을 붙임. 빈 값도 거부
+            raw = e(name)
+            try:
+                return default if raw is None else typ(raw)
+            except ValueError:
+                raise ValueError(f"{name}: {'정수' if typ is int else '수'}여야 합니다 ({raw!r})") from None
         return cls(os.environ["DATABASE_URL"], os.environ["ACTIVE_PACKS"], os.environ["RAW_BUCKET"],
                    e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
-                   float(e("PIPELINE_EMBED_TIMEOUT_S", cls.embed_timeout_s)), int(e("WORKER_CONCURRENCY", cls.worker_concurrency)),
-                   int(e("EMBED_SLOTS", cls.embed_slots)),
+                   number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
+                   number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""),
                    auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""))

@@ -47,10 +47,12 @@ def invalid_response():
     return ApiFailure(502, "INVALID_UPSTREAM_RESPONSE", "서버 응답을 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
 
-async def call(request: Request, method: str, path: str, *, deadline=95, **kwargs) -> dict:
+async def call(request: Request, method: str, path: str, *, deadline=95, success_status=200, origin=None, **kwargs) -> dict:
     headers = {"Accept": "application/json", "X-Request-ID": request.state.request_id}
     api = request.app.state.api
     if api.base_url.scheme == "https":
+        if origin is not None:
+            headers["Origin"] = origin
         authorization = request.headers.get("Authorization", "")
         if authorization.startswith("Bearer "):
             headers["Authorization"] = authorization
@@ -92,7 +94,7 @@ async def call(request: Request, method: str, path: str, *, deadline=95, **kwarg
 
     if not isinstance(payload, dict):
         raise invalid_response()
-    if status == 200:
+    if status == success_status:
         return payload
     error = payload.get("error")
     if not 400 <= status <= 599 or not isinstance(error, dict):

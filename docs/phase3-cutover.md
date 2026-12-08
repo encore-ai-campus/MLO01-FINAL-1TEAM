@@ -40,12 +40,12 @@ Plane에서 할당 업무 45개를 조회했다. 기존 UI -42는 Check, 인증 
 
 격리 환경에서는 WEB→APP HTTPS에 CA와 SAN을 검증했고, 신뢰하지 않는 CA 및 잘못된 SAN을 거부했다. LOCAL이 켜지면 WEB은 APP HTTP origin으로 시작하지 않는다. HTTP 호환 경로는 인증 Cookie와 Bearer 자격 증명을 전달하지 않는다.
 
-운영용 내부 APP FQDN을 정해야 한다. 후보 이름 `app01.ad.officemanlab.com`은 DC01 DNS에서 A 레코드가 없었다. 운영자가 FQDN과 A 레코드를 승인하면 그 이름을 SAN에 포함한 APP 서버 인증서를 기존 OfficeManLab PKI로 발급한다. 인증 기관의 공개 Root CA만 WEB으로 전달한다. APP 개인키는 APP에만 보관한다. [APP TLS 예시](../infra/reverse-proxy/app01-internal-tls.conf.example) · [WEB 인증 프록시 예시](../infra/reverse-proxy/web01-local-auth.conf.example) · [WEB CA Compose](../infra/web/compose.internal-tls.yml)
+DC01은 `app01.ad.officemanlab.com`을 `192.168.0.158`로 응답한다. APP01 8443 인증서는 이 이름을 SAN에 포함하고 OfficeManLab Internal Root CA로 발급됐다. WEB 공개 HTTPS용 기존 OfficeManLab Root CA와 구분한다. WEB01과 PIPE01은 공개 내부 CA 파일 `/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt`만 사용한다. 개인키는 발급·서비스 호스트에서 보호한다. [APP TLS 예시](../infra/reverse-proxy/app01-internal-tls.conf.example) · [WEB 인증 프록시 예시](../infra/reverse-proxy/web01-local-auth.conf.example) · [WEB CA Compose](../infra/web/compose.internal-tls.yml)
 
-1. APP의 기존 내부 HTTP와 TLS 리스너를 병행한다. TLS는 WEB01 원본 주소만 허용한다. `openssl s_client -verify_return_error -verify_hostname APP_FQDN -CAfile CA.pem -connect APP_FQDN:TLS_PORT`로 승인된 이름과 체인을 확인한다.
+1. APP의 기존 내부 HTTP 8001과 HTTPS 8443 리스너를 병행한다. TLS는 WEB01과 PIPE01을 허용하고, PIPE01은 `GET /api/v1/auth/me`로 제한한다. `openssl s_client -verify_return_error -verify_hostname APP_FQDN -CAfile CA.pem -connect APP_FQDN:TLS_PORT`로 승인된 이름과 체인을 확인한다. PIPE01은 내부 DNS와 LOCAL 세션 경로를 실제 컷오버 전에 검증한다.
 2. WEB의 인증 프록시는 클라이언트 Forwarded 헤더를 폐기하고 자신이 관측한 원본 주소를 전달한다. APP의 Nginx는 허용된 WEB 원본에서만 해당 값을 받아 APP loopback에 전달한다. 별도의 실클라이언트/프록시 IP 시험을 승인 창에서 수행한다.
 3. 이전 WEB·APP 설정을 백업하고 `nginx -t` 후 reload한다. 인증을 노출하기 전에 TLS, Cookie, CSRF, 공개 검색, 제한 원문, QA를 확인한다. 이상 시 LOCAL 공개 경로를 내리고 이전 WEB 구성을 복원한다. HTTP 경로로 크리덴셜을 내리지 않는다.
-4. 인증서 만료 시각과 CRL 접근을 기록한다. MON01에서 검증된 SAN·CA를 사용하는 기간 알림을 구성하고 승인 창에서 인증서 교체 후 `nginx -t` 및 reload한다.
+4. 내부 CA의 CRL은 `http://pki.officemanlab.com:8081/internal-root-ca.crl`에 배포한다. WEB 공개 인증서의 CRL은 기존 경로를 유지한다. 만료와 CRL 서명을 확인하고, MON01에서 검증된 SAN·CA를 사용하는 기간 알림을 구성한다. 승인 창에서 인증서를 교체할 때 `nginx -t` 후 reload한다.
 
 | 경로 | 확인 상태 |
 |---|---|
