@@ -9,7 +9,6 @@ on:
       - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
-      - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
       - 'db/init.sql'
@@ -26,7 +25,6 @@ on:
       - '**'
       - 'apps/rag_api/**'
       - 'apps/rag_shared/**'
-      - 'apps/ui/**'
       - 'infra/app/**'
       - 'requirements.txt'
       - 'db/init.sql'
@@ -47,7 +45,7 @@ jobs:
     outputs:
       app_ci: ${{ steps.scope.outputs.app_ci }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -67,7 +65,7 @@ jobs:
     needs: scope
     if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Require a successful change classification
@@ -75,7 +73,10 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
         run: test "$SCOPE_RESULT" = success
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Build API image
         run: |
@@ -89,18 +90,19 @@ jobs:
       - name: Verify pull deployment safety
         run: python3 -m unittest discover -s infra/app/tests -v
 
-      - name: Rehearse with disposable PostgreSQL and RAG containers
+      - name: Rehearse the existing v1.12 consumer
+        run: bash infra/app/tests/rehearse-deploy.sh v1.12
+
+      - name: Rehearse the v2.2 release candidate
+        run: bash infra/app/tests/rehearse-deploy.sh v2.2
+
+      - name: Rehearse the pre-cutover v2.1 consumer
         run: |
-          # The image's startup query identifies its RAG schema during the v2.1 transition.
-          ontology=apps/rag_api/settings/ontology.py
-          if grep -Eq 'FROM ontology_concept\b' "$ontology"; then
-            bash infra/app/tests/rehearse-deploy.sh v2.1
-          elif grep -Eq 'FROM ontology_concepts\b' "$ontology"; then
-            bash infra/app/tests/rehearse-deploy.sh v1.12
-          else
-            echo "Cannot identify the RAG schema used by the startup query" >&2
-            exit 1
-          fi
-          if [[ -f apps/rag_api/auth/login.py || -f infra/database/v2.2/login.sql ]]; then
-            bash infra/app/tests/rehearse-deploy.sh v2.2
-          fi
+          set -euo pipefail
+          legacy=$(mktemp -d)
+          trap 'rm -rf -- "$legacy"' EXIT
+          # Last pre-cutover dev with the reviewed APP deployment checks.
+          git archive 450414504efd09baf9ed044a90a2ef19a306a98e | tar -x -C "$legacy"
+          cd "$legacy"
+          docker build -f infra/app/Dockerfile -t rag-api:ci .
+          bash infra/app/tests/rehearse-deploy.sh v2.1

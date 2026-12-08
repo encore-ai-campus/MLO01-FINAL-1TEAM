@@ -24,7 +24,8 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
-from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, reservation_conflict
+from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
+                                       normalize_warning_codes, reservation_conflict)
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
@@ -47,8 +48,7 @@ ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "S
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
-# 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")
+# 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 검사할 머리말 키는 HEADER_TEXT_KEYS(intake_store)
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
 POLL_S = 1.0  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
@@ -384,9 +384,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         where = "머리말 글 값" if pii_block else "업로드 사유"
         raise ApiError(400, "VALIDATION_FAILED", f"{where}에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
                        {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
-    # 접수 원장에는 업로드 파일에서 읽은 키 이름을 남기지 않습니다.
-    warnings = ["WARN:UNKNOWN_KEY:redacted" if code.startswith("WARN:UNKNOWN_KEY:") else code for code in warnings]
-    warnings = [*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)]
+    # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
+    warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
@@ -438,7 +437,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             raise
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
-            "warnings": warnings, "trace_id": tid}
+            "warnings": job.warnings, "trace_id": tid}
 
 
 async def _original(file: UploadFile) -> bytes:

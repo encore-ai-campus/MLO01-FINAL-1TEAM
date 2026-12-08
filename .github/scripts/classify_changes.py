@@ -7,7 +7,8 @@ import re
 import subprocess
 
 
-SCOPES = ("app_ci", "rag_ci", "app_image")
+SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci")
+APP_SCOPES = {"app_ci", "rag_ci", "app_image"}
 DOC_SUFFIXES = (".md", ".rst", ".adoc")
 APP_INPUTS = {
     ".dockerignore",
@@ -50,12 +51,17 @@ def classify(paths):
     for path in paths:
         if path.lower().endswith(DOC_SUFFIXES):
             continue
-        # Dockerfile.dockerignore re-includes all of apps/ (`!apps/`), so every app folder is in the image.
+        # Dockerfile.dockerignore re-includes all of apps/ (`!apps/`), so every app folder is in the build context.
         if path in APP_INPUTS or path.startswith("apps/"):
-            selected.update(SCOPES)
+            selected.update(APP_SCOPES)
+        if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
+            ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/adapters/rest/", "apps/rag_api/auth/",
+             "apps/rag_api/contracts/", "apps/rag_shared/", ".github/scripts/")
+        ) or path == "apps/rag_api/main.py":
+            selected.add("web_ci")
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))
-        if path.startswith(("infra/app/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
+        if path.startswith(("infra/app/", "infra/rehearsal/fixtures/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
             selected.add("app_ci")
         if path.startswith(("tests/", "scripts/", ".github/scripts/")) or path in {
             "pytest.ini", ".github/workflows/rag-ci.yml",

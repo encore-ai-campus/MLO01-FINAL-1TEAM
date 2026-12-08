@@ -1,9 +1,11 @@
 """통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
+import asyncio
 import base64
 import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
 import boto3
@@ -198,20 +200,79 @@ def test_effective_to_is_written_into_an_existing_header(app):
     assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:effective_to"]
 
 
-def test_unknown_header_keys_are_redacted_in_each_warning_and_the_job_is_accepted(app):
-    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", "owner_note: x\nother_note: y\n---\n#")
-    stored = []
-    res = upload(app, text, stored=stored)
-    assert res.status_code == 202 and res.json()["warnings"] == ["WARN:UNKNOWN_KEY:redacted"] * 2
-    assert app.state.intake.jobs[res.json()["job_id"]].warnings == res.json()["warnings"]
-    assert stored[0]["Body"] == text.encode()
-
-
 def test_unknown_header_key_does_not_override_required_field_validation(app):
     text = DOC.replace('title: "지출결의서 작성 매뉴얼"', "owner_note: x")
     res = upload(app, text)
     assert res.status_code == 422 and issues(res) == ["DATA:MISSING_FIELD:title"]
     assert not app.state.intake.jobs and not app.state.intake.reserved
+
+
+def test_unknown_header_key_is_a_warning(app):
+    raw = DOC.replace("IT-FIN-008", "IT-FIN-010").replace(
+        "---\n#", '"person@example.test": "private uploaded text"\n---\n#',
+    )
+    res = upload(app, raw, stored=[])
+    assert res.status_code == 202
+    receipt = res.json()
+    assert receipt["warnings"] == ["WARN:UNKNOWN_KEY:redacted"]
+    status = request(app, "GET", receipt["status_url"])
+    assert status.json()["warnings"] == receipt["warnings"]
+    for response in (res, status):
+        assert "person@example.test" not in response.text and "private uploaded text" not in response.text
+
+
+def test_normalized_warning_codes_exclude_uploaded_key_text():
+    from rag_pipeline.ingestion import normalize_warning_codes
+
+    assert normalize_warning_codes([
+        "WARN:UNKNOWN_KEY:person@example.test",
+        "WARN:PII_IN_HEADER:title:phone_number",
+        "WARN:PII_IN_HEADER:uploaded_name:phone_number",
+        "WARN:PII_IN_HEADER:title:private_text",
+        "WARN:PII_IN_HEADER:title:resident_registration_number",
+        "raw uploaded text",
+    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number"]
+
+
+def test_intake_insert_retains_warning_codes(monkeypatch):
+    # 접수 확정은 v2.3 2단계 예약(20261205_01)을 읽은 뒤라 경고 열이 늘 있음 → 열 없는 경우는 없음
+    job = Job(str(uuid.uuid4()), str(uuid.uuid4()), "IT-FIN-008", None, None, "0" * 64, str(uuid.uuid4()),
+              warnings=["WARN:UNKNOWN_KEY:person@example.test"])
+    conn = MagicMock()
+    conn.fetchrow = AsyncMock(return_value={
+        "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": uuid.UUID(job.intake_id),
+        "reservation_uploaded_by": uuid.UUID(job.uploader), "reservation_source_type": "official_policy",
+        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_sha256": job.sha256,
+        "reservation_put_started_at": datetime.now(UTC)})
+    conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    monkeypatch.setattr(ingestion.audit, "record", AsyncMock())
+
+    asyncio.run(ingestion.PgIntake(pool).finalize_intake(job, "official_policy", {}, None))
+
+    query, *args = conn.execute.await_args_list[0].args
+    assert "INSERT INTO document_intake" in query and args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
+    assert "person@example.test" not in repr(conn.execute.await_args_list)
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("has_warnings", [False, True])
+def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
+    now = datetime.now(UTC)
+    row = dict(job_status="pending", uploaded_by=None, doc_lineage_key="IT-FIN-008",
+               object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
+               ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
+               result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None)
+    pool = MagicMock()
+    pool.fetchval = AsyncMock(return_value=has_warnings)
+    pool.fetchrow = AsyncMock(side_effect=[None, row] if completed else [row])
+    job = asyncio.run(ingestion.PgIntake(pool).get(str(uuid.uuid4())))
+    assert job.status == ("published" if completed else "accepted")
+    assert job.warnings == (["WARN:UNKNOWN_KEY:redacted"] if has_warnings else [])
+    assert all(("i.warnings AS warnings" if has_warnings else "NULL::text[] AS warnings") in call.args[0]
+               for call in pool.fetchrow.await_args_list)
 
 
 def test_new_version_of_an_existing_document(app):

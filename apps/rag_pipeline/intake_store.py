@@ -10,8 +10,11 @@ import asyncpg
 
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
+from rag_shared.cleanse import DEFAULT_PII_TYPES, PII_BLOCK
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
+
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -26,6 +29,25 @@ def reservation_conflict() -> ApiError:
 
 class ReservationChanged(RuntimeError):
     pass
+
+
+def normalize_warning_codes(warnings: list[str]) -> list[str]:
+    """Keep machine-generated warning codes without retaining uploaded field names."""
+    result = []
+    for warning in warnings:
+        if warning.startswith("WARN:UNKNOWN_KEY:"):
+            # The key comes from uploaded text and can itself contain PII.
+            result.append("WARN:UNKNOWN_KEY:redacted")
+        else:
+            prefix, *parts = warning.split(":")
+            if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
+                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in DEFAULT_PII_TYPES
+                    and parts[2] not in PII_BLOCK):
+                result.append(warning)
+            elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
+                    and parts[1] in DEFAULT_PII_TYPES and parts[1] not in PII_BLOCK):
+                result.append(warning)
+    return result
 
 
 @dataclass(frozen=True)
@@ -54,6 +76,9 @@ class Job:
     finished_at: str | None = None
     trace_id: str | None = None
 
+    def __post_init__(self) -> None:
+        self.warnings = normalize_warning_codes(self.warnings)
+
     def view(self) -> dict[str, Any]:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
         out = asdict(self)
@@ -71,7 +96,7 @@ WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id, i.warnings,
+       i.file_hash, i.intake_id, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
        END AS ahead
@@ -80,11 +105,18 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
-       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at, i.warnings,
-       v.doc_version, v.version_status
+       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
+       v.doc_version, v.version_status, {warnings} AS warnings
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
+
+HAS_WARNINGS_SQL = """
+SELECT EXISTS (
+    SELECT FROM pg_catalog.pg_attribute
+    WHERE attrelid = pg_catalog.to_regclass('public.document_intake')
+      AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped
+)"""
 
 
 RESERVED_SQL = """
@@ -258,13 +290,17 @@ class PgIntake:
             jid = uuid.UUID(job_id)
         except ValueError:
             return None
-        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL, jid):
+        # v2.2 cannot retain receipt warnings. The v2.3 default also gives
+        # existing receipts an empty array when the column is first added.
+        warnings = "i.warnings" if await self.pool.fetchval(HAS_WARNINGS_SQL) else "NULL::text[]"
+        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid):
             if row["job_status"] == "reserved":
                 return None
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
-                       queue_position=row["ahead"], warnings=row["warnings"] or [], accepted_at=_kst(row["created_at"]), trace_id=row["trace_id"])
-        row = await self.pool.fetchrow(RESULT_SQL, jid)
+                       queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
+                       warnings=row["warnings"] or [], trace_id=row["trace_id"])
+        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
             return None  # 없거나 90일 보관이 지남
         outcome, vs = row["outcome"], row["version_status"]
@@ -275,6 +311,5 @@ class PgIntake:
         errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
-                   version_id=_str(row["version_id"]), errors=errors, warnings=row["warnings"] or [],
-                   accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), trace_id=row["trace_id"])
+                   version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
+                   finished_at=_kst(row["finished_at"]), warnings=row["warnings"] or [], trace_id=row["trace_id"])

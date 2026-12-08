@@ -145,6 +145,10 @@ def render(output, site):
                    if entry["check"] in {"web-https", "pki-crl"}}
     if any(pki_targets.values()) and not pki:
         raise ValueError("PKI targets require pki=true")
+    ui_probes = {"web-ui-health", "web-ui-ready"}
+    if any(e["target"] and (not pki or not e["target"].startswith("https://"))
+           for e in entries if e["check"] in ui_probes):
+        raise ValueError("WEB UI probes require HTTPS and pki=true")
     if pki and (not (pki_targets["web-https"] or "").startswith("https://")
                 or not pki_targets["pki-crl"]
                 or not any(e["check"] == "mon-system" and e["target"] for e in entries)):
@@ -164,6 +168,10 @@ def render(output, site):
                      "fail_if_not_ssl": True,
                      "tls_config": {"ca_file": "/etc/pki/office-manlab/root-ca.crt",
                                     "insecure_skip_verify": False}},
+        }
+        modules["web_ui_https"] = {
+            **modules["office_https"],
+            "http": {**modules["office_https"]["http"], "valid_status_codes": [200]},
         }
     if any(entry["target"] and entry["job"] == "dns" for entry in entries):
         dns = defaults["dns"] | site.get("dns", {})
@@ -197,6 +205,10 @@ def render(output, site):
                 scrape_config["relabel_configs"].append({
                     "source_labels": ["check"], "regex": "web-https",
                     "target_label": "__param_module", "replacement": "office_https",
+                })
+                scrape_config["relabel_configs"].append({
+                    "source_labels": ["check"], "regex": "web-ui-(health|ready)",
+                    "target_label": "__param_module", "replacement": "web_ui_https",
                 })
             if pki and job == "linux":
                 scrape_config["metric_relabel_configs"][0]["regex"] += (

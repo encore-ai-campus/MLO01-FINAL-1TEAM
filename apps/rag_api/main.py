@@ -15,7 +15,7 @@ import asyncpg
 from fastapi import FastAPI
 
 from rag_api.adapters.rest.routes import admin_router, router
-from rag_api.adapters.rest.ui import mount_ui
+from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
@@ -135,7 +135,8 @@ async def lifespan(app: FastAPI):
             await _warm_up_llm(llm)
         refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
                            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))))
-        yield
+        async with local_auth.lifespan(app):
+            yield
     finally:
         for task in refreshers:
             task.cancel()
@@ -155,8 +156,8 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     app.state.llm_approval = llm_approval
     app.include_router(router)
     app.include_router(admin_router)
-    mount_ui(app)
     install_error_handlers(app, trace_id)
+    local_auth.install(app)
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
     if mcp_auth_resolver is not None:

@@ -2,10 +2,11 @@
 
 시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 활성 팩, 부서 표(입력 검사), DB 풀(기존 문서 조회 · 적재 큐), 원천 버킷 클라이언트, 접수 기록.
 로그인 판정은 인증 모듈(보안 담당)이 공용 인증 의존성에 연결합니다. 제공자가 없으면 늘 비로그인이라 401.
+접수 서비스는 APP01에서 LOCAL 세션을 검증합니다. APP 연결 없이 실행한 개발 인스턴스는 익명 요청만 처리합니다.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
 import boto3
@@ -13,9 +14,10 @@ from botocore.config import Config as S3Config
 from fastapi import FastAPI
 
 from rag_pipeline import ingestion
+from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.auth_context import AuthResolver, install_auth_resolver
+from rag_shared.auth_context import AuthResolver, get_auth_context, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
@@ -27,6 +29,7 @@ from rag_shared.packs import active_pack
 async def lifespan(app: FastAPI):
     logs.setup("rag_pipeline")
     cfg = Config.from_env()
+    auth_enabled = cfg.pipe_auth_enabled()  # 셋을 함께 채우거나 함께 비움. 틀리면 여기서 멈춤
     pack = active_pack(cfg.active_packs)  # 틀리면 DB 에 붙기 전에 멈춤
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
@@ -50,7 +53,13 @@ async def lifespan(app: FastAPI):
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         if app.state.rate_limiter is not None:
             refresh = asyncio.create_task(watch_policy(app.state.rate_limiter))
-        yield
+        async with AsyncExitStack() as resources:
+            app.state.app_session_client = None
+            if auth_enabled:
+                app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
+                app.state.app_session_client = await resources.enter_async_context(
+                    app_session_client(cfg.auth_app_origin, cfg.auth_ca_file))
+            yield
     finally:
         if refresh is not None:
             refresh.cancel()
@@ -60,6 +69,7 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
+    app.dependency_overrides[get_auth_context] = pipeline_auth_context
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
     if auth_resolver is not None:
@@ -78,6 +88,13 @@ def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
         models.pop("ValidationError", None)
         return schema
     app.openapi = openapi
+
+    @app.get("/healthz", include_in_schema=False)
+    async def health() -> dict[str, str]:
+        # The server only starts accepting HTTP after the existing startup
+        # checks for DB, tokenizer and the versioned object bucket.
+        return {"status": "ok"}
+
     return app
 
 

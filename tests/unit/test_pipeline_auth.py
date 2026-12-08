@@ -1,0 +1,98 @@
+import asyncio
+from uuid import UUID
+
+import httpx
+import pytest
+from asgi_client import request
+from botocore.stub import ANY, Stubber
+from test_ingestion import DOC, URL, app
+
+from rag_pipeline.auth import https_origin, pipeline_auth_context
+from rag_shared.auth_context import LOCAL_SESSION_COOKIE, get_auth_context
+
+ORIGIN = "https://web.example.test"
+COOKIE = f"{LOCAL_SESSION_COOKIE}={'a' * 43}"
+ACCOUNT = {"user_id": str(UUID(int=1)), "dept_code": "FIN", "extra_depts": [], "role": "dept_manager"}
+
+
+@pytest.fixture
+def connect_app(app):
+    app.dependency_overrides[get_auth_context] = pipeline_auth_context
+    app.state.auth_public_origin = ORIGIN
+
+    def connect(handler):
+        app.state.app_session_client = httpx.AsyncClient(
+            base_url="https://app.example.test:8443", transport=httpx.MockTransport(handler))
+        return app
+
+    yield connect
+    asyncio.run(app.state.app_session_client.aclose())
+
+
+def test_manager_uses_app_session_for_upload_and_status(connect_app):
+    calls = []
+    account = ACCOUNT.copy()
+
+    def verify(upstream):
+        calls.append(upstream)
+        assert upstream.method == "GET"
+        assert upstream.url == "https://app.example.test:8443/api/v1/auth/me"
+        assert upstream.headers["cookie"] == COOKIE
+        for name in ("origin", "x-user-id", "authorization", "x-role"):
+            assert name not in upstream.headers
+        return httpx.Response(200, json=account)
+
+    app = connect_app(verify)
+    with Stubber(app.state.s3) as bucket:
+        bucket.add_response("put_object", {"VersionId": "test-version"}, {
+            key: ANY for key in ("Bucket", "Key", "Body", "ContentType", "ChecksumSHA256", "Metadata")
+        })
+        accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN"},
+                           files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
+        assert accepted.status_code == 202, accepted.text
+        bucket.assert_no_pending_responses()
+    path = accepted.json()["status_url"]
+    assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 200
+    account["user_id"] = str(UUID(int=2))
+    assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 404
+    assert len(calls) == 3
+
+
+def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
+    def reject_unexpected_call(upstream):
+        pytest.fail(f"Unexpected APP request to {upstream.url}")
+
+    app = connect_app(reject_unexpected_call)
+    assert request(app, "POST", URL, headers={"X-Role": "ADMIN"}).status_code == 401
+    assert request(app, "POST", URL, headers={"Cookie": f"{LOCAL_SESSION_COOKIE}=bad"}).status_code == 401
+    assert request(app, "POST", URL, headers={"Cookie": COOKIE}).status_code == 403
+    denied = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": "https://other.example.test"})
+    assert denied.json()["error"]["code"] == "INVALID_ORIGIN"
+
+
+@pytest.mark.parametrize(("reply", "status"), [
+    (httpx.Response(401), 401),
+    (httpx.Response(200, json={**ACCOUNT, "role": "employee"}), 403),
+    (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 503),
+    (httpx.Response(200, json={"role": "admin"}), 503),
+    (httpx.Response(302, headers={"Location": "https://other.example.test"}), 503),
+])
+def test_expired_denied_or_invalid_app_session(connect_app, reply, status):
+    app = connect_app(lambda upstream: reply)
+    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == status
+    assert app.state.intake.jobs == {}
+
+
+def test_app_timeout_fails_closed(connect_app):
+    def timeout(upstream):
+        raise httpx.ReadTimeout("fixture timeout")
+
+    app = connect_app(timeout)
+    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == 503
+
+
+@pytest.mark.parametrize("value", ["http://app.example.test", "https://user@app.example.test",
+                                    "https://app.example.test/auth", "https://app.example.test:bad"])
+def test_app_endpoint_requires_https_origin(value):
+    with pytest.raises(ValueError, match="PIPE_AUTH_APP_ORIGIN"):
+        https_origin(value, "PIPE_AUTH_APP_ORIGIN")
