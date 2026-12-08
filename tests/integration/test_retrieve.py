@@ -4,15 +4,16 @@ from dataclasses import fields
 from datetime import date, datetime
 
 import pytest
-from conftest import DOCS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels, term_stats
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
+from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import tokenize_ko
+from rag_shared.tokenize import tokenize_ko
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)  # 현행 판 조건의 오늘(시험 문서는 종료일이 없어 어느 날이든 같음)
@@ -80,7 +81,7 @@ def test_no_chunk_outside_acl(with_pool, who, include_benchmark):
     # 벡터: 상한이 커서 볼 수 있는 현행 청크 전부, 그 밖은 0건
     assert {r["chunk_id"] for r in vec} == set(allowed)
     assert {c.chunk_id for c in res.chunks} <= set(allowed) and res.chunks
-    assert not res.status.degraded
+    assert not res.status.is_fallback
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
@@ -133,7 +134,7 @@ def test_tsv_roundtrip(with_pool):
             SELECT count(*) AS n,
                    count(*) FILTER (WHERE to_tsvector('simple', tsv_to_text(tsv)) <> tsv) AS mismatch,
                    count(*) FILTER (WHERE tsv_to_text(tsv) = '') AS no_position
-            FROM chunks""")
+            FROM chunk""")
 
     r = with_pool(run)
     assert r["n"] == sum(len(v["chunks"]) for d in DOCS for v in d["versions"])  # 2.5 예문(T-EX) 포함
@@ -146,7 +147,7 @@ def test_halfvec_text_argument(with_pool):
     text = chunk_embed_text(doc, "제1조", doc["versions"][0]["chunks"][0])
 
     async def run(pool):
-        dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunks WHERE chunk_id = 'T-ALL::v1.0::c001'",
+        dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunk WHERE chunk_id = 'T-ALL::v1.0::c001'",
                                    str(fake_vec(text)))
         ctx = REQUESTERS["system"]
         top = await channels.vector(pool, acl_predicate(ctx, active_packs(ctx, False), TODAY), fake_vec(text), 1)
@@ -163,7 +164,7 @@ def test_embedding_failure_degrades_to_keyword(with_pool):
         return await eng.retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
 
     res = with_pool(run)
-    assert res.status.degraded and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
+    assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
     assert res.chunks and all(c.cosine is None and c.bm25 is not None for c in res.chunks)
     assert {c.doc.doc_id for c in res.chunks} <= VISIBLE["hr"]
 
@@ -171,13 +172,29 @@ def test_embedding_failure_degrades_to_keyword(with_pool):
 def test_dictionary_loaded_from_db(test_dsn):
     # init.sql 시드 사전(계약서 사전검토)이 DB 에서 올라와 띄어쓰기 든 용어를 붙임
     assert tokenize_ko("계약서 사전검토 요청") == ["계약서사전검토", "요청"]
+    # 개념은 concept_id 순(확장 개념 수 상한이 앞에서 몇 개를 남길지 이 순서로 정함)
+    ids = [c.concept_id for c in ontology.current().concepts]
+    assert len(ids) > 5 and ids == sorted(ids)
 
 
 # --- 3단계: 협업 그래프·그래프 채널·존재 공개 안내·검색 통계 ---
 ACTIVE_DOCS = {d["doc_id"] for d in DOCS for v in d["versions"] if v.get("current") and v["status"] == "active"}
-NOT_CURRENT_PUBLIC = {"T-RETIRED", "T-PENDING", "T-BADPTR"}  # PUBLIC·base 인데 현행 아님: 볼 수 있어 그래프에 is_active=false 로 남음
-GRAPHS = {d["doc_id"]: d["graph"] for d in DOCS if "graph" in d}
+# 협업 그래프는 픽스처 edges(출처 문서별 knowledge_assertion)에서 만들어짐. 출처 문서가 볼 수 있는 현행 문서인 명제만 따라감
+TITLE = {d["doc_id"]: d["title"] for d in DOCS}
 OWNER = {d["doc_id"]: d["dept_owner"] for d in DOCS}  # 준비 데이터의 소관 부서(구현과 따로 적은 표)
+PUBLIC_WHO = ("anonymous", "pending", "revision", "rejected")
+SEES_FIN = ("fin_hr", "admin")  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
+# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·검수 대기(T-PENDING)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
+# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서는 빠짐
+PUB_NEXT = {"public": [("T-REV", True), ("T-RETIRED", False)],  # T-ALL 은 못 보지만 T-REV 가 출처인 T-ALL→T-REV 로 이어짐
+            "emp": [("T-ALL", True), ("T-REV", True), ("T-RETIRED", False)],
+            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-PENDING", False), ("T-RETIRED", False)]}
+ALL_NEXT = {"emp": PUB_NEXT["emp"][1:], "fin": PUB_NEXT["fin"][1:]}
+HR_NEXT = {"emp": PUB_NEXT["emp"], "fin": PUB_NEXT["fin"]}
+
+
+def group(who):
+    return "public" if who in PUBLIC_WHO else "fin" if who in SEES_FIN else "emp"
 
 
 def steps(item, key):
@@ -186,27 +203,29 @@ def steps(item, key):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
-    seeable = VISIBLE[who] | NOT_CURRENT_PUBLIC
     items = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg()).procedure_graph(
         ["T-PUB", "T-ALL", "T-HR"], REQUESTERS[who], today=TODAY))
-    assert [i.source_doc_id for i in items] == [d for d in ("T-PUB", "T-ALL") if d in VISIBLE[who]]  # T-HR 은 그래프 없음
-    for item in items:
-        g = GRAPHS[item.source_doc_id]
-        for key in ("prev_steps", "next_steps"):  # 볼 수 있는 단계만, 서식은 볼 수 있는 현행일 때만 남음
-            assert item.meta[key] == [
-                {**{k: v for k, v in s.items() if k != "required_form_id" or v in VISIBLE[who]},
-                 "is_active": s["doc_id"] in ACTIVE_DOCS, "source_doc_id": item.source_doc_id}
-                for s in g[key] if s["doc_id"] in seeable]
-        assert item.meta["conflicts"] == [  # 상대가 볼 수 있는 현행 문서일 때만. 상대의 소관 부서를 더함(qa R2)
-            {**c, "source_doc_id": item.source_doc_id, "target_dept_owner": OWNER[c["target_doc_id"]]}
-            for c in g["conflicts"] if c["target_doc_id"] in VISIBLE[who]]
-        assert (item.meta["workflow_name"], item.meta["current_step"]) == (g["workflow_name"], g["current_step"])
     by_src = {i.source_doc_id: i for i in items}
+    assert list(by_src) == [d for d in ("T-PUB", "T-ALL", "T-HR") if d in VISIBLE[who]]  # T-HR 은 T-ALL 의 앞 단계라 그래프가 있음
+    g = group(who)
+    assert steps(by_src["T-PUB"], "next_steps") == PUB_NEXT[g] and by_src["T-PUB"].meta["prev_steps"] == []
+    if "T-ALL" in by_src:
+        assert steps(by_src["T-ALL"], "prev_steps") == [*([("T-HR", True)] if "T-HR" in VISIBLE[who] else []), ("T-PUB", True)]
+        assert steps(by_src["T-ALL"], "next_steps") == ALL_NEXT[g]
+    if "T-HR" in by_src:
+        assert steps(by_src["T-HR"], "next_steps") == HR_NEXT[g]
+    for item in items:
+        assert (item.meta["workflow_name"], item.meta["current_step"]) == (
+            f"{TITLE[item.source_doc_id]} 연계 절차", 2 if item.source_doc_id == "T-ALL" else 1)
+        for s in item.meta["prev_steps"] + item.meta["next_steps"]:  # 제목·소관 부서는 볼 수 있는 문서 행에서
+            assert (s["title"], s["dept_code"], s["source_doc_id"]) == (TITLE[s["doc_id"]], OWNER[s["doc_id"]], item.source_doc_id)
+            assert s.get("required_form_id") in (None, *VISIBLE[who])  # 서식은 볼 수 있는 현행 문서일 때만
+        for c in item.meta["conflicts"]:  # 상대가 볼 수 있는 현행 문서일 때만. 상대의 소관 부서를 더함(qa R2)
+            assert c["target_doc_id"] in VISIBLE[who] and c["target_dept_owner"] == OWNER[c["target_doc_id"]]
+            assert c["target_title"] == TITLE[c["target_doc_id"]] and c["source_doc_id"] == item.source_doc_id
     forms = lambda item, key: [(s["doc_id"], s.get("required_form_id")) for s in item.meta[key]]
-    if who == "anonymous":  # 위 식이 맞는지 손으로 적은 값으로도 봄
-        assert steps(by_src["T-PUB"], "next_steps") == [("T-REV", True), ("T-RETIRED", False)]
-        # 폐기 서식(T-RETIRED)은 빠짐. T-EX 는 서식으로만 가리켜 조회에 서식 ID 가 들어가야 남음
-        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", "T-EX")]
+    if who == "anonymous":  # 서식 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
+        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", None)]
         assert by_src["T-PUB"].meta["conflicts"] == []  # T-HR 볼 수 없음, T-PENDING 현행 아님
     if who == "system":
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", None)  # 서식 T-HR 볼 수 없음
@@ -214,18 +233,17 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
         assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
     if who == "admin":
-        assert steps(by_src["T-ALL"], "prev_steps") == [("T-PUB", True), ("T-HR", True)]
-        assert steps(by_src["T-ALL"], "next_steps") == [("T-FIN", True), ("T-BADPTR", False), ("T-PENDING", False)]
-        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # XX-FIN-902 는 없는 문서
+        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # T-FIN 의 서식 XX-FIN-902 는 없는 문서
         assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-LGL", "T-REV"]  # 폐기·검수 대기 빠짐
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
-    """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계(T-ALL·T-REV·T-RETIRED) 중 볼 수 있는 현행 문서만(단계 순)."""
+    """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계 중 볼 수 있는 현행 문서만(단계 순)."""
     res = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).retrieve(
         RetrievalQuery("회사 소개", strategy="graph_hybrid"), REQUESTERS[who], today=TODAY))
-    expected = ["T-PUB", *(d for d in ("T-ALL", "T-REV", "T-RETIRED") if d in VISIBLE[who])]
+    order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
+    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who])]
     ranked = sorted((c for c in res.chunks if c.graph_rank), key=lambda c: c.graph_rank)
     assert [c.doc.doc_id for c in ranked] == expected and res.trace.graph_hits == len(expected)
     assert {c.chunk_id for c in res.chunks} <= set(visible_chunks(VISIBLE[who]))
@@ -264,3 +282,92 @@ def test_term_stats_match_fixture(with_pool):
     df = Counter(t for src in current for t in set(tokenize_ko("\n".join(src))))
     assert st.n == len(current) == 27  # 1×10(T-LGL-ECO 포함) + T-HR-SAL 5 + T-PUB-SAL 4 + T-EX 8
     assert st.df == dict(df)
+
+
+# --- 관련 법령(참고, 경계 계약 4.15): 실제 BM25·HNSW 색인과 판 고르기 ---------------------------------------------------
+
+def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_pool):
+    async def run(pool):
+        out = {}
+        for who in ("anonymous", "hr", "admin"):
+            res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+                RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS[who], today=TODAY)
+            out[who] = res
+        plain = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
+        down = await KnowledgeEngine(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).retrieve(
+            RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        return out, plain, down
+
+    out, plain, down = with_pool(run)
+    laws = out["anonymous"].related_laws
+    assert len(laws) == 3 and len({x.doc_code for x in laws}) == 3  # 법령마다 하나, 최대 3건(시행 중인 법령은 넷)
+    assert {(x.doc_code, x.law_version) for x in laws} <= CURRENT_LAWS  # 시행 전·끝난 판·active 아닌 판은 없음
+    assert all(out[who].related_laws == laws for who in out)  # 누구에게나 같음
+    law_ids = {f"{code}::{ver}::c{i:03d}" for code, ver, *_, chunks in LAWS for i in range(1, len(chunks) + 1)}
+    # 사내 결과에 안 섞임. "LAW-" 접두로 보지 않음: 실데이터에는 doc_id 가 LAW- 로 시작하는 사내 표준 양식이 있음(LAW-COMMON-016 등)
+    assert all(c.chunk_id not in law_ids and c.doc.doc_id not in {code for code, *_ in LAWS} for res in out.values() for c in res.chunks)
+    assert plain.related_laws == []
+    assert down.status.is_fallback and len(down.related_laws) == 3  # 임베딩 장애: 키워드만으로
+    assert {(x.doc_code, x.law_version) for x in down.related_laws} <= CURRENT_LAWS
+
+
+def test_law_channels_see_only_versions_in_force(with_pool):
+    where, query = channels.law_current(TODAY), " ".join(tokenize_ko("출장비 정산"))
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, query, 100, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec("출장비 정산"), 100, channels.LAW_VECTOR_SQL)
+        return kw, vec
+
+    kw, vec = with_pool(run)
+    want = {"LAW-T-001::v2::c001", "LAW-T-001::v2::c002", "LAW-T-005::v1::c001", "LAW-T-006::v1::c001", "LAW-T-007::v1::c001"}
+    assert {r["chunk_id"] for r in kw} == want  # 키워드는 검색어가 든 조각만
+    assert {r["chunk_id"] for r in vec} == want | {"LAW-T-102::v1::c001", "LAW-T-104::v1::c001"}  # 벡터는 시행 중인 조각 전부(k=100)
+    assert all({"bm25", "law_version", "effective_from"} <= set(r.keys()) for r in kw)
+
+
+@pytest.mark.parametrize("query", ["경계표지", "경계표지 병", "경계표지 정"])
+def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
+    """판 고르기의 경계(경계 계약 4.15): 오늘 시행(LAW-T-101)·오늘 종료(102)는 나오고, 내일 시행(103)·어제 종료(104)는 안 나옴.
+    "병"·"정" 질의는 빠져야 할 판이 벡터로 가장 가까워, 법령 찾기의 키워드·벡터 어느 쪽이 판 조건을 빠뜨려도 결과에 들어옴."""
+    bound = {"LAW-T-101", "LAW-T-102", "LAW-T-103", "LAW-T-104"}
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 100, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 100, channels.LAW_VECTOR_SQL)
+        res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+            RetrievalQuery(query, with_laws=True), REQUESTERS["anonymous"], today=BOUNDARY_DAY)
+        return kw, vec, res
+
+    kw, vec, res = with_pool(run)
+    assert {r["doc_code"] for r in kw} & bound == {r["doc_code"] for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
+    assert {x.doc_code for x in res.related_laws} & bound <= {"LAW-T-101", "LAW-T-102"}
+
+
+@pytest.mark.parametrize("query, want", [("경계표지 을", "LAW-T-102::v1::c001"), ("경계표지 갑", "LAW-T-101::v1::c001")])
+def test_law_channels_return_the_best_match_first(with_pool, query, want):
+    """채널마다 정렬 상위 k(ORDER BY … LIMIT k). k=1 이면 가장 잘 맞는 조각 하나: 정렬이 빠지면 아무 조각이나 옴."""
+    where = channels.law_current(BOUNDARY_DAY)
+
+    async def run(pool):
+        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 1, channels.LAW_KEYWORD_SQL)
+        vec = await channels.vector(pool, where, fake_vec(query), 1, channels.LAW_VECTOR_SQL)
+        return kw, vec
+
+    kw, vec = with_pool(run)
+    assert [r["chunk_id"] for r in kw] == [want] and [r["chunk_id"] for r in vec] == [want]
+
+
+@pytest.mark.parametrize("embedder", [FakeEmbedder(), FakeEmbedder(fail=RuntimeError("down"))], ids=["vector", "keyword_only"])
+def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
+    """관련 법령 노출 하한(18차 회신 2절 2): 관련 없는 질문은 벡터 코사인이 하한 아래 · 키워드 일치도 없어 빈 목록.
+    관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
+    async def run(pool):
+        eng = KnowledgeEngine(pool, embedder, cfg())
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
+        return far, near
+    far, near = with_pool(run)
+    assert far.related_laws == []
+    assert near.related_laws and {(x.doc_code, x.law_version) for x in near.related_laws} <= CURRENT_LAWS

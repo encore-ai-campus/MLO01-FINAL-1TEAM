@@ -1,11 +1,15 @@
 """검색을 HTTP 로(검색 API 계획 4.2). 시드 계정을 요청자로 넣어(requester.py) 검색. 앱은 conftest 의 `api`(가짜 임베더)로 띄움.
 볼 수 있는 문서는 test_retrieve 의 표(시험 문서로 적은 열람 표)를 씀."""
+import json
+
 import pytest
-from conftest import FakeEmbedder
+from integration_common import CURRENT_LAWS, FakeEmbedder
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
+from rag_api.knowledge_engine import channels
 from rag_api.rules import values
+from rag_shared.source_check import security_level
 
 COOPERATION_REQUEST = values.load().cooperation_request
 
@@ -31,11 +35,13 @@ async def search(client, email, **body):
 def test_no_document_outside_acl_per_requester(api):
     async def run(client, conn):
         old = {r["doc_id"]: (r["doc_type"], r["allowed_depts"]) for r in await conn.fetch(
-            "SELECT doc_id, doc_type, allowed_depts FROM documents WHERE doc_id = ANY($1::text[])", list(TEMP))}
+            "SELECT doc_id, doc_type, allowed_depts FROM document WHERE doc_id = ANY($1::text[])", list(TEMP))}
+        # 보안 등급은 허용 부서와 짝(v2.1 제약)이라 허용 부서를 바꿀 때 같이 바꿈
         try:
             for doc_id, (doc_type, allowed) in TEMP.items():
-                await conn.execute("UPDATE documents SET doc_type = coalesce($2, doc_type), allowed_depts = coalesce($3, allowed_depts)"
-                                   " WHERE doc_id = $1", doc_id, doc_type, allowed)
+                await conn.execute("UPDATE document SET doc_type = coalesce($2, doc_type), allowed_depts = coalesce($3, allowed_depts),"
+                                   " security_level = coalesce($4, security_level) WHERE doc_id = $1", doc_id, doc_type, allowed,
+                                   security_level({"allowed_depts": allowed}) if allowed else None)
             for who, (email, visible) in REQUESTERS.items():
                 r = await search(client, email, query="회사 규정 출장비 정산 기준")
                 assert r.status_code == 200, who
@@ -50,8 +56,8 @@ def test_no_document_outside_acl_per_requester(api):
                 assert all(d["doc_type"] == "standard_template" for d in body["reference_templates"]), who
         finally:
             for doc_id, (doc_type, allowed) in old.items():
-                await conn.execute("UPDATE documents SET doc_type = $2, allowed_depts = $3 WHERE doc_id = $1",
-                                   doc_id, doc_type, allowed)
+                await conn.execute("UPDATE document SET doc_type = $2, allowed_depts = $3, security_level = $4 WHERE doc_id = $1",
+                                   doc_id, doc_type, allowed, security_level({"allowed_depts": list(allowed)}))
     api(run)
 
 
@@ -85,7 +91,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
     async def run(client, conn):
         r = (await search(client, REQUESTERS[who][0], query=query, dept_filter=dept_filter)).json()
         names = {row["dept_code"]: row["name"] for row in await conn.fetch(
-            "SELECT dept_code, coalesce(pack_labels->>'it_service', default_name) AS name FROM departments")}
+            "SELECT dept_code, coalesce(pack_labels_json->>'it_service', default_name) AS name FROM department")}
         assert (r["total"] == 0) == bool(dept_filter)  # 부서 필터로 0건을 만듦
         assert {d["doc_id"] for d in r["documents"] + r["reference_templates"]} <= REQUESTERS[who][1]  # 안내 문서는 결과에 없음
         assert [n["title"] for n in r["notices"]] == [{"T-HR": "인사 규정", "T-FIN": "재무 규정"}[d] for d in notices]
@@ -95,11 +101,11 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
     api(run)
 
 
-def test_embedding_failure_is_200_degraded(api):
+def test_embedding_failure_is_200_is_fallback(api):
     async def run(client, conn):
         r = await search(client, "fin@company.com", query="출장비 정산 기준")
         body = r.json()
-        assert r.status_code == 200 and body["status"] == {"complete": True, "degraded": True,
+        assert r.status_code == 200 and body["status"] == {"complete": True, "is_fallback": True,
                                                            "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
         assert body["documents"]  # 키워드 채널만으로 찾음
     api(run, embedder=FakeEmbedder(fail=ConnectionError("임베딩 서버 없음")))
@@ -107,9 +113,79 @@ def test_embedding_failure_is_200_degraded(api):
 
 def test_term_card_and_concepts_from_test_dictionary(api):
     async def run(client, conn):
-        body = (await search(client, None, query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
+        body = (await search(client, "fin@company.com", query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
-        assert body["status"]["degraded"] is False
+        assert body["status"]["is_fallback"] is False
+    api(run)
+
+
+def test_concepts_follow_the_requesters_visible_set(api):
+    """경계 계약 2.7: 개념도 문서와 같은 열람 집합으로 거름. 비로그인·승인 전은 C급(시드 CON-FIN-001 의 동의어 "지결")의
+    용어 카드·개념 칩이 없고 D급(시험 개념 CON-T-001)은 있음. 승인 사용자는 C급을 씀. B급(시드 CON-HR-002B)은 HR·ADMIN 만."""
+    async def run(client, conn):
+        async def ids(email, query):
+            body = (await search(client, email, query=query)).json()
+            return {c["concept_id"] for c in body["term_cards"]}, {c["concept_id"] for c in body["concepts"]}
+        for who in (None, "pending@company.com"):
+            assert await ids(who, "지결") == (set(), set()), who
+            assert await ids(who, "출장여비") == ({"CON-T-001"}, {"CON-T-001"}), who
+        assert await ids("fin@company.com", "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
+        for who, sees in ((None, False), ("fin@company.com", False), ("hr@company.com", True), ("admin@company.com", True)):
+            cards, chips = await ids(who, "연봉밴드")
+            assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
+    api(run)
+
+
+def test_related_laws_on_the_first_page_only_and_same_for_everyone(api):
+    """관련 법령(참고, 경계 계약 4.15): 같은 검색어면 비로그인·다른 부서 직원이 같은 법령. 사내 결과·건수와 섞이지 않고 다음 쪽은 빈 배열."""
+    async def run(client, conn):
+        seen = []
+        for who in ("anonymous", "fin", "hr"):
+            p1 = (await search(client, REQUESTERS[who][0], query="출장비 정산 기준", limit=1)).json()
+            laws = p1["related_laws"]
+            assert len(laws) == 3 and {(x["doc_code"], x["law_version"]) for x in laws} <= CURRENT_LAWS, who
+            assert all(set(x) == {"doc_code", "title", "law_version", "section_path", "text", "effective_from"} for x in laws), who
+            rest = json.dumps({k: v for k, v in p1.items() if k != "related_laws"}, ensure_ascii=False)
+            assert "LAW-T" not in rest and "시험법" not in rest, who  # documents·total·참고 목록에 없음
+            assert p1["next_cursor"]
+            p2 = (await search(client, REQUESTERS[who][0], query="출장비 정산 기준", limit=1, cursor=p1["next_cursor"])).json()
+            assert p2["related_laws"] == [] and p2["documents"], who
+            seen.append(laws)
+        assert seen[0] == seen[1] == seen[2]
+    api(run)
+
+
+def test_search_is_200_without_law_tables(api):
+    """법령 표가 없는 DB(커밋된 db/init.sql)여도 검색은 200, 사내 결과는 그대로, related_laws 는 빈 배열(백엔드 결정)."""
+    async def run(client, conn):
+        await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
+        try:
+            r = await search(client, "fin@company.com", query="출장비 정산 기준")
+            body = r.json()
+            assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
+            assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
+        finally:
+            await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+    api(run)
+
+
+def test_search_is_200_when_the_law_query_connection_drops(api, monkeypatch):
+    """법령 질의 도중 그 연결의 백엔드가 끊기면 asyncpg 는 Transaction.__aexit__ 에서 InterfaceError(PostgresError 아님)를 냄.
+    법령만 실패한 것이라 검색은 200, related_laws 는 빈 배열, 사내 결과는 그대로(search_documents.md 5절)."""
+    real = channels.vector
+
+    async def vector(pool, where, vec, k, sql=channels.VECTOR_SQL, ef_search=None):
+        if sql == channels.LAW_VECTOR_SQL:
+            async with pool.acquire() as conn, conn.transaction(readonly=True):
+                await conn.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        return await real(pool, where, vec, k, sql, ef_search)
+    monkeypatch.setattr(channels, "vector", vector)
+
+    async def run(client, conn):
+        r = await search(client, "fin@company.com", query="출장비 정산 기준")
+        body = r.json()
+        assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
+        assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
     api(run)

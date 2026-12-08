@@ -1,6 +1,7 @@
 import pytest
 
-from rag_api.shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tokenize_ko, tsv_source
+from rag_shared import tokenize
+from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tokenize_ko, tsv_source
 
 # 경계 계약 2.5 의 사전
 DICT_25 = [ConceptTerm(t) for t in ["지결", "영수증처리", "계약서 사전검토", "반차", "비용정산", "e-러닝"]]
@@ -62,3 +63,28 @@ def test_one_char_term_not_added():
 def test_dict_version_and_tsv_source():
     assert current_dict_version() == "t-2.5"
     assert tsv_source("지결 규정", "제1장 > 제2조", "e-러닝 교육") == "지결 규정 1 장 2 조 e러닝 교육"
+
+
+def test_same_terms_and_version_do_not_rebuild_kiwi_but_a_changed_term_or_version_does(monkeypatch):
+    """Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 무관)라 용어·판이 그대로면 건너뜀. 순서·중복이 달라도 같은 용어 집합."""
+    built = []
+
+    class CountingKiwi(tokenize.Kiwi):
+        def __init__(self, *a, **k):
+            built.append(1)
+            super().__init__(*a, **k)
+    monkeypatch.setattr(tokenize, "Kiwi", CountingKiwi)
+    load_dictionary(DICT_25, "t-2.5")  # 시험 앞에서 이미 같은 사전을 올림
+    assert built == []
+    load_dictionary(list(reversed(DICT_25)) + [DICT_25[0]], "t-2.5")
+    assert built == []
+    load_dictionary([*DICT_25, ConceptTerm("연차", ("휴가",))], "t-2.5")  # 용어가 바뀜
+    assert len(built) == 1
+    load_dictionary([*DICT_25, ConceptTerm("연차", ("휴가",))], "t-2.6")  # 판이 바뀜
+    assert len(built) == 2
+    assert current_dict_version() == "t-2.6"
+    # 띄어쓰기만 바뀐 용어: 붙여 쓴 단어(words)는 같고 접기 패턴(spaced)만 달라도 다시 만듦(3차 내부 검토 P2)
+    load_dictionary([*DICT_25, ConceptTerm("근태 휴가", ())], "t-2.6")
+    assert len(built) == 3 and tokenize_ko("근태 휴가 신청") == ["근태휴가", "신청"]
+    load_dictionary([*DICT_25, ConceptTerm("근태휴가", ())], "t-2.6")
+    assert len(built) == 4 and tokenize_ko("근태 휴가 신청") != ["근태휴가", "신청"]  # 옛 접기 패턴이 남지 않음

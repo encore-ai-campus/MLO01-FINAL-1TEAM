@@ -4,3 +4,8 @@
 /infra/database/*.sh text eol=lf
 /infra/database/tests/*.sql text eol=lf
 /infra/database/tests/*.sh text eol=lf
+/infra/database/migrations/v2.1/*.sql text eol=lf
+/infra/app/tests/*.sh text eol=lf
+/infra/rehearsal/*.sh text eol=lf
+/infra/rehearsal/fixtures/*.sql text eol=lf
+/infra/database/proposals/**/*.sql text eol=lf

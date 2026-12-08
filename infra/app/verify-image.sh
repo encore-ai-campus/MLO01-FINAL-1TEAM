@@ -10,4 +10,12 @@ docker run --rm --network none "$image" python -c 'from rag_api.main import app;
 if [[ -d apps/rag_shared ]]; then
   docker run --rm --network none "$image" python -c 'import rag_shared'
 fi
-python3 infra/app/verify_ui_image.py "$image"
+docker run --rm --network none "$image" python -c '
+from importlib.util import find_spec
+from pathlib import Path
+from rag_api.main import app
+
+assert not Path("/app/apps/ui").exists()
+assert find_spec("jinja2") is None
+assert all(not getattr(route, "path", "").startswith("/ui") for route in app.routes)
+'

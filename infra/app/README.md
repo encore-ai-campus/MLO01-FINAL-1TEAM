@@ -57,10 +57,17 @@ sudo systemctl enable --now app01-rag-deploy.timer
 
 The check pulls the approved image and uses a temporary unpublished Compose
 container to check the DB contract in a read-only transaction with the current
-`.env`. It does not switch the live service. A deploy records the current
+`.env`. For v2.2, it also verifies the tokenizer. The image contains a checksum-pinned
+KURE-v3 tokenizer at `/app/model/tokenizer.json`. Remove any empty or host-only
+`EMBED_TOKENIZER_PATH` from the APP `.env` to use the image default. The check
+does not switch the live service. A deploy records the current
 working image locally before replacing the one service and verifies the
-loopback OpenAPI, document search and anonymous QA response twice. Search may
-return zero documents. Keyword-only mode with `EMBEDDING_UNAVAILABLE` is valid.
+loopback OpenAPI and anonymous QA response twice. With login disabled it checks
+that document search succeeds. Search may return zero documents, and keyword-only
+mode with `EMBEDDING_UNAVAILABLE` is valid. With login enabled it checks that
+anonymous search and session requests return 401 with a Bearer challenge. The
+disposable v2.2 CI rehearsal also exercises login, authenticated search,
+session lookup and logout using a fixture account.
 A replacement uses the existing port, so allow a short interruption.
 
 For local troubleshooting, `curl -fsS http://127.0.0.1:8000/health` checks
@@ -68,18 +75,22 @@ whether the candidate app can handle HTTP requests. The endpoint reports
 process liveness only. The deployment smoke checks above still verify API and
 database readiness and support rolling back to images without `/health`.
 
-MON01 already has an `app-health` Blackbox HTTP check. Use it for the existing
-gateway availability probe and keep DB exporter and functional smoke checks
-separate. APP01's local listener is loopback-only. The existing APP01 upstream
-proxy accepts WEB01, and WEB01 selectively publishes routes. Confirm the
-approved path and certificate before pointing MON01 at `/health`. Do not publish
-the loopback service or broaden the upstream allowlist to reuse this endpoint.
-In Prometheus, verify the HTTP probe's `probe_success` as well as scrape `up`.
+MON01's existing `web-https-policy` Blackbox probe checks the public gateway's
+`/openapi.json`. The monitoring inventory also defines an optional
+`app-health` target, left unset in the example site configuration. APP01's
+local listener is loopback-only and WEB01 selectively publishes routes. A
+future APP liveness probe needs an approved route and certificate. The
+existing gateway probe, DB exporter and deployment smoke checks keep their own
+coverage. In Prometheus, check both `probe_success` and scrape `up`.
 
 The default DB contract is v1.12 on `rag_dev`. In a separate, approved v2.1
 rehearsal, set `RAG_DB_CONTRACT=v2.1` and `RAG_DB_NAME=rag_v21_<identifier>`
-alongside the candidate `DATABASE_URL`. The probe verifies the actual login,
-database, table layout and indexes in a read-only transaction. Follow the
+alongside the candidate `DATABASE_URL`. For v2.2, set
+`RAG_DB_CONTRACT=v2.2` and `RAG_DB_NAME=rag_v22_<identifier>` and configure
+`AUTH_PUBLIC_ORIGIN`, `AUTH_HMAC_KEY`, and `AUTH_DATABASE_URL`. Both database
+connections must target the named database, using `rag_app` and `rag_auth`,
+respectively. The probe verifies the logins, table layout, indexes and
+authentication permissions in read-only transactions. Follow the
 [DB and APP01 cutover runbook](../database/README.md#전환과-복구)
 when switching the database together with the image.
 
@@ -107,3 +118,8 @@ disable the timer, wait for the service to finish, and remove only that digest's
 `failed` entry from `state.json` using an atomic root-owned replacement. Then run
 a manual check and deployment. A separate migration is required when the
 database contract changes. The helper performs no migrations.
+# LOCAL 프록시 IP 검증
+
+LOCAL 전환 전에 APP01의 승인된 사용자로 `docker inspect rag-api --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}'`를 실행하고 Nginx에서 루프백으로 연결했을 때 APP이 보는 소켓 피어와 대조합니다. 릴리스 환경의 `FORWARDED_ALLOW_IPS`에는 확인된 단일 Docker 게이트웨이 IP를 지정합니다. 루프백 리허설에서는 `127.0.0.1`을 사용합니다. 컨테이너 네트워크를 다시 만들면 값을 다시 확인합니다.
+
+WEB01 인증 프록시는 수신한 전달 헤더를 버리고 접속자의 소켓 주소를 보냅니다. APP01 내부 TLS는 WEB01의 소켓 주소에서 온 전달 값만 사용합니다. PIPE01에서 들어오는 세션 조회와 기존 8001 경로는 직접 연결 주소를 사용합니다. 별도 전면 프록시를 추가하려면 신뢰 경계를 먼저 재검토합니다.

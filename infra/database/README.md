@@ -1,5 +1,7 @@
 # DB 스키마 v2.1
 
+팀 개발 DB의 이후 변경은 [Database CI/CD](db-cicd.md)의 버전별 SQL 절차를 따른다.
+
 관련 작업은 [기획 이슈 #67](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/67)과 [전환 이슈 #74](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/74)에서 추적한다.
 
 ## 원본과 배포용 파일
@@ -68,6 +70,8 @@ DB01 운영자가 완료한 격리 복구에서 백업 SHA-256과 이미지 dige
 저장소의 v2.1 초기화 파일 병합은 운영 전환과 별개다. APP CI와 v1.12 소비자는 `db/legacy/init-v1.12.sql`을 사용한다. 신규 백엔드 개발은 Database CI가 사용하는 v2.1 격리 실행 구성으로 시작할 수 있다. 팀용 DB01 개발 DB는 기존 서비스 연결과 분리해 준비한다.
 
 ### DB01 팀 개발 DB 준비
+
+팀원 PC의 pgAdmin 직접 조회는 [팀 개발 DB 읽기 전용 접속 운영 가이드](teamdev-readonly.md)를 참고한다. 승인된 클라이언트의 개별 주소, 자격증명은 비공개 운영 기록에서 관리한다. 개발 DB 초기화 및 서비스 배포와는 별도의 관리자 승인 작업이다.
 
 검토한 커밋을 DB01의 보호된 작업 경로에 배치한 후 `sudo bash infra/database/prepare-v2.1-development.sh --check`를 한 번 실행한다. 운영 DB의 업무 테이블 전체 건수, 역할 속성과 유효 권한, HBA와 현재 연결을 읽기 전용으로 확인한다. 운영 백업을 다시 복원할 필요 없이 기존 섀도 리허설 결과를 재사용할 수 있다.
 
