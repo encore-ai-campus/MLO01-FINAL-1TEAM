@@ -354,6 +354,16 @@ class Worker:
     def _restore_target_key(row) -> tuple:
         return (row["version_status"], row["pii_purged_at"], row["content_hash"], row["raw_markdown"])
 
+    @staticmethod
+    def _restore_header(raw_markdown: str | None, doc_id: str) -> dict:
+        try:
+            head, _ = split_header(raw_markdown or "")
+        except (ValueError, RecursionError):
+            raise JobError("DATA:ARCHIVE_INVALID") from None
+        if head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+            raise JobError("DATA:ARCHIVE_INVALID")
+        return head
+
     async def _finish_restore(self, conn, job: Claimed, request: RestoreRequest, doc, head: dict, vid) -> None:
         if request.kind == "rollback":
             await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
@@ -384,9 +394,7 @@ class Worker:
             if in_history or in_chunk:
                 if in_history and in_chunk:
                     raise JobError("SKIP:STATE_CHANGED")
-                head, _ = split_header(target["raw_markdown"] or "")
-                if head.get("doc_id") != job.doc_id:
-                    head = {**head, "doc_id": job.doc_id}
+                head = self._restore_header(target["raw_markdown"], job.doc_id)
                 if in_history:
                     await promote_version_chunks(conn, job.doc_id, vid, head, doc)
                 else:
@@ -405,9 +413,7 @@ class Worker:
             async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
                 stored = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid,
                                                  target["chunk_archive_version_id"], target["chunk_archive_sha256"])
-            head, _ = split_header(target["raw_markdown"])
-            if head.get("doc_id") != job.doc_id or not isinstance(head.get("title"), str) or not head["title"]:
-                raise ValueError("Missing version embedding metadata")
+            head = self._restore_header(target["raw_markdown"], job.doc_id)
             archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
             chunks = tuple(
                 Chunk(c["chunk_id"], c["section_path"], c["content"],
