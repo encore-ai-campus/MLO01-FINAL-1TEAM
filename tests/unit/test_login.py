@@ -231,3 +231,32 @@ def test_setup_error_and_bcrypt_boundaries(app, monkeypatch):
     assert result.json() == {"status": "completed"}
     verifier = token_result.await_args.args[-1]
     assert verifier.startswith("$2a$12$") and bcrypt.checkpw(password.encode(), verifier.encode())
+
+
+def test_hr_primary_department_gates_approval(app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from rag_api.auth import account_operations
+
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", "12")
+    configured = create_app()
+
+    class Session:
+        async def session(self, token):
+            return {"user_id": UUID(int=1), "role": "dept_manager",
+                    "dept_code": "HR" if token == "primary" else "IT", "extra_depts": ["HR"]}
+
+    configured.state.login_service = Session()
+    sql = AsyncMock(side_effect=[[], {"status": "password_setup_pending"}])
+    monkeypatch.setattr(account_operations, "execute", sql)
+    path = "/api/v1/auth/applications"
+    approval = f"{path}/{UUID(int=2)}/approve"
+    form = {"dept_code": "HR", "role": "new_hire"}
+    for token, allowed in (("secondary", False), ("primary", True)):
+        headers = {"Origin": ORIGIN, "Cookie": f"{COOKIE}={token}"}
+        assert request(configured, "GET", "/api/v1/auth/me", headers=headers).json()["can_approve_applications"] is allowed
+        assert request(configured, "GET", path, headers=headers).status_code == (200 if allowed else 403)
+        assert request(configured, "POST", approval, headers=headers, json=form).status_code == (200 if allowed else 403)
+    assert sql.await_count == 2

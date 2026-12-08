@@ -227,7 +227,7 @@ class UiTests(unittest.TestCase):
             if path == "/api/v1/auth/me":
                 if not role:
                     return error(request, 401, "UNAUTHENTICATED", "No session")
-                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>", **WRITABLE_ACCOUNTS})
+                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>", "can_approve_applications": role == "admin", **WRITABLE_ACCOUNTS})
             self.assertEqual(path, "/api/v1/auth/applications")
             self.assertEqual(role, "admin")
             return httpx.Response(200, json={"applications": [
@@ -262,7 +262,7 @@ class UiTests(unittest.TestCase):
         def handle(request):
             role = request.headers.get("Cookie", "").partition("=")[2]
             if request.url.path == "/api/v1/auth/me":
-                return httpx.Response(200, json={"role": role, **WRITABLE_ACCOUNTS}) if role else error(
+                return httpx.Response(200, json={"role": role, "can_approve_applications": role == "admin", **WRITABLE_ACCOUNTS}) if role else error(
                     request, 401, "UNAUTHENTICATED", "No session",
                 )
             self.assertEqual(request.headers["Origin"], ORIGIN)
@@ -323,6 +323,7 @@ class UiTests(unittest.TestCase):
             if path == "/api/v1/auth/me":
                 return httpx.Response(200, json={"role": role, "name": "Fixture",
                                                  "account_management_available": available,
+                                                 "can_approve_applications": available and role == "admin",
                                                  "account_writes_enabled": False})
             self.assertTrue(available)
             self.assertEqual((request.method, path, role), ("GET", "/api/v1/auth/applications", "admin"))
@@ -385,6 +386,45 @@ class UiTests(unittest.TestCase):
             self.assertIn(f"{ORIGIN}/password-setup#{token}", issued.text)
             self.assertNotIn(token, client.get(setup, headers=headers).text)
             self.assertIn("비밀번호 설정이 완료되었습니다", client.get("/login?setup=complete").text)
+
+
+
+    def test_hr_manager_sees_both_account_actions_and_only_hr_assignment(self):
+        approval = "/account-registration/admin"
+        user_id = "00000000-0000-0000-0000-000000000021"
+        seen = []
+
+        def handle(request):
+            path = request.url.path
+            if path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", "dept_code": "HR",
+                                                "can_approve_applications": True, **WRITABLE_ACCOUNTS})
+            if path == "/api/v1/auth/applications":
+                return httpx.Response(200, json={"applications": [
+                    {"name": "HR applicant", "login_id": "hr-fixture", "requested_dept_code": "HR",
+                     "user_id": user_id},
+                ]})
+            self.assertEqual(path, f"/api/v1/auth/applications/{user_id}/approve")
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={"status": "password_setup_pending"})
+
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=hr-manager"}
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            home = client.get("/ui", headers=headers)
+            self.assertIn(approval, home.text)
+            self.assertIn("/account-registration/team", home.text)
+            page = client.get(approval, headers=headers)
+            self.assertIn("HR applicant", page.text)
+            self.assertIn('type="hidden" name="dept_code" value="HR"', page.text)
+            self.assertNotIn('<select name="dept_code"', page.text)
+            self.assertNotIn('<option value="admin">', page.text)
+            self.assertNotIn('<option value="dept_manager">', page.text)
+            response = client.post(f"{approval}/{user_id}/approve", headers=headers,
+                                   data={"dept_code": "HR", "role": "employee"}, follow_redirects=False)
+            self.assertEqual(response.status_code, 303)
+        self.assertEqual(seen, [{"dept_code": "HR", "role": "employee"}])
 
 
 if __name__ == "__main__":

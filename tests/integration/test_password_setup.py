@@ -48,7 +48,7 @@ async def exercise(dsn):
                 return await owner.fetchval(
                     """INSERT INTO user_account(login_id,name,role,dept_code,status)
                     VALUES($1,'fixture',$2,$3,'active') RETURNING user_id""",
-                    f"{role}-{department}", role, department,
+                    f"{role}-{department.lower()}-{suffix}", role, department,
                 )
 
             manager = await staff("dept_manager", dept)
@@ -61,6 +61,36 @@ async def exercise(dsn):
             target = await owner.fetchval("SELECT user_id FROM user_account WHERE login_id=$1", identifier)
             assert register["status"] == "pending" and "initial_password" not in register
             assert await owner.fetchval("SELECT password_hash FROM user_account WHERE user_id=$1", target) is None
+
+            await owner.execute(
+                """INSERT INTO department(dept_code,default_name,layer_group) VALUES('HR','HR','admin')
+                ON CONFLICT (dept_code) DO NOTHING"""
+            )
+            hr = await staff("dept_manager", "HR")
+            await owner.execute("UPDATE user_account SET extra_depts=ARRAY['HR'] WHERE user_id=$1", outsider)
+            hr_register = await command("SELECT upmutok_accounts.register($1,$2,$3,$4)",
+                                        hr, f"hr-employee-{suffix}", "HR fixture", address)
+            hr_target = await owner.fetchval("SELECT user_id FROM user_account WHERE login_id=$1",
+                                            hr_register["login_id"])
+            queue = "SELECT upmutok_accounts.pending($1)"
+            approval = "SELECT upmutok_accounts.approve($1,$2,$3,$4,$5)"
+            assert str(target) in {row["user_id"] for row in await command(queue, admin)}
+            hr_queue = await command(queue, hr)
+            assert str(hr_target) in {row["user_id"] for row in hr_queue}
+            assert all(row["requested_dept_code"] == "HR" for row in hr_queue)
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await command(queue, outsider)
+            for actor, applicant, department in (
+                (hr, target, "HR"), (hr, hr_target, dept), (outsider, hr_target, "HR"),
+            ):
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await command(approval, actor, applicant, department, "employee", address)
+            with pytest.raises(asyncpg.InvalidParameterValueError):
+                await command(approval, hr, hr_target, "HR", "admin", address)
+            hr_approved = await command(approval, hr, hr_target, "HR", "new_hire", address)
+            assert hr_approved["status"] == "password_setup_pending"
+            assert await owner.fetchval("SELECT approved_by FROM user_account WHERE user_id=$1", hr_target) == hr
+            assert str(hr_target) not in {row["user_id"] for row in await command(queue, hr)}
 
             first, second = (digest(token_urlsafe(32)) for _ in range(2))
             setup_token = token_urlsafe(32)

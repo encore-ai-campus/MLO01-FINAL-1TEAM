@@ -149,7 +149,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         return render(request, "login.html", {"setup_complete": request.query_params.get("setup") == "complete"})
 
-    async def account_for(request: Request, *roles: str, write: bool = False):
+    async def account_for(request: Request, *roles: str, write: bool = False, approval: bool = False):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
@@ -157,22 +157,28 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         if account.get("account_management_available") is not True:
             raise ApiFailure(404, "NOT_FOUND", "계정관리 기능을 사용할 수 없습니다.")
+        if approval and account.get("can_approve_applications") is not True:
+            raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         if write and account.get("account_writes_enabled") is not True:
             raise ApiFailure(409, "ACCOUNT_POLICY_PENDING", "계정 등록·승인은 활성화 정책 승인 후 사용할 수 있습니다.")
         return account
 
-    async def account_page(request: Request, role: str):
-        account = await account_for(request, role)
+    async def account_page(request: Request, *, approval: bool = False):
+        roles = ("admin", "dept_manager") if approval else ("dept_manager",)
+        account = await account_for(request, *roles, approval=approval)
         applications = []
         departments = {}
-        if role == "admin":
+        hr_approval = approval and account["role"] == "dept_manager"
+        if approval:
             pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
             applications = pending.get("applications")
             if not isinstance(applications, list):
                 raise invalid_response()
-            departments = (await page_context(request))["departments"]
+            if not hr_approval:
+                departments = (await page_context(request))["departments"]
         return render(request, "account-registration.html", {
-            "account_role": role,
+            "approval_page": approval,
+            "hr_approval": hr_approval,
             "account_name": account.get("name"),
             "account_writes_enabled": account.get("account_writes_enabled") is True,
             "applications": applications,
@@ -181,11 +187,11 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
 
     @app.get("/account-registration/team", name="ui-team-registration")
     async def team_registration(request: Request):
-        return await account_page(request, "dept_manager")
+        return await account_page(request)
 
     @app.get("/account-registration/admin", name="ui-admin-approval")
     async def admin_approval(request: Request):
-        return await account_page(request, "admin")
+        return await account_page(request, approval=True)
 
     @app.post("/account-registration/team", name="ui-create-account")
     async def create_account(request: Request):
@@ -207,7 +213,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
     async def approve_account(request: Request, user_id: UUID):
         check_origin(request)
-        await account_for(request, "admin", write=True)
+        await account_for(request, "admin", "dept_manager", write=True, approval=True)
         async with request.form(max_fields=4) as fields:
             data = {"dept_code": fields.get("dept_code"), "role": fields.get("role")}
         await call(request, "POST", f"/api/v1/auth/applications/{user_id}/approve",

@@ -15,7 +15,8 @@
         {% if account and account.name %}<span id="ui-session-name">{{ account.name }}</span>{% endif %}
         {% if account and account.account_management_available is sameas true and account.role == "dept_manager" %}
           <a class="nav-link" href="{{ request.url_for('ui-team-registration') }}">1차 등록</a>
-        {% elif account and account.account_management_available is sameas true and account.role == "admin" %}
+        {% endif %}
+        {% if account and account.can_approve_applications is sameas true %}
           <a class="nav-link" href="{{ request.url_for('ui-admin-approval') }}">2차 승인</a>
         {% endif %}
         <form method="post" action="/api/v1/auth/logout" id="ui-logout"><button class="nav-link" type="submit">로그아웃</button></form>

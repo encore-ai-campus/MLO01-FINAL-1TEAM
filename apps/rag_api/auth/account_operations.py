@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from rag_api.auth.login import digest, throttled
-from rag_api.auth.routes import current_account, same_origin
+from rag_api.auth.routes import can_approve_applications, current_account, same_origin
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
@@ -40,11 +40,11 @@ async def payload(request, model):
         raise ApiError(400, "INVALID_INPUT", "입력 항목을 확인해 주세요.") from None
 
 
-async def staff(request, *roles):
+async def staff(request, *roles, approval=False):
     account = await current_account(request)
     if not account:
         raise unauthenticated()
-    if account["role"] not in roles:
+    if account["role"] not in roles or (approval and not can_approve_applications(account)):
         raise ApiError(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
     return account["user_id"]
 
@@ -83,14 +83,14 @@ async def register(request: Request, response: Response):
 
 @router.get("")
 async def pending(request: Request, response: Response):
-    actor = await staff(request, "admin")
+    actor = await staff(request, "admin", "dept_manager", approval=True)
     response.headers["Cache-Control"] = "no-store"
     return {"applications": await execute(request, "SELECT upmutok_accounts.pending($1)", actor)}
 
 
 @router.post("/{user_id}/approve")
 async def approve(user_id: UUID, request: Request, response: Response):
-    actor = await staff(request, "admin")
+    actor = await staff(request, "admin", "dept_manager", approval=True)
     data = await payload(request, Approval)
     if "\x00" in data.dept_code:
         raise ApiError(400, "INVALID_INPUT", "부서를 확인해 주세요.")
