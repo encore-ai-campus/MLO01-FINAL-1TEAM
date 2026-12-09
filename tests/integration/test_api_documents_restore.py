@@ -1,5 +1,6 @@
 """문서 관리 API PR 6(승인 · 되돌리기 · 되살리기 · 복원 결과 + 파이프라인 승인) 실제 계정 통합 시험(계획 §5 PR 6)."""
 import asyncio
+import hashlib
 import json
 import uuid
 from datetime import date, datetime, timedelta
@@ -21,10 +22,11 @@ from test_api_documents_admin import (
 from test_api_rate_limits import FIN, http, isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, current_chunks, history_chunks, one, shift_to_middle
-from test_pipeline_worker import CountingEmbedder
+from test_pipeline_worker import CountingEmbedder, FakeS3
 
 from rag_api.documents import admin as doc_admin, service as doc_service
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
+from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.worker import Worker
 from rag_shared import audit
 from rag_shared.current_version import KST, today_kst
@@ -716,3 +718,94 @@ def test_rustfs_purged_old_version_rollback_via_api_and_restore_job_status(token
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
+
+
+def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_draft_on_reject(tokenizer):
+    """문서 관리 §4.3 회귀: 버림 문서에 검수 대기 새 판 재업로드 시 is_abandoned 해제 및 재반려 시 view=draft 복귀."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pipe_pool, role_pool(db, "rag_app") as app_pool:
+            owner = db.owner
+            await _apply_pr6_increments(owner)
+            await _seed_users(owner)
+            today = today_kst()
+            now = datetime.now(KST)
+            doc_id = "ABN-PEND-001"
+            await _insert_doc(
+                owner, doc_id, "버려진 초안 문서", dept="FIN", level="C", allowed=["ALL_EMP"],
+                abandoned=True,
+            )
+            await owner.execute("UPDATE document SET classification_method = 'auto_dict_rule' WHERE doc_id = $1", doc_id)
+            await _insert_ver(
+                owner, doc_id, "v1.0", "rejected",
+                head=_full_header(doc_id, title="버려진 초안 문서", start=today.isoformat()),
+                body="# 버려진 초안 문서\n초기 반려 본문입니다.\n",
+                start=today, created_at=now - timedelta(days=2),
+            )
+
+            s3 = FakeS3()
+
+            async def classify(job, source):
+                assert job.lineage == doc_id and not source.has_header
+                return {
+                    "doc_id": doc_id,
+                    "title": "다시 올린 검수 대기 문서",
+                    "doc_type": "official_policy",
+                    "knowledge_pack": "it_service",
+                    "source_tier": 1,
+                    "dept_owner": "FIN",
+                    "allowed_depts": ["ALL_EMP"],
+                    "security_level": "C",
+                    "review_reason": "low_confidence",
+                    "confidence_score": 0.45,
+                    "effective_from": today.isoformat(),
+                }
+
+            worker = Worker(pipe_pool, s3, CountingEmbedder(), tokenizer, hooks={"classify": classify})
+            app = _make_app(app_pool)
+            async with http(app) as client:
+                before = (await client.get(f"{DOCS}/{doc_id}", headers=_as("fin"))).json()
+                assert before["state"] == "abandoned" and before["abandoned_at"] is not None
+
+                data = "## 제1조\n버린 문서에 다시 올린 검수 대기 본문입니다.\n".encode()
+                job = Job(
+                    str(uuid.uuid4()), str(FIN), doc_id, f"s3://raw/{doc_id}.md", None,
+                    hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="adm-abn",
+                )
+                intake = PgIntake(pipe_pool)
+                async with intake.upload_session(job.job_id) as session:
+                    await session.reserve(
+                        job.job_id, doc_id, uploader=str(FIN), new_doc=False, trace_id="adm-abn",
+                        reservation=Reservation(job.intake_id, "official_policy", job.warnings),
+                    )
+                    await session.prepare_put(job.job_id, job.sha256, len(data))
+                    job.object_version = s3.put(f"{doc_id}.md", data)
+                    await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
+
+                await one(worker, pipe_pool)
+                job_res = await owner.fetchrow("SELECT outcome, result_code FROM pipeline_job_result WHERE job_id = $1", uuid.UUID(job.job_id))
+                assert (job_res["outcome"], job_res["result_code"]) == ("done", None)
+
+                doc_row = await owner.fetchrow("SELECT is_abandoned, abandoned_at FROM document WHERE doc_id = $1", doc_id)
+                assert (doc_row["is_abandoned"], doc_row["abandoned_at"]) == (False, None)
+
+                after_upload = await client.get(f"{DOCS}/{doc_id}", headers=_as("fin"))
+                assert after_upload.status_code == 200
+                body_up = after_upload.json()
+                assert body_up["state"] == "review_new" and body_up["abandoned_at"] is None
+                assert body_up["pending"] is not None
+                v_pend = body_up["pending"]["version_id"]
+
+                r_rej = await client.post(
+                    f"{DOCS}/{doc_id}/versions/{v_pend}/reject",
+                    json={"reason": "내용 보완 후 재업로드 필요"},
+                    headers=_as("fin"),
+                )
+                assert r_rej.status_code == 200, r_rej.text
+                body_rej = r_rej.json()
+                assert body_rej["state"] == "draft" and body_rej["abandoned_at"] is None
+
+                r_draft = await client.get(DOCS, params={"view": "draft"}, headers=_as("fin"))
+                assert r_draft.status_code == 200
+                assert doc_id in [item["doc_id"] for item in r_draft.json()["documents"]]
+
+    asyncio.run(run())

@@ -44,7 +44,8 @@ CODES = {
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
         200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/approve"): {
-        202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 413: [], **ADMIN_COMMON},
+        202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+        409: ["REVIEW_VERSION_CHANGED", "CONFLICT"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/reject"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/abandon"): {

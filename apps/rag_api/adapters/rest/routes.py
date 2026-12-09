@@ -220,7 +220,7 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                        **error_responses({
                            400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
                            404: "NOT_FOUND: 없는 문서·판, 부서 관리자의 소관 밖 문서 또는 열람 권한 없는 A급 문서",
-                           409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
+                           409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE)",
                            413: None, 422: None, 500: None, 503: None,
                        }),
                    })

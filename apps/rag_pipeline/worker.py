@@ -608,6 +608,7 @@ class Worker:
                                   table="chunk_history" if pending else "chunk")
         if pending:
             if planned is not None:
+                await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
                 await self._set_review_flags(conn, doc, meta["review_reason"])
             await self._finish(conn, job, "done", None, vid)
             return
