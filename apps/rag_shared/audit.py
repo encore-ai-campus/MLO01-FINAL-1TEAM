@@ -1,5 +1,5 @@
-"""이벤트 로그(`auth_audit_log`) 쓰기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3). 쓰는 SQL 은 이 파일에만 둡니다.
-읽는 쪽(내 가입 신청의 마지막 메시지, 감사 조회 화면)은 각 기능의 몫입니다.
+"""이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`)도 여기에 둡니다. 그 밖의 조회 화면(내 가입 신청의 마지막 메시지, 감사 조회 화면)은 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`·`acl_denied`·`doc_view`)용입니다: 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
