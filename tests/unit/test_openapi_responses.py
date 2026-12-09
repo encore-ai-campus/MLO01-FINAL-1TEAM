@@ -39,9 +39,12 @@ CODES = {
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
         200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/approve"): {
+        202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/reject"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/abandon"): {
@@ -54,6 +57,10 @@ CODES = {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/verify"): {
         200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/rollback"): {
+        202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/reactivate"): {
+        202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("PATCH", ADMIN_DOCS + "/{doc_id}/acl"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/acl/rollback"): {
@@ -132,16 +139,18 @@ def test_pack_list_schema_matches_the_read_only_contract():
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
     admin_routes = [route for route in CODES if route[1].startswith(ADMIN_DOCS)]
-    assert len(admin_routes) == 12
+    assert len(admin_routes) == 16
     for method, path in admin_routes:
         responses = API["paths"][path][method.lower()]["responses"]
-        assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+        ok_status = "202" if "202" in responses else "200"
+        assert responses[ok_status]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
     schemas = API["components"]["schemas"]
-    for model in ("AdminDocumentResponse", "AdminDocumentAclResponse"):
+    for model in ("AdminDocumentResponse", "AdminDocumentAclResponse", "RestoreJobAcceptedResponse"):
         warnings = schemas[model]["properties"]["warnings"]
         assert (warnings["type"], warnings["items"]["type"]) == ("array", "string")
     assert "audit_log_id" in schemas["AdminDocumentAclResponse"]["properties"]
     assert schemas["AdminDocumentDetailResponse"]["properties"]["restore_job"]
+    assert schemas["RestoreJobStatusResponse"]["properties"]["state"]
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------

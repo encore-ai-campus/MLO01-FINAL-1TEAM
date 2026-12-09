@@ -22,8 +22,12 @@ from rag_api.contracts.documents_admin import (
     DocumentListQuery,
     ExtendRequest,
     OptionalReasonRequest,
+    ReactivateVersionRequest,
     ReasonValidationError,
     RejectVersionRequest,
+    RestoreJobAcceptedResponse,
+    RestoreJobStatusResponse,
+    RollbackVersionRequest,
     UnpublishRequest,
     VersionDiffResponse,
 )
@@ -159,6 +163,22 @@ async def admin_list_documents(request: Request, response: Response, filters: An
     return result
 
 
+@admin_router.get("/documents/restore-jobs/{job_id}", summary="복원 작업 결과 조회",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None, 403: _DOC_ADMIN_403,
+                          404: "NOT_FOUND: 없는 복원 작업 또는 부서 관리자의 소관 밖 문서 작업",
+                          422: None, 500: None, 503: None,
+                      }),
+                  })
+async def admin_get_restore_job(request: Request, response: Response, job_id: UUID,
+                                ctx: DocManager) -> RestoreJobStatusResponse:
+    result = await documents_admin.get_restore_job(request.app.state.pool, job_id, ctx, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
 @admin_router.get("/documents/{doc_id}", summary="문서 관리 상세",
                   responses={
                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
@@ -190,6 +210,25 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                                  ctx: DocManager) -> VersionDiffResponse:
     result = await documents_admin.get_version_diff(request.app.state.pool, doc_id, version_id, ctx, trace_id(request),
                                                     ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/versions/{version_id}/approve", summary="검수 대기 판 승인", status_code=202,
+                   responses={
+                       202: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서·판, 부서 관리자의 소관 밖 문서 또는 열람 권한 없는 A급 문서",
+                           409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_approve_version(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
+                                ctx: DocManager, body: OptionalReasonRequest | None = None) -> RestoreJobAcceptedResponse:
+    result = await documents_admin.approve_version(request.app.state.pool, doc_id, version_id,
+                                                   body or OptionalReasonRequest(), ctx, trace_id(request),
+                                                   ip=client_ip(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -303,6 +342,42 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
                                 ctx: DocManager) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.verify_document(s.pool, doc_id, ctx, s.cfg, trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/rollback", summary="직전 보관 판으로 되돌리기", status_code=202,
+                   responses={
+                       202: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                           404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서",
+                           409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS) 또는 퇴사자 폐기 판(PII_PURGED)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_rollback_version(request: Request, response: Response, doc_id: DocIdPath,
+                                 body: RollbackVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
+    result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
+                                                    ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/reactivate", summary="보관 판 되살리기", status_code=202,
+                   responses={
+                       202: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                           404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서",
+                           409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED) 또는 퇴사자 폐기 판(PII_PURGED)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_reactivate_version(request: Request, response: Response, doc_id: DocIdPath,
+                                   body: ReactivateVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
+    result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
+                                                      ip=client_ip(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

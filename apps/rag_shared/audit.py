@@ -1,5 +1,5 @@
 """이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
-`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`)도 여기에 둡니다. 그 밖의 조회 화면(내 가입 신청의 마지막 메시지, 감사 조회 화면)은 해당 기능 구현 때 정리합니다.
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)도 여기에 둡니다. 그 밖의 조회 화면(내 가입 신청의 마지막 메시지, 감사 조회 화면)은 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`·`acl_denied`·`doc_view`)용입니다: 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
@@ -81,6 +81,42 @@ async def get_audit_log(conn, log_id: UUID) -> dict | None:
         "actor_user_id": row["actor_user_id"],
         "detail": json.loads(row["detail_json"]),
         "created_at": row["created_at"],
+    }
+
+
+_RESTORE_ACTION_KIND = {
+    "doc_approve": "approve",
+    "doc_rollback": "rollback",
+    "doc_reactivate": "reactivate",
+}
+
+
+async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
+    """복원 작업(`job_id`)을 넣을 때 같은 트랜잭션에서 남긴 요청 감사(6.3 복원 결과용)."""
+    row = await conn.fetchrow(
+        "SELECT action, actor_user_id, detail_json->>'doc_id' AS doc_id,"
+        " detail_json->>'version_id' AS target_version_id, created_at"
+        " FROM auth_audit_log"
+        " WHERE action IN ('doc_approve', 'doc_rollback', 'doc_reactivate')"
+        "   AND detail_json->>'job_id' = $1"
+        " ORDER BY created_at DESC"
+        " LIMIT 1",
+        str(job_id),
+    )
+    if row is None:
+        return None
+    raw_vid = row["target_version_id"]
+    try:
+        target_vid = UUID(raw_vid) if raw_vid else None
+    except ValueError:
+        target_vid = None
+    return {
+        "action": row["action"],
+        "kind": _RESTORE_ACTION_KIND[row["action"]],
+        "actor_user_id": row["actor_user_id"],
+        "doc_id": row["doc_id"],
+        "target_version_id": target_vid,
+        "requested_at": row["created_at"],
     }
 
 
