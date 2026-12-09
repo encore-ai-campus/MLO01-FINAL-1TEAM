@@ -29,6 +29,8 @@ CODES = {
                                       413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
                                      422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/api/v1/ojt/questions"): {200: [], 401: ["UNAUTHENTICATED"], 403: ["ACCOUNT_INACTIVE"],
+                                       500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
                                  413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
@@ -136,6 +138,18 @@ def test_pack_list_schema_matches_the_read_only_contract():
     schema = responses["200"]["content"]["application/json"]["schema"]
     assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
     assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
+
+
+def test_ojt_questions_schema_matches_contract():
+    assert set(API["paths"]["/api/v1/ojt/questions"]) == {"get"}
+    responses = API["paths"]["/api/v1/ojt/questions"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    assert not errors(schema, {"audience": "department", "dept_code": "FIN", "questions": ["질문"], "trace_id": "ojt-1"}, API)
+    assert not errors(schema, {"audience": "public", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
+    assert errors(schema, {"audience": "other", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
+    assert errors(schema, {"audience": "department", "dept_code": "FIN", "questions": [1], "trace_id": "ojt-1"}, API)
 
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():

@@ -33,12 +33,13 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
+from rag_api.contracts.ojt import OjtQuestionsResponse
 from rag_api.contracts.packs import PackListResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import admin as documents_admin, service as documents
 from rag_api.feedback import review, service as feedback
-from rag_api.settings import packs
+from rag_api.settings import ojt, packs
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
@@ -464,6 +465,23 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
     tid = trace_id(request)
     await enforce(request, ctx, "archive", tid)
     return await request.app.state.archive.search(body, ctx, tid)
+
+
+@router.get("/ojt/questions", summary="OJT 추천 질문 보기",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({
+                    401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(비로그인은 200 공개 질문)",
+                    403: "ACCOUNT_INACTIVE: 중지된 계정(승인 전·거절은 200 공개 질문)",
+                    500: None,
+                    503: "SERVICE_UNAVAILABLE: 요청자의 계정 상태·정보 또는 추천 질문 설정을 확인하지 못함",
+                }),
+            })
+async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> OjtQuestionsResponse:
+    """승인 계정은 주 부서 질문(department), 비로그인·시스템·승인 전·거절은 공개 질문(public). 감사·호출 한도(D1) 없음."""
+    result = ojt.questions_for(ctx, getattr(request.app.state, "qa_departments", None), trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
