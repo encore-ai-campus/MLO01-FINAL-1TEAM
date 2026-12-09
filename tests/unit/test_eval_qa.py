@@ -181,6 +181,8 @@ def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
         opened.append(args)
         raise AssertionError("DB should not open on cache miss")
 
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
     monkeypatch.setenv("EMBED_MODEL", "test-model")
     monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
