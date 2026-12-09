@@ -46,7 +46,7 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.rule_edges import rule_edges
-from rag_shared.source_check import DOC_TYPES, KNOWLEDGE_PACKS, TITLE_MAX, security_level
+from rag_shared.source_check import CLASSIFICATION_METHODS, is_valid_title, security_level, validate_header_fields
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
 
@@ -361,7 +361,7 @@ class Worker:
             head, _ = split_header(raw_markdown or "")
         except (ValueError, RecursionError):
             raise JobError("DATA:ARCHIVE_INVALID") from None
-        if head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+        if head.get("doc_id") != doc_id or not is_valid_title(head.get("title")):
             raise JobError("DATA:ARCHIVE_INVALID")
         return head
 
@@ -371,22 +371,10 @@ class Worker:
             head, _ = split_header(raw_markdown or "")
         except (ValueError, RecursionError):
             raise JobError("DATA:HEADER_INVALID") from None
-        title = head.get("title")
-        tier = head.get("source_tier")
-        method = head.get("classification_method")
-        step_prev = head.get("step_prev")
-        step_next = head.get("step_next")
-        req_form = head.get("required_form_id")
         if (
             head.get("doc_id") != doc_id
-            or not isinstance(title, str) or not title or len(title) > TITLE_MAX
-            or head.get("doc_type") not in DOC_TYPES
-            or type(tier) is not int or tier not in (1, 2)
-            or head.get("knowledge_pack") not in KNOWLEDGE_PACKS
-            or method not in ("manual_frontmatter", "auto_dict_rule")
-            or (step_prev is not None and not (isinstance(step_prev, list) and all(isinstance(x, str) and x for x in step_prev)))
-            or (step_next is not None and not (isinstance(step_next, list) and all(isinstance(x, str) and x for x in step_next)))
-            or (req_form is not None and not isinstance(req_form, str))
+            or head.get("classification_method") not in CLASSIFICATION_METHODS
+            or validate_header_fields(head)
         ):
             raise JobError("DATA:HEADER_INVALID")
         return head
