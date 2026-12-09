@@ -25,6 +25,7 @@ from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
+from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
@@ -133,6 +134,7 @@ async def lifespan(app: FastAPI):
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
     refreshers: list[asyncio.Task] = []
     llm = None
+    owned_pipe_sync: PipeSyncClient | None = None
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=True)
         if app.state.rate_limiter is not None:
@@ -150,6 +152,12 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
+        injected_pipe_sync = getattr(app.state, "_injected_pipe_sync_client", None)
+        if injected_pipe_sync is not None:
+            app.state.pipe_sync_client = injected_pipe_sync
+        else:
+            owned_pipe_sync = PipeSyncClient.from_config(cfg)
+            app.state.pipe_sync_client = owned_pipe_sync
         app.state.engine, app.state.archive = search.engine, search.archive
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         on_pack_change(snap.active_pack)
@@ -170,15 +178,20 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(*refreshers, return_exceptions=True)
         if llm:
             await llm.close()
+        if owned_pipe_sync is not None:
+            await owned_pipe_sync.close()
         with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
             await asyncio.wait_for(documents.drain(), AUDIT_DRAIN_S)
         await pool.close()
 
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
-               llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None) -> FastAPI:
+               llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
+               pipe_sync_client=None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.state.llm_approval = llm_approval
+    app.state._injected_pipe_sync_client = pipe_sync_client
+    app.state.pipe_sync_client = pipe_sync_client
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)

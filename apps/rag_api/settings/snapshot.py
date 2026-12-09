@@ -42,7 +42,7 @@ class AppSettingsSnapshot:
     fingerprint: str
 
 
-def _parse_gate_enforce(raw: object) -> bool:
+def parse_gate_enforce(raw: object) -> bool:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -76,7 +76,7 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         active_packs_version=pack_ver,
         public_ojt_questions=sanitize_questions(pub_raw),
         public_ojt_version=pub_ver,
-        pack_gate_enforce=_parse_gate_enforce(gate_raw),
+        pack_gate_enforce=parse_gate_enforce(gate_raw),
         pack_gate_version=gate_ver,
         departments=MappingProxyType(dept_names),
         qa_departments=qa_depts,

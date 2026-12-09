@@ -34,7 +34,7 @@ from rag_api.contracts.documents_admin import (
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
 from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
-from rag_api.contracts.packs import PackListResponse
+from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import admin as documents_admin, service as documents
@@ -195,10 +195,34 @@ async def get_packs(request: Request, response: Response,
                     ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
     if ctx.role != "ADMIN":
         raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
-    state = request.app.state
-    available = await packs.list_available(state.pool)
+    result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return PackListResponse(active_pack=pinned_active_pack(request), available_packs=available, trace_id=trace_id(request))
+    return result
+
+
+@admin_router.put("/packs/active", summary="활성 업무 팩 전환",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          400: _REASON_400,
+                          401: None,
+                          403: _DOC_ADMIN_ONLY_403,
+                          409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_active_pack(
+    request: Request,
+    response: Response,
+    body: PackSwitchRequest,
+    ctx: DocAdmin,
+) -> PackSwitchResponse:
+    s = request.app.state
+    result = await packs.switch_active_pack(
+        request.app, s.pool, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
+    )
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @admin_router.get("/documents", summary="문서 관리 목록",
