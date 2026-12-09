@@ -15,7 +15,7 @@ import boto3
 from botocore.config import Config as S3Config
 from fastapi import FastAPI
 
-from rag_pipeline import ingestion
+from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
@@ -90,6 +90,7 @@ async def lifespan(app: FastAPI):
 def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
     app.include_router(ingestion.router)
+    app.include_router(internal_sync.router)
     install_error_handlers(app, ingestion.trace_id)
     install_auth_resolver(app, auth_resolver or pipeline_auth_context)
     generate = app.openapi
