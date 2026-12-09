@@ -205,12 +205,15 @@ def _find_pending(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | 
     return None
 
 
-def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
-    meta = split_header(ver["head"])[0]
+def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     reason = meta.get("review_reason")
     if reason in _CLASSIFY_REASONS:
         return reason
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
+
+
+def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
+    return _classify_reason(split_header(ver["head"])[0], fallback_reason)
 
 
 def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, Any]], today: date, cfg: Config) -> AdminDocument:
@@ -238,7 +241,7 @@ def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, A
         pending = PendingVersionSummary(
             version_id=pending_row["version_id"],
             doc_version=pending_row["doc_version"],
-            review_reason=_pending_reason_from_header(pending_row, doc_row["review_reason"]),
+            review_reason=_classify_reason(p_meta, doc_row["review_reason"]),
             recommended_dept_owner=rec_owner,
             effective_from=pending_row["effective_from"],
             uploaded_at=_to_kst(pending_row["created_at"]),
@@ -584,11 +587,7 @@ async def get_version_diff(
         ),
         security_level=fm_level if fm_level in SECURITY_LEVELS else doc["security_level"],
         effective_from=_meta_date(target_meta.get("effective_from")) or target["effective_from"],
-        review_reason=(
-            target_meta.get("review_reason")
-            if target_meta.get("review_reason") in _CLASSIFY_REASONS
-            else (doc["review_reason"] if doc["review_reason"] in _CLASSIFY_REASONS else None)
-        ),
+        review_reason=_classify_reason(target_meta, doc["review_reason"]),
     )
 
     if outside_grade_a and ctx.role == "ADMIN":
@@ -956,6 +955,44 @@ async def verify_document(
     return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)
 
 
+async def _commit_acl_change(
+    conn, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]],
+    new_level: str, new_depts: list[str], new_owner: str, new_disc: bool,
+    *, action: str, ctx: AuthContext, cfg: Config, day: date,
+    warnings: list[str], masked_reason: str | None, trace_id: str, ip: str | None,
+    extra_detail: Mapping[str, Any] | None = None,
+) -> AdminDocumentAclResponse:
+    doc_id = doc["doc_id"]
+    before: dict[str, Any] = {}
+    after: dict[str, Any] = {}
+    if new_level != doc["security_level"]:
+        before["security_level"], after["security_level"] = doc["security_level"], new_level
+    old_depts = list(doc["allowed_depts"])
+    if set(new_depts) != set(old_depts) or len(new_depts) != len(old_depts):
+        before["allowed_depts"], after["allowed_depts"] = old_depts, new_depts
+    if new_owner != doc["dept_owner"]:
+        before["dept_owner"], after["dept_owner"] = doc["dept_owner"], new_owner
+    if new_disc != doc["is_discoverable"]:
+        before["is_discoverable"], after["is_discoverable"] = doc["is_discoverable"], new_disc
+
+    if not before:
+        summary = build_document(doc, versions, day, cfg)
+        return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
+
+    await conn.execute(
+        "UPDATE document SET security_level = $2, allowed_depts = $3, dept_owner = $4, is_discoverable = $5"
+        " WHERE doc_id = $1",
+        doc_id, new_level, new_depts, new_owner, new_disc,
+    )
+    detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": trace_id}
+    if masked_reason is not None:
+        detail["reason"] = masked_reason
+    log_id = await audit.record(conn, action, ctx.user_id, None, detail, ip)
+    updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+    summary = build_document(updated_doc, updated_versions, day, cfg)
+    return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=trace_id)
+
+
 async def update_acl(
     pool,
     doc_id: str,
@@ -1003,43 +1040,11 @@ async def update_acl(
         new_owner = body.dept_owner if body.dept_owner is not None else doc["dept_owner"]
         new_disc = False if new_level != "B" else doc["is_discoverable"]
 
-        before: dict[str, Any] = {}
-        after: dict[str, Any] = {}
-        if new_level != doc["security_level"]:
-            before["security_level"] = doc["security_level"]
-            after["security_level"] = new_level
-        old_depts = list(doc["allowed_depts"])
-        if set(new_depts) != set(old_depts) or len(new_depts) != len(old_depts):
-            before["allowed_depts"] = old_depts
-            after["allowed_depts"] = new_depts
-        if new_owner != doc["dept_owner"]:
-            before["dept_owner"] = doc["dept_owner"]
-            after["dept_owner"] = new_owner
-        if new_disc != doc["is_discoverable"]:
-            before["is_discoverable"] = doc["is_discoverable"]
-            after["is_discoverable"] = new_disc
-
-        if not before:
-            summary = build_document(doc, versions, day, cfg)
-            return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
-
-        await conn.execute(
-            "UPDATE document SET security_level = $2, allowed_depts = $3, dept_owner = $4, is_discoverable = $5"
-            " WHERE doc_id = $1",
-            doc_id,
-            new_level,
-            new_depts,
-            new_owner,
-            new_disc,
+        return await _commit_acl_change(
+            conn, doc, versions, new_level, new_depts, new_owner, new_disc,
+            action="doc_acl_update", ctx=ctx, cfg=cfg, day=day,
+            warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
         )
-        detail: dict[str, Any] = {"doc_id": doc_id, "before": before, "after": after, "trace_id": trace_id}
-        if masked_reason is not None:
-            detail["reason"] = masked_reason
-        log_id = await audit.record(conn, "doc_acl_update", ctx.user_id, None, detail, ip)
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
-
-    summary = build_document(updated_doc, updated_versions, day, cfg)
-    return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=trace_id)
 
 
 async def rollback_acl(
@@ -1100,49 +1105,12 @@ async def rollback_acl(
         if any(code not in active for code in needed_depts):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
 
-        before: dict[str, Any] = {}
-        after: dict[str, Any] = {}
-        if target_level != doc["security_level"]:
-            before["security_level"] = doc["security_level"]
-            after["security_level"] = target_level
-        old_depts = list(doc["allowed_depts"])
-        if set(target_depts) != set(old_depts) or len(target_depts) != len(old_depts):
-            before["allowed_depts"] = old_depts
-            after["allowed_depts"] = target_depts
-        if target_owner != doc["dept_owner"]:
-            before["dept_owner"] = doc["dept_owner"]
-            after["dept_owner"] = target_owner
-        if target_disc != doc["is_discoverable"]:
-            before["is_discoverable"] = doc["is_discoverable"]
-            after["is_discoverable"] = target_disc
-
-        if not before:
-            summary = build_document(doc, versions, day, cfg)
-            return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
-
-        await conn.execute(
-            "UPDATE document SET security_level = $2, allowed_depts = $3, dept_owner = $4, is_discoverable = $5"
-            " WHERE doc_id = $1",
-            doc_id,
-            target_level,
-            target_depts,
-            target_owner,
-            target_disc,
+        return await _commit_acl_change(
+            conn, doc, versions, target_level, target_depts, target_owner, target_disc,
+            action="doc_acl_rollback", ctx=ctx, cfg=cfg, day=day,
+            warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
+            extra_detail={"log_id": str(body.log_id)},
         )
-        detail: dict[str, Any] = {
-            "doc_id": doc_id,
-            "log_id": str(body.log_id),
-            "before": before,
-            "after": after,
-            "trace_id": trace_id,
-        }
-        if masked_reason is not None:
-            detail["reason"] = masked_reason
-        new_log_id = await audit.record(conn, "doc_acl_rollback", ctx.user_id, None, detail, ip)
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
-
-    summary = build_document(updated_doc, updated_versions, day, cfg)
-    return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=new_log_id, trace_id=trace_id)
 
 
 async def set_discoverable(
