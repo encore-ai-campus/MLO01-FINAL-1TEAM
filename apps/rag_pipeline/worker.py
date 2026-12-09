@@ -332,19 +332,19 @@ class Worker:
                                 max_tokens=self.embed_max_tokens)
         return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
 
-    async def _restore_state(self, conn, job, request, *, lock=False):
+    async def _restore_state(self, conn, job, request):
         doc = await conn.fetchrow("""
             SELECT doc_id, current_version_id, title, dept_owner, security_level, allowed_depts,
                    knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
-            FROM document WHERE doc_id=$1
-        """ + (" FOR UPDATE" if lock else ""), job.doc_id)
+            FROM document WHERE doc_id=$1 FOR UPDATE
+        """, job.doc_id)
         if doc is None:
             raise JobError("SKIP:STATE_CHANGED")
         target = await conn.fetchrow("""
             SELECT version_id, doc_version, version_status, effective_from, sync_quarter, pii_purged_at,
                    chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
-            FROM document_version WHERE doc_id=$1 AND version_id=$2
-        """ + (" FOR UPDATE" if lock else ""), job.doc_id, job.target_version_id)
+            FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
+        """, job.doc_id, job.target_version_id)
         if target and target["pii_purged_at"] is not None:
             raise JobError("SKIP:PII_PURGED")
         if not request.allows(doc, await conn.fetch(VERSIONS_SQL, job.doc_id), target, today_kst()):
@@ -440,7 +440,7 @@ class Worker:
         # 먼저 잠그고 확인: chunk_history / chunk 에 청크가 있으면 S3·임베딩 없이 한 트랜잭션에서 승격·재태깅한다.
         async with conn.transaction():
             await lock_dictionary(conn)
-            doc, target = await self._restore_state(conn, job, request, lock=True)
+            doc, target = await self._restore_state(conn, job, request)
             if hook := self.hooks.get("in_restore_lock"):
                 await hook(conn, job, target)
             in_history = await conn.fetchval(
@@ -504,7 +504,7 @@ class Worker:
             await hook(conn, job, target)
         async with conn.transaction():
             await lock_dictionary(conn)
-            doc, ready = await self._restore_state(conn, job, request, lock=True)
+            doc, ready = await self._restore_state(conn, job, request)
             if self._restore_target_key(ready) != self._restore_target_key(target):
                 raise JobError("SKIP:STATE_CHANGED")
             in_chunk = await conn.fetchval(

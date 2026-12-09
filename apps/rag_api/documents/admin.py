@@ -1214,24 +1214,37 @@ def _restore_accepted(job_id: UUID, warnings: list[str], trace_id: str) -> Resto
 
 async def _enqueue_restore_job(
     conn,
-    *,
-    doc_id: str,
-    target_version_id: UUID,
-    payload: dict[str, Any],
+    kind: str,
+    doc: Mapping[str, Any],
+    base_cur: Mapping[str, Any] | None,
+    target: Mapping[str, Any],
+    ctx: AuthContext,
+    masked_reason: str | None,
     trace_id: str,
-    action: str,
-    actor_user_id: UUID | None,
-    audit_detail: dict[str, Any],
     ip: str | None,
+    *,
+    extra: dict[str, Any] | None = None,
 ) -> UUID:
     """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록(중복 요청은 기존 job_id · 감사 0건)."""
+    doc_id = doc["doc_id"]
+    snapshot = _restore_before_snapshot(doc, base_cur)
+    payload: dict[str, Any] = {
+        "kind": kind, "doc_id": doc_id, "version_id": str(target["version_id"]),
+        **snapshot, **(extra or {}), "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
+    }
+    audit_detail: dict[str, Any] = {
+        "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
+        "deferred": True, **(extra or {}), "before": snapshot, "after": None, "trace_id": trace_id,
+    }
+    if masked_reason is not None:
+        audit_detail["reason"] = masked_reason
     encoded = json.dumps(payload, ensure_ascii=False)
     for _ in range(2):
-        job_id = await conn.fetchval(ENQUEUE_RESTORE_JOB_SQL, doc_id, target_version_id, encoded, trace_id)
+        job_id = await conn.fetchval(ENQUEUE_RESTORE_JOB_SQL, doc_id, target["version_id"], encoded, trace_id)
         if job_id is not None:
-            await audit.record(conn, action, actor_user_id, None, {**audit_detail, "job_id": str(job_id)}, ip)
+            await audit.record(conn, f"doc_{kind}", ctx.user_id, None, {**audit_detail, "job_id": str(job_id)}, ip)
             return job_id
-        existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target_version_id)
+        existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target["version_id"])
         if existing is not None:
             return existing
     raise _conflict("RESTORE_RACE", "진행 중인 복원 작업 상태를 확인하지 못했습니다.")
@@ -1264,36 +1277,7 @@ async def approve_version(
             raise _review_version_changed(target["version_status"])
 
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
-        snapshot = _restore_before_snapshot(doc, db_cur)
-        payload: dict[str, Any] = {
-            "kind": "approve",
-            "doc_id": doc_id,
-            "version_id": str(target["version_id"]),
-            **snapshot,
-            "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
-        }
-        detail: dict[str, Any] = {
-            "doc_id": doc_id,
-            "version_id": str(target["version_id"]),
-            "doc_version": target["doc_version"],
-            "deferred": True,
-            "before": snapshot,
-            "after": None,
-            "trace_id": trace_id,
-        }
-        if masked_reason is not None:
-            detail["reason"] = masked_reason
-        job_id = await _enqueue_restore_job(
-            conn,
-            doc_id=doc_id,
-            target_version_id=target["version_id"],
-            payload=payload,
-            trace_id=trace_id,
-            action="doc_approve",
-            actor_user_id=ctx.user_id,
-            audit_detail=detail,
-            ip=ip,
-        )
+        job_id = await _enqueue_restore_job(conn, "approve", doc, db_cur, target, ctx, masked_reason, trace_id, ip)
 
     return _restore_accepted(job_id, warnings, trace_id)
 
@@ -1331,36 +1315,7 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        snapshot = _restore_before_snapshot(doc, cur)
-        payload: dict[str, Any] = {
-            "kind": "rollback",
-            "doc_id": doc_id,
-            "version_id": str(previous["version_id"]),
-            **snapshot,
-            "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
-        }
-        detail: dict[str, Any] = {
-            "doc_id": doc_id,
-            "version_id": str(previous["version_id"]),
-            "doc_version": previous["doc_version"],
-            "deferred": True,
-            "before": snapshot,
-            "after": None,
-            "trace_id": trace_id,
-        }
-        if masked_reason is not None:
-            detail["reason"] = masked_reason
-        job_id = await _enqueue_restore_job(
-            conn,
-            doc_id=doc_id,
-            target_version_id=previous["version_id"],
-            payload=payload,
-            trace_id=trace_id,
-            action="doc_rollback",
-            actor_user_id=ctx.user_id,
-            audit_detail=detail,
-            ip=ip,
-        )
+        job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, ctx, masked_reason, trace_id, ip)
 
     return _restore_accepted(job_id, warnings, trace_id)
 
@@ -1399,37 +1354,9 @@ async def reactivate_version(
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
-        snapshot = _restore_before_snapshot(doc, db_cur)
-        payload: dict[str, Any] = {
-            "kind": "reactivate",
-            "doc_id": doc_id,
-            "version_id": str(target["version_id"]),
-            **snapshot,
-            "effective_to": _iso_date(body.effective_to),
-            "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
-        }
-        detail: dict[str, Any] = {
-            "doc_id": doc_id,
-            "version_id": str(target["version_id"]),
-            "doc_version": target["doc_version"],
-            "deferred": True,
-            "effective_to": _iso_date(body.effective_to),
-            "before": snapshot,
-            "after": None,
-            "trace_id": trace_id,
-        }
-        if masked_reason is not None:
-            detail["reason"] = masked_reason
         job_id = await _enqueue_restore_job(
-            conn,
-            doc_id=doc_id,
-            target_version_id=target["version_id"],
-            payload=payload,
-            trace_id=trace_id,
-            action="doc_reactivate",
-            actor_user_id=ctx.user_id,
-            audit_detail=detail,
-            ip=ip,
+            conn, "reactivate", doc, db_cur, target, ctx, masked_reason, trace_id, ip,
+            extra={"effective_to": _iso_date(body.effective_to)},
         )
 
     return _restore_accepted(job_id, warnings, trace_id)
