@@ -7,7 +7,7 @@ from fastapi import Request
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, unauthenticated
+from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import https_origin, internal_https_client
 
@@ -49,7 +49,7 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
         account = AppAccount.model_validate_json(response.content)
         return AuthContext(principal_type="user", user_id=account.user_id, status="ACTIVE",
                            role=account.role.upper(), dept_code=account.dept_code,
-                           extra_depts=account.extra_depts, active_pack=request.app.state.active_pack,
+                           extra_depts=account.extra_depts, active_pack=pinned_active_pack(request),
                            snapshot_at=datetime.now(UTC))
     except ValidationError:
         raise unavailable() from None

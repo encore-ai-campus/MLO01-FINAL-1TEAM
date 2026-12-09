@@ -357,7 +357,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
     from datetime import UTC, datetime
 
     class FakeEngine:
-        cfg = Config(database_url="postgresql://unused", active_packs="it_service")
+        cfg = Config(database_url="postgresql://unused")
 
         async def procedure_graph(self, *args, **kwargs):
             return []

@@ -11,6 +11,7 @@ from fastapi import Request
 from rag_api.auth.context import AuthContext, get_auth_context
 from rag_api.main import create_app
 from rag_api.settings.departments import QADepartments
+from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared.errors import ApiError
 
 URL = "/api/v1/ojt/questions"
@@ -18,6 +19,25 @@ NOW = datetime(2026, 12, 9, tzinfo=UTC)
 UID = UUID("00000000-0000-0000-0000-000000000101")
 FIN_QUESTIONS = ["법인카드 정산 기한은 언제인가요?", "출장비 증빙은 무엇이 필요한가요?"]
 HR_QUESTIONS = ["연차 신청은 며칠 전에 하나요?"]
+PUBLIC_QUESTIONS = [
+    "우리 회사의 주요 사업과 사내 정보지식플랫폼 이용 안내를 알려주세요.",
+    "신규 입사자 계정 등록 및 회원가입 승인 절차는 어떻게 되나요?",
+    "사내 문서 보안 등급(A~D급) 기준과 공개 문서 열람 범위는 어떻게 되나요?",
+]
+
+
+def _snapshot(*, ojt_map=None, public_questions=PUBLIC_QUESTIONS, active_pack="it_service"):
+    return AppSettingsSnapshot(
+        active_pack=active_pack,
+        active_packs_version=1,
+        public_ojt_questions=tuple(public_questions),
+        public_ojt_version=1,
+        pack_gate_enforce=False,
+        pack_gate_version=1,
+        departments={},
+        qa_departments=QADepartments({}, ojt_map) if ojt_map is not None else None,
+        fingerprint="unit-fp",
+    )
 
 
 def _user(*, status="ACTIVE", role="EMPLOYEE", dept_code="FIN", extra_depts=(), user_id=UID):
@@ -33,14 +53,15 @@ def _user(*, status="ACTIVE", role="EMPLOYEE", dept_code="FIN", extra_depts=(), 
     )
 
 
-def _app(resolver=None, *, ojt_map=None, direct_override=False):
+def _app(resolver=None, *, ojt_map=None, public_questions=PUBLIC_QUESTIONS, direct_override=False, include_snapshot=True):
     app = create_app(auth_resolver=None if direct_override else resolver)
     if direct_override and resolver is not None:
         app.dependency_overrides[get_auth_context] = resolver
-    app.state.active_pack = "it_service"
     app.state.rate_limiter = SimpleNamespace(consume=AsyncMock())
-    if ojt_map is not None:
-        app.state.qa_departments = QADepartments({}, ojt_map)
+    if include_snapshot:
+        app.state.settings_snapshot = _snapshot(ojt_map=ojt_map, public_questions=public_questions)
+    else:
+        app.state.active_pack = "it_service"
     return app
 
 
@@ -117,7 +138,7 @@ def test_public_audiences_return_public_questions_with_no_store_and_no_rate_limi
     assert body["trace_id"].startswith("ojt-")
     assert body["audience"] == "public"
     assert body["dept_code"] is None
-    assert body["questions"] == []
+    assert body["questions"] == PUBLIC_QUESTIONS
     app.state.rate_limiter.consume.assert_not_awaited()
 
 
@@ -174,8 +195,8 @@ def test_malformed_context_fails_with_503_before_reading_departments(ctx):
     async def resolver(_request: Request):
         return ctx
 
-    app = _app(resolver, direct_override=True)
-    app.state.qa_departments = PoisonDepartments()
+    app = _app(resolver, direct_override=True, include_snapshot=False)
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", qa_departments=PoisonDepartments())
     res = request(app, "GET", URL)
     assert res.status_code == 503
     assert res.headers["Cache-Control"] == "no-store"

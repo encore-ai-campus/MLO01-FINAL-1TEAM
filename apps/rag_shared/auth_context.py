@@ -1,5 +1,6 @@
 """요청자 판정 결과와 의존성(인증 컨텍스트, 보안 담당 접점). 서버와 파이프라인 앱이 같이 씁니다(auth.md §1, 인증 경계 1~2절).
-앱은 `app.state.active_pack` 을 둡니다. 인증 모듈은 `install_auth_resolver` 로 판정을 연결합니다."""
+앱은 불변 설정 스냅샷(`app.state.settings_snapshot`)을 두고 요청 진입 시 `request.state` 에 고정합니다.
+인증 모듈은 `install_auth_resolver` 로 판정을 연결합니다."""
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from inspect import isawaitable
@@ -35,10 +36,24 @@ def unauthenticated() -> ApiError:
     return ApiError(401, "UNAUTHENTICATED", "로그인이 필요하거나 토큰이 만료·위조됐습니다.")
 
 
+def pinned_active_pack(request: Request) -> str | None:
+    """요청 진입 시점의 활성 팩을 `request.state` 에 한 번 고정해 전환 순간 503 레이스를 막습니다."""
+    if hasattr(request.state, "active_pack"):
+        return request.state.active_pack
+    snap = getattr(request.app.state, "settings_snapshot", None)
+    if snap is not None:
+        request.state.settings_snapshot = snap
+        pack = getattr(snap, "active_pack", None)
+    else:
+        pack = getattr(request.app.state, "active_pack", None)
+    request.state.active_pack = pack
+    return pack
+
+
 async def get_auth_context(request: Request) -> AuthContext:
     """FastAPI 의존성. 요청한 사람의 정보. 기본은 늘 비로그인(공개 문서만 보임). 정보가 없을 때 더 많이 보이는 일은 없음.
     ponytail: 인증 모듈이 dependency_overrides 로 바꿔 끼움(인증 경계 2절)."""
-    return AuthContext(principal_type="anonymous", active_pack=request.app.state.active_pack, snapshot_at=datetime.now(UTC))
+    return AuthContext(principal_type="anonymous", active_pack=pinned_active_pack(request), snapshot_at=datetime.now(UTC))
 
 
 async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
@@ -47,7 +62,7 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
     def unavailable() -> ApiError:
         return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
-    pack = getattr(request.app.state, "active_pack", None)
+    pack = pinned_active_pack(request)
     if not isinstance(pack, str) or not pack.strip():
         raise unavailable() from CheckFailed("활성 팩이 정해지지 않음")
 

@@ -84,8 +84,6 @@ class Config:
     llm_reasoning_effort: str = "none"  # 생각 모드 끄기. 빈 값이면 보내지 않음
     llm_max_concurrency: int = 1  # 프로세스당 동시 LLM 호출 수. LLM 서버가 실제로 동시에 처리하는 수에 맞춤
     llm_slot_wait_s: float = 2.0  # 자리가 안 나면 LLM_SATURATED 대체 응답. 백엔드 임시값(15-03)
-    # 앱(main.py)만 씀. 기본값이 없는 값이라 앱이 시작할 때 확인하고, 평가·적재 스크립트는 읽지 않음
-    active_packs: str = ""  # 예: base,it_service (settings.md §4)
     # 앱만 씀(기본값 있음)
     db_connect_timeout_s: float = 5.0  # 새 DB 연결 시간 제한. 넘으면 503(약속서 00 4.3)
     db_pool_size: int = 10  # 프로세스당 DB 연결 수(min=max, asyncpg 기본과 같음). 워커 수 × 이 값 ≤ max_connections 로 설치마다 맞춤

@@ -65,7 +65,7 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
 
 
 @asynccontextmanager
-async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_ingest_reservation_recovery")):
+async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_ingest_reservation_recovery", "20261209_03_settings")):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
     if not url or not path:
@@ -196,7 +196,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
 
             app, other_app = api(first), api(second)
             pipe = app_state(pipeline_app(), pipeline)
-            pipe.state.cfg = Config(db.dsn("rag_pipeline"), "base,it_service", "raw")
+            pipe.state.cfg = Config(db.dsn("rag_pipeline"), "raw")
             pipe.state.departments = {"FIN": True, "HR": True}
             pipe.state.lookup_doc = ingestion.pg_lookup(pipeline_pool)
             pipe.state.intake = ingestion.PgIntake(pipeline_pool)

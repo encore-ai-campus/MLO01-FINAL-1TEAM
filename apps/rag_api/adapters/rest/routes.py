@@ -40,6 +40,8 @@ from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest
 from rag_api.documents import admin as documents_admin, service as documents
 from rag_api.feedback import review, service as feedback
 from rag_api.settings import ojt, packs
+from rag_api.settings.snapshot import pin_app_snapshot, request_departments
+from rag_shared.auth_context import pinned_active_pack
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
@@ -77,7 +79,7 @@ async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trust
 
 def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
     pack = getattr(ctx, "active_pack", None)
-    if not isinstance(pack, str) or not pack.strip() or pack != getattr(request.app.state, "active_pack", None):
+    if not isinstance(pack, str) or not pack.strip() or pack != pinned_active_pack(request):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 활성 팩을 확인하지 못했습니다.")
 
 
@@ -148,7 +150,7 @@ async def get_packs(request: Request, response: Response,
     state = request.app.state
     available = await packs.list_available(state.pool)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return PackListResponse(active_pack=state.active_pack, available_packs=available, trace_id=trace_id(request))
+    return PackListResponse(active_pack=pinned_active_pack(request), available_packs=available, trace_id=trace_id(request))
 
 
 @admin_router.get("/documents", summary="문서 관리 목록",
@@ -442,7 +444,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
+    return {"departments": dict(request_departments(request) or {}), "account_dept": ctx.dept_code if active else None,
             "authenticated": active}
 
 
@@ -479,7 +481,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
             })
 async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> OjtQuestionsResponse:
     """승인 계정은 주 부서 질문(department), 비로그인·시스템·승인 전·거절은 공개 질문(public). 감사·호출 한도(D1) 없음."""
-    result = ojt.questions_for(ctx, getattr(request.app.state, "qa_departments", None), trace_id(request))
+    result = ojt.questions_for(ctx, pin_app_snapshot(request), trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -528,5 +530,5 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: A
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await enforce(request, ctx, "document", tid)
-    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, tid,
-                                ip=client_ip(request))
+    return await documents.view(s.engine, s.pool, request_departments(request), s.rules, doc_id, doc_version, chunk_id,
+                                ctx, tid, ip=client_ip(request))

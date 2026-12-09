@@ -40,7 +40,7 @@ def make_app(*, auth_resolver=None):
 
     async def lookup(doc_id):
         return docs.get(doc_id)
-    app.state.cfg = Config("x", "base,it_service", "raw")
+    app.state.cfg = Config("x", "raw")
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
     app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
     app.state.intake = MemoryIntake(docs)
@@ -449,7 +449,7 @@ def test_dept_manager_uploads_own_department(app):
 
 
 def test_kms_key_is_sent_when_configured(app):
-    app.state.cfg = Config("x", "base,it_service", "raw", kms_key_id="arn:aws:kms:key/1")
+    app.state.cfg = Config("x", "raw", kms_key_id="arn:aws:kms:key/1")
     stored: list = []
     assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored).status_code == 202
     assert (stored[0]["ServerSideEncryption"], stored[0]["SSEKMSKeyId"]) == ("aws:kms", "arn:aws:kms:key/1")
@@ -623,7 +623,7 @@ def test_pipeline_does_not_start_without_the_tokenizer(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
-    for k, v in {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service", "RAW_BUCKET": "raw"}.items():
+    for k, v in {"DATABASE_URL": "postgresql://unused/x", "RAW_BUCKET": "raw"}.items():
         monkeypatch.setenv(k, v)
     for value in (None, "", str(tmp_path / "없음.json")):
         monkeypatch.delenv("EMBED_TOKENIZER_PATH", raising=False) if value is None else monkeypatch.setenv("EMBED_TOKENIZER_PATH", value)
@@ -674,7 +674,6 @@ def test_pipeline_db_connections_use_korean_time(monkeypatch):
         raise RuntimeError("여기서 멈춤")
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
-    monkeypatch.setenv("ACTIVE_PACKS", "base,it_service")
     monkeypatch.setenv("RAW_BUCKET", "raw")
     from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256  # 시작은 토크나이저 확인 뒤에 DB 에 붙음(실제 판 없이)
     monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())

@@ -9,6 +9,7 @@ qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언
 import asyncio
 import contextlib
 import logging
+import os
 from contextlib import asynccontextmanager
 
 import asyncpg
@@ -23,7 +24,8 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
-from rag_api.settings import departments, ontology
+from rag_api.settings import ontology
+from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
 from rag_api.shared.config import Config
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
@@ -85,6 +87,19 @@ async def _refresh_ontology(pool, every_s: float) -> None:
                         extra={"event": "ontology.refresh_failed", "code": type(e).__name__})
 
 
+async def _refresh_settings(app: FastAPI, pool, every_s: float, on_pack_change) -> None:
+    """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            async with pool.acquire() as conn:
+                snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
+            apply_app_snapshot(app, snap, on_pack_change=on_pack_change)
+        except Exception as e:
+            log.warning("설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
+                        extra={"event": "settings.refresh_failed", "code": type(e).__name__})
+
+
 def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTransfer | None, pack: str) -> None:
     """원격 LLM 인데 답변(qa) 전송을 허용할 길이 기동 때 이미 없으면 한 줄(S4-5b-1). 없으면 답변마다 qa.fallback 만 남음.
     등급 · 필드는 요청마다 갈려 보지 않음. invalid 는 정책을 읽을 때 qa.transfer_policy_invalid 가 이미 남음(이벤트는 한 곳에 한 번).
@@ -105,11 +120,13 @@ def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTra
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
+    if os.environ.get("ACTIVE_PACKS"):
+        log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
+                    extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
     policy = cfg.llm_transfer_policy
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    pack = departments.active_pack(cfg.active_packs)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
@@ -123,20 +140,26 @@ async def lifespan(app: FastAPI):
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
-            dept_names, app.state.qa_departments = await departments.load(conn, pack)
+            snap = await load_app_snapshot(conn)
         if cfg.vector_channel_enabled:
             await asyncio.to_thread(_warm_up, cfg)
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
         search = build_pg_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
-        app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
+        on_pack_change = lambda new_pack: _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)  # noqa: E731
+        app.state.cfg, app.state.pool = cfg, pool
+        app.state.settings_snapshot = snap
+        app.state.on_pack_change = on_pack_change
         app.state.engine, app.state.archive = search.engine, search.archive
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
-        _warn_llm_egress(cfg, policy, app.state.llm_approval, pack)
+        on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
-        refreshers.extend((asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s)),
-                           asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))))
+        refreshers.extend((
+            asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s)),
+            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s)),
+            asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s, on_pack_change)),
+        ))
         async with local_auth.lifespan(app):
             yield
     finally:

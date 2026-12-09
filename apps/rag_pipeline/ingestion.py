@@ -26,6 +26,7 @@ from starlette.datastructures import UploadFile
 
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes, reservation_conflict)
+from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
@@ -374,7 +375,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     source = read_source(text)
     if source.parse_error:
         raise _invalid([source.parse_error])
-    errors, warnings = validate_source(source.meta, departments=request.app.state.departments)
+    errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request))
     if errors:
         raise _invalid(errors)
     meta = source.meta

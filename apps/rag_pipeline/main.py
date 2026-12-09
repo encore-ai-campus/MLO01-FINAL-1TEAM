@@ -6,6 +6,8 @@
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
 import asyncio
+import logging
+import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
@@ -16,31 +18,48 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
+from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import create_limiter, watch_policy
-from rag_shared.packs import active_pack
+
+log = logging.getLogger(__name__)
+
+
+async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
+    """DB `system_setting('active_packs')` · `department(dept_code, is_active)` 를 주기적으로 확인해 교체합니다."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            async with pool.acquire() as conn:
+                snap = await load_pipe_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
+            app.state.settings_snapshot = snap
+        except Exception as e:
+            log.warning("파이프라인 설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
+                        extra={"event": "settings.refresh_failed", "code": type(e).__name__})
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_pipeline")
+    if os.environ.get("ACTIVE_PACKS"):
+        log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
+                    extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
     auth_enabled = cfg.pipe_auth_enabled()  # 셋을 함께 채우거나 함께 비움. 틀리면 여기서 멈춤
-    pack = active_pack(cfg.active_packs)  # 틀리면 DB 에 붙기 전에 멈춤
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
-    refresh = None
+    refreshers: list[asyncio.Task] = []
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
-        # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
-        rows = await pool.fetch("SELECT dept_code, is_active FROM department")
-        app.state.cfg, app.state.active_pack = cfg, pack
-        app.state.departments = {r["dept_code"]: r["is_active"] for r in rows}
+        async with pool.acquire() as conn:
+            snap = await load_pipe_snapshot(conn)
+        app.state.cfg, app.state.pool = cfg, pool
+        app.state.settings_snapshot = snap
         app.state.lookup_doc = ingestion.pg_lookup(pool)
         app.state.s3 = boto3.client(
             "s3", endpoint_url=cfg.s3_endpoint_url,
@@ -52,7 +71,8 @@ async def lifespan(app: FastAPI):
             raise RuntimeError(f"원천 버킷 {cfg.raw_bucket} 의 버전 관리가 켜져 있지 않습니다(Status={versioning})")
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         if app.state.rate_limiter is not None:
-            refresh = asyncio.create_task(watch_policy(app.state.rate_limiter))
+            refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
+        refreshers.append(asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s)))
         async with AsyncExitStack() as resources:
             app.state.app_session_client = None
             if auth_enabled:
@@ -61,9 +81,9 @@ async def lifespan(app: FastAPI):
                     app_session_client(cfg.auth_app_origin, cfg.auth_ca_file))
             yield
     finally:
-        if refresh is not None:
-            refresh.cancel()
-            await asyncio.gather(refresh, return_exceptions=True)
+        for task in refreshers:
+            task.cancel()
+        await asyncio.gather(*refreshers, return_exceptions=True)
         await pool.close()
 
 

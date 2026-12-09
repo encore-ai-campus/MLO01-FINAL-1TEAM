@@ -50,7 +50,6 @@ def test_ojt_questions_real_rag_app_matches_qa_suggested_and_keeps_audit_and_rat
     policy_file = tmp_path / "ojt-limits.yaml"
     policy_file.write_text(yaml.safe_dump(sample(burst=5, day=10, minute_seconds=3600).model_dump(mode="json")))
     for key, value in {
-        "ACTIVE_PACKS": "base,it_service",
         "VECTOR_CHANNEL_ENABLED": "false",
         "EMBED_BASE_URL": "http://127.0.0.1:1/v1",
         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(),
@@ -83,7 +82,10 @@ def test_ojt_questions_real_rag_app_matches_qa_suggested_and_keeps_audit_and_rat
             """)
             fin_ojt = json.loads(await owner.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'FIN'"))
             pln_ojt = json.loads(await owner.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'PLN'"))
-            assert fin_ojt and pln_ojt and fin_ojt != pln_ojt
+            pub_ojt = json.loads(await owner.fetchval(
+                "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"
+            ))
+            assert fin_ojt and pln_ojt and fin_ojt != pln_ojt and len(pub_ojt) == 4
 
             monkeypatch.setenv("DATABASE_URL", db.dsn("rag_app"))
             app = main.create_app(auth_resolver=resolver)
@@ -113,12 +115,12 @@ def test_ojt_questions_real_rag_app_matches_qa_suggested_and_keeps_audit_and_rat
                     assert r.json()["audience"] == "department" and r.json()["dept_code"] == expected_dept
                     assert r.json()["questions"] == [] and r.json()["trace_id"].startswith("ojt-")
 
-                # 비로그인 · system · 승인 전 · 거절 → public
+                # 비로그인 · system · 승인 전 · 거절 → public (시드 4선 반환)
                 for actor in ("anonymous", "system", "PENDING", "REVISION_REQ", "REJECTED"):
                     r = await client.get(URL, headers={"x-ojt-actor": actor})
                     assert r.status_code == 200 and r.headers["Cache-Control"] == "private, no-store"
                     assert r.json()["audience"] == "public" and r.json()["dept_code"] is None
-                    assert r.json()["questions"] == [] and r.json()["trace_id"].startswith("ojt-")
+                    assert r.json()["questions"] == pub_ojt and r.json()["trace_id"].startswith("ojt-")
 
                 # 인증 오류(401 · 403) 및 상태 확인 실패(503)
                 for actor, status, code in (("expired", 401, "UNAUTHENTICATED"),

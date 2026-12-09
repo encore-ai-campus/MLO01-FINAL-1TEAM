@@ -10,7 +10,6 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 class Config:
     """환경 변수(이름은 필드 이름의 대문자). 원천 버킷 접근 키는 boto3 가 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 에서 읽음."""
     database_url: str
-    active_packs: str
     raw_bucket: str                  # 원천 버킷 이름
     s3_endpoint_url: str | None = None  # RustFS 등. 비우면 AWS S3
     kms_key_id: str | None = None    # 운영 S3 의 SSE-KMS 키. RustFS 시험은 비움
@@ -63,7 +62,7 @@ class Config:
                 return default if raw is None else typ(raw)
             except ValueError:
                 raise ValueError(f"{name}: {'정수' if typ is int else '수'}여야 합니다 ({raw!r})") from None
-        return cls(os.environ["DATABASE_URL"], os.environ["ACTIVE_PACKS"], os.environ["RAW_BUCKET"],
+        return cls(os.environ["DATABASE_URL"], os.environ["RAW_BUCKET"],
                    e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),

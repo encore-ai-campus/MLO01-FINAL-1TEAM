@@ -16,7 +16,7 @@ COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slot
 def env(monkeypatch):
     for name in (*COUNTS, "PIPELINE_EMBED_TIMEOUT_S"):
         monkeypatch.delenv(name, raising=False)
-    for name, value in {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service", "RAW_BUCKET": "raw",
+    for name, value in {"DATABASE_URL": "postgresql://unused/x", "RAW_BUCKET": "raw",
                         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256()}.items():
         monkeypatch.setenv(name, value)
     return monkeypatch
