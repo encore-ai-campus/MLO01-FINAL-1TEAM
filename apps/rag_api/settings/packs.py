@@ -218,11 +218,8 @@ async def switch_active_pack(
                             "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.",
                             {"reason": gate.failure_code},
                         )
-                    masked_reason, warnings = check_reason(body.reason)
-                    forced = True
-                else:
-                    masked_reason, warnings = check_reason(body.reason)
-                    forced = False
+                forced = not gate.quality_ok
+                masked_reason, warnings = check_reason(body.reason)
 
                 payload = json.dumps(active_packs_setting_value(target), ensure_ascii=False)
                 target_ver = int(await conn.fetchval(_UPDATE_ACTIVE_PACKS_SQL, payload, ctx.user_id))

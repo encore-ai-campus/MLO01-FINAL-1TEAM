@@ -15,7 +15,6 @@ import logging
 import math
 import unicodedata
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx

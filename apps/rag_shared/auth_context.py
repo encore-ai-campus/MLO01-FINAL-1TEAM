@@ -36,16 +36,23 @@ def unauthenticated() -> ApiError:
     return ApiError(401, "UNAUTHENTICATED", "로그인이 필요하거나 토큰이 만료·위조됐습니다.")
 
 
+def pin_settings_snapshot(request: Request):
+    """요청 진입 시점의 불변 설정 스냅샷을 `request.state` 에 고정합니다(APP · PIPE 공용)."""
+    if hasattr(request.state, "settings_snapshot"):
+        return request.state.settings_snapshot
+    snap = getattr(request.app.state, "settings_snapshot", None)
+    if snap is not None:
+        request.state.settings_snapshot = snap
+        request.state.active_pack = getattr(snap, "active_pack", None)
+    return snap
+
+
 def pinned_active_pack(request: Request) -> str | None:
     """요청 진입 시점의 활성 팩을 `request.state` 에 한 번 고정해 전환 순간 503 레이스를 막습니다."""
     if hasattr(request.state, "active_pack"):
         return request.state.active_pack
-    snap = getattr(request.app.state, "settings_snapshot", None)
-    if snap is not None:
-        request.state.settings_snapshot = snap
-        pack = getattr(snap, "active_pack", None)
-    else:
-        pack = getattr(request.app.state, "active_pack", None)
+    snap = pin_settings_snapshot(request)
+    pack = getattr(snap, "active_pack", None) if snap is not None else getattr(request.app.state, "active_pack", None)
     request.state.active_pack = pack
     return pack
 

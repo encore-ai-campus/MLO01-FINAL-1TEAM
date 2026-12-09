@@ -8,6 +8,7 @@ from fastapi import Request
 
 from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
+from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 
 APP_FINGERPRINT_SQL = """
@@ -100,26 +101,11 @@ def apply_app_snapshot(
     return True
 
 
-def pin_app_snapshot(request: Request) -> AppSettingsSnapshot | None:
-    """요청 진입 시점의 APP 설정 스냅샷을 `request.state` 에 고정합니다."""
-    if hasattr(request.state, "settings_snapshot"):
-        return request.state.settings_snapshot
-    snap = getattr(request.app.state, "settings_snapshot", None)
-    if snap is not None:
-        request.state.settings_snapshot = snap
-        request.state.active_pack = snap.active_pack
-    return snap
-
-
 def request_departments(request: Request) -> Mapping[str, str] | None:
-    snap = pin_app_snapshot(request)
-    if snap is not None:
-        return snap.departments
-    return getattr(request.app.state, "departments", None)
+    snap = pin_settings_snapshot(request)
+    return snap.departments if snap is not None else getattr(request.app.state, "departments", None)
 
 
 def request_qa_departments(request: Request) -> QADepartments | None:
-    snap = pin_app_snapshot(request)
-    if snap is not None:
-        return snap.qa_departments
-    return getattr(request.app.state, "qa_departments", None)
+    snap = pin_settings_snapshot(request)
+    return snap.qa_departments if snap is not None else getattr(request.app.state, "qa_departments", None)

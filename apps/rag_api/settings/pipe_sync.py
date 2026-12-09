@@ -23,6 +23,11 @@ SyncOp = Literal["reload", "probe"]
 PipeSyncState = Literal["synced", "stale", "unreachable"]
 
 
+def _sync_failed(msg: str, *args: object, code: str) -> PipeSyncState:
+    log.warning(msg, *args, extra={"event": "settings.pipe_sync_failed", "code": code})
+    return "unreachable"
+
+
 class PipeSyncClient:
     """`POST /internal/v1/settings/sync` 호출기(토큰 값은 로그에 남기지 않음)."""
 
@@ -49,8 +54,7 @@ class PipeSyncClient:
             setting="APP_PIPE_SYNC_ORIGIN",
             timeout=cfg.pipe_sync_timeout_s,
         )
-        token = normalize_internal_token(cfg.app_pipe_sync_token, "APP_PIPE_SYNC_TOKEN")
-        return cls(client, token=token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
+        return cls(client, token=cfg.app_pipe_sync_token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
 
     async def sync(self, op: SyncOp, target_version: int) -> PipeSyncState:
         try:
@@ -62,41 +66,21 @@ class PipeSyncClient:
                     timeout=self._timeout_s,
                 )
         except Exception as e:
-            log.warning(
-                "PIPE 내부 설정 동기화 호출 실패(%s): %s",
-                op,
-                type(e).__name__,
-                extra={"event": "settings.pipe_sync_failed", "code": type(e).__name__},
-            )
-            return "unreachable"
+            return _sync_failed("PIPE 내부 설정 동기화 호출 실패(%s): %s", op, type(e).__name__, code=type(e).__name__)
         if response.status_code != 200:
-            log.warning(
-                "PIPE 내부 설정 동기화 비정상 응답(%s): HTTP %d",
-                op,
-                response.status_code,
-                extra={"event": "settings.pipe_sync_failed", "code": f"HTTP_{response.status_code}"},
+            return _sync_failed(
+                "PIPE 내부 설정 동기화 비정상 응답(%s): HTTP %d", op, response.status_code, code=f"HTTP_{response.status_code}",
             )
-            return "unreachable"
         try:
             data = response.json()
         except ValueError:
-            log.warning(
-                "PIPE 내부 설정 동기화 JSON 파싱 실패(%s)",
-                op,
-                extra={"event": "settings.pipe_sync_failed", "code": "INVALID_JSON"},
-            )
-            return "unreachable"
+            return _sync_failed("PIPE 내부 설정 동기화 JSON 파싱 실패(%s)", op, code="INVALID_JSON")
         if (
             not isinstance(data, dict)
             or not isinstance(data.get("active_pack"), str)
             or type(data.get("version")) is not int
         ):
-            log.warning(
-                "PIPE 내부 설정 동기화 응답 형식 오류(%s)",
-                op,
-                extra={"event": "settings.pipe_sync_failed", "code": "INVALID_BODY"},
-            )
-            return "unreachable"
+            return _sync_failed("PIPE 내부 설정 동기화 응답 형식 오류(%s)", op, code="INVALID_BODY")
         return "synced" if data["version"] >= target_version else "stale"
 
     async def close(self) -> None:
@@ -111,11 +95,5 @@ async def sync_pipe(client, op: SyncOp, target_version: int) -> PipeSyncState:
     try:
         state = await client.sync(op, target_version)
     except Exception as e:
-        log.warning(
-            "PIPE 내부 설정 동기화 어댑터 오류(%s): %s",
-            op,
-            type(e).__name__,
-            extra={"event": "settings.pipe_sync_failed", "code": type(e).__name__},
-        )
-        return "unreachable"
+        return _sync_failed("PIPE 내부 설정 동기화 어댑터 오류(%s): %s", op, type(e).__name__, code=type(e).__name__)
     return state if state in ("synced", "stale", "unreachable") else "unreachable"

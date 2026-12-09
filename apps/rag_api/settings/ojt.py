@@ -35,7 +35,7 @@ RETURNING version
 """
 
 
-def _actor_unavailable(reason: str) -> ApiError:
+def _actor_unavailable() -> ApiError:
     return ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
 
 
@@ -108,10 +108,10 @@ async def _refresh_local_snapshot(app, conn) -> None:
 def resolve_actor(ctx: AuthContext) -> tuple[Literal["department", "public"], str | None]:
     """요청자의 OJT 대상(department · public)과 주 부서를 판정합니다. 컨텍스트가 불완전하면 503(원인 체이닝)."""
     if not isinstance(ctx, AuthContext):
-        raise _actor_unavailable("ctx_type") from CheckFailed("인증 컨텍스트가 AuthContext 가 아님")
+        raise _actor_unavailable() from CheckFailed("인증 컨텍스트가 AuthContext 가 아님")
     if ctx.principal_type in ("anonymous", "system"):
         if any(v is not None for v in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
-            raise _actor_unavailable("non_user_fields") from CheckFailed("비사용자 컨텍스트에 사용자 값이 있음")
+            raise _actor_unavailable() from CheckFailed("비사용자 컨텍스트에 사용자 값이 있음")
         return "public", None
     if ctx.principal_type == "user" and isinstance(ctx.status, str):
         if ctx.status in ("PENDING", "REVISION_REQ", "REJECTED") and isinstance(ctx.user_id, UUID):
@@ -120,7 +120,7 @@ def resolve_actor(ctx: AuthContext) -> tuple[Literal["department", "public"], st
                 and (ctx.dept_code is None
                      or (isinstance(ctx.dept_code, str) and bool(ctx.dept_code.strip()) and ctx.dept_code == ctx.dept_code.strip()))):
             return "department", ctx.dept_code
-    raise _actor_unavailable("incomplete_user") from CheckFailed("사용자 컨텍스트의 상태 · 역할 · 주 부서가 불완전함")
+    raise _actor_unavailable() from CheckFailed("사용자 컨텍스트의 상태 · 역할 · 주 부서가 불완전함")
 
 
 def questions_for(ctx: AuthContext, snapshot: AppSettingsSnapshot | None, trace_id: str) -> OjtQuestionsResponse:

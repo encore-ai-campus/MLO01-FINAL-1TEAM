@@ -4,7 +4,6 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
-import pytest
 import yaml
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from test_api_rate_limits import KEY, http, isolated_db, sample

@@ -40,8 +40,8 @@ from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest
 from rag_api.documents import admin as documents_admin, service as documents
 from rag_api.feedback import review, service as feedback
 from rag_api.settings import ojt, packs
-from rag_api.settings.snapshot import pin_app_snapshot, request_departments
-from rag_shared.auth_context import pinned_active_pack
+from rag_api.settings.snapshot import request_departments
+from rag_shared.auth_context import pin_settings_snapshot, pinned_active_pack
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
@@ -553,7 +553,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
             })
 async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> OjtQuestionsResponse:
     """승인 계정은 주 부서 질문(department), 비로그인·시스템·승인 전·거절은 공개 질문(public). 감사·호출 한도(D1) 없음."""
-    result = ojt.questions_for(ctx, pin_app_snapshot(request), trace_id(request))
+    result = ojt.questions_for(ctx, pin_settings_snapshot(request), trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

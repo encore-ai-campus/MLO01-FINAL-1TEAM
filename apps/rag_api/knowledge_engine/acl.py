@@ -43,11 +43,9 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclu
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
-        if exclude_grade_a:
-            sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif exclude_grade_a:
+    if exclude_grade_a:
         sql += Sql(f" AND {d}.security_level <> 'A'")
-    else:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
+    elif depts is None:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
         own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
         sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
     return sql
@@ -102,11 +100,9 @@ def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     if flt.visible_depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(flt.visible_depts),))
-        if flt.exclude_grade_a:
-            sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif flt.exclude_grade_a:
+    if flt.exclude_grade_a:
         sql += Sql(f" AND {d}.security_level <> 'A'")
-    else:
+    elif flt.visible_depts is None:
         sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(flt.admin_own_depts),))
     if flt.dept_filter:
         sql += Sql(f" AND {d}.dept_owner = ANY($?::text[])", (list(flt.dept_filter),))

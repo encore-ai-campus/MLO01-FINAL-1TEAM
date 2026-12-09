@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 from fastapi import Request
 
+from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 
 PIPE_FINGERPRINT_SQL = """
@@ -58,19 +59,6 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
     )
 
 
-def pin_pipe_snapshot(request: Request) -> PipeSettingsSnapshot | None:
-    """요청 진입 시점의 PIPE 설정 스냅샷을 `request.state` 에 고정합니다."""
-    if hasattr(request.state, "settings_snapshot"):
-        return request.state.settings_snapshot
-    snap = getattr(request.app.state, "settings_snapshot", None)
-    if snap is not None:
-        request.state.settings_snapshot = snap
-        request.state.active_pack = snap.active_pack
-    return snap
-
-
 def request_pipe_departments(request: Request) -> Mapping[str, bool] | None:
-    snap = pin_pipe_snapshot(request)
-    if snap is not None:
-        return snap.departments
-    return getattr(request.app.state, "departments", None)
+    snap = pin_settings_snapshot(request)
+    return snap.departments if snap is not None else getattr(request.app.state, "departments", None)

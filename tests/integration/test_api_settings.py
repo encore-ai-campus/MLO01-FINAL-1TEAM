@@ -10,7 +10,6 @@
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
@@ -21,7 +20,6 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from test_api_rate_limits import NOW, http, isolated_db
 
 from rag_api import main as api_main
-from rag_api.settings import packs as packs_service
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_shared import audit
