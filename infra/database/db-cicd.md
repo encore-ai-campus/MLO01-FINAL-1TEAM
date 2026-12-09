@@ -44,3 +44,12 @@ Database CI 성공은 격리 검증 결과를 나타낸다. Database CD는 계�
 - 기존 DB01 node exporter에 `--collector.textfile --collector.textfile.directory=/var/lib/prometheus/node-exporter`를 추가한다. 기존 바인딩과 수집 옵션을 유지한다. MON01 Prometheus에서 `teamdev_db_schema_info`, `teamdev_db_migration_last_success`(Unix 초, 기록 없음은 0), `teamdev_db_migration_pending`, `teamdev_db_migration_failed`, `teamdev_db_migration_blocked`, `teamdev_db_migration_recovery_required`를 조회한다.
 - Discord 수신이 승인된 기존 채널의 웹훅을 DB01의 root 전용 파일에 별도로 제공한다. systemd 서비스 drop-in의 `LoadCredential=discord-teamdev:/root-only/path`로 연결한다. Pull 서비스는 성공·실패·차단·복구 필요 이벤트를 해당 채널에 보낼 수 있다. 기존 PR 알림 워크플로는 별도로 동작한다. 웹훅 URL을 저장소나 로그에 적지 않는다.
 - 복구를 확인하고 알림을 기록하려면 타이머가 중지된 상태에서 비공개 복구 기록과 마이그레이션 이력을 먼저 대조한다. 복구 표식을 정리한 이후에만 검토된 코드의 `deployment_status.publish`에 `recovery_verified`를 전달한다. 다음 정기 실행에서 DB 버전과 대기 목록이 다시 수집되는지 확인한다.
+
+
+### 서명 증빙을 사용하는 v2.2·v2.3 배치 후보
+
+기존 systemd 진입점은 현재 보류를 적용한다. 별도 승인된 릴리스 호출자가 보호된 최신 승인 피드를 검증해 #132 저널과 증빙을 준비하면, `reviewed_teamdev_release`에서 팀 개발 DB의 두 증분을 검증할 수 있다. 배치의 버전·경로·순서·체크섬, 실제 등록 대상, 보호된 dev의 원래 마이그레이션 PR과 현재 증빙 PR의 독립 승인, 동일 SHA에서 성공한 Database CI·#133 재검증 job을 확인한다. #133 JSON 증빙은 지정된 GitHub-hosted workflow, 보호 dev 참조와 소스 SHA의 attestation을 검증한다.
+
+기존 실행기의 락과 서비스 검사로 쓰기를 멈춘 뒤 구 큐가 비었는지 읽기 전용으로 확인한다. 백업과 격리 복원에서 동일한 변경을 검증한 후에만 최신 승인 저널에서 DB 배치를 예약한다. 누락, 만료, 취소, 이전 실패 또는 다른 배치는 차단된다. 복구 상태와 적용·서비스 검증은 기존 실행기를 사용한다.
+
+#132·#133이 보호된 dev에 반영되고 서명된 승인 피드 수집·호스트 설치 및 영수증 연결이 독립 승인되기 전에는 이 진입점을 systemd에서 호출하지 않는다. 실제 설치에는 검토한 `infra.release` 모듈, `v23-cutover-readiness.sql`, GitHub CLI 및 기존 root 소유 서비스 검사가 필요하다. 별도 정책 파일, 환경변수, 수동 승인 폴백은 사용하지 않는다.

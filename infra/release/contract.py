@@ -14,6 +14,7 @@ REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
 SOURCE_REF = "refs/heads/dev"
 WORKFLOWS = {
     "manifest": "release.yml",
+    "db-revalidation": "database-cd.yml",
     "authorization": "release-approval.yml",
     "receipt": "release-receipts.yml",
 }
