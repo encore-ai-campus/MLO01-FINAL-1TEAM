@@ -37,9 +37,15 @@ CODES = {
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
+        200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
+    ("PUT", "/admin/v1/ojt/public-questions"): {
+        200: [], 413: [], **ADMIN_COMMON},
     ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/packs/active"): {
+        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
@@ -130,14 +136,35 @@ def test_sse_route_documents_status_events_with_the_job_view_body():
     assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
 
 
-def test_pack_list_schema_matches_the_read_only_contract():
+def test_pack_routes_schema_matches_contract():
     assert set(API["paths"]["/admin/v1/packs"]) == {"get"}
     responses = API["paths"]["/admin/v1/packs"]["get"]["responses"]
     assert set(responses) == {"200", "401", "403", "500", "503"}
     assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
     schema = responses["200"]["content"]["application/json"]["schema"]
-    assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
-    assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
+    valid_list = {
+        "active_pack": "it_service",
+        "available_packs": [],
+        "status": "synced",
+        "sync_details": {"app": "synced", "pipe": "synced"},
+        "trace_id": "adm-1",
+    }
+    assert not errors(schema, valid_list, API)
+    assert not errors(schema, {**valid_list, "status": "partial_sync", "sync_details": {"app": "synced", "pipe": "unreachable"}}, API)
+    assert errors(schema, {**valid_list, "available_packs": [1]}, API)
+    assert errors(schema, {**valid_list, "status": "other"}, API)
+    assert errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
+
+    assert set(API["paths"]["/admin/v1/packs/active"]) == {"put"}
+    switch_res = API["paths"]["/admin/v1/packs/active"]["put"]["responses"]
+    assert set(switch_res) == {"200", "400", "401", "403", "409", "413", "422", "500", "503"}
+    assert switch_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    switch_schema = switch_res["200"]["content"]["application/json"]["schema"]
+    assert not errors(switch_schema, {**valid_list, "warnings": ["WARN:PII_IN_REASON"]}, API)
+    assert errors(switch_schema, {**valid_list, "warnings": [1]}, API)
+
+    assert "/internal/v1/settings/sync" not in PIPELINE["paths"]
+    assert "SyncRequest" not in PIPELINE["components"]["schemas"]
 
 
 def test_ojt_questions_schema_matches_contract():
@@ -150,6 +177,15 @@ def test_ojt_questions_schema_matches_contract():
     assert not errors(schema, {"audience": "public", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
     assert errors(schema, {"audience": "other", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
     assert errors(schema, {"audience": "department", "dept_code": "FIN", "questions": [1], "trace_id": "ojt-1"}, API)
+
+    for path, expected_codes in (
+        ("/admin/v1/departments/{dept_code}/ojt-questions", {"200", "401", "403", "404", "413", "422", "500", "503"}),
+        ("/admin/v1/ojt/public-questions", {"200", "401", "403", "413", "422", "500", "503"}),
+    ):
+        assert set(API["paths"][path]) == {"put"}
+        put_res = API["paths"][path]["put"]["responses"]
+        assert set(put_res) == expected_codes
+        assert put_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
 
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():

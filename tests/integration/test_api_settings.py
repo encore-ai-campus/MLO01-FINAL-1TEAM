@@ -1,0 +1,595 @@
+"""설정 API 2부 실권한 통합 시험(계획 v0.5 4절 A·C·E · 5절).
+
+실제 PostgreSQL + 실제 `rag_app` · `rag_pipeline` 권한으로 검증:
+- 부서 · 공개 OJT 추천 질문 수정, 권한/폐지 부서 404, 감사 0건, 운영 로그 질문 원문 미기록, 다중 워커 반영(OJT 보기 · QA suggested_questions)
+- 업무 팩 전환: 유효성 422, 무변경 200(감사 0건), 평가 게이트(없음 · DB NOW() 14일 초과 · NULL/qa · 미달 · retrieval 단독 · 보안 위반 절대 차단 · enforce=true),
+  강제 전환 사유 공용 `check_reason`(치명 PII 400 · 연락처 마스킹 `WARN:PII_IN_REASON`), 감사 실패 롤백, `FOR UPDATE` 동시 직렬화
+- APP ↔ PIPE 실제 `rag_pipeline` (`department(dept_code, is_active)` 열 제한) 내부 HTTP 동기화(`reload`/`probe`, `synced`/`stale`/`unreachable`, DB 비롤백),
+  5초(시험 0.1s) 폴링 수렴, 요청 중 팩 전환 503 없음, 재시작 유지, `ACTIVE_PACKS` 무시 경고 1회, `system_setting('active_packs')` 누락 기동 실패, 원격 LLM 정책 재점검 경고
+"""
+import asyncio
+import json
+import logging
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import UUID
+
+import httpx
+import pytest
+from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
+from test_api_rate_limits import NOW, http, isolated_db
+
+from rag_api import main as api_main
+from rag_api.settings import packs as packs_service
+from rag_api.settings.pipe_sync import PipeSyncClient
+from rag_pipeline import main as pipe_main
+from rag_shared import audit
+from rag_shared.auth_context import AuthContext
+
+ADMIN_ID = UUID("00000000-0000-0000-0000-000000000901")
+MGR_ID = UUID("00000000-0000-0000-0000-000000000902")
+EMP_ID = UUID("00000000-0000-0000-0000-000000000903")
+SYNC_TOKEN = "integration-pipe-sync-token-secret-42"
+
+DEPT_OJT_URL = "/admin/v1/departments/{dept}/ojt-questions"
+PUBLIC_OJT_URL = "/admin/v1/ojt/public-questions"
+OJT_VIEW_URL = "/api/v1/ojt/questions"
+QA_URL = "/api/v1/qa/answers"
+PACKS_URL = "/admin/v1/packs"
+PACK_ACTIVE_URL = "/admin/v1/packs/active"
+FEEDBACK_URL = "/api/v1/feedback"
+
+
+def _actor_ctx(actor: str, active_pack: str) -> AuthContext:
+    base = {"active_pack": active_pack, "snapshot_at": NOW}
+    if actor == "anonymous":
+        return AuthContext(principal_type="anonymous", **base)
+    if actor == "admin":
+        return AuthContext(principal_type="user", user_id=ADMIN_ID, status="ACTIVE", role="ADMIN", dept_code="FIN", **base)
+    if actor == "dept_manager_fin":
+        return AuthContext(
+            principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN", **base,
+        )
+    if actor == "employee_fin":
+        return AuthContext(
+            principal_type="user", user_id=EMP_ID, status="ACTIVE", role="EMPLOYEE", dept_code="FIN", **base,
+        )
+    if actor == "pending":
+        return AuthContext(principal_type="user", user_id=EMP_ID, status="PENDING", role=None, dept_code=None, **base)
+    raise AssertionError(actor)
+
+
+async def _seed_base(owner) -> None:
+    await owner.execute("""
+        GRANT SELECT ON department, ontology_concept, chunk, document_version, document,
+                        law_reference, law_chunk, knowledge_assertion TO rag_app;
+        GRANT INSERT (action, actor_user_id, target_user_id, detail_json, ip_address),
+              SELECT (log_id) ON auth_audit_log TO rag_app;
+        GRANT INSERT ON answer_feedback TO rag_app;
+        GRANT SELECT (dept_code, is_active) ON department TO rag_pipeline;
+        GRANT SELECT ON document, document_version, chunk, ontology_concept, knowledge_assertion,
+                        document_intake, pipeline_job, pipeline_job_result TO rag_pipeline;
+        INSERT INTO department (dept_code, default_name, layer_group, ad_group_name, is_active,
+                                ojt_questions_json, pack_labels_json)
+        VALUES ('OLD_DEPT', '폐지부서', 'common', 'grp_old', false, '["옛 질문"]'::jsonb, '{}'::jsonb)
+        ON CONFLICT (dept_code) DO NOTHING;
+        INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner)
+        VALUES ('PACK-BASE', '공통', 'official_policy', 'base', 'FIN'),
+               ('PACK-BENCH', '벤치', 'official_policy', 'benchmark', 'FIN'),
+               ('PACK-IT', 'IT 사규', 'official_policy', 'it_service', 'FIN'),
+               ('PACK-ECO', '커머스 사규', 'official_policy', 'ecommerce', 'FIN')
+        ON CONFLICT (doc_id) DO NOTHING;
+    """)
+    await owner.execute("""
+        INSERT INTO user_account (user_id, login_id, name, dept_code, role, status)
+        VALUES ($1, 'admin_set', '관리자', 'FIN', 'admin', 'active'),
+               ($2, 'mgr_set', '재무팀장', 'FIN', 'dept_manager', 'active'),
+               ($3, 'emp_set', '재무사원', 'FIN', 'employee', 'active')
+        ON CONFLICT (user_id) DO NOTHING
+    """, ADMIN_ID, MGR_ID, EMP_ID)
+
+
+def _base_app_env(dsn: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        "DATABASE_URL": dsn,
+        "VECTOR_CHANNEL_ENABLED": "false",
+        "EMBED_BASE_URL": "http://127.0.0.1:1/v1",
+        "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(),
+        "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),
+        "LLM_BASE_URL": "",
+        "SETTINGS_REFRESH_S": "0.1",
+        "PIPE_SYNC_TIMEOUT_S": "0.5",
+        "APP_PIPE_SYNC_ORIGIN": "",
+        "APP_PIPE_SYNC_CA_FILE": "",
+        "APP_PIPE_SYNC_TOKEN": "",
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _base_pipe_env(dsn: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        "DATABASE_URL": dsn,
+        "RAW_BUCKET": "isolated-fixture",
+        "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(),
+        "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),
+        "SETTINGS_REFRESH_S": "0.1",
+        "PIPE_SETTINGS_SYNC_TOKEN": SYNC_TOKEN,
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monkeypatch, caplog):
+    secret_dept_q = "비밀키워드-부서질문-법인카드-정산"
+    secret_pub_q = "비밀키워드-공개질문-온보딩-안내"
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+
+            async def resolver(request):
+                snap = request.app.state.settings_snapshot
+                return _actor_ctx(request.headers.get("x-actor", "anonymous"), snap.active_pack)
+
+            app1 = api_main.create_app(auth_resolver=resolver)
+            app2 = api_main.create_app(auth_resolver=resolver)
+            async with (
+                app1.router.lifespan_context(app1),
+                app2.router.lifespan_context(app2),
+                http(app1) as c1,
+                http(app2) as c2,
+            ):
+                # 1. 권한 · 소관 · 폐지 부서 검증
+                assert (await c1.put(DEPT_OJT_URL.format(dept="FIN"), json={"questions": ["질문"]})).status_code == 401
+                assert (
+                    await c1.put(
+                        DEPT_OJT_URL.format(dept="FIN"),
+                        headers={"x-actor": "employee_fin"},
+                        json={"questions": ["질문"]},
+                    )
+                ).status_code == 403
+                # DEPT_MANAGER 타 부서 · 없는 부서 · 폐지 부서 → 404
+                for bad_dept, actor in (
+                    ("HR", "dept_manager_fin"),
+                    ("GHOST", "admin"),
+                    ("OLD_DEPT", "admin"),
+                ):
+                    r = await c1.put(
+                        DEPT_OJT_URL.format(dept=bad_dept),
+                        headers={"x-actor": actor},
+                        json={"questions": ["질문"]},
+                    )
+                    assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
+
+                # 공개 OJT 수정: DEPT_MANAGER / EMPLOYEE → 403
+                for actor in ("dept_manager_fin", "employee_fin"):
+                    r = await c1.put(
+                        PUBLIC_OJT_URL,
+                        headers={"x-actor": actor},
+                        json={"questions": ["질문1", "질문2", "질문3"]},
+                    )
+                    assert r.status_code == 403 and r.json()["error"]["code"] == "ROLE_REQUIRED"
+
+                # 입력 검증 422 (NUL · 빈 항목 · 공백 전용 · 중복 제거 후 개수 미달)
+                for bad_body in (
+                    {"questions": ["정상", ""]},
+                    {"questions": ["   "]},
+                    {"questions": ["널\x00문자"]},
+                ):
+                    assert (
+                        await c1.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": "dept_manager_fin"}, json=bad_body)
+                    ).status_code == 422
+                assert (
+                    await c1.put(
+                        PUBLIC_OJT_URL,
+                        headers={"x-actor": "admin"},
+                        json={"questions": ["질문1", "질문1", "질문2"]},
+                    )
+                ).status_code == 422
+
+                # 2. DEPT_MANAGER 자기 부서 수정 → 200, 중복 제거, 감사 0건, 운영 로그 원문 미기록
+                with caplog.at_level(logging.INFO):
+                    r_dept = await c1.put(
+                        DEPT_OJT_URL.format(dept="FIN"),
+                        headers={"x-actor": "dept_manager_fin"},
+                        json={"questions": [f"  {secret_dept_q}  ", "두 번째 재무 질문", secret_dept_q]},
+                    )
+                assert r_dept.status_code == 200, r_dept.text
+                assert r_dept.headers["Cache-Control"] == "private, no-store"
+                body = r_dept.json()
+                assert body["audience"] == "department" and body["dept_code"] == "FIN"
+                assert body["questions"] == [secret_dept_q, "두 번째 재무 질문"]
+                assert body["trace_id"].startswith("adm-")
+
+                # 3. ADMIN 공개 OJT 수정(3개) → 200, version +1
+                with caplog.at_level(logging.INFO):
+                    r_pub = await c1.put(
+                        PUBLIC_OJT_URL,
+                        headers={"x-actor": "admin"},
+                        json={"questions": [secret_pub_q, "공개 질문 둘", "공개 질문 셋", secret_pub_q]},
+                    )
+                assert r_pub.status_code == 200, r_pub.text
+                assert r_pub.headers["Cache-Control"] == "private, no-store"
+                pub_body = r_pub.json()
+                assert pub_body["audience"] == "public" and pub_body["dept_code"] is None
+                assert pub_body["questions"] == [secret_pub_q, "공개 질문 둘", "공개 질문 셋"]
+                assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'public_ojt_questions'") == 2
+
+                # 감사 로그 0건 + 운영 로그에 질문 원문 없음
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+                assert secret_dept_q not in caplog.text
+                assert secret_pub_q not in caplog.text
+                events = {getattr(rec, "event", None) for rec in caplog.records}
+                assert {"ojt.department_updated", "ojt.public_updated"} <= events
+
+                # 4. app1 즉시 반영 + app2 폴링(0.1s) 수렴: OJT 보기 & QA suggested_questions 모두 반영
+                r_view1 = await c1.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})
+                assert r_view1.json()["questions"] == [secret_dept_q, "두 번째 재무 질문"]
+
+                await asyncio.sleep(0.35)
+                r_view2 = await c2.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})
+                assert r_view2.json()["questions"] == [secret_dept_q, "두 번째 재무 질문"]
+                r_pub2 = await c2.get(OJT_VIEW_URL, headers={"x-actor": "anonymous"})
+                assert r_pub2.json()["questions"] == [secret_pub_q, "공개 질문 둘", "공개 질문 셋"]
+
+                r_qa = await c2.post(
+                    QA_URL,
+                    headers={"x-actor": "employee_fin"},
+                    json={"question": "존재하지 않는 규정에 대해 알려주세요"},
+                )
+                assert r_qa.status_code == 200 and r_qa.json()["result"] == "insufficient_evidence"
+                assert r_qa.json()["suggested_questions"] == [secret_dept_q, "두 번째 재무 질문"]
+
+                # 5. ADMIN 빈 목록(0개) 덮어쓰기 허용
+                r_empty = await c1.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": "admin"}, json={"questions": []})
+                assert r_empty.status_code == 200 and r_empty.json()["questions"] == []
+
+    asyncio.run(run())
+
+
+def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeypatch, caplog):
+    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+
+            # 1. APP 먼저 기동(api_rate.policy 게시) → 실제 rag_pipeline 계정(department 2열 제한)으로 PIPE 2대 기동
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+
+            async def resolver(request):
+                snap = request.app.state.settings_snapshot
+                return _actor_ctx(request.headers.get("x-actor", "admin"), snap.active_pack)
+
+            app = api_main.create_app(auth_resolver=resolver)
+            async with app.router.lifespan_context(app), http(app) as client:
+                for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
+                    monkeypatch.setenv(k, v)
+                pipe_app = pipe_main.create_app()
+                pipe_poller_app = pipe_main.create_app()
+
+                with patch.object(pipe_main.boto3, "client", return_value=object_store):
+                    async with (
+                        pipe_app.router.lifespan_context(pipe_app),
+                        pipe_poller_app.router.lifespan_context(pipe_poller_app),
+                    ):
+                        # rag_pipeline 실제 권한 확인: default_name 조회는 거부(42501), 스냅샷은 정상 적재
+                        assert await pipe_app.state.pool.fetchval("SELECT current_user") == "rag_pipeline"
+                        with pytest.raises(Exception):
+                            await pipe_app.state.pool.fetch("SELECT default_name FROM department")
+                        assert pipe_app.state.settings_snapshot.active_pack == "it_service"
+                        assert pipe_app.state.settings_snapshot.departments["FIN"] is True
+
+                        # 2. 실제 PIPE ASGI 앱으로 내부 HTTPS 클라이언트 연결
+                        pipe_http = httpx.AsyncClient(
+                            base_url="https://pipe.internal",
+                            transport=httpx.ASGITransport(app=pipe_app),
+                        )
+                        pipe_sync = PipeSyncClient(pipe_http, token=SYNC_TOKEN, timeout_s=1.0)
+                        app.state.pipe_sync_client = pipe_sync
+                        try:
+                            # 초기 GET /admin/v1/packs → synced
+                            r_init = await client.get(PACKS_URL)
+                            assert r_init.status_code == 200
+                            assert r_init.json()["active_pack"] == "it_service"
+                            assert r_init.json()["status"] == "synced"
+                            assert r_init.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
+
+                            # 유효하지 않은 팩 · base · benchmark → 422
+                            for bad_pack in ("base", "benchmark", "nonexistent_pack"):
+                                r_bad = await client.put(PACK_ACTIVE_URL, json={"active_pack": bad_pack})
+                                assert r_bad.status_code == 422 and r_bad.json()["error"]["code"] == "VALIDATION_FAILED"
+
+                            # 무변경(현재 it_service → it_service) → 200, 감사 0건, warnings=[]
+                            r_noop = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
+                            assert r_noop.status_code == 200
+                            assert r_noop.json()["warnings"] == []
+                            assert r_noop.json()["status"] == "synced"
+                            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'pack_switch'") == 0
+
+                            # 게이트 1: 평가 없음 → 사유 없으면 409
+                            r_no_eval = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
+                            assert r_no_eval.status_code == 409 and r_no_eval.json()["error"]["reason"] == "NO_RECENT_EVAL"
+
+                            # 게이트 2: 강제 전환 사유에 치명 PII(주민번호) → 400 VALIDATION_FAILED, DB 미변경
+                            r_pii_block = await client.put(
+                                PACK_ACTIVE_URL,
+                                json={"active_pack": "ecommerce", "reason": "담당자 900101-1234567 확인 완료"},
+                            )
+                            assert r_pii_block.status_code == 400
+                            assert r_pii_block.json()["error"]["code"] == "VALIDATION_FAILED"
+                            assert app.state.settings_snapshot.active_pack == "it_service"
+
+                            # 게이트 3: enforce=false + 연락처 PII 포함 사유 → 강제 전환 200 + 마스킹 + WARN:PII_IN_REASON + PIPE 즉시 reload
+                            r_forced = await client.put(
+                                PACK_ACTIVE_URL,
+                                json={"active_pack": "ecommerce", "reason": "파일럿 전환 승인 010-1234-5678"},
+                            )
+                            assert r_forced.status_code == 200, r_forced.text
+                            fb = r_forced.json()
+                            assert fb["active_pack"] == "ecommerce"
+                            assert fb["status"] == "synced"
+                            assert fb["sync_details"] == {"app": "synced", "pipe": "synced"}
+                            assert fb["warnings"] == ["WARN:PII_IN_REASON"]
+                            assert pipe_app.state.settings_snapshot.active_pack == "ecommerce"
+                            assert pipe_app.state.settings_snapshot.active_packs_version == 2
+
+                            # 감사 로그 detail_json 확인(마스킹 · forced=true · before/after · gate · trace_id)
+                            audit_row = await owner.fetchrow(
+                                "SELECT actor_user_id, detail_json::text AS detail"
+                                " FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
+                            )
+                            assert audit_row["actor_user_id"] == ADMIN_ID
+                            detail = json.loads(audit_row["detail"])
+                            assert detail["before"] == "it_service" and detail["after"] == "ecommerce"
+                            assert detail["forced"] is True
+                            assert "010-1234-5678" not in detail["reason"]
+                            assert detail["gate"]["reason"] == "NO_RECENT_EVAL"
+                            assert detail["trace_id"] == fb["trace_id"]
+
+                            # 2번째 PIPE 인스턴스도 0.1s 폴링으로 자동 수렴
+                            await asyncio.sleep(0.35)
+                            assert pipe_poller_app.state.settings_snapshot.active_pack == "ecommerce"
+                            assert pipe_poller_app.state.settings_snapshot.active_packs_version == 2
+
+                            # 게이트 4: 15일 전 평가(DB NOW() 기준 만료) → 409
+                            await owner.execute("""
+                                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                                VALUES ('it_service', 'full', 0.95, 0.96, 0, 0, true, NOW() - interval '15 days')
+                            """)
+                            assert (await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})).status_code == 409
+
+                            # 게이트 5: eval_scope='qa' (recall_at_5 NULL) → 409
+                            await owner.execute("""
+                                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                                VALUES ('it_service', 'qa', NULL, 0.98, 0, 0, true, NOW())
+                            """)
+                            r_qa = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
+                            assert r_qa.status_code == 409 and r_qa.json()["error"]["reason"] == "INCOMPLETE_METRICS"
+
+                            # 게이트 6: 보안 위반(acl_leak_count=1 또는 law_mix_count=1) → 사유가 있어도 409 절대 차단!
+                            await owner.execute("""
+                                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                                VALUES ('it_service', 'full', 0.99, 0.99, 1, 0, false, NOW() + interval '1 second')
+                            """)
+                            r_sec = await client.put(
+                                PACK_ACTIVE_URL,
+                                json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"},
+                            )
+                            assert r_sec.status_code == 409 and r_sec.json()["error"]["reason"] == "SECURITY_VIOLATION"
+
+                            # 게이트 7: eval_scope='retrieval' 단독 Recall@5 >= 0.85, 보안 0/0 → 사유 없이 정상 전환 200
+                            await owner.execute("""
+                                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                                VALUES ('it_service', 'retrieval', 0.88, NULL, 0, 0, true, NOW() + interval '2 seconds')
+                            """)
+                            r_ret = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
+                            assert r_ret.status_code == 200 and r_ret.json()["active_pack"] == "it_service"
+                            assert r_ret.json()["status"] == "synced"
+                            latest_detail = json.loads(await owner.fetchval(
+                                "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
+                            ))
+                            assert latest_detail["forced"] is False and latest_detail["gate"]["passed"] is True
+
+                            # 게이트 8: pack_gate_mode.enforce = true → 미달/없음 시 사유가 있어도 409 차단
+                            await owner.execute("""
+                                UPDATE system_setting SET setting_value = '{"enforce": true}'::jsonb
+                                WHERE setting_key = 'pack_gate_mode'
+                            """)
+                            r_enf = await client.put(
+                                PACK_ACTIVE_URL,
+                                json={"active_pack": "ecommerce", "reason": "사유 제출"},
+                            )
+                            assert r_enf.status_code == 409
+
+                            # 정상 full 통과 행 추가 → enforce=true 에서도 정상 전환 200
+                            await owner.execute("""
+                                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                                VALUES ('ecommerce', 'full', 0.90, 0.95, 0, 0, true, NOW() + interval '3 seconds')
+                            """)
+
+                            # 감사 실패 시 활성 팩 롤백 검증
+                            ver_before = await owner.fetchval(
+                                "SELECT version FROM system_setting WHERE setting_key = 'active_packs'"
+                            )
+                            with patch.object(audit, "record", side_effect=RuntimeError("audit write boom")):
+                                async with httpx.AsyncClient(
+                                    transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                    base_url="http://test",
+                                ) as no_raise_client:
+                                    r_fail = await no_raise_client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
+                            assert r_fail.status_code == 500
+                            assert r_fail.json()["error"]["code"] == "INTERNAL_ERROR"
+                            assert await owner.fetchval(
+                                "SELECT version FROM system_setting WHERE setting_key = 'active_packs'"
+                            ) == ver_before
+                            assert app.state.settings_snapshot.active_pack == "it_service"
+
+                            # 동시 전환 FOR UPDATE 직렬화 검증 (같은 대상으로 2개 동시 요청 → 1건 전환 + 1건 무변경, 감사 정확히 +1)
+                            audit_before = await owner.fetchval(
+                                "SELECT count(*) FROM auth_audit_log WHERE action = 'pack_switch'"
+                            )
+                            res_a, res_b = await asyncio.gather(
+                                client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"}),
+                                client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"}),
+                            )
+                            assert res_a.status_code == 200 and res_b.status_code == 200
+                            assert await owner.fetchval(
+                                "SELECT count(*) FROM auth_audit_log WHERE action = 'pack_switch'"
+                            ) == audit_before + 1
+                            assert await owner.fetchval(
+                                "SELECT version FROM system_setting WHERE setting_key = 'active_packs'"
+                            ) == ver_before + 1
+
+                            # PIPE 미응답 / stale 상태 → partial_sync 반환 + DB 비롤백
+                            class StaleClient:
+                                async def sync(self, op, target_version):
+                                    return "stale"
+
+                            class DownClient:
+                                async def sync(self, op, target_version):
+                                    return "unreachable"
+
+                            app.state.pipe_sync_client = DownClient()
+                            r_down = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
+                            assert r_down.status_code == 200
+                            assert r_down.json()["active_pack"] == "it_service"
+                            assert r_down.json()["status"] == "partial_sync"
+                            assert r_down.json()["sync_details"] == {"app": "synced", "pipe": "unreachable"}
+                            # DB 는 롤백되지 않음
+                            assert json.loads(await owner.fetchval(
+                                "SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"
+                            ))["active_pack"] == "it_service"
+
+                            app.state.pipe_sync_client = StaleClient()
+                            r_stale = await client.get(PACKS_URL)
+                            assert r_stale.status_code == 200
+                            assert r_stale.json()["status"] == "partial_sync"
+                            assert r_stale.json()["sync_details"] == {"app": "synced", "pipe": "stale"}
+
+                            # GET /admin/v1/packs 는 로컬 스냅샷이 뒤처져 있어도 DB 정본을 읽어 맞추고 probe 수행
+                            await owner.execute("""
+                                UPDATE system_setting
+                                SET setting_value = '{"active_pack": "ecommerce", "active_packs": ["base", "ecommerce"]}'::jsonb,
+                                    version = version + 1
+                                WHERE setting_key = 'active_packs'
+                            """)
+                            app.state.pipe_sync_client = pipe_sync
+                            # 아직 PIPE 가 reload 전이면 probe 결과 stale, APP 은 DB 정본 ecommerce 로 즉시 갱신
+                            r_db_auth = await client.get(PACKS_URL)
+                            assert r_db_auth.status_code == 200
+                            assert r_db_auth.json()["active_pack"] == "ecommerce"
+                            assert app.state.settings_snapshot.active_pack == "ecommerce"
+                            assert r_db_auth.json()["sync_details"]["pipe"] == "stale"
+                        finally:
+                            await pipe_http.aclose()
+
+    asyncio.run(run())
+
+
+def test_startup_lifecycle_pinning_deprecated_env_missing_key_and_llm_egress(monkeypatch, tmp_path, caplog):
+    policy_path = tmp_path / "llm-policy.json"
+    policy_path.write_text(json.dumps({
+        "rules": [{
+            "provider": "openai",
+            "origin": "https://api.openai.com",
+            "purposes": ["qa"],
+            "packs": ["it_service"],
+            "grades": ["D"],
+            "fields": ["question", "titles", "departments", "evidence"],
+        }]
+    }))
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            await owner.execute("""
+                UPDATE system_setting
+                SET setting_value = '{"active_pack": "ecommerce", "active_packs": ["base", "ecommerce"]}'::jsonb
+                WHERE setting_key = 'active_packs';
+                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                VALUES ('it_service', 'full', 0.90, 0.95, 0, 0, true, NOW()),
+                       ('ecommerce', 'full', 0.90, 0.95, 0, 0, true, NOW());
+            """)
+
+            # 1. 재시작 뒤 DB 활성 팩 유지 + 구 ACTIVE_PACKS 무시 및 경고 로그 1회
+            env = _base_app_env(db.dsn("rag_app"), {
+                "ACTIVE_PACKS": "base,it_service",
+                "LLM_PROVIDER": "openai",
+                "LLM_MODEL": "gpt-5.1",
+                "LLM_API_KEY": "synthetic-key",
+                "LLM_TRANSFER_POLICY_FILE": str(policy_path),
+            })
+            for k, v in env.items():
+                monkeypatch.setenv(k, v)
+
+            switch_during_request = False
+
+            async def resolver(request):
+                # 요청 진입 시점의 스냅샷을 고정한 뒤 도중에 app.state 스냅샷을 바꿔치기해 503 레이스 부재를 검증
+                from rag_shared.auth_context import pinned_active_pack
+
+                pack = pinned_active_pack(request)
+                if switch_during_request:
+                    other = "it_service" if pack == "ecommerce" else "ecommerce"
+                    request.app.state.settings_snapshot = SimpleNamespace(
+                        **{**request.app.state.settings_snapshot.__dict__, "active_pack": other}
+                    )
+                return _actor_ctx(request.headers.get("x-actor", "admin"), pack)
+
+            with caplog.at_level(logging.WARNING):
+                app = api_main.create_app(auth_resolver=resolver)
+                async with app.router.lifespan_context(app), http(app) as client:
+                    # DB 정본 ecommerce 유지 (ACTIVE_PACKS=base,it_service 무시됨)
+                    assert app.state.settings_snapshot.active_pack == "ecommerce"
+                    deprecated = [r for r in caplog.records if getattr(r, "event", None) == "startup.deprecated_env"]
+                    assert len(deprecated) == 1
+                    # 기동 시 ecommerce 는 정책에 없으므로 startup.llm_egress 경고 1회 발생
+                    egress_before = len([r for r in caplog.records if getattr(r, "event", None) == "startup.llm_egress"])
+                    assert egress_before == 1
+
+                    # it_service(정책 허용) → ecommerce(정책 미허용) 전환 시 원격 LLM 전송 정책 재점검 경고 재발생
+                    assert (await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})).status_code == 200
+                    assert (await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})).status_code == 200
+                    egress_after = len([r for r in caplog.records if getattr(r, "event", None) == "startup.llm_egress"])
+                    assert egress_after == 2
+
+                    # 요청 도중 스냅샷이 바뀌어도 _check_feedback_pack 이 요청 고정 스냅샷을 써서 503 이 나지 않음
+                    switch_during_request = True
+                    r_fb = await client.post(
+                        FEEDBACK_URL,
+                        headers={"x-actor": "employee_fin"},
+                        json={
+                            "feedback_type": "error_report",
+                            "question": "법인카드 정산 기한은?",
+                            "answer": "매월 말일까지 정산합니다.",
+                            "cited_chunk_ids": [],
+                        },
+                    )
+                    assert r_fb.status_code == 201, r_fb.text
+
+            # 2. system_setting('active_packs') 누락 시 기동 실패(조용한 폴백 금지)
+            await owner.execute("DELETE FROM system_setting WHERE setting_key = 'active_packs'")
+            monkeypatch.delenv("ACTIVE_PACKS", raising=False)
+            app_missing = api_main.create_app()
+            with pytest.raises(RuntimeError, match="active_packs"):
+                async with app_missing.router.lifespan_context(app_missing):
+                    pass
+
+    asyncio.run(run())
