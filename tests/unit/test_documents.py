@@ -76,8 +76,9 @@ class Pool:
             raise ConnectionError("감사 DB 없음")
         yield self
 
-    async def execute(self, sql, *args):
+    async def fetchval(self, sql, *args):
         self.audit.append(args)
+        return uuid.uuid4()
 
 
 class Engine:
@@ -565,10 +566,10 @@ class SlowAuditPool(Pool):
         super().__init__(*a, **kw)
         self.release, self.started = None, 0
 
-    async def execute(self, sql, *args):
+    async def fetchval(self, sql, *args):
         self.started += 1
         await self.release.wait()
-        await super().execute(sql, *args)
+        return await super().fetchval(sql, *args)
 
 
 def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventually():

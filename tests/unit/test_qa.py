@@ -120,8 +120,9 @@ class AuditPool:
             raise ConnectionError("감사 DB 없음")
         yield self
 
-    async def execute(self, sql, *args):
+    async def fetchval(self, sql, *args):
         self.rows.append(args)
+        return uuid.uuid4()
 
 
 def ask(engine, ctx=FIN, llm=None, pool=None, **req):
@@ -340,10 +341,10 @@ def test_doc_ids_answer_does_not_wait_for_the_denial_audit():
     class SlowPool(AuditPool):
         started, release = 0, None
 
-        async def execute(self, sql, *args):
+        async def fetchval(self, sql, *args):
             self.started += 1
             await self.release.wait()
-            await super().execute(sql, *args)
+            return await super().fetchval(sql, *args)
 
     async def go():
         pool, engine = SlowPool(), FakeEngine(result([]), visible={"A"}, hidden={"B"})

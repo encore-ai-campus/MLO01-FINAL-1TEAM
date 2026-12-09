@@ -13,11 +13,75 @@ from starlette.requests import Request
 log = logging.getLogger(__name__)
 
 
-async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> None:
-    """한 줄 씀. `detail` 에 비밀번호·토큰·해시를 넣지 않음(부르는 쪽 책임)."""
-    await conn.execute(
+async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> UUID:
+    """한 줄 쓰고 생성된 `log_id` 를 돌려줌. `detail` 에 비밀번호·토큰·해시를 넣지 않음(부르는 쪽 책임)."""
+    return await conn.fetchval(
         "INSERT INTO auth_audit_log (action, actor_user_id, target_user_id, detail_json, ip_address)"
-        " VALUES ($1, $2, $3, $4::jsonb, $5)", action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
+        " VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING log_id",
+        action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
+
+
+async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
+    """문서별 가장 최근 반려 감사(`doc_reject`). 문서 관리 목록 `view=draft` 용."""
+    if not doc_ids:
+        return {}
+    rows = await conn.fetch(
+        "SELECT DISTINCT ON (detail_json->>'doc_id')"
+        " detail_json->>'doc_id' AS doc_id,"
+        " detail_json->>'reason' AS reason,"
+        " created_at AS rejected_at"
+        " FROM auth_audit_log"
+        " WHERE action = 'doc_reject' AND detail_json->>'doc_id' = ANY($1::text[])"
+        " ORDER BY detail_json->>'doc_id', created_at DESC",
+        doc_ids,
+    )
+    return {r["doc_id"]: {"reason": r["reason"], "rejected_at": r["rejected_at"]} for r in rows}
+
+
+async def version_rejections(conn, doc_id: str) -> dict[str, dict]:
+    """한 문서의 판별 반려 감사(`doc_reject`). 문서 관리 상세 `versions[].rejection` 용."""
+    rows = await conn.fetch(
+        "SELECT DISTINCT ON (a.detail_json->>'version_id')"
+        " a.detail_json->>'version_id' AS version_id,"
+        " a.detail_json->>'reason' AS reason,"
+        " u.name AS rejected_by,"
+        " a.created_at AS rejected_at"
+        " FROM auth_audit_log a"
+        " LEFT JOIN user_account u ON u.user_id = a.actor_user_id"
+        " WHERE a.action = 'doc_reject' AND a.detail_json->>'doc_id' = $1"
+        "   AND a.detail_json ? 'version_id'"
+        " ORDER BY a.detail_json->>'version_id', a.created_at DESC",
+        doc_id,
+    )
+    return {
+        r["version_id"]: {
+            "reason": r["reason"],
+            "rejected_by": r["rejected_by"],
+            "rejected_at": r["rejected_at"],
+        }
+        for r in rows
+    }
+
+
+async def get_audit_log(conn, log_id: UUID) -> dict | None:
+    """감사 기록 한 건(`log_id`). 열람 값 되돌리기(7.2)용."""
+    row = await conn.fetchrow(
+        "SELECT log_id, action, actor_user_id, detail_json::text AS detail_json, created_at"
+        " FROM auth_audit_log"
+        " WHERE log_id = $1"
+        " ORDER BY created_at DESC"
+        " LIMIT 1",
+        log_id,
+    )
+    if row is None:
+        return None
+    return {
+        "log_id": row["log_id"],
+        "action": row["action"],
+        "actor_user_id": row["actor_user_id"],
+        "detail": json.loads(row["detail_json"]),
+        "created_at": row["created_at"],
+    }
 
 
 async def try_record(pool, trace_id: str, action: str, actor: UUID | None, target: UUID | None, detail: dict,

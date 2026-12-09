@@ -71,6 +71,7 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     *({"DATABASE_URL": "x", name: v} for name in ("LLM_MAX_TOKENS", "LLM_MAX_CONCURRENCY", "EMBED_MAX_TOKENS", "ONTOLOGY_EXPANSION_LIMIT")
       for v in ("0", "-1")),
     *({"DATABASE_URL": "x", name: v} for name in ("VERIFY_INTERVAL_MONTHS", "VERIFY_LONG_INTERVAL_MONTHS") for v in ("0", "-1")),  # 점검 주기 1개월 이상
+    *({"DATABASE_URL": "x", "EXPIRY_NOTICE_DAYS": v} for v in ("0", "-1", "366", "abc")),  # 종료 예정 기준 1~365일
 ])
 def test_rejected_at_start(env):
     with pytest.raises(ValueError):
@@ -78,12 +79,16 @@ def test_rejected_at_start(env):
 
 
 def test_verify_interval_defaults_and_env():
-    """낡은 문서 배지의 점검 주기(경계 계약 4.11). 장은 쉼표로 여럿(공백 무시)."""
+    """낡은 문서 배지의 점검 주기(경계 계약 4.11)와 종료 예정 기준 일수. 장은 쉼표로 여럿(공백 무시)."""
     c = Config(database_url="x")
-    assert (c.verify_interval_months, c.verify_long_interval_months, c.verify_long_interval_chapters, c.long_interval_chapters) == (6, 12, "ch01", ("ch01",))
+    assert (c.verify_interval_months, c.verify_long_interval_months, c.verify_long_interval_chapters,
+            c.long_interval_chapters, c.expiry_notice_days) == (6, 12, "ch01", ("ch01",), 30)
     c = Config.from_env({"DATABASE_URL": "x", "VERIFY_INTERVAL_MONTHS": "3", "VERIFY_LONG_INTERVAL_MONTHS": "1",
-                         "VERIFY_LONG_INTERVAL_CHAPTERS": " ch01, ch02 ,,"})
-    assert (c.verify_interval_months, c.verify_long_interval_months, c.long_interval_chapters) == (3, 1, ("ch01", "ch02"))
+                         "VERIFY_LONG_INTERVAL_CHAPTERS": " ch01, ch02 ,,", "EXPIRY_NOTICE_DAYS": "45"})
+    assert (c.verify_interval_months, c.verify_long_interval_months, c.long_interval_chapters,
+            c.expiry_notice_days) == (3, 1, ("ch01", "ch02"), 45)
+    assert Config.from_env({"DATABASE_URL": "x", "EXPIRY_NOTICE_DAYS": "1"}).expiry_notice_days == 1
+    assert Config.from_env({"DATABASE_URL": "x", "EXPIRY_NOTICE_DAYS": "365"}).expiry_notice_days == 365
     assert Config(database_url="x", verify_long_interval_chapters="").long_interval_chapters == ()  # 비우면 긴 주기 없음
 
 
