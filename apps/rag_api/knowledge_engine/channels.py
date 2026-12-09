@@ -72,13 +72,8 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 ORDER BY d.doc_id, tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25'), c.chunk_index
 """
 
-# 존재 공개 안내: 볼 수 없는 공개 표시 문서의 ID·제목·소관 부서명만. 본문·청크는 읽지 않음
-DISCOVERABLE_SQL = """
-SELECT d.doc_id, d.title, d.dept_owner, dep.default_name AS dept_name
-FROM document d JOIN document_version v ON v.version_id = d.current_version_id
-                 JOIN department dep ON dep.dept_code = d.dept_owner
-WHERE {hidden} AND d.is_discoverable
-"""
+# 존재 공개 안내 SQL 은 pg_backend.py 로 이관(정적 검사 단일 정의 유지; 커밋 D 에서 channels.py 제거)
+from rag_api.knowledge_engine.pg_backend import DISCOVERABLE_SQL
 
 # 협업 그래프 출처 문서(요청 문서·그래프 채널의 상위 문서). `{where}` 는 acl_predicate
 # 고른 문서 중 볼 수 있는 현행 문서(qa 5-13). `{where}` 에 doc_id 조건까지 들어 있음
