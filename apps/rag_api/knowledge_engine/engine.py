@@ -9,7 +9,8 @@ import asyncpg
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import channels
-from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
+from rag_api.knowledge_engine.acl import (Sql, access_filter, acl_predicate, active_packs, hidden_predicate, predicate,
+                                          usable_concepts, visible_predicate)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
@@ -173,13 +174,8 @@ class KnowledgeEngine:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
-        where = acl_predicate(ctx, packs, today)
-        if q.dept_filter:  # 필터는 열람 조건 위에 더함(범위를 넓히지 못함)
-            where += Sql(" AND d.dept_owner = ANY($?::text[])", (list(q.dept_filter),))
-        if q.doc_types:
-            where += Sql(" AND d.doc_type = ANY($?::text[])", (list(q.doc_types),))
-        if q.doc_ids:  # 모든 채널(키워드·벡터·그래프·대표 청크)이 이 조건을 써서 범위를 넓히지 못함
-            where += Sql(" AND d.doc_id = ANY($?::text[])", (list(q.doc_ids),))
+        flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types, doc_ids=q.doc_ids)
+        where = predicate(flt)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()

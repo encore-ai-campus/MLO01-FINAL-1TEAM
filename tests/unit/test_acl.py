@@ -3,8 +3,8 @@ from datetime import date, datetime
 import pytest
 
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine.acl import (Sql, acl_predicate, active_packs, denied_predicate, hidden_predicate, render,
-                                         visible_predicate, visible_set)
+from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, acl_predicate, active_packs, denied_predicate,
+                                          hidden_predicate, predicate, render, visible_predicate, visible_set)
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)
@@ -118,3 +118,25 @@ def test_denied_predicate_is_none_for_admin_and_honors_aliases():
     assert denied_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"], TODAY) is None
     assert denied_predicate(ctx("anonymous"), ["base"], TODAY, d="x", v="y").text.startswith(
         "x.current_version_id = y.version_id AND y.version_status = 'active' AND (y.effective_to IS NULL OR y.effective_to >= $?)")
+
+
+def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
+    flt = access_filter(ctx(status="ACTIVE", dept="HR", extra=["FIN"]), ["base", "it_service"], TODAY,
+                        dept_filter=("FIN",), doc_types=("official_policy",), doc_ids=("D1", "D2"))
+    assert flt == AccessFilter(("PUBLIC", "ALL_EMP", "HR", "FIN"), (), ("base", "it_service"), TODAY,
+                               ("FIN",), ("official_policy",), ("D1", "D2"))
+    assert flt.exclude_benchmark_reference is True
+    p = predicate(flt)
+    assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                      " AND d.allowed_depts && $?::text[] AND d.dept_owner = ANY($?::text[])"
+                      " AND d.doc_type = ANY($?::text[]) AND d.doc_id = ANY($?::text[])")
+    assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR", "FIN"],
+                      ["FIN"], ["official_policy"], ["D1", "D2"])
+    with_bm = access_filter(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
+                            ["base", "it_service", "benchmark"], TODAY)
+    assert with_bm.visible_depts is None and with_bm.admin_own_depts == ("COMMON", "HR")
+    assert with_bm.exclude_benchmark_reference is False
+    assert predicate(with_bm) == acl_predicate(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
+                                               ["base", "it_service", "benchmark"], TODAY)
+    assert access_filter(ctx("system"), ["base"], TODAY).visible_depts == ("PUBLIC", "ALL_EMP")
+    assert access_filter(ctx(status="PENDING", dept="HR"), ["base"], TODAY).visible_depts == ("PUBLIC",)
