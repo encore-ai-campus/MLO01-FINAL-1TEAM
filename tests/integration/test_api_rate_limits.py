@@ -28,12 +28,13 @@ from rag_api.contracts.qa import InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
 from rag_api.qa import service as qa_service
 from rag_api.search import archive as archive_search, service as search_service
+from rag_api.settings import departments as api_departments
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings, request_limit, startup_settings
+from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, LimitSettings, request_limit, startup_settings
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
 
@@ -611,7 +612,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             monkeypatch.setattr(api_main, "load_verified_tokenizer", Mock())
             monkeypatch.setattr(pipeline_main, "load_verified_tokenizer", Mock())
             monkeypatch.setattr(api_main.ontology, "reload_if_changed", AsyncMock())
-            monkeypatch.setattr(api_main.departments, "load", AsyncMock(return_value=({}, {})))
+            monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
             monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
             monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
             fake_s3 = Mock()
@@ -789,7 +790,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     original["version"] = 2
     for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                  "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max"):
+                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
         del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]
@@ -811,7 +812,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     for app in (api_main, pipeline_main):
         monkeypatch.setattr(app, "load_verified_tokenizer", Mock())
     monkeypatch.setattr(api_main.ontology, "reload_if_changed", AsyncMock())
-    monkeypatch.setattr(api_main.departments, "load", AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
     monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
     fake_s3 = Mock()

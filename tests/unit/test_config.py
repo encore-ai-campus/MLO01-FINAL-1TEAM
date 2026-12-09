@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import DEFAULT_PATH, RequestLimits, request_limit, startup_settings
+from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings
 
 
 def test_defaults_and_env():
@@ -171,9 +171,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max",
-                "ojt_dept_questions_max", "ojt_public_questions_min", "ojt_public_questions_max",
-                "ojt_question_max_chars", "reason_max_chars"):
+                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
