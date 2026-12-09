@@ -947,3 +947,36 @@ def test_pg_law_vector_widens_hnsw_only_for_laws():
     asyncio.run(PgKeywordIndex(kw_pool).search(flt, "지결", 20))
     asyncio.run(PgLawIndex(law_kw_pool).keyword(D1, "지결", 15))
     assert kw_pool.executed == [] and law_kw_pool.executed == []
+
+
+def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_graph():
+    ev = UUID(int=99)
+    edges = [GraphEdge("precedes", "SRC", "STEP", "{}", "SRC", ev),
+             GraphEdge("conflictsWith", "SRC", "CONF", '{"clause_pair":"a","priority_rule":"b"}', "SRC", ev)]
+    p = FakePorts(
+        keyword_rows=[row("SRC-1", "SRC", bm25=2.0)],
+        vector_rows=[row("SRC-1", "SRC", distance=0.1)],
+        rep_rows=[row("SRC-1", "SRC"), row("STEP-1", "STEP")],
+        edges=edges,
+        graph_docs={"SRC": "출처"},
+        edge_sources={"SRC": ev},
+        graph_targets=({"STEP": True, "CONF": True}, {"STEP": "HR", "CONF": "HR"}, {"STEP": "단계", "CONF": "충돌"}),
+        visible_docs={"SRC": "B"},
+    )
+    eng = p.engine()
+    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", exclude_grade_a=True), HR, today=D1))
+    for key in ("keyword", "vector", "hydrate_chunks", "graph_docs", "edges", "edge_sources", "representative"):
+        assert p.calls[key][0].exclude_grade_a is True, key
+
+    asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, exclude_grade_a=True))
+    assert p.calls["visible_docs"][0].exclude_grade_a is True
+
+    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, exclude_grade_a=True))
+    assert p.calls["graph_docs"][0].exclude_grade_a is True
+    assert p.calls["edges"][0].exclude_grade_a is True
+    assert p.calls["edge_sources"][0].exclude_grade_a is True
+    assert p.calls["graph_targets_exclude_grade_a"] is True
+
+    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1))
+    assert p.calls["graph_docs"][0].exclude_grade_a is False
+    assert p.calls["graph_targets_exclude_grade_a"] is False

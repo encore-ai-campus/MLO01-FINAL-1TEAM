@@ -140,3 +140,38 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
                                                ["base", "it_service", "benchmark"], TODAY)
     assert access_filter(ctx("system"), ["base"], TODAY).visible_depts == ("PUBLIC", "ALL_EMP")
     assert access_filter(ctx(status="PENDING", dept="HR"), ["base"], TODAY).visible_depts == ("PUBLIC",)
+
+
+def test_exclude_grade_a_applies_to_predicate_visible_predicate_and_archive_where():
+    from rag_api.contracts.search import ArchiveSearchRequest
+    from rag_api.search.archive import archive_where
+
+    hr = ctx(status="ACTIVE", dept="HR")
+    admin = ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN")
+
+    hr_flt = access_filter(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert hr_flt.exclude_grade_a is True
+    hr_pred = predicate(hr_flt)
+    assert hr_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                            " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
+    assert hr_pred.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+    assert hr_pred == acl_predicate(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert archive_where(ArchiveSearchRequest(query="정산"), hr, TODAY) == hr_pred
+
+    admin_flt = access_filter(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    admin_pred = predicate(admin_flt)
+    assert admin_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                               " AND d.security_level <> 'A'")
+    assert admin_pred.args == (TODAY, ["base", "it_service"])
+    assert admin_pred == acl_predicate(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert archive_where(ArchiveSearchRequest(query="정산"), admin, TODAY) == admin_pred
+
+    hr_vis = visible_predicate(hr, ["base", "it_service"], exclude_grade_a=True)
+    assert hr_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                           " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
+    assert hr_vis.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+
+    admin_vis = visible_predicate(admin, ["base", "it_service"], exclude_grade_a=True)
+    assert admin_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                              " AND d.security_level <> 'A'")
+    assert admin_vis.args == (["base", "it_service"],)

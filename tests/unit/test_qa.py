@@ -929,3 +929,40 @@ def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searche
     assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
     assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
     assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []
+
+
+def test_from_ojt_requires_strict_bool():
+    from pydantic import ValidationError
+
+    assert QARequest(question="정산").from_ojt is False
+    assert QARequest(question="정산", from_ojt=True).from_ojt is True
+    assert QARequest(question="정산", from_ojt=False).from_ojt is False
+    for bad in ("true", "false", "1", 1, 0, None):
+        with pytest.raises(ValidationError):
+            QARequest.model_validate({"question": "정산", "from_ojt": bad})
+
+    app = create_app()
+    app.dependency_overrides[context.get_auth_context] = lambda: FIN
+    for bad in ("true", 1, None):
+        r = post(app, "/api/v1/qa/answers", {"question": "정산", "from_ojt": bad})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED"
+
+
+def test_from_ojt_propagates_exclude_grade_a_to_all_engine_paths_without_false_audit():
+    # 1차 검색 근거 부족 → previous_query 완화 재검색 → LLM 답변 + procedure_graph 경로까지 모두 exclude_grade_a=True 전파
+    pool = AuditPool()
+    engine = FakeEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A"}, hidden={})
+    r = ask(engine, llm=FakeLLM(), pool=pool, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
+    assert r.result == "answered"
+    assert engine.visible_exclude_a == [True]
+    assert [q.exclude_grade_a for q in engine.queries] == [True, True]
+    assert engine.graph_exclude_a == [True]
+    assert engine.hidden_calls == [["GRADE_A_OWN"]]
+    assert pool.rows == []  # 권한 있는 A급이 from_ojt 로 빠진 경우 hidden 에 들지 않아 acl_denied 0건
+
+    # 기본(from_ojt=False)은 모두 False
+    engine_off = FakeEngine(result([chunk("A")]), visible={"A"})
+    assert ask(engine_off, llm=FakeLLM(), doc_ids=["A"]).result == "answered"
+    assert engine_off.visible_exclude_a == [False]
+    assert [q.exclude_grade_a for q in engine_off.queries] == [False]
+    assert engine_off.graph_exclude_a == [False]
