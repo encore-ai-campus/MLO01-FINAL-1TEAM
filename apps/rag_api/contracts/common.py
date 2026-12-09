@@ -9,13 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
 from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
+from rag_shared.source_check import DOC_TYPES  # 단일 출처(search 계약도 이 경로로 다시 내보낸 값을 씀)
 
 # 요청의 문자열 입력. PostgreSQL text 는 NUL 을 받지 않아(그대로 넘기면 500) 계약에서 422 로 막음
 PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
 
 
 # 값 목록을 Swagger 에만 보임(약속서 00 3 · 5절). 응답 검증은 넓은 타입 그대로 — 예상 밖 값이 와도 500 이 되지 않게(D9)
-DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
 DocTypeOut = Annotated[str, Field(json_schema_extra={"enum": list(DOC_TYPES)})]
 SourceTier = Annotated[int, Field(json_schema_extra={"enum": [1, 2]})]
 ReasonCode = Annotated[str, Field(json_schema_extra={"enum": ["EMBEDDING_UNAVAILABLE", "LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"]})]
