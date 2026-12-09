@@ -1,6 +1,7 @@
 """REST 라우트(약속서 03A·03B·03D): 문서 검색·AI 답변·원문 보기. 판정·데이터 접근은 기능 모듈이 함(adapters.md).
 요청자 정보는 `context.get_auth_context`(기본 비로그인)로 받고, 인증 모듈이 그 함수를 바꿔 끼웁니다(인증 경계 2절)."""
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
@@ -10,12 +11,28 @@ from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentResponse
+from rag_api.contracts.documents_admin import (
+    AclRollbackRequest,
+    AclUpdateRequest,
+    AdminDocumentAclResponse,
+    AdminDocumentDetailResponse,
+    AdminDocumentListResponse,
+    AdminDocumentResponse,
+    DiscoverableRequest,
+    DocumentListQuery,
+    ExtendRequest,
+    OptionalReasonRequest,
+    ReasonValidationError,
+    RejectVersionRequest,
+    UnpublishRequest,
+    VersionDiffResponse,
+)
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
 from rag_api.contracts.packs import PackListResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
-from rag_api.documents import service as documents
+from rag_api.documents import admin as documents_admin, service as documents
 from rag_api.feedback import review, service as feedback
 from rag_api.settings import packs
 from rag_shared.limit_settings import request_limit
@@ -29,6 +46,12 @@ Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 _PRIVATE_NO_STORE = "private, no-store"
 _PRIVATE_NO_STORE_HEADERS = {"Cache-Control": {"schema": {"type": "string", "const": _PRIVATE_NO_STORE}}}
+_DOC_ADMIN_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                  "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 관리 권한 필요")
+_DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요")
+_REASON_400 = ("VALIDATION_FAILED: 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있음", ReasonValidationError)
+DocIdPath = Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))]
 
 
 async def require_trusted_active(ctx: Ctx) -> AuthContext:
@@ -71,6 +94,24 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
     return ctx
 
 
+async def require_doc_manager(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
+        raise ApiError(403, "ROLE_REQUIRED", "문서 관리 권한이 필요합니다.")
+    if ctx.role == "DEPT_MANAGER" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
+    return ctx
+
+
+async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    if ctx.role != "ADMIN":
+        raise ApiError(403, "ROLE_REQUIRED", "전사 관리자 권한이 필요합니다.")
+    return ctx
+
+
+DocManager = Annotated[AuthContext, Depends(require_doc_manager)]
+DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]
+
+
 @admin_router.get("/feedback", summary="신고 검수 목록",
                   responses={
                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
@@ -103,6 +144,221 @@ async def get_packs(request: Request, response: Response,
     available = await packs.list_available(state.pool)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return PackListResponse(active_pack=state.active_pack, available_packs=available, trace_id=trace_id(request))
+
+
+@admin_router.get("/documents", summary="문서 관리 목록",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({401: None, 403: _DOC_ADMIN_403, 422: None, 500: None, 503: None}),
+                  })
+async def admin_list_documents(request: Request, response: Response, filters: Annotated[DocumentListQuery, Query()],
+                               ctx: DocManager) -> AdminDocumentListResponse:
+    s = request.app.state
+    result = await documents_admin.list_documents(s.pool, filters, ctx, s.cfg, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.get("/documents/{doc_id}", summary="문서 관리 상세",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None, 403: _DOC_ADMIN_403,
+                          404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                          422: None, 500: None, 503: None,
+                      }),
+                  })
+async def admin_get_document(request: Request, response: Response, doc_id: DocIdPath,
+                             ctx: DocManager) -> AdminDocumentDetailResponse:
+    s = request.app.state
+    result = await documents_admin.get_document(s.pool, doc_id, ctx, s.cfg, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.get("/documents/{doc_id}/versions/{version_id}/diff", summary="검수 대기 판 변경점",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None, 403: _DOC_ADMIN_403,
+                          404: "NOT_FOUND: 없는 문서·판, 부서 관리자의 소관 밖 문서 또는 열람 권한 없는 A급 문서",
+                          409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
+                          422: None, 500: None, 503: None,
+                      }),
+                  })
+async def admin_get_version_diff(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
+                                 ctx: DocManager) -> VersionDiffResponse:
+    result = await documents_admin.get_version_diff(request.app.state.pool, doc_id, version_id, ctx, trace_id(request),
+                                                    ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/versions/{version_id}/reject", summary="검수 대기 판 반려",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서·판, 부서 관리자의 소관 밖 문서 또는 열람 권한 없는 A급 문서",
+                           409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_reject_version(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
+                               body: RejectVersionRequest, ctx: DocManager) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.reject_version(s.pool, doc_id, version_id, body, ctx, s.cfg, trace_id(request),
+                                                  ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/abandon", summary="반려된 새 문서 버림",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                           409: "CONFLICT: 다듬는 중(draft) 상태가 아님(NOT_DRAFT)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_abandon_document(request: Request, response: Response, doc_id: DocIdPath,
+                                 ctx: DocManager, body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.abandon_document(s.pool, doc_id, body or OptionalReasonRequest(), ctx, s.cfg,
+                                                    trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/unpublish", summary="문서 급히 내리기",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                           409: "CONFLICT: 내릴 현행 판이 없음(NO_CURRENT)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_unpublish_document(request: Request, response: Response, doc_id: DocIdPath,
+                                   body: UnpublishRequest, ctx: DocManager) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.unpublish_document(s.pool, doc_id, body, ctx, s.cfg, trace_id(request),
+                                                      ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/extend", summary="현행 판 종료일 연장",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                           409: "CONFLICT: 연장할 현행 판이 없음(NO_CURRENT)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_extend_document(request: Request, response: Response, doc_id: DocIdPath,
+                                body: ExtendRequest, ctx: DocManager) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.extend_document(s.pool, doc_id, body, ctx, s.cfg, trace_id(request),
+                                                   ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/expire", summary="현행 판 수동 종료",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                           409: "CONFLICT: 종료할 현행 판이 없음(NO_CURRENT)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_expire_document(request: Request, response: Response, doc_id: DocIdPath,
+                                ctx: DocManager, body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.expire_document(s.pool, doc_id, body or OptionalReasonRequest(), ctx, s.cfg,
+                                                   trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/verify", summary="현행 판 담당자 확인",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           401: None, 403: _DOC_ADMIN_403,
+                           404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                           409: "CONFLICT: 확인할 현행 판이 없음(NO_CURRENT)",
+                           422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_verify_document(request: Request, response: Response, doc_id: DocIdPath,
+                                ctx: DocManager) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.verify_document(s.pool, doc_id, ctx, s.cfg, trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.patch("/documents/{doc_id}/acl", summary="열람 값 · 소관 부서 변경",
+                    responses={
+                        200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                        **error_responses({
+                            400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                            404: "NOT_FOUND: 없는 문서",
+                            413: None, 422: None, 500: None, 503: None,
+                        }),
+                    })
+async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPath,
+                           body: AclUpdateRequest, ctx: DocAdmin) -> AdminDocumentAclResponse:
+    s = request.app.state
+    result = await documents_admin.update_acl(s.pool, doc_id, body, ctx, s.cfg, trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.post("/documents/{doc_id}/acl/rollback", summary="열람 값 · 소관 부서 되돌리기",
+                   responses={
+                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                       **error_responses({
+                           400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                           404: "NOT_FOUND: 없는 문서 또는 없는 감사 기록",
+                           409: "CONFLICT: 되돌릴 열람 값이 현재 문서 규칙과 충돌함(ROLLBACK_INVALID)",
+                           413: None, 422: None, 500: None, 503: None,
+                       }),
+                   })
+async def admin_rollback_acl(request: Request, response: Response, doc_id: DocIdPath,
+                             body: AclRollbackRequest, ctx: DocAdmin) -> AdminDocumentAclResponse:
+    s = request.app.state
+    result = await documents_admin.rollback_acl(s.pool, doc_id, body, ctx, s.cfg, trace_id(request), ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.put("/documents/{doc_id}/discoverable", summary="존재 공개 표시 변경",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None, 403: _DOC_ADMIN_403,
+                          404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                          409: "CONFLICT: B급 문서가 아님(NOT_GRADE_B)",
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def admin_set_discoverable(request: Request, response: Response, doc_id: DocIdPath,
+                                 body: DiscoverableRequest, ctx: DocManager) -> AdminDocumentResponse:
+    s = request.app.state
+    result = await documents_admin.set_discoverable(s.pool, doc_id, body, ctx, s.cfg, trace_id(request),
+                                                    ip=client_ip(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @router.get("/ui/context", include_in_schema=False)
