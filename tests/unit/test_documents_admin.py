@@ -17,12 +17,16 @@ from rag_api.contracts.documents_admin import (
     DocumentListQuery,
     ExtendRequest,
     OptionalReasonRequest,
+    ReactivateVersionRequest,
     RejectVersionRequest,
+    RollbackVersionRequest,
     UnpublishRequest,
 )
 from rag_api.documents.admin import build_document, can_view_rejection, check_reason, diff_markdown
 from rag_api.main import create_app
 from rag_api.shared.config import Config
+from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
 
@@ -231,6 +235,18 @@ def test_request_contracts_enforce_nfc_length_strict_types_and_forbid_extra():
         AclUpdateRequest(extra_key="x")
     with pytest.raises(ValidationError):
         AclRollbackRequest(log_id="not-a-uuid")
+    with pytest.raises(ValidationError):
+        RollbackVersionRequest(current_version_id="not-a-uuid")
+    with pytest.raises(ValidationError):
+        RollbackVersionRequest(current_version_id=V1, extra_field=1)
+    assert RollbackVersionRequest(current_version_id=V1).reason is None
+    assert RollbackVersionRequest(current_version_id=V1, reason="  롤백  ").reason == "롤백"
+    with pytest.raises(ValidationError):
+        ReactivateVersionRequest(version_id=V1, effective_to="2026-12-09T00:00:00")
+    with pytest.raises(ValidationError):
+        ReactivateVersionRequest(version_id=V1, unknown=True)
+    assert ReactivateVersionRequest(version_id=V1).effective_to is None
+    assert ReactivateVersionRequest(version_id=V1, effective_to="2027-06-30").effective_to == date(2027, 6, 30)
 
 
 # --- 22차 3-1 반려 이력 공개 범위 -----------------------------------------------------------------------------
@@ -253,14 +269,18 @@ def test_can_view_rejection_follows_visible_set():
 
 ROUTES_ALL = [
     ("GET", "/admin/v1/documents", None),
+    ("GET", f"/admin/v1/documents/restore-jobs/{V1}", None),
     ("GET", "/admin/v1/documents/IT-FIN-001", None),
     ("GET", f"/admin/v1/documents/IT-FIN-001/versions/{V1}/diff", None),
+    ("POST", f"/admin/v1/documents/IT-FIN-001/versions/{V1}/approve", {"reason": "승인"}),
     ("POST", f"/admin/v1/documents/IT-FIN-001/versions/{V1}/reject", {"reason": "사유"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/abandon", {"reason": "사유"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/unpublish", {"reason": "사유"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/extend", {"effective_to": "2027-06-30"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/expire", {"reason": "사유"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/verify", None),
+    ("POST", "/admin/v1/documents/IT-FIN-001/rollback", {"current_version_id": str(V1)}),
+    ("POST", "/admin/v1/documents/IT-FIN-001/reactivate", {"version_id": str(V1), "effective_to": None}),
     ("PATCH", "/admin/v1/documents/IT-FIN-001/acl", {"dept_owner": "HR"}),
     ("POST", "/admin/v1/documents/IT-FIN-001/acl/rollback", {"log_id": str(V1)}),
     ("PUT", "/admin/v1/documents/IT-FIN-001/discoverable", {"is_discoverable": True}),
@@ -315,6 +335,8 @@ def test_admin_only_routes_reject_dept_manager_and_missing_dept_code_returns_503
             event_hooks={"response": [conforms]},
         ) as client:
             for method, path, payload in (
+                ("POST", "/admin/v1/documents/IT-FIN-001/rollback", {"current_version_id": str(V1)}),
+                ("POST", "/admin/v1/documents/IT-FIN-001/reactivate", {"version_id": str(V1), "effective_to": None}),
                 ("PATCH", "/admin/v1/documents/IT-FIN-001/acl", {"dept_owner": "HR"}),
                 ("POST", "/admin/v1/documents/IT-FIN-001/acl/rollback", {"log_id": str(V1)}),
             ):
@@ -331,5 +353,131 @@ def test_admin_only_routes_reject_dept_manager_and_missing_dept_code_returns_503
             assert (res.status_code, res.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
             res = await client.get("/admin/v1/documents/IT-FIN-001/versions/not-a-uuid/diff")
             assert (res.status_code, res.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
+            res = await client.post("/admin/v1/documents/IT-FIN-001/versions/not-a-uuid/approve")
+            assert (res.status_code, res.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
+            res = await client.get("/admin/v1/documents/restore-jobs/not-a-uuid")
+            assert (res.status_code, res.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
 
     asyncio.run(go())
+
+
+# --- 파이프라인 RestoreRequest(approve) · _approve_header 단위 검증 -------------------------------------------
+
+
+def _restore_job(payload: dict, *, doc_id="IT-FIN-001", target=V2) -> Claimed:
+    import json
+
+    return Claimed(
+        job_id=UUID(int=99),
+        lineage=doc_id,
+        attempt_count=0,
+        trace_id="adm-unit",
+        intake_id=None,
+        object_uri=None,
+        object_version=None,
+        file_hash=None,
+        uploaded_by=None,
+        job_type="restore",
+        doc_id=doc_id,
+        target_version_id=target,
+        restore_payload=json.dumps(payload),
+    )
+
+
+def test_restore_request_approve_parsing_and_allows_conditions():
+    base_payload = {
+        "kind": "approve",
+        "doc_id": "IT-FIN-001",
+        "version_id": str(V2),
+        "current_version_id": str(V1),
+        "current_effective_to": "2026-12-31",
+        "security_level": "C",
+        "allowed_depts": ["ALL_EMP"],
+        "is_discoverable": False,
+        "dept_owner": "FIN",
+        "requested_by": str(UUID(int=7)),
+    }
+    req = RestoreRequest.parse(_restore_job(base_payload))
+    assert (req.kind, req.current_id, req.dept_owner, req.requested_by, req.end) == (
+        "approve", V1, "FIN", UUID(int=7), None
+    )
+
+    doc_row = _doc(current_version_id=V1, dept_owner="FIN", security_level="C", allowed_depts=["ALL_EMP"])
+    v1_row = {"version_id": V1, "doc_version": "v1.0", "version_status": "active", "version_key": [1, 0],
+              "effective_to": date(2026, 12, 31)}
+    v2_row = {"version_id": V2, "doc_version": "v1.1", "version_status": "pending_review", "version_key": [1, 1],
+              "effective_to": None}
+
+    assert req.allows(doc_row, [v2_row, v1_row], v2_row, TODAY) is True
+    # 만료 직전(00:05 전) active 판도 DB current_effective_to 와 일치하면 허용
+    expired_payload = base_payload | {"current_effective_to": "2026-12-01"}
+    expired_req = RestoreRequest.parse(_restore_job(expired_payload))
+    assert expired_req.allows(doc_row, [v2_row, v1_row | {"effective_to": date(2026, 12, 1)}], v2_row, TODAY) is True
+
+    # 새 문서(current_version_id=None) 첫 판 승인 허용
+    new_req = RestoreRequest.parse(_restore_job(base_payload | {"current_version_id": None, "current_effective_to": None}))
+    assert new_req.allows(doc_row | {"current_version_id": None}, [v2_row], v2_row, TODAY) is True
+
+    # 소관 부서 · ACL · 대상 상태가 바뀌면 거절
+    assert req.allows(doc_row | {"dept_owner": "HR"}, [v2_row, v1_row], v2_row, TODAY) is False
+    assert req.allows(doc_row | {"security_level": "B", "allowed_depts": ["FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
+    assert req.allows(doc_row, [v2_row, v1_row], v2_row | {"version_status": "rejected"}, TODAY) is False
+    assert req.allows(doc_row, [v2_row, v1_row | {"version_status": "archived"}], v2_row, TODAY) is False
+
+    # approve 에 dept_owner 누락 / 빈 문자열 / 잘못된 requested_by 는 거부
+    for bad in (
+        {k: v for k, v in base_payload.items() if k != "dept_owner"},
+        base_payload | {"dept_owner": "   "},
+        base_payload | {"requested_by": "not-uuid"},
+    ):
+        with pytest.raises(ValueError):
+            RestoreRequest.parse(_restore_job(bad))
+
+    # 기존 rollback payload(dept_owner 없음) 하위 호환 유지
+    legacy_rb = {
+        "kind": "rollback",
+        "doc_id": "IT-FIN-001",
+        "version_id": str(V1),
+        "current_version_id": str(V2),
+        "current_effective_to": None,
+        "security_level": "C",
+        "allowed_depts": ["ALL_EMP"],
+        "is_discoverable": False,
+    }
+    parsed_rb = RestoreRequest.parse(_restore_job(legacy_rb, target=V1))
+    assert parsed_rb.dept_owner is None and parsed_rb.requested_by is None
+
+
+def test_worker_approve_header_validates_required_metadata():
+    valid = (
+        "---\n"
+        "doc_id: IT-FIN-001\n"
+        "title: 지출결의서 기준\n"
+        "doc_type: official_policy\n"
+        "source_tier: 1\n"
+        "knowledge_pack: it_service\n"
+        "classification_method: auto_dict_rule\n"
+        "step_prev: []\n"
+        "step_next: [IT-FIN-002]\n"
+        "required_form_id: FORM-001\n"
+        "---\n# 본문\n"
+    )
+    head = Worker._approve_header(valid, "IT-FIN-001")
+    assert head["classification_method"] == "auto_dict_rule"
+
+    bad_headers = [
+        "# 머리말 없음",
+        valid.replace("doc_id: IT-FIN-001", "doc_id: OTHER-001"),
+        valid.replace("title: 지출결의서 기준", "title: ''"),
+        valid.replace("doc_type: official_policy", "doc_type: unknown"),
+        valid.replace("source_tier: 1", "source_tier: true"),
+        valid.replace("source_tier: 1", "source_tier: 3"),
+        valid.replace("knowledge_pack: it_service", "knowledge_pack: invalid"),
+        valid.replace("classification_method: auto_dict_rule", "classification_method: llm_magic"),
+        valid.replace("step_next: [IT-FIN-002]", "step_next: IT-FIN-002"),
+        valid.replace("required_form_id: FORM-001", "required_form_id: 123"),
+    ]
+    for raw in bad_headers:
+        with pytest.raises(JobError) as exc:
+            Worker._approve_header(raw, "IT-FIN-001")
+        assert exc.value.code == "DATA:HEADER_INVALID"
