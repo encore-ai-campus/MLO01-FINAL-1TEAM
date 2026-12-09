@@ -6,6 +6,7 @@
 값 자리 이름은 SQL 안의 글자(JSON 키 등)와 겹치지 않게 짓습니다(`render` 는 따옴표 안도 바꿈).
 """
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
 
@@ -15,7 +16,8 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, hidden_predicate, predicate, render,
                                           visible_predicate)
-from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
+from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.ports import Embedder, GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config
 from rag_shared.current_version import current_predicate
@@ -364,3 +366,27 @@ class DocumentStore:
         # ponytail: split_header(머리말 읽기)가 documents.service 에 있어 순환 import 를 피하려고 안에서 import
         from rag_api.documents.service import stale_docs as _stale_docs
         return await _stale_docs(self.pool, predicate(access_filter(ctx, packs, today)), ids, today, cfg)
+
+
+@dataclass(frozen=True)
+class PgSearchBundle:
+    """PG 검색 어댑터·원본 저장소·엔진 조립 결과."""
+    keyword: PgKeywordIndex
+    vector: PgVectorIndex
+    laws: PgLawIndex
+    graph: PgGraphStore
+    store: DocumentStore
+    archive: PgArchiveSearch
+    engine: KnowledgeEngine
+
+
+def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
+    """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
+    keyword = PgKeywordIndex(pool)
+    vector = PgVectorIndex(pool)
+    laws = PgLawIndex(pool)
+    graph = PgGraphStore(pool)
+    store = DocumentStore(pool)
+    archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
+    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
+    return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)

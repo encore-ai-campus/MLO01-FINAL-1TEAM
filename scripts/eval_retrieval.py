@@ -31,6 +31,7 @@ import yaml
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -155,15 +156,17 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
                       today: date | None = None) -> tuple[asyncpg.Pool, KnowledgeEngine]:
     """개발 DB 풀, 온톨로지 사전·검색 통계 적재, 임베딩 예열, KnowledgeEngine. eval_qa 도 씀."""
     pool = await asyncpg.create_pool(cfg.database_url)
+    need_warmup = embedder is None and warmup
+    if embedder is None:
+        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+    search = build_pg_search(pool, embedder, cfg)
     async with pool.acquire() as conn:
         await ontology.reload_if_changed(conn)
-        await term_stats.refresh(conn, today=today)
-    if embedder is None:
-        if warmup:
-            # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
-            OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
-        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-    return pool, KnowledgeEngine(pool, embedder, cfg)
+    await term_stats.refresh(search.keyword, today=today)
+    if need_warmup:
+        # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
+        OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
+    return pool, search.engine
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
