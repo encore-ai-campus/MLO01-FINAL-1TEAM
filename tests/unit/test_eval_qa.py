@@ -1,12 +1,14 @@
 """AI 답변 평가 스크립트의 판정·집계(qa 계획 4.3 3단계). DB·LLM 없이 작업 파일 줄 모양으로."""
 import asyncio
 import inspect as pyinspect
+import json
 from types import SimpleNamespace as NS
 
 import pytest
 import yaml
+import eval_retrieval
 from eval_qa import REPO, ask, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import load_meta, visible
+from eval_retrieval import CachedEmbedder, load_meta, visible
 
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
@@ -137,7 +139,10 @@ def test_inspect_records_hidden_cited_and_notice_docs():
 
 
 def test_work_file_must_be_outside_repo(tmp_path):
+    assert eval_retrieval.outside_repo is outside_repo
     assert outside_repo(tmp_path / "w.jsonl") == tmp_path / "w.jsonl"
+    with pytest.raises(SystemExit, match="저장소 안"):
+        outside_repo(REPO)
     with pytest.raises(SystemExit, match="저장소 안"):
         outside_repo(REPO / "eval" / "results" / "w.jsonl")
     swapped = REPO.parent / REPO.name.swapcase()  # 대소문자만 바꾼 저장소 경로(macOS 기본 디스크는 같은 디렉터리)
@@ -145,6 +150,45 @@ def test_work_file_must_be_outside_repo(tmp_path):
         pytest.skip("대소문자를 가리는 디스크")
     with pytest.raises(SystemExit, match="저장소 안"):
         outside_repo(swapped / "eval" / "w.jsonl")
+
+
+def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
+    """P2-1: 캐시 읽기 모드에서 없는 문항 ID 는 엔진 폴백으로 넘어가지 않고 즉시 SystemExit 로 멈춤."""
+    cache_file = tmp_path / "embed-cache.json"
+    cache_file.write_text(json.dumps({"model": "test-model", "vectors": {"Q1": [1.0, 0.0]}}), encoding="utf-8")
+    cached = CachedEmbedder(cache_file, "test-model", None)
+    assert cached.readonly
+    cached.require_cases(["Q1"])
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        cached.require_cases(["Q1", "Q-MISS"])
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        cached.set_case("Q-MISS", "없는 질문")
+
+    # 엔진 _embed 의 except Exception 이 RuntimeError 를 삼켜도 check_error 가 즉시 중단으로 되살림
+    cached.set_case("Q1", "원래 질문")
+    with pytest.raises(RuntimeError):
+        cached.embed_query("다른 질문")
+    with pytest.raises(SystemExit, match="예상하지 않은 질의 임베딩 호출"):
+        cached.check_error()
+
+    # eval_retrieval.main 은 DB 를 열기 전에 누락 문항을 잡아 바로 멈춤
+    (tmp_path / "documents.yaml").write_text(yaml.safe_dump([]), encoding="utf-8")
+    golden = tmp_path / "golden.yaml"
+    golden.write_text(yaml.safe_dump({"cases": [{"id": "Q1", "query": "a"}, {"id": "Q-MISS", "query": "b"}]}), encoding="utf-8")
+    opened = []
+
+    async def fail_open(*args, **kwargs):
+        opened.append(args)
+        raise AssertionError("DB should not open on cache miss")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
+    monkeypatch.setenv("EMBED_MODEL", "test-model")
+    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
+    monkeypatch.setattr(eval_retrieval, "open_engine", fail_open)
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
+    assert opened == []
 
 
 def test_code_hash_covers_app_and_eval_scripts():

@@ -22,6 +22,7 @@ import os
 import statistics
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -44,23 +45,25 @@ NOW = datetime(2026, 11, 21)
 
 
 def outside_repo(path: Path) -> Path:
+    """민감한 진단·캐시·스냅샷 파일은 저장소 밖에만. 같은 디렉터리인지는 samefile(대소문자를 가리지 않는 디스크에서도)."""
     resolved = path.resolve()
-    if resolved.is_relative_to(REPO):
-        raise SystemExit(f"캐시·스냅샷 파일은 저장소 안({REPO})에 둘 수 없습니다: {resolved}")
-    return resolved
+    if any(p.exists() and p.samefile(REPO) for p in (resolved, *resolved.parents)):
+        raise SystemExit(f"파일 {path} 이 저장소 안입니다. 민감한 자료이므로 저장소 밖 경로를 주세요")
+    return path
 
 
 class CachedEmbedder:
     """문항 ID 만 키로 쓰는 질의 임베딩 캐시(질의 원문 미저장). 읽기 모드에서 미스면 바로 멈춥니다."""
 
     def __init__(self, path: Path, model: str, live: OpenAIEmbeddingClient | None):
-        self.path = outside_repo(path)
+        self.path = outside_repo(path).resolve()
         self.model = model
         self._live = live
         self._readonly = self.path.exists()
         self._vectors: dict[str, list[float]] = {}
         self._current_id: str | None = None
         self._current_text: str | None = None
+        self._fatal: BaseException | None = None
         if self._readonly:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if data.get("model") != model:
@@ -71,17 +74,37 @@ class CachedEmbedder:
     def readonly(self) -> bool:
         return self._readonly
 
+    def require_cases(self, case_ids: Iterable[str]) -> None:
+        """읽기 모드에서 문항을 돌기 전에 모든 문항 ID 가 캐시에 있는지 확인해 없으면 즉시 멈춥니다."""
+        if not self._readonly:
+            return
+        missing = sorted({cid for cid in case_ids if cid not in self._vectors})
+        if missing:
+            raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {', '.join(missing)}")
+
     def set_case(self, case_id: str, query_text: str) -> None:
+        if self._readonly and case_id not in self._vectors:
+            raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {case_id}")
         self._current_id = case_id
         self._current_text = query_text
+        self._fatal = None
+
+    def check_error(self) -> None:
+        """엔진 `_embed` 가 삼킨 캐시 오류(예상 외 호출 등)를 `retrieve` 직후 즉시 중단으로 되살립니다."""
+        if self._fatal is not None:
+            raise SystemExit(str(self._fatal))
 
     def embed_query(self, text: str) -> list[float]:
         if self._current_id is None or text != self._current_text:
-            raise RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={self._current_id})")
+            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={self._current_id})")
+            self._fatal = err
+            raise err
         if self._current_id in self._vectors:
             return self._vectors[self._current_id]
         if self._readonly or self._live is None:
-            raise RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {self._current_id}")
+            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {self._current_id}")
+            self._fatal = err
+            raise err
         vec = [float(x) for x in self._live.embed_query(text)]
         self._vectors[self._current_id] = vec
         return vec
@@ -186,16 +209,17 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
     if snapshot is not None:
-        snapshot = outside_repo(snapshot)
+        snapshot = outside_repo(snapshot).resolve()
 
     cached: CachedEmbedder | None = None
     embedder = None
     warmup = True
     if embed_cache is not None:
-        cache_path = outside_repo(embed_cache)
+        cache_path = outside_repo(embed_cache).resolve()
         if cache_path.exists():
             warmup = False
             cached = CachedEmbedder(cache_path, cfg.embed_model, None)
+            cached.require_cases(c["id"] for c in cases)
         else:
             OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
             live = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
@@ -220,6 +244,8 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
                 res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
+                if cached is not None:
+                    cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
                 if snapshot is not None:
                     snap_row[strategy] = _snapshot_strategy(res, tokens, stats, cfg)
@@ -243,6 +269,8 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             if snapshot is not None:
                 law_res = await engine.retrieve(
                     RetrievalQuery(case["query"], strategy="hybrid", with_laws=True), ctx, today=today)
+                if cached is not None:
+                    cached.check_error()
                 snap_row["related_laws"] = [
                     {
                         "doc_code": law.doc_code,
@@ -278,6 +306,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                         cached.set_case(case["id"], case["query"])
                         t = time.perf_counter()
                         await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), actor(case), today=today)
+                        cached.check_error()
                         samples.append((time.perf_counter() - t) * 1000)
                 samples.sort()
                 bench_summary[strategy] = {
