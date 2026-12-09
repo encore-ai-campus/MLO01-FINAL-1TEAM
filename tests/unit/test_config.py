@@ -214,7 +214,8 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
 
         app.dependency_overrides[get_auth_context] = auth
         routes.enforce = AsyncMock()
-        routes.archive.search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        archive_search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        app.state.archive = type("Archive", (), {"search": archive_search})()
         props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
         assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
         assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
@@ -239,10 +240,10 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                     assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
                     assert result.json()["error"]["trace_id"].startswith("arch-")
                     routes.enforce.assert_not_awaited()
-                    routes.archive.search.assert_not_awaited()
+                    archive_search.assert_not_awaited()
                 else:
                     assert result.status_code == 200
-                    assert routes.archive.search.await_args.args[1].limit == 20
+                    assert archive_search.await_args.args[0].limit == 20
                     too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
                     assert too_many.status_code == 422
                 routes.enforce.reset_mock()
@@ -256,7 +257,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                     assert routes.enforce.await_args.args[2] == "feedback"
                     routes.feedback.submit.assert_awaited_once()
                     routes.enforce.assert_awaited_once()
-                    routes.archive.search.assert_awaited_once()
+                    archive_search.assert_awaited_once()
                 listed = await client.get("/admin/v1/feedback")
                 if unavailable:
                     assert listed.status_code == 503

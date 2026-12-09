@@ -298,7 +298,7 @@ def test_app_does_not_start_with_another_tokenizer_file(startup):
 
 def test_app_starts_with_defaults(startup):
     app = startup()
-    assert app.state.engine is not None and app.state.active_pack == "it_service"
+    assert app.state.engine is not None and app.state.archive is not None and app.state.active_pack == "it_service"
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
     assert app.state.rules.cooperation_request.startswith("본 문서는 {dept_name}")  # 패키지 안 rules.yaml
@@ -396,19 +396,15 @@ def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
 
 def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     calls = []
+    keyword_index = object()
 
-    async def refresh(conn):
-        calls.append(conn)
+    async def refresh(index):
+        calls.append(index)
         if len(calls) == 1:
             raise OSError("DB 없음")
 
-    class Pool:
-        @asynccontextmanager
-        async def acquire(self):
-            yield None
-
     async def go():
-        task = asyncio.create_task(main._refresh_term_stats(Pool(), 0.01))
+        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01))
         while len(calls) < 2:  # 한 번 실패해도 다음 주기에 다시(못 하면 wait_for 시간 초과)
             await asyncio.sleep(0.005)
         task.cancel()
@@ -416,6 +412,7 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     monkeypatch.setattr(main.term_stats, "refresh", refresh)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         asyncio.run(asyncio.wait_for(go(), 2))
+    assert calls[:2] == [keyword_index, keyword_index]
     first = caplog.records[0]
     assert (first.getMessage(), first.event, first.code) == ("검색 통계 갱신 실패, 다음 주기에 다시: OSError", "term_stats.refresh_failed", "OSError")
     assert "DB 없음" not in first.getMessage()  # 예외 글은 로그에 없음

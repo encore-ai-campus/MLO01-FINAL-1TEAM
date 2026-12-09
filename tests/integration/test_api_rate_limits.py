@@ -27,7 +27,7 @@ from rag_api.contracts.common import Status
 from rag_api.contracts.qa import InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
 from rag_api.qa import service as qa_service
-from rag_api.search import service as search_service
+from rag_api.search import archive as archive_search, service as search_service
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
@@ -816,8 +816,8 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     fake_s3 = Mock()
     fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
     monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
-    search = AsyncMock(wraps=routes.archive.search)
-    monkeypatch.setattr(routes.archive, "search", search)
+    search = AsyncMock(wraps=archive_search.search)
+    monkeypatch.setattr(archive_search, "search", search)
     fetchval = asyncpg.pool.PoolConnectionProxy.fetchval
 
     async def fixed_time(conn, sql, *args, **kwargs):
