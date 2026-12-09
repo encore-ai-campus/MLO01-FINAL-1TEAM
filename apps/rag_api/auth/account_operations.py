@@ -5,10 +5,13 @@ from typing import Literal
 from uuid import UUID
 
 import asyncpg
+import bcrypt
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
-from rag_api.auth.routes import current_account, same_origin
+from rag_api.auth.login import digest, throttled
+from rag_api.auth.routes import can_approve_applications, current_account, same_origin
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
@@ -37,11 +40,11 @@ async def payload(request, model):
         raise ApiError(400, "INVALID_INPUT", "입력 항목을 확인해 주세요.") from None
 
 
-async def staff(request, role):
+async def staff(request, *roles, approval=False):
     account = await current_account(request)
     if not account:
         raise unauthenticated()
-    if account["role"] != role:
+    if account["role"] not in roles or (approval and not can_approve_applications(account)):
         raise ApiError(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
     return account["user_id"]
 
@@ -72,23 +75,22 @@ async def register(request: Request, response: Response):
     if not data.name.strip() or "\x00" in data.name:
         raise ApiError(400, "INVALID_INPUT", "이름을 확인해 주세요.")
     require_account_writes(request)
-    secret = token_urlsafe(24)
-    result = await execute(request, "SELECT upmutok_accounts.register($1,$2,$3,$4,$5)",
-                           actor, data.identifier, data.name, secret, request.client.host)
+    result = await execute(request, "SELECT upmutok_accounts.register($1,$2,$3,$4)",
+                           actor, data.identifier, data.name, request.client.host)
     response.headers["Cache-Control"] = "no-store"
-    return {**result, "initial_password": secret}
+    return result
 
 
 @router.get("")
 async def pending(request: Request, response: Response):
-    actor = await staff(request, "admin")
+    actor = await staff(request, "admin", "dept_manager", approval=True)
     response.headers["Cache-Control"] = "no-store"
     return {"applications": await execute(request, "SELECT upmutok_accounts.pending($1)", actor)}
 
 
 @router.post("/{user_id}/approve")
 async def approve(user_id: UUID, request: Request, response: Response):
-    actor = await staff(request, "admin")
+    actor = await staff(request, "admin", "dept_manager", approval=True)
     data = await payload(request, Approval)
     if "\x00" in data.dept_code:
         raise ApiError(400, "INVALID_INPUT", "부서를 확인해 주세요.")
@@ -99,3 +101,87 @@ async def approve(user_id: UUID, request: Request, response: Response):
         raise ApiError(409, "APPROVAL_NOT_AVAILABLE", "대기 계정과 활성 부서를 다시 확인해 주세요.")
     response.headers["Cache-Control"] = "no-store"
     return result
+
+class SetupToken(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class SetupPassword(SetupToken):
+    password: str = Field(max_length=72)
+    confirmation: str = Field(max_length=72)
+
+
+@router.get("/password-setup")
+async def setup_links(request: Request, response: Response):
+    actor = await staff(request, "dept_manager", "admin")
+    response.headers["Cache-Control"] = "no-store"
+    return {"accounts": await execute(request, "SELECT upmutok_accounts.setup_list($1)", actor)}
+
+
+async def issue(request, response, user_id, *, reissue):
+    actor = await staff(request, "dept_manager", "admin")
+    same_origin(request)
+    require_account_writes(request)
+    token = token_urlsafe(32)
+    result = await execute(request, "SELECT upmutok_accounts.setup_issue($1,$2,$3,$4)",
+                           actor, user_id, digest(token), reissue)
+    if result["status"] == "throttled":
+        raise throttled(60)
+    if result["status"] != "issued":
+        raise ApiError(409, "LINK_STATE_CHANGED", "발급 상태가 바뀌었습니다. 목록을 다시 확인해 주세요.")
+    response.headers["Cache-Control"] = "no-store"
+    return {**result, "token": token}
+
+
+@router.post("/{user_id}/password-setup", status_code=201)
+async def issue_link(user_id: UUID, request: Request, response: Response):
+    return await issue(request, response, user_id, reissue=False)
+
+
+@router.post("/{user_id}/password-setup/reissue", status_code=201)
+async def reissue_link(user_id: UUID, request: Request, response: Response):
+    return await issue(request, response, user_id, reissue=True)
+
+
+async def limit_setup_requests(request):
+    same_origin(request)
+    require_account_writes(request)
+    allowed = await request.app.state.account_pool.fetchval(
+        "SELECT upmutok_accounts.setup_limit($1::text::inet)", request.client.host,
+    )
+    if not allowed:
+        raise throttled(60)
+
+
+async def token_result(request, token, password_hash=None):
+    return await execute(request, "SELECT upmutok_accounts.setup_token($1,$2)", digest(token), password_hash)
+
+
+@router.post("/password-setup/verify")
+async def verify_link(request: Request, response: Response):
+    await limit_setup_requests(request)
+    data = await payload(request, SetupToken)
+    result = await token_result(request, data.token)
+    response.headers["Cache-Control"] = "no-store"
+    if result["status"] == "valid":
+        result["min_length"] = request.app.state.setup_password_min_length
+    return result
+
+
+@router.post("/password-setup/complete")
+async def complete_setup(request: Request, response: Response):
+    await limit_setup_requests(request)
+    data = await payload(request, SetupPassword)
+    response.headers["Cache-Control"] = "no-store"
+    result = await token_result(request, data.token)
+    if result["status"] != "valid":
+        return result
+    if data.password != data.confirmation:
+        raise ApiError(400, "PASSWORD_MISMATCH", "두 비밀번호가 일치하지 않습니다.")
+    encoded = data.password.encode("utf-8")
+    if (len(data.password) < request.app.state.setup_password_min_length or len(encoded) > 72
+            or "\x00" in data.password or not data.password.strip()):
+        raise ApiError(400, "PASSWORD_POLICY", "비밀번호 조건을 확인해 주세요.")
+    verifier = await run_in_threadpool(bcrypt.hashpw, encoded, bcrypt.gensalt(rounds=12, prefix=b"2a"))
+    return await token_result(request, data.token, verifier.decode("ascii"))

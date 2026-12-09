@@ -23,6 +23,7 @@
           <img class="login-mascot" src="{{ request.url_for('ui-static', path='images/cozy_1.png') }}" width="1536" height="1024" alt="">
         </div>
       </header>
+      {% if setup_complete %}<p role="status">비밀번호 설정이 완료되었습니다. 새 비밀번호로 로그인해 주세요.</p>{% endif %}
       <form class="form" id="credentials" method="post" autocomplete="on">
         <div class="login-field">
           <label for="identifier">아이디</label>

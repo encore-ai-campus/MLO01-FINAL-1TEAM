@@ -116,6 +116,7 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
 
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
     monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", "12")
     ops_client = create_app()
     assert ops_client.state.account_database_url != ops_client.state.login_database_url
 
@@ -145,7 +146,7 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
         assert rejected.status_code == 403
         result = request(ops_client, "POST", url, json=payload, headers={"Origin": ORIGIN, **cookie})
         assert result.status_code == expected
-        assert ("initial_password" in result.json()) == (expected == 201)
+        assert "initial_password" not in result.json()
         assert result.headers["Cache-Control"] == "no-store"
         assert "Set-Cookie" not in result.headers
     assert execute.await_count == 2
@@ -160,6 +161,7 @@ def test_account_writes_use_existing_role_and_csrf_policy(app, monkeypatch):
 def test_session_reports_account_management_settings(app, monkeypatch, account_database, writable):
     monkeypatch.delenv("AUTH_ACCOUNT_DATABASE_URL", raising=False)
     monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", str(writable).lower())
+    monkeypatch.setenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", "12")
     if account_database:
         monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
     configured = create_app()
@@ -184,3 +186,77 @@ def test_account_operations_cannot_use_login_role(app, monkeypatch):
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_auth@localhost/auth")
     with pytest.raises(RuntimeError, match="dedicated login"):
         create_app()
+
+
+def test_account_writes_require_approved_password_length(app, monkeypatch):
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    monkeypatch.delenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", raising=False)
+    with pytest.raises(RuntimeError, match="AUTH_SETUP_PASSWORD_MIN_LENGTH"):
+        create_app()
+
+
+def test_setup_error_and_bcrypt_boundaries(app, monkeypatch):
+    from unittest.mock import AsyncMock
+    import bcrypt
+    from rag_api.auth import account_operations
+
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", "12")
+    ops = create_app()
+    monkeypatch.setattr(account_operations, "limit_setup_requests", AsyncMock())
+    token_result = AsyncMock(return_value={"status": "valid", "login_id": "setup-fixture"})
+    monkeypatch.setattr(account_operations, "token_result", token_result)
+    token = "T" * 43
+    path = "/api/v1/auth/applications/password-setup"
+    headers = {"Origin": ORIGIN}
+
+    checked = request(ops, "POST", path + "/verify", json={"token": token}, headers=headers)
+    assert checked.json()["min_length"] == 12
+    for password, confirmation, error in [
+        ("one password!", "different password!", "PASSWORD_MISMATCH"),
+        ("short", "short", "PASSWORD_POLICY"),
+        ("한" * 25, "한" * 25, "PASSWORD_POLICY"),
+    ]:
+        result = request(ops, "POST", path + "/complete", headers=headers,
+                         json={"token": token, "password": password, "confirmation": confirmation})
+        assert result.json()["error"]["code"] == error
+        assert password not in result.text
+
+    password = "가나다 & abc!def"
+    token_result.side_effect = [{"status": "valid"}, {"status": "completed"}]
+    result = request(ops, "POST", path + "/complete", headers=headers,
+                     json={"token": token, "password": password, "confirmation": password})
+    assert result.json() == {"status": "completed"}
+    verifier = token_result.await_args.args[-1]
+    assert verifier.startswith("$2a$12$") and bcrypt.checkpw(password.encode(), verifier.encode())
+
+
+def test_hr_primary_department_gates_approval(app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from rag_api.auth import account_operations
+
+    monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_account_ops@localhost/auth")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SETUP_PASSWORD_MIN_LENGTH", "12")
+    configured = create_app()
+
+    class Session:
+        async def session(self, token):
+            return {"user_id": UUID(int=1), "role": "dept_manager",
+                    "dept_code": "HR" if token == "primary" else "IT", "extra_depts": ["HR"]}
+
+    configured.state.login_service = Session()
+    sql = AsyncMock(side_effect=[[], {"status": "password_setup_pending"}])
+    monkeypatch.setattr(account_operations, "execute", sql)
+    path = "/api/v1/auth/applications"
+    approval = f"{path}/{UUID(int=2)}/approve"
+    form = {"dept_code": "HR", "role": "new_hire"}
+    for token, allowed in (("secondary", False), ("primary", True)):
+        headers = {"Origin": ORIGIN, "Cookie": f"{COOKIE}={token}"}
+        assert request(configured, "GET", "/api/v1/auth/me", headers=headers).json()["can_approve_applications"] is allowed
+        assert request(configured, "GET", path, headers=headers).status_code == (200 if allowed else 403)
+        assert request(configured, "POST", approval, headers=headers, json=form).status_code == (200 if allowed else 403)
+    assert sql.await_count == 2

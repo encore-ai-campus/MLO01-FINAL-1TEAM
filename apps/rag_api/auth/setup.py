@@ -32,6 +32,15 @@ def install(app: FastAPI) -> None:
         raise RuntimeError("AUTH_ACCOUNT_WRITES_ENABLED must be true or false")
     if account_writes == "true" and (mode != "local" or not account_url):
         raise RuntimeError("AUTH_ACCOUNT_WRITES_ENABLED requires LOCAL and AUTH_ACCOUNT_DATABASE_URL")
+    setup_min_length = 0
+    if account_writes == "true":
+        try:
+            setup_min_length = int(os.environ["AUTH_SETUP_PASSWORD_MIN_LENGTH"])
+            if not 1 <= setup_min_length <= 72:
+                raise ValueError
+        except (KeyError, ValueError):
+            raise RuntimeError("Set the approved AUTH_SETUP_PASSWORD_MIN_LENGTH (1–72)") from None
+
     settings = ("AUTH_PUBLIC_ORIGIN", "AUTH_HMAC_KEY", "AUTH_DATABASE_URL", "AUTH_ACCOUNT_DATABASE_URL")
     if mode in (None, "disabled"):
         if any(os.environ.get(name) for name in settings):
@@ -71,6 +80,7 @@ def install(app: FastAPI) -> None:
             raise RuntimeError("AUTH_ACCOUNT_DATABASE_URL must use the dedicated login on the LOCAL database")
         app.state.account_database_url = account_url
         app.state.account_writes_enabled = account_writes == "true"
+        app.state.setup_password_min_length = setup_min_length
         app.include_router(account_operations.router)
 
 
@@ -89,7 +99,15 @@ async def lifespan(app: FastAPI):
         app.state.login_service = LoginService(pool, app.state.login_hmac_key)
         account_url = getattr(app.state, "account_database_url", None)
         if account_url:
-            app.state.account_pool = await stack.enter_async_context(asyncpg.create_pool(
+            account_pool = await stack.enter_async_context(asyncpg.create_pool(
                 account_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
             ))
+            if app.state.account_writes_enabled and not await account_pool.fetchval("""
+                SELECT to_regprocedure('upmutok_accounts.register(uuid,text,text,text)') IS NOT NULL
+                   AND to_regprocedure('upmutok_accounts.setup_token(bytea,text)') IS NOT NULL
+                   AND to_regprocedure('upmutok_accounts.setup_limit(inet)') IS NOT NULL
+                   AND to_regprocedure('upmutok_accounts.approval_actor_role(uuid)') IS NOT NULL
+            """):
+                raise RuntimeError("Apply the reviewed LOCAL account operations DB migrations before enabling account writes")
+            app.state.account_pool = account_pool
         yield

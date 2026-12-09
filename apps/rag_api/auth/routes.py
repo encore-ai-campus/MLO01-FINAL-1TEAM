@@ -85,6 +85,12 @@ async def application_status(request: Request, response: Response):
     return result
 
 
+def can_approve_applications(account):
+    return account["role"] == "admin" or (
+        account["role"] == "dept_manager" and account.get("dept_code") == "HR"
+    )
+
+
 @router.get("/api/v1/auth/me")
 async def me(request: Request, response: Response):
     account = await current_account(request)
@@ -94,7 +100,8 @@ async def me(request: Request, response: Response):
     state = request.app.state
     available = hasattr(state, "account_database_url")
     return {**dict(account), "account_management_available": available,
-            "account_writes_enabled": available and state.account_writes_enabled}
+            "account_writes_enabled": available and state.account_writes_enabled,
+            "can_approve_applications": available and can_approve_applications(account)}
 
 
 @router.post("/api/v1/auth/logout", status_code=204)
