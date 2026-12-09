@@ -36,6 +36,9 @@ BEGIN
     UPDATE public.department
     SET ojt_questions_json = '["계약 시험 질문"]'::jsonb
     WHERE dept_code = 'HR';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'rag_app column UPDATE on department did not match HR fixture row';
+    END IF;
 
     BEGIN
         UPDATE public.department SET default_name = '변경불가' WHERE dept_code = 'HR';
@@ -47,6 +50,9 @@ BEGIN
     SET setting_value = '{"active_pack": "ecommerce", "active_packs": ["base", "ecommerce"]}'::jsonb,
         version = version + 1
     WHERE setting_key = 'active_packs';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'rag_app UPDATE on system_setting did not match active_packs seed row';
+    END IF;
 
     BEGIN
         DELETE FROM public.system_setting WHERE setting_key = 'active_packs';

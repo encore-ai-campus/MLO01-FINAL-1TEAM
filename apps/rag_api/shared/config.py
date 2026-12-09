@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
 from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
-from rag_shared.internal_http import https_origin
+from rag_shared.internal_http import https_origin, normalize_internal_token
 
 
 @dataclass(frozen=True)
@@ -167,7 +167,7 @@ class Config:
         vals = (
             self.app_pipe_sync_origin.strip(),
             self.app_pipe_sync_ca_file.strip(),
-            self.app_pipe_sync_token.strip(),
+            normalize_internal_token(self.app_pipe_sync_token, "APP_PIPE_SYNC_TOKEN"),
         )
         if any(vals) and not all(vals):
             raise ValueError("Set APP_PIPE_SYNC_ORIGIN, APP_PIPE_SYNC_CA_FILE and APP_PIPE_SYNC_TOKEN together")

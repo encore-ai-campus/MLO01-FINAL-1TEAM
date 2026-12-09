@@ -24,7 +24,7 @@ class AuthContext(BaseModel):
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
     role: Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"] | None = None
-    active_pack: str                     # pack_config.json 에서 읽음 (2차 D3)
+    active_pack: str                     # system_setting('active_packs') 스냅샷에서 읽음
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
 
 

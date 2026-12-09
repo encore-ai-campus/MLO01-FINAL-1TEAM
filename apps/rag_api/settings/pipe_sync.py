@@ -10,14 +10,17 @@ from typing import Literal
 import httpx
 
 from rag_api.shared.config import Config
-from rag_shared.internal_http import internal_https_client
+from rag_shared.internal_http import (
+    SETTINGS_SYNC_PATH,
+    SETTINGS_SYNC_TOKEN_HEADER,
+    internal_https_client,
+    normalize_internal_token,
+)
 
 log = logging.getLogger(__name__)
 
 SyncOp = Literal["reload", "probe"]
 PipeSyncState = Literal["synced", "stale", "unreachable"]
-SYNC_PATH = "/internal/v1/settings/sync"
-SYNC_TOKEN_HEADER = "X-Internal-Sync-Token"
 
 
 class PipeSyncClient:
@@ -32,7 +35,7 @@ class PipeSyncClient:
         owns_client: bool = False,
     ) -> None:
         self._client = client
-        self._token = token
+        self._token = normalize_internal_token(token, "APP_PIPE_SYNC_TOKEN")
         self._timeout_s = timeout_s
         self._owns_client = owns_client
 
@@ -42,19 +45,20 @@ class PipeSyncClient:
             return None
         client = internal_https_client(
             cfg.app_pipe_sync_origin,
-            cfg.app_pipe_sync_ca_file,
+            cfg.app_pipe_sync_ca_file.strip(),
             setting="APP_PIPE_SYNC_ORIGIN",
             timeout=cfg.pipe_sync_timeout_s,
         )
-        return cls(client, token=cfg.app_pipe_sync_token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
+        token = normalize_internal_token(cfg.app_pipe_sync_token, "APP_PIPE_SYNC_TOKEN")
+        return cls(client, token=token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
 
     async def sync(self, op: SyncOp, target_version: int) -> PipeSyncState:
         try:
             async with asyncio.timeout(self._timeout_s):
                 response = await self._client.post(
-                    SYNC_PATH,
+                    SETTINGS_SYNC_PATH,
                     json={"op": op},
-                    headers={SYNC_TOKEN_HEADER: self._token},
+                    headers={SETTINGS_SYNC_TOKEN_HEADER: self._token},
                     timeout=self._timeout_s,
                 )
         except Exception as e:

@@ -12,12 +12,10 @@ from pydantic import BaseModel, ConfigDict
 
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_shared.errors import ApiError, CheckFailed
+from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER, normalize_internal_token
 
 log = logging.getLogger(__name__)
 router = APIRouter()
-
-SYNC_PATH = "/internal/v1/settings/sync"
-SYNC_TOKEN_HEADER = "X-Internal-Sync-Token"
 
 
 class SyncRequest(BaseModel):
@@ -27,16 +25,19 @@ class SyncRequest(BaseModel):
 
 async def _require_sync_token(request: Request) -> None:
     cfg = getattr(request.app.state, "cfg", None)
-    expected = getattr(cfg, "pipe_settings_sync_token", "") if cfg is not None else ""
+    expected = normalize_internal_token(
+        getattr(cfg, "pipe_settings_sync_token", "") or "",
+        "PIPE_SETTINGS_SYNC_TOKEN",
+    )
     if not expected:
         raise ApiError(404, "NOT_FOUND", "요청한 경로를 찾을 수 없습니다.")
-    presented = request.headers.get(SYNC_TOKEN_HEADER, "")
+    presented = request.headers.get(SETTINGS_SYNC_TOKEN_HEADER, "")
     if not presented or not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
         log.warning("PIPE 내부 설정 동기화 토큰 검증 실패", extra={"event": "settings.sync_auth_failed"})
         raise ApiError(401, "UNAUTHENTICATED", "내부 설정 동기화 인증이 필요합니다.")
 
 
-@router.post(SYNC_PATH, include_in_schema=False, dependencies=[Depends(_require_sync_token)])
+@router.post(SETTINGS_SYNC_PATH, include_in_schema=False, dependencies=[Depends(_require_sync_token)])
 async def sync_settings(
     request: Request,
     response: Response,

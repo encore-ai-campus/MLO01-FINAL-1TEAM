@@ -25,15 +25,17 @@ from asgi_client import post, request
 
 from rag_api.auth.context import AuthContext
 from rag_api.main import create_app as create_api_app
-from rag_api.settings import departments, ojt
+from rag_api.settings import departments, ojt, pipe_sync as pipe_sync_mod
 from rag_api.settings.packs import evaluate_pack_gate
 from rag_api.settings.pipe_sync import PipeSyncClient, sync_pipe
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_api.shared.config import Config as ApiConfig
+from rag_pipeline import internal_sync as internal_sync_mod
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.main import create_app as create_pipe_app
 from rag_pipeline.settings_snapshot import PipeSettingsSnapshot
 from rag_shared.errors import ApiError
+from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER, normalize_internal_token
 from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, read_settings
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
 
@@ -346,6 +348,91 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
         headers={"X-Internal-Sync-Token": SECRET_SYNC_TOKEN},
     )
     assert r_bad_op.status_code == 422 and r_extra.status_code == 422
+
+    # 5. 직접 생성 Config 에 공백만 든 토큰도 fail-closed 404
+    app.state.cfg = PipeConfig(database_url="postgresql://u@127.0.0.1/d", raw_bucket="raw", pipe_settings_sync_token="  \n\t ")
+    r_ws = post(app, SETTINGS_SYNC_PATH, {"op": "probe"}, headers={SETTINGS_SYNC_TOKEN_HEADER: "   "})
+    assert r_ws.status_code == 404 and r_ws.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_internal_sync_token_and_ca_normalization_symmetry_and_safe_errors(monkeypatch):
+    # 공용 경로·헤더 상수 단일 출처 확인 (P3-1)
+    assert pipe_sync_mod.SETTINGS_SYNC_PATH == internal_sync_mod.SETTINGS_SYNC_PATH == SETTINGS_SYNC_PATH
+    assert pipe_sync_mod.SETTINGS_SYNC_TOKEN_HEADER == internal_sync_mod.SETTINGS_SYNC_TOKEN_HEADER == SETTINGS_SYNC_TOKEN_HEADER
+
+    # 앞뒤 공백·개행이 포함된 동일 토큰과 CA 경로 → APP·PIPE 대칭 정규화 + 200 synced + CA .strip() 전달 (P2-1)
+    pipe_app = create_pipe_app()
+    pipe_app.state.cfg = PipeConfig(
+        database_url="postgresql://u@127.0.0.1/d",
+        raw_bucket="raw",
+        pipe_settings_sync_token=f"\n  {SECRET_SYNC_TOKEN} \n",
+    )
+    pipe_app.state.settings_snapshot = PipeSettingsSnapshot(
+        active_pack="it_service", active_packs_version=4, departments={"FIN": True}, fingerprint="fp",
+    )
+
+    api_cfg = ApiConfig(
+        database_url="postgresql://u@127.0.0.1/d",
+        app_pipe_sync_origin="https://pipe.internal:8443",
+        app_pipe_sync_ca_file="  /etc/ssl/internal-ca.pem \n ",
+        app_pipe_sync_token=f"  {SECRET_SYNC_TOKEN}\n",
+        pipe_sync_timeout_s=1.0,
+    )
+    assert api_cfg.pipe_sync_enabled() is True
+
+    captured = {}
+
+    def fake_internal_https_client(origin_value, ca_file, *, setting, timeout):
+        captured["origin"] = origin_value
+        captured["ca_file"] = ca_file
+        captured["setting"] = setting
+        captured["timeout"] = timeout
+        return httpx.AsyncClient(base_url=origin_value, transport=httpx.ASGITransport(app=pipe_app))
+
+    monkeypatch.setattr(pipe_sync_mod, "internal_https_client", fake_internal_https_client)
+
+    async def run():
+        client = PipeSyncClient.from_config(api_cfg)
+        assert client is not None
+        try:
+            assert await client.sync("probe", 4) == "synced"
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+    assert captured["ca_file"] == "/etc/ssl/internal-ca.pem"
+    assert captured["origin"] == "https://pipe.internal:8443"
+
+    # 내부 공백·개행·제어문자·비ASCII 토큰 → APP·PIPE 양쪽 ValueError 거부 + 예외 메시지에 토큰 원문 미포함
+    for bad_token in ("abc\ndef", "abc def", "abc\tdef", "tok\x00val", "비밀토큰"):
+        with pytest.raises(ValueError) as app_exc:
+            ApiConfig(
+                database_url="postgresql://u@127.0.0.1/d",
+                app_pipe_sync_origin="https://pipe.internal:8443",
+                app_pipe_sync_ca_file="/etc/ssl/internal-ca.pem",
+                app_pipe_sync_token=bad_token,
+            )
+        assert "APP_PIPE_SYNC_TOKEN" in str(app_exc.value)
+        assert bad_token not in str(app_exc.value) and "abc" not in str(app_exc.value) and "비밀" not in str(app_exc.value)
+
+        with pytest.raises(ValueError) as pipe_exc:
+            PipeConfig(database_url="postgresql://u@127.0.0.1/d", raw_bucket="raw", pipe_settings_sync_token=bad_token)
+        assert "PIPE_SETTINGS_SYNC_TOKEN" in str(pipe_exc.value)
+        assert bad_token not in str(pipe_exc.value) and "abc" not in str(pipe_exc.value) and "비밀" not in str(pipe_exc.value)
+
+        with pytest.raises(ValueError) as helper_exc:
+            normalize_internal_token(bad_token, "CUSTOM_TOKEN")
+        assert "CUSTOM_TOKEN" in str(helper_exc.value) and bad_token not in str(helper_exc.value)
+
+    # 직접 생성 PipeSyncClient 도 앞뒤 공백 정규화 · 내부 공백 거부
+    dummy_http = httpx.AsyncClient(base_url="https://pipe.internal")
+    try:
+        direct = PipeSyncClient(dummy_http, token=f" {SECRET_SYNC_TOKEN}\n")
+        assert direct._token == SECRET_SYNC_TOKEN
+        with pytest.raises(ValueError):
+            PipeSyncClient(dummy_http, token="bad token")
+    finally:
+        asyncio.run(dummy_http.aclose())
 
 
 # --- 5. OJT GET P3-1 (503 원인 체이닝 로그) · P3-2 (손상 JSONB 공용 정제) ---------------------------------------

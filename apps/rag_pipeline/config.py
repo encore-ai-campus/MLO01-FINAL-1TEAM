@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass, field
 
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
+from rag_shared.internal_http import normalize_internal_token
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class Config:
             raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
         if not 0 < self.settings_refresh_s < math.inf:
             raise ValueError(f"SETTINGS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.settings_refresh_s})")
+        normalize_internal_token(self.pipe_settings_sync_token, "PIPE_SETTINGS_SYNC_TOKEN")
 
     def pipe_auth_enabled(self) -> bool:
         """PIPE 인증 설정 셋(PIPE_AUTH_*)은 함께 채우거나 함께 비움. 접수 앱 시작만 부름(워커는 쓰지 않음)"""
@@ -73,4 +75,4 @@ class Config:
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),
-                   pipe_settings_sync_token=e("PIPE_SETTINGS_SYNC_TOKEN", "").strip())
+                   pipe_settings_sync_token=normalize_internal_token(e("PIPE_SETTINGS_SYNC_TOKEN", ""), "PIPE_SETTINGS_SYNC_TOKEN"))
