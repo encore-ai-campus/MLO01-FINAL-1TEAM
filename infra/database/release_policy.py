@@ -61,6 +61,10 @@ class ReviewedTeamdevRelease:
         if (database, sha, entries) != (TEAM_DATABASE, self.manifest.source_sha, TEAM_V23):
             raise ValueError("Release held: target, source, order or checksums differ")
 
+    def check_approval(self):
+        self.journal.check_authorization(self.manifest, "DB01", self.receipts,
+                                         observed_at=self.observed_at, now=datetime.now(timezone.utc))
+
     def reserve(self):
         if not self.journal.start(self.manifest, "DB01", self.receipts, observed_at=self.observed_at,
                                   now=datetime.now(timezone.utc)):

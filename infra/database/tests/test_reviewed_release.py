@@ -55,6 +55,8 @@ class ReviewedReleaseTests(unittest.TestCase):
         gate.verify_plan(TEAM_DATABASE, self.source, self.changes)
         self.journal.add_manifest(gate.manifest)
         self.authorization(gate)
+        gate.check_approval()
+        self.assertEqual(self.journal.state(gate.manifest, "DB01"), "PENDING")
         gate.reserve()
         self.assertEqual(self.journal.state(gate.manifest, "DB01"), "DEPLOYING")
         with self.assertRaisesRegex(ValueError, "no longer pending"):
@@ -92,6 +94,8 @@ class ReviewedReleaseTests(unittest.TestCase):
         gate = self.gate()
         self.journal.add_manifest(gate.manifest)
         with self.assertRaisesRegex(InvalidRelease, "awaiting approval"):
+            gate.check_approval()
+        with self.assertRaisesRegex(InvalidRelease, "awaiting approval"):
             gate.reserve()
         self.authorization(gate)
         with self.assertRaisesRegex(InvalidRelease, "feed is stale"):
@@ -114,6 +118,7 @@ class ReviewedReleaseTests(unittest.TestCase):
         events = []
         gate = Mock()
         gate.verify_plan.side_effect = lambda *args: events.append("plan")
+        gate.check_approval.side_effect = lambda: events.append("approval")
         gate.reserve.side_effect = lambda: events.append("reserve")
 
         def sql(*args, **kwargs):
@@ -141,8 +146,15 @@ class ReviewedReleaseTests(unittest.TestCase):
                              service_checks="/fixture/service-checks", identity=identity, reviewed_release=gate)
 
             apply()
-            self.assertEqual(events, ["plan", "preflight", "pause", "queue", "restore", "reserve", "commit"])
+            self.assertEqual(events, ["plan", "approval", "preflight", "pause", "queue", "restore", "reserve", "commit"])
+            events.clear()
             commit.reset_mock()
+            gate.check_approval.side_effect = InvalidRelease("awaiting approval")
+            with self.assertRaisesRegex(InvalidRelease, "awaiting approval"):
+                apply()
+            self.assertEqual(events, ["plan"])
+            commit.assert_not_called()
+            gate.check_approval.side_effect = None
             restore.side_effect = RuntimeError("unverified restore")
             with self.assertRaisesRegex(RuntimeError, "unverified restore"):
                 apply()

@@ -359,6 +359,7 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
             if service_checks is None or identity is None:
                 raise ValueError("Release held: enrolled target and reviewed service checks are required")
             reviewed_release.verify_plan(database, sha, changes)
+            reviewed_release.check_approval()
         elif service_checks is not None:
             from release_policy import verify_release
             verify_release(changes)
