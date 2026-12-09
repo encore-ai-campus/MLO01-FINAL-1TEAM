@@ -1,18 +1,108 @@
-"""OJT 추천 질문 조회(설정 API 구현 계획 v0.5 4절 B · 명세 v0.5 2.1)."""
+"""OJT 추천 질문 조회 · 수정(설정 API 구현 계획 v0.5 4절 B·C · 명세 v0.5 2.1~2.3)."""
+import json
+import logging
+import unicodedata
+from collections.abc import Sequence
 from typing import Literal
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.ojt import OjtQuestionsResponse
+from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.settings.departments import sanitize_questions
-from rag_api.settings.snapshot import AppSettingsSnapshot
+from rag_api.settings.snapshot import AppSettingsSnapshot, apply_app_snapshot, load_app_snapshot
 from rag_shared.errors import CheckFailed
+from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import user_profile
+
+log = logging.getLogger(__name__)
+
+_DEPT_UPDATE_SQL = """
+UPDATE department
+SET ojt_questions_json = $2::jsonb
+WHERE dept_code = $1 AND is_active
+RETURNING dept_code
+"""
+
+_PUBLIC_UPSERT_SQL = """
+INSERT INTO system_setting (setting_key, setting_value, version, updated_by)
+VALUES ('public_ojt_questions', $1::jsonb, 1, $2)
+ON CONFLICT (setting_key) DO UPDATE
+SET setting_value = EXCLUDED.setting_value,
+    version = system_setting.version + 1,
+    updated_by = EXCLUDED.updated_by
+RETURNING version
+"""
 
 
 def _actor_unavailable(reason: str) -> ApiError:
     return ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
+
+
+def _require_limit(name: str) -> int:
+    value = request_limit(name, required=False)
+    if value is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "OJT 추천 질문의 요청 한도 설정을 확인하지 못했습니다.") from CheckFailed(
+            f"api_limits.request.{name} 설정이 없음"
+        )
+    return value
+
+
+def validate_ojt_questions(
+    raw_questions: Sequence[str],
+    *,
+    min_items: int,
+    max_items: int,
+    max_chars: int,
+) -> list[str]:
+    """부서 · 공개 OJT 추천 질문 수정 공용 입력 검증(명세 v0.5 2.2 · 2.3).
+
+    순서:
+    1. NUL 문자 거부
+    2. 유니코드 NFC 정규화 및 앞뒤 공백 제거
+    3. 빈 항목 거부(422)
+    4. 질문 길이 상한 검사(422)
+    5. 순서 유지 중복 제거
+    6. 중복 제거 후 개수 범위 검사(422)
+    """
+    normalized: list[str] = []
+    for idx, item in enumerate(raw_questions):
+        if not isinstance(item, str):
+            raise ApiError(422, "VALIDATION_FAILED", f"questions.{idx}: 문자열이어야 합니다.")
+        if "\x00" in item:
+            raise ApiError(422, "VALIDATION_FAILED", f"questions.{idx}: NUL 문자는 허용되지 않습니다.")
+        cleaned = unicodedata.normalize("NFC", item).strip()
+        if not cleaned:
+            raise ApiError(422, "VALIDATION_FAILED", f"questions.{idx}: 빈 추천 질문은 저장할 수 없습니다.")
+        if len(cleaned) > max_chars:
+            raise ApiError(
+                422,
+                "VALIDATION_FAILED",
+                f"questions.{idx}: 추천 질문은 최대 {max_chars}자까지 입력할 수 있습니다.",
+            )
+        normalized.append(cleaned)
+    deduped = list(dict.fromkeys(normalized))
+    if not (min_items <= len(deduped) <= max_items):
+        raise ApiError(
+            422,
+            "VALIDATION_FAILED",
+            f"중복을 제외한 추천 질문 수는 {min_items}~{max_items}개여야 합니다.",
+        )
+    return deduped
+
+
+async def _refresh_local_snapshot(app, conn) -> None:
+    if app is None:
+        return
+    try:
+        snap = await load_app_snapshot(conn, current=None)
+        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+    except Exception as e:
+        log.warning(
+            "OJT 수정 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
+            type(e).__name__,
+            extra={"event": "settings.refresh_failed", "code": type(e).__name__},
+        )
 
 
 def resolve_actor(ctx: AuthContext) -> tuple[Literal["department", "public"], str | None]:
@@ -59,3 +149,60 @@ def questions_for(ctx: AuthContext, snapshot: AppSettingsSnapshot | None, trace_
         questions=list(sanitize_questions(snapshot.qa_departments.ojt_questions.get(dept_code))),
         trace_id=trace_id,
     )
+
+
+async def update_department_questions(
+    pool,
+    dept_code: str,
+    body: OjtQuestionsUpdateRequest,
+    ctx: AuthContext,
+    trace_id: str,
+    *,
+    app=None,
+) -> OjtQuestionsResponse:
+    """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 감사 없이 운영 로그만 남깁니다."""
+    max_items = _require_limit("ojt_dept_questions_max")
+    max_chars = _require_limit("ojt_question_max_chars")
+    if ctx.role != "ADMIN" and dept_code != ctx.dept_code:
+        raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
+    cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=max_items, max_chars=max_chars)
+    payload = json.dumps(cleaned, ensure_ascii=False)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(_DEPT_UPDATE_SQL, dept_code, payload)
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
+        await _refresh_local_snapshot(app, conn)
+    log.info(
+        "부서 OJT 추천 질문 수정 dept_code=%s actor=%s count=%d",
+        dept_code,
+        ctx.user_id,
+        len(cleaned),
+        extra={"event": "ojt.department_updated", "trace_id": trace_id},
+    )
+    return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)
+
+
+async def update_public_questions(
+    pool,
+    body: OjtQuestionsUpdateRequest,
+    ctx: AuthContext,
+    trace_id: str,
+    *,
+    app=None,
+) -> OjtQuestionsResponse:
+    """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 감사 없이 운영 로그만."""
+    min_items = _require_limit("ojt_public_questions_min")
+    max_items = _require_limit("ojt_public_questions_max")
+    max_chars = _require_limit("ojt_question_max_chars")
+    cleaned = validate_ojt_questions(body.questions, min_items=min_items, max_items=max_items, max_chars=max_chars)
+    payload = json.dumps(cleaned, ensure_ascii=False)
+    async with pool.acquire() as conn:
+        await conn.fetchval(_PUBLIC_UPSERT_SQL, payload, ctx.user_id)
+        await _refresh_local_snapshot(app, conn)
+    log.info(
+        "공개 OJT 추천 질문 수정 actor=%s count=%d",
+        ctx.user_id,
+        len(cleaned),
+        extra={"event": "ojt.public_updated", "trace_id": trace_id},
+    )
+    return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=trace_id)

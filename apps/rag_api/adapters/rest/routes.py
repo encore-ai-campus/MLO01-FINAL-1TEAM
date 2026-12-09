@@ -33,7 +33,7 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
-from rag_api.contracts.ojt import OjtQuestionsResponse
+from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.contracts.packs import PackListResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
@@ -59,6 +59,7 @@ _DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 
                        "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요")
 _REASON_400 = ("VALIDATION_FAILED: 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))]
+DeptCodePath = Annotated[PgText, Path(min_length=1, max_length=32)]
 
 
 async def require_trusted_active(ctx: Ctx) -> AuthContext:
@@ -129,6 +130,53 @@ DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
     result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None,
+                          403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                               "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요",
+                          404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 부서 관리자의 타 부서",
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_department_ojt_questions(
+    request: Request,
+    response: Response,
+    dept_code: DeptCodePath,
+    body: OjtQuestionsUpdateRequest,
+    ctx: DocManager,
+) -> OjtQuestionsResponse:
+    result = await ojt.update_department_questions(
+        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app,
+    )
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.put("/ojt/public-questions", summary="공개 OJT 추천 질문 수정",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None,
+                          403: _DOC_ADMIN_ONLY_403,
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_public_ojt_questions(
+    request: Request,
+    response: Response,
+    body: OjtQuestionsUpdateRequest,
+    ctx: DocAdmin,
+) -> OjtQuestionsResponse:
+    result = await ojt.update_public_questions(
+        request.app.state.pool, body, ctx, trace_id(request), app=request.app,
+    )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
