@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
 from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+from rag_shared.internal_http import https_origin
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,14 @@ class Config:
     discover_hint_limit: int = 3
     term_stats_refresh_s: float = 300.0
     ontology_refresh_s: float = 5.0  # 온톨로지 지문을 읽는 주기(경계 계약 2.6: 5초). 프로세스마다 돎
+    settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기(settings.md §1)
+    pipe_sync_timeout_s: float = 3.0  # 팩 전환/조회 시 PIPE 내부 동기화 최대 대기(settings.md §3)
+    pack_gate_recall5_min: float = 0.85  # 팩 전환 검증 게이트 Recall@5 하한(26차 3-2)
+    pack_gate_citation_precision_min: float = 0.90  # 팩 전환 검증 게이트 Citation Precision 하한(26차 3-2)
+    pack_gate_eval_max_age_days: int = 14  # 평가 결과 유효 기간(일, DB NOW() 기준, 26차 3-4)
+    app_pipe_sync_origin: str = ""  # APP → PIPE 내부 동기화 HTTPS origin (3종 전부 설정 또는 전부 비움)
+    app_pipe_sync_ca_file: str = ""
+    app_pipe_sync_token: str = field(default="", repr=False)
     # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
     # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
     insufficient_coverage_min: float = 0.40
@@ -85,12 +94,20 @@ class Config:
 
     def __post_init__(self):
         # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)
-        for name in ("insufficient_coverage_min", "insufficient_cosine_min"):
+        for name in (
+            "insufficient_coverage_min",
+            "insufficient_cosine_min",
+            "pack_gate_recall5_min",
+            "pack_gate_citation_precision_min",
+        ):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
-        for name in ("term_stats_refresh_s", "ontology_refresh_s"):  # 0·음수면 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
+        for name in ("term_stats_refresh_s", "ontology_refresh_s", "settings_refresh_s", "pipe_sync_timeout_s"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
+        if isinstance(self.pack_gate_eval_max_age_days, bool) or self.pack_gate_eval_max_age_days < 1:
+            raise ValueError(f"PACK_GATE_EVAL_MAX_AGE_DAYS: 1 이상이어야 합니다 ({self.pack_gate_eval_max_age_days})")
+        self.pipe_sync_enabled()
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
@@ -146,6 +163,19 @@ class Config:
     @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
+
+    def pipe_sync_enabled(self) -> bool:
+        """APP → PIPE 내부 동기화 설정 3종은 함께 채우거나 함께 비웁니다(부분 설정 시 기동 실패)."""
+        vals = (
+            self.app_pipe_sync_origin.strip(),
+            self.app_pipe_sync_ca_file.strip(),
+            self.app_pipe_sync_token.strip(),
+        )
+        if any(vals) and not all(vals):
+            raise ValueError("Set APP_PIPE_SYNC_ORIGIN, APP_PIPE_SYNC_CA_FILE and APP_PIPE_SYNC_TOKEN together")
+        if all(vals):
+            https_origin(self.app_pipe_sync_origin, "APP_PIPE_SYNC_ORIGIN")
+        return all(vals)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Config":

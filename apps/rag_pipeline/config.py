@@ -1,7 +1,7 @@
 """Shared environment settings for the pipeline HTTP app and worker."""
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 
@@ -29,6 +29,8 @@ class Config:
     auth_app_origin: str = ""
     auth_public_origin: str = ""
     auth_ca_file: str = ""
+    settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기
+    pipe_settings_sync_token: str = field(default="", repr=False)  # 내부 동기화 경로 인증 토큰(비면 fail-closed 404)
 
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
@@ -41,6 +43,8 @@ class Config:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
         if not 0 < self.embed_timeout_s < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
             raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
+        if not 0 < self.settings_refresh_s < math.inf:
+            raise ValueError(f"SETTINGS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.settings_refresh_s})")
 
     def pipe_auth_enabled(self) -> bool:
         """PIPE 인증 설정 셋(PIPE_AUTH_*)은 함께 채우거나 함께 비움. 접수 앱 시작만 부름(워커는 쓰지 않음)"""
@@ -68,4 +72,6 @@ class Config:
                    embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)),
                    chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
-                   auth_ca_file=e("PIPE_AUTH_CA_FILE", ""))
+                   auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
+                   settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),
+                   pipe_settings_sync_token=e("PIPE_SETTINGS_SYNC_TOKEN", "").strip())

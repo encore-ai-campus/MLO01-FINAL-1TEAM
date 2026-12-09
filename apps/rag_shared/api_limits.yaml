@@ -24,6 +24,11 @@ request:
   feedback_cited_chunk_ids_max_items: 20
   feedback_review_limit_default: 50
   feedback_review_limit_max: 200
+  ojt_dept_questions_max: 10
+  ojt_public_questions_min: 3
+  ojt_public_questions_max: 5
+  ojt_question_max_chars: 500
+  reason_max_chars: 200
 rate:
   enabled: false
   features:

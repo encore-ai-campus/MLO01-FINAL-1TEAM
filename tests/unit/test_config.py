@@ -103,7 +103,9 @@ def test_request_limit_defaults_match_existing_contract():
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
         "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
-        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200}
+        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
+        "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
+        "ojt_question_max_chars": 500, "reason_max_chars": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -169,7 +171,9 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max"):
+                "feedback_review_limit_default", "feedback_review_limit_max",
+                "ojt_dept_questions_max", "ojt_public_questions_min", "ojt_public_questions_max",
+                "ojt_question_max_chars", "reason_max_chars"):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]

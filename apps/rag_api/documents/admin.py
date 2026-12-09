@@ -51,8 +51,8 @@ from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, no
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.settings import departments as dept_store
 from rag_api.shared.config import Config
+from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.cleanse import reason_pii
 from rag_shared.current_version import KST, today_kst
 from rag_shared.source_check import SECURITY_LEVELS, WHOLE
 from rag_shared.sql import Sql, render
@@ -333,21 +333,6 @@ def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, A
         abandoned_at=_to_kst(doc_row["abandoned_at"]),
         updated_at=_to_kst(doc_row["updated_at"]),
     )
-
-
-def check_reason(reason: str | None) -> tuple[str | None, list[str]]:
-    """사유 개인정보 두 단계(documents_admin.md §8, rag_shared.cleanse.reason_pii)."""
-    if reason is None:
-        return None, []
-    masked, blocked, warn = reason_pii(reason)
-    if blocked:
-        raise ApiError(
-            400,
-            "VALIDATION_FAILED",
-            "사유에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
-            {"issues": [f"DATA:PII_IN_REASON:{kind}" for kind in blocked]},
-        )
-    return masked, (["WARN:PII_IN_REASON"] if warn else [])
 
 
 def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
