@@ -72,6 +72,12 @@ INCREMENTS = {
                                                "'public.pipeline_job') AND attname = 'reservation_intake_id' AND NOT attisdropped)",
     "20261208_02_document_archive_pin": "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass("
                                         "'public.document_version') AND conname = 'chk_document_version_archive_pin')",
+    "20261209_01_review_task_update_grant": (
+        "SELECT has_column_privilege('rag_app', 'public.review_task', 'status', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decided_by', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decision_note', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decided_at', 'UPDATE')"
+    ),
 }
 
 
