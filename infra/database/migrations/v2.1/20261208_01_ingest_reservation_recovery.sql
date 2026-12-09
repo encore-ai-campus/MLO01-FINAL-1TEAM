@@ -29,9 +29,6 @@ ALTER TABLE public.pipeline_job
         )
     );
 
-GRANT SELECT (reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-              reservation_sha256, reservation_bytes, reservation_put_started_at),
-      INSERT (reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings),
-      UPDATE (reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
+GRANT UPDATE (reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
               reservation_sha256, reservation_bytes, reservation_put_started_at)
 ON public.pipeline_job TO rag_pipeline;
