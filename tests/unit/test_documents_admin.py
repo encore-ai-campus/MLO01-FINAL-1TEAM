@@ -456,8 +456,9 @@ def test_worker_approve_header_validates_required_metadata():
         "doc_type: official_policy\n"
         "source_tier: 1\n"
         "knowledge_pack: it_service\n"
+        "effective_from: 2026-12-01\n"
         "classification_method: auto_dict_rule\n"
-        "step_prev: []\n"
+        "step_prev: null\n"
         "step_next: [IT-FIN-002]\n"
         "required_form_id: FORM-001\n"
         "---\n# 본문\n"
@@ -469,15 +470,46 @@ def test_worker_approve_header_validates_required_metadata():
         "# 머리말 없음",
         valid.replace("doc_id: IT-FIN-001", "doc_id: OTHER-001"),
         valid.replace("title: 지출결의서 기준", "title: ''"),
+        valid.replace("title: 지출결의서 기준", 'title: "   "'),
+        valid.replace("title: 지출결의서 기준", 'title: "\\t\\n"'),
+        valid.replace("title: 지출결의서 기준", 'title: "\u3000"'),
+        valid.replace("title: 지출결의서 기준", f'title: "{"가" * 256}"'),
         valid.replace("doc_type: official_policy", "doc_type: unknown"),
         valid.replace("source_tier: 1", "source_tier: true"),
+        valid.replace("source_tier: 1", "source_tier: 1.0"),
         valid.replace("source_tier: 1", "source_tier: 3"),
         valid.replace("knowledge_pack: it_service", "knowledge_pack: invalid"),
         valid.replace("classification_method: auto_dict_rule", "classification_method: llm_magic"),
+        valid.replace("classification_method: auto_dict_rule", "classification_method: [auto_dict_rule]"),
+        valid.replace("step_prev: null", "step_prev: [bad-id]"),
         valid.replace("step_next: [IT-FIN-002]", "step_next: IT-FIN-002"),
+        valid.replace("step_next: [IT-FIN-002]", "step_next: [bad id]"),
         valid.replace("required_form_id: FORM-001", "required_form_id: 123"),
+        valid.replace("required_form_id: FORM-001", 'required_form_id: "form 1"'),
     ]
     for raw in bad_headers:
         with pytest.raises(JobError) as exc:
             Worker._approve_header(raw, "IT-FIN-001")
         assert exc.value.code == "DATA:HEADER_INVALID"
+
+
+def test_worker_restore_header_rejects_whitespace_title_and_keeps_legacy_compat():
+    # 옛 판 호환: doc_type · knowledge_pack 등 전체 머리말 없이도 doc_id · 유효 제목만 있으면 허용
+    legacy = "---\ndoc_id: IT-FIN-001\ntitle: 옛 판 규정\n---\n# 본문\n"
+    head = Worker._restore_header(legacy, "IT-FIN-001")
+    assert head["title"] == "옛 판 규정"
+
+    bad_headers = [
+        "# 머리말 없음",
+        legacy.replace("doc_id: IT-FIN-001", "doc_id: OTHER-001"),
+        legacy.replace("title: 옛 판 규정", "title: ''"),
+        legacy.replace("title: 옛 판 규정", 'title: "   "'),
+        legacy.replace("title: 옛 판 규정", 'title: "\\t\\n"'),
+        legacy.replace("title: 옛 판 규정", 'title: "\u3000"'),
+        legacy.replace("title: 옛 판 규정", f'title: "{"가" * 256}"'),
+        legacy.replace("title: 옛 판 규정", "title: 123"),
+    ]
+    for raw in bad_headers:
+        with pytest.raises(JobError) as exc:
+            Worker._restore_header(raw, "IT-FIN-001")
+        assert exc.value.code == "DATA:ARCHIVE_INVALID"

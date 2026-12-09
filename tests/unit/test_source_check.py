@@ -1,7 +1,17 @@
 """입력 검사(경계 계약 5.4, W1-R4-03A 4.1 오류 코드)."""
+from datetime import date, datetime
+
 import pytest
 
-from rag_shared.source_check import KNOWN_KEYS, security_level, validate_source
+from rag_shared.source_check import (
+    DOC_TYPES,
+    HEADER_REQUIRED,
+    KNOWN_KEYS,
+    is_valid_title,
+    security_level,
+    validate_header_fields,
+    validate_source,
+)
 from rag_shared.version_header import parse_source
 
 DEPTS = {"COMMON": True, "HR": True, "FIN": True, "OLD": False}  # OLD: 폐지된 부서
@@ -134,3 +144,115 @@ def test_wrong_shaped_value_gives_the_invalid_value_code(key, value, code):
 
 def test_unknown_department_code_still_has_its_own_code():
     assert check(dept_owner="NOPE")[0] == ["DATA:UNKNOWN_DEPT"] and check(dept_owner="OLD")[0] == ["DATA:UNKNOWN_DEPT"]
+
+
+def test_doc_types_preserves_openapi_enum_order():
+    assert DOC_TYPES == ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+
+
+@pytest.mark.parametrize("title, ok", [
+    ("시험 규정", True),
+    (" 앞뒤 공백 포함 제목 ", True),
+    ("가" * 255, True),
+    ("", False),
+    ("   ", False),
+    ("\t\n", False),
+    ("\u3000", False),
+    ("가" * 256, False),
+    (None, False),
+    (123, False),
+    (["제목"], False),
+])
+def test_is_valid_title_checks_type_whitespace_and_length(title, ok):
+    assert is_valid_title(title) is ok
+
+
+@pytest.mark.parametrize("title", ["   ", "\t\n", " \t \n ", "\u3000"])
+def test_whitespace_only_title_is_invalid_value_not_missing(title):
+    errors, warnings = check(title=title)
+    assert errors == ["DATA:INVALID_VALUE:title"] and warnings == []
+
+
+def test_validate_source_preserves_error_order_across_core_dept_and_optional_checks():
+    meta, _ = parse_source(SRC)
+    meta["doc_id"] = ""
+    meta["title"] = "   "
+    meta["dept_owner"] = ""
+    meta["allowed_depts"] = ["PUBLIC", "FIN"]
+    meta["source_tier"] = ""
+    meta["effective_from"] = ""
+    meta["step_next"] = "T-FIN-002"
+    errors, warnings = validate_source(meta, departments=DEPTS)
+    assert warnings == []
+    assert errors == [
+        "DATA:MISSING_FIELD:doc_id",
+        "DATA:MISSING_FIELD:dept_owner",
+        "DATA:MISSING_FIELD:source_tier",
+        "DATA:INVALID_VALUE:title",
+        "DATA:ALLOWED_DEPTS",
+        "DATA:MISSING_FIELD:effective_from",
+        "DATA:INVALID_VALUE:step_next",
+    ]
+
+
+def test_validate_header_fields_accepts_department_free_and_yaml_loaded_headers():
+    base = {
+        "doc_id": "IT-FIN-001",
+        "title": "지출결의서 기준",
+        "doc_type": "official_policy",
+        "knowledge_pack": "it_service",
+        "source_tier": 1,
+        "effective_from": date(2026, 12, 1),
+        "effective_to": None,
+        "source_org": None,
+        "source_url": None,
+        "step_prev": None,
+        "step_next": ["IT-FIN-002"],
+        "required_form_id": None,
+        "glossary_terms": None,
+        "chapter_id": None,
+        "chapter_name": None,
+    }
+    assert validate_header_fields(base) == []
+    # require_effective_from 기본값은 False, True 일 때만 사규·OJT 시행일 누락을 오류로 냄
+    without_date = {k: v for k, v in base.items() if k != "effective_from"}
+    assert validate_header_fields(without_date) == []
+    assert validate_header_fields(without_date, require_effective_from=True) == ["DATA:MISSING_FIELD:effective_from"]
+
+
+@pytest.mark.parametrize("key", HEADER_REQUIRED)
+def test_validate_header_fields_reports_missing_required_keys(key):
+    meta = {
+        "doc_id": "IT-FIN-001",
+        "title": "지출결의서 기준",
+        "doc_type": "official_policy",
+        "knowledge_pack": "it_service",
+        "source_tier": 1,
+    }
+    del meta[key]
+    assert f"DATA:MISSING_FIELD:{key}" in validate_header_fields(meta)
+
+
+@pytest.mark.parametrize("patch, expected", [
+    ({"title": "   "}, "DATA:INVALID_VALUE:title"),
+    ({"title": "\t\n"}, "DATA:INVALID_VALUE:title"),
+    ({"source_tier": 1.0}, "DATA:INVALID_VALUE:source_tier"),
+    ({"source_tier": True}, "DATA:INVALID_VALUE:source_tier"),
+    ({"effective_from": datetime(2026, 12, 1, 0, 0)}, "DATA:INVALID_VALUE:effective_from"),
+    ({"step_prev": ["bad-id"]}, "DATA:INVALID_VALUE:step_prev"),
+    ({"step_next": ["IT-FIN-002", ""]}, "DATA:INVALID_VALUE:step_next"),
+    ({"required_form_id": "form 1"}, "DATA:INVALID_VALUE:required_form_id"),
+    ({"source_url": "ftp://example.com"}, "DATA:INVALID_VALUE:source_url"),
+    ({"glossary_terms": [1]}, "DATA:INVALID_VALUE:glossary_terms"),
+    ({"chapter_id": 1}, "DATA:INVALID_VALUE:chapter_id"),
+])
+def test_validate_header_fields_rejects_invalid_values(patch, expected):
+    meta = {
+        "doc_id": "IT-FIN-001",
+        "title": "지출결의서 기준",
+        "doc_type": "official_policy",
+        "knowledge_pack": "it_service",
+        "source_tier": 1,
+        **patch,
+    }
+    assert expected in validate_header_fields(meta)
