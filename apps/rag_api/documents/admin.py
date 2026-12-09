@@ -1064,7 +1064,9 @@ async def rollback_acl(
             raise ApiError(404, "NOT_FOUND", "감사 기록을 찾을 수 없습니다.")
 
         entry_detail = entry["detail"]
-        entry_before = entry_detail.get("before") if isinstance(entry_detail, dict) else None
+        if not isinstance(entry_detail, dict):
+            raise ApiError(422, "VALIDATION_FAILED", "log_id: 이 문서의 열람 값 변경 기록이 아닙니다.", {"field": "log_id"})
+        entry_before = entry_detail.get("before")
         if (
             entry["action"] not in ("doc_acl_update", "doc_acl_rollback")
             or entry_detail.get("doc_id") != doc_id
@@ -1077,7 +1079,10 @@ async def rollback_acl(
         target_level = entry_before.get("security_level", doc["security_level"])
         target_depts_raw = entry_before.get("allowed_depts", list(doc["allowed_depts"]))
         target_owner = entry_before.get("dept_owner", doc["dept_owner"])
-        target_disc = entry_before.get("is_discoverable", doc["is_discoverable"])
+        if "is_discoverable" in entry_before:
+            target_disc = entry_before["is_discoverable"]
+        else:
+            target_disc = False if target_level != "B" else doc["is_discoverable"]
 
         bad_field, target_depts = _validate_grade_depts(target_level, target_depts_raw)
         if (

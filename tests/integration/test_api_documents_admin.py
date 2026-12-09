@@ -727,6 +727,62 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                     assert (await client.post(f"{DOCS}/ACL-DOC-002/acl/rollback",
                                               json={"log_id": str(verify_log_id)}, headers=_as("admin"))).status_code == 422
 
+                    # P3-1 회귀: detail_json 이 JSON 객체(dict)가 아닌 감사 기록이어도 500 이 아니라 422
+                    non_dict_log_id = await owner.fetchval(
+                        "INSERT INTO auth_audit_log (action, actor_user_id, detail_json)"
+                        " VALUES ('doc_acl_update', $1, '[]'::jsonb) RETURNING log_id",
+                        ADMIN_UID,
+                    )
+                    r_nondict = await client.post(
+                        f"{DOCS}/ACL-DOC-002/acl/rollback",
+                        json={"log_id": str(non_dict_log_id)},
+                        headers=_as("admin"),
+                    )
+                    assert r_nondict.status_code == 422 and r_nondict.json()["error"]["code"] == "VALIDATION_FAILED"
+
+                    # P2-1 회귀: C/A/D → B 변경 기록(before 에 is_discoverable 키 없음) 뒤 7.3 으로 켠 상태에서 7.2 되돌리기 → 200 + is_discoverable=false
+                    for start_level, start_depts in (("C", ["ALL_EMP"]), ("A", ["FIN"]), ("D", ["PUBLIC"])):
+                        r_prep = await client.patch(
+                            f"{DOCS}/ACL-DOC-002/acl",
+                            json={"security_level": start_level, "allowed_depts": start_depts},
+                            headers=_as("admin"),
+                        )
+                        assert r_prep.status_code == 200 and r_prep.json()["is_discoverable"] is False
+
+                        r_to_b = await client.patch(
+                            f"{DOCS}/ACL-DOC-002/acl",
+                            json={"security_level": "B", "allowed_depts": ["FIN"]},
+                            headers=_as("admin"),
+                        )
+                        assert r_to_b.status_code == 200
+                        log_to_b = r_to_b.json()["audit_log_id"]
+                        to_b_detail = json.loads(await owner.fetchval(
+                            "SELECT detail_json::text FROM auth_audit_log WHERE log_id = $1", uuid.UUID(log_to_b)
+                        ))
+                        assert "is_discoverable" not in to_b_detail["before"]
+
+                        r_on = await client.put(
+                            f"{DOCS}/ACL-DOC-002/discoverable",
+                            json={"is_discoverable": True},
+                            headers=_as("fin"),
+                        )
+                        assert r_on.status_code == 200 and r_on.json()["is_discoverable"] is True
+
+                        r_back = await client.post(
+                            f"{DOCS}/ACL-DOC-002/acl/rollback",
+                            json={"log_id": log_to_b},
+                            headers=_as("admin"),
+                        )
+                        assert r_back.status_code == 200, (start_level, r_back.text)
+                        bj = r_back.json()
+                        assert (bj["security_level"], bj["allowed_depts"], bj["is_discoverable"]) == (start_level, start_depts, False)
+                        assert bj["audit_log_id"] is not None
+                        back_detail = json.loads(await owner.fetchval(
+                            "SELECT detail_json::text FROM auth_audit_log WHERE log_id = $1", uuid.UUID(bj["audit_log_id"])
+                        ))
+                        assert back_detail["before"]["is_discoverable"] is True
+                        assert back_detail["after"]["is_discoverable"] is False
+
     asyncio.run(run())
 
 
