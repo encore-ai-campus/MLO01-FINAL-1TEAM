@@ -74,7 +74,8 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
         async with asyncpg.create_pool(test_dsn) as owner:
             await grant_reads(owner)
             await owner.execute("""
-                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address) ON auth_audit_log TO rag_app;
+                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address),
+                      SELECT (log_id) ON auth_audit_log TO rag_app;
             """)
             await owner.execute("""
                 INSERT INTO user_account(user_id,login_id,name,dept_code,status,role)
