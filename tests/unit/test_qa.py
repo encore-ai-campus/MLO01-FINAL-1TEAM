@@ -66,14 +66,16 @@ class FakeEngine:
         # 볼 수 없는 현행 문서 → 등급(감사 ACL_DENIED 대상). 집합으로 주면 B급
         self.hidden, self.hidden_calls = hidden if isinstance(hidden, dict) else dict.fromkeys(hidden, "B"), []
         self.queries, self.visible_calls, self.graph_calls, self.todays, self.stale = [], [], [], [], set()
+        self.visible_exclude_a, self.graph_exclude_a = [], []
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
         self.todays.append(today)
         return self.results[min(len(self.queries), len(self.results)) - 1]
 
-    async def visible_doc_ids(self, doc_ids, ctx, *, today):
+    async def visible_doc_ids(self, doc_ids, ctx, *, today, exclude_grade_a=False):
         self.visible_calls.append(doc_ids)
+        self.visible_exclude_a.append(exclude_grade_a)
         self.todays.append(today)
         return [d for d in doc_ids if d in self.visible]
 
@@ -90,8 +92,9 @@ class FakeEngine:
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today):
+    async def procedure_graph(self, doc_ids, ctx, *, today, exclude_grade_a=False):
         self.graph_calls.append(doc_ids)
+        self.graph_exclude_a.append(exclude_grade_a)
         self.todays.append(today)
         return [GraphItem(d, {"conflicts": self.graph[d]}) for d in doc_ids if d in self.graph]
 

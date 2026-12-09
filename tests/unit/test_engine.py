@@ -173,8 +173,9 @@ class FakePorts:
                 ports.calls["graph_docs"] = (flt, list(doc_ids))
                 return {d: ports._graph_docs[d] for d in doc_ids if d in ports._graph_docs}
 
-            async def graph_targets(self, ctx, packs, target_ids, today):
+            async def graph_targets(self, ctx, packs, target_ids, today, *, exclude_grade_a=False):
                 ports.calls["graph_targets"] = (ctx, list(packs), list(target_ids), today)
+                ports.calls["graph_targets_exclude_grade_a"] = exclude_grade_a
                 return ports._graph_targets
 
             async def visible_docs(self, flt):

@@ -34,7 +34,7 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
 
 
-def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
+def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclude_grade_a: bool = False) -> Sql:
     """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
@@ -43,6 +43,10 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
+        if exclude_grade_a:
+            sql += Sql(f" AND {d}.security_level <> 'A'")
+    elif exclude_grade_a:
+        sql += Sql(f" AND {d}.security_level <> 'A'")
     else:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
         own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
         sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
@@ -66,6 +70,7 @@ class AccessFilter:
     dept_filter: tuple[str, ...] = ()
     doc_types: tuple[str, ...] = ()
     doc_ids: tuple[str, ...] = ()
+    exclude_grade_a: bool = False
 
     @property
     def exclude_benchmark_reference(self) -> bool:
@@ -74,7 +79,7 @@ class AccessFilter:
 
 def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
                   dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
-                  doc_ids: Sequence[str] = ()) -> AccessFilter:
+                  doc_ids: Sequence[str] = (), exclude_grade_a: bool = False) -> AccessFilter:
     """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter 를 만듭니다."""
     depts = visible_set(ctx)
     own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
@@ -86,6 +91,7 @@ def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
         dept_filter=tuple(dept_filter),
         doc_types=tuple(doc_types),
         doc_ids=tuple(doc_ids),
+        exclude_grade_a=exclude_grade_a,
     )
 
 
@@ -96,6 +102,10 @@ def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     if flt.visible_depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(flt.visible_depts),))
+        if flt.exclude_grade_a:
+            sql += Sql(f" AND {d}.security_level <> 'A'")
+    elif flt.exclude_grade_a:
+        sql += Sql(f" AND {d}.security_level <> 'A'")
     else:
         sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(flt.admin_own_depts),))
     if flt.dept_filter:
@@ -107,9 +117,10 @@ def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
     return sql
 
 
-def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
+def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v", *,
+                  exclude_grade_a: bool = False) -> Sql:
     """문서 `d`·현행 버전 `v`(종료일이 `today` 이전이면 현행 아님, 4.1) 에 거는 조건. 청크는 `c.version_id = v.version_id` 로 붙입니다."""
-    return predicate(access_filter(ctx, packs, today), d, v)
+    return predicate(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), d, v)
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
