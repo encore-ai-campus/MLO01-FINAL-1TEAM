@@ -28,6 +28,7 @@ from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.source_check import is_nonempty_title
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import split_header
 
@@ -137,7 +138,7 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
         raise _SkipVersion("invalid_header") from None
     if raw.startswith(("---\n", "---\r")) and not head:
         raise _SkipVersion("invalid_header")
-    if not head or head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+    if not head or head.get("doc_id") != doc_id or not is_nonempty_title(head.get("title")):
         raise _SkipVersion("missing_header")
 
     vid = row["version_id"]

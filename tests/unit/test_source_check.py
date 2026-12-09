@@ -7,6 +7,7 @@ from rag_shared.source_check import (
     DOC_TYPES,
     HEADER_REQUIRED,
     KNOWN_KEYS,
+    is_nonempty_title,
     is_valid_title,
     security_level,
     validate_header_fields,
@@ -148,6 +149,23 @@ def test_unknown_department_code_still_has_its_own_code():
 
 def test_doc_types_preserves_openapi_enum_order():
     assert DOC_TYPES == ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+
+
+@pytest.mark.parametrize("title, ok", [
+    ("시험 규정", True),
+    (" 앞뒤 공백 포함 제목 ", True),
+    ("가" * 255, True),
+    ("가" * 256, True),
+    ("", False),
+    ("   ", False),
+    ("\t\n", False),
+    ("\u3000", False),
+    (None, False),
+    (123, False),
+    (["제목"], False),
+])
+def test_is_nonempty_title_checks_type_and_whitespace_without_length_cap(title, ok):
+    assert is_nonempty_title(title) is ok
 
 
 @pytest.mark.parametrize("title, ok", [

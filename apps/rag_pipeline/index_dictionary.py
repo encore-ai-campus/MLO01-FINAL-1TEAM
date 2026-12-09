@@ -3,7 +3,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE
+from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE, is_nonempty_title
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
 
 # Scope is this database. Take this before any document/chunk row locks.
@@ -121,6 +121,6 @@ def index_acl(meta):
 
 def version_index_inputs(head, document, *, pending=False):
     title = head.get("title")
-    if not isinstance(title, str) or not title:
+    if not is_nonempty_title(title):
         title = document["title"]
     return title, index_acl(head if pending else document)

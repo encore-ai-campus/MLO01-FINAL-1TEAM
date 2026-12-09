@@ -32,9 +32,14 @@ def _blank(v: Any) -> bool:
     return v is None or v == "" or v == []
 
 
+def is_nonempty_title(v: Any) -> bool:
+    """제목 문자열 존재 여부: 문자열이고 앞뒤 공백을 빼면 비어 있지 않음(기존 판 머리말 읽기·폴백 공용)."""
+    return isinstance(v, str) and bool(v.strip())
+
+
 def is_valid_title(v: Any) -> bool:
-    """제목 값: 문자열이고 앞뒤 공백을 빼면 비어 있지 않으며 `TITLE_MAX` 자 이하."""
-    return isinstance(v, str) and bool(v.strip()) and len(v) <= TITLE_MAX
+    """제목 값: `is_nonempty_title` 을 만족하고 `TITLE_MAX` 자 이하."""
+    return is_nonempty_title(v) and len(v) <= TITLE_MAX
 
 
 def _is_doc_id(v: Any) -> bool:
