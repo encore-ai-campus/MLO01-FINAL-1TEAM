@@ -15,6 +15,8 @@ def database_input(path):
         return False
     return path.startswith(("db/", "infra/database/", "apps/rag_pipeline/", "apps/pipeline/", "tests/integration/")) or path in {
         ".gitattributes", ".github/workflows/database-ci.yml", ".github/workflows/database-cd.yml",
+        ".github/workflows/release.yml", ".github/workflows/release-approval.yml",
+        "infra/release/publish_teamdev_v22.py",
         ".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py",
         "requirements.txt", "infra/app/verify_database.py",
     }
