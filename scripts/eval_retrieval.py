@@ -161,15 +161,8 @@ def ndcg_at_5(expected: list[str], docs: list[str]) -> float:
 
 def _top_chunk_coverages(chunks, tokens: list[str], stats: term_stats.TermStats, top_n: int) -> tuple[float | None, float | None]:
     """상위 `top_n` 청크의 개별 최대 IDF 덮음(`single_max`)과 합집합 IDF 덮음(`union_cov`)."""
-    if not tokens:
-        return None, None
     selected = list(chunks[:top_n])
-    if not selected:
-        return None, None
-    single = max((stats.coverage(tokens, c.lexemes) or 0.0 for c in selected), default=None)
-    union_lex = list({lx for c in selected for lx in c.lexemes})
-    union_cov = stats.coverage(tokens, union_lex)
-    return single, union_cov
+    return term_stats.top_coverage_chunks(selected, tokens, stats), term_stats.evidence_union_coverage(selected, tokens, stats)
 
 
 def mean(xs) -> float | None:
@@ -215,7 +208,7 @@ def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
     return bool(set(d["allowed_depts"]) & groups) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
 
 
-def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config) -> dict:
+def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config, *, multi_hop: bool = False) -> dict:
     return {
         "chunks": [
             {
@@ -229,7 +222,7 @@ def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config) -> dict:
             for c in res.chunks
         ],
         "vector_top1_cosine": res.vector_top1_cosine,
-        "insufficient": term_stats.insufficient(res, tokens, stats, cfg),
+        "insufficient": term_stats.insufficient(res, tokens, stats, cfg, multi_hop=multi_hop),
         "is_fallback": res.status.is_fallback,
     }
 
@@ -310,7 +303,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
                 if snapshot is not None:
-                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, cfg)
+                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, cfg, multi_hop=(strategy == "graph_hybrid"))
                 docs = doc_order([c.chunk_id for c in res.chunks])
                 key = "" if strategy == "hybrid" else "graph_"
                 row[key + "top_docs"] = docs[:10]
@@ -321,7 +314,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                 if strategy == "graph_hybrid":
                     row["graph_top5_single_max"] = None if top5_single is None else round(top5_single, 3)
                     row["graph_top5_union_coverage"] = None if top5_union is None else round(top5_union, 3)
-                    row["graph_insufficient"] = term_stats.insufficient(res, tokens, stats, cfg)
+                    row["graph_insufficient"] = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=True)
                     continue
                 coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
                 cosine = res.vector_top1_cosine
@@ -334,7 +327,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     top5_single_max=None if top5_single is None else round(top5_single, 3),
                     top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
-                    insufficient=term_stats.insufficient(res, tokens, stats, cfg))  # qa 와 같은 판정 함수
+                    insufficient=term_stats.insufficient(res, tokens, stats, cfg, multi_hop=False))  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
                     RetrievalQuery(case["query"], strategy="hybrid", with_laws=True), ctx, today=today)
@@ -459,6 +452,12 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     out.write_text(json.dumps({"config": {"keyword_top_k": cfg.keyword_top_k, "vector_top_k": cfg.vector_top_k,
                                           "rrf_k": cfg.rrf_k, "result_top_n": cfg.result_top_n,
                                           "embed_model": cfg.embed_model, "expansion": cfg.ontology_expansion_enabled,
+                                          "ontology_expansion_mode": cfg.ontology_expansion_mode,
+                                          "rrf_weight_expansion": cfg.rrf_weight_expansion,
+                                          "rrf_weight_related_docs": cfg.rrf_weight_related_docs,
+                                          "r3_mode": cfg.r3_mode,
+                                          "r3_evidence_union_min": cfg.r3_evidence_union_min,
+                                          "r3_evidence_single_min": cfg.r3_evidence_single_min,
                                           "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks},
                                "summary": summary, "questions": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=1))

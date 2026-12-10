@@ -60,8 +60,13 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     {"DATABASE_URL": "x", "VECTOR_CHANNEL_ENABLED": "yes"},    # bool 은 true/false 만
     {"DATABASE_URL": "x", "PROXIMITY_BOOST_ENABLED": "true"},  # 크기 값 없음
     {"DATABASE_URL": "x", "RERANK_ENABLED": "true"},           # 모델 없음
-    *({"DATABASE_URL": "x", name: v} for name in ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN")
+    *({"DATABASE_URL": "x", name: v} for name in ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN",
+                                                  "R3_EVIDENCE_UNION_MIN", "R3_EVIDENCE_SINGLE_MIN")
       for v in ("-0.01", "1.01", "nan", "inf")),               # 근거 부족 기준값은 0~1
+    *({"DATABASE_URL": "x", "ONTOLOGY_EXPANSION_MODE": v} for v in ("", "weighted", "FLAT")),
+    *({"DATABASE_URL": "x", "R3_MODE": v} for v in ("", "union", "LEGACY")),
+    *({"DATABASE_URL": "x", "RRF_WEIGHT_EXPANSION": v} for v in ("0", "-0.1", "nan", "inf")),
+    *({"DATABASE_URL": "x", "RRF_WEIGHT_RELATED_DOCS": v} for v in ("-0.1", "nan", "inf")),
     *({"DATABASE_URL": "x", name: v} for name in ("TERM_STATS_REFRESH_S", "ONTOLOGY_REFRESH_S") for v in ("0", "-1", "nan", "inf")),  # 갱신 주기도 0 보다 큰 유한값
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1"},                          # 주소가 있는데 모델이 없음
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1", "LLM_MODEL": "m", "LLM_MAX_CONCURRENCY": "0"},  # 슬롯 0
@@ -97,6 +102,31 @@ def test_verify_interval_defaults_and_env():
     assert Config.from_env({"DATABASE_URL": "x", "EXPIRY_NOTICE_DAYS": "1"}).expiry_notice_days == 1
     assert Config.from_env({"DATABASE_URL": "x", "EXPIRY_NOTICE_DAYS": "365"}).expiry_notice_days == 365
     assert Config(database_url="x", verify_long_interval_chapters="").long_interval_chapters == ()  # 비우면 긴 주기 없음
+
+
+def test_p1a_expansion_and_r3_config_defaults_env_and_bool_rejection():
+    c = Config(database_url="x")
+    assert (c.ontology_expansion_mode, c.rrf_weight_expansion, c.rrf_weight_related_docs,
+            c.r3_mode, c.r3_evidence_union_min, c.r3_evidence_single_min) == (
+        "flat", 0.4, 0.25, "legacy", 0.50, 0.25
+    )
+    c2 = Config.from_env({
+        "DATABASE_URL": "x",
+        "ONTOLOGY_EXPANSION_MODE": "hierarchical",
+        "RRF_WEIGHT_EXPANSION": "0.35",
+        "RRF_WEIGHT_RELATED_DOCS": "0.0",
+        "R3_MODE": "evidence_set",
+        "R3_EVIDENCE_UNION_MIN": "0.60",
+        "R3_EVIDENCE_SINGLE_MIN": "0.20",
+    })
+    assert (c2.ontology_expansion_mode, c2.rrf_weight_expansion, c2.rrf_weight_related_docs,
+            c2.r3_mode, c2.r3_evidence_union_min, c2.r3_evidence_single_min) == (
+        "hierarchical", 0.35, 0.0, "evidence_set", 0.60, 0.20
+    )
+    for field_name in ("rrf_weight_expansion", "rrf_weight_related_docs",
+                       "r3_evidence_union_min", "r3_evidence_single_min"):
+        with pytest.raises(ValueError):
+            Config(database_url="x", **{field_name: True})
 
 
 # --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------

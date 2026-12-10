@@ -370,3 +370,29 @@ def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
     far, near = with_pool(run)
     assert far.related_laws == []
     assert near.related_laws and {(x.doc_code, x.law_version) for x in near.related_laws} <= CURRENT_LAWS
+
+
+@pytest.mark.parametrize("who", REQUESTERS)
+def test_hierarchical_expansion_respects_acl_and_sets_vector_rank(with_pool, who):
+    """P1-A hierarchical 모드는 3레인(원본·확장전용·대표사규) 병렬 검색에서도 ACL 을 100% 준수하고 vector_rank 를 기록."""
+    ctx = REQUESTERS[who]
+    allowed = visible_chunks(VISIBLE[who])
+    query = "여비규정 접속 코딩"
+
+    async def run(pool):
+        config = cfg(
+            ontology_expansion_enabled=True,
+            ontology_expansion_mode="hierarchical",
+            rrf_weight_expansion=0.4,
+            rrf_weight_related_docs=0.25,
+            result_top_n=100,
+        )
+        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(
+            RetrievalQuery(query), ctx, today=TODAY
+        )
+
+    res = with_pool(run)
+    assert res.chunks and {c.chunk_id for c in res.chunks} <= set(allowed)
+    assert any(c.vector_rank == 1 for c in res.chunks)
+    assert all(c.vector_rank is None or c.vector_rank >= 1 for c in res.chunks)
+    assert ("출장여비", "synonym") in [(t.token, t.source) for t in res.trace.keyword_tokens]

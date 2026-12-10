@@ -22,6 +22,8 @@ DEFAULT_LAW_EF_SEARCH = 200
 DEFAULT_LLM_MAX_TOKENS = 4096
 DEFAULT_LLM_THINKING = ""
 VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
+VALID_ONTOLOGY_EXPANSION_MODES = frozenset({"flat", "hierarchical"})
+VALID_R3_MODES = frozenset({"legacy", "evidence_set"})
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class Config:
     embed_max_tokens: int = 1024  # 임베딩 입력 상한(`passage: ` 포함). 바꾸면 조각을 다시 쪼개야 함(3.5)
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
+    ontology_expansion_mode: str = "flat"  # "flat" | "hierarchical" (원본 1.0 · 확장전용 · 대표사규 분리 레인)
     ontology_expansion_max_tokens: int = 20
     ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
@@ -44,6 +47,8 @@ class Config:
     law_ef_search: int = DEFAULT_LAW_EF_SEARCH  # 법령 벡터 HNSW 후보 폭(pg_backend PgLawIndex)
     rrf_k: int = 60
     rrf_weight_keyword: float = 1.0
+    rrf_weight_expansion: float = 0.4  # hierarchical 확장 전용 토큰 레인 가중치(> 0)
+    rrf_weight_related_docs: float = 0.25  # hierarchical 대표 사규 분리 레인 가중치(>= 0)
     rrf_weight_vector: float = 1.0
     rrf_weight_graph: float = 1.0
     graph_seed_docs: int = 3  # 그래프 채널이 앞뒤 단계를 볼 상위 문서 수
@@ -66,6 +71,9 @@ class Config:
     insufficient_coverage_min: float = 0.40
     insufficient_cosine_min: float = 0.21  # 관련 법령(related_laws) 노출 하한도 같은 값(18차 회신 2절 2, 검색 · 답변 공통)
     insufficient_coverage_chunks: int = 10
+    r3_mode: str = "legacy"  # "legacy" | "evidence_set" (LLM 투입 상위 5청크 + Multi-hop 합집합 구제)
+    r3_evidence_union_min: float = 0.50  # evidence_set Multi-hop 합집합 덮음 하한(0~1)
+    r3_evidence_single_min: float = 0.25  # evidence_set Multi-hop 단일 청크 최소 덮음(0~1)
     # 검색 응답(약속서 03A, 검색 API 계획 6절)
     snippet_chars: int = 200
     snippets_per_doc: int = 2
@@ -103,11 +111,22 @@ class Config:
         for name in (
             "insufficient_coverage_min",
             "insufficient_cosine_min",
+            "r3_evidence_union_min",
+            "r3_evidence_single_min",
             "pack_gate_recall5_min",
             "pack_gate_citation_precision_min",
         ):
-            if not 0 <= getattr(self, name) <= 1:
-                raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
+            val = getattr(self, name)
+            if isinstance(val, bool) or not (math.isfinite(val) and 0 <= val <= 1):
+                raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({val})")
+        if self.ontology_expansion_mode not in VALID_ONTOLOGY_EXPANSION_MODES:
+            raise ValueError(f"ONTOLOGY_EXPANSION_MODE: flat 또는 hierarchical 이어야 합니다 ({self.ontology_expansion_mode!r})")
+        if self.r3_mode not in VALID_R3_MODES:
+            raise ValueError(f"R3_MODE: legacy 또는 evidence_set 이어야 합니다 ({self.r3_mode!r})")
+        if isinstance(self.rrf_weight_expansion, bool) or not (math.isfinite(self.rrf_weight_expansion) and self.rrf_weight_expansion > 0):
+            raise ValueError(f"RRF_WEIGHT_EXPANSION: 0 보다 큰 유한한 값이어야 합니다 ({self.rrf_weight_expansion})")
+        if isinstance(self.rrf_weight_related_docs, bool) or not (math.isfinite(self.rrf_weight_related_docs) and self.rrf_weight_related_docs >= 0):
+            raise ValueError(f"RRF_WEIGHT_RELATED_DOCS: 0 이상 유한한 값이어야 합니다 ({self.rrf_weight_related_docs})")
         for name in ("term_stats_refresh_s", "ontology_refresh_s", "settings_refresh_s", "pipe_sync_timeout_s"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")

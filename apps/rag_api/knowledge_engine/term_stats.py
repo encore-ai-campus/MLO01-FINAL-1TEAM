@@ -28,24 +28,63 @@ class TermStats:
         return sum(self.idf(t) for t in q if t in have) / sum(self.idf(t) for t in q)
 
 
+def top_coverage_chunks(chunks, tokens: list[str], stats: TermStats) -> float | None:
+    """주어진 청크 목록의 개별 IDF 덮음 중 최댓값. 질의 토큰이나 청크가 없으면 None."""
+    if not tokens or not chunks:
+        return None
+    return max((stats.coverage(tokens, c.lexemes) or 0.0 for c in chunks), default=None)
+
+
+def evidence_union_coverage(chunks, tokens: list[str], stats: TermStats) -> float | None:
+    """주어진 청크 목록 전체 lexemes 합집합의 질의 토큰 IDF 덮음. 질의 토큰이나 청크가 없으면 None."""
+    if not tokens or not chunks:
+        return None
+    union_lexemes = list({lx for c in chunks for lx in c.lexemes})
+    return stats.coverage(tokens, union_lexemes)
+
+
 def top_coverage(result, tokens: list[str], stats: TermStats, top_n: int) -> float | None:
     """후보 상위 `top_n` 청크의 IDF 덮음 중 최댓값. 질의 토큰이 없으면 None."""
-    if not tokens:
-        return None
-    return max((stats.coverage(tokens, c.lexemes) or 0.0 for c in result.chunks[:top_n]), default=None)
+    return top_coverage_chunks(result.chunks[:top_n], tokens, stats)
 
 
-def insufficient(result, tokens: list[str], stats: TermStats, cfg) -> bool:
-    """근거 부족(R3, A46, qa 계획 3.3). qa 와 평가 스크립트가 같이 씀.
-    청크 0건, 또는 덮음 < INSUFFICIENT_COVERAGE_MIN, 또는 벡터 1위 코사인 < INSUFFICIENT_COSINE_MIN.
-    임베딩 장애면 코사인이 없어 덮음만, 질의 토큰이 없으면 덮음이 없어 코사인만 봄.
-    `tokens` 는 원래 질문의 tokenize_ko(확장 토큰 아님, 기준값을 잰 방식과 같음)."""
-    if not result.chunks:
+def insufficient(result, tokens: list[str], stats: TermStats, cfg, *, multi_hop: bool = False) -> bool:
+    """근거 부족(R3, A46, qa 계획 3.3 · Track ① P1-A). qa 와 평가 스크립트가 같이 씀.
+    - legacy: 상위 insufficient_coverage_chunks(10) 청크 개별 덮음 최댓값 < 0.40 또는 벡터 1위 코사인 < 0.21.
+    - evidence_set: LLM 투입 상위 qa_evidence_chunks(5) 청크 기준.
+      single_max >= 0.40 이면 통과; 미만 시 Single-hop(multi_hop=False)은 즉시 불충분(FAR 방어),
+      Multi-hop(multi_hop=True, graph_hybrid)에 한해 single_max >= r3_evidence_single_min AND
+      union_cov >= r3_evidence_union_min 이면 합집합 구제 통과.
+    임베딩 장애면 코사인이 없어 덮음만, 질의 토큰이 없으면 덮음이 없어 코사인만 봄(P0-4).
+    `tokens` 는 원래 질문의 tokenize_ko(확장 토큰 아님)."""
+    mode = getattr(cfg, "r3_mode", "legacy")
+    if mode != "evidence_set":
+        if not result.chunks:
+            return True
+        coverage = top_coverage(result, tokens, stats, cfg.insufficient_coverage_chunks)
+        cosine = result.vector_top1_cosine
+        return (coverage is not None and coverage < cfg.insufficient_coverage_min) or \
+            (cosine is not None and cosine < cfg.insufficient_cosine_min)
+
+    selected = result.chunks[: cfg.qa_evidence_chunks]
+    if not selected:
         return True
-    coverage = top_coverage(result, tokens, stats, cfg.insufficient_coverage_chunks)
     cosine = result.vector_top1_cosine
-    return (coverage is not None and coverage < cfg.insufficient_coverage_min) or \
-        (cosine is not None and cosine < cfg.insufficient_cosine_min)
+    if cosine is not None and cosine < cfg.insufficient_cosine_min:
+        return True
+    if not tokens:
+        return False
+    single_max = top_coverage_chunks(selected, tokens, stats)
+    if single_max is None:
+        return True
+    if single_max >= cfg.insufficient_coverage_min:
+        return False
+    if not multi_hop:
+        return True
+    union_cov = evidence_union_coverage(selected, tokens, stats)
+    if union_cov is None:
+        return True
+    return not (single_max >= cfg.r3_evidence_single_min and union_cov >= cfg.r3_evidence_union_min)
 
 
 _current: TermStats | None = None
