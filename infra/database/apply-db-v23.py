@@ -11,7 +11,7 @@ import socket
 import stat
 import subprocess
 
-from infra.release.contract import InvalidRelease
+from infra.release.contract import GitHubAttestations, InvalidRelease, read_manifest
 from infra.release.journal import Journal
 from infra.release.publish_teamdev_v22 import require_current_dev
 from infra.release.v23_documents import verify_documents
@@ -51,6 +51,9 @@ def main():
             now=datetime.now(timezone.utc),
         )
         journal = Journal(journal_path)
+        previous = read_manifest(old_manifest, GitHubAttestations())
+        if journal.state(previous, "DB01") != "DEPLOYED":
+            raise InvalidRelease("register the signed v2.2 receipt before entering maintenance")
         journal.add_manifest(manifest)
         journal.add_authorization(authorization)
         pull["reviewed_teamdev_v23_increment"](raw, evidence, journal, {}, datetime.now(timezone.utc))
