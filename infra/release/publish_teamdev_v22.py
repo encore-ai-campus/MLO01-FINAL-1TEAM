@@ -50,8 +50,8 @@ def require_release_run(sha, run_id, workflows=("release.yml", "release-approval
     return run
 
 
-def require_migration_checks(sha):
-    checks = {"database-ci.yml": CI_JOB, "database-cd.yml": REVALIDATION_JOB}
+def require_migration_checks(sha, *, cd_job=REVALIDATION_JOB):
+    checks = {"database-ci.yml": CI_JOB, "database-cd.yml": cd_job}
     for workflow, name in checks.items():
         runs = github(f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10")
         for run in runs["workflow_runs"]:
@@ -116,10 +116,10 @@ def verify_revalidation(raw, evidence):
     return ReviewedTeamdevV22Release(raw, evidence, None, {}, None).manifest
 
 
-def authorization_bytes(manifest, now):
+def authorization_bytes(manifest, now, *, sequence=1):
     now = now.replace(microsecond=0)
     return encode({
-        "schema_version": 1, "environment": "teamdev", "sequence": 1,
+        "schema_version": 1, "environment": "teamdev", "sequence": sequence,
         "manifest_sha256": manifest.digest, "service": "DB01", "mode": "independent",
         "decision": "deploy", "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),

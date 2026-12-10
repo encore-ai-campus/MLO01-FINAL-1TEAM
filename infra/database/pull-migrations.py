@@ -194,6 +194,9 @@ def main():
     changes = inventory(plan, dev_sha)
     if not changes:
         return
+    if run(git + ["ls-tree", "--name-only", dev_sha, "--", "infra/database/releases"]):
+        status("migration_blocked", reason="DB01 release requires the signed manual execution path", commit=dev_sha)
+        return
     try:
         verify_release(changes)
     except ValueError as error:

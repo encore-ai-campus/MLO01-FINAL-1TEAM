@@ -175,7 +175,7 @@ def schema_dump(container, database):
             if not line.startswith((b"\\restrict ", b"\\unrestrict "))]
 
 
-def offline_restore(container, database, backup, log, changes, history, sha):
+def offline_restore(container, database, backup, log, changes, history, sha, *, prepare=b""):
     archive = backup / "before.dump"
     with archive.open("wb") as stream:
         pg_tool(container, "pg_dump", "-Fc", database, stdout=stream, stderr=log)
@@ -220,13 +220,13 @@ def offline_restore(container, database, backup, log, changes, history, sha):
         layout = psql(scratch, database, LAYOUT, stderr=log)
         fingerprint = psql(scratch, database, SESSION + FINGERPRINT +
                            f"SELECT pg_temp.fingerprint({sql_literal(layout)}::jsonb);", stderr=log)
-        psql(scratch, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
+        psql(scratch, database, batch_sql(changes, history, layout, fingerprint, sha, prepare=prepare), stderr=log)
         return layout, fingerprint
     finally:
         run(DOCKER + ["rm", "-fv", scratch], stdout=log, stderr=log)
 
 
-def batch_sql(plan, history, layout, fingerprint, sha, identity=None):
+def batch_sql(plan, history, layout, fingerprint, sha, identity=None, *, prepare=b""):
     layout_arg = sql_literal(layout) + "::jsonb"
     expected_rows = sql_literal(fingerprint) + "::jsonb"
     expected_history = sql_literal(json.dumps(history)) + "::jsonb"
@@ -248,6 +248,10 @@ BEGIN
 END;
 $identity$;
 """
+    preparation = ""
+    if prepare:
+        payload = sql_literal(base64.b64encode(prepare).decode("ascii"))
+        preparation = f"DO $prepare$ BEGIN EXECUTE convert_from(decode({payload}, 'base64'), 'UTF8'); END; $prepare$;"
     return SESSION + f"""
 BEGIN;
 {identity_guard}
@@ -297,6 +301,7 @@ BEGIN
     END IF;
 END;
 $history$;
+{preparation}
 CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS bigint[]
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $migration$
 DECLARE
@@ -355,18 +360,14 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
         if not changes:
             print("No pending migrations")
             return
+        prepare = b""
         if reviewed_release is not None:
-            from release_policy import ReviewedTeamdevV23Increment
-
-            if isinstance(reviewed_release, ReviewedTeamdevV23Increment):
-                if tuple(changes) != ("20261203_01",) or tuple(history) != ("20261202_01",):
-                    raise ValueError("Release held: v2.3 requires the reviewed v2.2 history and one increment")
-            elif tuple(changes) != ("20261202_01",):
-                raise ValueError("Release held: reviewed execution accepts only the v2.2 increment")
             if service_checks is None or identity is None:
                 raise ValueError("Release held: enrolled target and reviewed service checks are required")
+            reviewed_release.verify_history(history)
             reviewed_release.verify_plan(database, sha, changes)
             reviewed_release.check_approval()
+            prepare = reviewed_release.prepare
         elif service_checks is not None:
             from release_policy import verify_release
             verify_release(changes)
@@ -397,7 +398,9 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
                 $gate$;
             """, stderr=log)
             def check(mode):
-                if service_checks is not None:
+                if callable(service_checks):
+                    service_checks(mode)
+                elif service_checks is not None:
                     run([str(service_checks), mode, database, sha], stdout=log, stderr=log)
 
             check("preflight")
@@ -406,11 +409,13 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
                 if reviewed_release is not None:
                     psql(container, database, (HERE / "v23-cutover-readiness.sql").read_text(encoding="utf-8"),
                          stderr=log)
-                layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha)
+                batch_options = {"prepare": prepare} if prepare else {}
+                layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha,
+                                                      **batch_options)
                 if reviewed_release is not None:
                     reviewed_release.reserve()
                 apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha,
-                            backup, marker, log, check, identity)
+                            backup, marker, log, check, identity, **batch_options)
             except Exception:
                 if not marker.exists():
                     check("resume")
@@ -418,7 +423,8 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
         print(f"Applied and verified {len(changes)} migration(s)")
 
 
-def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log, check, identity):
+def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log,
+                check, identity, *, prepare=b""):
     # A disconnect during COMMIT can be ambiguous. Leave a durable marker
     # until fresh DB and service checks verify the release.
     with marker.open("x") as handle:
@@ -428,7 +434,8 @@ def apply_batch(container, database, state, plan, changes, history, layout, fing
     state_fd = os.open(state, os.O_DIRECTORY)
     try:
         os.fsync(state_fd)
-        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha, identity), stderr=log)
+        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha, identity, prepare=prepare),
+             stderr=log)
         if identity is not None:
             verify_identity(container, database, identity)
         applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +

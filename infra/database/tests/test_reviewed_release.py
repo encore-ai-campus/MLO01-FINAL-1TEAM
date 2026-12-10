@@ -171,6 +171,7 @@ class ReviewedReleaseTests(unittest.TestCase):
     def test_cutover_runner_requires_queue_backup_and_approval_before_commit(self):
         events = []
         gate = Mock()
+        gate.prepare = b""
         gate.verify_plan.side_effect = lambda *args: events.append("plan")
         gate.check_approval.side_effect = lambda: events.append("approval")
         gate.reserve.side_effect = lambda: events.append("reserve")
