@@ -779,3 +779,23 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
     assert res_admin.status_code == 202, res_admin.text
     assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False
+
+
+def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audits(app):
+    """P3-2: 비허용 등급(A급) 기존 문서를 허용 등급(B)으로 개정 시도 시 422 대신 403 ROLE_REQUIRED + acl_denied."""
+    async def lookup_grade_a(doc_id):
+        if doc_id == "IT-FIN-098":
+            return DocInfo("FIN", ("FIN",), "A", "ojt_guide", has_pending_review=False)
+        return None
+
+    app.state.lookup_doc = lookup_grade_a
+    act_as(app, who("EMPLOYEE", "FIN"))
+    rev_b = (
+        '---\ndoc_id: IT-FIN-098\ntitle: "등급 변경 시도"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\nsecurity_level: B\n'
+        'effective_from: "2026-12-10"\n---\n# 등급 변경\n\n## 제1조\n본문.\n'
+    )
+    res = upload(app, rev_b, mode="new_version", doc_id="IT-FIN-098")
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    assert app.state.intake.denied[-1]["reason"] == "role_required"
+    assert app.state.intake.denied[-1]["doc_id"] == "IT-FIN-098"

@@ -239,19 +239,36 @@ def test_evaluate_review_self_block_precedence_and_double_doc_type():
         policy, admin, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=ADMIN_ID, action="approve"
     ).allowed
 
-    # P1-2: double doc_type check blocks pending_doc_type escalation/downgrade outside reviewer's doc_types
+    # P1-2 & P2-1: double doc_type check blocks pending_doc_type escalation/downgrade on view/approve/reject
+    assert evaluate_review(
+        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
+        uploaded_by=OTHER_ID, action="view",
+    ).allowed
     assert evaluate_review(
         policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
         uploaded_by=OTHER_ID, action="approve",
     ).allowed
-    assert not evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="official_policy",
-        uploaded_by=OTHER_ID, action="approve",
-    ).allowed
-    assert not evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="official_policy",
-        uploaded_by=OTHER_ID, action="reject",
-    ).allowed
+    for action in ("view", "approve", "reject"):
+        dec = evaluate_review(
+            policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="official_policy",
+            uploaded_by=OTHER_ID, action=action,
+        )
+        assert not dec.allowed and dec.error_code == "ROLE_REQUIRED", action
+
+    # P3-2: EMPLOYEE revising an existing grade-A doc with allowed sec_level=B -> 403 ROLE_REQUIRED
+    d_sec = evaluate_upload(
+        policy,
+        emp,
+        mode="new_version",
+        doc_type="ojt_guide",
+        sec_level="B",
+        dept_owner="ENG",
+        existing_dept_owner="ENG",
+        existing_doc_type="ojt_guide",
+        existing_sec_level="A",
+        existing_has_pending_review=False,
+    )
+    assert not d_sec.allowed and d_sec.http_status == 403 and d_sec.error_code == "ROLE_REQUIRED" and d_sec.audit_reason == "role_required"
 
 
 def test_capabilities_for_always_requires_review_intersection():

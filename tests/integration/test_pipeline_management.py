@@ -906,7 +906,7 @@ def test_only_one_archive_cycle_can_scan_the_same_database(tokenizer, monkeypatc
 
 
 def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(tokenizer):
-    """[이후 재검토 지점] rollback·reactivate 시 대상 판 머리말의 doc_type·title 을 복원하고 DB 현행 ACL/소관은 유지."""
+    """[이후 재검토 지점] rollback·reactivate 시 대상 판의 doc_type·title·source_tier·sync_quarter 복원, knowledge_pack·DB ACL/소관 유지."""
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
@@ -914,32 +914,52 @@ def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(token
             task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
             await upload(pool, s3, raw, doc(DOC, title="원래 공식 사규", doc_type="official_policy", start="2024-01-01"))
             await one(task, pool)
-            await upload(pool, s3, raw, doc(DOC, title="변경된 OJT 가이드", doc_type="ojt_guide", start="2025-01-01",
-                                            body="## 제1조\n변경된 내용입니다.\n"))
+            v2_md = doc(
+                DOC, title="변경된 표준 양식", doc_type="standard_template", start="2025-01-01",
+                body="## 제1조\n변경된 표준 양식 내용입니다.\n",
+            ).replace("source_tier: 1", "source_tier: 2")
+            await upload(pool, s3, raw, v2_md)
             await one(task, pool)
             rows = await versions(owner)
             v1, v2 = rows["v1.0"]["version_id"], rows["v1.1"]["version_id"]
-            await owner.execute("UPDATE document SET allowed_depts=ARRAY['HR']::text[] WHERE doc_id=$1", DOC)
+            await owner.execute("UPDATE document_version SET sync_quarter='2024-Q1' WHERE version_id=$1", v1)
+            await owner.execute("UPDATE document_version SET sync_quarter='2025-Q4' WHERE version_id=$1", v2)
+            await owner.execute(
+                "UPDATE document SET allowed_depts=ARRAY['HR']::text[], is_discoverable=TRUE, sync_quarter='2025-Q4' WHERE doc_id=$1",
+                DOC,
+            )
 
-            # Rollback v1.1 (ojt_guide) -> v1.0 (official_policy)
+            # Rollback v1.1 (standard_template, tier 2, 2025-Q4) -> v1.0 (official_policy, tier 1, 2024-Q1)
             rb = await enqueue(owner, app, v1, "rollback")
             await one(task, pool)
             assert (await outcome(owner, rb))["outcome"] == "done"
-            d = await owner.fetchrow("SELECT title, doc_type, allowed_depts, dept_owner, security_level FROM document WHERE doc_id=$1", DOC)
-            assert (d["title"], d["doc_type"], list(d["allowed_depts"]), d["dept_owner"], d["security_level"]) == (
-                "원래 공식 사규", "official_policy", ["HR"], "FIN", "B"
+            d = await owner.fetchrow(
+                "SELECT title, doc_type, source_tier, sync_quarter, knowledge_pack,"
+                " allowed_depts, dept_owner, security_level, is_discoverable"
+                " FROM document WHERE doc_id=$1",
+                DOC,
             )
+            assert (
+                d["title"], d["doc_type"], d["source_tier"], d["sync_quarter"], d["knowledge_pack"],
+                list(d["allowed_depts"]), d["dept_owner"], d["security_level"], d["is_discoverable"],
+            ) == ("원래 공식 사규", "official_policy", 1, "2024-Q1", "it_service", ["HR"], "FIN", "B", True)
 
-            # Unpublish v1.0 then reactivate v1.1 -> restores v1.1 title/doc_type while keeping DB ACL
+            # Unpublish v1.0 then reactivate v1.1 -> restores v1.1 title/doc_type/source_tier/sync_quarter while keeping DB ACL
             await owner.execute("UPDATE document_version SET version_status='archived', effective_to=DATE '2025-12-31' WHERE version_id=$1", v1)
             await owner.execute("UPDATE document SET current_version_id=NULL WHERE doc_id=$1", DOC)
             re = await enqueue(owner, app, v2, "reactivate", end=date(2035, 1, 1))
             await one(task, pool)
             assert (await outcome(owner, re))["outcome"] == "done"
-            d2 = await owner.fetchrow("SELECT title, doc_type, allowed_depts, dept_owner, security_level FROM document WHERE doc_id=$1", DOC)
-            assert (d2["title"], d2["doc_type"], list(d2["allowed_depts"]), d2["dept_owner"], d2["security_level"]) == (
-                "변경된 OJT 가이드", "ojt_guide", ["HR"], "FIN", "B"
+            d2 = await owner.fetchrow(
+                "SELECT title, doc_type, source_tier, sync_quarter, knowledge_pack,"
+                " allowed_depts, dept_owner, security_level, is_discoverable"
+                " FROM document WHERE doc_id=$1",
+                DOC,
             )
+            assert (
+                d2["title"], d2["doc_type"], d2["source_tier"], d2["sync_quarter"], d2["knowledge_pack"],
+                list(d2["allowed_depts"]), d2["dept_owner"], d2["security_level"], d2["is_discoverable"],
+            ) == ("변경된 표준 양식", "standard_template", 2, "2025-Q4", "it_service", ["HR"], "FIN", "B", True)
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
