@@ -102,11 +102,8 @@ async def collect_graph_edges(
     collected: dict[UUID, GraphEdge] = {}
     step_nodes: list[str] = list(seed_list)
     step_node_set: set[str] = set(seed_list)
-    visited_cap = (
-        budget.max_visited_vertices
-        if len(seed_list) <= 1
-        else max(budget.max_visited_vertices, len(seed_list) * 16)
-    )
+    # 씨앗당 max_visited_vertices 균등 할당(전체 탐색량은 max_edges · frontier_limit · statement_timeout 으로 전역 제한)
+    visited_cap = budget.max_visited_vertices * len(seed_list)
     chunk_size = max(1, budget.frontier_limit)
 
     # 1단계: PRECEDES 방향별 분리(out=next_steps, in=prev_steps)
