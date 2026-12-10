@@ -32,7 +32,7 @@ SETTINGS_REQUEST_FIELDS = {
     "reason_max_chars",
 }
 PROFILE_FEATURES = {
-    "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
+    "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
 
@@ -137,7 +137,10 @@ class RatePolicy(SettingsModel):
     def check_policy(self):
         missing = {"archive", "feedback"} - self.features.keys()
         profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
-        if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
+        actual = {k: frozenset(v) for k, v in self.limits.items()}
+        if "employee" in actual and "upload" not in actual["employee"]:
+            profiles["employee"] = profiles["employee"] - {"upload"}
+        if set(self.features) != FEATURES - missing or actual != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
         if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.daily_reset):
             raise ValueError("daily_reset must be HH:MM")

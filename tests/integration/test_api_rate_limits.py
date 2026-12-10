@@ -801,6 +801,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
         del original["rate"]["features"][feature]
         for profile in ("employee", "manager"):
             del original["rate"]["limits"][profile][feature]
+    del original["rate"]["limits"]["employee"]["upload"]
     original_digest = digest(original)
     if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
         fixed = json.loads(Path(evidence).read_text())
