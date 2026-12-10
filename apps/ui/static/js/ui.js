@@ -13,7 +13,8 @@ document.addEventListener("htmx:afterSwap", event => {
 
 function showRequestError(event) {
   const target = document.querySelector("#ui-result");
-  if (!target || event.detail.xhr?.getResponseHeader("X-Upmutok-Fragment") === "true") return;
+  if (!target || event.detail.elt?.closest("#work-chat") ||
+      event.detail.xhr?.getResponseHeader("X-Upmutok-Fragment") === "true") return;
   const notice = document.createElement("p");
   notice.className = "state-note";
   notice.setAttribute("role", "alert");
@@ -90,5 +91,20 @@ if (qaForm) {
     documentInput.value = "";
     scope.hidden = true;
     questionInput.focus();
+  });
+}
+
+const compactMenu = document.querySelector(".erp-nav-menu");
+if (compactMenu) {
+  document.addEventListener("click", event => {
+    if (!compactMenu.contains(event.target) || event.target.closest(".erp-nav-popover a")) {
+      compactMenu.open = false;
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && compactMenu.open) {
+      compactMenu.open = false;
+      compactMenu.querySelector("summary").focus();
+    }
   });
 }

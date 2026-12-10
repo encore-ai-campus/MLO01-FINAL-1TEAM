@@ -1,0 +1,54 @@
+{% extends "erp.html" %}
+{% set erp_page = "console" %}
+{% block workspace %}
+<header class="erp-page-header">
+  <h1>현황</h1>
+  <p>{{ '전체 부서 · 전사관리자' if console_role == 'admin' else departments.get(account_dept, '') ~ ' · 부서장' }}</p>
+</header>
+<div class="stack erp-console">
+  <div id="ui-result"></div>
+  <div class="erp-metrics" aria-label="관리 업무 바로가기">
+    {% if account_role == 'admin' %}
+      <a class="erp-metric" href="#accounts"><span>가입 승인 대기</span><strong>{{ applications|length }}</strong></a>
+    {% elif account_role == 'dept_manager' %}
+      <a class="erp-metric" href="#accounts"><span>계정 관리</span><strong>팀원 가입 등록</strong></a>
+    {% endif %}
+    {% if ingestion_enabled %}
+      <a class="erp-metric" href="#document-ingestion"><span>문서 적재</span><strong>업로드 및 상태 확인</strong></a>
+    {% endif %}
+  </div>
+  <div class="erp-console-grid">
+  {% if account_role %}
+    <section class="card stack" id="accounts" aria-labelledby="accounts-heading">
+      <h2 id="accounts-heading">{{ '팀원 가입 등록' if account_role == 'dept_manager' else '계정·권한' }}</h2>
+      {% include "partials/account-controls.html" %}
+    </section>
+  {% endif %}
+  {% if ingestion_enabled %}
+    <section class="card stack" id="document-ingestion" aria-labelledby="upload-heading">
+      <h2 id="upload-heading">문서 적재</h2>
+      <form class="form" id="ingestion-upload" method="post" enctype="multipart/form-data">
+        <label>업로드 유형
+          <select name="mode"><option value="new">새 문서</option><option value="new_version">새 버전</option></select>
+        </label>
+        <label id="ingestion-doc-id" hidden>기존 문서 ID <input name="doc_id" maxlength="64" disabled></label>
+        <label>파일 <input type="file" name="file" accept=".md" required></label>
+        <small>필수 머리말이 포함된 UTF-8 Markdown(.md) 파일을 올려 주세요.</small>
+        <label>업로드 사유 <input name="reason" maxlength="200"></label>
+        <div class="row">
+          <button class="btn btn-primary" type="submit">문서 올리기</button>
+          <button class="btn" type="button" id="refresh-upload" hidden>상태 다시 확인</button>
+        </div>
+      </form>
+      <div role="status" aria-live="polite">
+        <span class="badge" id="ingestion-badge" hidden></span>
+        <p id="ingestion-detail"></p>
+      </div>
+    </section>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block page_scripts %}
+{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js').include_query_params(v='2') }}"></script>{% endif %}
+{% endblock %}

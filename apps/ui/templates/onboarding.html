@@ -1,0 +1,32 @@
+{% extends "erp.html" %}
+{% set erp_page = "onboarding" %}
+{% block workspace %}
+<header class="erp-page-header">
+  <h1>입사 안내</h1>
+  {% if account_dept in departments %}<p>{{ departments[account_dept] }} · 신입</p>{% endif %}
+</header>
+<div class="erp-onboarding">
+  <section class="card">
+    <h2>계정 승인 완료</h2>
+    <p>사내 문서 검색과 AI 질문을 이용할 수 있습니다.</p>
+    <div><a class="btn btn-primary" href="{{ request.url_for('ui-home') }}">업무 찾기</a></div>
+  </section>
+  {% if ojt_questions %}
+    <section class="card">
+      <h2>입사 첫 주에 많이 묻는 질문</h2>
+      <div class="erp-ojt-questions">
+        {% for question in ojt_questions %}
+          <form method="post" action="{{ request.url_for('ui-qa') }}"
+                hx-post="{{ request.url_for('ui-qa') }}" hx-target="#ui-result"
+                hx-sync="#ui-result:replace" hx-disabled-elt="find button" hx-indicator="#ojt-wait">
+            <input type="hidden" name="question" value="{{ question }}">
+            <button class="btn" type="submit">{{ question }}</button>
+          </form>
+        {% endfor %}
+      </div>
+      <p class="ui-wait" id="ojt-wait" role="status">답변을 준비하고 있어요.</p>
+    </section>
+  {% endif %}
+</div>
+<div class="stack ui-result erp-results" id="ui-result" aria-live="polite"></div>
+{% endblock %}

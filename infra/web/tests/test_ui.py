@@ -31,8 +31,8 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
-            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
-            self.assertIn("인사팀", home.text)
+            self.assertIn('id="public-heading"', home.text)
+            self.assertIn("공개 도움말 검색어", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
             demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
@@ -243,6 +243,14 @@ class UiTests(unittest.TestCase):
                     headers = {"Cookie": f"{SESSION_COOKIE}={role}"}
                     home = client.get("/ui", headers=headers)
                     self.assertIn("Fixture &lt;operator&gt;", home.text)
+                    console = client.get("/ui/console", headers=headers)
+                    self.assertEqual(console.status_code, 403 if role == "employee" else 200)
+                    self.assertNotIn("copy-registration", console.text)
+                    self.assertNotIn("initial-password-value", console.text)
+                    if role == "dept_manager":
+                        self.assertIn('action="/account-registration/team"', console.text)
+                    if role == "admin":
+                        self.assertIn("Pending &lt;user&gt;", console.text)
                     for path, code in zip(paths, expected, strict=True):
                         result = client.get(path, headers=headers)
                         self.assertEqual(result.status_code, code)
