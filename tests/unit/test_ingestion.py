@@ -712,3 +712,70 @@ def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeyp
     with pytest.raises(ingestion.ApiError) as e:
         asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))
     assert (e.value.http_status, e.value.code, len(calls)) == (503, "SERVICE_UNAVAILABLE", 4)
+
+
+def test_employee_ojt_upload_sets_requires_review_and_can_poll_status_and_sse(app):
+    act_as(app, who("EMPLOYEE", "FIN"))
+    ojt_doc = (
+        '---\ndoc_id: IT-FIN-091\ntitle: "재무 온보딩 가이드"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n'
+        'effective_from: "2026-12-10"\n---\n# 재무 온보딩\n\n## 제1조\n본문입니다.\n'
+    )
+    res = upload(app, ojt_doc, stored=[])
+    assert res.status_code == 202, res.text
+    job_id = res.json()["job_id"]
+    assert app.state.intake.reservations[job_id].requires_review is True
+    assert app.state.intake.jobs[job_id].requires_review is True
+    assert "requires_review" not in app.state.intake.jobs[job_id].view()
+    status_res = request(app, "GET", f"{URL}/{job_id}")
+    assert status_res.status_code == 200 and status_res.json()["job_id"] == job_id
+
+
+def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(app):
+    import yaml
+
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+
+    # P1-2: EMPLOYEE downgrading official_policy IT-FIN-008 -> ojt_guide is blocked with 403
+    act_as(app, who("EMPLOYEE", "FIN"))
+    downgrade = (
+        '---\ndoc_id: IT-FIN-008\ntitle: "변조 가이드"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\nsecurity_level: B\n'
+        'effective_from: "2026-12-10"\n---\n# 변조\n\n## 제1조\n본문.\n'
+    )
+    res = upload(app, downgrade, mode="new_version", doc_id="IT-FIN-008")
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+
+    # P1-2: allowed_modes=[new] blocks mode=new_version BEFORE calling lookup_doc
+    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    lookup_calls = []
+
+    async def spy_lookup(doc_id):
+        lookup_calls.append(doc_id)
+        return None
+
+    app.state.lookup_doc = spy_lookup
+    res2 = upload(app, downgrade, mode="new_version", doc_id="IT-FIN-008")
+    assert (res2.status_code, res2.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    assert lookup_calls == []
+
+
+def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app):
+    async def lookup_pending(doc_id):
+        if doc_id == "IT-FIN-008":
+            return DocInfo("FIN", ("FIN",), "B", "official_policy", has_pending_review=True)
+        return None
+
+    app.state.lookup_doc = lookup_pending
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    res = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008")
+    assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
+    assert app.state.intake.denied == []
+
+    # ADMIN immediate publish (requires_review=False) still allowed per boundary contract 4.3
+    act_as(app, who("ADMIN", "COMMON"))
+    res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
+    assert res_admin.status_code == 202, res_admin.text
+    assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False

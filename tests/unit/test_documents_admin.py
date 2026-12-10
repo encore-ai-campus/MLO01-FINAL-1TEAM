@@ -262,6 +262,41 @@ def test_can_view_rejection_follows_visible_set():
     assert can_view_rejection(mgr, ["HR"]) is True
     assert can_view_rejection(mgr, ["OPS"]) is True
     assert can_view_rejection(mgr, ["FIN"]) is False
+    emp = _ctx(role="EMPLOYEE", dept="HR")
+    assert can_view_rejection(emp, ["PUBLIC"]) is False
+    assert can_view_rejection(emp, ["ALL_EMP"]) is False
+    assert can_view_rejection(emp, ["HR"]) is False
+
+
+def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, read_workflow_policy
+
+    policy = read_workflow_policy(DEFAULT_POLICY_PATH)
+    mgr_id = UUID("00000000-0000-4000-8000-000000000021")
+    other_id = UUID("00000000-0000-4000-8000-000000000022")
+    doc_row = {
+        "doc_id": "IT-HR-001", "title": "인사 규정", "doc_type": "official_policy", "dept_owner": "HR",
+        "security_level": "B", "allowed_depts": ["HR"], "is_discoverable": False,
+        "review_reason": "manual_review", "is_admin_review_needed": True, "last_verified_at": None,
+        "current_version_id": None, "is_abandoned": False, "abandoned_at": None,
+        "updated_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST),
+    }
+    ver_row = {
+        "version_id": V1, "doc_id": "IT-HR-001", "doc_version": "v1.0", "version_status": "pending_review",
+        "effective_from": date(2026, 12, 10), "effective_to": None,
+        "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
+        "uploaded_by": mgr_id,
+        "head": '---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\nreview_reason: manual_review\n---\n',
+    }
+    mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
+    admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
+    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=mgr_ctx, policy=policy)
+    assert mgr_view.pending is not None
+    assert mgr_view.pending.review_reason == "manual_review"
+    assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
+    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=admin_ctx, policy=policy)
+    assert admin_view.pending is not None
+    assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
 
 
 # --- 12개 경로 인증 · 역할 · 입력 HTTP 계약(DB 없음) ----------------------------------------------------------
