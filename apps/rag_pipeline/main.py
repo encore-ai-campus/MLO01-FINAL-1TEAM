@@ -52,7 +52,12 @@ async def lifespan(app: FastAPI):
     auth_enabled = cfg.pipe_auth_enabled()  # 셋을 함께 채우거나 함께 비움. 틀리면 여기서 멈춤
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
+    pool = await asyncpg.create_pool(
+        cfg.database_url,
+        min_size=cfg.db_pool_min_size,
+        max_size=cfg.db_pool_max_size,
+        server_settings={"timezone": "Asia/Seoul"},
+    )
     refreshers: list[asyncio.Task] = []
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
@@ -63,7 +68,7 @@ async def lifespan(app: FastAPI):
         app.state.lookup_doc = ingestion.pg_lookup(pool)
         app.state.s3 = boto3.client(
             "s3", endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(connect_timeout=5, read_timeout=15),
+            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
         )
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
         versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
@@ -78,7 +83,7 @@ async def lifespan(app: FastAPI):
             if auth_enabled:
                 app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
                 app.state.app_session_client = await resources.enter_async_context(
-                    app_session_client(cfg.auth_app_origin, cfg.auth_ca_file))
+                    app_session_client(cfg.auth_app_origin, cfg.auth_ca_file, timeout=cfg.auth_timeout_s))
             yield
     finally:
         for task in refreshers:

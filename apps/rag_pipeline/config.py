@@ -7,6 +7,40 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import normalize_internal_token
 
 
+DEFAULT_DB_POOL_MIN_SIZE = 1
+DEFAULT_DB_POOL_MAX_SIZE = 4
+DEFAULT_S3_CONNECT_TIMEOUT_S = 5.0
+DEFAULT_S3_READ_TIMEOUT_S = 15.0
+DEFAULT_S3_IO_TIMEOUT_S = 30.0
+DEFAULT_ARCHIVE_IO_TIMEOUT_S = 10.0
+DEFAULT_AUTH_TIMEOUT_S = 3.0
+DEFAULT_WORKER_POLL_S = 1.0
+DEFAULT_WORKER_PLAN_RETRIES = 3
+DEFAULT_WORKER_RETRY_DELAYS_S: tuple[int, ...] = (10, 60, 300)
+DEFAULT_EMBED_BATCH_SIZE = 32
+DEFAULT_RECONCILE_PERIOD_S = 300.0
+DEFAULT_RECONCILE_STALE_MINUTES = 10
+DEFAULT_SSE_POLL_S = 1.0
+
+
+def _parse_retry_delays(name: str, raw: str | None, default: tuple[int, ...]) -> tuple[int, ...]:
+    if raw is None:
+        return default
+    parts = [part.strip() for part in raw.split(",")]
+    if not parts or any(not part for part in parts):
+        raise ValueError(f"{name}: 양의 정수 쉼표 목록이어야 합니다 ({raw!r})")
+    values: list[int] = []
+    for part in parts:
+        try:
+            value = int(part)
+        except ValueError:
+            raise ValueError(f"{name}: 양의 정수 쉼표 목록이어야 합니다 ({raw!r})") from None
+        if value < 1:
+            raise ValueError(f"{name}: 양의 정수 쉼표 목록이어야 합니다 ({raw!r})")
+        values.append(value)
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class Config:
     """환경 변수(이름은 필드 이름의 대문자). 원천 버킷 접근 키는 boto3 가 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 에서 읽음."""
@@ -31,20 +65,60 @@ class Config:
     auth_ca_file: str = ""
     settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기
     pipe_settings_sync_token: str = field(default="", repr=False)  # 내부 동기화 경로 인증 토큰(비면 fail-closed 404)
+    db_pool_min_size: int = DEFAULT_DB_POOL_MIN_SIZE
+    db_pool_max_size: int = DEFAULT_DB_POOL_MAX_SIZE
+    s3_connect_timeout_s: float = DEFAULT_S3_CONNECT_TIMEOUT_S
+    s3_read_timeout_s: float = DEFAULT_S3_READ_TIMEOUT_S
+    s3_io_timeout_s: float = DEFAULT_S3_IO_TIMEOUT_S
+    archive_io_timeout_s: float = DEFAULT_ARCHIVE_IO_TIMEOUT_S
+    auth_timeout_s: float = DEFAULT_AUTH_TIMEOUT_S
+    worker_poll_s: float = DEFAULT_WORKER_POLL_S
+    worker_plan_retries: int = DEFAULT_WORKER_PLAN_RETRIES
+    worker_retry_delays_s: tuple[int, ...] = DEFAULT_WORKER_RETRY_DELAYS_S
+    embed_batch_size: int = DEFAULT_EMBED_BATCH_SIZE
+    reconcile_period_s: float = DEFAULT_RECONCILE_PERIOD_S
+    reconcile_stale_minutes: int = DEFAULT_RECONCILE_STALE_MINUTES
+    sse_poll_s: float = DEFAULT_SSE_POLL_S
 
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
             raise ValueError("CHUNK_ARCHIVE_BUCKET must be separate from RAW_BUCKET")
-        if self.embed_max_tokens < 1:
+        if isinstance(self.embed_max_tokens, bool) or self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
         # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
-        for name, value in (("WORKER_CONCURRENCY", self.worker_concurrency), ("EMBED_SLOTS", self.embed_slots)):
-            if value < 1:
+        for name, value in (
+            ("WORKER_CONCURRENCY", self.worker_concurrency),
+            ("EMBED_SLOTS", self.embed_slots),
+            ("PIPE_DB_POOL_MIN_SIZE", self.db_pool_min_size),
+            ("PIPE_DB_POOL_MAX_SIZE", self.db_pool_max_size),
+            ("WORKER_PLAN_RETRIES", self.worker_plan_retries),
+            ("EMBED_BATCH_SIZE", self.embed_batch_size),
+            ("RECONCILE_STALE_MINUTES", self.reconcile_stale_minutes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
-        if not 0 < self.embed_timeout_s < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
-            raise ValueError(f"PIPELINE_EMBED_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.embed_timeout_s})")
-        if not 0 < self.settings_refresh_s < math.inf:
-            raise ValueError(f"SETTINGS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.settings_refresh_s})")
+        if self.db_pool_min_size > self.db_pool_max_size:
+            raise ValueError(
+                f"PIPE_DB_POOL_MIN_SIZE({self.db_pool_min_size}) must be <= PIPE_DB_POOL_MAX_SIZE({self.db_pool_max_size})"
+            )
+        for name, value in (
+            ("PIPELINE_EMBED_TIMEOUT_S", self.embed_timeout_s),
+            ("SETTINGS_REFRESH_S", self.settings_refresh_s),
+            ("PIPE_S3_CONNECT_TIMEOUT_S", self.s3_connect_timeout_s),
+            ("PIPE_S3_READ_TIMEOUT_S", self.s3_read_timeout_s),
+            ("PIPE_S3_IO_TIMEOUT_S", self.s3_io_timeout_s),
+            ("PIPE_ARCHIVE_IO_TIMEOUT_S", self.archive_io_timeout_s),
+            ("PIPE_AUTH_TIMEOUT_S", self.auth_timeout_s),
+            ("WORKER_POLL_S", self.worker_poll_s),
+            ("RECONCILE_PERIOD_S", self.reconcile_period_s),
+            ("PIPE_SSE_POLL_S", self.sse_poll_s),
+        ):
+            if isinstance(value, bool) or not 0 < value < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
+                raise ValueError(f"{name}: 0 보다 큰 유한한 값이어야 합니다 ({value})")
+        if (not isinstance(self.worker_retry_delays_s, tuple) or not self.worker_retry_delays_s
+                or any(isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 < d < math.inf
+                       for d in self.worker_retry_delays_s)):
+            raise ValueError(f"WORKER_RETRY_DELAYS_S: 0 보다 큰 값의 비어 있지 않은 목록이어야 합니다 ({self.worker_retry_delays_s!r})")
         normalize_internal_token(self.pipe_settings_sync_token, "PIPE_SETTINGS_SYNC_TOKEN")
 
     def pipe_auth_enabled(self) -> bool:
@@ -70,9 +144,23 @@ class Config:
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
                    number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
-                   embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)),
+                   embed_max_tokens=number("EMBED_MAX_TOKENS", int, cls.embed_max_tokens),
                    chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),
-                   pipe_settings_sync_token=normalize_internal_token(e("PIPE_SETTINGS_SYNC_TOKEN", ""), "PIPE_SETTINGS_SYNC_TOKEN"))
+                   pipe_settings_sync_token=normalize_internal_token(e("PIPE_SETTINGS_SYNC_TOKEN", ""), "PIPE_SETTINGS_SYNC_TOKEN"),
+                   db_pool_min_size=number("PIPE_DB_POOL_MIN_SIZE", int, cls.db_pool_min_size),
+                   db_pool_max_size=number("PIPE_DB_POOL_MAX_SIZE", int, cls.db_pool_max_size),
+                   s3_connect_timeout_s=number("PIPE_S3_CONNECT_TIMEOUT_S", float, cls.s3_connect_timeout_s),
+                   s3_read_timeout_s=number("PIPE_S3_READ_TIMEOUT_S", float, cls.s3_read_timeout_s),
+                   s3_io_timeout_s=number("PIPE_S3_IO_TIMEOUT_S", float, cls.s3_io_timeout_s),
+                   archive_io_timeout_s=number("PIPE_ARCHIVE_IO_TIMEOUT_S", float, cls.archive_io_timeout_s),
+                   auth_timeout_s=number("PIPE_AUTH_TIMEOUT_S", float, cls.auth_timeout_s),
+                   worker_poll_s=number("WORKER_POLL_S", float, cls.worker_poll_s),
+                   worker_plan_retries=number("WORKER_PLAN_RETRIES", int, cls.worker_plan_retries),
+                   worker_retry_delays_s=_parse_retry_delays("WORKER_RETRY_DELAYS_S", e("WORKER_RETRY_DELAYS_S"), cls.worker_retry_delays_s),
+                   embed_batch_size=number("EMBED_BATCH_SIZE", int, cls.embed_batch_size),
+                   reconcile_period_s=number("RECONCILE_PERIOD_S", float, cls.reconcile_period_s),
+                   reconcile_stale_minutes=number("RECONCILE_STALE_MINUTES", int, cls.reconcile_stale_minutes),
+                   sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s))

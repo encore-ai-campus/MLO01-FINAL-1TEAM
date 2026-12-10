@@ -24,6 +24,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
+from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes, reservation_conflict)
 from rag_pipeline.settings_snapshot import request_pipe_departments
@@ -52,7 +53,7 @@ SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type 
 # 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 검사할 머리말 키는 HEADER_TEXT_KEYS(intake_store)
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
-POLL_S = 1.0  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
+POLL_S = DEFAULT_SSE_POLL_S  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
 
 router = APIRouter(prefix="/admin/v1/ingestion/uploads")
 
@@ -237,7 +238,8 @@ async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: 
                           "Metadata": {"intake_id": intake_id, "uploaded_by": uploaded_by}}
     if state.cfg.kms_key_id:  # 운영 S3: 버킷 정책이 이 키의 SSE-KMS 가 아닌 업로드를 거부(재설계 v0.6 2.1 표). RustFS 시험은 없음
         kw |= {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": state.cfg.kms_key_id}
-    async with asyncio.timeout(S3_IO_TIMEOUT_S):
+    timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
+    async with asyncio.timeout(timeout_s):
         res = await asyncio.to_thread(state.s3.put_object, **kw)
     if not res.get("VersionId") or res["VersionId"] == "null":  # 판을 지정해 읽고 같은 판 중복 접수를 막는 데 필요(경계 계약 v2.1 1.1). 운영 오류 → 500
         raise RuntimeError("원천 버킷이 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
@@ -497,7 +499,9 @@ async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentE
             last = view
         if job.status in FINAL or await request.is_disconnected():
             return
-        await asyncio.sleep(POLL_S)
+        cfg = getattr(request.app.state, "cfg", None)
+        poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
+        await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
 
 

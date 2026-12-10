@@ -8,6 +8,7 @@ from typing import Any
 
 import asyncpg
 
+from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
 from rag_shared.cleanse import DEFAULT_PII_TYPES, PII_BLOCK
@@ -19,8 +20,9 @@ HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")  # 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
              asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError, OSError)
-RETRY_DELAYS_S = (0.2, 0.6, 1.2)  # 합쳐 2초 안 [제안]
-S3_IO_TIMEOUT_S = 30
+DEFAULT_INTAKE_RETRY_DELAYS_S = (0.2, 0.6, 1.2)
+RETRY_DELAYS_S = DEFAULT_INTAKE_RETRY_DELAYS_S  # 합쳐 2초 안 [제안]
+S3_IO_TIMEOUT_S = DEFAULT_S3_IO_TIMEOUT_S
 
 
 def reservation_conflict() -> ApiError:

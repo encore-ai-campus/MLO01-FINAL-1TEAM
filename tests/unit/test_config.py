@@ -24,8 +24,9 @@ def test_defaults_and_env():
 def test_llm_values_default_and_env():
     c = Config(database_url="x")
     assert (c.llm_base_url, c.llm_model, c.llm_api_key, c.llm_timeout_s, c.llm_max_tokens, c.llm_temperature, c.llm_top_p,
-            c.llm_reasoning_effort, c.llm_thinking, c.llm_max_concurrency, c.llm_slot_wait_s, c.qa_evidence_chunks) == (
-        "", "", "unused", 20.0, 4096, 0.0, 0.9, "none", "", 1, 2.0, 5)  # 주소가 비면 LLM 을 부르지 않음
+            c.llm_reasoning_effort, c.llm_thinking, c.llm_max_concurrency, c.llm_slot_wait_s, c.qa_evidence_chunks,
+            c.law_ef_search) == (
+        "", "", "unused", 20.0, 4096, 0.0, 0.9, "none", "", 1, 2.0, 5, 200)  # 주소가 비면 LLM 을 부르지 않음
     c = Config.from_env({"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1", "LLM_MODEL": "m", "LLM_API_KEY": "k-비밀",
                          "LLM_TIMEOUT_S": "5", "LLM_MAX_TOKENS": "100", "LLM_TEMPERATURE": "0.2",
                          "LLM_REASONING_EFFORT": "", "LLM_MAX_CONCURRENCY": "4", "LLM_SLOT_WAIT_S": "0.5", "LLM_TOP_P": "1"})
@@ -68,7 +69,8 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     *({"DATABASE_URL": "x", "LLM_TOP_P": v} for v in ("0", "-0.1", "1.01", "nan", "inf")),  # top_p 는 0 초과 1 이하
     *({"DATABASE_URL": "x", name: v} for name in ("LLM_SLOT_WAIT_S", "LLM_TEMPERATURE")
       for v in ("-0.1", "-1", "nan", "inf")),                                         # 0 이상 유한값
-    *({"DATABASE_URL": "x", name: v} for name in ("LLM_MAX_TOKENS", "LLM_MAX_CONCURRENCY", "EMBED_MAX_TOKENS", "ONTOLOGY_EXPANSION_LIMIT")
+    *({"DATABASE_URL": "x", name: v} for name in ("LLM_MAX_TOKENS", "LLM_MAX_CONCURRENCY", "EMBED_MAX_TOKENS",
+                                                  "ONTOLOGY_EXPANSION_LIMIT", "LAW_EF_SEARCH")
       for v in ("0", "-1")),
     *({"DATABASE_URL": "x", "LLM_THINKING": v} for v in ("enabled", "on", "DISABLED")),
     {"DATABASE_URL": "x", "LLM_PROVIDER": "compatible", "LLM_BASE_URL": "http://127.0.0.1:8000/v1", "LLM_MODEL": "m",
@@ -483,3 +485,103 @@ def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
         monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match="EMBED_MAX_TOKENS"):
         PipelineConfig.from_env()
+
+
+def test_law_ef_search_reaches_pg_search_builder():
+    from rag_api.knowledge_engine.pg_backend import build_pg_search
+
+    cfg = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "120"})
+    assert cfg.law_ef_search == 120
+    assert build_pg_search(object(), object(), cfg).laws.ef_search == 120
+
+
+def test_pipeline_operational_constants_env_and_validation(monkeypatch):
+    from rag_pipeline.config import Config as PipelineConfig
+
+    base = {"DATABASE_URL": "postgresql://unused", "RAW_BUCKET": "raw"}
+    for key in (
+        "PIPE_DB_POOL_MIN_SIZE", "PIPE_DB_POOL_MAX_SIZE", "PIPE_S3_CONNECT_TIMEOUT_S", "PIPE_S3_READ_TIMEOUT_S",
+        "PIPE_S3_IO_TIMEOUT_S", "PIPE_ARCHIVE_IO_TIMEOUT_S", "PIPE_AUTH_TIMEOUT_S", "WORKER_POLL_S",
+        "WORKER_PLAN_RETRIES", "WORKER_RETRY_DELAYS_S", "EMBED_BATCH_SIZE", "RECONCILE_PERIOD_S",
+        "RECONCILE_STALE_MINUTES", "PIPE_SSE_POLL_S",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for k, v in base.items():
+        monkeypatch.setenv(k, v)
+    defaults = PipelineConfig.from_env()
+    assert (
+        defaults.db_pool_min_size, defaults.db_pool_max_size, defaults.s3_connect_timeout_s, defaults.s3_read_timeout_s,
+        defaults.s3_io_timeout_s, defaults.archive_io_timeout_s, defaults.auth_timeout_s, defaults.worker_poll_s,
+        defaults.worker_plan_retries, defaults.worker_retry_delays_s, defaults.embed_batch_size,
+        defaults.reconcile_period_s, defaults.reconcile_stale_minutes, defaults.sse_poll_s,
+    ) == (1, 4, 5.0, 15.0, 30.0, 10.0, 3.0, 1.0, 3, (10, 60, 300), 32, 300.0, 10, 1.0)
+
+    overrides = {
+        "PIPE_DB_POOL_MIN_SIZE": "2",
+        "PIPE_DB_POOL_MAX_SIZE": "6",
+        "PIPE_S3_CONNECT_TIMEOUT_S": "4.5",
+        "PIPE_S3_READ_TIMEOUT_S": "20.0",
+        "PIPE_S3_IO_TIMEOUT_S": "45.0",
+        "PIPE_ARCHIVE_IO_TIMEOUT_S": "12.5",
+        "PIPE_AUTH_TIMEOUT_S": "2.5",
+        "WORKER_POLL_S": "0.5",
+        "WORKER_PLAN_RETRIES": "5",
+        "WORKER_RETRY_DELAYS_S": "5, 15, 45",
+        "EMBED_BATCH_SIZE": "16",
+        "RECONCILE_PERIOD_S": "120.0",
+        "RECONCILE_STALE_MINUTES": "15",
+        "PIPE_SSE_POLL_S": "0.25",
+    }
+    for k, v in overrides.items():
+        monkeypatch.setenv(k, v)
+    custom = PipelineConfig.from_env()
+    assert (
+        custom.db_pool_min_size, custom.db_pool_max_size, custom.s3_connect_timeout_s, custom.s3_read_timeout_s,
+        custom.s3_io_timeout_s, custom.archive_io_timeout_s, custom.auth_timeout_s, custom.worker_poll_s,
+        custom.worker_plan_retries, custom.worker_retry_delays_s, custom.embed_batch_size,
+        custom.reconcile_period_s, custom.reconcile_stale_minutes, custom.sse_poll_s,
+    ) == (2, 6, 4.5, 20.0, 45.0, 12.5, 2.5, 0.5, 5, (5, 15, 45), 16, 120.0, 15, 0.25)
+
+    for bad_env in (
+        {"PIPE_DB_POOL_MIN_SIZE": "8", "PIPE_DB_POOL_MAX_SIZE": "4"},
+        {"WORKER_RETRY_DELAYS_S": ""},
+        {"WORKER_RETRY_DELAYS_S": "10,0"},
+        {"WORKER_RETRY_DELAYS_S": "10,abc"},
+        {"RECONCILE_STALE_MINUTES": "0"},
+        {"EMBED_BATCH_SIZE": "0"},
+        {"PIPE_S3_CONNECT_TIMEOUT_S": "0"},
+        {"PIPE_SSE_POLL_S": "nan"},
+    ):
+        for k, v in {**overrides, **bad_env}.items():
+            monkeypatch.setenv(k, v)
+        with pytest.raises(ValueError):
+            PipelineConfig.from_env()
+
+
+def test_pack_cli_operational_constants_and_env_overrides(monkeypatch):
+    from rag_pipeline import pack_ontology, pack_store
+    from rag_pipeline.pack_database import InstallError
+
+    assert (pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S, pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == (30.0, 5.0)
+    assert (pack_ontology.DEFAULT_ONTOLOGY_BATCH_SIZE, pack_ontology.DEFAULT_VERSION_PREFETCH) == (256, 64)
+    for key in ("RAG_PACK_EMBED_TIMEOUT_S", "RAG_PACK_DB_TIMEOUT_S", "RAG_PACK_ONTOLOGY_BATCH_SIZE"):
+        monkeypatch.delenv(key, raising=False)
+    assert pack_store._positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S) == 30.0
+    assert pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == 5.0
+    assert pack_ontology._ontology_batch_size() == 256
+
+    monkeypatch.setenv("RAG_PACK_EMBED_TIMEOUT_S", "45.5")
+    monkeypatch.setenv("RAG_PACK_DB_TIMEOUT_S", "8.0")
+    monkeypatch.setenv("RAG_PACK_ONTOLOGY_BATCH_SIZE", "128")
+    assert pack_store._positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S) == 45.5
+    assert pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == 8.0
+    assert pack_ontology._ontology_batch_size() == 128
+
+    for bad in ("0", "-1", "nan", "inf", "abc"):
+        monkeypatch.setenv("RAG_PACK_DB_TIMEOUT_S", bad)
+        with pytest.raises(InstallError, match="RAG_PACK_DB_TIMEOUT_S"):
+            pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S)
+    for bad in ("0", "-5", "abc"):
+        monkeypatch.setenv("RAG_PACK_ONTOLOGY_BATCH_SIZE", bad)
+        with pytest.raises(InstallError, match="RAG_PACK_ONTOLOGY_BATCH_SIZE"):
+            pack_ontology._ontology_batch_size()

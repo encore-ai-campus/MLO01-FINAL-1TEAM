@@ -30,7 +30,12 @@ from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
-from rag_pipeline.config import Config
+from rag_pipeline.config import (
+    Config,
+    DEFAULT_WORKER_PLAN_RETRIES,
+    DEFAULT_WORKER_POLL_S,
+    DEFAULT_WORKER_RETRY_DELAYS_S,
+)
 from rag_pipeline.document_archive import archive_document, require_versioning, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.reconcile import watch_reservations
@@ -50,9 +55,9 @@ from rag_shared.version_header import render_header, split_header
 
 log = logging.getLogger(__name__)
 
-RETRY_DELAYS_S = (10, 60, 300)  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
-PLAN_RETRIES = 3                 # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
-POLL_S = 1.0                     # 할 일이 없을 때 다시 보는 간격
+RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
+PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
+POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
 CLAIM_SQL = """
@@ -194,6 +199,11 @@ class Worker:
     archive_bucket: str | None = None
     archive_s3: Any = None
     graph_sync: GraphSync = field(default_factory=PgGraphSync)
+    poll_s: float | None = None
+    plan_retries: int | None = None
+    retry_delays_s: tuple[int | float, ...] | None = None
+    embed_batch_size: int | None = None
+    archive_io_timeout_s: float | None = None
 
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
@@ -248,7 +258,8 @@ class Worker:
             if not conn.is_closed():
                 await self.release(conn, job)
         if should_archive and self.archive_bucket:
-            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage)
+            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage,
+                                   timeout_s=self.archive_io_timeout_s)
         return True
 
     async def process(self, conn, job: Claimed) -> bool:
@@ -284,7 +295,8 @@ class Worker:
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
         vectors: dict[str, list[float]] = {}
-        for _ in range(PLAN_RETRIES):
+        plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
+        for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
                 prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
@@ -373,8 +385,9 @@ class Worker:
     async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:
         """새로 계산할 조각만(재사용은 `p.reuse`), 32개씩. 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
         todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
-        for i in range(0, len(todo), EMBED_BATCH):
-            batch = todo[i:i + EMBED_BATCH]
+        batch_size = EMBED_BATCH if self.embed_batch_size is None else self.embed_batch_size
+        for i in range(0, len(todo), batch_size):
+            batch = todo[i:i + batch_size]
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
@@ -519,10 +532,11 @@ class Worker:
         await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", job.job_id)
 
     async def _retry(self, conn, job: Claimed, code: str) -> None:
-        if job.attempt_count >= len(RETRY_DELAYS_S):
+        retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
+        if job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        delay = RETRY_DELAYS_S[job.attempt_count]
+        delay = retry_delays[job.attempt_count]
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + 1, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
@@ -544,22 +558,23 @@ class Worker:
     async def loop(self, dsn: str, stop: asyncio.Event) -> None:
         """전용 연결 하나로 계속 가져와 처리. 연결이 끊기면 새 연결(세션 잠금은 PG 가 이미 풂)."""
         while not stop.is_set():
+            poll_s = POLL_S if self.poll_s is None else self.poll_s
             try:
                 conn = await asyncpg.connect(dsn, server_settings={"timezone": "Asia/Seoul"})
             except (OSError, asyncpg.PostgresError):
-                await asyncio.sleep(POLL_S)
+                await asyncio.sleep(poll_s)
                 continue
             try:
                 while not stop.is_set():
                     try:
                         if not await self.run_once(conn):
                             await self.take_over()
-                            await asyncio.sleep(POLL_S)
+                            await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
                     except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
                         raise
                     except Exception:  # noqa: BLE001 — 한 작업의 예외(이어받긴 작업 등)로 워커가 멈추지 않게. 작업 행은 이어받기가 되돌림
                         log.error("작업 하나를 끝내지 못함", exc_info=True, extra={"event": "worker.error"})
-                        await asyncio.sleep(POLL_S)
+                        await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
             except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
                 log.warning("워커 연결 끊김, 다시 연결", extra={"event": "worker.reconnect"})
             finally:
@@ -577,23 +592,59 @@ async def main() -> None:
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
     # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
+    pool = await asyncpg.create_pool(
+        cfg.database_url,
+        min_size=cfg.db_pool_min_size,
+        max_size=cfg.db_pool_max_size,
+        server_settings={"timezone": "Asia/Seoul"},
+    )
     try:
-        s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
-        recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
-                                   config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
+        )
+        recovery_s3 = boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(
+                connect_timeout=cfg.s3_connect_timeout_s,
+                read_timeout=cfg.s3_read_timeout_s,
+                retries={"total_max_attempts": 1},
+            ),
+        )
         background = []
         stop = asyncio.Event()
         try:
             if cfg.chunk_archive_bucket:
-                await require_versioning(recovery_s3, cfg.chunk_archive_bucket)
-                background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
-            background.append(asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket)))
-            background.append(asyncio.create_task(watch_noncurrent_chunks(pool)))
+                await require_versioning(recovery_s3, cfg.chunk_archive_bucket, timeout_s=cfg.archive_io_timeout_s)
+                background.append(asyncio.create_task(
+                    watch_archives(
+                        pool,
+                        recovery_s3,
+                        cfg.chunk_archive_bucket,
+                        period_s=cfg.reconcile_period_s,
+                        timeout_s=cfg.archive_io_timeout_s,
+                    )
+                ))
+            background.append(asyncio.create_task(
+                watch_reservations(
+                    pool,
+                    recovery_s3,
+                    cfg.raw_bucket,
+                    period_s=cfg.reconcile_period_s,
+                    stale_minutes=cfg.reconcile_stale_minutes,
+                    s3_io_timeout_s=cfg.s3_io_timeout_s,
+                )
+            ))
+            background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
-                                          archive_s3=recovery_s3).loop(cfg.database_url, stop)
+                                          archive_s3=recovery_s3,
+                                          poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
+                                          retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

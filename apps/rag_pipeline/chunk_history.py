@@ -205,10 +205,10 @@ async def reconcile_noncurrent_chunks(pool) -> int:
     return moved_versions
 
 
-async def watch_noncurrent_chunks(pool) -> None:
+async def watch_noncurrent_chunks(pool, *, period_s: float | None = None) -> None:
     """내리기 대조(E′) 전용 주기 루프. 예약 대조와 독립된 task 로 돈다."""
     while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S)
+        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
         try:
             await reconcile_noncurrent_chunks(pool)
         except Exception as exc:

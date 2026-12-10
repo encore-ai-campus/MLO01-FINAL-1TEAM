@@ -18,6 +18,7 @@ from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
 
+DEFAULT_LAW_EF_SEARCH = 200
 DEFAULT_LLM_MAX_TOKENS = 4096
 DEFAULT_LLM_THINKING = ""
 VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
@@ -40,6 +41,7 @@ class Config:
     ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
     vector_top_k: int = 20
+    law_ef_search: int = DEFAULT_LAW_EF_SEARCH  # 법령 벡터 HNSW 후보 폭(pg_backend PgLawIndex)
     rrf_k: int = 60
     rrf_weight_keyword: float = 1.0
     rrf_weight_vector: float = 1.0
@@ -143,9 +145,11 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
-        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit"):  # 동시 0 이면 모든 답변이 슬롯 초과
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
+        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
+                     "law_ef_search"):  # 동시 0 이면 모든 답변이 슬롯 초과
+            val = getattr(self, name)
+            if isinstance(val, bool) or val < 1:
+                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음
         if self.proximity_boost_enabled:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")

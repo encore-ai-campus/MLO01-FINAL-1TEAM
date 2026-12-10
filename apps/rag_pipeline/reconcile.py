@@ -7,18 +7,23 @@ from collections.abc import Iterable
 from time import monotonic
 from typing import NamedTuple
 
+from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 
 log = logging.getLogger(__name__)
-RECONCILE_PERIOD_S = 300
-RESERVATION_DUE = """
- AND reservation_intake_id IS NOT NULL
- AND coalesce(reservation_put_started_at, created_at) < statement_timestamp() - interval '10 minutes'
-"""
+RECONCILE_PERIOD_S = DEFAULT_RECONCILE_PERIOD_S
+RECONCILE_STALE_MINUTES = DEFAULT_RECONCILE_STALE_MINUTES
 DUE_JOB_IDS = """
 SELECT job_id FROM pipeline_job WHERE job_type = 'ingest' AND job_status = 'reserved'
-""" + RESERVATION_DUE + " ORDER BY created_at, job_id"
+ AND reservation_intake_id IS NOT NULL
+ AND coalesce(reservation_put_started_at, created_at) < statement_timestamp() - make_interval(mins => $1::int)
+ ORDER BY created_at, job_id
+"""
+RESERVED_DUE_SQL = RESERVED_SQL + """
+ AND reservation_intake_id IS NOT NULL
+ AND coalesce(reservation_put_started_at, created_at) < statement_timestamp() - make_interval(mins => $2::int)
+"""
 
 
 def _file_matches(body, size: int, sha256: str, deadline: float) -> bool:
@@ -76,12 +81,22 @@ def _find_raw(s3, bucket: str, key: str, row, deadline: float) -> str | None:
     return newest
 
 
-async def reconcile_reservations(pool, s3, bucket: str) -> None:
+async def reconcile_reservations(
+    pool,
+    s3,
+    bucket: str,
+    *,
+    stale_minutes: int | None = None,
+    s3_io_timeout_s: float | None = None,
+) -> None:
+    minutes = RECONCILE_STALE_MINUTES if stale_minutes is None else stale_minutes
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1:
+        raise ValueError(f"RECONCILE_STALE_MINUTES: 1 이상 정수여야 합니다 ({minutes!r})")
     cycle = f"reconcile-{uuid.uuid4().hex}"
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "reconcile") as owns_cycle:
         if not owns_cycle:
             return
-        ids = await conn.fetch(DUE_JOB_IDS)
+        ids = await conn.fetch(DUE_JOB_IDS, minutes)
         intake = PgIntake(pool, conn)
         for item in ids:
             job_id = str(item["job_id"])
@@ -89,9 +104,9 @@ async def reconcile_reservations(pool, s3, bucket: str) -> None:
                 async with advisory_lock(conn, JOB_LOCK, job_id) as owns_job:
                     if not owns_job:
                         continue
-                    row = await conn.fetchrow(RESERVED_SQL + RESERVATION_DUE, item["job_id"])
+                    row = await conn.fetchrow(RESERVED_DUE_SQL, item["job_id"], minutes)
                     if row is not None:
-                        await _reconcile_one(intake, s3, bucket, row, cycle)
+                        await _reconcile_one(intake, s3, bucket, row, cycle, s3_io_timeout_s=s3_io_timeout_s)
             except Exception as exc:
                 log.warning("예약 대조를 완료하지 못했습니다",
                             extra={"event": "ingest.reconcile_unverified", "trace_id": cycle, "code": type(exc).__name__})
@@ -99,12 +114,13 @@ async def reconcile_reservations(pool, s3, bucket: str) -> None:
                     return
 
 
-async def _reconcile_one(intake, s3, bucket, row, cycle) -> None:
+async def _reconcile_one(intake, s3, bucket, row, cycle, *, s3_io_timeout_s: float | None = None) -> None:
     doc_id, original_trace = row["doc_lineage_key"], row["trace_id"]
     job_id, intake_id = str(row["job_id"]), str(row["reservation_intake_id"])
     key = f"{doc_id}.md"
-    deadline = monotonic() + S3_IO_TIMEOUT_S
-    async with asyncio.timeout(S3_IO_TIMEOUT_S):
+    timeout_s = S3_IO_TIMEOUT_S if s3_io_timeout_s is None else s3_io_timeout_s
+    deadline = monotonic() + timeout_s
+    async with asyncio.timeout(timeout_s):
         version = await asyncio.to_thread(_find_raw, s3, bucket, key, row, deadline)
     if version is None:
         if row["reservation_put_started_at"] is None:
@@ -122,11 +138,24 @@ async def _reconcile_one(intake, s3, bucket, row, cycle) -> None:
     await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
 
 
-async def watch_reservations(pool, s3, bucket: str) -> None:
+async def watch_reservations(
+    pool,
+    s3,
+    bucket: str,
+    *,
+    period_s: float | None = None,
+    stale_minutes: int | None = None,
+    s3_io_timeout_s: float | None = None,
+) -> None:
+    kwargs: dict[str, int | float] = {}
+    if stale_minutes is not None:
+        kwargs["stale_minutes"] = stale_minutes
+    if s3_io_timeout_s is not None:
+        kwargs["s3_io_timeout_s"] = s3_io_timeout_s
     while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S)
+        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
         try:
-            await reconcile_reservations(pool, s3, bucket)
+            await reconcile_reservations(pool, s3, bucket, **kwargs)
         except Exception as exc:
             log.warning("예약 대조 주기를 완료하지 못했습니다",
                         extra={"event": "ingest.reconcile_cycle_failed", "code": type(exc).__name__})
