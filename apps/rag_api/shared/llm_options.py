@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 OFFICIAL_URLS = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}
 
 
-def origin(url: str) -> tuple[str, str, int]:
+def origin(url: str, *, env_name: str = "LLM_BASE_URL") -> tuple[str, str, int]:
     try:
         parsed = urlsplit(url)
         if (parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
@@ -16,7 +16,7 @@ def origin(url: str) -> tuple[str, str, int]:
                 return parsed.scheme, parsed.hostname, port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         pass
-    raise ValueError("LLM_BASE_URL must be an HTTP(S) URL without credentials, query or fragment")
+    raise ValueError(f"{env_name} must be an HTTP(S) URL without credentials, query or fragment")
 
 
 def is_loopback(destination: tuple[str, str, int]) -> bool:

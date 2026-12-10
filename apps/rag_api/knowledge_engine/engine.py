@@ -1,5 +1,6 @@
 """찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6, 검색 포트·어댑터 계획 3~4절)."""
 import asyncio
+import inspect
 import logging
 import re
 from collections.abc import Sequence
@@ -130,6 +131,14 @@ def fuse_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | No
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
 
+def _call_embed_query(embedder: Embedder, text: str, *, pack: str | None, trace_id: str | None) -> list[float]:
+    """`Embedder.embed_query` 호출 호환 래퍼: `pack`/`trace_id` 키워드를 받는 어댑터와 1인자 구현체를 모두 수용."""
+    params = inspect.signature(embedder.embed_query).parameters
+    if "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return embedder.embed_query(text, pack=pack, trace_id=trace_id)
+    return embedder.embed_query(text)
+
+
 class KnowledgeEngine:
     def __init__(self, keyword: KeywordIndex, vector: VectorIndex, laws: LawIndex, graph: GraphStore,
                  store, embedder: Embedder, cfg: Config):
@@ -158,14 +167,20 @@ class KnowledgeEngine:
         query = " ".join(t.token for t in kw_tokens)
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
-        vec = asyncio.ensure_future(self._embed(q.text))
+        vec = asyncio.ensure_future(self._embed(q.text, pack=ctx.active_pack))
         try:
             keyword_hits, vector_hits, laws = await gather_or_cancel(
                 self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
                 self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
-        status = Status() if vector_hits is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
+        keyword_failed = keyword_hits is None
+        vector_failed = vector_hits is None
+        if keyword_failed and vector_failed:
+            raise IndexUnavailable("모든 검색 채널을 사용할 수 없습니다")
+        # 결정 3 (가): OpenAPI ReasonCode enum 동결 유지. 키워드 폴백은 is_fallback=True + 구조화 로그(search.keyword_fallback)로만 기록
+        status = Status(keyword_failed or vector_failed, ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
+        keyword_hits = keyword_hits or []
         vector_hits = vector_hits or []
 
         # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
@@ -176,7 +191,7 @@ class KnowledgeEngine:
 
         kw_set = {t.token for t in kw_tokens}
         graph_rows: list[dict] = []
-        if q.strategy == "graph_hybrid":  # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로
+        if q.strategy == "graph_hybrid" and not keyword_failed:  # 키워드 장애 시 representative 연쇄 503 방지 강등
             seeds = list(dict.fromkeys(c.doc.doc_id for c in fuse(keyword_rows, vector_rows, kw_set, cfg)))
             graph_rows = await self._graph(flt, seeds[: cfg.graph_seed_docs], query, hydrated)
         chunks = fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
@@ -185,23 +200,37 @@ class KnowledgeEngine:
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
-    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit]:
+    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
         if not query:
             return []
-        hits = list(await self.keyword.search(flt, query, self.cfg.keyword_top_k))
+        try:
+            hits = list(await self.keyword.search(flt, query, self.cfg.keyword_top_k))
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("키워드 검색 실패, 벡터 채널만 씀: %s", code,
+                        extra={"event": "search.keyword_fallback", "code": code})
+            return None
         have = {h.doc_id for h in hits}
         missing = [d for d in related if d not in have]
         if missing:  # 대표 사규는 키워드 목록 끝(doc_id 순)에 붙여 후보에 넣기만 함(가산 없음)
-            hits += await self.keyword.representative(flt, missing, query)
+            try:
+                hits += await self.keyword.representative(flt, missing, query)
+            except IndexUnavailable as e:
+                code = type(e.__cause__ or e).__name__
+                log.warning("대표 사규 조회 실패, 키워드 결과만 씀: %s", code,
+                            extra={"event": "search.keyword_fallback", "code": code})
         return hits
 
-    async def _embed(self, text: str) -> list[float] | None:
-        """질의 임베딩. 못 쓰면(꺼짐·장애·시간 초과) None: 사내·법령 모두 키워드만."""
+    async def _embed(self, text: str, *, pack: str | None = None, trace_id: str | None = None) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            return await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
+            return await asyncio.wait_for(
+                asyncio.to_thread(_call_embed_query, self.embedder, text, pack=pack, trace_id=trace_id),
+                self.cfg.embed_timeout_s,
+            )
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
@@ -209,9 +238,17 @@ class KnowledgeEngine:
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
-        """사내 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
+        """사내 벡터 채널. 임베딩·벡터 색인을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
         v = await asyncio.shield(vec)
-        return None if v is None else await self.vector.search(flt, v, k)
+        if v is None:
+            return None
+        try:
+            return await self.vector.search(flt, v, k)
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("벡터 검색 실패, 키워드 채널만 씀: %s", code,
+                        extra={"event": "search.fallback", "code": code})
+            return None
 
     async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
         """법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령 쪽이 취소돼도 사내 쪽 임베딩은 남김(shield)."""
@@ -261,7 +298,13 @@ class KnowledgeEngine:
         docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
         if not docs:
             return []
-        hits = await self.keyword.representative(flt, docs, query)
+        try:
+            hits = await self.keyword.representative(flt, docs, query)
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("그래프 대표 청크 조회 실패, 그래프 채널 생략: %s", code,
+                        extra={"event": "search.keyword_fallback", "code": code})
+            return []
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
         if missing_ids:
             hydrated = {**hydrated, **(await self.store.hydrate_chunks(flt, missing_ids))}

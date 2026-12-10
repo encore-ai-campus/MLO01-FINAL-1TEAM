@@ -167,6 +167,10 @@ class Config:
         return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
 
     @property
+    def embed_is_local(self) -> bool:
+        return is_loopback(origin(self.embed_base_url, env_name="EMBED_BASE_URL"))
+
+    @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
 
