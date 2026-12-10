@@ -34,7 +34,7 @@ class Concept:
     related_doc_ids: tuple[str, ...]
     description: str
     knowledge_pack: str
-    dept_owner: str | None = None  # 해설의 부서(용어 카드 순서, search.md §4). NULL 이면 전사로 봄
+    dept_owner: str  # 해설의 부서(용어 카드 순서, search.md §4). 전사 공통은 COMMON
     allowed_depts: tuple[str, ...] = ("ALL_EMP",)  # 개념의 열람 대상(v2.1). B급은 부서 목록이라 그 부서만 봄(04 v2.1 "B급 비노출")
     # 쓰는 조건(경계 계약 2.7)은 rag_shared.concept_access. 올리는 행은 LIVE 라 status·is_active 는 늘 승인·켜짐
     security_level: str = "C"
@@ -69,7 +69,8 @@ async def reload_if_changed(conn) -> bool:
         rows = await conn.fetch(CONCEPTS_SQL)
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
-                r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]),
+                r["description"], r["knowledge_pack"],
+                "COMMON" if r["dept_owner"] is None else r["dept_owner"], tuple(r["allowed_depts"]),
                 r["security_level"], r["status"], r["is_active"])
         for r in rows
     )

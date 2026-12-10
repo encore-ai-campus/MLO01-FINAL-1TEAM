@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from rag_shared.chunking import chunk_markdown
+from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, _fit_cut, chunk_markdown
+from rag_shared.embed_tokens import count_embed_tokens
+from rag_shared.embedding import embed_text
 
 TOK = None
 META = {"doc_id": "T-DOC-001", "title": "시험 규정", "doc_version": "v1.0", "chapter_id": "ch01", "chapter_name": "시험 장"}
@@ -186,11 +188,155 @@ def test_big_table_after_text_is_cut_from_it_and_a_table_without_header_stays_wh
 def test_more_than_999_chunks_fail_the_document(n, fails):
     body = "\n".join(f"### 조{i}\n" + "가" * 300 for i in range(n))  # 300자씩이라 서로 합쳐지지 않음
     if fails:
-        with pytest.raises(ValueError, match="T-DOC-001"):
+        with pytest.raises(TooManyChunks, match="T-DOC-001"):
             chunks(body)
     else:
         cs = chunks(body)
         assert len(cs) == 999 and cs[-1].chunk_id == "T-DOC-001::v1.0::c999"
+
+
+def check_passages(cs, cap=1024):
+    counts = [len(TOK.encode("passage: " + c.embed_text).ids) for c in cs]
+    assert counts and max(counts) <= cap
+    return counts
+
+
+@pytest.mark.parametrize(("size", "legacy_tokens"), [(109, 1024), (189, 1104), (245, 1160)])
+def test_final_passage_includes_long_section_and_splits_only_above_limit(size, legacy_tokens):
+    chapter, content = "나" * 900, "다" * size
+    legacy_embed = f"[시험 규정 | ch01 시험 장 | {chapter}]\n{content}"
+    assert len(TOK.encode("passage: " + legacy_embed).ids) == legacy_tokens
+    cs = chunks(f"## {chapter}\n{content}\n\n## 별도 장\n짧은 본문")
+    repaired = cs[:-1]
+    assert cs[-1].section_path == "별도 장" and cs[-1].content == "짧은 본문"
+    assert "".join(c.content for c in repaired) == content
+    if legacy_tokens == 1024:
+        (whole,) = repaired
+        assert whole.section_path == chapter and whole.embed_text == legacy_embed
+    else:
+        assert len(repaired) > 1
+        assert [c.section_path for c in repaired] == [f"{chapter} (분할 {i}/{len(repaired)})" for i in range(1, len(repaired) + 1)]
+    check_passages(cs)
+
+
+def test_final_passage_splits_a_sentence_sequence_without_dropping_whitespace():
+    chapter = "나" * 900
+    sent = "가벼운 시험입니다. 세부 설명도 그대로 남깁니다."
+    content = " ".join([sent] * 12)
+    cs = chunks(f"## {chapter}\n{content}")
+    assert len(cs) > 1 and "".join(c.content for c in cs) == content
+    assert cs[0].content.endswith(".")
+    check_passages(cs)
+
+
+@pytest.mark.parametrize("rows", [
+    ("| " + "다" * 65 + " |", "| " + "라" * 65 + " |"),
+    ("| " + "다" * 170 + " |",),
+])
+def test_final_passage_leaves_room_for_the_table_heading_and_long_rows(rows):
+    head = "| 열 | 값 |\n|---|---|"
+    body = "\n".join((head, *rows))
+    cs = chunks("## " + "나" * 900 + "\n" + body)
+    assert len(cs) > 1 and all(c.content.startswith(head + "\n") for c in cs)
+    fragments = [c.content[len(head) + 1:] for c in cs]
+    assert ("\n" if len(rows) > 1 else "").join(fragments) == "\n".join(rows)
+    check_passages(cs)
+
+
+def test_final_passage_splits_the_table_header_itself_when_it_cannot_be_repeated():
+    table_text = "| " + "다" * 75 + " |\n|---|\n| 원래 값 |"
+    cs = chunks("## " + "나" * 970 + "\n" + table_text)
+    assert len(cs) > 1 and "".join(c.content for c in cs) == table_text
+    check_passages(cs)
+
+
+def test_final_passage_keeps_the_law_lead_in_the_budget_and_retains_the_body():
+    lead = "조문의 첫 문장은 여기에 있습니다."
+    content = f"{lead}\n\n" + "다" * 196
+    prefix = f"[상위 조문] {lead}\n\n"
+    cs = chunks("## " + "나" * 850 + f"\n{content}\n\n## 부칙\n제외하는 글", doc_id="LAW-API-TEST")
+    assert len(cs) > 1 and not cs[0].content.startswith(prefix)
+    assert all(c.content.startswith(prefix) and "부칙" not in c.section_path for c in cs[1:])
+    assert cs[0].content + "".join(c.content.removeprefix(prefix) for c in cs[1:]) == content
+    check_passages(cs)
+
+
+def test_final_passage_rechecks_number_width_at_a_configured_limit():
+    chapter, content = "절" * 9, "다" * 4000
+    cs = chunk_markdown(META, f"## {chapter}\n{content}", TOK, max_tokens=40)
+    assert 100 < len(cs) <= 999
+    assert [c.section_path for c in cs] == [f"{chapter} (분할 {i}/{len(cs)})" for i in range(1, len(cs) + 1)]
+    assert "".join(c.content for c in cs) == content
+    check_passages(cs, cap=40)
+
+
+def test_final_passage_rejects_an_unsplittable_section_without_shortening_the_heading():
+    with pytest.raises(ChunkTokenLimitExceeded, match="T-DOC-001"):
+        chunks("## " + "나" * 1100 + "\n본문.")
+
+
+def test_exact_limit_fits_without_the_provisional_numbered_header():
+    chapter, content = "나" * 1008, "다"
+    numbered = embed_text(META["title"], META["chapter_id"], META["chapter_name"], f"{chapter} (분할 99/99)", "")
+    assert count_embed_tokens(TOK, numbered) > 1024
+    (chunk,) = chunks(f"## {chapter}\n{content}")
+    assert chunk.section_path == chapter and chunk.content == content
+    assert check_passages([chunk]) == [1024]
+
+
+@pytest.mark.parametrize("word", ["켰다", "섰다", "빨리"])
+@pytest.mark.parametrize(("chapter", "limit"), [("나" * 1001, 1024), ("장", 24)])
+def test_repair_finds_a_standalone_bpe_prefix_between_offsets(word, chapter, limit):
+    body = word + "가나" + "다" * 6
+    numbered = embed_text(META["title"], META["chapter_id"], META["chapter_name"], f"{chapter} (분할 1/2)", "")
+    assert count_embed_tokens(TOK, numbered + word[0]) == limit + 1
+    assert count_embed_tokens(TOK, numbered + word) == limit
+    cs = chunk_markdown(META, f"## {chapter}\n{body}", TOK, max_tokens=limit)
+    assert [c.content for c in cs] == [word, "가", "나다"] + ["다"] * 5
+    assert check_passages(cs, cap=limit) == [limit] * len(cs)
+
+
+class CountedTokenizer:
+    def __init__(self):
+        self.sizes = []
+
+    def __getattr__(self, name):
+        return getattr(TOK, name)
+
+    def encode(self, text, *args, **kwargs):
+        self.sizes.append(len(text))
+        return TOK.encode(text, *args, **kwargs)
+
+
+def test_no_fitting_bpe_prefix_does_not_reencode_the_long_tail():
+    heading = "나" * 1001 + " (분할 1/2)"
+    header = embed_text(META["title"], META["chapter_id"], META["chapter_name"], heading, "")
+    body = "🍒" + "다" * 16_000
+    counted = CountedTokenizer()
+    assert _fit_cut(body, lambda text: header + text, counted, 1024) == 0
+    assert len(counted.sizes) <= 6
+    assert max(counted.sizes) < 2_000
+
+
+@pytest.mark.parametrize(("heading_size", "cell_size", "max_calls", "max_characters"), [
+    (1100, 4096, 3, 4_000),
+    (900, 16_000, 1200, 1_300_000),
+])
+def test_long_table_limits_tokenizer_work(heading_size, cell_size, max_calls, max_characters):
+    head, row = "| 값 |\n|---|\n", f"| {'다' * cell_size} |"
+    body = f"## {'나' * heading_size}\n{head}{row}"
+    counted = CountedTokenizer()
+    if heading_size == 1100:
+        with pytest.raises(ChunkTokenLimitExceeded):
+            chunk_markdown(META, body, counted)
+    else:
+        cs = chunk_markdown(META, body, counted)
+        assert len(cs) == 173 and max(check_passages(cs)) == 1024
+        assert all(c.content.startswith(head) for c in cs)
+        assert "".join(c.content.removeprefix(head) for c in cs) == row
+    assert len(counted.sizes) <= max_calls
+    assert sum(counted.sizes) <= max_characters
+    assert sum(size > 4096 for size in counted.sizes) <= 3
 
 
 # --- 실데이터 대조(메인기획 정제 원문·조각 파일). 환경 변수가 없으면 건너뜀 ---
