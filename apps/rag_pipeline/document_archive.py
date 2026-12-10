@@ -177,10 +177,11 @@ async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None 
     except Exception as exc:
         log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})
         return False
+    kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
     for row in candidates:
         vid = row["version_id"]
         try:
-            await archive_version(conn, s3, bucket, doc_id, vid, timeout_s=timeout_s)
+            await archive_version(conn, s3, bucket, doc_id, vid, **kwargs)
         except Exception as exc:
             log.warning("청크 보관 실패", extra={"event": "archive.json_failed", "raw_id": str(vid), "code": type(exc).__name__})
             if connection_lost(conn) or conn.is_in_transaction():
@@ -201,8 +202,9 @@ async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None
               AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
         """)
+        kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
         for doc in documents:
-            if not await archive_document(conn, s3, bucket, doc["doc_id"], timeout_s=timeout_s):
+            if not await archive_document(conn, s3, bucket, doc["doc_id"], **kwargs):
                 return
 
 

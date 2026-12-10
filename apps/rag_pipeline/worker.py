@@ -258,8 +258,8 @@ class Worker:
             if not conn.is_closed():
                 await self.release(conn, job)
         if should_archive and self.archive_bucket:
-            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage,
-                                   timeout_s=self.archive_io_timeout_s)
+            kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
+            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage, **kwargs)
         return True
 
     async def process(self, conn, job: Claimed) -> bool:
