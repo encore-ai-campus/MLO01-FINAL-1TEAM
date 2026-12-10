@@ -85,11 +85,11 @@ BEGIN
 
     -- Valid 5-column reserved insert succeeds.
     INSERT INTO public.pipeline_job (
-        job_id, job_type, job_status, doc_lineage_key,
+        job_id, job_type, job_status, doc_lineage_key, trace_id,
         reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
         reservation_requires_review
     )
-    VALUES (jid, 'ingest', 'reserved', 'fixture-doc', iid, uid, 'official_policy', ARRAY[]::text[], TRUE);
+    VALUES (jid, 'ingest', 'reserved', 'fixture-doc', 'trace-fixture', iid, uid, 'official_policy', ARRAY[]::text[], TRUE);
 
     -- Invalid sha256 or negative bytes are still rejected.
     BEGIN
