@@ -30,7 +30,8 @@ def _today_kst():
 
 async def restore_state(conn, job, request: RestoreRequest):
     doc = await conn.fetchrow("""
-        SELECT doc_id, current_version_id, title, doc_type, dept_owner, security_level, allowed_depts,
+        SELECT doc_id, current_version_id, title, doc_type, source_tier, sync_quarter,
+               dept_owner, security_level, allowed_depts,
                knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
         FROM document WHERE doc_id=$1 FOR UPDATE
     """, job.doc_id)
@@ -105,7 +106,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
     await worker._finish(conn, job, "done", None, vid)
 
 
-async def finish_restore(worker, conn, job, request: RestoreRequest, doc, head: dict, vid) -> None:
+async def finish_restore(worker, conn, job, request: RestoreRequest, doc, target, head: dict, vid) -> None:
     if request.kind == "rollback":
         await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
                            request.current_id, _today_kst())
@@ -113,11 +114,21 @@ async def finish_restore(worker, conn, job, request: RestoreRequest, doc, head: 
     await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
                        vid, request.end)
     doc_type = head.get("doc_type") if head.get("doc_type") in DOC_TYPES else doc["doc_type"]
+    raw_tier = head.get("source_tier")
+    source_tier = raw_tier if isinstance(raw_tier, int) and not isinstance(raw_tier, bool) and raw_tier in (1, 2) else doc["source_tier"]
+    raw_quarter = target["sync_quarter"]
+    sync_quarter = raw_quarter if isinstance(raw_quarter, str) and raw_quarter else doc["sync_quarter"]
     await conn.execute(
-        "UPDATE document SET current_version_id=$2, title=$3, doc_type=$4 WHERE doc_id=$1",
-        job.doc_id, vid, head["title"], doc_type,
+        "UPDATE document SET current_version_id=$2, title=$3, doc_type=$4, source_tier=$5, sync_quarter=$6 WHERE doc_id=$1",
+        job.doc_id, vid, head["title"], doc_type, source_tier, sync_quarter,
     )
-    updated_doc = {**doc, "title": head["title"], "doc_type": doc_type}
+    updated_doc = {
+        **doc,
+        "title": head["title"],
+        "doc_type": doc_type,
+        "source_tier": source_tier,
+        "sync_quarter": sync_quarter,
+    }
     await worker._edges(conn, head, vid, updated_doc)
     await worker._finish(conn, job, "done", None, vid)
 
@@ -156,7 +167,7 @@ async def run_restore(worker, conn, job) -> None:
                 await promote_version_chunks(conn, job.doc_id, vid, head, doc)
             else:
                 await retag_current_version_chunks(conn, job.doc_id, vid, head, doc)
-            await finish_restore(worker, conn, job, request, doc, head, vid)
+            await finish_restore(worker, conn, job, request, doc, target, head, vid)
             return
 
     if not worker.archive_bucket or worker.archive_s3 is None:
@@ -215,4 +226,4 @@ async def run_restore(worker, conn, job) -> None:
             if ready_pin != read_pin:
                 raise _job_error("SKIP:STATE_CHANGED")
             await worker._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
-        await finish_restore(worker, conn, job, request, doc, head, vid)
+        await finish_restore(worker, conn, job, request, doc, ready, head, vid)

@@ -37,6 +37,7 @@ from rag_api.documents.admin.common import (
     can_view_rejection,
     diff_markdown,
     scope_predicate,
+    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
 from rag_api.shared.config import Config
@@ -63,7 +64,13 @@ async def list_documents(
     if ctx.role not in ("ADMIN", "DEPT_MANAGER") and query.view != "review":
         raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day = today or today_kst()
-    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=True)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=(query.view == "review"),
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=True,
+    )
     extra = Sql("")
     if ctx.role == "ADMIN" and query.dept_owner is not None:
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
@@ -132,7 +139,13 @@ async def get_document(
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
     pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=True,
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -148,7 +161,7 @@ async def get_document(
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
         ver_rows = await conn.fetch(v_sql, *v_args)
 
-        show_rej = can_view_rejection(ctx, doc["allowed_depts"])
+        show_rej = (ctx.role == "ADMIN" or is_own_dept_manager) and can_view_rejection(ctx, doc["allowed_depts"])
         rej_map = (
             await audit.version_rejections(conn, doc_id)
             if show_rej and any(v["version_status"] == "rejected" for v in ver_rows)
@@ -220,7 +233,13 @@ async def get_version_diff(
     """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
     pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=True,
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -241,11 +260,14 @@ async def get_version_diff(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
+        target_meta, target_body = split_header(target["raw_markdown"])
+        pending_doc_type = valid_pending_doc_type(target_meta)
         view_decision = evaluate_review(
             pol,
             ctx,
             doc_dept_owner=doc["dept_owner"],
             doc_type=doc["doc_type"],
+            pending_doc_type=pending_doc_type,
             uploaded_by=target["uploaded_by"],
             action="view",
         )
@@ -259,7 +281,6 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
-    target_meta, target_body = split_header(target["raw_markdown"])
     base_body = split_header(base["raw_markdown"])[1] if base is not None else None
     hunks = diff_markdown(base_body, target_body)
 

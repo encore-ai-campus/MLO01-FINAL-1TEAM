@@ -324,6 +324,7 @@ def _check_access(
         dept_owner=existing.dept_owner if mode == "new_version" and existing is not None else meta["dept_owner"],
         existing_dept_owner=existing.dept_owner if existing else None,
         existing_doc_type=existing.doc_type if existing else None,
+        existing_sec_level=existing.security_level if existing else None,
         existing_has_pending_review=existing.has_pending_review if existing else False,
     )
     if not decision.allowed and decision.http_status == 403:

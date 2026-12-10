@@ -55,7 +55,8 @@ async def reject_version(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(
-            conn, ctx, doc_id, lock=True, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False
+            conn, ctx, doc_id, lock=True, policy=pol, include_designated=True,
+            require_pending_for_designated=True, exclude_outside_grade_a=False,
         )
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
@@ -132,7 +133,7 @@ async def reject_version(
             ip,
         )
         updated_doc, updated_versions = await _fetch_doc_and_versions(
-            conn, ctx, doc_id, policy=pol, require_pending_for_designated=False
+            conn, ctx, doc_id, policy=pol, include_designated=True, require_pending_for_designated=False
         )
 
     summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=pol)

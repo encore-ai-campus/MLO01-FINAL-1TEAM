@@ -113,7 +113,8 @@ async def approve_version(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(
-            conn, ctx, doc_id, lock=True, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False
+            conn, ctx, doc_id, lock=True, policy=pol, include_designated=True,
+            require_pending_for_designated=True, exclude_outside_grade_a=False,
         )
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
@@ -237,7 +238,13 @@ async def get_restore_job(
 ) -> RestoreJobStatusResponse:
     """6.3 복원 작업 결과 조회. 작업 표 → 결과 표 순으로 읽고, 종류 · 대상 판 · 요청 시각은 감사에서 읽음."""
     pol = policy if policy is not None else startup_workflow_policy()
-    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=False, exclude_outside_grade_a=False)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=True,
+        require_pending_for_designated=False,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         a_sql, a_args = render(GET_ACTIVE_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
         active = await conn.fetchrow(a_sql, *a_args)

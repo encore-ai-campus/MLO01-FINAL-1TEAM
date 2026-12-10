@@ -175,28 +175,36 @@ def scope_predicate(
     d: str = "d",
     *,
     policy: DocumentWorkflowPolicy | None = None,
+    include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
 ) -> Sql:
     """관리·검수 범위 조각(`{scope}`):
     - ADMIN: TRUE
-    - DEPT_MANAGER: 본인 소관 부서(겸직 제외) OR (지정 검수자 규칙 AND 비소속 A급 제외)
-    - 지정 검수자 단독 계정: 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
+    - DEPT_MANAGER: 본인 소관 부서(겸직 제외); `include_designated=True`일 때만 지정 검수자 규칙(비소속 A급·pending_review 조건 포함) 합산
+    - 지정 검수자 단독 계정: `include_designated=True`일 때만 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
     if ctx.role == "ADMIN":
         return Sql("TRUE")
     pol = policy if policy is not None else startup_workflow_policy()
-    designated = pol.designated_rules_for(ctx.user_id)
+    designated = pol.designated_rules_for(ctx.user_id) if include_designated else ()
     if ctx.role == "DEPT_MANAGER":
         branches: list[Sql] = []
         if ctx.dept_code:
             branches.append(Sql(f"{d}.dept_owner = $?", (ctx.dept_code,)))
-        if designated:
+        if include_designated and designated:
             d_sql = _designated_sql(designated, d)
             if d_sql is not None:
                 if exclude_outside_grade_a:
                     d_sql = Sql("(") + d_sql + Sql(" AND ") + _non_outside_grade_a_sql(ctx, d) + Sql(")")
+                if require_pending_for_designated:
+                    d_sql = Sql("(") + d_sql + Sql(
+                        f" AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = {d}.doc_id AND pv.version_status = 'pending_review')"
+                    ) + Sql(")")
                 branches.append(d_sql)
         return _or_sql(branches)
+
+    if not include_designated:
+        return Sql("FALSE")
 
     branches = []
     role_rule = pol.review.roles.get(ctx.role) if ctx.role is not None else None
@@ -484,12 +492,14 @@ async def _fetch_doc_and_versions(
     *,
     lock: bool = False,
     policy: DocumentWorkflowPolicy | None = None,
+    include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
 ):
     scope = scope_predicate(
         ctx,
         policy=policy,
+        include_designated=include_designated,
         require_pending_for_designated=require_pending_for_designated,
         exclude_outside_grade_a=exclude_outside_grade_a,
     )

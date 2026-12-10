@@ -215,6 +215,7 @@ def evaluate_upload(
     existing_dept_owner: str | None,
     existing_doc_type: str | None,
     existing_has_pending_review: bool,
+    existing_sec_level: str | None = None,
 ) -> UploadDecision:
     if not can_start_upload(policy, ctx):
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
@@ -236,6 +237,9 @@ def evaluate_upload(
     if sec_level not in rule.allowed_security_levels:
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
                               message="이 역할은 해당 보안 등급을 지정할 수 없습니다.", audit_reason="role_required")
+    if mode == "new_version" and existing_sec_level is not None and existing_sec_level not in rule.allowed_security_levels:
+        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
+                              message="기존 문서의 보안 등급에 대한 개정 권한이 없습니다.", audit_reason="role_required")
     if policy.upload.non_admin_own_dept_only and ctx.role != "ADMIN":
         own_ok = bool(ctx.dept_code) and dept_owner == ctx.dept_code
         existing_ok = existing_dept_owner is None or existing_dept_owner == ctx.dept_code
@@ -302,7 +306,7 @@ def evaluate_review(
     if not _matches(doc_type):
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
                               message="이 문서의 검수 권한이 없습니다.", audit_reason="role_required")
-    if action in ("approve", "reject") and pending_doc_type is not None and pending_doc_type != doc_type:
+    if action in ("view", "approve", "reject") and pending_doc_type is not None and pending_doc_type != doc_type:
         if not _matches(pending_doc_type):
             return ReviewDecision(False, error_code="ROLE_REQUIRED",
                                   message="개정 판의 문서 유형에 대한 검수 권한이 없습니다.", audit_reason="role_required")
