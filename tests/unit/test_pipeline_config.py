@@ -1,4 +1,4 @@
-"""파이프라인 설정(rag_pipeline.main.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
+"""파이프라인 설정(rag_pipeline.config.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
 워커 수 0 이면 워커 없이 바로 끝나고, 슬롯 0 이면 임베딩 슬롯을 끝없이 기다리며, 시간 제한 0 · 음수 · nan · inf 는 묶음 시간 상한이 아님."""
 import asyncio
 
@@ -7,7 +7,7 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 
 from rag_pipeline import main as pipeline_main
 from rag_pipeline import worker
-from rag_pipeline.main import Config
+from rag_pipeline.config import Config
 
 COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slots"}
 

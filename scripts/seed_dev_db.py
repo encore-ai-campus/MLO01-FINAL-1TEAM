@@ -10,9 +10,9 @@
 - 사전: init.sql 의 시드 개념을 지우고 `ontology_concepts_v2.yaml` 을 넣습니다. tsv 는 그 사전을 Kiwi 에 올린 뒤 `rag_shared.tokenize.tsv_source` 로 자릅니다.
 - 법령: `law_reference`·`law_chunk` 에만 넣습니다(경계 계약 4.15). 임베딩 입력은 사내 조각과 같은 3.2 형식이고, 장은 정제 스크립트가 정한 값
   (파일 `embed_text` 의 머리)을 씁니다. 만든 입력이 파일 `embed_text` 와 글자까지 같은지 확인합니다.
-- 청크의 `embed_text` 는 우리 입력 형식(3.2)과 비교만 하고, 다른 건수·예를 출력합니다. 임베딩은 우리 형식으로 계산합니다.
-- 임베딩은 OpenAI 호환 런타임(Ollama 등)의 KURE-v3 입니다. Ollama /v1 은 truncate 를 넘기지 않아 num_ctx 를 넘는 입력은 조용히 잘릴 수 있어,
-  KURE-v3 토크나이저로 길이를 세고 EMBED_MAX_TOKENS 를 넘는 조각 수를 경고로 남깁니다(경계 계약 3.4).
+- 두 실행 모드 모두 캐시·임베딩·DB 전에 파일 참조와 실제 `embed_text`(3.2)를 확인합니다.
+  기본 클리핑 블록 스칼라의 마지막 줄바꿈 한 개만 떼며, 아카이브와 SHA256SUMS.outputs가 있으면 대조합니다.
+- 검증한 토크나이저로 `passage: `를 포함한 임베딩 입력을 세고 EMBED_MAX_TOKENS 초과를 거부합니다(경계 계약 3.4).
 
 환경 변수
 - DATABASE_URL: 만들 개발 DB(예: postgresql://postgres@127.0.0.1:5432/rag_v21). 같은 서버의 postgres DB 로 붙어 만듭니다.
@@ -25,7 +25,7 @@
 - RAG_REFINED_ROOT: 정제 원문 뿌리(documents_v2.yaml 의 relative_path `refined_docs/…` 가 이 아래에 있음)
 - EMBED_CACHE: 임베딩 캐시 파일(JSONL, 선택). 첫 줄 `{"model": EMBED_MODEL}`, 그 뒤 입력 글의 SHA-256 → 벡터. 다시 돌릴 때
   이미 계산한 것을 씀. 모델이 다른 캐시면 멈춤
-- EMBED_TOKENIZER_PATH: KURE-v3 tokenizer.json 경로(필수. 없으면 DB 에 붙기 전에 멈춤)
+- EMBED_TOKENIZER_PATH·EMBED_TOKENIZER_SHA256: KURE-v3 tokenizer.json 경로와 기대 SHA-256(3.4)
 - EMBED_BASE_URL·EMBED_MODEL·EMBED_MAX_TOKENS 등: shared.config
 
 사용: PYTHONPATH=apps python scripts/seed_dev_db.py [--reset] [--check]
@@ -42,6 +42,7 @@ import sys
 import time
 from collections import defaultdict
 from datetime import date, datetime
+from operator import itemgetter
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -51,8 +52,10 @@ import yaml
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared import tokenize
-from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.embed_tokens import count_embed_tokens, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.pack_validation import (check_chunk_positions, check_stored_body, checked_embed_text,
+                                        group_chunks, law_header, unique_index)
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tsv_source
@@ -62,10 +65,45 @@ BATCH = 32          # 계약 3.4 파이프라인 묶음
 EMBED_TIMEOUT_S = 60  # 계약 3.4 파이프라인 시간 제한(서버 질의의 EMBED_TIMEOUT_S 와 다름). 법령 긴 조각 묶음이 30초를 넘을 때가 있음
 
 
-def load_yaml(path: Path) -> list[dict]:
+class SeedYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    _CLIP = re.compile(r"[|>][1-9]?(?:\s|$)")
+    _TEXT_FIELDS = {"raw_markdown", "content", "embed_text"}
+
+    def __init__(self, text: str):
+        self.source = text
+        self.block_starts = None
+        super().__init__(text)
+
+    def _clips_block(self, node):
+        start = node.start_mark.index
+        if self.source[start] not in "|>":
+            # Node positions include tags and anchors. The scalar token starts at the block marker.
+            if self.block_starts is None:
+                self.block_starts = {
+                    token.end_mark.index: token.start_mark.index
+                    for token in yaml.scan(self.source, Loader=SeedYamlLoader)
+                    if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">")
+                }
+            start = self.block_starts[node.end_mark.index]
+        return self._CLIP.match(self.source, start) is not None
+
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        seen = set()
+        for key, value in reversed(node.value):
+            if not isinstance(key, yaml.ScalarNode) or key.value not in self._TEXT_FIELDS or key.value in seen:
+                continue
+            seen.add(key.value)
+            if (isinstance(value, yaml.ScalarNode) and value.style in ("|", ">")
+                    and isinstance(mapping[key.value], str) and self._clips_block(value)):
+                mapping[key.value] = mapping[key.value].removesuffix("\n")
+        return mapping
+
+
+def load_yaml(path: Path):
     """깨진 파일이면 파일 이름 · 줄 · 열만 담은 ValueError. PyYAML 오류 글에는 그 줄의 본문이 들어가므로 쓰지 않음."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=SeedYamlLoader)
     except yaml.YAMLError as e:
         marks = [(label, m) for label, m in (("", getattr(e, "problem_mark", None)), ("시작 ", getattr(e, "context_mark", None))) if m]
         where = ", ".join(f"{label}{m.line + 1}줄 {m.column + 1}열" for label, m in marks) or "위치 모름"
@@ -74,9 +112,40 @@ def load_yaml(path: Path) -> list[dict]:
     raise ValueError(f"{path.name}: YAML 을 읽을 수 없음({kind}, {where})")
 
 
-def load_jsonl(path: Path) -> list[dict]:
+def verify_manifest(data: Path) -> int:
+    """검증에 쓰는 팩에 SHA 목록이 있으면 그 목록이 가리키는 파일을 읽어 맞춰 봅니다."""
+    manifest = next((root / "SHA256SUMS.outputs" for root in (data, data.parent)
+                     if (root / "SHA256SUMS.outputs").is_file()), None)
+    if manifest is None:
+        return 0
+    root = manifest.parent.resolve()
+    seen = set()
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        digest, separator, name = line.partition("  ")
+        path = root / name
+        if not separator or not re.fullmatch(r"[0-9a-fA-F]{64}", digest) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError("SHA256SUMS.outputs: 잘못된 SHA-256 항목")
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root) or resolved in seen:
+            raise ValueError(f"SHA256SUMS.outputs: 범위 밖 또는 중복 파일 {name}")
+        seen.add(resolved)
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest.lower():
+                raise ValueError(f"SHA256SUMS.outputs: SHA-256 불일치 {name}")
+    if not seen:
+        raise ValueError("SHA256SUMS.outputs: 목록이 비어 있습니다")
+    return len(seen)
+
+
+def iter_jsonl(path: Path):
     with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    return list(iter_jsonl(path))
 
 
 def blank(v):
@@ -139,18 +208,6 @@ def header_row(doc: dict, version: dict, front: dict) -> dict:
             **{k: version[k] for k in ("effective_from", "source_org", "source_url")}}
 
 
-def law_header(lc: dict, title: str) -> tuple[str, str]:
-    """법령 조각 파일 `embed_text` 의 머리 `[제목 | 장 아이디 장 이름 | 경로]` 에서 장(정제 스크립트가 정한 값)을 꺼냄.
-    제목·경로는 알므로 그 사이만 잘라 읽음(제목·경로에 ` | ` 가 있어도 됨)."""
-    head = f"[{title} | "
-    tail = f" | {lc['section_path']}]\n{lc['content']}"
-    text = lc["embed_text"]
-    if not (text.startswith(head) and text.endswith(tail)):
-        raise ValueError(f"{lc['law_chunk_id']}: embed_text 머리가 [제목 | 장 | 경로] 모양이 아님")
-    chapter_id, _, chapter_name = text[len(head):len(text) - len(tail)].partition(" ")
-    return chapter_id, chapter_name
-
-
 def conflict_rows(conflicts: list[dict]) -> dict[str, list[tuple]]:
     """출처 문서 → [(대상 문서, 조건)]. 파일은 양방향을 다 적음(대칭, 경계 계약 4.9)."""
     out = defaultdict(list)
@@ -180,70 +237,140 @@ def graph_edges(head: dict[str, dict], conflicts: dict[str, list[tuple]]) -> lis
 
 
 class Inputs:
-    """파일을 읽고 서로 맞춰 봄. 어긋나면 ValueError 로 DB 에 붙기 전에 멈춤."""
+    """파일을 읽고 서로 맞춰 봄. 어긋나면 DB에 붙기 전에 멈춤."""
 
     def __init__(self, data: Path, refined_root: Path, conflicts_path: Path):
+        self.manifest_files = verify_manifest(data)
         self.docs = load_yaml(data / "documents_v2.yaml")
         self.versions = load_yaml(data / "document_versions_v2.yaml")
         self.chunks = load_yaml(data / "chunks_v2.yaml")
         self.concepts = load_yaml(data / "ontology_concepts_v2.yaml")
+        for concept in self.concepts:
+            owner = concept.get("dept_owner")
+            if not isinstance(owner, str) or not owner.strip():
+                raise ValueError(f"개념 {concept['concept_id']}: dept_owner에 부서 코드가 필요합니다.")
         self.laws = load_jsonl(data / "law_reference_v2_1.jsonl")
         self.law_chunks = load_jsonl(data / "law_chunk_v2_1.jsonl")
         self.conflicts = conflict_rows(load_yaml(conflicts_path)["conflicts"])
 
+        versions = unique_index(self.versions, itemgetter("version_id"), "version_id")
+        unique_index(self.versions, itemgetter("doc_id", "doc_version"), "문서 판")
+        unique_index(self.docs, itemgetter("relative_path"), "원문 경로")
         pairs = pair_versions(self.docs, self.versions)
+        chunks_by_version = group_chunks(self.chunks, versions, id_key="chunk_id", version_key="version_id",
+                                        owner_key="doc_id", version_label="doc_version")
         self.raw, self.head = {}, {}
-        problems = []
-        for v in self.versions:
-            d = pairs[v["version_id"]]
-            # 텍스트 모드라 CRLF 도 LF 로 읽음(5.2). 옛 머리말 키 version_tag 는 parse_source 가 doc_version 으로 바꿈
-            front, body = parse_source((refined_root / d["relative_path"]).read_text(encoding="utf-8"))
-            if body != v["raw_markdown"].strip():
-                problems.append(f"{v['version_id']}: 정제 원문 본문이 v2 raw_markdown 과 다름")
-            differ = [k for k, theirs, ours in (("doc_id", front.get("doc_id"), v["doc_id"]),
-                                                ("doc_version", str(front.get("doc_version")), v["doc_version"])) if theirs != ours]
-            if differ:  # 머리말 값은 내지 않고 다른 키 이름만(정제 원문 내용이 진단에 남지 않게)
-                problems.append(f"{v['version_id']}: 정제 원문 머리말의 {'·'.join(differ)} 가 v2 {v['doc_id']} {v['doc_version']} 와 다름")
+        fronts = {}
+        source_root = refined_root.resolve()
+        for vid, v in versions.items():
+            d = pairs[vid]
+            path = (source_root / d["relative_path"]).resolve()
+            if not path.is_relative_to(source_root):
+                raise ValueError(f"{vid}: 정제 원문 경로가 RAG_REFINED_ROOT 밖입니다")
+            # 텍스트 모드라 CRLF 도 LF 로 읽음(5.2). parse_source가 옛 version_tag를 doc_version으로 통일합니다.
+            front, body = parse_source(path.read_text(encoding="utf-8"))
+            if body != v["raw_markdown"]:
+                raise ValueError(f"{vid}: 정제 원문 본문이 v2 raw_markdown 과 다름")
+            if (front.get("doc_id"), str(front.get("doc_version"))) != (v["doc_id"], v["doc_version"]):
+                raise ValueError(f"{vid}: 정제 원문 머리말의 문서 ID 또는 판이 다름")
             row = header_row(d, v, front)
-            self.raw[v["version_id"]] = render_raw(row, body)
-            if d["current_version_id"] == v["version_id"]:
-                self.head[v["doc_id"]] = {**row, "version_id": v["version_id"]}
+            fronts[vid] = row
+            self.raw[vid] = render_raw(row, body)
+            check_stored_body(self.raw[vid], f"{vid} raw_markdown")
+            current = d["current_version_id"] == vid
+            if current:
+                self.head[v["doc_id"]] = {**row, "version_id": vid}
+            elif v["version_status"] == "active":
+                raise ValueError(f"{vid}: active 판을 가리키는 현행 문서 행이 없음")
+            if (current or vid in chunks_by_version) and "chunk_count" in d:
+                if int(str(d["chunk_count"])) != len(chunks_by_version.get(vid, ())):
+                    raise ValueError(f"{vid}: 문서의 chunk_count와 YAML 청크 수가 다름")
         self.doc_rows = {d["doc_id"]: d for d in self.docs if d["current_version_id"]}
         if missing := {d["doc_id"] for d in self.docs} - self.doc_rows.keys():
-            problems.append(f"현행 버전이 없는 문서: {sorted(missing)}")
-        version_docs = {v["version_id"]: v["doc_id"] for v in self.versions}
-        for c in self.chunks:
-            if (owner := version_docs.get(c["version_id"])) is None:
-                problems.append(f"{c['chunk_id']}: 버전 {c['version_id']} 없음")
-            elif owner != c["doc_id"]:  # 다른 문서의 판을 가리키면 원문 보기 · 판 목록이 엉뚱한 문서를 엶
-                problems.append(f"{c['chunk_id']}: 버전 {c['version_id']} 은 문서 {owner} 의 판(청크 문서 {c['doc_id']})")
-        if unknown := {t for src in self.conflicts.values() for t, _ in src} - self.doc_rows.keys():
-            problems.append(f"충돌 쌍의 없는 문서: {sorted(unknown)}")
+            raise ValueError(f"현행 버전이 없는 문서: {sorted(missing)[:5]}")
+        for doc in self.doc_rows.values():
+            if (replacement := doc.get("replaced_by_doc_id")) and replacement not in self.doc_rows:
+                raise ValueError(f"{doc['doc_id']}: 없는 대체 문서 참조 {replacement}")
+        if unknown := (self.conflicts.keys() | {t for src in self.conflicts.values() for t, _ in src}) - self.doc_rows.keys():
+            raise ValueError(f"충돌 쌍의 없는 문서: {sorted(unknown)[:5]}")
 
-        self.law_titles = {law["law_version_id"]: law["title"] for law in self.laws}
+        self.chunk_texts = []
+        for chunk in self.chunks:
+            row = fronts[chunk["version_id"]]
+            if chunk["title"] != row["title"]:
+                raise ValueError(f"{chunk['chunk_id']}: 청크의 제목이 문서와 다름")
+            self.chunk_texts.append(checked_embed_text(chunk, chunk["title"], chunk.get("chapter_id"),
+                                                       chunk.get("chapter_name"), "chunk_id"))
+
+        laws = unique_index(self.laws, itemgetter("law_version_id"), "law_version_id")
+        unique_index(self.laws, itemgetter("doc_code", "law_version"), "법령 판")
+        for vid, law in laws.items():
+            check_stored_body(law.get("content_markdown"), f"{vid} content_markdown")
+        group_chunks(self.law_chunks, laws, id_key="law_chunk_id", version_key="law_version_id",
+                     owner_key="doc_code", version_label="law_version")
+        self.law_titles = {vid: law["title"] for vid, law in laws.items()}
         self.law_texts = []
-        for lc in self.law_chunks:
-            title = self.law_titles[lc["law_version_id"]]
-            text = embed_text(title, *law_header(lc, title), lc["section_path"], lc["content"])
-            if text != lc["embed_text"]:
-                problems.append(f"{lc['law_chunk_id']}: 만든 입력이 파일 embed_text 와 다름")
-            self.law_texts.append(text)
-        if problems:
-            raise ValueError(f"입력 맞춤 실패 {len(problems)}건: {problems[:5]}")
-        for c in self.chunks:
-            c["content"] = c["content"].rstrip("\n")  # 끝 줄바꿈은 뗌(계약 5.3). 저장·tsv·임베딩 입력이 같은 글
-        self.chunk_texts = [embed_text(c["title"], c.get("chapter_id"), c.get("chapter_name"), c["section_path"], c["content"])
-                            for c in self.chunks]
+        for chunk in self.law_chunks:
+            title = self.law_titles[chunk["law_version_id"]]
+            self.law_texts.append(checked_embed_text(chunk, title, *law_header(chunk, title), "law_chunk_id"))
 
-    def embed_text_diffs(self) -> list[tuple[str, str, str]]:
-        """청크 파일 embed_text 와 우리 입력(3.2)이 다른 것: (chunk_id, 파일, 우리)."""
-        return [(c["chunk_id"], c["embed_text"], t) for c, t in zip(self.chunks, self.chunk_texts) if c["embed_text"] != t]
+        archive_path = data / "chunk_archives_v2_1.jsonl"
+        self.extra_archive_texts = []
+        self.archive_rows = 0
+        if archive_path.is_file():
+            self._check_archives(archive_path, versions, pairs, fronts, chunks_by_version)
 
+    def _check_archives(self, path, versions, pairs, fronts, chunks_by_version) -> None:
+        seen = set()
+        chunk_ids = set()
+        for archive in iter_jsonl(path):
+            vid = archive["version_id"]
+            version = versions.get(vid)
+            if version is None or vid in seen:
+                raise ValueError(f"{vid}: 아카이브가 중복됐거나 없는 판을 가리킴")
+            seen.add(vid)
+            for key in ("doc_id", "doc_version", "content_hash", "chunk_archive_uri"):
+                if archive[key] != version[key]:
+                    raise ValueError(f"{vid}: 아카이브 {key}가 판과 다름")
+            entries = archive["chunks"]
+            indexed = unique_index(entries, itemgetter("chunk_id"), "아카이브 chunk_id")
+            if duplicates := chunk_ids & indexed.keys():
+                raise ValueError(f"{vid}: 아카이브 간 중복 chunk_id {sorted(duplicates)[:5]}")
+            chunk_ids.update(indexed)
+            check_chunk_positions(entries, vid)
+            doc = pairs[vid]
+            if "chunk_count" in doc and len(entries) != int(str(doc["chunk_count"])):
+                raise ValueError(f"{vid}: 아카이브 청크 수가 문서의 chunk_count와 다름")
+            if doc["current_version_id"] or vid in chunks_by_version:
+                chunks = chunks_by_version.get(vid, ())
+                if len(indexed) != len(chunks):
+                    raise ValueError(f"{vid}: 아카이브와 YAML 청크 수가 다름")
+                for chunk in chunks:
+                    before = indexed.get(chunk["chunk_id"])
+                    keys = ("section_path", "content", "embed_text")
+                    if before is None or any(before[key] != chunk[key] for key in keys) or int(str(before["chunk_index"])) != int(str(chunk["chunk_index"])):
+                        raise ValueError(f"{chunk['chunk_id']}: 아카이브와 YAML 청크가 다름")
+            else:
+                row = fronts[vid]
+                for chunk in entries:
+                    text = checked_embed_text(chunk, row["title"], row["chapter_id"], row["chapter_name"], "chunk_id")
+                    self.extra_archive_texts.append((chunk["chunk_id"], text))
+        if missing := versions.keys() - seen:
+            raise ValueError(f"아카이브가 없는 판: {sorted(missing)[:5]}")
+        self.archive_rows = len(seen)
 
-def first_diff(a: str, b: str) -> str:
-    """처음 어긋나는 글자 번호와 두 글의 길이만. 본문 글은 내지 않음(진단 출력에 문서 내용이 남지 않게)."""
-    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-    return f"@{i}: 길이 파일 {len(a)} / 우리 {len(b)}"
+    def check_token_limit(self, tok, max_tokens: int) -> int:
+        groups = (zip((c["chunk_id"] for c in self.chunks), self.chunk_texts),
+                  zip((c["law_chunk_id"] for c in self.law_chunks), self.law_texts),
+                  self.extra_archive_texts)
+        maximum = 0
+        for group in groups:
+            for key, text in group:
+                count = count_embed_tokens(tok, text)
+                if count > max_tokens:
+                    raise ValueError(f"{key}: 임베딩 입력 {count} 토큰 > EMBED_MAX_TOKENS {max_tokens}")
+                maximum = max(maximum, count)
+        return maximum
 
 
 class EmbedCache:
@@ -372,19 +499,25 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
               blank(v["snapshot_uri"]), inp.raw[v["version_id"]], v["pii_masked_count"], blank(v["chunk_archive_uri"]),
               v["content_hash"], v["version_status"], day(v["effective_from"]), day(v["effective_to"]), blank(v["source_org"]),
               blank(v["source_url"]), stamp(v["created_at"])) for v in inp.versions])
-        await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
-            " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
-              tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
-             for c, v in zip(inp.chunks, chunk_vecs)])
+        current_versions = {d["current_version_id"] for d in inp.doc_rows.values() if d["current_version_id"]}
+        current_chunk_rows, history_chunk_rows = [], []
+        for c, v in zip(inp.chunks, chunk_vecs):
+            row = (c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
+                   tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
+            (current_chunk_rows if c["version_id"] in current_versions else history_chunk_rows).append(row)
+        chunk_cols = ("(chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+                      " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)")
+        if current_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk {chunk_cols}", current_chunk_rows)
+        if history_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk_history {chunk_cols}", history_chunk_rows)
         # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
         await conn.executemany(
             "INSERT INTO ontology_concept (concept_id, dict_version, schema_version, canonical_term, synonyms, term_type, dept_owner,"
             " related_doc_ids, description, knowledge_pack, source_type, source_doc_id, security_level, allowed_depts, status, is_active)"
             " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
             [(c["concept_id"], c["dict_version"], c["schema_version"], c["canonical_term"], c["synonyms"], c["term_type"],
-              blank(c["dept_owner"]), c["related_doc_ids"], c["description"], c["knowledge_pack"], c["source_type"],
+              c["dept_owner"], c["related_doc_ids"], c["description"], c["knowledge_pack"], c["source_type"],
               blank(c["source_doc_id"]), c["security_level"], c["allowed_depts"], c["status"], c["is_active"]) for c in inp.concepts])
         await conn.executemany("UPDATE ontology_concept SET parent_concept_id = $1 WHERE concept_id = $2",
                                [(c["parent_concept_id"], c["concept_id"]) for c in inp.concepts if c["parent_concept_id"]])
@@ -408,6 +541,7 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
 COUNT_SQL = """
 SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM document_version) AS versions,
        (SELECT count(*) FROM chunk) AS chunks,
+       (SELECT count(*) FROM chunk_history) AS history_chunks,
        (SELECT count(*) FROM chunk c JOIN document d ON d.current_version_id = c.version_id) AS current_chunks,
        (SELECT count(*) FROM ontology_concept) AS concepts,
        (SELECT count(*) FROM knowledge_assertion WHERE is_active) AS assertions,
@@ -421,18 +555,17 @@ async def main(reset: bool, check_only: bool) -> None:
         sys.exit(f"--reset 거부: {why}")
     data = Path(os.environ["RAG_DATA_DIR"])
     t0 = time.monotonic()
+    tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     inp = Inputs(data, Path(os.environ["RAG_REFINED_ROOT"]),
                  Path(os.environ.get("RAG_CONFLICTS") or data.parent / "dictionary" / "conflicts.yaml"))
-    diffs = inp.embed_text_diffs()
+    max_tokens = inp.check_token_limit(tok, cfg.embed_max_tokens)
     print(f"입력: 문서 {len(inp.doc_rows)}·버전 {len(inp.versions)}·청크 {len(inp.chunks)}·개념 {len(inp.concepts)}·"
           f"법령 {len(inp.laws)}·법령 조각 {len(inp.law_chunks)}, 맞춤 {time.monotonic() - t0:.1f}초")
-    print(f"청크 embed_text 와 우리 입력(3.2)이 다른 것: {len(diffs)}건")
-    for chunk_id, theirs, ours in diffs[:5]:
-        print(f"  {chunk_id} {first_diff(theirs, ours)}")
+    print(f"임베딩 입력 최대 {max_tokens}/{cfg.embed_max_tokens} 토큰, 아카이브 {inp.archive_rows}판, SHA-256 확인 {inp.manifest_files}파일")
     if check_only:
         return
 
-    tok = load_tokenizer(cfg.embed_tokenizer_path)  # 없으면 DB 에 붙기 전에 FileNotFoundError
+    init_sql = Path(os.environ["RAG_INIT_SQL"]).read_text(encoding="utf-8")
     client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, EMBED_TIMEOUT_S, cfg.embed_api_key,
                                    tokenizer=tok, max_tokens=cfg.embed_max_tokens)
     cache = EmbedCache(os.environ.get("EMBED_CACHE"), cfg.embed_model)
@@ -446,7 +579,7 @@ async def main(reset: bool, check_only: bool) -> None:
     await create_db(cfg.database_url, reset)
     conn = await asyncpg.connect(cfg.database_url)
     try:
-        await conn.execute(Path(os.environ["RAG_INIT_SQL"]).read_text(encoding="utf-8"))
+        await conn.execute(init_sql)
         await insert_all(conn, inp, chunk_vecs, law_vecs, dict_version)
         t4 = time.monotonic()
         loaded = tokenize._loaded_key  # tsv 를 자른 사전(용어 집합·판)

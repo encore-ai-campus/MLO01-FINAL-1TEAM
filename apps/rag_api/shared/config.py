@@ -7,8 +7,13 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from functools import cached_property
+from types import MappingProxyType
 from typing import get_type_hints
+from urllib.parse import urlsplit
 
+from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
+from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 
 
@@ -53,9 +58,13 @@ class Config:
     verify_interval_months: int = 6
     verify_long_interval_months: int = 12
     verify_long_interval_chapters: str = "ch01"  # 쉼표로 여럿
+    expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
+    llm_provider: str = "compatible"
+    llm_options_profile: str = "standard"
+    llm_transfer_policy_file: str = field(default="", repr=False)
     llm_base_url: str = ""
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
@@ -85,8 +94,23 @@ class Config:
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
-        if self.llm_base_url and not self.llm_model:
-            raise ValueError("LLM_MODEL: LLM_BASE_URL 이 있으면 모델 이름이 있어야 합니다")
+        if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
+            raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
+        if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
+            raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
+        if self.llm_url:
+            destination = origin(self.llm_url)
+            if not self.llm_model.strip():
+                raise ValueError("LLM_MODEL is required for generation")
+            if self.llm_provider in OFFICIAL_URLS:
+                if (destination != origin(OFFICIAL_URLS[self.llm_provider])
+                        or urlsplit(self.llm_url).path.rstrip("/")
+                        != urlsplit(OFFICIAL_URLS[self.llm_provider]).path):
+                    raise ValueError("LLM_BASE_URL must match the official provider endpoint")
+                if (not self.llm_api_key or self.llm_api_key == "unused"
+                        or any(not 33 <= ord(c) <= 126 for c in self.llm_api_key)):
+                    raise ValueError("LLM_API_KEY is required for the official provider")
+            _ = self.llm_request_options
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
@@ -102,6 +126,22 @@ class Config:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
         if self.rerank_enabled:
             raise ValueError("RERANK_ENABLED: 재순위 모델이 없어 켤 수 없습니다")
+
+    @cached_property
+    def llm_request_options(self) -> Mapping[str, object]:
+        return MappingProxyType(request_options(self))
+
+    @cached_property
+    def llm_transfer_policy(self) -> TransferPolicy:
+        return load_transfer_policy(self.llm_transfer_policy_file)
+
+    @property
+    def llm_url(self) -> str:
+        return self.llm_base_url or OFFICIAL_URLS.get(self.llm_provider, "")
+
+    @property
+    def llm_is_local(self) -> bool:
+        return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
 
     @property
     def long_interval_chapters(self) -> tuple[str, ...]:
