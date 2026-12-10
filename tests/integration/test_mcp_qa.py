@@ -52,8 +52,10 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
         payload = json.loads(request.content)
         prompt = payload["messages"][1]["content"]
         ids = SENT_CHUNK.findall(prompt)
-        assert ids and all(cid.startswith("T-FIN::") for cid in ids)
-        assert "T-HR::" not in prompt and "T-ECO::" not in prompt and "LAW-T-" not in prompt
+        assert ids and ids == [f"E{i}" for i in range(1, len(ids) + 1)]
+        assert "문서명: 재무 규정 | 소관부서: FIN" in prompt
+        assert all(blocked not in prompt for blocked in (
+            "인사 규정", "커머스 운영 규정", "폐기된 규정", "공공기관 출장 규정", "T-HR::", "T-ECO::", "LAW-T-"))
         generated.append((payload["messages"], ids))
         if upstream_rate_limited:
             return httpx.Response(429, json={"error": {"message": "synthetic diagnostic: provider quota"}})
@@ -129,7 +131,9 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 allowed = False
                 fallback, _ = await parity(args, "fallback_excerpts")
                 assert fallback["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and fallback["related_laws"]
-                assert [e["chunk_id"] for e in fallback["excerpts"]] == generated[0][1]
+                assert [e["chunk_id"] for e in fallback["excerpts"]] == [e["chunk_id"] for e in body["evidence"]]
+                assert len(fallback["excerpts"]) == len(generated[0][1]) and all(
+                    e["chunk_id"].startswith("T-FIN::") for e in fallback["excerpts"])
                 assert len(generated) == 2 and len(approvals) == 4
 
                 allowed, upstream_rate_limited = True, True
