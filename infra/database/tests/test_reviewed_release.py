@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import migrate_v21 as runner
-from release_policy import BASELINE_SHA, REVIEWED_SHA, TEAM_DATABASE, TEAM_V23, ReviewedTeamdevRelease, verify_release
+from release_policy import BASELINE_SHA, REVIEWED_SHA, TEAM_DATABASE, TEAM_V23, ReviewedTeamdevRelease, ReviewedTeamdevV22Release, verify_release
 from infra.release.contract import InvalidRelease, read_authorization
 from infra.release.journal import Journal
 
@@ -63,6 +63,60 @@ class ReviewedReleaseTests(unittest.TestCase):
             gate.reserve()
         self.assertEqual(self.verifier.call_args_list[1].args[1:], (self.evidence, "db-revalidation"))
         self.assertEqual(self.verifier.call_args_list[1].kwargs, {"source_sha": self.source})
+
+    def v22_manifest(self):
+        document = json.loads(self.manifest)
+        document["targets"][0]["artifact"]["migrations"] = document["targets"][0]["artifact"]["migrations"][:1]
+        return document
+
+    def test_separately_approved_v22_selects_only_one_sql_from_the_revalidated_pair(self):
+        gate = ReviewedTeamdevV22Release(encode(self.v22_manifest()), self.evidence, self.journal, {}, self.now)
+        self.journal.add_manifest(gate.manifest)
+        self.authorization(gate)
+        selected = gate.select_plan(self.changes)
+        self.assertEqual(list(selected), ["20261202_01"])
+        gate.verify_plan(TEAM_DATABASE, self.source, selected)
+        gate.check_approval()
+        gate.reserve()
+        self.assertEqual(self.journal.state(gate.manifest, "DB01"), "DEPLOYING")
+        with self.assertRaisesRegex(ValueError, "order or checksums"):
+            gate.verify_plan(TEAM_DATABASE, self.source, self.changes)
+        with self.assertRaisesRegex(ValueError, "protected dev plan"):
+            gate.select_plan({**self.changes, "20261208_00": ("v24", "b", b"")})
+
+    def test_v22_pull_entry_passes_one_file_to_the_runner(self):
+        spec = importlib.util.spec_from_file_location("pull_migrations", runner.HERE / "pull-migrations.py")
+        pull = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pull)
+        with (
+            patch.object(pull, "enabled_identity", return_value={"database": TEAM_DATABASE}),
+            patch.object(pull, "fetch_dev", return_value=self.source),
+            patch.object(pull, "protected_dev", return_value=True),
+            patch.object(pull, "approved_merge", return_value=True),
+            patch.object(pull, "successful_run", return_value=123),
+            patch.object(pull, "reviewed_hooks", return_value=Path("/fixture/service-checks")),
+            patch.object(pull, "git_plan", return_value=self.changes),
+            patch.object(pull, "apply") as apply,
+        ):
+            pull.reviewed_teamdev_v22_release(encode(self.v22_manifest()), self.evidence,
+                                              self.journal, {}, self.now)
+            apply.assert_called_once()
+            self.assertEqual(list(apply.call_args.args[3]), ["20261202_01"])
+            self.assertIsInstance(apply.call_args.kwargs["reviewed_release"], ReviewedTeamdevV22Release)
+
+    def test_pair_manifest_or_approval_cannot_authorize_v22(self):
+        with self.assertRaisesRegex(ValueError, "unexpected teamdev migration manifest"):
+            ReviewedTeamdevV22Release(self.manifest, self.evidence, self.journal, {}, self.now)
+        pair = self.gate()
+        self.journal.add_manifest(pair.manifest)
+        self.authorization(pair)
+        doc = self.v22_manifest()
+        doc["sequence"] = 2
+        doc["previous_manifest_sha256"] = pair.manifest.digest
+        v22 = ReviewedTeamdevV22Release(encode(doc), self.evidence, self.journal, {}, self.now)
+        self.journal.add_manifest(v22.manifest)
+        with self.assertRaisesRegex(InvalidRelease, "awaiting approval"):
+            v22.check_approval()
 
     def test_missing_or_mismatched_evidence_and_attestation_fail_closed(self):
         for raw in (b"", self.evidence.replace(b"rag_v21_teamdev", b"rag_dev"),

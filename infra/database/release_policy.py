@@ -30,8 +30,13 @@ TEAM_V23 = (
 )
 
 
+TEAM_V22 = TEAM_V23[:1]
+
+
 class ReviewedTeamdevRelease:
     """Authorize the exact v2.3 batch using the shared release journal and GitHub evidence."""
+
+    entries = TEAM_V23
 
     def __init__(self, manifest_bytes, evidence_bytes, journal, receipts, observed_at):
         from infra.release.contract import GitHubAttestations, read_manifest
@@ -39,7 +44,7 @@ class ReviewedTeamdevRelease:
         verifier = GitHubAttestations()
         manifest = read_manifest(manifest_bytes, verifier)
         if (manifest.risk != "high" or len(manifest.targets) != 1
-                or manifest.target("DB01").artifact.entries != TEAM_V23):
+                or manifest.target("DB01").artifact.entries != self.entries):
             raise ValueError("Release held: unexpected teamdev migration manifest")
         expected = {
             "schema_version": 1, "target": TEAM_DATABASE, "source_sha": manifest.source_sha,
@@ -58,8 +63,16 @@ class ReviewedTeamdevRelease:
     def verify_plan(self, database, sha, changes):
         entries = tuple((version, f"{MIGRATIONS}/{name}", digest)
                         for version, (name, digest, _) in changes.items())
-        if (database, sha, entries) != (TEAM_DATABASE, self.manifest.source_sha, TEAM_V23):
+        if (database, sha, entries) != (TEAM_DATABASE, self.manifest.source_sha, self.entries):
             raise ValueError("Release held: target, source, order or checksums differ")
+
+    def select_plan(self, plan):
+        # The attestation describes the original ordered pair. No additional SQL can ride along.
+        entries = tuple((version, f"{MIGRATIONS}/{name}", digest)
+                        for version, (name, digest, _) in plan.items())
+        if entries != TEAM_V23:
+            raise ValueError("Release held: protected dev plan differs from the revalidated batch")
+        return {version: plan[version] for version, _, _ in self.entries}
 
     def check_approval(self):
         self.journal.check_authorization(self.manifest, "DB01", self.receipts,
@@ -69,6 +82,12 @@ class ReviewedTeamdevRelease:
         if not self.journal.start(self.manifest, "DB01", self.receipts, observed_at=self.observed_at,
                                   now=datetime.now(timezone.utc)):
             raise ValueError("Release held: the approved DB batch is no longer pending")
+
+
+class ReviewedTeamdevV22Release(ReviewedTeamdevRelease):
+    """A separate independently approved manifest whose only migration is v2.2."""
+
+    entries = TEAM_V22
 
 
 def main():

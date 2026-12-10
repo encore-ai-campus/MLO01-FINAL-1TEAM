@@ -10,7 +10,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run, verify_identity
-from release_policy import REVIEWED_SHA, ReviewedTeamdevRelease, verify_release
+from release_policy import (
+    REVIEWED_SHA, ReviewedTeamdevRelease, ReviewedTeamdevV22Release, verify_release,
+)
 from deployment_status import safe_publish
 
 
@@ -141,10 +143,20 @@ def enabled_identity():
 
 def reviewed_teamdev_release(manifest, evidence, journal, receipts, observed_at):
     """Entry point for an installed, independently approved signed release feed."""
+    release = ReviewedTeamdevRelease(manifest, evidence, journal, receipts, observed_at)
+    apply_reviewed_release(release)
+
+
+def reviewed_teamdev_v22_release(manifest, evidence, journal, receipts, observed_at):
+    """Accept only a separately approved v2.2 manifest from the trusted feed."""
+    release = ReviewedTeamdevV22Release(manifest, evidence, journal, receipts, observed_at)
+    apply_reviewed_release(release)
+
+
+def apply_reviewed_release(release):
     identity = enabled_identity()
     if identity is None:
         raise RuntimeError("Team development DB automation is disabled")
-    release = ReviewedTeamdevRelease(manifest, evidence, journal, receipts, observed_at)
     repository = ROOT / "repo.git"
     sha = fetch_dev(repository)
     if sha != release.manifest.source_sha or not protected_dev():
@@ -156,7 +168,8 @@ def reviewed_teamdev_release(manifest, evidence, journal, receipts, observed_at)
     if not ci or not revalidation:
         raise RuntimeError("Expected successful exact-SHA Database CI and revalidation")
     hooks = reviewed_hooks()
-    apply(CONTAINER, DATABASE, ROOT / "state", git_plan(repository, sha), sha,
+    plan = release.select_plan(git_plan(repository, sha))
+    apply(CONTAINER, DATABASE, ROOT / "state", plan, sha,
           service_checks=hooks, identity=identity, reviewed_release=release)
 
 
