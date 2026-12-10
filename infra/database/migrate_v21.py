@@ -356,7 +356,12 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
             print("No pending migrations")
             return
         if reviewed_release is not None:
-            if tuple(changes) != ("20261202_01",):
+            from release_policy import ReviewedTeamdevV23Increment
+
+            if isinstance(reviewed_release, ReviewedTeamdevV23Increment):
+                if tuple(changes) != ("20261203_01",) or tuple(history) != ("20261202_01",):
+                    raise ValueError("Release held: v2.3 requires the reviewed v2.2 history and one increment")
+            elif tuple(changes) != ("20261202_01",):
                 raise ValueError("Release held: reviewed execution accepts only the v2.2 increment")
             if service_checks is None or identity is None:
                 raise ValueError("Release held: enrolled target and reviewed service checks are required")

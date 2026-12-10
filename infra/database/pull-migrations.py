@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run, verify_identity
 from release_policy import (
-    REVIEWED_SHA, ReviewedTeamdevV22Release, verify_release,
+    REVIEWED_SHA, ReviewedTeamdevV22Release, ReviewedTeamdevV23Increment, verify_release,
 )
 from deployment_status import safe_publish
 
@@ -144,6 +144,12 @@ def enabled_identity():
 def reviewed_teamdev_v22_release(manifest, evidence, journal, receipts, observed_at):
     """Accept only a separately approved v2.2 manifest from the trusted feed."""
     release = ReviewedTeamdevV22Release(manifest, evidence, journal, receipts, observed_at)
+    apply_reviewed_release(release)
+
+
+def reviewed_teamdev_v23_increment(manifest, evidence, journal, receipts, observed_at):
+    """Continue the approved v2.2 chain with a separate v2.3-only manifest."""
+    release = ReviewedTeamdevV23Increment(manifest, evidence, journal, receipts, observed_at)
     apply_reviewed_release(release)
 
 
