@@ -36,12 +36,18 @@ from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.limit_settings import request_limit
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import validate_source
+from rag_shared.source_check import security_level, validate_source
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
+from rag_shared.workflow_policy import (
+    DocumentWorkflowPolicy,
+    can_start_upload,
+    can_use_upload_mode,
+    evaluate_upload,
+    startup_workflow_policy,
+)
 
 # 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
 MAX_UPLOAD_BYTES = request_limit("upload_max_bytes")
-UPLOADERS = ("ADMIN", "DEPT_MANAGER")  # 11차 회신 3번
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to")
@@ -67,10 +73,12 @@ def trace_id(request: Request) -> str:
 
 @dataclass(frozen=True)
 class DocInfo:
-    """이미 있는 문서의 권한 판정에 쓰는 값."""
+    """이미 있는 문서의 권한 · 워크플로우 판정에 쓰는 값."""
     dept_owner: str
     allowed_depts: tuple[str, ...]
     security_level: str
+    doc_type: str = "official_policy"
+    has_pending_review: bool = False
 
 
 # 응답 모델(Swagger · 응답 검사). 필드 순서는 지금 내는 JSON 순서 그대로(약속서 03E 3 · 4.1 · 5절)
@@ -114,6 +122,7 @@ class MemoryIntake:
     def __init__(self, doc_ids=()) -> None:
         self.jobs: dict[str, Job] = {}  # 접수 확정된 작업
         self.reserved: dict[str, str] = {}  # job_id → 문서 ID
+        self.reservations: dict[str, Reservation] = {}  # job_id → 예약 메타
         self.abandoned: dict[str, tuple[str, str]] = {}  # job_id → (문서 ID, 결과 코드)
         self.doc_ids = set(doc_ids)
         self.denied: list[dict[str, Any]] = []  # acl_denied 감사 detail
@@ -137,6 +146,8 @@ class MemoryIntake:
         if new_doc and (doc_id in self.reserved.values() or any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())):
             raise reservation_conflict()
         self.reserved[job_id] = doc_id
+        if reservation is not None:
+            self.reservations[job_id] = reservation
         return doc_id
 
     async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str) -> None:
@@ -261,44 +272,82 @@ class _UploadDenied(ApiError):
     """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
 
     def __init__(self, status: int, code: str, message: str,
-                 reason: Literal["dept_forbidden", "grade_a_denied", "not_found"]):
+                 reason: Literal["dept_forbidden", "grade_a_denied", "not_found", "role_required"]):
         super().__init__(status, code, message)
         self.reason = reason
 
 
-def _check_access(ctx: AuthContext, mode: str, meta: dict[str, Any], existing: DocInfo | None) -> None:
-    """409·404·403·422. 부서 관리자는 소관 부서가 자기 부서인 문서만(새 버전은 기존 문서와 새 머리말 둘 다).
+def _workflow_policy(request: Request) -> DocumentWorkflowPolicy:
+    return getattr(request.app.state, "workflow_policy", None) or startup_workflow_policy()
+
+
+def _check_access(
+    ctx: AuthContext,
+    mode: str,
+    meta: dict[str, Any],
+    existing: DocInfo | None,
+    policy: DocumentWorkflowPolicy,
+) -> bool:
+    """409·404·403·422 및 검수 필요 여부(requires_review).
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
-    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄. 새 판의 소관 부서 · 열람 값은 문서 값과 같아야 함."""
-    if mode == "new" and existing:
-        raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
+    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 허용되지 않은 문서 유형·등급은 403 선차단).
+    정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 를 돌려줍니다."""
+    rule = policy.upload.roles[ctx.role]
+    if mode == "new":
+        if meta["doc_type"] not in rule.allowed_doc_types:
+            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 문서 유형을 업로드할 수 없습니다.", "role_required")
+        if security_level(meta) not in rule.allowed_security_levels:
+            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 보안 등급을 지정할 수 없습니다.", "role_required")
+        if existing:
+            raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version":
         if ctx.role != "ADMIN":
             sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
             if not existing or not sees & set(existing.allowed_depts):
                 reason = "grade_a_denied" if existing and existing.security_level == "A" else "not_found"
                 raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
-            if existing.dept_owner != ctx.dept_code:
-                raise _UploadDenied(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.", "dept_forbidden")
         elif not existing or (existing.security_level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(existing.allowed_depts)):
             reason = "grade_a_denied" if existing else "not_found"
             raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
+    if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
+        eff_sec_level = existing.security_level
+    else:
+        eff_sec_level = security_level(meta)
+    # new_version 에서는 기존 문서의 소관·유형·등급 권한을 먼저 확인한 뒤(타 부서/허용 밖 유형 → 403),
+    # 본인 소관 문서의 소관 부서·ACL 변경 시도만 422(DATA:DEPT_OWNER_CHANGED / DATA:ACL_CHANGED)로 돌려줌.
+    decision = evaluate_upload(
+        policy,
+        ctx,
+        mode=mode,
+        doc_type=meta["doc_type"],
+        sec_level=eff_sec_level,
+        dept_owner=existing.dept_owner if mode == "new_version" and existing is not None else meta["dept_owner"],
+        existing_dept_owner=existing.dept_owner if existing else None,
+        existing_doc_type=existing.doc_type if existing else None,
+        existing_has_pending_review=existing.has_pending_review if existing else False,
+    )
+    if not decision.allowed and decision.http_status == 403:
+        raise _UploadDenied(403, decision.error_code, decision.message, decision.audit_reason or "role_required")
+    if mode == "new_version" and existing is not None:
         changed = []  # 관리자도. 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈
         if meta["dept_owner"] != existing.dept_owner:
             changed.append("DATA:DEPT_OWNER_CHANGED")
         level = meta.get("security_level")  # 적지 않은 등급은 문서 값을 이어받음(워커가 문서 값으로 씀)
-        if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (level not in (None, "") and str(level) != existing.security_level):
+        if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (
+            level not in (None, "") and str(level) != existing.security_level
+        ):
             changed.append("DATA:ACL_CHANGED")
         if changed:  # 소관 부서만이면 전과 같은 문구
             what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
             raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
-    if ctx.role != "ADMIN" and meta["dept_owner"] != ctx.dept_code:
-        raise _UploadDenied(403, "ROLE_REQUIRED", "자기 부서 문서만 올릴 수 있습니다.", "dept_forbidden")
+    if not decision.allowed:
+        raise ApiError(decision.http_status, decision.error_code, decision.message)
+    return decision.requires_review
 
 
-async def _uploader(ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
-    if ctx.role not in UPLOADERS:
-        raise ApiError(403, "ROLE_REQUIRED", "관리자·부서 관리자만 문서를 올릴 수 있습니다.")
+async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    if not can_start_upload(_workflow_policy(request), ctx):
+        raise ApiError(403, "ROLE_REQUIRED", "문서 업로드 권한이 없습니다.")
     return ctx
 
 
@@ -314,7 +363,7 @@ async def _deny(request: Request, ctx: AuthContext, detail: dict[str, Any]) -> N
 async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
     await check_upload_context(request, ctx)
     try:
-        return await _uploader(ctx)
+        return await _uploader(request, ctx)
     except ApiError as e:  # 다른 업로드 거부와 같은 모양. 역할 확인은 본문을 읽기 전이라 doc_id · mode 는 모름
         await _deny(request, ctx, {"via": "upload", "doc_id": None, "mode": None, "http_status": e.http_status,
                                    "reason": "role_required", "actor_role": ctx.role.lower()})
@@ -341,10 +390,10 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
 @router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
     400: ("VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이 있음", IssuesError),
     401: None,
-    403: "ROLE_REQUIRED: 관리자·부서 관리자가 아님, 부서 관리자가 자기 부서가 아닌 문서를 올림 · "
+    403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
     404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
-    409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중임",
+    409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있음",
     413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
     429: None,
@@ -392,9 +441,16 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new_version" and meta["doc_id"] != target:
         raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
+    policy = _workflow_policy(request)
+    if not can_use_upload_mode(policy, ctx, mode):
+        await _deny(request, ctx, {
+            "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
+            "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
+        })
+        raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
     existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        _check_access(ctx, mode, meta, existing)
+        requires_review = _check_access(ctx, mode, meta, existing, policy)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -404,7 +460,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings)
+    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
@@ -426,9 +482,10 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                     raise
                 raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
             job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
-                      warnings=warnings, trace_id=tid)
+                      warnings=warnings, trace_id=tid, requires_review=requires_review)
             detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
-                      "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings), "trace_id": tid}
+                      "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
+                      "requires_review": requires_review, "trace_id": tid}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
@@ -509,8 +566,29 @@ LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 
 
 def pg_lookup(pool) -> LookupDoc:
-    """이미 있는 문서의 소관 부서·허용 부서(PostgreSQL). 이름 바꾸기 PR(R)에서 테이블 이름을 `document` 로."""
+    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부(PostgreSQL)."""
     async def lookup(doc_id: str) -> DocInfo | None:
-        row = await pool.fetchrow("SELECT dept_owner, allowed_depts, security_level FROM document WHERE doc_id = $1", doc_id)
-        return DocInfo(row["dept_owner"], tuple(row["allowed_depts"]), row["security_level"]) if row else None
+        row = await pool.fetchrow(
+            """
+            SELECT d.dept_owner, d.allowed_depts, d.security_level, d.doc_type,
+                   EXISTS (
+                       SELECT 1 FROM document_version v
+                       WHERE v.doc_id = d.doc_id AND v.version_status = 'pending_review'
+                   ) AS has_pending_review
+            FROM document d
+            WHERE d.doc_id = $1
+            """,
+            doc_id,
+        )
+        return (
+            DocInfo(
+                row["dept_owner"],
+                tuple(row["allowed_depts"]),
+                row["security_level"],
+                row["doc_type"],
+                bool(row["has_pending_review"]),
+            )
+            if row
+            else None
+        )
     return lookup

@@ -57,6 +57,7 @@ class Reservation:
     intake_id: str
     source_type: str
     warnings: list[str]
+    requires_review: bool = False
 
 
 @dataclass
@@ -77,14 +78,15 @@ class Job:
     accepted_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())  # 밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절)
     finished_at: str | None = None
     trace_id: str | None = None
+    requires_review: bool = False
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
 
     def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID 는 내보내지 않음."""
+        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
             del out[k]
         return out
 
@@ -123,7 +125,8 @@ SELECT EXISTS (
 
 RESERVED_SQL = """
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
-       reservation_source_type, reservation_warnings, reservation_sha256, reservation_bytes, reservation_put_started_at
+       reservation_source_type, reservation_warnings, reservation_requires_review,
+       reservation_sha256, reservation_bytes, reservation_put_started_at
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
 CONFIRMED_SQL = """
@@ -133,6 +136,7 @@ SELECT EXISTS (
           UNION ALL SELECT intake_id, trace_id FROM pipeline_job_result WHERE job_id = $1) j USING (intake_id)
     WHERE i.intake_id = $2 AND i.object_uri = $3 AND i.object_version_id = $4
       AND i.file_hash = $5 AND i.trace_id IS NOT DISTINCT FROM $6 AND j.trace_id IS NOT DISTINCT FROM $6
+      AND i.requires_review = $7
 )
 """
 
@@ -176,11 +180,12 @@ class PgIntake:
             if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
                 raise reservation_conflict()
             ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
-                   reservation.warnings) if reservation else (None, None, None, None)
+                   reservation.warnings, bool(reservation.requires_review)) if reservation else (None, None, None, None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
-                    reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7)
+                    reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
+                    reservation_requires_review)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8)
             """, uuid.UUID(job_id), doc_id, trace_id, *ids)
         return doc_id
 
@@ -212,7 +217,7 @@ class PgIntake:
     @staticmethod
     async def _confirmed(conn, job: Job) -> bool:
         return await conn.fetchval(CONFIRMED_SQL, uuid.UUID(job.job_id), uuid.UUID(job.intake_id), job.object_uri,
-                                   job.object_version, job.sha256, job.trace_id)
+                                   job.object_version, job.sha256, job.trace_id, bool(job.requires_review))
 
     async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
         """Retry only the PostgreSQL transaction for the exact object already stored."""
@@ -264,20 +269,22 @@ class PgIntake:
             identity = {
                 "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": iid,
                 "reservation_uploaded_by": actor, "reservation_source_type": source_type,
-                "reservation_warnings": job.warnings, "reservation_sha256": job.sha256,
+                "reservation_warnings": job.warnings, "reservation_requires_review": bool(job.requires_review),
+                "reservation_sha256": job.sha256,
             }
             if any(row[key] != value for key, value in identity.items()):
                 raise ReservationChanged("확정할 작업 예약이 일치하지 않습니다")
             await conn.execute("""
                 INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,
-                    object_version_id, file_hash, uploaded_by, trace_id, warnings)
-                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    object_version_id, file_hash, uploaded_by, trace_id, warnings, requires_review)
+                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             """, iid, via, job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, actor, job.trace_id, job.warnings)
+                job.sha256, actor, job.trace_id, job.warnings, bool(job.requires_review))
             await conn.execute("""
                 UPDATE pipeline_job SET job_status = 'pending', intake_id = $2,
                     reservation_intake_id = NULL, reservation_uploaded_by = NULL, reservation_source_type = NULL,
-                    reservation_warnings = NULL, reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
+                    reservation_warnings = NULL, reservation_requires_review = NULL,
+                    reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)
             await audit.record(conn, "doc_upload", actor, None, detail, ip)

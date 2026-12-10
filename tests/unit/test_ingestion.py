@@ -242,7 +242,8 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     conn.fetchrow = AsyncMock(return_value={
         "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": uuid.UUID(job.intake_id),
         "reservation_uploaded_by": uuid.UUID(job.uploader), "reservation_source_type": "official_policy",
-        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_sha256": job.sha256,
+        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_requires_review": False,
+        "reservation_sha256": job.sha256,
         "reservation_put_started_at": datetime.now(UTC)})
     conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
     pool = MagicMock()
@@ -252,7 +253,7 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     asyncio.run(ingestion.PgIntake(pool).finalize_intake(job, "official_policy", {}, None))
 
     query, *args = conn.execute.await_args_list[0].args
-    assert "INSERT INTO document_intake" in query and args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
+    assert "INSERT INTO document_intake" in query and args[-2] == ["WARN:UNKNOWN_KEY:redacted"] and args[-1] is False
     assert "person@example.test" not in repr(conn.execute.await_args_list)
 
 
@@ -340,8 +341,8 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     act_as(app, ctx)
     res = upload(app)
     assert (res.status_code, res.json()["error"]["code"]) == (status, code)
-    # 역할 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
-    denied = [{"via": "upload", "doc_id": None, "mode": None, "http_status": 403, "reason": "role_required",
+    # 역할·유형 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
+    denied = [{"via": "upload", "doc_id": "IT-FIN-008", "mode": "new", "http_status": 403, "reason": "role_required",
                "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}] if code == "ROLE_REQUIRED" else []
     assert app.state.intake.denied == denied
 
