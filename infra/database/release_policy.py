@@ -90,6 +90,27 @@ class ReviewedTeamdevV22Release(ReviewedTeamdevRelease):
     entries = TEAM_V22
 
 
+class ReviewedTeamdevV23Increment(ReviewedTeamdevRelease):
+    """Authorize only the v2.3 increment after the actual v2.2 release."""
+
+    entries = TEAM_V23[1:]
+    predecessor = "5503bbbf179af19e68b4cd27461c5f047325c763feb33f1ad0b74fcded05c9e3"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if (self.manifest.sequence, self.manifest.previous_hash) != (2, self.predecessor):
+            raise ValueError("Release held: expected the approved v2.2 predecessor")
+
+    def select_plan(self, plan):
+        # Keep the already-applied v2.2 prefix so pending() validates its
+        # stored filename and checksum. Only the v2.3 increment may execute.
+        entries = tuple((version, f"{MIGRATIONS}/{name}", digest)
+                        for version, (name, digest, _) in plan.items())
+        if entries != TEAM_V23:
+            raise ValueError("Release held: protected dev plan differs from the revalidated batch")
+        return plan
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base")

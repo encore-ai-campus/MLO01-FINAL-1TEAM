@@ -1,14 +1,12 @@
-name: Publish DB01 v2.2 manifest
+name: Publish DB01 v2.3 manifest
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - '.github/workflows/release.yml'
-      - '.github/workflows/release-approval.yml'
-      - 'infra/release/publish_teamdev_v22.py'
-      - 'infra/database/release_policy.py'
   workflow_dispatch:
+    inputs:
+      receipt_run:
+        description: Successful GitHub run containing the signed v2.2 DB01 result receipt
+        required: true
+        type: string
 
 permissions: {}
 
@@ -27,21 +25,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Recompute the exact revalidation evidence
+      - name: Recompute exact revalidation evidence
         run: python3 infra/database/tests/check_release_revalidation.py "$GITHUB_SHA" "$RUNNER_TEMP/db01-migration-evidence.json"
-      - name: Build the v2.2-only manifest
+      - name: Prepare the v2.3-only manifest
         env:
           GH_TOKEN: ${{ github.token }}
+          RECEIPT_RUN: ${{ inputs.receipt_run }}
         run: >-
-          python3 -m infra.release.publish_teamdev_v22 manifest
-          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/manifest.json"
-      - name: Attest the manifest
+          python3 -m infra.release.publish_teamdev_v23 manifest
+          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/manifest.json" "$RECEIPT_RUN"
+      - name: Attest manifest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: ${{ runner.temp }}/manifest.json
-      - name: Publish the manifest
+      - name: Store manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: db01-v22-manifest
+          name: db01-v23-manifest
           path: ${{ runner.temp }}/manifest.json
           if-no-files-found: error

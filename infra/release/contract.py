@@ -385,15 +385,19 @@ def read_authorization(raw, verifier, *, source_sha=None):
     return auth
 
 
-def read_receipt(raw, verifier):
+def parse_receipt(raw):
     row = _decode(raw, "service", "manifest_sha256", "sequence", "artifact_key", "provides", "status", "observed_at")
     if row["status"] not in ("DEPLOYED", "FAILED", "ROLLED_BACK", "RECOVERY_REQUIRED"):
         raise InvalidRelease("unknown deployment result")
-    receipt = Receipt(
+    return Receipt(
         _service(row["service"]), _sha(row["manifest_sha256"]), _sequence(row["sequence"]),
         _pattern(row["artifact_key"], r"(?:image:sha256:|sql:|config:)[0-9a-f]{64}", "artifact identity"),
         _contracts(row["provides"]), row["status"], _time(row["observed_at"]),
     )
+
+
+def read_receipt(raw, verifier):
+    receipt = parse_receipt(raw)
     verifier.verify(raw, "receipt")
     return receipt
 

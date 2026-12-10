@@ -36,7 +36,7 @@ def require_current_dev(sha):
         raise InvalidRelease("expected the current protected dev commit")
 
 
-def require_release_run(sha, run_id):
+def require_release_run(sha, run_id, workflows=("release.yml", "release-approval.yml")):
     if not run_id.isascii() or not run_id.isdecimal():
         raise InvalidRelease("invalid GitHub Actions run ID")
     run = github(f"actions/runs/{run_id}")
@@ -44,7 +44,7 @@ def require_release_run(sha, run_id):
             or run["event"] not in {"push", "workflow_dispatch"}
             or run["head_repository"]["full_name"] != REPO or run["repository"]["full_name"] != REPO
             or run["path"].split("@", 1)[0] not in {
-                ".github/workflows/release.yml", ".github/workflows/release-approval.yml"
+                f".github/workflows/{workflow}" for workflow in workflows
             }):
         raise InvalidRelease("expected a first-attempt release workflow on protected dev")
     return run
