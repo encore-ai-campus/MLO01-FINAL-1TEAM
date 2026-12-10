@@ -9,18 +9,24 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import asyncpg
+import httpx
 import openai
 import pytest
 from botocore.exceptions import ClientError
+from integration_accounts import LOGIN
 from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
-from requester import headers, install
+from openapi_check import check, sse_items
+from requester import headers, install, requester
 
 from rag_pipeline import worker as W
-from rag_pipeline.ingestion import Job, PgIntake
+from rag_pipeline.config import Config as PipelineConfig
+from rag_pipeline.ingestion import Job, PgIntake, pg_lookup
+from rag_pipeline.main import create_app
+from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 
-FIN = "SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'"
+FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
 
 
 def doc(doc_id, *, title="외주 대금 정산 안내", body="## 제1조 (목적)\n외주 대금 정산 절차를 정한다.\n\n## 제2조 (기한)\n대금은 검수 후 30일 안에 정산한다.\n",
@@ -44,6 +50,9 @@ class FakeS3:
         vid = uuid.uuid4().hex
         self.versions.setdefault(key, []).append((vid, data, self.t))
         return vid
+
+    def put_object(self, *, Key, Body, **_):
+        return {"VersionId": self.put(Key, Body)}
 
     def get_object(self, Bucket, Key, VersionId):
         if e := self.fail.get("get"):
@@ -135,6 +144,79 @@ async def result(pool, job: Job):
 
 def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
     return W.Worker(pool, s3, embedder or CountingEmbedder(), tok, **kw)
+
+
+@pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [
+    ("IT-FIN-855", "## 재무 장\n" + "다" * 600, 128, None, None),  # 851 은 판 목록 쪽 넘기기 시험이 씀
+    ("IT-FIN-852", f"## {'나' * 1100}\n| 값 |\n|---|\n| {'다' * 4096} |", 1024, "DATA:EMBED_TOKEN_LIMIT", None),
+    ("IT-FIN-853", "".join(f"## 장 {i}\n본문.\n" for i in range(1000)), 1024, "DATA:TOO_MANY_CHUNKS", None),
+    ("IT-FIN-854", f"## {'나' * 1001}\n켰다가나{'다' * 6}", 1024, None, ["켰다", "가", "나다"] + ["다"] * 5),
+])
+def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc_id, body, limit, reason, expected_chunks):
+    async def go(pool):
+        s3 = FakeS3()
+        app = create_app()
+        app.dependency_overrides[get_auth_context] = requester
+        app.state.pool = pool
+        app.state.active_pack = "it_service"
+        app.state.cfg = PipelineConfig("unused", "base,it_service", "raw", embed_max_tokens=limit)
+        app.state.departments = {"FIN": True}
+        app.state.lookup_doc = pg_lookup(pool)
+        app.state.intake = PgIntake(pool)
+        app.state.s3 = s3
+        warning = ["WARN:UNKNOWN_KEY:redacted"]
+        source = doc(doc_id, title="시험 규정", body=body,
+                     extra="chapter_id: ch01\nchapter_name: 시험 장\nextra_field: synthetic\n").encode()
+        published = []
+
+        async def before_publish(conn, job, processed):
+            published.append(processed.version_id)
+
+        w = make(pool, s3, tok, embed_max_tokens=app.state.cfg.embed_max_tokens, hooks={"before_publish": before_publish})
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["fin"])) as client:
+            response = await client.post("/admin/v1/ingestion/uploads", data={"mode": "new", "doc_id": doc_id},
+                                         files={"file": ("test.md", source, "text/markdown")})
+            check(app, response)
+            assert response.status_code == 202, response.text
+            accepted = response.json()
+            assert accepted["status"] == "accepted" and accepted["warnings"] == warning
+            pending = (await client.get(accepted["status_url"])).json()
+            assert pending["status"] == "accepted" and pending["warnings"] == warning and pending["errors"] == []
+            assert s3.versions[f"{doc_id}.md"][0][1] == source
+
+            assert await run_all(pool, w) == 1
+            polling = await client.get(accepted["status_url"])
+            events = await client.get(accepted["events_url"])
+            check(app, polling)
+            check(app, events)
+            assert polling.status_code == events.status_code == 200
+            terminal = polling.json()
+            (event,) = sse_items(events.text)
+            assert (event["event"], json.loads(event["data"])) == ("status", terminal)
+            assert terminal["warnings"] == warning
+
+        row = await pool.fetchrow("SELECT outcome, result_code, version_id, attempt_count FROM pipeline_job_result WHERE job_id = $1",
+                                  uuid.UUID(accepted["job_id"]))
+        assert row["attempt_count"] == 0
+        if reason:
+            assert terminal["status"] == "failed" and terminal["errors"] == [reason] and terminal["version_id"] is None
+            assert (row["outcome"], row["result_code"], row["version_id"]) == ("failed", reason, None)
+            assert w.embedder.calls == published == []
+            for table in ("document", "document_version", "chunk"):
+                assert not await pool.fetchval(f"SELECT EXISTS (SELECT FROM {table} WHERE doc_id = $1)", doc_id)
+        else:
+            assert terminal["status"] == "published" and terminal["errors"] == []
+            assert (row["outcome"], row["result_code"]) == ("done", None) and published == [str(row["version_id"])]
+            passages = [text for call in w.embedder.calls for text in call]
+            assert len(passages) > 1 and max(len(tok.encode("passage: " + text).ids) for text in passages) <= limit
+            stored = await pool.fetch("SELECT content FROM chunk WHERE version_id = $1 ORDER BY chunk_index", row["version_id"])
+            assert len(stored) == len(passages)
+            if expected_chunks is not None:
+                assert [chunk["content"] for chunk in stored] == expected_chunks
+                assert [len(tok.encode("passage: " + text).ids) for text in passages] == [limit] * len(stored)
+
+    with_pool(go)
 
 
 def test_new_document_is_published_in_one_transaction_with_its_result(with_pool, tok):
@@ -425,11 +507,11 @@ def test_upload_to_worker_to_published_to_search(api, monkeypatch, tok, test_dsn
             j = await upload(pool, s3, doc("IT-FIN-830", title="시연 소모품 정산 안내",
                                            body="## 제1조 (정산)\n소모품 구매 비용은 구매일로부터 10영업일 안에 정산한다.\n"), "IT-FIN-830")
             before = (await client.post("/api/v1/search/documents", json={"query": "소모품 정산", "limit": 30},
-                                        headers=headers("fin@company.com"))).json()
+                                        headers=headers(LOGIN["fin"]))).json()
             await run_all(pool, make(pool, s3, tok))
             status = (await PgIntake(pool).get(j.job_id)).status
             after = (await client.post("/api/v1/search/documents", json={"query": "소모품 정산", "limit": 30},
-                                       headers=headers("fin@company.com"))).json()
+                                       headers=headers(LOGIN["fin"]))).json()
             return before, status, after
         finally:
             await pool.close()

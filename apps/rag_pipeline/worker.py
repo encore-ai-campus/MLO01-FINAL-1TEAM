@@ -29,9 +29,10 @@ import boto3
 import openai
 from botocore.exceptions import BotoCoreError, ClientError
 
-from rag_pipeline.ingestion import quarter
+from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.current_version import KST, today_kst
+from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Previous, Processed, process_document, read_source
 from rag_shared.rule_edges import rule_edges
@@ -179,6 +180,7 @@ class Worker:
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
     hooks: dict = field(default_factory=dict)  # 시험용: "before_publish" 에 async fn(conn, job, processed)
+    embed_max_tokens: int = EMBED_MAX_TOKENS
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -263,7 +265,7 @@ class Worker:
             if prev is not None:
                 prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
                                 embeddings=await reusable_embeddings(conn, state.current_version_id))
-            p = process_document(source, prev, departments=departments, tok=self.tok)
+            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             kind = p.branch.kind
             if kind == "failed":
                 return "failed", " ".join(p.branch.errors), None
@@ -475,18 +477,21 @@ class Worker:
 
 
 async def main() -> None:
-    from rag_pipeline.main import Config  # 같은 환경 변수
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key, tokenizer=tok)
+    embedder = OpenAIEmbeddingClient(
+        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
+        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
+    )
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
     s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
     stop = asyncio.Event()
     try:
         await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
-                                      name=f"{socket.gethostname()}:{os.getpid()}:{n}").loop(cfg.database_url, stop)
+                                      name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                      embed_max_tokens=cfg.embed_max_tokens).loop(cfg.database_url, stop)
                                for n in range(cfg.worker_concurrency)))
     finally:
         await pool.close()

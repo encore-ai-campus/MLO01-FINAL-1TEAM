@@ -1,0 +1,230 @@
+"""Swagger(OpenAPI)가 명세와 같은지: 경로마다 명세의 상태 코드 · 오류 코드가 응답 문서에 있는지, 그리고 응답 검사기(openapi_check)가
+어긋남을 실제로 잡는지. 실제 응답이 문서와 맞는지는 단위 · 통합 시험의 요청 도우미가 모든 응답에 검사함(asgi_client · 통합 conftest)."""
+import json
+import uuid
+
+import pytest
+from asgi_client import post
+from openapi_check import SPEC, errors, problems, sse_items
+
+from rag_api.contracts.search import DocumentHit
+from rag_api.main import create_app as create_api_app
+from rag_pipeline.ingestion import Job, JobView
+from rag_pipeline.main import create_app as create_pipeline_app
+
+UPLOADS = "/admin/v1/ingestion/uploads"
+# 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
+COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
+CODES = {
+    ("POST", "/api/v1/search/documents"): {200: [], 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
+                                     422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
+                        403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
+                        422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", UPLOADS + "/{job_id}"): {200: [], 401: ["UNAUTHENTICATED"], 404: ["NOT_FOUND"], 500: ["INTERNAL_ERROR"],
+                                     503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", UPLOADS + "/{job_id}/events"): {200: [], 401: ["UNAUTHENTICATED"], 404: ["NOT_FOUND"], 500: ["INTERNAL_ERROR"],
+                                            503: ["SERVICE_UNAVAILABLE"]},
+}
+API, PIPELINE = create_api_app().openapi(), create_pipeline_app().openapi()
+
+
+def spec_of(path: str) -> dict:
+    return PIPELINE if path.startswith("/admin/") else API
+
+
+def test_the_table_covers_every_route_in_the_api_list():
+    assert set(CODES) == set().union(*SPEC.values())
+
+
+@pytest.mark.parametrize("route", sorted(CODES))
+def test_spec_status_and_error_codes_are_in_openapi(route):
+    method, path = route
+    responses = spec_of(path)["paths"][path][method.lower()]["responses"]
+    for status, codes in CODES[route].items():
+        assert str(status) in responses, f"{method} {path}: {status} 없음"
+        missing = [c for c in codes if c not in responses[str(status)]["description"]]
+        assert not missing, f"{method} {path} {status}: 설명에 {missing} 없음"
+    if route == ("POST", UPLOADS):
+        description = responses["503"]["description"]
+        assert "원본 S3 저장에 실패" in description
+        assert "일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다" in description
+        assert "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다" in description
+        assert "호출 한도를 확인하지 못한 경우" in description
+
+
+@pytest.mark.parametrize("route", sorted(CODES))
+def test_error_bodies_are_the_common_error_shape(route):
+    """JSON 오류 응답은 모두 `{"error": {code, message, trace_id, …}}`(api/common.md 4.2). 422 의 FastAPI 기본(detail)은 남지 않음."""
+    method, path = route
+    spec = spec_of(path)
+    for status, doc in spec["paths"][path][method.lower()]["responses"].items():
+        if int(status) >= 400:
+            body = {"error": {"code": "X", "message": "m", "trace_id": "t"}}
+            if "ACL_DENIED" in doc["description"]:
+                body["error"] |= {"dept_owner": "HR", "dept_name": "인사", "text": "협조전"}
+            assert not errors(doc["content"]["application/json"]["schema"], body, spec), (route, status)
+            assert errors(doc["content"]["application/json"]["schema"], {"detail": []}, spec), (route, status)
+
+
+def test_sse_route_documents_status_events_with_the_job_view_body():
+    doc = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["content"]["text/event-stream"]["itemSchema"]
+    assert doc["properties"]["event"]["const"] == "status"
+    assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
+
+
+# --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
+
+VIEW = {"job_id": "j", "doc_id": "IT-FIN-008", "status": "published", "doc_version": "v1.2", "version_id": "v", "queue_position": None,
+        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1"}
+
+
+@pytest.mark.parametrize("change, found", [
+    ({}, []),
+    ({"status": "done"}, ["$.status"]),                  # 값 목록 밖
+    ({"queue_position": "1"}, ["$.queue_position"]),     # 타입
+    ({"extra": 1}, ["$.extra: 스키마에 없는 필드"]),      # 문서에 없는 필드
+    ({"errors": [1]}, ["$.errors[0]"]),                  # 배열 항목
+])
+def test_validator_catches_value_type_and_field_mismatches(change, found):
+    got = errors({"$ref": "#/components/schemas/JobView"}, VIEW | change, PIPELINE)
+    assert bool(got) == bool(found) and all(any(g.startswith(f) for f in found) for g in got), got
+    missing = dict(VIEW)
+    del missing["doc_id"]
+    assert errors({"$ref": "#/components/schemas/JobView"}, missing, PIPELINE) == ["$.doc_id: 빠짐"]
+
+
+def test_validator_catches_a_qa_body_that_fits_no_result_shape():
+    schema = API["paths"]["/api/v1/qa/answers"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+    ok = {"result": "insufficient_evidence", "message": "m", "notices": [], "suggested_questions": [], "related_laws": [],
+          "status": {"complete": True, "is_fallback": False, "reason_codes": []}, "trace_id": "qa-1"}
+    assert errors(schema, ok, API) == []
+    assert errors(schema, ok | {"result": "answered"}, API)  # answered 모양이 아님(header·answer 등 없음)
+
+
+def test_problems_flags_undocumented_status_media_type_and_sse_data():
+    path = UPLOADS + "/j1"
+    assert problems(PIPELINE, "GET", path, 418, "application/json", b"{}")[0].endswith("가 OpenAPI 응답에 없음(있는 것 "
+                                                                                     "['200', '401', '403', '404', '500', '503'])")
+    assert "본문 종류 text/html" in problems(PIPELINE, "GET", path, 200, "text/html", b"")[0]
+    assert problems(PIPELINE, "GET", "/not/in/spec", 418, "text/html", b"") == []
+    good = f"event: status\ndata: {json.dumps(VIEW)}\n\n: ping\n\n".encode()
+    sse_headers = ("cache-control", "x-accel-buffering")
+    assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream; charset=utf-8", good, sse_headers) == []
+    assert "머리글 ['X-Accel-Buffering'] 가 응답에 없음" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", good,
+                                                                  ("cache-control",))[0]
+    bad = f"event: status\ndata: {json.dumps(VIEW | {'status': 'done'})}\n\n".encode()
+    assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", bad, sse_headers)
+
+
+def test_sse_items_join_multiline_data_and_skip_comments():
+    assert sse_items(": ping\n\nevent: status\ndata: a\ndata: b\n\n") == [{"event": "status", "data": "a\nb"}]
+
+
+def test_unreachable_422_is_not_documented_for_status_and_events():
+    """조회 · SSE 는 경로 인자(job_id 문자열)뿐이라 422 가 나올 수 없음 — FastAPI 기본 422 를 뺐는지."""
+    for path in (UPLOADS + "/{job_id}", UPLOADS + "/{job_id}/events"):
+        assert "422" not in PIPELINE["paths"][path]["get"]["responses"]
+
+
+def test_upload_and_status_document_the_same_warning_array_type():
+    models = PIPELINE["components"]["schemas"]
+    for name in ("Accepted", "JobView"):
+        schema = models[name]
+        assert "warnings" in schema["required"]
+        warnings = schema["properties"]["warnings"]
+        assert (warnings["type"], warnings["items"]["type"]) == ("array", "string")
+    assert "WARN:UNKNOWN_KEY:redacted" in models["Accepted"]["properties"]["warnings"]["description"]
+
+
+def test_headers_are_documented():
+    """401 의 WWW-Authenticate(RFC 9110), SSE 의 Cache-Control · X-Accel-Buffering(약속서 03E 4.2). 실제 응답은 검사기가 봄."""
+    for spec in (API, PIPELINE):
+        for item in spec["paths"].values():
+            for op in item.values():
+                if "401" in op["responses"]:
+                    assert "WWW-Authenticate" in op["responses"]["401"]["headers"]
+    for (method, path), codes in CODES.items():
+        documented = spec_of(path)["paths"][path][method.lower()]["responses"]
+        assert ("429" in documented) == (429 in codes)
+        if 429 in codes:
+            assert documented["429"]["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 1}
+    sse = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["headers"]
+    assert set(sse) == {"Cache-Control", "X-Accel-Buffering"}
+
+
+def test_upload_request_body_is_documented():
+    body = PIPELINE["paths"][UPLOADS]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
+    assert body["required"] == ["file", "mode"] and body["properties"]["file"]["format"] == "binary"
+    assert {"doc_id", "reason", "effective_to", "title", "allowed_depts", "security_level"} <= set(body["properties"])
+
+
+def test_value_lists_from_the_spec_are_shown_in_swagger():
+    """doc_type 4값 · source_tier 1 · 2 · reason_codes 4값(약속서 00 3 · 5절). Swagger 에만 — 응답 검증은 넓은 타입 그대로(D9)."""
+    s = API["components"]["schemas"]
+    for model in ("DocumentHit", "Evidence", "DocumentResponse"):
+        assert s[model]["properties"]["doc_type"]["enum"] == ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
+        assert s[model]["properties"]["source_tier"]["enum"] == [1, 2]
+    assert s["Excerpt"]["properties"]["doc_type"]["enum"] and s["Status"]["properties"]["reason_codes"]["items"]["enum"] == [
+        "EMBEDDING_UNAVAILABLE", "LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"]
+
+
+def test_term_card_requires_a_string_owner_in_swagger():
+    schema = API["components"]["schemas"]["TermCard"]
+    assert "dept_owner" in schema["required"]
+    assert schema["properties"]["dept_owner"]["type"] == "string"
+    assert "anyOf" not in schema["properties"]["dept_owner"]
+
+
+def test_document_hit_does_not_validate_against_the_swagger_enum():
+    hit = DocumentHit(doc_id="TEST-1", title="시험", dept_owner="FIN", dept_name="재무",
+                      doc_type="future_doc_type", source_tier=1, version_id=uuid.UUID(int=1),
+                      doc_version="v1.0", effective_from="2026-12-01", version_badge=None, snippets=[])
+    assert hit.model_dump()["doc_type"] == "future_doc_type"
+
+
+def test_pipeline_openapi_references_resolve_after_removing_unused_components():
+    def references(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "$ref":
+                    yield value
+                else:
+                    yield from references(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from references(value)
+
+    models = PIPELINE["components"]["schemas"]
+    assert not {"HTTPValidationError", "ValidationError"} & models.keys()
+    for ref in references(PIPELINE):
+        assert ref.startswith("#/")
+        target = PIPELINE
+        for segment in ref[2:].split("/"):
+            target = target[segment.replace("~1", "/").replace("~0", "~")]
+    schema = PIPELINE["paths"][UPLOADS]["post"]["responses"]["422"]["content"]["application/json"]["schema"]
+    assert schema == {"$ref": "#/components/schemas/IssuesError"}
+    detail = models["IssuesDetail"]["properties"]["issues"]
+    assert (detail["type"], detail["items"]["type"]) == ("array", "string")
+
+
+def test_acl_denied_403_needs_the_department_fields():
+    schema = API["paths"]["/api/v1/documents/{doc_id}"]["get"]["responses"]["403"]["content"]["application/json"]["schema"]
+    assert errors(schema, {"error": {"code": "ACL_DENIED", "message": "m", "trace_id": "t"}}, API) == [
+        "$.error.dept_owner: 빠짐", "$.error.dept_name: 빠짐", "$.error.text: 빠짐"]
+
+
+def test_job_view_fields_are_in_the_order_job_view_sends():
+    """응답 모델이 JSON 순서를 바꾸지 않게: 모델 필드 순서 = Job.view() 키 순서."""
+    assert list(JobView.model_fields) == list(Job("j", "u", "D", None, None, None).view())
+
+
+def test_unit_requests_fail_when_a_response_is_not_in_openapi():
+    """검사 고리가 꺼지면 이 시험이 실패: 문서에서 401 을 지우고 401 을 받으면 요청 도우미가 AssertionError."""
+    app = create_api_app()
+    app.state.active_pack = "it_service"
+    app.openapi()["paths"]["/api/v1/qa/answers"]["post"]["responses"].pop("401")
+    with pytest.raises(AssertionError, match="401 가 OpenAPI 응답에 없음"):
+        post(app, "/api/v1/qa/answers", {"question": "q"})

@@ -5,18 +5,21 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
+from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
+from rag_shared.limit_settings import request_limit
 
-DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]  # 약속서 00 5절
+DocType = Literal[DOC_TYPES]  # 약속서 00 5절
 
 
 class SearchRequest(BaseModel):
-    query: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]  # 앞뒤 공백은 지우고 셈
-    dept_filter: list[Annotated[PgText, Field(max_length=16)]] = Field(default=[], max_length=10)  # 입력 한도(adapters.md §1)
-    doc_types: list[DocType] = Field(default=[], max_length=4)
-    limit: int = Field(default=10, ge=1, le=30)
+    # 한도는 공용 YAML에서 서버 시작 때 읽음
+    query: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars"))]  # 앞뒤 공백은 지우고 셈
+    dept_filter: list[Annotated[PgText, Field(max_length=request_limit("dept_code_max_chars"))]] = Field(
+        default=[], max_length=request_limit("search_dept_filter_max_items"))  # 입력 한도(adapters.md §1)
+    doc_types: list[DocType] = Field(default=[], max_length=request_limit("search_doc_types_max_items"))
+    limit: int = Field(default=request_limit("search_limit_default"), ge=1, le=request_limit("search_limit_max"))
     include_benchmark: bool = False
-    cursor: PgText | None = Field(default=None, max_length=64)
+    cursor: PgText | None = Field(default=None, max_length=request_limit("search_cursor_max_chars"))
 
 
 class Snippet(BaseModel):
@@ -30,8 +33,8 @@ class DocumentHit(BaseModel):
     title: str
     dept_owner: str
     dept_name: str
-    doc_type: str
-    source_tier: int
+    doc_type: DocTypeOut
+    source_tier: SourceTier
     version_id: UUID
     doc_version: str
     effective_from: date
@@ -44,7 +47,7 @@ class TermCard(BaseModel):
     canonical_term: str
     definition: str
     matched_text: str
-    dept_owner: str | None
+    dept_owner: str
 
 
 class ConceptChip(BaseModel):

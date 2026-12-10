@@ -14,10 +14,17 @@ from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 �
 PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
 
 
+# 값 목록을 Swagger 에만 보임(약속서 00 3 · 5절). 응답 검증은 넓은 타입 그대로 — 예상 밖 값이 와도 500 이 되지 않게(D9)
+DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+DocTypeOut = Annotated[str, Field(json_schema_extra={"enum": list(DOC_TYPES)})]
+SourceTier = Annotated[int, Field(json_schema_extra={"enum": [1, 2]})]
+ReasonCode = Annotated[str, Field(json_schema_extra={"enum": ["EMBEDDING_UNAVAILABLE", "LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"]})]
+
+
 class Status(BaseModel):
     complete: bool = True
     is_fallback: bool = False
-    reason_codes: list[str] = []
+    reason_codes: list[ReasonCode] = []
 
 
 _PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),
