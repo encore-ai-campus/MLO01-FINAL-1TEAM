@@ -14,6 +14,7 @@ REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
 SOURCE_REF = "refs/heads/dev"
 WORKFLOWS = {
     "manifest": "release.yml",
+    "db-revalidation": "database-cd.yml",
     "authorization": "release-approval.yml",
     "receipt": "release-receipts.yml",
 }
@@ -365,7 +366,7 @@ def read_manifest(raw, verifier):
     return Manifest(sequence, previous, sha256(raw), source, risk, targets)
 
 
-def read_authorization(raw, verifier):
+def read_authorization(raw, verifier, *, source_sha=None):
     item = _decode(raw, "sequence", "manifest_sha256", "service", "decision", "mode", "issued_at", "expires_at")
     auth = Authorization(
         _sequence(item["sequence"]), _sha(item["manifest_sha256"]), _service(item["service"]),
@@ -380,7 +381,7 @@ def read_authorization(raw, verifier):
         raise InvalidRelease("approval exceeds its permitted window")
     if auth.decision != "deploy" and auth.mode != "independent":
         raise InvalidRelease("holds and revocations require independent approval")
-    verifier.verify(raw, "authorization")
+    verifier.verify(raw, "authorization", source_sha=source_sha)
     return auth
 
 

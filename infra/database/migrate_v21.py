@@ -336,7 +336,7 @@ COMMIT;
 """
 
 
-def apply(container, database, state, plan, sha, *, service_checks=None, identity=None):
+def apply(container, database, state, plan, sha, *, service_checks=None, identity=None, reviewed_release=None):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or database != "rag_v21_teamdev":
         raise ValueError("Use the v2.1 team development database and a full release SHA")
     state.mkdir(mode=0o700, exist_ok=True)
@@ -355,6 +355,16 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
         if not changes:
             print("No pending migrations")
             return
+        if reviewed_release is not None:
+            if tuple(changes) != ("20261202_01",):
+                raise ValueError("Release held: reviewed execution accepts only the v2.2 increment")
+            if service_checks is None or identity is None:
+                raise ValueError("Release held: enrolled target and reviewed service checks are required")
+            reviewed_release.verify_plan(database, sha, changes)
+            reviewed_release.check_approval()
+        elif service_checks is not None:
+            from release_policy import verify_release
+            verify_release(changes)
         image_id = run(DOCKER + ["inspect", "-f", "{{.Image}}", container]).decode().strip()
         reviewed_id = run(DOCKER + ["image", "inspect", "-f", "{{.Id}}", IMAGE]).decode().strip()
         if image_id != reviewed_id:
@@ -388,7 +398,12 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
             check("preflight")
             try:
                 check("pause")
+                if reviewed_release is not None:
+                    psql(container, database, (HERE / "v23-cutover-readiness.sql").read_text(encoding="utf-8"),
+                         stderr=log)
                 layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha)
+                if reviewed_release is not None:
+                    reviewed_release.reserve()
                 apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha,
                             backup, marker, log, check, identity)
             except Exception:

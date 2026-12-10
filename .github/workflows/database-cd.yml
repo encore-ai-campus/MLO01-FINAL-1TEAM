@@ -42,7 +42,11 @@ jobs:
           set -euo pipefail
           git diff --name-only --no-renames "$BASE" "$HEAD" -- \
             .github/workflows/database-cd.yml \
+            .github/workflows/release.yml \
+            .github/workflows/release-approval.yml \
+            infra/release/publish_teamdev_v22.py \
             infra/database/revalidation/teamdev-v23.json \
+            infra/database/release_policy.py \
             infra/database/tests/check_release_revalidation.py > "$RUNNER_TEMP/db-revalidation-paths"
           if [[ -s "$RUNNER_TEMP/db-revalidation-paths" ]]; then
             echo 'requested=true' >> "$GITHUB_OUTPUT"

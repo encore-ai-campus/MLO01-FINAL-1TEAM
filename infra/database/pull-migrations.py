@@ -10,7 +10,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run, verify_identity
-from release_policy import verify_release
+from release_policy import (
+    REVIEWED_SHA, ReviewedTeamdevV22Release, verify_release,
+)
 from deployment_status import safe_publish
 
 
@@ -126,7 +128,7 @@ def inventory(plan, dev_sha):
     return changes
 
 
-def main():
+def enabled_identity():
     enabled = ROOT / "enabled"
     if not enabled.exists():
         print("Team development DB automation is disabled")
@@ -136,7 +138,46 @@ def main():
         raise SystemExit("Expected a private administrator-owned enable file")
     if enabled.read_text() != "rag_v21_teamdev\n":
         raise SystemExit("Invalid development target in enable file")
-    identity = enroll_file(ROOT / "target.json")
+    return enroll_file(ROOT / "target.json")
+
+
+def reviewed_teamdev_v22_release(manifest, evidence, journal, receipts, observed_at):
+    """Accept only a separately approved v2.2 manifest from the trusted feed."""
+    release = ReviewedTeamdevV22Release(manifest, evidence, journal, receipts, observed_at)
+    apply_reviewed_release(release)
+
+
+def apply_reviewed_release(release):
+    identity = enabled_identity()
+    if identity is None:
+        raise RuntimeError("Team development DB automation is disabled")
+    repository = ROOT / "repo.git"
+    sha = fetch_dev(repository)
+    if sha != release.manifest.source_sha or not protected_dev():
+        raise RuntimeError("Expected the current protected dev release")
+    if not approved_merge(REVIEWED_SHA) or not approved_merge(sha):
+        raise RuntimeError("Expected independently reviewed migration and revalidation merges")
+    ci = successful_run(sha, "database-ci.yml", CI_CHECK)
+    revalidation = successful_run(sha, "database-cd.yml", "Revalidate the previously merged v2.2 and v2.3 batch")
+    if not ci or not revalidation:
+        raise RuntimeError("Expected successful exact-SHA Database CI and revalidation")
+    hooks = reviewed_hooks()
+    plan = release.select_plan(git_plan(repository, sha))
+    apply(CONTAINER, DATABASE, ROOT / "state", plan, sha,
+          service_checks=hooks, identity=identity, reviewed_release=release)
+
+
+def reviewed_hooks():
+    hooks = ROOT / "bin" / "service-checks"
+    if not hooks.is_file() or hooks.is_symlink() or hooks.stat().st_uid != 0 or hooks.stat().st_mode & 0o022:
+        raise RuntimeError("Reviewed DB01 service checks for APP01 and PIPE01 must be provisioned")
+    return hooks
+
+
+def main():
+    identity = enabled_identity()
+    if identity is None:
+        return
     verify_identity(CONTAINER, DATABASE, identity)
     repository = ROOT / "repo.git"
     git = ["git", "-C", str(repository)]
@@ -164,9 +205,7 @@ def main():
     if not ci_run or not cd_run:
         status("migration_blocked", reason="missing successful Database CI and CD for this SHA", commit=sha)
         return
-    hooks = ROOT / "bin" / "service-checks"
-    if not hooks.is_file() or hooks.is_symlink() or hooks.stat().st_uid != 0 or hooks.stat().st_mode & 0o022:
-        raise RuntimeError("Reviewed DB01 service checks for APP01 and PIPE01 must be provisioned")
+    hooks = reviewed_hooks()
     status("migration_start", commit=sha, ci_run=ci_run, cd_run=cd_run)
     apply(CONTAINER, DATABASE, ROOT / "state", plan, sha, service_checks=hooks, identity=identity)
     inventory(plan, dev_sha)
