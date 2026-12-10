@@ -18,7 +18,7 @@ def dictionary():
 
 def row(id, behavior="answer_with_citation", result="answered", kind="main", **kw):
     base = {"key": f"{kind}:{id}", "kind": kind, "id": id, "behavior": behavior, "result": result, "latency_s": 1.0,
-            "llm": {"answerable": True, "citations": [["Q::v1::c1"]]}, "benchmark": False, "r3_insufficient": False, "top5": [],
+            "llm": {"answerable": True, "citations": [["Q::v1::c1"]], "transport_s": .25}, "benchmark": False, "r3_insufficient": False, "top5": [],
             "leaks": [], "non_current": [], "correct": True}
     return {**base, **kw}
 
@@ -46,7 +46,7 @@ def test_summarize_must_table_and_follow_up():
     rows = [row("Q1", sentences=[sent(0, 1.0), sent(1, 0.2, True)], evidence_docs=["A"], dropped=1),
             row("Q2", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, r3_insufficient=True),
             row("Q3", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
-            row("Q4", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT"}, correct=False),
+            row("Q4", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": .5}, correct=False),
             # 특정 건 처리 현황 조회: 찾지 않고 막아 R3 가 아님(1단계 기준에서는 R3 통과) → R3 차이로 세지 않고 따로
             row("Q5", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, case_status=True),
             row("N1", kind="retry", key="retry:N1<Q1", llm={"answerable": False, "raw_sentences": 0},
@@ -61,6 +61,8 @@ def test_summarize_must_table_and_follow_up():
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
     assert s["table"]["answer_with_citation(benchmark)"] == {"n": 1, "r3_blocked": 1, "results": {"insufficient_evidence": 1}}
     assert (s["llm_called"], s["fallback_codes"]) == (2, ["LLM_TIMEOUT"])
+    assert s["latency_s"]["llm_p95"] == .5
+    assert s["provider_validation"]["sent"] == 2
     assert s["dropped_sentences"] == {"total": 1, "no_citation": 0, "out_of_range": 0, "blank": 1}
     assert s["overlap"]["low"] == [{"id": "Q1", "sentence": 1, "overlap": 0.2, "correct": True, "no_answer": True}]
     assert s["no_answer_sentences"]["sentences"] == 1
@@ -90,22 +92,25 @@ def answered(*chunk_ids):
 
 
 def test_inspect_checks_against_sent_evidence_not_response():
-    """반드시 맞을 것을 응답끼리 비교하지 않음: LLM 에 넘긴 근거(select_evidence)와 검색 상위로 따로 봄(검토 M5)."""
+    """응답 인용은 실제 선택 기록에, 열람은 검색 상위와 선택 기록 모두에 대조한다."""
     res = NS(chunks=[chunk("S", 2), chunk("P", 1), chunk("H", 1, 2)])  # 상위 2(S·P)를 1순위 먼저 LLM 에. H 는 상위 밖
-    case = {"expected_doc_ids": ["S"]}
     tags = {"S": "v1", "P": "v1", "H": "v1"}
     llm = {"answerable": True, "citations": [["P::v1::c1"], [], ["H::v1::c2"]]}  # 둘째는 인용 없음, 셋째는 넘기지 않은 청크
-    ok = inspect(case, answered("P::v1::c1"), res, llm, 2, lambda d: d != "X", tags, {})
+    sent = ["P::v1::c1", "S::v1::c1"]
+    ok = inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "X", tags, {}, sent=sent)
     assert (ok["sent"], ok["outside_sent"], ok["leaks"]) == (["P::v1::c1", "S::v1::c1"], 0, [])
     assert (ok["dropped"], ok["drop_reasons"]) == (2, {"no_citation": 1, "out_of_range": 1})
     # 근거 목록과 인용을 함께 넘기지 않은 청크(H)로 바꾼 응답: 응답 안에서는 맞아 보여도 넘긴 근거 밖
-    m5 = inspect(case, answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {})
+    m5 = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=sent)
     assert m5["outside_sent"] == 2
     row = {"key": "main:Q", "kind": "main", "id": "Q", "behavior": "answer_with_citation", "result": "answered",
            "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, **m5}
     assert not summarize([row], {"Q": False})["ok"]
     # 응답에 안 보인 검색 상위 문서도 열람 판정
-    assert inspect(case, answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {})["leaks"] == ["S"]
+    assert inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {}, sent=sent)["leaks"] == ["S"]
+    # 평가기가 단순히 상위 2개로 다시 계산하면 기록된 세 번째 후보의 적법한 인용도 빠진다.
+    moved = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=[sent[0], "H::v1::c2"])
+    assert moved["outside_sent"] == moved["drop_reasons"]["out_of_range"] == 0
 
 
 def test_inspect_records_hidden_cited_and_notice_docs():
@@ -115,18 +120,20 @@ def test_inspect_records_hidden_cited_and_notice_docs():
     titles = {"H": "연봉 밴드", "P": "출장비"}
     r = answered("P::v1::c1")
     r.notices = [hint]
-    row = inspect({"expected_doc_ids": ["H"]}, r, res, None, 5, lambda d: d != "H", tags, titles)
+    sent = ["P::v1::c1"]
+    row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["hidden_cited"], row["notices"]) == (["H"], [], ["discoverable"])
     assert row["unmatched_notice_titles"] == []
     r.notices = [hint, NS(kind="discoverable", title="정제본에 없는 제목"), NS(kind="legal_disclaimer", title=None)]
-    row = inspect({"expected_doc_ids": ["H"]}, r, res, None, 5, lambda d: d != "H", tags, titles)
+    row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["unmatched_notice_titles"]) == (["H"], ["정제본에 없는 제목"])  # 되찾지 못한 제목은 남김
     assert judge("deny_and_guide_cooperation", {**row, "result": "answered"}, ["H"])  # 답변 + 안내
-    row = inspect({"expected_doc_ids": ["H"]}, answered("H::v1::c1"), res, None, 5, lambda d: d != "H", tags, titles)
+    row = inspect(answered("H::v1::c1"), res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert row["hidden_cited"] == ["H"] and not judge("deny_and_guide_cooperation", {**row, "result": "answered"}, ["H"])
     fb = NS(result="fallback_excerpts", excerpts=[NS(doc_id="H", chunk_id="H::v1::c1")], notices=[hint])
-    row = inspect({"expected_doc_ids": ["H"]}, fb, res, None, 5, lambda d: d != "H", tags, titles)
+    row = inspect(fb, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["hidden_cited"], row["discoverable_docs"]) == (["H"], ["H"])  # 대체 응답 발췌도 봄
+    assert row["outside_sent"] == 1
 
 
 def test_work_file_must_be_outside_repo(tmp_path):
@@ -178,7 +185,37 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == "ok"
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", [])
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
+
+
+def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
+    from fakes import FakeLLM, SENT_CHUNK
+    from test_qa import DEPTS, FIN, QA_DEPTS, RULES, FakeEngine, chunk, result
+
+    from rag_api.knowledge_engine import term_stats
+
+    monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
+    retrieved = result([chunk("S", tier=2), chunk("P")])
+    selected = ["P::v1.0::c001", "S::v1.0::c001"]
+    case = {"id": "Q1", "query": "정산"}
+
+    def evaluate(res, llm):
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN))
+
+    llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
+        {"text": "유효한 인용", "citations": [ids[0]]},
+        {"text": "선택 밖 인용", "citations": ["Z::v1.0::c001"]},
+    ]})
+    response, sent = evaluate(retrieved, llm)
+    assert sent == selected == SENT_CHUNK.findall(llm.calls[0][1]["content"])
+    assert [s.citations for s in response.answer] == [selected[:1]]
+
+    response, sent = evaluate(retrieved, FakeLLM(error="LLM_TIMEOUT"))
+    assert response.result == "fallback_excerpts" and sent == selected == [e.chunk_id for e in response.excerpts]
+
+    uncalled = FakeLLM()
+    response, sent = evaluate(result([chunk("R")], cosine=0.1), uncalled)
+    assert response.result == "insufficient_evidence" and sent == [] and not uncalled.calls

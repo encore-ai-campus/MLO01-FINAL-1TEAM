@@ -38,3 +38,26 @@ def test_current_version_back_to_an_older_registered_one_is_added():
     assert diff_sources([O("a.md", "v1")], rows) == ([O("a.md", "v1")], [])
     assert diff_sources([O("a.md", "v2")], rows) == ([], [])
     assert diff_sources([O("a.md", "v2")], [*rows, R("a.md", "v1")]) == ([O("a.md", "v2")], [])  # 다시 맞춘 뒤 또 바뀜
+
+
+def test_reservation_watch_runs_on_five_minute_ticks(monkeypatch):
+    import asyncio
+
+    import pytest
+    from rag_pipeline import reconcile
+
+    observed = []
+
+    async def tick(seconds):
+        observed.append(seconds)
+        if len(observed) == 3:
+            raise asyncio.CancelledError
+
+    async def cycle(pool, s3, bucket):
+        observed.append((pool, s3, bucket))
+
+    monkeypatch.setattr(reconcile.asyncio, "sleep", tick)
+    monkeypatch.setattr(reconcile, "reconcile_reservations", cycle)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(reconcile.watch_reservations("pool", "s3", "bucket"))
+    assert observed == [300, ("pool", "s3", "bucket"), 300]
