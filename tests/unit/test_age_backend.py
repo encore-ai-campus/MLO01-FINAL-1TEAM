@@ -16,11 +16,11 @@ from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphSto
 from rag_api.knowledge_engine.pg_backend import PgGraphStore, build_search
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable
 from rag_api.shared.config import Config as ApiConfig
-from rag_pipeline.age_maintenance import parse_args, prune_age_graph, rebuild_age_graph
+from rag_pipeline.age_maintenance import ACTIVE_ASSERTIONS_SQL, parse_args, prune_age_graph, rebuild_age_graph
 from rag_pipeline.age_sync import AgeGraphSync
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.graph_sync import SyncedEdge
-from rag_shared.age import agtype_to_str, agtype_to_uuid
+from rag_shared.age import agtype_to_str, agtype_to_uuid, merge_edge_cypher_sql
 from test_app import startup_runner
 
 NOW = datetime(2026, 12, 10, 9, 0)
@@ -289,54 +289,100 @@ def test_age_maintenance_rebuild_and_prune_dry_run_and_idempotency():
     assert (args.action, args.dry_run, args.graph_name) == ("prune", True, "rag_graph")
 
     class FakeMaintenanceConn:
-        def __init__(self, age_ids: set[str]):
+        def __init__(self, age_ids: set[str], *, concurrent_id: uuid.UUID | None = None):
             self.age_ids = set(age_ids)
+            self.concurrent_id = concurrent_id
             self.executed: list[tuple[str, tuple]] = []
+            self.events: list[str] = []
+            self.pg_today_args: list[date] = []
+            self._in_tx = False
 
         @asynccontextmanager
         async def transaction(self):
-            yield
+            self._in_tx = True
+            self.events.append("tx_enter")
+            try:
+                yield
+            finally:
+                self._in_tx = False
+                self.events.append("tx_exit")
 
         async def fetch(self, sql, *args):
+            assert self._in_tx is True, "조회 쿼리는 반드시 단일 트랜잭션 안에서 실행되어야 함"
             if "FROM knowledge_assertion" in sql:
-                return [
+                self.events.append("pg_active")
+                assert len(args) == 1 and isinstance(args[0], date)
+                self.pg_today_args.append(args[0])
+                rows = [
                     {"assertion_id": active_1, "relation_type": "precedes", "subject_key": "D1", "object_key": "D2",
                      "source_doc_id": "D1", "evidence_version_id": ev},
                     {"assertion_id": active_2, "relation_type": "conflictsWith", "subject_key": "D1", "object_key": "D3",
                      "source_doc_id": "D1", "evidence_version_id": None},
                 ]
+                if self.concurrent_id is not None:
+                    rows.append(
+                        {"assertion_id": self.concurrent_id, "relation_type": "precedes", "subject_key": "D9",
+                         "object_key": "D10", "source_doc_id": "D9", "evidence_version_id": ev}
+                    )
+                return rows
+            self.events.append("age_ids")
+            # 동시 게시 시뮬레이션: AGE 목록 조회 직후 concurrent_id 가 커밋된 상황
+            if self.concurrent_id is not None:
+                self.age_ids.add(str(self.concurrent_id))
+                return [{"assertion_id": f'"{aid}"'} for aid in sorted(self.age_ids - {str(self.concurrent_id)})]
             return [{"assertion_id": f'"{aid}"'} for aid in sorted(self.age_ids)]
 
         async def execute(self, sql, *args):
+            assert self._in_tx is True
             self.executed.append((sql, args))
-            if "DELETE r" in sql:
+            if "SET LOCAL search_path" in sql:
+                self.events.append("set_search_path")
+            elif "DELETE r" in sql:
+                self.events.append("age_delete")
                 for aid in json.loads(args[0])["assertion_ids"]:
                     self.age_ids.discard(aid)
             elif "MERGE" in sql:
+                self.events.append("age_merge")
                 self.age_ids.add(json.loads(args[0])["assertion_id"])
 
-    # 1. prune --dry-run 은 AGE 삭제 0건
+    assert "(v.effective_to IS NULL OR v.effective_to >= $1)" in ACTIVE_ASSERTIONS_SQL
+    assert "MERGE (s)-[r:PRECEDES {assertion_id: $assertion_id}]->(o)" in merge_edge_cypher_sql("rag_graph", "precedes")
+
+    # 1. prune --dry-run 은 AGE 삭제 0건 + 단일 TX 내 age_ids 선조회 → pg_active 후조회 순서 고정
     conn = FakeMaintenanceConn({str(active_1), str(stale_1)})
-    dry_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=True))
+    dry_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=True, today=TODAY))
     assert dry_prune["stale_edges"] == 1 and dry_prune["pruned"] == 0
     assert str(stale_1) in conn.age_ids
+    assert conn.events == ["tx_enter", "set_search_path", "age_ids", "pg_active", "tx_exit"]
+    assert conn.pg_today_args == [TODAY]
 
     # 2. prune 실행 후 재실행 시 멱등(pruned == 0) + PG knowledge_assertion DELETE 0건
-    real_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=False))
+    conn.events.clear()
+    real_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=False, today=TODAY))
     assert real_prune["pruned"] == 1 and conn.age_ids == {str(active_1)}
-    again_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=False))
+    assert conn.events == ["tx_enter", "set_search_path", "age_ids", "pg_active", "age_delete", "tx_exit"]
+    again_prune = asyncio.run(prune_age_graph(conn, "rag_graph", dry_run=False, today=TODAY))
     assert again_prune["stale_edges"] == 0 and again_prune["pruned"] == 0
 
-    # 3. rebuild --dry-run 은 쓰기 0건, 실제 rebuild 후 재실행 시 멱등
+    # 3. P2-1 동시 게시 레이스 방지: age_ids 조회 직후 커밋된 concurrent_id 는 prune/rebuild 에서 절대 삭제되지 않음
+    concurrent = uuid.uuid4()
+    conn_race = FakeMaintenanceConn({str(active_1), str(stale_1)}, concurrent_id=concurrent)
+    race_prune = asyncio.run(prune_age_graph(conn_race, "rag_graph", dry_run=False, today=TODAY))
+    assert race_prune["pruned"] == 1 and str(concurrent) in conn_race.age_ids and str(stale_1) not in conn_race.age_ids
+
+    # 4. rebuild --dry-run 은 쓰기 0건, 실제 rebuild 후 재실행 시 멱등 + 동일 TX 순서 고정
     conn2 = FakeMaintenanceConn({str(stale_1)})
-    dry_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=True))
+    dry_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=True, today=TODAY))
     assert dry_reb["active_assertions"] == 2 and dry_reb["stale_edges"] == 1 and dry_reb["merged"] == 0 and dry_reb["pruned"] == 0
     assert conn2.age_ids == {str(stale_1)}
+    assert conn2.events == ["tx_enter", "set_search_path", "age_ids", "pg_active", "tx_exit"]
 
-    real_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False))
+    conn2.events.clear()
+    real_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False, today=TODAY))
     assert real_reb["pruned"] == 1 and real_reb["merged"] == 2
     assert conn2.age_ids == {str(active_1), str(active_2)}
-    again_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False))
+    assert conn2.events[:5] == ["tx_enter", "set_search_path", "age_ids", "pg_active", "age_delete"]
+    again_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False, today=TODAY))
     assert again_reb["stale_edges"] == 0 and again_reb["pruned"] == 0 and again_reb["merged"] == 2
     assert all("DELETE FROM knowledge_assertion" not in sql for sql, _ in (*conn.executed, *conn2.executed))
     assert all("LOAD 'age'" not in sql for sql, _ in (*conn.executed, *conn2.executed))

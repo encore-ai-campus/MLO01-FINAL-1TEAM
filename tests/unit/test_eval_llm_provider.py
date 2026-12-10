@@ -34,6 +34,7 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
 
     cfg = config("compatible", llm_base_url="https://a.example.test/v1",
                  database_url="postgresql://db_user:db-secret@db.example.test/db?token=db-secret",
+                 vector_channel_enabled=False,
                  embed_base_url="https://embed_user:embed-secret@embed.example.test/v1?token=embed-secret",
                  embed_api_key="embed-secret")
     current = capture(cfg)

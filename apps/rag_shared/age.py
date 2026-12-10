@@ -59,6 +59,20 @@ def agtype_to_uuid(value) -> UUID | None:
         return None
 
 
+def merge_edge_cypher_sql(graph_name: str, relation_type: str) -> str:
+    """`AgeGraphSync` · `age_maintenance` 공용 `assertion_id` 기준 멱등 Cypher `MERGE` SQL 생성기."""
+    name = validate_age_graph_name(graph_name)
+    label = RELATION_LABELS[relation_type]
+    return (
+        f"SELECT * FROM ag_catalog.cypher('{name}', $$ "
+        f"MERGE (s:Doc {{doc_id: $subject_key}}) "
+        f"MERGE (o:Doc {{doc_id: $object_key}}) "
+        f"MERGE (s)-[r:{label} {{assertion_id: $assertion_id}}]->(o) "
+        f"SET r.source_doc_id = $source_doc_id, r.evidence_version_id = $evidence_version_id "
+        f"$$, $1::agtype) AS (v agtype)"
+    )
+
+
 async def verify_age_ready(conn, graph_name: str) -> None:
     """`GRAPH_BACKEND=age` 기동 시 AGE 확장·그래프·비-슈퍼유저 실행 권한을 fail-closed 검증합니다.
 

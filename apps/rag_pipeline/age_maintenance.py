@@ -10,13 +10,15 @@
 """
 import argparse
 import asyncio
+from datetime import date
 import json
 import os
 import sys
 
 import asyncpg
 
-from rag_shared.age import (RELATION_LABELS, agtype_to_str, validate_age_graph_name, verify_age_ready)
+from rag_shared.age import (agtype_to_str, merge_edge_cypher_sql, validate_age_graph_name, verify_age_ready)
+from rag_shared.current_version import today_kst
 
 ACTIVE_ASSERTIONS_SQL = """
 SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
@@ -28,6 +30,7 @@ WHERE ka.status = 'approved'
   AND ka.is_active
   AND d.security_level <> 'A'
   AND v.version_status = 'active'
+  AND (v.effective_to IS NULL OR v.effective_to >= $1)
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
   AND ka.relation_type IN ('precedes', 'requiresForm', 'conflictsWith')
 ORDER BY ka.assertion_id
@@ -50,18 +53,6 @@ def _delete_by_assertion_ids_sql(graph_name: str) -> str:
     )
 
 
-def _merge_assertion_sql(graph_name: str, relation_type: str) -> str:
-    label = RELATION_LABELS[relation_type]
-    return (
-        f"SELECT * FROM ag_catalog.cypher('{graph_name}', $$ "
-        f"MERGE (s:Doc {{doc_id: $subject_key}}) "
-        f"MERGE (o:Doc {{doc_id: $object_key}}) "
-        f"MERGE (s)-[r:{label} {{assertion_id: $assertion_id}}]->(o) "
-        f"SET r.source_doc_id = $source_doc_id, r.evidence_version_id = $evidence_version_id "
-        f"$$, $1::agtype) AS (v agtype)"
-    )
-
-
 async def _age_assertion_ids(conn, graph_name: str) -> set[str]:
     rows = await conn.fetch(_list_age_assertion_ids_sql(graph_name))
     out: set[str] = set()
@@ -72,15 +63,20 @@ async def _age_assertion_ids(conn, graph_name: str) -> set[str]:
     return out
 
 
-async def prune_age_graph(conn, graph_name: str = "rag_graph", *, dry_run: bool = False) -> dict:
-    """PG 원본에서 철회·비활성·A급·비현행이 된 잔여 `assertion_id` 간선만 AGE 에서 물리 삭제합니다.
+async def prune_age_graph(
+    conn, graph_name: str = "rag_graph", *, dry_run: bool = False, today: date | None = None
+) -> dict:
+    """PG 원본에서 철회·비활성·A급·비현행(종료일 경과 포함)이 된 잔여 `assertion_id` 간선만 AGE 에서 물리 삭제합니다.
     PG `knowledge_assertion` 행은 절대 삭제하지 않습니다."""
     name = validate_age_graph_name(graph_name)
-    active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL)
-    active_ids = {str(r["assertion_id"]) for r in active_rows}
+    as_of = today or today_kst()
     async with conn.transaction():
         await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
+        # 동시 게시 레이스 방지(P2-1): AGE 목록을 먼저 읽고 PG 활성 명제를 뒤에 읽어
+        # 사이 시점에 커밋된 신규 간선이 stale_ids 로 오인 삭제되지 않도록 보장합니다.
         age_ids = await _age_assertion_ids(conn, name)
+        active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL, as_of)
+        active_ids = {str(r["assertion_id"]) for r in active_rows}
         stale_ids = sorted(age_ids - active_ids)
         if not dry_run and stale_ids:
             params = json.dumps({"assertion_ids": stale_ids}, ensure_ascii=False)
@@ -96,14 +92,18 @@ async def prune_age_graph(conn, graph_name: str = "rag_graph", *, dry_run: bool 
     }
 
 
-async def rebuild_age_graph(conn, graph_name: str = "rag_graph", *, dry_run: bool = False) -> dict:
+async def rebuild_age_graph(
+    conn, graph_name: str = "rag_graph", *, dry_run: bool = False, today: date | None = None
+) -> dict:
     """PG `knowledge_assertion` 의 유효·현행·비A급 명제로 AGE 그래프를 멱등 재구축합니다."""
     name = validate_age_graph_name(graph_name)
-    active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL)
-    active_ids = {str(r["assertion_id"]) for r in active_rows}
+    as_of = today or today_kst()
     async with conn.transaction():
         await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
+        # 동시 게시 레이스 방지(P2-1): 단일 트랜잭션 내 AGE 선조회 → PG 후조회 순서 고정
         age_ids = await _age_assertion_ids(conn, name)
+        active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL, as_of)
+        active_ids = {str(r["assertion_id"]) for r in active_rows}
         stale_ids = sorted(age_ids - active_ids)
         if not dry_run:
             if stale_ids:
@@ -122,7 +122,7 @@ async def rebuild_age_graph(conn, graph_name: str = "rag_graph", *, dry_run: boo
                     },
                     ensure_ascii=False,
                 )
-                await conn.execute(_merge_assertion_sql(name, row["relation_type"]), params)
+                await conn.execute(merge_edge_cypher_sql(name, row["relation_type"]), params)
     return {
         "mode": "rebuild",
         "dry_run": dry_run,

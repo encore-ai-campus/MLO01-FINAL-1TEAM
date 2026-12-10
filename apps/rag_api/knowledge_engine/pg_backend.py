@@ -308,7 +308,7 @@ class PgLawIndex:
         ]
 
 
-def _isolated_tx(conn, *, readonly: bool = True):
+def isolated_tx(conn, *, readonly: bool = True):
     """공유 커넥션이 이미 트랜잭션 안이면 SAVEPOINT 로, 아니면 독립 읽기 전용 트랜잭션으로 감쌉니다."""
     in_tx = getattr(conn, "is_in_transaction", None)
     if callable(in_tx) and in_tx():
@@ -337,7 +337,7 @@ class PgGraphStore:
             return []
         template = GRAPH_STEP_OUT_SQL if direction == "out" else GRAPH_STEP_IN_SQL
         sql, args = render(template, where=predicate(flt), relation_type=relation_type, frontier=nodes, limit=int(limit))
-        async with self.pool.acquire() as conn, _isolated_tx(conn, readonly=True):
+        async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, *args)
         return [

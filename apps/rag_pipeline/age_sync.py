@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from rag_pipeline.graph_sync import PgGraphSync, SyncedEdge
-from rag_shared.age import RELATION_LABELS, validate_age_graph_name
+from rag_shared.age import merge_edge_cypher_sql, validate_age_graph_name
 
 
 def _delete_all_for_source_sql(graph_name: str) -> str:
@@ -32,18 +32,6 @@ def _delete_stale_rules_sql(graph_name: str) -> str:
         f"  AND r.evidence_version_id IS NOT NULL "
         f"  AND r.evidence_version_id <> $vid "
         f"DELETE r "
-        f"$$, $1::agtype) AS (v agtype)"
-    )
-
-
-def _merge_edge_sql(graph_name: str, relation_type: str) -> str:
-    label = RELATION_LABELS[relation_type]
-    return (
-        f"SELECT * FROM ag_catalog.cypher('{graph_name}', $$ "
-        f"MERGE (s:Doc {{doc_id: $subject_key}}) "
-        f"MERGE (o:Doc {{doc_id: $object_key}}) "
-        f"MERGE (s)-[r:{label} {{assertion_id: $assertion_id}}]->(o) "
-        f"SET r.source_doc_id = $source_doc_id, r.evidence_version_id = $evidence_version_id "
         f"$$, $1::agtype) AS (v agtype)"
     )
 
@@ -78,5 +66,5 @@ class AgeGraphSync:
                 },
                 ensure_ascii=False,
             )
-            await conn.execute(_merge_edge_sql(self.graph_name, edge.relation_type), merge_params)
+            await conn.execute(merge_edge_cypher_sql(self.graph_name, edge.relation_type), merge_params)
         return synced

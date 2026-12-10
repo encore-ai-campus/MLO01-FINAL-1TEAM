@@ -45,6 +45,12 @@ def test_origin_uses_env_name_and_embed_is_local_distinguishes_loopback():
         assert Config(database_url="x", embed_base_url=local_url).embed_is_local is True
     assert Config(database_url="x", embed_base_url="https://embed.example.test/v1").embed_is_local is False
 
+    # P3-4 fail-fast: VECTOR_CHANNEL_ENABLED=true 이면 잘못된 EMBED_BASE_URL 을 __post_init__ 에서 즉시 거부
+    for bad_url in ("https://u:p@embed.example.test/v1", "https://embed.example.test/v1?token=secret", "ftp://bad.test"):
+        with pytest.raises(ValueError, match="^EMBED_BASE_URL must be"):
+            Config(database_url="x", vector_channel_enabled=True, embed_base_url=bad_url)
+        assert Config(database_url="x", vector_channel_enabled=False, embed_base_url=bad_url).embed_base_url == bad_url
+
 
 def test_policy_checked_embedder_bypasses_for_loopback_and_enforces_for_remote(tmp_path):
     calls = []

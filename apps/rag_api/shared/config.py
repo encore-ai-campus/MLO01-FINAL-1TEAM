@@ -120,6 +120,8 @@ class Config:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
         if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
             raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
+        if self.vector_channel_enabled:
+            origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
         if self.llm_url:

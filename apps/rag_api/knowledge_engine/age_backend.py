@@ -12,20 +12,13 @@ import logging
 import asyncpg
 
 from rag_api.knowledge_engine.acl import AccessFilter
+from rag_api.knowledge_engine.pg_backend import isolated_tx
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, IndexUnavailable, RelationType
 from rag_shared.age import (RELATION_LABELS, agtype_to_str, agtype_to_uuid, validate_age_graph_name,
                             verify_age_ready)  # noqa: F401
 from rag_shared.errors import DB_UNAVAILABLE
 
 log = logging.getLogger(__name__)
-
-
-def _isolated_tx(conn, *, readonly: bool = True):
-    """공유 커넥션이 이미 트랜잭션 안이면 SAVEPOINT 로, 아니면 독립 읽기 전용 트랜잭션으로 격리합니다."""
-    in_tx = getattr(conn, "is_in_transaction", None)
-    if callable(in_tx) and in_tx():
-        return conn.transaction()
-    return conn.transaction(readonly=readonly)
 
 
 def _step_cypher_sql(graph_name: str, relation_type: RelationType, direction: Direction) -> str:
@@ -66,7 +59,7 @@ class AgeGraphStore:
             return []
         sql = _step_cypher_sql(self.graph_name, relation_type, direction)
         params = json.dumps({"frontier": nodes, "limit": int(limit)}, ensure_ascii=False)
-        async with self.pool.acquire() as conn, _isolated_tx(conn, readonly=True):
+        async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, params)
@@ -96,7 +89,7 @@ class FallbackGraphStore:
 
     - `DB_UNAVAILABLE`(PG 전체 연결 장애)은 잡지 않고 즉시 재발생(503)합니다.
     - `IndexUnavailable` · AGE 관련 `asyncpg.PostgresError` 만 잡아 폴백하고 구조화 경고 로그(`search.graph_fallback`)를 남깁니다.
-    - `primary` 가 `_isolated_tx` (독립 트랜잭션 또는 SAVEPOINT)로 실행되므로 앞선 SQL 오류가
+    - `primary` 가 `isolated_tx` (독립 트랜잭션 또는 SAVEPOINT)로 실행되므로 앞선 SQL 오류가
       폴백 쿼리에 `InFailedSqlTransactionError` 를 남기지 않습니다.
     """
 
