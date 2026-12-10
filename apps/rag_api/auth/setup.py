@@ -9,7 +9,7 @@ from fastapi import FastAPI
 
 from rag_api.auth import account_operations, routes
 from rag_api.auth.login import LoginService
-from rag_shared.auth_context import get_auth_context
+from rag_shared.auth_context import install_auth_resolver
 
 
 def install(app: FastAPI) -> None:
@@ -59,7 +59,7 @@ def install(app: FastAPI) -> None:
     app.state.login_origin = origin_value
     app.state.login_hmac_key = secret
     app.state.login_database_url = database_url
-    app.dependency_overrides[get_auth_context] = routes.authenticated_context
+    install_auth_resolver(app, routes.authenticated_context)
     app.include_router(routes.router)
     if account_url:
         try:

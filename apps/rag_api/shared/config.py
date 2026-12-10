@@ -7,9 +7,15 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from functools import cached_property
+from types import MappingProxyType
 from typing import get_type_hints
+from urllib.parse import urlsplit
 
+from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
+from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+from rag_shared.internal_http import https_origin, normalize_internal_token
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,14 @@ class Config:
     discover_hint_limit: int = 3
     term_stats_refresh_s: float = 300.0
     ontology_refresh_s: float = 5.0  # 온톨로지 지문을 읽는 주기(경계 계약 2.6: 5초). 프로세스마다 돎
+    settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기(settings.md §1)
+    pipe_sync_timeout_s: float = 3.0  # 팩 전환/조회 시 PIPE 내부 동기화 최대 대기(settings.md §3)
+    pack_gate_recall5_min: float = 0.85  # 팩 전환 검증 게이트 Recall@5 하한(26차 3-2)
+    pack_gate_citation_precision_min: float = 0.90  # 팩 전환 검증 게이트 Citation Precision 하한(26차 3-2)
+    pack_gate_eval_max_age_days: int = 14  # 평가 결과 유효 기간(일, DB NOW() 기준, 26차 3-4)
+    app_pipe_sync_origin: str = ""  # APP → PIPE 내부 동기화 HTTPS origin (3종 전부 설정 또는 전부 비움)
+    app_pipe_sync_ca_file: str = ""
+    app_pipe_sync_token: str = field(default="", repr=False)
     # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
     # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
     insufficient_coverage_min: float = 0.40
@@ -53,9 +67,13 @@ class Config:
     verify_interval_months: int = 6
     verify_long_interval_months: int = 12
     verify_long_interval_chapters: str = "ch01"  # 쉼표로 여럿
+    expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
+    llm_provider: str = "compatible"
+    llm_options_profile: str = "standard"
+    llm_transfer_policy_file: str = field(default="", repr=False)
     llm_base_url: str = ""
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
@@ -66,8 +84,6 @@ class Config:
     llm_reasoning_effort: str = "none"  # 생각 모드 끄기. 빈 값이면 보내지 않음
     llm_max_concurrency: int = 1  # 프로세스당 동시 LLM 호출 수. LLM 서버가 실제로 동시에 처리하는 수에 맞춤
     llm_slot_wait_s: float = 2.0  # 자리가 안 나면 LLM_SATURATED 대체 응답. 백엔드 임시값(15-03)
-    # 앱(main.py)만 씀. 기본값이 없는 값이라 앱이 시작할 때 확인하고, 평가·적재 스크립트는 읽지 않음
-    active_packs: str = ""  # 예: base,it_service (settings.md §4)
     # 앱만 씀(기본값 있음)
     db_connect_timeout_s: float = 5.0  # 새 DB 연결 시간 제한. 넘으면 503(약속서 00 4.3)
     db_pool_size: int = 10  # 프로세스당 DB 연결 수(min=max, asyncpg 기본과 같음). 워커 수 × 이 값 ≤ max_connections 로 설치마다 맞춤
@@ -76,17 +92,40 @@ class Config:
 
     def __post_init__(self):
         # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)
-        for name in ("insufficient_coverage_min", "insufficient_cosine_min"):
+        for name in (
+            "insufficient_coverage_min",
+            "insufficient_cosine_min",
+            "pack_gate_recall5_min",
+            "pack_gate_citation_precision_min",
+        ):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
-        for name in ("term_stats_refresh_s", "ontology_refresh_s"):  # 0·음수면 SQL 이 쉬지 않고 돌고, nan·inf 면 갱신이 안 됨
+        for name in ("term_stats_refresh_s", "ontology_refresh_s", "settings_refresh_s", "pipe_sync_timeout_s"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
+        if isinstance(self.pack_gate_eval_max_age_days, bool) or self.pack_gate_eval_max_age_days < 1:
+            raise ValueError(f"PACK_GATE_EVAL_MAX_AGE_DAYS: 1 이상이어야 합니다 ({self.pack_gate_eval_max_age_days})")
+        self.pipe_sync_enabled()
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
-        if self.llm_base_url and not self.llm_model:
-            raise ValueError("LLM_MODEL: LLM_BASE_URL 이 있으면 모델 이름이 있어야 합니다")
+        if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
+            raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
+        if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
+            raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
+        if self.llm_url:
+            destination = origin(self.llm_url)
+            if not self.llm_model.strip():
+                raise ValueError("LLM_MODEL is required for generation")
+            if self.llm_provider in OFFICIAL_URLS:
+                if (destination != origin(OFFICIAL_URLS[self.llm_provider])
+                        or urlsplit(self.llm_url).path.rstrip("/")
+                        != urlsplit(OFFICIAL_URLS[self.llm_provider]).path):
+                    raise ValueError("LLM_BASE_URL must match the official provider endpoint")
+                if (not self.llm_api_key or self.llm_api_key == "unused"
+                        or any(not 33 <= ord(c) <= 126 for c in self.llm_api_key)):
+                    raise ValueError("LLM_API_KEY is required for the official provider")
+            _ = self.llm_request_options
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
@@ -103,9 +142,38 @@ class Config:
         if self.rerank_enabled:
             raise ValueError("RERANK_ENABLED: 재순위 모델이 없어 켤 수 없습니다")
 
+    @cached_property
+    def llm_request_options(self) -> Mapping[str, object]:
+        return MappingProxyType(request_options(self))
+
+    @cached_property
+    def llm_transfer_policy(self) -> TransferPolicy:
+        return load_transfer_policy(self.llm_transfer_policy_file)
+
+    @property
+    def llm_url(self) -> str:
+        return self.llm_base_url or OFFICIAL_URLS.get(self.llm_provider, "")
+
+    @property
+    def llm_is_local(self) -> bool:
+        return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
+
     @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
+
+    def pipe_sync_enabled(self) -> bool:
+        """APP → PIPE 내부 동기화 설정 3종은 함께 채우거나 함께 비웁니다(부분 설정 시 기동 실패)."""
+        vals = (
+            self.app_pipe_sync_origin.strip(),
+            self.app_pipe_sync_ca_file.strip(),
+            normalize_internal_token(self.app_pipe_sync_token, "APP_PIPE_SYNC_TOKEN"),
+        )
+        if any(vals) and not all(vals):
+            raise ValueError("Set APP_PIPE_SYNC_ORIGIN, APP_PIPE_SYNC_CA_FILE and APP_PIPE_SYNC_TOKEN together")
+        if all(vals):
+            https_origin(self.app_pipe_sync_origin, "APP_PIPE_SYNC_ORIGIN")
+        return all(vals)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Config":
