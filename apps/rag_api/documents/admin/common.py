@@ -22,7 +22,7 @@ from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
-from rag_shared.source_check import SECURITY_LEVELS, WHOLE
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import (
@@ -294,6 +294,12 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
 
 
+def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
+    """P1-2 이중 doc_type 검사용: 유효한 DOC_TYPES 값만 반환해 깨진 머리말은 워커(DATA:HEADER_INVALID)나 반려로 넘긴다."""
+    raw = meta.get("doc_type")
+    return raw if isinstance(raw, str) and raw in DOC_TYPES else None
+
+
 def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     return _classify_reason(split_header(ver["head"])[0], fallback_reason)
 
@@ -332,7 +338,7 @@ def build_document(
         can_reject = True
         if ctx is not None:
             pol = policy if policy is not None else startup_workflow_policy()
-            p_doc_type = p_meta.get("doc_type") if isinstance(p_meta.get("doc_type"), str) else None
+            p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             can_approve = evaluate_review(
                 pol,

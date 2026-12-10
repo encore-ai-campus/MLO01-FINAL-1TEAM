@@ -24,6 +24,7 @@ from rag_api.documents.admin.common import (
     _pending_reason_from_header,
     _review_version_changed,
     build_document,
+    valid_pending_doc_type,
 )
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.config import Config
@@ -68,7 +69,7 @@ async def reject_version(
             raise _review_version_changed(target["version_status"])
 
         target_meta = split_header(target["head"])[0]
-        pending_doc_type = target_meta.get("doc_type") if isinstance(target_meta.get("doc_type"), str) else None
+        pending_doc_type = valid_pending_doc_type(target_meta)
         decision = evaluate_review(
             pol,
             ctx,
