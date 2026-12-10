@@ -119,7 +119,7 @@ BEGIN
         file_hash, uploaded_by, trace_id, warnings, requires_review
     )
     VALUES (
-        iid, 'fixture-doc', 'upload', 'admin_upload', 'ojt_guide', 's3://raw/fixture-doc.md', 'v1',
+        iid, 'fixture-doc', 'ingest', 'upload', 'ojt_guide', 's3://raw/fixture-doc.md', 'v1',
         repeat('b', 64), uid, 'trace-fixture', ARRAY[]::text[], TRUE
     );
 
