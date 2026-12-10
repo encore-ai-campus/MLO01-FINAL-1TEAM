@@ -4,6 +4,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
+from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AdminDocumentDetailResponse,
     AdminDocumentListResponse,
@@ -44,6 +45,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
 
 
 async def list_documents(
@@ -54,10 +56,14 @@ async def list_documents(
     trace_id: str,
     *,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentListResponse:
     """3.1 문서 관리 목록. 업무 팩으로 거르지 않음."""
+    pol = policy if policy is not None else startup_workflow_policy()
+    if ctx.role not in ("ADMIN", "DEPT_MANAGER") and query.view != "review":
+        raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=True)
     extra = Sql("")
     if ctx.role == "ADMIN" and query.dept_owner is not None:
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
@@ -77,7 +83,7 @@ async def list_documents(
         for v in await conn.fetch(v_sql, *v_args):
             by_doc[v["doc_id"]].append(v)
 
-        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg)) for r in doc_rows]
+        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg, ctx=ctx, policy=pol)) for r in doc_rows]
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
@@ -119,15 +125,24 @@ async def get_document(
     cfg: Config,
     trace_id: str,
     *,
+    ip: str | None = None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
+    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
+            raise not_found()
+
+        outside_grade_a = doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"]))
+        is_own_dept_manager = ctx.role == "DEPT_MANAGER" and doc["dept_owner"] == ctx.dept_code
+        if outside_grade_a and ctx.role != "ADMIN" and not is_own_dept_manager:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
             raise not_found()
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
@@ -140,8 +155,19 @@ async def get_document(
             else {}
         )
         job_row = await conn.fetchrow(RESTORE_JOB_SQL, doc_id)
+        job_audit = (
+            await audit.get_restore_request_audit(conn, job_row["job_id"])
+            if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager
+            else None
+        )
 
-    summary = build_document(doc, ver_rows, day, cfg)
+    summary = build_document(doc, ver_rows, day, cfg, ctx=ctx, policy=pol)
+    if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager:
+        can_approve_doc = evaluate_review(
+            pol, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"], uploaded_by=None, action="approve"
+        ).allowed
+        if not can_approve_doc or job_audit is None or job_audit["kind"] != "approve":
+            job_row = None
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
         rej_obj: VersionRejection | SupersededRejection | None = None
@@ -189,10 +215,12 @@ async def get_version_diff(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, DEPT_MANAGER → 404 + acl_denied)."""
+    """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
+    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(ctx, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -206,12 +234,23 @@ async def get_version_diff(
 
         own = _own_depts(ctx)
         outside_grade_a = doc["security_level"] == "A" and not (own & set(doc["allowed_depts"]))
-        if outside_grade_a and ctx.role == "DEPT_MANAGER":
+        if outside_grade_a and ctx.role != "ADMIN":
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
+
+        view_decision = evaluate_review(
+            pol,
+            ctx,
+            doc_dept_owner=doc["dept_owner"],
+            doc_type=doc["doc_type"],
+            uploaded_by=target["uploaded_by"],
+            action="view",
+        )
+        if not view_decision.allowed:
+            raise ApiError(403, view_decision.error_code, view_decision.message)
 
         base = None
         if doc["current_version_id"] is not None:

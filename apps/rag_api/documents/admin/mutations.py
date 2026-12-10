@@ -30,6 +30,8 @@ from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.version_header import split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
 
 
 async def reject_version(
@@ -43,23 +45,41 @@ async def reject_version(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """4.2 검수 대기 판 반려."""
+    pol = policy if policy is not None else startup_workflow_policy()
     masked_reason, warnings = check_reason(body.reason)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(
+            conn, ctx, doc_id, lock=True, policy=pol, require_pending_for_designated=True, exclude_outside_grade_a=False
+        )
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
             raise not_found()
 
-        if doc["security_level"] == "A" and ctx.role == "DEPT_MANAGER" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
+        if doc["security_level"] == "A" and ctx.role != "ADMIN" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
+
+        target_meta = split_header(target["head"])[0]
+        pending_doc_type = target_meta.get("doc_type") if isinstance(target_meta.get("doc_type"), str) else None
+        decision = evaluate_review(
+            pol,
+            ctx,
+            doc_dept_owner=doc["dept_owner"],
+            doc_type=doc["doc_type"],
+            pending_doc_type=pending_doc_type,
+            uploaded_by=target["uploaded_by"],
+            action="reject",
+        )
+        if not decision.allowed:
+            raise ApiError(403, decision.error_code, decision.message)
 
         await conn.execute(
             "UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1 AND doc_id = $2",
@@ -110,9 +130,11 @@ async def reject_version(
             },
             ip,
         )
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(
+            conn, ctx, doc_id, policy=pol, require_pending_for_designated=False
+        )
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=pol)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -126,14 +148,15 @@ async def abandon_document(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """4.3 반려된 새 문서(`state == 'draft'`) 버림. 이미 버린 문서 포함 그 밖은 409 NOT_DRAFT."""
     masked_reason, warnings = check_reason(body.reason)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
-        current_view = build_document(doc, versions, day, cfg)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
+        current_view = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
         if current_view.state != "draft":
             raise _conflict("NOT_DRAFT", "다듬는 중(draft) 상태의 문서만 버릴 수 있습니다.")
 
@@ -147,9 +170,9 @@ async def abandon_document(
         if masked_reason is not None:
             detail["reason"] = masked_reason
         await audit.record(conn, "doc_abandon", ctx.user_id, None, detail, ip)
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -163,13 +186,14 @@ async def unpublish_document(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL(검수 대기 판·표시 유지)."""
     masked_reason, warnings = check_reason(body.reason)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "내릴 현행 판이 없습니다.")
@@ -205,9 +229,9 @@ async def unpublish_document(
             },
             ip,
         )
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -221,6 +245,7 @@ async def extend_document(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """5.2 현행 판 효력 종료일 연장(또는 종료일 없음). 바뀐 값이 없으면 200 · 감사 0건."""
     day = today or today_kst()
@@ -229,13 +254,13 @@ async def extend_document(
     masked_reason, warnings = check_reason(body.reason)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "연장할 현행 판이 없습니다.")
 
         if cur["effective_to"] == body.effective_to:
-            summary = build_document(doc, versions, day, cfg)
+            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
         await conn.execute(
@@ -255,9 +280,9 @@ async def extend_document(
         if masked_reason is not None:
             detail["reason"] = masked_reason
         await audit.record(conn, "doc_extend", ctx.user_id, None, detail, ip)
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -271,19 +296,20 @@ async def expire_document(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """5.3 현행 판 수동 종료(`effective_to = today`). 이미 오늘이면 200 · 감사 0건."""
     masked_reason, warnings = check_reason(body.reason)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "종료할 현행 판이 없습니다.")
 
         if cur["effective_to"] == day:
-            summary = build_document(doc, versions, day, cfg)
+            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
         await conn.execute(
@@ -303,9 +329,9 @@ async def expire_document(
         if masked_reason is not None:
             detail["reason"] = masked_reason
         await audit.record(conn, "doc_expire", ctx.user_id, None, detail, ip)
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -318,12 +344,13 @@ async def verify_document(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """5.4 담당자 확인. `last_verified_at = NOW()` + 열린 `quarterly_overdue` 검토 작업 닫기 + 검수 표시 재계산."""
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "확인할 현행 판이 없습니다.")
@@ -360,7 +387,7 @@ async def verify_document(
             },
             ip,
         )
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)

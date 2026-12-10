@@ -35,8 +35,12 @@ SecurityLevel = Literal["A", "B", "C", "D"]
 VersionStatus = Literal["active", "pending_review", "archived", "rejected"]
 RestoreKind = Literal["approve", "rollback", "reactivate"]
 RestoreJobState = Literal["queued", "processing", "done", "skipped", "failed"]
-PendingReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept"]})]
-ReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept", "quarterly_overdue"]})]
+PendingReviewReasonOut = Annotated[
+    str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept", "manual_review"]})
+]
+ReviewReasonOut = Annotated[
+    str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept", "quarterly_overdue", "manual_review"]})
+]
 
 
 # --- 요청 -----------------------------------------------------------------------------------------------------
@@ -119,6 +123,8 @@ class PendingVersionSummary(BaseModel):
     recommended_dept_owner: str
     effective_from: date
     uploaded_at: datetime
+    can_approve: bool = True
+    can_reject: bool = True
 
 
 class DocumentFlags(BaseModel):
