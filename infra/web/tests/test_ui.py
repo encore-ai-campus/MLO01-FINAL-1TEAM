@@ -31,8 +31,8 @@ class UiTests(unittest.TestCase):
         with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
-            self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
-            self.assertIn("인사팀", home.text)
+            self.assertIn('id="public-heading"', home.text)
+            self.assertIn("공개 도움말 검색어", home.text)
             demo = client.get("/ui/demo").text
             self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
             demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
@@ -146,6 +146,25 @@ class UiTests(unittest.TestCase):
             tampered = client.post("/ui/qa", data=data, headers={**HX, "Cookie": f"{SESSION_COOKIE}=tampered"})
             self.assertEqual(tampered.status_code, 401)
 
+    def test_chat_and_regular_qa_show_the_same_interpretation_notices(self):
+        evidence = {"doc_id": "FORM", "doc_version": "v1", "chunk_id": "c1",
+                    "source_tier": 2, "doc_type": "standard_template", "title": "양식",
+                    "clause_label": "표준 양식", "text": "양식 본문"}
+        payload = {"result": "answered", "trace_id": "qa-test",
+                   "status": {"is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]},
+                   "header": "외부 근거 해석 안내", "answer": [{"text": "양식을 참고하세요.", "citations": ["c1"]}],
+                   "evidence": [evidence], "conflict_clauses": [
+                       {"target_title": "출장 세칙", "clause_pair": "제1조와 제2조", "priority_rule": "상위 규정 우선"}],
+                   "notices": [{"kind": "discoverable", "title": "내부 안내", "dept_name": "인사팀", "text": "협조전 제출"}]}
+        with self.open_ui(lambda _: httpx.Response(200, json=payload)) as client:
+            for surface in ("qa", "chat"):
+                with self.subTest(surface=surface):
+                    rendered = client.post("/ui/qa", data={"question": "양식", "surface": surface}, headers=HX)
+                    self.assertEqual(rendered.status_code, 200)
+                    for notice in ("키워드로 찾은 근거", "외부 근거 해석 안내", "사내 규정 아님", "규정 충돌",
+                                   "제1조와 제2조", "상위 규정 우선", "소관 부서 · 인사팀", "협조전 제출"):
+                        self.assertIn(notice, rendered.text)
+
     def test_document_citation_and_access_denial(self):
         def handle(request):
             self.assertEqual(request.url.params["doc_version"], "v1")
@@ -243,6 +262,14 @@ class UiTests(unittest.TestCase):
                     headers = {"Cookie": f"{SESSION_COOKIE}={role}"}
                     home = client.get("/ui", headers=headers)
                     self.assertIn("Fixture &lt;operator&gt;", home.text)
+                    console = client.get("/ui/console", headers=headers)
+                    self.assertEqual(console.status_code, 403 if role == "employee" else 200)
+                    self.assertNotIn("copy-registration", console.text)
+                    self.assertNotIn("initial-password-value", console.text)
+                    if role == "dept_manager":
+                        self.assertIn('action="/account-registration/team"', console.text)
+                    if role == "admin":
+                        self.assertIn("Pending &lt;user&gt;", console.text)
                     for path, code in zip(paths, expected, strict=True):
                         result = client.get(path, headers=headers)
                         self.assertEqual(result.status_code, code)

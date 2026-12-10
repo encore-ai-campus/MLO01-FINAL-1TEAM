@@ -26,7 +26,8 @@ def render(request, name, data=None, status_code=200):
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
     context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled,
-               "local_login_enabled": request.app.state.local_login_enabled, **(data or {})}
+               "local_login_enabled": request.app.state.local_login_enabled,
+               "ingestion_enabled": request.app.state.ingestion_enabled, **(data or {})}
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
@@ -36,8 +37,13 @@ async def page_context(request: Request) -> dict:
     data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
     if not isinstance(data.get("departments"), dict):
         raise invalid_response()
+    data["role"] = None
     if request.app.state.local_login_enabled and data.get("authenticated"):
-        data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        data["account"] = account
+        role = account.get("role")
+        if isinstance(role, str):
+            data["role"] = role.upper()
     return data
 
 
@@ -100,8 +106,11 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.demo_enabled = os.getenv("WEB_DEMO_ENABLED") == "true" if demo_enabled is None else demo_enabled
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.ingestion_enabled = os.getenv("WEB_INGESTION_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
+    if app.state.ingestion_enabled and not app.state.local_login_enabled:
+        raise ValueError("Document ingestion requires LOCAL login")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
     app.mount("/ui/static", StaticFiles(directory=UI_ROOT / "static"), name="ui-static")
 
@@ -142,6 +151,26 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def home(request: Request):
         return render(request, "live.html", await page_context(request))
 
+    @app.get("/ui/start", name="ui-start")
+    async def start(request: Request):
+        context = await page_context(request)
+        destination = "ui-home"
+        if context.get("authenticated"):
+            role = context.get("role")
+            if role == "NEW_HIRE":
+                destination = "ui-onboarding"
+            elif role in ("ADMIN", "DEPT_MANAGER"):
+                destination = "ui-console"
+        return RedirectResponse(request.url_for(destination).path, status_code=303,
+                                headers={"Cache-Control": "no-store"})
+
+    @app.get("/ui/onboarding", name="ui-onboarding")
+    async def onboarding(request: Request):
+        context = await page_context(request)
+        if not context.get("authenticated") or context.get("role") != "NEW_HIRE":
+            raise ApiFailure(403, "FORBIDDEN", "신입 계정으로 로그인해 주세요.")
+        return render(request, "onboarding.html", context)
+
     @app.get("/login", name="ui-login")
     async def login(request: Request):
         if not app.state.local_login_enabled:
@@ -160,23 +189,27 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             raise ApiFailure(409, "ACCOUNT_POLICY_PENDING", "계정 등록·승인은 활성화 정책 승인 후 사용할 수 있습니다.")
         return account
 
-    async def account_page(request: Request, role: str):
-        account = await account_for(request, role)
+    async def account_controls(request: Request, account: dict, departments: dict | None = None) -> dict:
+        role = account["role"]
         applications = []
-        departments = {}
         if role == "admin":
             pending = await call(request, "GET", "/api/v1/auth/applications", deadline=5)
             applications = pending.get("applications")
             if not isinstance(applications, list):
                 raise invalid_response()
-            departments = (await page_context(request))["departments"]
-        return render(request, "account-registration.html", {
+            if departments is None:
+                departments = (await page_context(request))["departments"]
+        return {
             "account_role": role,
             "account_name": account.get("name"),
             "account_writes_enabled": account.get("account_writes_enabled") is True,
             "applications": applications,
-            "departments": departments,
-        })
+            "departments": departments or {},
+        }
+
+    async def account_page(request: Request, role: str):
+        account = await account_for(request, role)
+        return render(request, "account-registration.html", await account_controls(request, account))
 
     @app.get("/account-registration/team", name="ui-team-registration")
     async def team_registration(request: Request):
@@ -213,6 +246,20 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
                    origin=app.state.public_origin, deadline=10, json=data)
         return RedirectResponse("/account-registration/admin", status_code=303,
                                 headers={"Cache-Control": "private, no-store"})
+    @app.get("/ui/console", name="ui-console")
+    async def console(request: Request):
+        if not app.state.local_login_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
+        context = await page_context(request)
+        account = context.get("account")
+        if account is None:
+            raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+        role = account.get("role")
+        if role not in ("admin", "dept_manager"):
+            raise ApiFailure(403, "FORBIDDEN", "부서장 또는 전사관리자 계정으로 로그인해 주세요.")
+        if account.get("account_management_available") is True:
+            context.update(await account_controls(request, account, context["departments"]))
+        return render(request, "console.html", {**context, "console_role": role})
 
     @app.get("/ui/demo", name="ui-demo")
     async def demo(request: Request):
@@ -240,10 +287,12 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
             doc_ids = [value for value in fields.getlist("doc_ids") if value]
             if doc_ids:
                 payload["doc_ids"] = doc_ids
+            chat = fields.get("surface") == "chat" and request.headers.get("HX-Request") == "true"
         result = await call(request, "POST", "/api/v1/qa/answers", json=payload)
         if "status" not in result or "trace_id" not in result:
             raise invalid_response()
-        return await render_result(request, "partials/answer.html", {"result": result})
+        template = "partials/chat-answer.html" if chat else "partials/answer.html"
+        return await render_result(request, template, {"result": result})
 
     @app.get("/ui/documents/{doc_id}", name="ui-document")
     async def document(request: Request, doc_id: Annotated[str, RoutePath(min_length=1, max_length=64)],
