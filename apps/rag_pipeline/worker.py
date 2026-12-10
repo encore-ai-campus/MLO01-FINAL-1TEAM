@@ -29,24 +29,22 @@ import openai
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_chunks,
-                                        retag_current_version_chunks, watch_noncurrent_chunks)
+from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import Config
-from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
-                                           archive_uri, read_archive, require_versioning, watch_archives)
-from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.document_archive import archive_document, require_versioning, watch_archives
+from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
-from rag_shared.rule_edges import rule_edges
-from rag_shared.source_check import CLASSIFICATION_METHODS, is_valid_title, security_level, validate_header_fields
+from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
 
@@ -195,6 +193,10 @@ class Worker:
     embed_max_tokens: int = EMBED_MAX_TOKENS
     archive_bucket: str | None = None
     archive_s3: Any = None
+    graph_sync: GraphSync = field(default_factory=PgGraphSync)
+
+    _restore_header = staticmethod(restore_header)
+    _approve_header = staticmethod(approve_header)
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -332,58 +334,11 @@ class Worker:
                                 max_tokens=self.embed_max_tokens)
         return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
 
-    async def _restore_state(self, conn, job, request):
-        doc = await conn.fetchrow("""
-            SELECT doc_id, current_version_id, title, dept_owner, security_level, allowed_depts,
-                   knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
-            FROM document WHERE doc_id=$1 FOR UPDATE
-        """, job.doc_id)
-        if doc is None:
-            raise JobError("SKIP:STATE_CHANGED")
-        target = await conn.fetchrow("""
-            SELECT version_id, doc_version, version_status, effective_from, sync_quarter, pii_purged_at,
-                   chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
-            FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
-        """, job.doc_id, job.target_version_id)
-        if target and target["pii_purged_at"] is not None:
-            raise JobError("SKIP:PII_PURGED")
-        if not request.allows(doc, await conn.fetch(VERSIONS_SQL, job.doc_id), target, today_kst()):
-            raise JobError("SKIP:STATE_CHANGED")
-        return doc, target
-
-    @staticmethod
-    def _restore_target_key(row) -> tuple:
-        return (row["version_status"], row["pii_purged_at"], row["content_hash"], row["raw_markdown"])
-
-    @staticmethod
-    def _restore_header(raw_markdown: str | None, doc_id: str) -> dict:
-        try:
-            head, _ = split_header(raw_markdown or "")
-        except (ValueError, RecursionError):
-            raise JobError("DATA:ARCHIVE_INVALID") from None
-        if head.get("doc_id") != doc_id or not is_valid_title(head.get("title")):
-            raise JobError("DATA:ARCHIVE_INVALID")
-        return head
-
-    @staticmethod
-    def _approve_header(raw_markdown: str | None, doc_id: str) -> dict:
-        try:
-            head, _ = split_header(raw_markdown or "")
-        except (ValueError, RecursionError):
-            raise JobError("DATA:HEADER_INVALID") from None
-        if (
-            head.get("doc_id") != doc_id
-            or head.get("classification_method") not in CLASSIFICATION_METHODS
-            or validate_header_fields(head)
-        ):
-            raise JobError("DATA:HEADER_INVALID")
-        return head
-
     async def _apply_published_metadata(
         self, conn, doc_id: str, vid: uuid.UUID, meta: Mapping[str, Any], *,
         classification_method: str, sync_quarter: str,
     ) -> None:
-        """게시(`_publish`)와 검수 승인(`_finish_approve`)이 함께 쓰는 문서 메타 · 포인터 · 버림 해제 갱신."""
+        """게시(`_publish`)와 검수 승인(`finish_approve`)이 함께 쓰는 문서 메타 · 포인터 · 버림 해제 갱신."""
         await conn.execute(
             "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
             " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
@@ -392,137 +347,8 @@ class Worker:
             meta["knowledge_pack"], classification_method, sync_quarter,
         )
 
-    async def _finish_approve(self, conn, job: Claimed, request: RestoreRequest, doc, target, head: dict, vid) -> None:
-        if not isinstance(target["sync_quarter"], str) or not target["sync_quarter"]:
-            raise JobError("DATA:HEADER_INVALID")
-        if request.current_id is not None:
-            await conn.execute(
-                "UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
-                request.current_id, target["effective_from"] - timedelta(days=1),
-            )
-            await demote_version_chunks(conn, job.doc_id, request.current_id)
-        await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
-        updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
-        await self._apply_published_metadata(
-            conn, job.doc_id, vid, head,
-            classification_method=head["classification_method"],
-            sync_quarter=target["sync_quarter"],
-        )
-        await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
-        await self._edges(conn, head, vid, updated_doc)
-        await conn.execute(
-            "UPDATE review_task SET status = 'approved', decided_by = $2, decided_at = NOW()"
-            " WHERE task_type = 'doc_classify' AND status = 'pending'"
-            "   AND ((target_type = 'document_version' AND target_id = $1)"
-            "        OR (target_type = 'document' AND target_id = $3))",
-            str(vid), request.requested_by, job.doc_id,
-        )
-        await self._set_review_flags(conn, updated_doc, None)
-        await self._finish(conn, job, "done", None, vid)
-
-    async def _finish_restore(self, conn, job: Claimed, request: RestoreRequest, doc, head: dict, vid) -> None:
-        if request.kind == "rollback":
-            await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
-                               request.current_id, today_kst())
-            await demote_version_chunks(conn, job.doc_id, request.current_id)
-        await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
-                           vid, request.end)
-        await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", job.doc_id, vid)
-        await self._edges(conn, head, vid, doc)
-        await self._finish(conn, job, "done", None, vid)
-
     async def _restore(self, conn, job: Claimed) -> None:
-        try:
-            request = RestoreRequest.parse(job)
-        except ValueError:
-            raise JobError("DATA:RESTORE_REQUEST") from None
-        vid = job.target_version_id
-        # 먼저 잠그고 확인: chunk_history / chunk 에 청크가 있으면 S3·임베딩 없이 한 트랜잭션에서 승격·재태깅한다.
-        async with conn.transaction():
-            await lock_dictionary(conn)
-            doc, target = await self._restore_state(conn, job, request)
-            if hook := self.hooks.get("in_restore_lock"):
-                await hook(conn, job, target)
-            in_history = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
-            )
-            in_chunk = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM chunk WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
-            )
-            if request.kind == "approve":
-                if in_history and in_chunk:
-                    raise JobError("SKIP:STATE_CHANGED")
-                if not in_history:
-                    raise JobError("DATA:CHUNKS_MISSING")
-                head = self._approve_header(target["raw_markdown"], job.doc_id)
-                await self._finish_approve(conn, job, request, doc, target, head, vid)
-                return
-            if in_history or in_chunk:
-                if in_history and in_chunk:
-                    raise JobError("SKIP:STATE_CHANGED")
-                head = self._restore_header(target["raw_markdown"], job.doc_id)
-                if in_history:
-                    await promote_version_chunks(conn, job.doc_id, vid, head, doc)
-                else:
-                    await retag_current_version_chunks(conn, job.doc_id, vid, head, doc)
-                await self._finish_restore(conn, job, request, doc, head, vid)
-                return
-
-        if not self.archive_bucket or self.archive_s3 is None:
-            raise JobError("OPS:ARCHIVE_UNCONFIGURED")
-
-        if not target["chunk_archive_uri"]:
-            raise JobError("DATA:ARCHIVE_MISSING")
-        if not (target["chunk_archive_version_id"] and target["chunk_archive_sha256"]):
-            raise JobError("SKIP:ARCHIVE_UNPINNED")
-        if target["chunk_archive_uri"] != archive_uri(self.archive_bucket, vid):
-            raise JobError("DATA:ARCHIVE_INVALID")
-        read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
-        try:
-            async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
-                stored = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid,
-                                                 target["chunk_archive_version_id"], target["chunk_archive_sha256"])
-            head = self._restore_header(target["raw_markdown"], job.doc_id)
-            archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
-            chunks = tuple(
-                Chunk(c["chunk_id"], c["section_path"], c["content"],
-                      embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]))
-                for c in archived
-            )
-        except ClientError as exc:
-            code = _s3_code(exc)
-            raise JobError("DATA:ARCHIVE_MISSING" if code == "DATA:SOURCE_MISSING" else code) from None
-        except (BotoCoreError, TimeoutError):
-            raise JobError("TEMP:S3_READ") from None
-        except (ValueError, KeyError, TypeError, RecursionError):
-            raise JobError("DATA:ARCHIVE_INVALID") from None
-        if any(count_embed_tokens(self.tok, chunk.embed_text) > self.embed_max_tokens for chunk in chunks):
-            raise JobError("DATA:EMBED_TOKEN_LIMIT")
-        vectors: dict[str, list[float]] = {}
-        await self._embed(conn, chunks, vectors)
-        if hook := self.hooks.get("before_restore_commit"):
-            await hook(conn, job, target)
-        async with conn.transaction():
-            await lock_dictionary(conn)
-            doc, ready = await self._restore_state(conn, job, request)
-            if self._restore_target_key(ready) != self._restore_target_key(target):
-                raise JobError("SKIP:STATE_CHANGED")
-            in_chunk = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM chunk WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
-            )
-            if in_chunk:
-                raise JobError("SKIP:STATE_CHANGED")
-            in_history = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
-            )
-            if in_history:
-                await promote_version_chunks(conn, job.doc_id, vid, head, doc)
-            else:
-                ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
-                if ready_pin != read_pin:
-                    raise JobError("SKIP:STATE_CHANGED")
-                await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
-            await self._finish_restore(conn, job, request, doc, head, vid)
+        await run_restore(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, job: Claimed) -> tuple[str, list[str]]:
@@ -674,21 +500,8 @@ class Worker:
         mine = order.index(job.object_version) if job.object_version in order else len(order)
         return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
 
-    async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> None:
-        """실시간 규칙 엣지(경계 계약 4.9): 새 판 머리말로 만듦. 이전 판의 엣지는 포인터를 옮길 때 트리거(fn_sync_doc_acl_to_semantics)가 끔.
-        A급은 만들지 않음(fn_block_grade_a_semantic_leak 가 막음).
-        shortcut: 충돌 쌍(conflicts.yaml)의 conflictsWith 는 만들지 않음. 충돌 쌍을 DB · 팩으로 받게 되면 더함"""
-        if doc["security_level"] == "A":
-            return
-        edges = rule_edges(head)
-        keys = list({k for e in edges for k in (e.subject_key, e.object_key)})
-        titles = {r["doc_id"]: r["title"] for r in await conn.fetch("SELECT doc_id, title FROM document WHERE doc_id = ANY($1)", keys)}
-        await conn.executemany(
-            "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, source_doc_id,"
-            " evidence_version_id, security_level, allowed_depts, source_type, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rule', 'approved')",
-            [(e.relation_type, e.subject_key, titles.get(e.subject_key, e.subject_key)[:128], e.object_key,
-              titles.get(e.object_key, e.object_key)[:128], head["doc_id"], vid, doc["security_level"], list(doc["allowed_depts"]))
-             for e in edges])
+    async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> list[SyncedEdge]:
+        return await self.graph_sync.sync_rule_edges(conn, head, vid, doc)
 
     # --- 끝내기 · 다시 시도 -------------------------------------------------------------------------------------
     async def _finish(self, conn, job: Claimed, outcome: str, code: str | None, vid) -> None:
