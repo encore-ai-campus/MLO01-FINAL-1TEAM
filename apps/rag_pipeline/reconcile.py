@@ -106,7 +106,8 @@ async def reconcile_reservations(
                         continue
                     row = await conn.fetchrow(RESERVED_DUE_SQL, item["job_id"], minutes)
                     if row is not None:
-                        await _reconcile_one(intake, s3, bucket, row, cycle, s3_io_timeout_s=s3_io_timeout_s)
+                        kwargs = {"s3_io_timeout_s": s3_io_timeout_s} if s3_io_timeout_s is not None else {}
+                        await _reconcile_one(intake, s3, bucket, row, cycle, **kwargs)
             except Exception as exc:
                 log.warning("예약 대조를 완료하지 못했습니다",
                             extra={"event": "ingest.reconcile_unverified", "trace_id": cycle, "code": type(exc).__name__})
