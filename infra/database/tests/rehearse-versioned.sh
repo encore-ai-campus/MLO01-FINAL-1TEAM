@@ -69,6 +69,12 @@ REVOKE ALL ON SCHEMA upmutok_auth FROM PUBLIC;
 GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth;
 GRANT SELECT ON upmutok_auth.db_cicd_identity TO rag_auth;
 SQL
+# The shared verifier also runs before the runner upgrades an old history table.
+{
+    printf '%s\n' 'BEGIN; CREATE SCHEMA db_release; CREATE TABLE db_release.migration_history (version text PRIMARY KEY);'
+    cat infra/database/migration-verify.sql
+    printf '\nROLLBACK;\n'
+} | psql_fixture -d "$db"
 apply() { python3 infra/database/migrate_v21.py --fixture "$plan" --state "$state" --container "$container"; }
 v22=infra/database/migrations/v2.1/20261202_01_rag_v22.sql
 if [[ -f "$v22" ]]; then
@@ -122,12 +128,70 @@ SQL
     psql_fixture -d "$db" -c "UPDATE public.document_ingest_queue SET process_status='processed' WHERE doc_lineage_key IN ('old-pending','old-processing')"
     psql_fixture -d "$db" <infra/database/v23-cutover-readiness.sql
 fi
+check_acl_rejection() {
+    local grant_sql=$1 message=$2 output
+    if output=$({ printf 'BEGIN;\n%s\n' "$grant_sql"; cat infra/database/migration-verify.sql; } |
+                    psql_fixture -d "$db" 2>&1); then
+        echo "Unsafe fixture ACL passed: $grant_sql"
+        exit 1
+    fi
+    grep -F "$message" <<<"$output"
+}
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
     cp "$migration" "$plan/"
+    case "$name" in
+        20261208_00_rag_v24.sql)
+            if apply; then echo 'Missing v2.4 ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]law_chunk' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" <<'SQL'
+ALTER TABLE public.law_chunk OWNER TO rag_db_migrator;
+ALTER FUNCTION public.update_updated_at_column() OWNER TO rag_db_migrator;
+ALTER FUNCTION public.tsv_to_text(tsvector) OWNER TO rag_db_migrator;
+SQL
+            ;;
+        20261208_03_api_rate_limits.sql)
+            psql_fixture -d "$db" <<'SQL'
+CREATE SCHEMA api_rate AUTHORIZATION rag_db_migrator;
+REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;
+GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;
+SQL
+            ;;
+        20261209_01_review_task_update_grant.sql)
+            if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
+            ;;
+    esac
     apply
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
+    case "$name" in
+        20261202_01_rag_v22.sql|20261203_01_rag_v23.sql)
+            check_acl_rejection 'GRANT UPDATE (tsv) ON public.chunk TO rag_pipeline;' 'v2.2 schema or its privilege contract'
+            ;;
+        20261208_00_rag_v24.sql)
+            check_acl_rejection 'GRANT UPDATE (content) ON public.chunk TO rag_pipeline;' 'chunk or law_chunk privileges'
+            check_acl_rejection 'GRANT SELECT (content) ON public.chunk_history TO PUBLIC;' 'chunk_history grants'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_purge_doc_chunks(varchar) TO rag_pipeline;' 'v2.2 schema or its privilege contract'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.tsv_to_text(tsvector) TO PUBLIC;' 'function EXECUTE grants'
+            ;;
+        20261208_01_ingest_reservation_recovery.sql)
+            check_acl_rejection 'GRANT UPDATE ON public.pipeline_job TO rag_pipeline;' 'v2.4 pipeline_job ACLs'
+            check_acl_rejection 'GRANT UPDATE (doc_lineage_key) ON public.pipeline_job TO rag_pipeline;' 'v2.4 pipeline_job ACLs'
+            check_acl_rejection 'REVOKE INSERT ON public.pipeline_job FROM rag_pipeline;' 'v2.4 pipeline_job ACLs'
+            check_acl_rejection 'REVOKE UPDATE (next_run_at) ON public.pipeline_job FROM rag_pipeline;' 'v2.4 pipeline_job ACLs'
+            check_acl_rejection 'GRANT SELECT (reservation_bytes) ON public.pipeline_job TO rag_app;' 'v2.4 pipeline_job ACLs'
+            check_acl_rejection 'GRANT INSERT (reservation_sha256) ON public.pipeline_job TO rag_app;' 'v2.4 pipeline_job ACLs'
+            echo 'PASS: 20261208_01 staged pipeline_job ACL regression checks'
+            ;;
+        20261208_03_api_rate_limits.sql)
+            check_acl_rejection 'GRANT UPDATE (settings) ON api_rate.policy TO rag_pipeline;' 'api_rate table or purge grants'
+            ;;
+        20261209_01_review_task_update_grant.sql)
+            check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
+            ;;
+    esac
 done
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
 base_count=0

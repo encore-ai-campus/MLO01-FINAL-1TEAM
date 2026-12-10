@@ -1,6 +1,37 @@
 -- Checks for a populated v2.1 database. Seed counts belong to initialization.
 DO $verify$
+DECLARE
+    applied text[] := ARRAY[]::text[];
+    v24 boolean;
+    reservations boolean;
+    archive_pin boolean;
+    rate_limit boolean;
+    review_update boolean;
+    version text;
+    expected text[] := ARRAY[]::text[];
+    pipeline_update_columns text[] := ARRAY[
+        'job_status','locked_at','locked_by','attempt_count','next_run_at','intake_id'];
+    reservation_columns constant text[] := ARRAY[
+        'reservation_intake_id','reservation_uploaded_by','reservation_source_type','reservation_warnings',
+        'reservation_sha256','reservation_bytes','reservation_put_started_at'];
 BEGIN
+    IF to_regclass('db_release.migration_history') IS NOT NULL THEN
+        SELECT coalesce(array_agg(h.version), ARRAY[]::text[]) INTO applied
+        FROM db_release.migration_history h;
+        -- Legacy ledgers have no result column. Rows are committed only on success.
+    END IF;
+    FOREACH version IN ARRAY ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
+                                  '20261208_02','20261208_03','20261209_01'] LOOP
+        IF version = ANY(applied) AND NOT expected <@ applied THEN
+            RAISE EXCEPTION 'Migration history is missing a prerequisite for %', version;
+        END IF;
+        expected := array_append(expected, version);
+    END LOOP;
+    v24 := '20261208_00' = ANY(applied);
+    reservations := '20261208_01' = ANY(applied);
+    archive_pin := '20261208_02' = ANY(applied);
+    rate_limit := '20261208_03' = ANY(applied);
+    review_update := '20261209_01' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -35,7 +66,8 @@ BEGIN
               (c.relkind IN ('r','p') AND
                 (has_table_privilege(r.oid,c.oid,'TRUNCATE')
                  OR (has_table_privilege(r.oid,c.oid,'DELETE')
-                     AND NOT (r.rolname='rag_pipeline' AND c.relname='pipeline_job')))))
+                     AND NOT (r.rolname='rag_pipeline' AND
+                         (c.relname='pipeline_job' OR (v24 AND c.relname IN ('chunk','chunk_history'))))))))
        )
        OR NOT has_table_privilege('rag_app','public.document','SELECT')
        OR NOT has_table_privilege('rag_pipeline','public.document_ingest_queue','INSERT')
@@ -59,7 +91,7 @@ BEGIN
            OR NOT has_column_privilege('rag_app','public.pipeline_job','target_version_id','INSERT')
            OR has_any_column_privilege('rag_app','public.pipeline_job','UPDATE')
            OR has_any_column_privilege('rag_app','public.document_intake','INSERT')
-           OR has_any_column_privilege('rag_pipeline','public.chunk','UPDATE')
+           OR (NOT v24 AND has_any_column_privilege('rag_pipeline','public.chunk','UPDATE'))
            OR has_column_privilege('rag_pipeline','public.document_version','raw_markdown','UPDATE')
            OR has_column_privilege('rag_pipeline','public.document_version','content_hash','UPDATE')
            OR has_column_privilege('rag_pipeline','public.document_version','doc_version','UPDATE')
@@ -81,6 +113,15 @@ BEGIN
                  AND p.proname IN ('fn_block_grade_a_semantic_leak','fn_sync_doc_acl_to_semantics',
                    'fn_guard_pipeline_job_insert','fn_guard_pipeline_intake_link','fn_purge_doc_chunks','fn_redact_offboarded_version',
                    'fn_redact_offboarded_chunk','fn_ensure_next_quarter_partitions','fn_detach_archived_partition')
+                 AND NOT (v24 AND p.oid = ANY(CASE r.rolname
+                       WHEN 'rag_pipeline' THEN ARRAY[
+                           to_regprocedure('public.fn_redact_offboarded_version(uuid,text,varchar,text)')::oid,
+                           to_regprocedure('public.fn_redact_offboarded_chunk(varchar,text,tsvector,public.halfvec)')::oid]
+                       WHEN 'rag_batch' THEN ARRAY[
+                           to_regprocedure('public.fn_purge_doc_chunks(varchar)')::oid,
+                           to_regprocedure('public.fn_ensure_next_quarter_partitions()')::oid,
+                           to_regprocedure('public.fn_detach_archived_partition(text,text)')::oid]
+                       ELSE ARRAY[]::oid[] END))
                  AND r.rolname IN ('rag_app','rag_pipeline','rag_batch','rag_auth','rag_teamdev_ro')
                  AND has_function_privilege(r.oid,p.oid,'EXECUTE')
            )
@@ -96,6 +137,180 @@ BEGIN
             RAISE EXCEPTION 'The v2.2 schema or its privilege contract is incomplete';
         END IF;
     END IF;
+    IF v24 THEN
+        -- Check exact effective UPDATE columns and deny broader table grants.
+        IF EXISTS (
+            SELECT FROM (VALUES ('chunk', ARRAY['tsv','concept_ids','applied_dict_version']),
+                                ('chunk_history', ARRAY['tsv','concept_ids','applied_dict_version']),
+                                ('law_chunk', ARRAY['tsv'])) AS target(name, columns)
+            LEFT JOIN pg_class c ON c.oid=to_regclass('public.' || target.name)
+            WHERE c.relkind IS DISTINCT FROM 'r'
+               OR has_table_privilege('rag_pipeline',c.oid,'UPDATE')
+               OR NOT target.columns <@ ARRAY(SELECT a.attname::text FROM pg_attribute a
+                                              WHERE a.attrelid=c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+               OR EXISTS (SELECT FROM pg_attribute a
+                          WHERE a.attrelid=c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                            AND has_column_privilege('rag_pipeline',c.oid,a.attnum,'UPDATE')
+                                IS DISTINCT FROM (a.attname = ANY(target.columns)))
+        ) OR NOT has_table_privilege('rag_pipeline','public.chunk','DELETE') THEN
+            RAISE EXCEPTION 'v2.4 chunk or law_chunk privileges differ from the approved contract';
+        END IF;
+        -- Include column grants in the comparison as they can bypass table ACLs.
+        IF EXISTS (
+            SELECT FROM pg_class c CROSS JOIN LATERAL (
+                SELECT acl.grantee, acl.privilege_type, acl.is_grantable
+                FROM aclexplode(c.relacl) acl WHERE acl.grantee <> c.relowner
+                UNION ALL
+                SELECT acl.grantee, 'COLUMN', acl.is_grantable
+                FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+                WHERE a.attrelid=c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            ) acl
+            WHERE c.oid='public.chunk_history'::regclass AND (
+                acl.is_grantable OR NOT (acl.grantee, acl.privilege_type) IN (
+                    ('rag_app'::regrole,'SELECT'), ('rag_pipeline'::regrole,'SELECT'),
+                    ('rag_pipeline'::regrole,'INSERT'), ('rag_pipeline'::regrole,'DELETE'),
+                    ('rag_batch'::regrole,'SELECT'), ('rag_batch'::regrole,'MAINTAIN'))
+                AND NOT (acl.grantee='rag_pipeline'::regrole AND acl.privilege_type='COLUMN')
+            )
+        ) OR EXISTS (
+            SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+            WHERE a.attrelid='public.chunk_history'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND acl.privilege_type <> 'UPDATE'
+        ) OR NOT (has_table_privilege('rag_app','public.chunk_history','SELECT')
+            AND has_table_privilege('rag_pipeline','public.chunk_history','SELECT')
+            AND has_table_privilege('rag_pipeline','public.chunk_history','INSERT')
+            AND has_table_privilege('rag_pipeline','public.chunk_history','DELETE')
+            AND has_table_privilege('rag_batch','public.chunk_history','SELECT')
+            AND has_table_privilege('rag_batch','public.chunk_history','MAINTAIN')) THEN
+            RAISE EXCEPTION 'v2.4 chunk_history grants differ from the approved contract';
+        END IF;
+        IF EXISTS (
+            SELECT FROM (VALUES
+                ('public.update_updated_at_column()', ARRAY[]::text[]),
+                ('public.fn_block_grade_a_semantic_leak()', ARRAY[]::text[]),
+                ('public.fn_sync_doc_acl_to_semantics()', ARRAY[]::text[]),
+                ('public.fn_guard_pipeline_job_insert()', ARRAY[]::text[]),
+                ('public.fn_guard_pipeline_intake_link()', ARRAY[]::text[]),
+                ('public.v21_guard_audit_action()', ARRAY[]::text[]),
+                ('public.fn_parse_doc_version_key(text)', ARRAY['rag_app','rag_pipeline','rag_batch']),
+                ('public.tsv_to_text(tsvector)', ARRAY['rag_app','rag_pipeline','rag_batch']),
+                ('public.fn_redact_offboarded_version(uuid,text,varchar,text)', ARRAY['rag_pipeline']),
+                ('public.fn_redact_offboarded_chunk(varchar,text,tsvector,public.halfvec)', ARRAY['rag_pipeline']),
+                ('public.fn_purge_doc_chunks(varchar)', ARRAY['rag_batch']),
+                ('public.fn_ensure_next_quarter_partitions()', ARRAY['rag_batch']),
+                ('public.fn_detach_archived_partition(text,text)', ARRAY['rag_batch'])
+            ) AS contract(signature, roles)
+            LEFT JOIN pg_proc p ON p.oid=to_regprocedure(contract.signature)
+            WHERE p.oid IS NULL OR EXISTS (
+                SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+                LEFT JOIN pg_roles r ON r.oid=acl.grantee
+                WHERE acl.grantee <> p.proowner
+                  AND (acl.is_grantable OR NOT coalesce(r.rolname = ANY(contract.roles),false))
+            ) OR EXISTS (
+                SELECT FROM unnest(contract.roles) AS allowed(role_name)
+                WHERE NOT has_function_privilege(allowed.role_name,p.oid,'EXECUTE')
+            )
+        ) THEN
+            RAISE EXCEPTION 'v2.4 function EXECUTE grants differ from the approved contract';
+        END IF;
+
+        -- The existing table grants cover all columns. Only UPDATE is column-scoped.
+        IF reservations THEN
+            pipeline_update_columns := pipeline_update_columns || reservation_columns;
+        END IF;
+        IF NOT (
+            has_table_privilege('rag_pipeline','public.pipeline_job','SELECT')
+            AND has_table_privilege('rag_pipeline','public.pipeline_job','INSERT')
+            AND has_table_privilege('rag_pipeline','public.pipeline_job','DELETE')
+        ) OR has_table_privilege('rag_pipeline','public.pipeline_job','UPDATE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+          OR has_table_privilege('rag_pipeline','public.pipeline_job',
+                                 'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,DELETE WITH GRANT OPTION')
+          OR NOT pipeline_update_columns <@ ARRAY(
+              SELECT a.attname::text FROM pg_attribute a
+              WHERE a.attrelid='public.pipeline_job'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+          ) OR EXISTS (
+              SELECT FROM pg_attribute a
+              WHERE a.attrelid='public.pipeline_job'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                AND (has_column_privilege('rag_pipeline',a.attrelid,a.attnum,'UPDATE')
+                         IS DISTINCT FROM (a.attname = ANY(pipeline_update_columns))
+                    OR has_column_privilege('rag_pipeline',a.attrelid,a.attnum,'UPDATE WITH GRANT OPTION')
+                    OR (a.attname = ANY(reservation_columns) AND
+                        (NOT reservations OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
+          ) THEN
+            RAISE EXCEPTION 'v2.4 pipeline_job ACLs differ from the expected staged privileges';
+        END IF;
+        IF (
+            SELECT count(*) FROM pg_attribute a
+            WHERE a.attrelid='public.document_version'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND a.attname IN ('chunk_archive_version_id','chunk_archive_sha256')
+              AND has_column_privilege('rag_pipeline',a.attrelid,a.attnum,'UPDATE') = archive_pin
+              AND NOT EXISTS (
+                  SELECT FROM unnest(ARRAY['rag_app','rag_batch']) AS r(role_name)
+                  WHERE has_column_privilege(r.role_name,a.attrelid,a.attnum,'UPDATE')
+              )
+        ) <> 2 THEN
+            RAISE EXCEPTION 'v2.4 archive pin UPDATE grants do not match the migration history';
+        END IF;
+        IF has_table_privilege('rag_app','public.review_task','UPDATE') OR EXISTS (
+            SELECT FROM pg_attribute a
+            WHERE a.attrelid='public.review_task'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('rag_app',a.attrelid,a.attnum,'UPDATE') IS DISTINCT FROM
+                  (review_update AND a.attname IN ('status','decided_by','decision_note','decided_at'))
+        ) OR (review_update AND (SELECT relowner FROM pg_class WHERE oid='public.review_task'::regclass)
+                              <> 'rag_db_migrator'::regrole) THEN
+            RAISE EXCEPTION 'review_task UPDATE grants do not match the migration history';
+        END IF;
+    END IF;
+
+    IF rate_limit THEN
+        IF NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='api_rate'
+                       AND n.nspowner='rag_db_migrator'::regrole)
+           OR EXISTS (
+               SELECT FROM pg_namespace n
+               CROSS JOIN LATERAL aclexplode(n.nspacl) acl
+               WHERE n.nspname='api_rate' AND acl.grantee <> n.nspowner
+                 AND (acl.privilege_type <> 'USAGE' OR acl.is_grantable OR acl.grantee NOT IN
+                      ('rag_app'::regrole,'rag_pipeline'::regrole,'rag_batch'::regrole))
+           ) OR EXISTS (
+               SELECT FROM unnest(ARRAY['rag_app','rag_pipeline','rag_batch']) r
+               WHERE NOT has_schema_privilege(r,'api_rate','USAGE')
+           ) THEN
+            RAISE EXCEPTION 'api_rate schema grants differ from the approved contract';
+        END IF;
+
+        IF EXISTS (
+            SELECT FROM (VALUES ('counter'),('policy')) AS expected_table(name)
+            LEFT JOIN pg_class c ON c.oid=to_regclass('api_rate.' || expected_table.name)
+            WHERE c.relowner IS DISTINCT FROM 'rag_db_migrator'::regrole
+               OR c.relkind IS DISTINCT FROM 'r'
+               OR EXISTS (
+                   SELECT FROM aclexplode(c.relacl) acl
+                   WHERE acl.grantee <> c.relowner AND (acl.is_grantable OR NOT (
+                       (acl.grantee='rag_app'::regrole AND acl.privilege_type IN ('SELECT','INSERT','UPDATE'))
+                       OR (acl.grantee='rag_pipeline'::regrole AND (acl.privilege_type='SELECT'
+                           OR (expected_table.name='counter' AND acl.privilege_type IN ('INSERT','UPDATE'))))
+                   ))
+               ) OR EXISTS (
+                   SELECT FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL
+               ) OR EXISTS (
+                   SELECT FROM (VALUES ('rag_app','SELECT'),('rag_app','INSERT'),('rag_app','UPDATE'),
+                                       ('rag_pipeline','SELECT'),('rag_pipeline','INSERT'),('rag_pipeline','UPDATE')
+                   ) AS required(role_name, permission)
+                   WHERE (required.role_name='rag_app' OR expected_table.name='counter' OR required.permission='SELECT')
+                     AND NOT has_table_privilege(required.role_name,c.oid,required.permission)
+               )
+        ) OR NOT EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('api_rate.purge_expired_counters()')
+              AND p.proowner='rag_db_migrator'::regrole AND p.prosecdef
+              AND p.proconfig @> ARRAY['search_path=pg_catalog']
+              AND has_function_privilege('rag_batch',p.oid,'EXECUTE')
+              AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+                              WHERE acl.grantee <> p.proowner
+                                AND (acl.grantee <> 'rag_batch'::regrole OR acl.is_grantable))
+        ) THEN
+            RAISE EXCEPTION 'api_rate table or purge grants differ from the approved contract';
+        END IF;
+    END IF;
 END;
 $verify$;
 
@@ -105,11 +320,13 @@ BEGIN
         SELECT FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         JOIN pg_roles owner ON owner.oid = p.proowner
-        WHERE p.prosecdef AND n.nspname IN ('public', 'upmutok_auth')
+        WHERE p.prosecdef AND n.nspname IN ('public', 'upmutok_auth', 'api_rate')
           AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
                           AND d.objid = p.oid AND d.deptype = 'e')
           AND (owner.rolcanlogin OR owner.rolsuper OR owner.rolbypassrls OR owner.rolcreaterole
-               OR NOT coalesce('search_path=pg_catalog, pg_temp' = ANY(p.proconfig), false)
+               OR NOT coalesce((CASE WHEN p.oid=to_regprocedure('api_rate.purge_expired_counters()')
+                                     THEN 'search_path=pg_catalog' ELSE 'search_path=pg_catalog, pg_temp' END)
+                               = ANY(p.proconfig), false)
                OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                           WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'))
     ) THEN
