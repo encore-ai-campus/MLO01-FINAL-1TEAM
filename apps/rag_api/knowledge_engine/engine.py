@@ -131,12 +131,16 @@ def fuse_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | No
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
 
-def _call_embed_query(embedder: Embedder, text: str, *, pack: str | None, trace_id: str | None) -> list[float]:
-    """`Embedder.embed_query` 호출 호환 래퍼: `pack`/`trace_id` 키워드를 받는 어댑터와 1인자 구현체를 모두 수용."""
-    params = inspect.signature(embedder.embed_query).parameters
-    if "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return embedder.embed_query(text, pack=pack, trace_id=trace_id)
-    return embedder.embed_query(text)
+def _accepts_pack_kwarg(embedder: Embedder) -> bool:
+    """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
+    embed_fn = getattr(embedder, "embed_query", None)
+    if embed_fn is None:
+        return False
+    try:
+        params = inspect.signature(embed_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class KnowledgeEngine:
@@ -149,6 +153,7 @@ class KnowledgeEngine:
         self.store = store
         self.embedder = embedder
         self.cfg = cfg
+        self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
@@ -221,16 +226,18 @@ class KnowledgeEngine:
                             extra={"event": "search.keyword_fallback", "code": code})
         return hits
 
-    async def _embed(self, text: str, *, pack: str | None = None, trace_id: str | None = None) -> list[float] | None:
+    async def _embed(self, text: str, *, pack: str | None = None) -> list[float] | None:
         """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            return await asyncio.wait_for(
-                asyncio.to_thread(_call_embed_query, self.embedder, text, pack=pack, trace_id=trace_id),
-                self.cfg.embed_timeout_s,
+            coro = (
+                asyncio.to_thread(self.embedder.embed_query, text, pack=pack)
+                if self._embedder_accepts_pack
+                else asyncio.to_thread(self.embedder.embed_query, text)
             )
+            return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
@@ -279,14 +286,16 @@ class KnowledgeEngine:
         if not docs:
             return {}
         seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
-        edges = await collect_graph_edges(
+        edges, blocked = await collect_graph_edges(
             self.graph, self.store, flt, seeds, self.cfg.graph_budget,
             path_acl=self.cfg.graph_path_acl_enabled,
         )
         if not edges:
             return {}
         metas = {
-            doc_id: build_graph_meta(doc_id, title, edges, max_hops=self.cfg.graph_max_hops)
+            doc_id: build_graph_meta(
+                doc_id, title, edges, max_hops=self.cfg.graph_max_hops, blocked_intermediates=blocked
+            )
             for doc_id, title in docs.items()
         }
         return {d: m for d, m in metas.items() if m}

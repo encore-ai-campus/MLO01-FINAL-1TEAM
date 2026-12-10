@@ -1009,3 +1009,19 @@ def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_g
     asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1))
     assert p.calls["graph_docs"][0].exclude_grade_a is False
     assert p.calls["graph_targets_exclude_grade_a"] is False
+
+
+def test_engine_caches_embedder_signature_at_init(monkeypatch):
+    """P3-3: `inspect.signature` 는 `KnowledgeEngine.__init__` 에서 1회만 호출되고 요청마다 반복되지 않습니다."""
+    import rag_api.knowledge_engine.engine as eng_mod
+
+    use_dictionary((), "v1.0:0")
+    p = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
+    eng = p.engine()
+
+    def fail_signature(*args, **kwargs):
+        raise AssertionError("inspect.signature must not be called per request")
+
+    monkeypatch.setattr(eng_mod.inspect, "signature", fail_signature)
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결"), HR, today=D1))
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"]

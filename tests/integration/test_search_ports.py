@@ -262,8 +262,8 @@ async def _seed_contract_corpus(conn) -> dict:
     await add_assertion("c15_conf2", "conflictsWith", "C15-CONF1", "C15-CONF2", "C15-CONF1", None, "approved", True,
                         cond={"clause_pair": "제2조 vs 제3조", "priority_rule": "연쇄금지"})
 
-    # 16. 예산 · 순환 · 배치 공정 예산 — 그래프 전용(chunk 0행)
-    for d in ("C16-CYC1", "C16-CYC2", "C16-H0", "C16-H1", "C16-H2", "C16-S1", "C16-S2", "C16-S2-N1",
+    # 16. 예산 · 순환 · 배치 공정 예산 · 충돌 우선 확보 — 그래프 전용(chunk 0행)
+    for d in ("C16-CYC1", "C16-CYC2", "C16-H0", "C16-H1", "C16-H2", "C16-S1", "C16-S1-CONF", "C16-S2", "C16-S2-N1",
               *(f"C16-S1-N{i}" for i in range(1, 7))):
         await add(d, title=f"예산문서 {d}", level="D", allowed_depts=["PUBLIC"], chunks=[])
     await add_assertion("c16_c12", "precedes", "C16-CYC1", "C16-CYC2", "C16-CYC1", versions["C16-CYC1"]["v1.0"], "approved", True)
@@ -272,18 +272,26 @@ async def _seed_contract_corpus(conn) -> dict:
     await add_assertion("c16_h12", "precedes", "C16-H1", "C16-H2", "C16-H1", versions["C16-H1"]["v1.0"], "approved", True)
     for i in range(1, 7):
         await add_assertion(f"c16_s1_{i}", "precedes", "C16-S1", f"C16-S1-N{i}", "C16-S1", versions["C16-S1"]["v1.0"], "approved", True)
+    await add_assertion("c16_s1_conf", "conflictsWith", "C16-S1", "C16-S1-CONF", "C16-S1", None, "approved", True,
+                        cond={"clause_pair": "제1조 vs 제9조", "priority_rule": "충돌 우선"})
     await add_assertion("c16_s2_1", "precedes", "C16-S2", "C16-S2-N1", "C16-S2", versions["C16-S2"]["v1.0"], "approved", True)
 
-    # 17. 경로 단위 ACL: 비권한 중간 정점 경유 차단 + 폐기 리프 비확장 (청크는 시험 17 내부에서 임시 삽입 후 정리)
+    # 17. 경로 단위 ACL: 비권한 중간 정점 경유 차단 + 폐기 리프 비확장 + 다중 씨앗/단일 씨앗 양방향 재연결 차단
     await add("C17-PUB", title="경로공개 시작", level="D", allowed_depts=["PUBLIC"], chunks=[])
     await add("C17-HR", title="경로인사 중간", level="B", allowed_depts=["HR"], pack="it_service", dept_owner="HR", chunks=[])
     await add("C17-TARGET", title="경로도착 공개", level="D", allowed_depts=["PUBLIC"], chunks=[])
     await add("C17-RETIRED", title="경로폐기 리프", level="D", allowed_depts=["PUBLIC"], effective_to=YESTERDAY, chunks=[])
     await add("C17-AFTER-RET", title="경로폐기 뒤문서", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-A", title="양방향 시작", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-B", title="양방향 선행", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-HR", title="양방향 비권한", level="B", allowed_depts=["HR"], pack="it_service", dept_owner="HR", chunks=[])
     await add_assertion("c17_pub_hr", "precedes", "C17-PUB", "C17-HR", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
     await add_assertion("c17_hr_tgt", "precedes", "C17-HR", "C17-TARGET", "C17-TARGET", versions["C17-TARGET"]["v1.0"], "approved", True)
     await add_assertion("c17_pub_ret", "precedes", "C17-PUB", "C17-RETIRED", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
     await add_assertion("c17_ret_after", "precedes", "C17-RETIRED", "C17-AFTER-RET", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_a_hr", "precedes", "C17-BI-A", "C17-BI-HR", "C17-BI-A", versions["C17-BI-A"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_b_a", "precedes", "C17-BI-B", "C17-BI-A", "C17-BI-B", versions["C17-BI-B"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_hr_b", "precedes", "C17-BI-HR", "C17-BI-B", "C17-BI-B", versions["C17-BI-B"]["v1.0"], "approved", True)
 
     # 12. 이전 자료 검색(ArchiveSearch)
     async def add_arc(doc_id, *, title=None, level="C", allowed_depts=("ALL_EMP",), dept_owner="HR",
@@ -813,17 +821,27 @@ def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
         vis = await vis_eng.procedure_graph(["C16-S1"], ACTORS["anon"], today=TODAY)
         assert len(vis[0].meta["next_steps"]) == 1
 
-        # 4. 다중 씨앗 배치 공정 예산: S1 이 팬아웃 6개여도 max_edges=4 에서 뒤 씨앗 S2 의 1-hop(C16-S2-N1)을 굶기지 않음
+        # 4. 다중 씨앗 배치 공정 예산 + P3-1 conflictsWith 우선 확보:
+        #    S1 이 precedes 팬아웃 6개여도 max_edges=4 에서 S1 충돌 경고(C16-S1-CONF)가 유실되지 않고 뒤 씨앗 S2 1-hop 도 유지
         fair_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_edges=4, graph_frontier_limit=2)).engine
         fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY)
         by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in fair}
+        by_conf = {item.source_doc_id: [c["target_doc_id"] for c in item.meta["conflicts"]] for item in fair}
+        assert by_conf.get("C16-S1") == ["C16-S1-CONF"]
         assert "C16-S2-N1" in by_src.get("C16-S2", [])
         assert len(by_src.get("C16-S1", [])) >= 1
+
+        # 5. P2-2 다중 씨앗 1-hop visited_cap 엄수: 2씨앗 × max_visited_vertices=2 → 방문 상한 4(씨앗 2 + 이웃 2)
+        multi_vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2, graph_max_edges=50)).engine
+        multi_vis = await multi_vis_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY)
+        mv_by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in multi_vis}
+        assert len(mv_by_src.get("C16-S1", [])) == 1
+        assert mv_by_src.get("C16-S2", []) == ["C16-S2-N1"]
 
     run_ports(go)
 
 
-# 17. P0-1 경로 단위 ACL: GRAPH_PATH_ACL_ENABLED=True 시 비권한 중간 정점 경유 차단 + 폐기 리프 비확장
+# 17. P0-1/P1-1 경로 단위 ACL: GRAPH_PATH_ACL_ENABLED=True 시 단일·다중 씨앗 및 양방향 비권한/폐기 경유 차단
 def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports, ports_env):
     v = ports_env["versions"]
 
@@ -839,6 +857,33 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
         on_items = await on_eng.procedure_graph(["C17-PUB"], ACTORS["anon"], today=TODAY)
         on_next = [(s["doc_id"], s["is_active"]) for s in on_items[0].meta["next_steps"]]
         assert on_next == [("C17-RETIRED", False)]
+
+        # P1-1 다중 씨앗 회귀: [C17-PUB, C17-TARGET, C17-AFTER-RET] 동시 조회 시 out/in 1-hop 간선이
+        # build_graph_meta 에서 비권한(C17-HR) · 폐기(C17-RETIRED) 중간 정점을 가로질러 재연결되지 않음
+        multi_items = await on_eng.procedure_graph(
+            ["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], ACTORS["anon"], today=TODAY
+        )
+        multi_by_src = {item.source_doc_id: item.meta for item in multi_items}
+        assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-PUB"]["next_steps"]] == [
+            ("C17-RETIRED", False)
+        ]
+        assert multi_by_src["C17-TARGET"]["prev_steps"] == []
+        assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-AFTER-RET"]["prev_steps"]] == [
+            ("C17-RETIRED", False)
+        ]
+
+        # P1-1 단일 씨앗 양방향 회귀: A -> X(비권한), B(가시) -> A, X -> B 구조에서
+        # in 2-hop 으로 수집된 X -> B 간선이 A.next_steps(A -> X -> B) 로 재연결되지 않음
+        bi_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["anon"], today=TODAY)
+        assert len(bi_items) == 1
+        assert bi_items[0].meta["next_steps"] == []
+        assert [(s["doc_id"], s["is_active"]) for s in bi_items[0].meta["prev_steps"]] == [("C17-BI-B", True)]
+
+        # 권한 있는 HR 직원은 C17-BI-HR 을 합법 경유해 C17-BI-B 까지 양방향 도달
+        bi_hr_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["hr"], today=TODAY)
+        assert [(s["doc_id"], s["is_active"]) for s in bi_hr_items[0].meta["next_steps"]] == [
+            ("C17-BI-HR", True), ("C17-BI-B", True)
+        ]
 
         # graph_hybrid 검색에서도 C17-TARGET · C17-AFTER-RET 가 그래프 채널로 유입되지 않음(임시 청크 삽입 후 정리)
         temp_ids = []
