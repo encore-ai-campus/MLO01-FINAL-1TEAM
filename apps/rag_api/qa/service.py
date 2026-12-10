@@ -9,17 +9,18 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel
 
-from rag_api.audit import service as audit
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
+from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
@@ -27,6 +28,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import _FULLWIDTH, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -195,7 +197,9 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
-                 qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *, pool, ip: str | None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
+                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
+                 on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
@@ -226,10 +230,12 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today)
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
-        # 응답에는 알리지 않음. 쓰지 못해도 답변은 진행(audit.try_record)
-        hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else []
-        for doc_id in hidden:
-            await audit.try_record(pool, trace_id, "acl_denied", ctx.user_id, None, {"doc_id": doc_id, "trace_id": trace_id}, ip)
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
+        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
+        hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
+        for doc_id, level in hidden.items():
+            reason = "grade_a_denied" if level == "A" else "dept_forbidden"
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", reason, trace_id), ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -256,6 +262,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         return await insufficient(status)
 
     evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
+    if on_evidence_selected is not None:
+        on_evidence_selected([c.chunk_id for c in evidence])
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today)  # 낡은 문서 배지(4.11)
 
     async def fallback(code: str) -> FallbackExcerpts:
@@ -288,11 +296,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
+    fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
+    scope = InputScope(purpose, trace_id, ctx.active_pack, tuple(c.doc.security_level for c in evidence), fields)
     try:
-        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer)
+        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer, scope=scope)
     except LLMFailed as e:
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
-        log.warning("LLM 실패 %s: %s", e.code, type(e.__cause__ or e).__name__,
+        log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
@@ -311,9 +321,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 지금 데이터는 양쪽에 적힘
     cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))
     return Answered(
-        header=None if any(c.doc.source_tier == 1 for c in cited) else (  # 공식 사규를 인용하지 않음: 첫 문서 종류에 맞는 문구
-            rules.benchmark_reference_header if cited[0].doc.doc_type == "benchmark_reference" else rules.standard_template_header
-        ).format(title=cited[0].doc.title),
+        header=None if any(c.doc.source_tier == 1 for c in cited) else rules.standard_template_header.format(
+            title=cited[0].doc.title),
         answer=[Sentence(text=t, citations=[evidence[i].chunk_id for i in idx]) for t, idx in kept],
         evidence=[Evidence(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                            dept_name=departments.get(c.doc.dept_owner, c.doc.dept_owner),

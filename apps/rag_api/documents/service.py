@@ -18,7 +18,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
-from rag_shared.current_version import today_kst
+from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
@@ -46,19 +46,37 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
 BODY_SQL = """
-SELECT lv.raw_markdown, c.chunk_id, c.section_path, c.content
+SELECT lv.raw_markdown,
+       coalesce(c.chunk_id, ch.chunk_id) AS chunk_id,
+       coalesce(c.section_path, ch.section_path) AS section_path,
+       coalesce(c.content, ch.content) AS content
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {version_id}
                  LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = {chunk_id}
+                 LEFT JOIN chunk_history ch ON ch.version_id = lv.version_id AND ch.chunk_id = {chunk_id}
 WHERE {where} AND d.doc_id = {doc_id}
 """
 
-# 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서만. 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외)
+# 거부 판정: 있는데 볼 수 없는 문서의 존재 공개 여부·소관 부서, 감사의 등급(reason)과 요청한 판(있으면 via · doc_version).
+# 본문·청크는 읽지 않음(존재 공개 안내와 같은 예외). 요청한 판이 없으면 asked_version 이 NULL(사용자가 넣은 판 이름은 감사에 안 씀)
 DENIED_SQL = """
-SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name
+SELECT d.is_discoverable, d.dept_owner, dep.default_name AS dept_name, d.security_level,
+       av.doc_version AS asked_version, av.version_id = v.version_id AS asked_current
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN department dep ON dep.dept_code = d.dept_owner
+                 LEFT JOIN document_version av ON av.doc_id = d.doc_id AND av.doc_version = {doc_version}::varchar
+                                              AND av.version_status IN ('active', 'archived')
 WHERE {denied} AND d.doc_id = {doc_id}
+"""
+
+# 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회.
+ADMIN_DENIED_SQL = """
+SELECT lv.doc_version, lv.version_id = v.version_id AS is_current
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
+WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text[])
+  AND d.security_level = 'A' AND NOT (d.allowed_depts && {own}::text[])
+  AND lv.doc_version = coalesce({doc_version}::varchar, v.doc_version)
 """
 
 CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
@@ -69,7 +87,7 @@ _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루
 
 
 def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
-    """감사(`acl_denied`, 성공한 A·B급 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
+    """감사(`acl_denied`, 성공한 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
     앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
@@ -145,12 +163,14 @@ def version_level(meta: dict, doc_level: str) -> str:
     return level if level in SECURITY_LEVELS else doc_level
 
 
-def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "") -> bool:
+def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "",
+                  meta: dict | None = None) -> bool:
     """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지.
     머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
     `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
-    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정."""
-    meta = split_header(head)[0]
+    읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정.
+    `meta` 는 같은 `head` 를 이미 읽은 `split_header(head)[0]`(주면 다시 읽지 않음)."""
+    meta = split_header(head)[0] if meta is None else meta
     if not meta:
         return False
     if depts is None and version_level(meta, doc_level) != "A":
@@ -160,18 +180,47 @@ def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] =
             and bool(set(allowed) & set(own_depts if depts is None else depts)))
 
 
-async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, trace_id: str,
+def denial_detail(ctx: AuthContext, doc_id: str, via: str, reason: str, trace_id: str, doc_version: str | None = None) -> dict:
+    """`acl_denied` 감사의 detail(audit.md:26, 16차 회신 Doc 1 #1): 경로 · 이유 · 요청자 역할(소문자, 없으면 null), 지난 판이면 그 판.
+    reason: `grade_a_denied`(막은 쪽이 A급: 문서 문 거부 · 골라 묻기는 현행 문서 등급, 지난 판 머리말 거부는 그 판 머리말 등급 —
+    머리말에 등급이 없거나 A~D 밖이면 현행 문서 등급, `version_level`) ·
+    `dept_forbidden`(열람 범위 밖) · `header_unreadable`(머리말을 읽을 수 없는 지난 판)."""
+    detail = {"doc_id": doc_id, "trace_id": trace_id, "actor_role": ctx.role.lower() if ctx.role else None,
+              "reason": reason, "via": via}
+    if doc_version is not None:
+        detail["doc_version"] = doc_version
+    return detail
+
+
+def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, reason: str, trace_id: str,
+                  ip: str | None) -> None:
+    via = "direct_view" if doc_version is None else "archive_view"
+    audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
+
+
+async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
-    denied = denied_predicate(ctx, active_packs(ctx, True), today)  # ADMIN 은 None
-    row = None
-    if denied is not None:
-        sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id)
-        row = await pool.fetchrow(sql, *args)
+    packs = active_packs(ctx, True)
+    denied = denied_predicate(ctx, packs, today)  # ACTIVE ADMIN 은 None
+    if denied is None:
+        own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
+        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, own=own,
+                           doc_version=doc_version)
+        target = await pool.fetchrow(sql, *args)
+        if target is not None:
+            _audit_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], "grade_a_denied",
+                          trace_id, ip)
+        raise not_found()
+
+    sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id, doc_version=doc_version)
+    row = await pool.fetchrow(sql, *args)
     if row is None:
         raise not_found()
-    audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "trace_id": trace_id}, ip)
+    archived = row["asked_version"] is not None and not row["asked_current"]
+    _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
+                  "grade_a_denied" if row["security_level"] == "A" else "dept_forbidden", trace_id, ip)
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
@@ -195,7 +244,7 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, ctx, departments, rules, doc_id, trace_id, ip, today)
+        await _deny(pool, ctx, departments, rules, doc_id, doc_version, trace_id, ip, today)
 
     depts = visible_set(ctx)
     own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
@@ -203,8 +252,11 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
-    if wanted not in openable:  # 있는 판인데 머리말이 막음
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id}, ip)
+    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
+        meta = split_header(wanted["head"])[0]
+        reason = ("header_unreadable" if not meta else
+                  "grade_a_denied" if version_level(meta, wanted["security_level"]) == "A" else "dept_forbidden")
+        _audit_denial(pool, ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -230,13 +282,8 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         graph = await engine.procedure_graph([doc_id], ctx, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
-    # 성공한 A·B급 원문 보기만(14차 회신 2절 4번). 현행은 문서의 지금 등급, 이전 판은 그 판 머리말의 등급(없으면 문서 등급, 계약 5.1·4.14). 검색어·질문은 남기지 않음
-    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
-    if level in ("A", "B"):
-        audit_later(pool, trace_id, ctx.user_id, {"doc_id": doc_id, "doc_version": wanted["doc_version"], "trace_id": trace_id},
-                    ip, action="doc_view")
     owner: str = wanted["dept_owner"]
-    return DocumentResponse(
+    response = DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=departments.get(owner, owner),
         version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
@@ -245,3 +292,9 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
+    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
+    audit_later(pool, trace_id, ctx.user_id, {
+        "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
+        "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,
+    }, ip, action="doc_view")
+    return response
