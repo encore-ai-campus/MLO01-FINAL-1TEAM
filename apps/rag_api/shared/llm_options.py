@@ -42,12 +42,16 @@ def request_options(cfg) -> dict:
     no_effort = effort in ("", "none")
     options = ({"max_tokens": cfg.llm_max_tokens} if provider == "anthropic" else
                {"max_completion_tokens": cfg.llm_max_tokens, "store": False})
+    if provider == "anthropic" and getattr(cfg, "llm_thinking", ""):
+        options["thinking"] = {"type": cfg.llm_thinking}
     if profile == "standard":
         if not defaults or not no_effort:
             raise ValueError("Select an explicit LLM_OPTIONS_PROFILE to override official request options")
         return options
     if profile == "sampling":
         if provider == "anthropic":
+            if getattr(cfg, "llm_thinking", "") == "adaptive":
+                raise ValueError("Anthropic sampling profile cannot be combined with LLM_THINKING=adaptive")
             if not no_effort or cfg.llm_top_p != .9 or cfg.llm_temperature > 1:
                 raise ValueError("Anthropic sampling accepts temperature 0–1 and no top_p or reasoning override")
             return options | {"temperature": cfg.llm_temperature}

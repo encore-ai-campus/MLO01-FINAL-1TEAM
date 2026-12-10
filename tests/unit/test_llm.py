@@ -54,7 +54,7 @@ def test_request_body_and_parsed(client):
     assert call(c) == [Out(answerable=True)]
     body = json.loads(requests[0].content)
     assert (body["model"], body["temperature"], body["top_p"], body["max_tokens"], body["reasoning_effort"]) == (
-        "m", 0.0, 0.9, 1024, "none")  # QA 기준서 4절 권장 기본값
+        "m", 0.0, 0.9, 4096, "none")  # 기본 max_tokens=4096
     assert body["response_format"]["type"] == "json_schema"  # 구조화 출력
     c, requests = client(ok, llm_reasoning_effort="")
     call(c)

@@ -18,6 +18,11 @@ from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
 
+DEFAULT_LLM_MAX_TOKENS = 4096
+DEFAULT_LLM_THINKING = ""
+VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
+
+
 @dataclass(frozen=True)
 class Config:
     database_url: str = field(repr=False)  # 비밀번호가 들 수 있어 로그에 안 나오게
@@ -78,10 +83,11 @@ class Config:
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
     llm_timeout_s: float = 20.0  # QA 기준서(2026-12-01) 4절 권장 기본값. 넘으면 대체 응답. 운영 값은 분석 과제 2
-    llm_max_tokens: int = 1024  # 기준서 4절
+    llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS  # 기본 출력 상한(구조화 JSON 잘림 방지)
     llm_temperature: float = 0.0
     llm_top_p: float = 0.9  # 기준서 4절
     llm_reasoning_effort: str = "none"  # 생각 모드 끄기. 빈 값이면 보내지 않음
+    llm_thinking: str = DEFAULT_LLM_THINKING  # Anthropic thinking 모드("" | "disabled" | "adaptive")
     llm_max_concurrency: int = 1  # 프로세스당 동시 LLM 호출 수. LLM 서버가 실제로 동시에 처리하는 수에 맞춤
     llm_slot_wait_s: float = 2.0  # 자리가 안 나면 LLM_SATURATED 대체 응답. 백엔드 임시값(15-03)
     # 앱만 씀(기본값 있음)
@@ -113,6 +119,10 @@ class Config:
             raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
+        if self.llm_thinking not in VALID_LLM_THINKING:
+            raise ValueError("LLM_THINKING must be empty, disabled or adaptive")
+        if self.llm_url and self.llm_provider != "anthropic" and self.llm_thinking:
+            raise ValueError("LLM_THINKING is only supported for anthropic")
         if self.llm_url:
             destination = origin(self.llm_url)
             if not self.llm_model.strip():
