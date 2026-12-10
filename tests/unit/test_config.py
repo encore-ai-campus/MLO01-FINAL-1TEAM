@@ -1,6 +1,16 @@
+from textwrap import dedent
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
+import yaml
+
 from rag_api.shared.config import Config
+from rag_shared.limit_settings import DEFAULT_PATH, RequestLimits, request_limit, startup_settings
 
 
 def test_defaults_and_env():
@@ -75,3 +85,388 @@ def test_verify_interval_defaults_and_env():
                          "VERIFY_LONG_INTERVAL_CHAPTERS": " ch01, ch02 ,,"})
     assert (c.verify_interval_months, c.verify_long_interval_months, c.long_interval_chapters) == (3, 1, ("ch01", "ch02"))
     assert Config(database_url="x", verify_long_interval_chapters="").long_interval_chapters == ()  # 비우면 긴 주기 없음
+
+
+# --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
+
+def test_request_limit_defaults_match_existing_contract():
+    assert startup_settings().request.model_dump() == {
+        "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
+        "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
+        "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
+        "archive_limit_default": 20, "archive_limit_max": 50,
+        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
+        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
+        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
+        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200}
+
+
+def limits_env(tmp_path, **limits):
+    data = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    data["request"].update(limits)
+    path = tmp_path / "limits.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps"), "RAG_API_LIMITS_FILE": str(path)}
+
+
+@pytest.mark.parametrize("name", RequestLimits.model_fields)
+def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, name):
+    monkeypatch.setenv(name.upper(), "")
+    startup_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match=name.upper()):
+            request_limit(name)
+    finally:
+        startup_settings.cache_clear()
+
+
+@pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
+                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
+                                    {"archive_limit_default": 51}, {"archive_limit_default": None},
+                                    {"feedback_review_limit_default": 201}, {"feedback_review_limit_max": None}])
+def test_invalid_request_limit_file_stops_import(tmp_path, limits):
+    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and next(iter(limits)) in result.stderr
+
+
+def test_archive_request_limits_use_the_app_startup_file(tmp_path):
+    env = limits_env(tmp_path, archive_limit_default=3, archive_limit_max=5)
+    script = ("import json; from rag_api.main import app; print(json.dumps("
+              "app.openapi()['components']['schemas']['ArchiveSearchRequest']['properties']['limit']))")
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
+
+
+def test_feedback_review_page_limits_are_read_at_startup_without_publication(tmp_path):
+    env = limits_env(tmp_path, feedback_review_limit_default=4, feedback_review_limit_max=6)
+    script = dedent("""
+        import json
+        from rag_api.main import app
+        from rag_shared.limit_settings import startup_settings
+
+        op = app.openapi()["paths"]["/admin/v1/feedback"]["get"]
+        limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        settings = startup_settings()
+        assert "feedback_review_limit_default" not in settings.publication_data()["request"]
+        assert "feedback_review_limit_max" not in settings.publication_data()["request"]
+        print(json.dumps(limit))
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (4, 1, 6)
+
+
+@pytest.mark.parametrize("legacy_is_default", [True, False])
+def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
+    legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    legacy["version"] = 2
+    for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
+                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
+                "feedback_review_limit_default", "feedback_review_limit_max"):
+        del legacy["request"][key]
+    for feature in ("archive", "feedback"):
+        del legacy["rate"]["features"][feature]
+        for profile in ("employee", "manager"):
+            del legacy["rate"]["limits"][profile][feature]
+    path = tmp_path / "legacy.yaml"
+    path.write_text(yaml.safe_dump(legacy))
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps")}
+    if legacy_is_default:
+        env.pop("RAG_API_LIMITS_FILE", None)
+    else:
+        env["RAG_API_LIMITS_FILE"] = str(path)
+    script = dedent("""
+        import asyncio
+        import sys
+        from datetime import UTC, datetime
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+        from uuid import UUID
+        import httpx
+        import yaml
+        from rag_shared import limit_settings
+
+        legacy = Path(sys.argv[1])
+        unavailable = sys.argv[2] == "True"
+        if unavailable:
+            limit_settings.DEFAULT_PATH = legacy
+
+        from rag_api.adapters.rest import routes
+        from rag_api.contracts.common import Status
+        from rag_api.contracts.feedback import FeedbackAccepted
+        from rag_api.contracts.search import ArchiveSearchResponse
+        from rag_api.main import create_app
+        from rag_shared.auth_context import AuthContext, get_auth_context
+
+        assert limit_settings.startup_settings().publication_data() == yaml.safe_load(legacy.read_bytes())
+        app = create_app()
+        spec = app.openapi()
+        for name in ("search/documents", "qa/answers", "documents/{doc_id}"):
+            assert "/api/v1/" + name in spec["paths"]
+        limit = spec["components"]["schemas"]["ArchiveSearchRequest"]["properties"]["limit"]
+        assert (limit.get("default"), limit.get("maximum")) == ((None, None) if unavailable else (20, 50))
+
+        async def auth():
+            return AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE",
+                               role="ADMIN", active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+        app.dependency_overrides[get_auth_context] = auth
+        routes.enforce = AsyncMock()
+        routes.archive.search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
+        assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
+        assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
+        assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
+        from rag_api.contracts.feedback_review import ReviewListResponse
+
+        op = spec["paths"]["/admin/v1/feedback"]["get"]
+        review_limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        assert (review_limit.get("default"), review_limit.get("maximum")) == ((None, None) if unavailable else (50, 200))
+        routes.review.list_feedback = AsyncMock(return_value=ReviewListResponse(
+            feedback=[], next_cursor=None, trace_id="adm-fixture"))
+        routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
+            feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
+        app.state.active_pack = "it_service"
+        app.state.pool = object()
+        app.state.cfg = type("Config", (), {"snippet_chars": 200})()
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                result = await client.post("/api/v1/search/archive", json={"query": "archive"})
+                if unavailable:
+                    assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    assert result.json()["error"]["trace_id"].startswith("arch-")
+                    routes.enforce.assert_not_awaited()
+                    routes.archive.search.assert_not_awaited()
+                else:
+                    assert result.status_code == 200
+                    assert routes.archive.search.await_args.args[1].limit == 20
+                    too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
+                    assert too_many.status_code == 422
+                routes.enforce.reset_mock()
+                feedback = await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "합성"})
+                if unavailable:
+                    assert feedback.status_code == 503
+                    routes.enforce.assert_not_awaited()
+                    routes.feedback.submit.assert_not_awaited()
+                else:
+                    assert feedback.status_code == 201
+                    assert routes.enforce.await_args.args[2] == "feedback"
+                    routes.feedback.submit.assert_awaited_once()
+                    routes.enforce.assert_awaited_once()
+                    routes.archive.search.assert_awaited_once()
+                listed = await client.get("/admin/v1/feedback")
+                if unavailable:
+                    assert listed.status_code == 503
+                    routes.review.list_feedback.assert_not_awaited()
+                else:
+                    assert listed.status_code == 200
+                    assert routes.review.list_feedback.await_args.args[1].limit == 50
+
+        asyncio.run(run())
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(path), str(legacy_is_default)],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
+def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
+    env = limits_env(tmp_path)
+    path = Path(env["RAG_API_LIMITS_FILE"])
+    original = path.read_text()
+    edited = original + fragment if nest == "root" else original.replace("  enabled: false\n", "  enabled: false\n" + fragment)
+    path.write_text(edited)
+    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and "duplicate mapping key" in result.stderr
+
+
+def test_document_worker_starts_without_http_limits_file(tmp_path):
+    env = limits_env(tmp_path)
+    Path(env["RAG_API_LIMITS_FILE"]).unlink()
+    env.update(DATABASE_URL="postgresql://fixture", ACTIVE_PACKS="base,it_service", RAW_BUCKET="raw",
+               WORKER_CONCURRENCY="1", EMBED_TOKENIZER_PATH="tokenizer-fixture")
+    code = dedent("""
+        import asyncio
+        import sys
+        from unittest.mock import AsyncMock, patch
+        from rag_pipeline import worker
+
+        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"), patch.object(worker.boto3, "client"),
+              patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
+              patch.object(worker, "Worker") as task):
+            connect.return_value.close = AsyncMock()
+            task.return_value.loop = AsyncMock()
+            asyncio.run(worker.main())
+            assert connect.await_args.args == ("postgresql://fixture",)
+            task.return_value.loop.assert_awaited_once()
+            connect.return_value.close.assert_awaited_once()
+        assert not {"rag_pipeline.main", "rag_pipeline.ingestion", "rag_shared.limit_settings"} & sys.modules.keys()
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    for module in ("rag_api.main", "rag_pipeline.main"):
+        result = subprocess.run([sys.executable, "-B", "-c", f"import {module}"], env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 1 and "FileNotFoundError" in result.stderr
+
+
+def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
+    code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
+            "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
+            "print(json.dumps([s['SearchRequest']['properties']['limit']['maximum'], s['QARequest']['properties']['question']['maxLength'], "
+            "d['paths']['/api/v1/documents/{doc_id}']['get']['parameters'][0]['schema']['maxLength'], "
+            "SearchRequest(query='q', limit=50).limit, ingestion.MAX_UPLOAD_BYTES]))")
+    env = limits_env(tmp_path, search_limit_max=50, qa_question_max_chars=700, doc_id_max_chars=80, upload_max_bytes=4096)
+    out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [50, 700, 80, 50, 4096]
+
+
+_BODY_LIMIT_PROBE = dedent("""
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+
+    import httpx
+
+    from rag_api.main import create_app as create_api
+    from rag_pipeline.ingestion import MAX_UPLOAD_BYTES
+    from rag_pipeline.main import create_app as create_pipeline
+    from rag_shared.auth_context import AuthContext, get_auth_context
+
+    async def run():
+        api = create_api()
+        api.state.active_pack = "it_service"
+        api.state.engine = api.state.departments = api.state.rules = None
+
+        async def search(engine, departments, rules, body, ctx, trace_id):
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"limit": body.limit})
+
+        from rag_api.search import service
+        service.search_documents = search
+        swagger_default = api.openapi()["components"]["schemas"]["SearchRequest"]["properties"]["limit"]["default"]
+        api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:
+            path = "/api/v1/search/documents"
+            short = await client.post(path, json={"query": ""})
+            content = b'{"query": ""}' + b" " * 2048
+            large = await client.post(path, content=content, headers={"Content-Type": "application/json"})
+            invalid = await client.post(path, json={"query": "a" * 9})
+            defaulted = await client.post(path, json={"query": "a" * 8})
+
+        pipeline = create_pipeline()
+        async def uploader():
+            return AuthContext(principal_type="user", status="ACTIVE", role="ADMIN", active_pack="it_service",
+                               snapshot_at=datetime.now(UTC))
+
+        pipeline.dependency_overrides[get_auth_context] = uploader
+        pipeline_transport = httpx.ASGITransport(app=pipeline, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=pipeline_transport, base_url="http://test") as client:
+            path = "/admin/v1/ingestion/uploads"
+            upload = await client.post(path, data={"mode": "new"}, files={"file": ("wrong.txt", b"x" * 5000)})
+        print(json.dumps([short.status_code, large.status_code, invalid.status_code, defaulted.status_code,
+                          defaulted.json()["limit"], swagger_default, upload.status_code, MAX_UPLOAD_BYTES]))
+
+    asyncio.run(run())
+""")
+
+
+@pytest.mark.parametrize("upload_limit, upload_status", [(2097152, 422), (4096, 413)])
+def test_body_limits_from_yaml_reach_both_http_routes(tmp_path, upload_limit, upload_status):
+    env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit, search_limit_default=7, search_query_max_chars=8)
+    result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [422, 413, 422, 200, 7, 7, upload_status, upload_limit]
+
+
+
+def test_small_yaml_limits_match_live_422_and_swagger(tmp_path):
+    code = dedent("""
+        import asyncio
+        import json
+        from datetime import UTC, datetime
+
+        import httpx
+
+        from rag_api.main import create_app
+        from rag_pipeline.main import create_app as create_pipeline
+        from rag_shared.auth_context import AuthContext, get_auth_context
+
+        async def run():
+            app = create_app()
+
+            async def requester():
+                return AuthContext(principal_type="user", status="ACTIVE", role="EMPLOYEE", active_pack="it_service",
+                                   snapshot_at=datetime.now(UTC))
+
+            app.dependency_overrides[get_auth_context] = requester
+            api = app.openapi()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for path, model, field, size in (("/api/v1/search/documents", "SearchRequest", "query", 8),
+                                                 ("/api/v1/qa/answers", "QARequest", "question", 32)):
+                    assert api["components"]["schemas"][model]["properties"][field]["maxLength"] == size
+                    description = api["paths"][path]["post"]["responses"]["422"]["description"]
+                    assert "200" not in description and "500" not in description
+                    response = await client.post(path, json={field: "x" * (size + 1)})
+                    assert response.status_code == 422
+                    assert response.json()["error"]["code"] == "VALIDATION_FAILED"
+                    assert field in response.json()["error"]["message"]
+            conflict = create_pipeline().openapi()["paths"]["/admin/v1/ingestion/uploads"]["post"]["responses"]["409"]
+            assert "이미 등록" in conflict["description"] and "처리 중" in conflict["description"]
+
+        asyncio.run(run())
+    """)
+    subprocess.run([sys.executable, "-B", "-c", code], env=limits_env(tmp_path, search_query_max_chars=8,
+                                                                     qa_question_max_chars=32), check=True)
+
+
+@pytest.mark.parametrize("configured, expected", [(None, 1024), ("768", 768)])
+def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configured, expected, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from rag_pipeline import worker
+    from rag_shared import embed_tokens
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setenv("ACTIVE_PACKS", "base")
+    monkeypatch.setenv("RAW_BUCKET", "test")
+    monkeypatch.setenv("WORKER_CONCURRENCY", "2")
+    if configured is None:
+        monkeypatch.delenv("EMBED_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("EMBED_MAX_TOKENS", configured)
+
+    pool, tok = AsyncMock(), object()
+    monkeypatch.setattr(worker.logs, "setup", Mock())
+    monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
+    monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(worker.boto3, "client", Mock())
+    client = Mock()
+    monkeypatch.setattr(worker, "OpenAIEmbeddingClient", client)
+
+    received = []
+
+    async def loop(self, dsn, stop):
+        assert self.pool is pool and self.tok is tok and self.embedder is client.return_value
+        received.append(self.embed_max_tokens)
+
+    monkeypatch.setattr(worker.Worker, "loop", loop)
+    asyncio.run(worker.main())
+    assert client.call_args.kwargs == {"tokenizer": tok, "max_tokens": expected}
+    assert received == [expected, expected]
+    pool.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("invalid", ["0", "-1"])
+def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
+    from rag_pipeline.config import Config as PipelineConfig
+
+    for name, value in {"DATABASE_URL": "unused", "ACTIVE_PACKS": "base", "RAW_BUCKET": "test",
+                        "EMBED_MAX_TOKENS": invalid}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="EMBED_MAX_TOKENS"):
+        PipelineConfig.from_env()

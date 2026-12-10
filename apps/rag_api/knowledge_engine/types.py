@@ -26,6 +26,7 @@ class DocMeta:
     dept_owner: str
     effective_from: date
     version_id: UUID  # 현행 버전(약속서 03A version_id)
+    security_level: str | None = None  # internal egress classification
 
 
 @dataclass

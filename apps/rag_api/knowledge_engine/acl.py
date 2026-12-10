@@ -33,8 +33,11 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
 
 
 def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
-    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5)."""
+    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
+    21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
+    if "benchmark" not in packs:
+        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
@@ -57,13 +60,14 @@ def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d",
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열어도 감사·403 없이
-    404: ADMIN 의 A급 직접 열기를 감사할지는 메인기획 확인 대기)."""
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
+    감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
     depts = visible_set(ctx)
     if depts is None:
         return None
+    bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]) AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
 
 
 def hidden_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
