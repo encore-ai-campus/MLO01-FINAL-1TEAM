@@ -1,10 +1,23 @@
-name: Publish DB01 v2.3 manifest
+name: Publish DB01 migration manifest
 
 on:
   workflow_dispatch:
     inputs:
+      release_contract:
+        description: Reviewed DB contract filename without the .json suffix
+        required: true
+        type: string
+      predecessor_manifest_run:
+        description: Run ID of the previous DB01 manifest
+        required: true
+        type: string
+      predecessor_manifest_artifact:
+        description: Artifact name of the previous DB01 manifest
+        required: true
+        default: db01-manifest
+        type: string
       receipt_run:
-        description: Successful GitHub run containing the signed v2.2 DB01 result receipt
+        description: Run ID of the signed deployed receipt for the previous manifest
         required: true
         type: string
 
@@ -25,15 +38,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Recompute exact revalidation evidence
-        run: python3 infra/database/tests/check_release_revalidation.py "$GITHUB_SHA" "$RUNNER_TEMP/db01-migration-evidence.json"
-      - name: Prepare the v2.3-only manifest
+      - name: Prepare the reviewed DB01 manifest
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_CONTRACT: ${{ inputs.release_contract }}
+          PREDECESSOR_RUN: ${{ inputs.predecessor_manifest_run }}
+          PREDECESSOR_ARTIFACT: ${{ inputs.predecessor_manifest_artifact }}
           RECEIPT_RUN: ${{ inputs.receipt_run }}
         run: >-
-          python3 -m infra.release.publish_teamdev_v23 manifest
-          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/manifest.json" "$RECEIPT_RUN"
+          python3 -m infra.release.publish_db01 manifest
+          "$RELEASE_CONTRACT" "$PREDECESSOR_RUN" "$PREDECESSOR_ARTIFACT" "$RECEIPT_RUN"
+          "$RUNNER_TEMP/manifest.json"
       - name: Attest manifest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -41,6 +56,6 @@ jobs:
       - name: Store manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: db01-v23-manifest
+          name: db01-manifest
           path: ${{ runner.temp }}/manifest.json
           if-no-files-found: error
