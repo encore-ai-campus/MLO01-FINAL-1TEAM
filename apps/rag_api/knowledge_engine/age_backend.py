@@ -40,10 +40,11 @@ def _step_cypher_sql(graph_name: str, relation_type: RelationType, direction: Di
 class AgeGraphStore:
     """Apache AGE 1-hop 관계별 탐색 어댑터(`GraphStore` Protocol 구현)."""
 
-    def __init__(self, pool, graph_name: str = "rag_graph", *, timeout_ms: int = 2000):
+    def __init__(self, pool, graph_name: str = "rag_graph", *, timeout_ms: int = 2000, store=None):
         self.pool = pool
         self.graph_name = validate_age_graph_name(graph_name)
         self.timeout_ms = timeout_ms
+        self.store = store
 
     async def step_edges(
         self,
@@ -58,11 +59,28 @@ class AgeGraphStore:
         if not nodes or limit <= 0:
             return []
         sql = _step_cypher_sql(self.graph_name, relation_type, direction)
-        params = json.dumps({"frontier": nodes, "limit": int(limit)}, ensure_ascii=False)
+        # store 가 연결된 경우 ACL·필터링 전 LIMIT 잘림(굶주림)을 피하려고 넉넉한 상한으로 후보를 조회한 뒤
+        # PG 원본 verify_assertions(flt) 로 검증·결정적 정렬 후 최종 limit 만 반환합니다.
+        fetch_limit = int(limit) if self.store is None else min(max(int(limit) * 16, 1024), 4096)
+        params = json.dumps({"frontier": nodes, "limit": fetch_limit}, ensure_ascii=False)
         async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, params)
+        if self.store is not None:
+            candidate_ids = [aid for r in rows if (aid := agtype_to_uuid(r["assertion_id"])) is not None]
+            if not candidate_ids:
+                return []
+            verified = await self.store.verify_assertions(flt, candidate_ids)
+            node_set = set(nodes)
+            filtered = [
+                edge
+                for edge in verified.values()
+                if edge.relation_type == relation_type
+                and (edge.subject_key if direction == "out" else edge.object_key) in node_set
+            ]
+            filtered.sort(key=lambda e: (e.subject_key, e.object_key, str(e.assertion_id or "")))
+            return filtered[: int(limit)]
         edges: list[GraphEdge] = []
         for r in rows:
             subject_key = agtype_to_str(r["subject_key"])

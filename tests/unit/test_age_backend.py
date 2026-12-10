@@ -264,15 +264,19 @@ def test_age_graph_sync_grade_a_zero_edge_prune_merge_and_rollback():
     assert json.loads(conn_zero.calls[1][1][0]) == {"doc_id": "IT-FIN-001", "vid": str(vid)}
     assert len(conn_zero.calls) == 2
 
-    # 3. B/C/D 신규 엣지: 정리 후 MERGE 투영
+    # 3. B/C/D 신규 엣지: 정리 후 정렬된 정점 자문 잠금(동시 MERGE 중복 정점 방지) → MERGE 투영
     edge = SyncedEdge(aid, "precedes", "IT-FIN-001", "IT-FIN-002", "IT-FIN-001", vid)
     conn_ok = FakeConn()
     out_ok = asyncio.run(AgeGraphSync(StubPgSync([edge]), "rag_graph").sync_rule_edges(
         conn_ok, {"doc_id": "IT-FIN-001"}, vid, {"security_level": "C", "allowed_depts": ["ALL_EMP"]},
     ))
     assert out_ok == [edge]
-    assert "MERGE (s)-[r:PRECEDES {assertion_id: $assertion_id}]->(o)" in conn_ok.calls[2][0]
-    assert json.loads(conn_ok.calls[2][1][0])["assertion_id"] == str(aid)
+    lock_args = [args[0] for sql, args in conn_ok.calls if "pg_advisory_xact_lock" in sql]
+    assert lock_args == ["rag_graph:Doc:IT-FIN-001", "rag_graph:Doc:IT-FIN-002"]
+    merge_calls = [(sql, args) for sql, args in conn_ok.calls if "MERGE" in sql]
+    assert len(merge_calls) == 1
+    assert "MERGE (s)-[r:PRECEDES {assertion_id: $assertion_id}]->(o)" in merge_calls[0][0]
+    assert json.loads(merge_calls[0][1][0])["assertion_id"] == str(aid)
     assert all("LOAD 'age'" not in sql for sql, _ in conn_ok.calls)
 
     # 4. AGE 실패 시 예외 전파(호출자 단일 PG 트랜잭션 롤백 유도)
@@ -341,6 +345,8 @@ def test_age_maintenance_rebuild_and_prune_dry_run_and_idempotency():
                 self.events.append("age_delete")
                 for aid in json.loads(args[0])["assertion_ids"]:
                     self.age_ids.discard(aid)
+            elif "pg_advisory_xact_lock" in sql:
+                self.events.append("age_lock")
             elif "MERGE" in sql:
                 self.events.append("age_merge")
                 self.age_ids.add(json.loads(args[0])["assertion_id"])
@@ -381,8 +387,54 @@ def test_age_maintenance_rebuild_and_prune_dry_run_and_idempotency():
     real_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False, today=TODAY))
     assert real_reb["pruned"] == 1 and real_reb["merged"] == 2
     assert conn2.age_ids == {str(active_1), str(active_2)}
-    assert conn2.events[:5] == ["tx_enter", "set_search_path", "age_ids", "pg_active", "age_delete"]
+    assert conn2.events[:6] == ["tx_enter", "set_search_path", "age_ids", "pg_active", "age_delete", "age_lock"]
+    lock_keys = [args[0] for sql, args in conn2.executed if "pg_advisory_xact_lock" in sql]
+    assert lock_keys == ["rag_graph:Doc:D1", "rag_graph:Doc:D2", "rag_graph:Doc:D3"]
     again_reb = asyncio.run(rebuild_age_graph(conn2, "rag_graph", dry_run=False, today=TODAY))
     assert again_reb["stale_edges"] == 0 and again_reb["pruned"] == 0 and again_reb["merged"] == 2
     assert all("DELETE FROM knowledge_assertion" not in sql for sql, _ in (*conn.executed, *conn2.executed))
     assert all("LOAD 'age'" not in sql for sql, _ in (*conn.executed, *conn2.executed))
+
+
+def test_age_graph_store_with_document_store_enforces_acl_and_avoids_limit_starvation():
+    aid_hr, aid_pub = uuid.uuid4(), uuid.uuid4()
+    seen_limits: list[int] = []
+
+    class FakeConn:
+        def is_in_transaction(self):
+            return False
+
+        @asynccontextmanager
+        async def transaction(self, *, readonly=False):
+            yield
+
+        async def execute(self, sql, *args):
+            pass
+
+        async def fetch(self, sql, *args):
+            seen_limits.append(json.loads(args[0])["limit"])
+            # 권한 밖 HR 간선이 공개 간선보다 앞 순번에 있어도 limit=1 굶주림 없이 공개 간선을 반환해야 함
+            return [
+                {"assertion_id": f'"{aid_hr}"', "subject_key": '"D1"', "object_key": '"D-HR"',
+                 "source_doc_id": '"D-HR"', "evidence_version_id": "null"},
+                {"assertion_id": f'"{aid_pub}"', "subject_key": '"D1"', "object_key": '"D-PUB"',
+                 "source_doc_id": '"D1"', "evidence_version_id": "null"},
+            ]
+
+    class FakePool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield FakeConn()
+
+    class StubStore:
+        async def verify_assertions(self, flt, assertion_ids):
+            assert assertion_ids == [aid_hr, aid_pub]
+            return {
+                aid_pub: GraphEdge("precedes", "D1", "D-PUB", None, "D1", None, aid_pub),
+            }
+
+    store = AgeGraphStore(FakePool(), "rag_graph", timeout_ms=1500, store=StubStore())
+    flt = access_filter(HR, ["base", "it_service"], TODAY)
+    edges = asyncio.run(store.step_edges(flt, ["D1"], relation_type="precedes", direction="out", limit=1))
+    assert seen_limits == [1024]
+    assert edges == [GraphEdge("precedes", "D1", "D-PUB", None, "D1", None, aid_pub)]

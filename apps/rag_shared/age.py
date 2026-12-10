@@ -3,6 +3,7 @@
 `rag_api` 와 `rag_pipeline` 이 서로 import 하지 않고(패키지 경계) 공유하는 최소 공용 도우미입니다.
 서비스 계정 비-슈퍼유저 전제(`shared_preload_libraries='age'`)를 지키므로 `LOAD 'age'` 를 실행하지 않습니다.
 """
+from collections.abc import Iterable
 import json
 import re
 from uuid import UUID
@@ -71,6 +72,14 @@ def merge_edge_cypher_sql(graph_name: str, relation_type: str) -> str:
         f"SET r.source_doc_id = $source_doc_id, r.evidence_version_id = $evidence_version_id "
         f"$$, $1::agtype) AS (v agtype)"
     )
+
+
+async def lock_doc_vertices(conn, graph_name: str, doc_ids: Iterable[str]) -> None:
+    """서로 다른 문서의 동시 게시가 같은 대상 `Doc` 정점을 `MERGE` 할 때 중복 정점 생성을 막기 위해
+    정렬 순서로 트랜잭션 자문 잠금(`pg_advisory_xact_lock`)을 획득합니다(교착 방지)."""
+    name = validate_age_graph_name(graph_name)
+    for key in sorted({k for k in doc_ids if k}):
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"{name}:Doc:{key}")
 
 
 async def verify_age_ready(conn, graph_name: str) -> None:

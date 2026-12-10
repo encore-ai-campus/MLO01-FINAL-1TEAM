@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from rag_pipeline.graph_sync import PgGraphSync, SyncedEdge
-from rag_shared.age import merge_edge_cypher_sql, validate_age_graph_name
+from rag_shared.age import lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name
 
 
 def _delete_all_for_source_sql(graph_name: str) -> str:
@@ -55,6 +55,8 @@ class AgeGraphSync:
             return []
         prune_params = json.dumps({"doc_id": doc_id, "vid": str(vid)}, ensure_ascii=False)
         await conn.execute(_delete_stale_rules_sql(self.graph_name), prune_params)
+        if synced:
+            await lock_doc_vertices(conn, self.graph_name, (k for e in synced for k in (e.subject_key, e.object_key)))
         for edge in synced:
             merge_params = json.dumps(
                 {

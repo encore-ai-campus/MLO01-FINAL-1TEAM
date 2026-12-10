@@ -17,7 +17,8 @@ import sys
 
 import asyncpg
 
-from rag_shared.age import (agtype_to_str, merge_edge_cypher_sql, validate_age_graph_name, verify_age_ready)
+from rag_shared.age import (agtype_to_str, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name,
+                            verify_age_ready)
 from rag_shared.current_version import today_kst
 
 ACTIVE_ASSERTIONS_SQL = """
@@ -109,6 +110,8 @@ async def rebuild_age_graph(
             if stale_ids:
                 params = json.dumps({"assertion_ids": stale_ids}, ensure_ascii=False)
                 await conn.execute(_delete_by_assertion_ids_sql(name), params)
+            if active_rows:
+                await lock_doc_vertices(conn, name, (k for r in active_rows for k in (r["subject_key"], r["object_key"])))
             for row in active_rows:
                 params = json.dumps(
                     {
