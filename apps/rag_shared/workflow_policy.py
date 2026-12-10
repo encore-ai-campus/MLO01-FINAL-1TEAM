@@ -10,8 +10,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.limit_settings import UniqueKeyLoader
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
+from rag_shared.yaml_loader import UniqueKeyLoader
 
 DEFAULT_POLICY_PATH = Path(__file__).with_name("document_workflow_policy.yaml")
 POLICY_PATH_ENV = "RAG_DOCUMENT_WORKFLOW_POLICY_FILE"

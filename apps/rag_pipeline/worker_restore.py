@@ -13,7 +13,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
-from rag_shared.source_check import CLASSIFICATION_METHODS, is_valid_title, validate_header_fields
+from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, is_valid_title, validate_header_fields
 from rag_shared.version_header import split_header
 
 
@@ -30,7 +30,7 @@ def _today_kst():
 
 async def restore_state(conn, job, request: RestoreRequest):
     doc = await conn.fetchrow("""
-        SELECT doc_id, current_version_id, title, dept_owner, security_level, allowed_depts,
+        SELECT doc_id, current_version_id, title, doc_type, dept_owner, security_level, allowed_depts,
                knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
         FROM document WHERE doc_id=$1 FOR UPDATE
     """, job.doc_id)
@@ -112,8 +112,13 @@ async def finish_restore(worker, conn, job, request: RestoreRequest, doc, head: 
         await demote_version_chunks(conn, job.doc_id, request.current_id)
     await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
                        vid, request.end)
-    await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", job.doc_id, vid)
-    await worker._edges(conn, head, vid, doc)
+    doc_type = head.get("doc_type") if head.get("doc_type") in DOC_TYPES else doc["doc_type"]
+    await conn.execute(
+        "UPDATE document SET current_version_id=$2, title=$3, doc_type=$4 WHERE doc_id=$1",
+        job.doc_id, vid, head["title"], doc_type,
+    )
+    updated_doc = {**doc, "title": head["title"], "doc_type": doc_type}
+    await worker._edges(conn, head, vid, updated_doc)
     await worker._finish(conn, job, "done", None, vid)
 
 

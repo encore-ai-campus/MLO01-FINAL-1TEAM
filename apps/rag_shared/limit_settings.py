@@ -9,9 +9,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from rag_shared.yaml_loader import UniqueKeyLoader
 
 DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
@@ -186,25 +186,6 @@ class LimitSettings(SettingsModel):
 
 def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
-
-
-class UniqueKeyLoader(yaml.SafeLoader):
-    """An operator mapping must specify each key exactly once."""
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, MappingNode):
-            self.flatten_mapping(node)
-            keys = set()
-            for key_node, _ in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                if not isinstance(key, str):
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "mapping keys must be strings", key_node.start_mark)
-                if key in keys:
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "duplicate mapping key", key_node.start_mark)
-                keys.add(key)
-        return super().construct_mapping(node, deep=deep)
 
 
 def read_settings(path: Path) -> LimitSettings:
