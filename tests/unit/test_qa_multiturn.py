@@ -113,10 +113,10 @@ def test_02_elliptical_followup_3turn_required_docs():
 
 
 def test_03_multi_turn_4turn_exception_and_prompt_window():
-    """시나리오 3: 4턴 후속 질문('예외 기준은?') + qa_history_prompt_turns(4) 최근 4턴 슬라이싱."""
+    """시나리오 3: 4턴 후속 질문('예외 기준은?') + 사내 로컬 LLM qa_history_prompt_turns(4) 최근 4턴 슬라이싱."""
     c = chunk("FIN-TRIP", lexemes=tokenize_ko("해외 출장비 숙박비 예외 기준"))
     engine = FakeEngine(result([c]))
-    engine.cfg = Config(database_url="x", qa_history_prompt_turns=4)
+    engine.cfg = _local_cfg(qa_history_prompt_turns=4)
     llm = FakeLLM(rewrite_reply={"standalone_query": "해외 출장비 숙박비 예외 기준은?", "is_followup": True})
     r = _ask(
         engine, llm,
@@ -138,22 +138,30 @@ def test_03_multi_turn_4turn_exception_and_prompt_window():
 
 # --- 4. 주제 전환 비오염 ------------------------------------------------------------------------------------
 
-def test_04_topic_shift_no_context_contamination():
-    """시나리오 4: 주제 전환(출장비 -> 연차, is_followup=False) 시 원 질문만 검색·법령·R3에 사용해 문맥 비오염."""
+def test_04_topic_shift_no_context_contamination(caplog):
+    """시나리오 4(P2-1): 주제 전환(is_followup=False, 빈 standalone_query 포함) 시 원 질문 검색 유지 및 구 이력 프롬프트 제거."""
     c = chunk("HR-VAC", lexemes=tokenize_ko("연차 휴가 발생 일수 15일"))
-    engine = FakeEngine(result([c]))
-    llm = FakeLLM(rewrite_reply={"standalone_query": "출장비와 상관없는 연차 휴가는 며칠인가요?", "is_followup": False})
-    r = _ask(
-        engine, llm,
-        question="연차 휴가는 며칠인가요?",
-        history=[
-            _turn("user", "출장비 정산 기준은?"),
-            _turn("assistant", "출장비는 귀국 후 7일 내 정산합니다."),
-        ],
-    )
-    assert r.result == "answered"
-    # is_followup=False 이면 LLM 변형 문구 대신 원 질문을 그대로 검색에 사용해 주제 오염 차단
-    assert engine.queries[0].text == "연차 휴가는 며칠인가요?"
+    hist = [
+        _turn("user", "출장비 정산 기준은?"),
+        _turn("assistant", "출장비는 귀국 후 7일 내 정산합니다."),
+    ]
+    for rw_reply in (
+        {"standalone_query": "출장비와 상관없는 연차 휴가는 며칠인가요?", "is_followup": False},
+        {"standalone_query": "", "is_followup": False},
+    ):
+        engine = FakeEngine(result([c]))
+        llm = FakeLLM(rewrite_reply=rw_reply)
+        with caplog.at_level(logging.WARNING):
+            caplog.clear()
+            r = _ask(engine, llm, question="연차 휴가는 며칠인가요?", history=hist)
+        assert r.result == "answered"
+        assert engine.queries[0].text == "연차 휴가는 며칠인가요?"
+        assert not any(getattr(rec, "event", None) == "qa.rewrite_fallback" for rec in caplog.records)
+        # 주제 전환 확정 시 구 주제 이력을 본 답변 프롬프트에서 비움(단발 SYSTEM_PROMPT 불변)
+        assert llm.calls[0][0]["content"] == SYSTEM_PROMPT
+        assert "<CONVERSATION_HISTORY>" not in llm.calls[0][1]["content"]
+        assert "출장비" not in llm.calls[0][1]["content"]
+        assert "history" not in llm.scopes[-1].fields
 
 
 # --- 5~7. R3 2단 오염 차단 (P1-1) ---------------------------------------------------------------------------
@@ -175,6 +183,32 @@ def test_05_r3_contamination_blocked_novel_and_gate():
     )
     assert r.result == "insufficient_evidence"
     assert len(llm.calls) == 0  # 답변 LLM 미호출
+
+
+def test_05b_r3_spoofed_repeated_history_blocked_by_orig_content_fallback():
+    """시나리오 5b(P1-2): 이전 턴에 사규어와 미존재 주제를 병기해 반복/스푸핑해도 orig_content 폴백으로 R3 차단; 정상 반복·순수 대명사는 통과."""
+    card_chunk = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 정산 기한 승인 기준"))
+    spoof_hist = [_turn("user", "법인카드 정산 기한 승인 기준과 제주도 워크숍 숙박비 특별지원금 알려줘")]
+
+    # 1) 반복/스푸핑 미존재 후속 질문 -> novel=[] -> orig_content 폴백 -> 0% 덮음 -> 차단
+    engine = FakeEngine(result([card_chunk], cosine=0.9))
+    llm = FakeLLM(rewrite_reply={
+        "standalone_query": "법인카드 정산 기한 승인 기준 제주도 워크숍 숙박비 특별지원금은?",
+        "is_followup": True,
+    })
+    r = _ask(engine, llm, question="그럼 제주도 워크숍 숙박비 특별지원금은?", history=spoof_hist)
+    assert r.result == "insufficient_evidence" and len(llm.calls) == 0
+
+    # 2) 순수 대명사/지시어(orig_content=[]) -> standalone_query R3로 자연 통과
+    assert novel_tokens("그럼 그건 어떻게 되나요?", spoof_hist) == []
+    engine_p = FakeEngine(result([card_chunk], cosine=0.9))
+    llm_p = FakeLLM(rewrite_reply={"standalone_query": "법인카드 정산 기한 승인 기준은?", "is_followup": True})
+    assert _ask(engine_p, llm_p, question="그럼 그건 어떻게 되나요?", history=[_turn("user", "법인카드 정산 기한은?")]).result == "answered"
+
+    # 3) 정상 반복 후속 질문 -> orig_content가 근거에 덮이므로 자연 통과
+    engine_rep = FakeEngine(result([card_chunk], cosine=0.9))
+    llm_rep = FakeLLM(rewrite_reply={"standalone_query": "법인카드 정산 기한은?", "is_followup": True})
+    assert _ask(engine_rep, llm_rep, question="법인카드 정산 기한은?", history=[_turn("user", "법인카드 정산 기한은?")]).result == "answered"
 
 
 def test_06_r3_contamination_blocked_even_with_single_weak_overlap():
@@ -230,7 +264,7 @@ def test_08_turn2_unauthorized_and_grade_a_zero_leak():
 
 
 def test_09_external_rewrite_strips_assistant_turns():
-    """시나리오 9: 외부(비-루프백) LLM Rewrite는 role=='user' 턴만 전송(A급 assistant 역주입 차단); 로컬 LLM은 허용."""
+    """시나리오 9(P1-1): 외부(비-루프백) LLM은 Rewrite뿐 아니라 본 답변 프롬프트에서도 role=='user' 턴만 전송; 사내 로컬 LLM만 assistant 허용."""
     hist = [
         _turn("user", "법인카드 정산 기한은?"),
         _turn("assistant", "SECRET_GRADE_A_BOARD_MEMO"),
@@ -244,8 +278,8 @@ def test_09_external_rewrite_strips_assistant_turns():
     loc_turns = sanitize_history(hist, loc_c, for_external_rewrite=False)
     assert [t.role for t in loc_turns] == ["user", "assistant"]
 
-    # service.answer 종단 검증: 외부 LLMClient 로 Rewrite 실행 시 HTTP 요청 본문에 assistant 턴 0건
-    c = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 한도"))
+    # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
+    c = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 금액 한도"))
     c.doc = dataclasses.replace(c.doc, security_level="D")
     engine = FakeEngine(result([c]))
     seen_bodies = []
@@ -254,17 +288,27 @@ def test_09_external_rewrite_strips_assistant_turns():
         body = json.loads(request.content)
         seen_bodies.append(body)
         if len(seen_bodies) == 1:
-            return ext_response("openai", RewriteOutput(standalone_query="법인카드 한도", is_followup=True).model_dump_json())
+            return ext_response("openai", RewriteOutput(standalone_query="법인카드 금액 한도", is_followup=True).model_dump_json())
         ans = LLMAnswer(status="answered", answer=[{"text": "한도 답변.", "citations": ["E1"]}])
         return ext_response("openai", ans.model_dump_json())
 
     client, _ = with_transport(ext_c, handler)
-    r = _ask(engine, client, question="그럼 한도는?", history=hist)
+    r = _ask(engine, client, question="그럼 금액 한도는?", history=hist)
     asyncio.run(client.close())
     assert r.result == "answered" and len(seen_bodies) == 2
     rewrite_text = json.dumps(seen_bodies[0], ensure_ascii=False)
+    answer_text = json.dumps(seen_bodies[1], ensure_ascii=False)
     assert "SECRET_GRADE_A_BOARD_MEMO" not in rewrite_text
-    assert "법인카드 정산 기한은?" in rewrite_text
+    assert "SECRET_GRADE_A_BOARD_MEMO" not in answer_text
+    assert "법인카드 정산 기한은?" in rewrite_text and "법인카드 정산 기한은?" in answer_text
+
+    # service.answer 종단 검증 2: 사내 로컬 LLM(llm_is_local=True)은 qa_history_include_assistant=True 시 assistant 포함
+    loc_engine = FakeEngine(result([c]))
+    loc_engine.cfg = loc_c
+    loc_llm = FakeLLM(cfg=loc_c, rewrite_reply={"standalone_query": "법인카드 금액 한도", "is_followup": True})
+    r_loc = _ask(loc_engine, loc_llm, question="그럼 금액 한도는?", history=hist)
+    assert r_loc.result == "answered"
+    assert "SECRET_GRADE_A_BOARD_MEMO" in loc_llm.calls[0][1]["content"]
 
 
 def test_10_pii_block_turn_dropped_without_raw_log(caplog):
@@ -420,6 +464,36 @@ def test_15_transfer_policy_unapproved_rewrite_and_legacy_history_strip(tmp_path
     assert "<CONVERSATION_HISTORY>" not in sent_body["messages"][1]["content"]
     assert any(getattr(rec, "event", None) == "qa.history_stripped" for rec in caplog.records)
     assert any(getattr(rec, "event", None) == "qa.rewrite_fallback" for rec in caplog.records)
+
+
+def test_15b_grade_a_egress_block_suppresses_misleading_history_stripped_warning(tmp_path, caplog):
+    """시나리오 15b(P2-2): TransferPolicy가 history를 허용하더라도 A급 근거로 전체 차단될 때는 qa.history_stripped 오해 경고를 남기지 않음."""
+    policy_file = tmp_path / "mt_policy.json"
+    policy_file.write_text(json.dumps({"rules": [{
+        "provider": "openai",
+        "origin": "https://api.openai.com",
+        "purposes": ["qa", "qa_rewrite"],
+        "packs": ["it_service"],
+        "grades": ["B", "C", "D"],
+        "fields": ["question", "evidence", "titles", "departments", "history"],
+    }]}), encoding="utf-8")
+
+    cfg = ext_config("openai", llm_transfer_policy_file=str(policy_file))
+
+    async def handler(_request):
+        return ext_response("openai", RewriteOutput(standalone_query="법인카드 금액 한도", is_followup=True).model_dump_json())
+
+    client, seen = with_transport(cfg, handler, approve=cfg.llm_transfer_policy.approval())
+    c = chunk("FIN-A", lexemes=tokenize_ko("법인카드 금액 한도"))
+    c.doc = dataclasses.replace(c.doc, security_level="A")
+    engine = FakeEngine(result([c]))
+    with caplog.at_level(logging.WARNING):
+        r = _ask(engine, client, question="그럼 금액 한도는?", history=[_turn("user", "법인카드 정산 기한은?")])
+    asyncio.run(client.close())
+
+    assert r.result == "fallback_excerpts" and r.status.reason_codes == ["LLM_UNAVAILABLE"]
+    assert len(seen) == 1  # Rewrite 1회만 전송, A급 본 답변 외부 전송 0회
+    assert not any(getattr(rec, "event", None) == "qa.history_stripped" for rec in caplog.records)
 
 
 def test_16_rule_rewrite_preserves_500char_question_100pct():

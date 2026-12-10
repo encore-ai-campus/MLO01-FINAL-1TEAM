@@ -130,15 +130,21 @@ def rewrite_messages(question: str, history: Sequence[ConversationTurn]) -> list
 
 
 def novel_tokens(question: str, history: Sequence[ConversationTurn]) -> list[str]:
-    """현재 질문의 고유 내용어 토큰을 반환합니다(P1-1 2단계 R3 오염 차단용).
+    """현재 질문의 고유 내용어 토큰을 반환합니다(P1-1/P1-2 2단계 R3 오염 차단용).
 
-    이전 사용자 턴(`role == "user"`)에 이미 등장한 토큰과 짧은 지시어/기능어는 제외합니다.
+    이전 사용자 턴(`role == "user"`)에 이미 등장한 토큰과 짧은 지시어/기능어는 제외하되,
+    반복 질문·스푸핑 이력으로 `novel`이 비게 되면 현재 질문 자체의 내용어(`orig_content`)로 폴백해
+    근거 미덮음 질문이 R3 2단계 게이트를 통째로 우회하지 못하게 합니다.
     """
-    history_tokens = {t for turn in history if turn.role == "user" for t in tokenize_ko(turn.content)}
-    return list(dict.fromkeys(
+    orig_content = list(dict.fromkeys(
         t for t in tokenize_ko(question)
-        if t not in history_tokens and t not in _NOVEL_STOPWORDS and len(t) >= 2
+        if t not in _NOVEL_STOPWORDS and len(t) >= 2
     ))
+    if not orig_content:
+        return []
+    history_tokens = {t for turn in history if turn.role == "user" for t in tokenize_ko(turn.content)}
+    novel = [t for t in orig_content if t not in history_tokens]
+    return novel if novel else orig_content
 
 
 async def rewrite_query(
@@ -183,10 +189,10 @@ async def rewrite_query(
     except LLMFailed as exc:
         return _fallback(exc.code)
 
+    if not out.is_followup:
+        # 주제 전환 시 빈 standalone_query 여도 rule_rewrite 오염 없이 원 질문을 그대로 유지(P2-1)
+        return RewriteResult(question, "llm", False)
     rewritten = out.standalone_query.strip()
     if not rewritten or len(rewritten) > max_chars:
         return _fallback("INVALID_REWRITE_OUTPUT")
-    if not out.is_followup:
-        # 주제 전환 시 이전 문맥 오염을 원천 차단하기 위해 원 질문을 그대로 유지
-        return RewriteResult(question, "llm", False)
     return RewriteResult(rewritten, "llm", True)

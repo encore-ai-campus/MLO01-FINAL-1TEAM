@@ -270,15 +270,27 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
-    prompt_history = clean_history[-cfg.qa_history_prompt_turns :] if (clean_history and cfg.qa_history_prompt_turns > 0) else ()
+    # P1-1: 외부(비-루프백) LLM 본 답변에도 assistant 턴 제외(rewrite_history = user 턴 한정)
+    # P2-1: LLM Rewrite가 주제 전환(is_followup=False)을 확정한 경우 구 주제 이력을 프롬프트에서 제거
+    topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
+    history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
+    prompt_history = (
+        history_for_prompt[-cfg.qa_history_prompt_turns :]
+        if (history_for_prompt and cfg.qa_history_prompt_turns > 0) else ()
+    )
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:
         allows = getattr(llm, "policy_allows_field", None)
         if allows is not None and not allows(purpose, ctx.active_pack, grades, "history", fields=fields):
-            log.warning("외부 LLM 정책에 history 미승인 — 이력 제외 후 단발 답변 실행",
-                        extra={"event": "qa.history_stripped", "trace_id": trace_id})
-            prompt_history = ()
+            # P2-2: 기본 fields 자체는 정책을 통과할 때만 history 미승인 제거·경고 기록(A급/전체 차단 시 오해 소지 경고 억제)
+            base_field = next(iter(fields))
+            if allows(purpose, ctx.active_pack, grades, base_field, fields=fields):
+                log.warning("외부 LLM 정책에 history 미승인 — 이력 제외 후 단발 답변 실행",
+                            extra={"event": "qa.history_stripped", "trace_id": trace_id})
+                prompt_history = ()
+            else:
+                fields = fields | {"history"}
         else:
             fields = fields | {"history"}
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)

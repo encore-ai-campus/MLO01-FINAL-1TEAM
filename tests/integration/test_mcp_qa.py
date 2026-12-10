@@ -391,11 +391,14 @@ def test_sdk_qa_multiturn_history_matches_rest_and_blocks_assistant_in_external_
                 assert local.status_code == 200 and remote["result"] == "answered"
                 assert no_trace(remote) == no_trace(local.json())
                 assert {d["doc_id"] for d in remote["evidence"]} <= {"T-FIN", "T-ALL", "T-PUB", "T-LGL"}
-                # 외부(비-루프백) Rewrite 에는 assistant 턴이 절대 포함되지 않음(P1-2)
+                # 외부(비-루프백) LLM 에서는 Rewrite 뿐 아니라 본 답변 프롬프트에도 assistant 턴이 절대 포함되지 않음(P1-1)
                 assert len(rewrite_payloads) == 2
                 assert all("SECRET_ASSISTANT_GRADE_A_MARKER" not in p for p in rewrite_payloads)
                 assert all("출장비 정산 알려줘" in p for p in rewrite_payloads)
-                assert len(answer_payloads) == 2 and all("<CONVERSATION_HISTORY>" in p for p in answer_payloads)
+                assert len(answer_payloads) == 2
+                assert all("<CONVERSATION_HISTORY>" in p for p in answer_payloads)
+                assert all("SECRET_ASSISTANT_GRADE_A_MARKER" not in p for p in answer_payloads)
+                assert all("출장비 정산 알려줘" in p for p in answer_payloads)
 
                 # 잘못된 history 는 MCP VALIDATION_FAILED
                 error(await client.call_tool(QA_TOOL, {
