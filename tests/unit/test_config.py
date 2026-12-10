@@ -10,7 +10,9 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings
+from rag_shared.limit_settings import (
+    DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings,
+)
 
 
 def test_defaults_and_env():
@@ -129,6 +131,41 @@ def test_p1a_expansion_and_r3_config_defaults_env_and_bool_rejection():
             Config(database_url="x", **{field_name: True})
 
 
+def test_qa_multiturn_config_defaults_env_and_validation():
+    c = Config(database_url="x")
+    assert (c.qa_rewrite_mode, c.qa_rewrite_timeout_s, c.qa_rewrite_max_tokens,
+            c.qa_history_prompt_turns, c.qa_history_include_assistant) == ("always", 3.0, 128, 4, True)
+    c2 = Config.from_env({
+        "DATABASE_URL": "x",
+        "LLM_TIMEOUT_S": "10",
+        "QA_REWRITE_MODE": "heuristic",
+        "QA_REWRITE_TIMEOUT_S": "2.5",
+        "QA_REWRITE_MAX_TOKENS": "64",
+        "QA_HISTORY_PROMPT_TURNS": "0",
+        "QA_HISTORY_INCLUDE_ASSISTANT": "false",
+    })
+    assert (c2.qa_rewrite_mode, c2.qa_rewrite_timeout_s, c2.qa_rewrite_max_tokens,
+            c2.qa_history_prompt_turns, c2.qa_history_include_assistant) == ("heuristic", 2.5, 64, 0, False)
+    assert Config.from_env({"DATABASE_URL": "x", "QA_REWRITE_MODE": "off", "QA_REWRITE_MAX_TOKENS": "32"}).qa_rewrite_mode == "off"
+    for bad in (
+        {"qa_rewrite_mode": "auto"},
+        {"qa_rewrite_mode": "ALWAYS"},
+        {"qa_rewrite_timeout_s": 0.0},
+        {"qa_rewrite_timeout_s": -1.0},
+        {"qa_rewrite_timeout_s": float("nan")},
+        {"qa_rewrite_timeout_s": float("inf")},
+        {"qa_rewrite_timeout_s": True},
+        {"llm_timeout_s": 2.0, "qa_rewrite_timeout_s": 3.0},
+        {"qa_rewrite_max_tokens": 31},
+        {"qa_rewrite_max_tokens": True},
+        {"qa_history_prompt_turns": -1},
+        {"qa_history_prompt_turns": True},
+        {"qa_history_include_assistant": 1},
+    ):
+        with pytest.raises(ValueError):
+            Config(database_url="x", **bad)
+
+
 # --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
 
 def test_request_limit_defaults_match_existing_contract():
@@ -137,7 +174,8 @@ def test_request_limit_defaults_match_existing_contract():
         "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
         "archive_limit_default": 20, "archive_limit_max": 50,
-        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
+        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500,
+        "qa_history_max_turns": 6, "qa_history_item_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
         "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
         "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
@@ -208,7 +246,8 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
+                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
+                *QA_HISTORY_REQUEST_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]

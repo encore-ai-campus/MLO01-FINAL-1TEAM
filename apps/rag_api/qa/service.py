@@ -20,11 +20,13 @@ from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
-from rag_api.qa.prompt import (INVISIBLE, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG, LLMAnswer, LLMSentence,
-                               _inert, _line, messages, validate)
+from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
+                               LLMAnswer, LLMSentence, _inert, _line, messages, validate)
+from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
+from rag_shared.limit_settings import request_limit
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
@@ -92,22 +94,40 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
     감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름."""
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
-    analysis = analyze(req.question, rules, qa_depts.name_parts)
-    # 개인·실시간 조회·처리 현황의 근거 부족 응답에 붙이는 그룹웨어 안내. 메뉴별 처음 맞는 것, 없으면 일반 문구
-    guide = next((t for p, t in rules.groupware_guides if p.search(req.question)), rules.groupware_guide_default)
-    # 관련 법령(참고, 경계 계약 4.15): 이번 질문으로 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
+    cfg = engine.cfg
+    orig_analysis = analyze(req.question, rules, qa_depts.name_parts)
+    analysis = orig_analysis
+    search_query = req.question
+    # 관련 법령(참고, 경계 계약 4.15): 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
     laws: list = []
+
+    def current_guide() -> str:
+        # 개인·실시간 조회·처리 현황의 근거 부족 응답에 붙이는 그룹웨어 안내. 원 질문 우선, 없으면 재작성 질문에서 매칭
+        for q_text in ((req.question, search_query) if search_query != req.question else (req.question,)):
+            hit = next((t for p, t in rules.groupware_guides if p.search(q_text)), None)
+            if hit is not None:
+                return hit
+        return rules.groupware_guide_default
 
     async def discoverable() -> list:
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
-        볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정)."""
-        return discoverable_notices(await engine.discoverable_hints(req.question, ctx, today=today), departments, rules.cooperation_request)
+        볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정).
+        멀티턴 재작성 시 원 질문 + 재작성 질문 합집합 보강(P1-1)."""
+        hints = list(await engine.discoverable_hints(req.question, ctx, today=today))
+        if search_query != req.question:
+            seen_ids = {h.doc_id for h in hints}
+            for h in await engine.discoverable_hints(search_query, ctx, today=today):
+                if h.doc_id not in seen_ids:
+                    seen_ids.add(h.doc_id)
+                    hints.append(h)
+            hints = hints[: cfg.discover_hint_limit]
+        return discoverable_notices(hints, departments, rules.cooperation_request)
 
     async def insufficient(status: Status) -> InsufficientEvidence:
         """근거 부족 응답(03B 3.4): R3 문구 + 존재 공개 안내 + (개인·실시간 조회면) 그룹웨어 안내 + 주 부서 OJT 질문."""
         notices = await discoverable()
         if analysis.personal_lookup or analysis.case_status:
-            notices.append(GuideNotice(kind="personal_data_guide", text=guide))
+            notices.append(GuideNotice(kind="personal_data_guide", text=current_guide()))
         return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
                                     suggested_questions=qa_depts.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
@@ -132,25 +152,84 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 근거 부족 + 그룹웨어 안내. 넓은 개인 조회 패턴("내 ~")은 막지 않음(내 연차 신청은 며칠 전에? 는 규정 질문).
     # ponytail: 같은 질문에 규정 질문이 함께 들어 있어도(…처리 상태와 환불 기한은?) 막음. 그런 질문이 나오면 패턴을 좁히거나 규정 부분만 다시 찾음
     # shortcut: 개인 수치(5-12, QA 기준서 3.1 ④)는 앞막음 없이 보통 흐름으로 감, 지금 방식 유지(메인기획 확인 2026-12-03, 관련 규정 안내로 충분): 판별 방식(검색 전 분류기 등)은 추후 보완 예정
-    if analysis.case_status:
+    if orig_analysis.case_status:
         return await insufficient(Status())
+
+    # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
+    llm_cfg = getattr(llm, "cfg", None) or cfg
+    llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
+    clean_history = sanitize_history(req.history, cfg, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
+    if clean_history and not any(t.role == "user" for t in clean_history):
+        clean_history = ()
+    rewrite_history = (
+        tuple(t for t in clean_history if t.role == "user")
+        if (clean_history and not llm_is_local) else clean_history
+    )
+    if rewrite_history:
+        max_q_chars = request_limit("qa_question_max_chars") or 500
+        rewrite_res = await rewrite_query(
+            req.question, rewrite_history, llm, cfg,
+            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_q_chars,
+        )
+    else:
+        rewrite_res = RewriteResult(req.question, "none", False)
+    search_query = rewrite_res.query
+    if search_query != req.question:
+        rewritten_analysis = analyze(search_query, rules, qa_depts.name_parts)
+        analysis = Analysis(
+            procedure=orig_analysis.procedure or rewritten_analysis.procedure,
+            personal_lookup=orig_analysis.personal_lookup or rewritten_analysis.personal_lookup,
+            case_status=orig_analysis.case_status or rewritten_analysis.case_status,
+            depts=tuple(dict.fromkeys((*rewritten_analysis.depts, *orig_analysis.depts))),
+        )
+        if analysis.case_status:
+            return await insufficient(Status())
+
     strategy = "graph_hybrid" if analysis.procedure else "hybrid"
-    stats, cfg = term_stats.current(), engine.cfg
-    # R3 판정 토큰은 늘 이번 질문의 tokenize_ko(확장 토큰 아님). 재검색도 이번 질문으로 판정: 앞 질문 토큰까지 넣으면
-    # 앞 질문이 덮는 몫만큼 덮음이 올라 막아야 할 질문이 통과함(1단계 검토: 처음 막힌 28문항 중 15문항)
-    tokens = tokenize_ko(req.question)
-    res = await engine.retrieve(
-        RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
-        ctx, today=today)
-    laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
+    stats = term_stats.current()
+    # R3 판정 토큰(P1-1):
+    # - 단발·previous_query·rule_rewrite 폴백: 반드시 이번 질문의 tokenize_ko(req.question)만 사용
+    # - LLM Rewrite(is_followup=True): standalone_query 1차 R3 통과 후, 현재 질문 고유 내용어(novel) 존재 시
+    #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
+    orig_tokens = tokenize_ko(req.question)
     is_multi_hop = strategy == "graph_hybrid"
-    lacking = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=is_multi_hop)
-    if lacking and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
+    if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res = await engine.retrieve(
-            RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
-                           exclude_grade_a=req.from_ojt),
-            ctx, today=today)
-        lacking = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
+            ctx, today=today,
+        )
+        laws = res.related_laws
+        lacking = term_stats.insufficient(res, tokenize_ko(search_query), stats, cfg, multi_hop=is_multi_hop)
+        if not lacking:
+            novel = novel_tokens(req.question, rewrite_history)
+            if novel:
+                selected = res.chunks[: cfg.qa_evidence_chunks]
+                novel_cov = term_stats.evidence_union_coverage(selected, novel, stats)
+                if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
+                    lacking = True
+    elif rewrite_res.source == "rule":
+        law_text = req.question if search_query != req.question else None
+        res = await engine.retrieve(
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
+                           exclude_grade_a=req.from_ojt, law_text=law_text),
+            ctx, today=today,
+        )
+        laws = res.related_laws
+        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
+    else:
+        res = await engine.retrieve(
+            RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
+            ctx, today=today,
+        )
+        laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
+        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
+        if lacking and not clean_history and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
+            res = await engine.retrieve(
+                RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
+                               exclude_grade_a=req.from_ojt),
+                ctx, today=today,
+            )
+            lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)
@@ -191,10 +270,20 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
+    prompt_history = clean_history[-cfg.qa_history_prompt_turns :] if (clean_history and cfg.qa_history_prompt_turns > 0) else ()
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
-    scope = InputScope(purpose, trace_id, ctx.active_pack, tuple(c.doc.security_level for c in evidence), fields)
+    grades = tuple(c.doc.security_level for c in evidence)
+    if prompt_history:
+        allows = getattr(llm, "policy_allows_field", None)
+        if allows is not None and not allows(purpose, ctx.active_pack, grades, "history", fields=fields):
+            log.warning("외부 LLM 정책에 history 미승인 — 이력 제외 후 단발 답변 실행",
+                        extra={"event": "qa.history_stripped", "trace_id": trace_id})
+            prompt_history = ()
+        else:
+            fields = fields | {"history"}
+    scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
     try:
-        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts), LLMAnswer, scope=scope)
+        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
     except LLMFailed as e:
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
         log.warning("LLM 실패 %s: %s", e.code, e.detail,

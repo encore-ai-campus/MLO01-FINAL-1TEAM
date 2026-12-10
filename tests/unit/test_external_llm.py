@@ -110,7 +110,7 @@ def test_faults_are_safe_service_fallbacks_without_retry(provider, fault, caplog
             return response(provider, SENSITIVE, finish="refusal" if provider == "anthropic" else "stop", refusal=True)
         return response(provider, '{"answ', finish="max_tokens" if provider == "anthropic" else "length")
 
-    client, seen = with_transport(config(provider, llm_timeout_s=.05), handler)
+    client, seen = with_transport(config(provider, llm_timeout_s=.05, qa_rewrite_timeout_s=.05), handler)
 
     async def go():
         with pytest.raises(LLMFailed) as failed:
@@ -461,3 +461,52 @@ def test_mock_transport_confirmation_uses_response_without_header_events(respond
     assert len(seen) == 1
     assert observation.latency_s == (20.0 if responds else None)
     assert observation.status_code == (200 if responds else None)
+
+
+def test_parse_per_request_overrides_respect_provider_options():
+    from rag_api.qa.rewrite import RewriteOutput
+    from rag_api.shared.llm_policy import REWRITE_FIELDS
+
+    rewrite_json = RewriteOutput(standalone_query="법인카드 한도", is_followup=True).model_dump_json()
+
+    async def ok_for(provider):
+        async def handler(_request):
+            return response(provider, rewrite_json)
+        return handler
+
+    async def run():
+        # 1) OpenAI reasoning profile: max_completion_tokens 전용 + disable_thinking 시 reasoning_effort 제거
+        o_cfg = config("openai", llm_model="gpt-5.1", llm_options_profile="reasoning", llm_reasoning_effort="low")
+        o_client, o_seen = with_transport(o_cfg, await ok_for("openai"))
+        o_scope = InputScope("qa_rewrite", "t1", "it_service", ("B",), REWRITE_FIELDS)
+        out = await o_client.parse(PROMPT, RewriteOutput, scope=o_scope, timeout_s=1.5, max_tokens=128, disable_thinking=True)
+        assert out == RewriteOutput(standalone_query="법인카드 한도", is_followup=True)
+        o_body = json.loads(o_seen[0].content)
+        assert o_body["max_completion_tokens"] == 128 and "max_tokens" not in o_body and "reasoning_effort" not in o_body
+        await o_client.close()
+
+        # 2) Anthropic adaptive thinking: max_tokens=128 + thinking={"type": "disabled"} 덮어쓰기
+        a_cfg = config("anthropic", llm_thinking="adaptive")
+        a_client, a_seen = with_transport(a_cfg, await ok_for("anthropic"))
+        await a_client.parse(PROMPT, RewriteOutput, scope=o_scope, timeout_s=1.5, max_tokens=128, disable_thinking=True)
+        a_body = json.loads(a_seen[0].content)
+        assert a_body["max_tokens"] == 128 and a_body["thinking"] == {"type": "disabled"}
+        await a_client.close()
+
+        # 3) Anthropic thinking 미설정 모델: disable_thinking=True 여도 thinking 키를 새로 넣지 않음
+        a_plain_cfg = config("anthropic", llm_thinking="")
+        a_plain, a_plain_seen = with_transport(a_plain_cfg, await ok_for("anthropic"))
+        await a_plain.parse(PROMPT, RewriteOutput, scope=o_scope, timeout_s=1.5, max_tokens=128, disable_thinking=True)
+        a_plain_body = json.loads(a_plain_seen[0].content)
+        assert a_plain_body["max_tokens"] == 128 and "thinking" not in a_plain_body
+        await a_plain.close()
+
+        # 4) qa_rewrite 에서 history 빠진 scope 는 _authorize 거부
+        bad_scope = InputScope("qa_rewrite", "t1", "it_service", ("B",), frozenset({"question"}))
+        c_bad, c_seen = with_transport(config("openai"), await ok_for("openai"))
+        with pytest.raises(LLMFailed, match="egress_not_approved"):
+            await c_bad.parse(PROMPT, RewriteOutput, scope=bad_scope)
+        assert c_seen == []
+        await c_bad.close()
+
+    asyncio.run(run())

@@ -34,7 +34,9 @@ from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, LimitSettings, request_limit, startup_settings
+from rag_shared.limit_settings import (
+    DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS, LimitSettings, request_limit, startup_settings,
+)
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
 
@@ -790,7 +792,8 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     original["version"] = 2
     for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                  "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
+                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
+                 *QA_HISTORY_REQUEST_FIELDS):
         del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]

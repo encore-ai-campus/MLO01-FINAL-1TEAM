@@ -118,7 +118,7 @@ async def hang(request):
     (no_choices, "LLM_UNAVAILABLE"), (empty_body, "LLM_UNAVAILABLE"), (not_json, "LLM_UNAVAILABLE"),
     (transport_boom, "LLM_UNAVAILABLE"), (read_timeout, "LLM_TIMEOUT"), (hang, "LLM_TIMEOUT")])
 def test_errors_become_one_code_without_retry(client, handler, code):
-    c, requests = client(handler, llm_timeout_s=0.1)
+    c, requests = client(handler, llm_timeout_s=0.1, qa_rewrite_timeout_s=0.1)
     (e,) = call(c)
     assert isinstance(e, LLMFailed) and e.code == code and not isinstance(e, OSError)  # main 의 503·500 분류에 걸리지 않음
     assert "9876" not in str(e)  # 글에는 원인 예외 이름만(LLM 출력 없음)
@@ -178,3 +178,16 @@ def test_warm_up_asks_the_model_for_one_token(client):
     c, _ = client(down)
     with pytest.raises(Exception):
         asyncio.run(c.warm_up())
+
+
+def test_parse_per_request_max_tokens_disable_thinking_and_timeout(client):
+    c, requests = client(ok, llm_timeout_s=5.0, qa_rewrite_timeout_s=1.0)
+    out = asyncio.run(c.parse([{"role": "user", "content": "q"}], Out, timeout_s=1.0, max_tokens=64, disable_thinking=True))
+    assert out == Out(answerable=True)
+    body = json.loads(requests[0].content)
+    assert body["max_tokens"] == 64 and "reasoning_effort" not in body
+
+    c_slow, _ = client(hang, llm_timeout_s=5.0, qa_rewrite_timeout_s=0.05)
+    with pytest.raises(LLMFailed) as exc:
+        asyncio.run(c_slow.parse([{"role": "user", "content": "q"}], Out, timeout_s=0.05))
+    assert exc.value.code == "LLM_TIMEOUT" and not c_slow._slot.locked()

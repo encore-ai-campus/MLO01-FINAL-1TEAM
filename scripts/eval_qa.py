@@ -232,15 +232,25 @@ class Recording:
     def __init__(self, llm: LLMClient):
         self.llm, self.last = llm, None
 
-    async def parse(self, messages, schema, *, scope=None):
+    @property
+    def cfg(self):
+        return getattr(self.llm, "cfg", None)
+
+    def policy_allows_field(self, *args, **kwargs) -> bool:
+        fn = getattr(self.llm, "policy_allows_field", None)
+        return True if fn is None else fn(*args, **kwargs)
+
+    async def parse(self, messages, schema, *, scope=None, **kwargs):
         transmission = Transmission()
         try:
-            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission)
+            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
         except LLMFailed as e:
-            self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
+            if scope is None or scope.purpose != "qa_rewrite":
+                self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
             raise
-        self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
-                     "transport_s": transmission.latency_s}
+        if hasattr(out, "status") and hasattr(out, "answer"):
+            self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
+                         "transport_s": transmission.latency_s}
         return out
 
 

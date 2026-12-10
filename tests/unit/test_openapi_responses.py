@@ -233,6 +233,19 @@ def test_validator_catches_a_qa_body_that_fits_no_result_shape():
     assert errors(schema, ok | {"result": "answered"}, API)  # answered 모양이 아님(header·answer 등 없음)
 
 
+def test_qa_request_multiturn_history_schema_matches_contract():
+    schemas = API["components"]["schemas"]
+    qa_req = schemas["QARequest"]["properties"]
+    assert "history" in qa_req and "previous_query" in qa_req
+    assert qa_req["history"]["type"] == "array"
+    assert qa_req["history"]["default"] == []
+    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
+    turn = schemas["ConversationTurn"]["properties"]
+    assert turn["role"]["enum"] == ["user", "assistant"]
+    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
+
+
 def test_problems_flags_undocumented_status_media_type_and_sse_data():
     path = UPLOADS + "/j1"
     assert problems(PIPELINE, "GET", path, 418, "application/json", b"{}")[0].endswith("가 OpenAPI 응답에 없음(있는 것 "

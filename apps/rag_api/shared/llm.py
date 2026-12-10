@@ -2,7 +2,7 @@
 import asyncio
 import logging
 import os
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import anthropic
 import httpx
@@ -12,7 +12,7 @@ from openai import AsyncOpenAI
 
 from rag_api.shared.config import Config
 from rag_api.shared.llm_options import origin
-from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, InputScope, Transfer
+from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REWRITE_FIELDS, InputScope, Transfer
 from rag_api.shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
 
 T = TypeVar("T", bound=pydantic.BaseModel)
@@ -53,12 +53,40 @@ class LLMClient:
         if origin(str(request.url)) != self._origin:
             raise LLMFailed("LLM_UNAVAILABLE", "destination_blocked")
 
+    def policy_allows_field(
+        self,
+        purpose: Literal["qa", "evaluation", "qa_rewrite"],
+        pack: str,
+        grades: tuple[str | None, ...],
+        field_name: str,
+        *,
+        fields: frozenset[str] | None = None,
+    ) -> bool:
+        """로드된 TransferPolicy만으로 필드 전송 허용 여부를 순수 판별합니다(커스텀 approve 콜백 미호출).
+
+        - 로컬 LLM: 항상 허용.
+        - loaded 정책: 단일 Rule이 purpose·pack·grades·(fields | {field_name})을 모두 승인하는지 확인.
+        - invalid 정책: 거부.
+        - unconfigured 정책: 커스텀 approve 콜백이 있으면 실제 _authorize()에서 1회 판별하도록 허용, 없으면 거부.
+        """
+        if self.cfg.llm_is_local:
+            return True
+        policy = self.cfg.llm_transfer_policy
+        if policy.status == "loaded":
+            required = (fields | {field_name}) if fields is not None else frozenset({field_name})
+            scope = InputScope(purpose, "", pack, grades, required)
+            return policy.allows(Transfer(self._origin, self.cfg.llm_provider, self.cfg.llm_model, scope, ()))
+        if policy.status == "invalid":
+            return False
+        return self._approve is not None
+
     def _authorize(self, messages: list[dict], scope: InputScope | None) -> list[dict]:
         if self.cfg.llm_is_local:
             return messages
+        required_fields = REWRITE_FIELDS if (scope is not None and scope.purpose == "qa_rewrite") else BASE_FIELDS
         if (scope is not None and self._approve and scope.grades
                 and GRADES.issuperset(scope.grades)
-                and BASE_FIELDS <= scope.fields):
+                and required_fields <= scope.fields):
             try:
                 payload = tuple((message["role"], message["content"]) for message in messages)
                 if (all(set(message) == {"role", "content"} for message in messages)
@@ -69,11 +97,32 @@ class LLMClient:
                 raise LLMFailed("LLM_UNAVAILABLE", "egress_approval_error") from None
         raise LLMFailed("LLM_UNAVAILABLE", "egress_not_approved")
 
-    async def _parse(self, messages: list[dict], schema: type[T], meta: dict[str, object] | None = None):
+    def _effective_options(self, *, max_tokens: int | None = None, disable_thinking: bool = False) -> dict[str, object]:
+        opts = dict(self._options)
+        provider = self.cfg.llm_provider
+        if max_tokens is not None:
+            if provider == "openai":
+                opts.pop("max_tokens", None)
+                opts["max_completion_tokens"] = max_tokens
+            else:
+                opts["max_tokens"] = max_tokens
+        if disable_thinking:
+            if provider == "anthropic":
+                if "thinking" in opts:
+                    opts["thinking"] = {"type": "disabled"}
+            else:
+                opts.pop("reasoning_effort", None)
+        return opts
+
+    async def _parse(self, messages: list[dict], schema: type[T], meta: dict[str, object] | None = None, *,
+                     timeout_s: float | None = None, max_tokens: int | None = None, disable_thinking: bool = False):
+        opts = self._effective_options(max_tokens=max_tokens, disable_thinking=disable_thinking)
+        if timeout_s is not None:
+            opts["timeout"] = timeout_s
         if self.cfg.llm_provider == "anthropic":
             system, turns = anthropic_messages(messages)
             response = await self._client.messages.parse(
-                model=self.cfg.llm_model, system=system, messages=turns, output_format=schema, **self._options)
+                model=self.cfg.llm_model, system=system, messages=turns, output_format=schema, **opts)
             tokens_in = getattr(response.usage, "input_tokens", None)
             tokens_out = getattr(response.usage, "output_tokens", None)
             block_types = [getattr(b, "type", None) for b in (getattr(response, "content", None) or ())]
@@ -83,7 +132,7 @@ class LLMClient:
                 raise LLMFailed("LLM_UNAVAILABLE", "response_not_completed")
             return response.parsed_output, tokens_in, tokens_out, block_types
         response = await self._client.chat.completions.parse(
-            model=self.cfg.llm_model, messages=messages, response_format=schema, **self._options)
+            model=self.cfg.llm_model, messages=messages, response_format=schema, **opts)
         tokens_in = getattr(response.usage, "prompt_tokens", None)
         tokens_out = getattr(response.usage, "completion_tokens", None)
         if meta is not None:
@@ -94,7 +143,8 @@ class LLMClient:
         return choice.message.parsed, tokens_in, tokens_out, None
 
     async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None,
-                    transmission: Transmission | None = None) -> T:
+                    transmission: Transmission | None = None, timeout_s: float | None = None,
+                    max_tokens: int | None = None, disable_thinking: bool = False) -> T:
         messages = self._authorize(messages, scope)
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
@@ -103,10 +153,14 @@ class LLMClient:
             raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
         attempt = transmission if transmission is not None else Transmission()
         meta: dict[str, object] = {"in_tokens": None, "out_tokens": None, "block_types": None}
+        effective_timeout = self.cfg.llm_timeout_s if timeout_s is None else timeout_s
         try:
             with observe_transmission(attempt):
-                async with asyncio.timeout(self.cfg.llm_timeout_s):
-                    parsed, _, _, _ = await self._parse(messages, schema, meta)
+                async with asyncio.timeout(effective_timeout):
+                    parsed, _, _, _ = await self._parse(
+                        messages, schema, meta,
+                        timeout_s=timeout_s, max_tokens=max_tokens, disable_thinking=disable_thinking,
+                    )
         except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
             raise LLMFailed("LLM_TIMEOUT", type(exc).__name__) from None
         except (openai.APIStatusError, anthropic.APIStatusError) as exc:

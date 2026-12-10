@@ -175,7 +175,10 @@ class KnowledgeEngine:
         )
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
+        # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
         vec = asyncio.ensure_future(self._embed(q.text))
+        law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
+        law_vec = vec if (not q.with_laws or q.law_text is None) else asyncio.ensure_future(self._embed(q.law_text))
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
@@ -187,14 +190,16 @@ class KnowledgeEngine:
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
                     self._vector(vec, flt, cfg.vector_top_k),
-                    self._laws(orig_query, vec, today) if q.with_laws else asyncio.sleep(0, []),
+                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
                     self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
-                    self._laws(orig_query, vec, today) if q.with_laws else asyncio.sleep(0, []))
+                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
+            if law_vec is not vec:
+                law_vec.cancel()
         status = Status() if vector_hits is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
         vector_hits = vector_hits or []
 

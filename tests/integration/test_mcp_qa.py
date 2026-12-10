@@ -332,3 +332,75 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                 await owner.execute("DELETE FROM document WHERE doc_id = 'T-FIN-A'")
 
     asyncio.run(run())
+
+
+def test_sdk_qa_multiturn_history_matches_rest_and_blocks_assistant_in_external_rewrite(test_dsn, app_settings, monkeypatch):
+    """MCP qa_answer_v1 과 REST 의 멀티턴 history[] 동치 · 외부 Rewrite user 턴 한정 · 스키마 검증."""
+    monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
+    monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
+    monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
+    monkeypatch.setattr(service, "today_kst", lambda: date(2026, 12, 6))
+    rewrite_payloads, answer_payloads = [], []
+
+    async def provider(request):
+        payload = json.loads(request.content)
+        prompt = payload["messages"][1]["content"]
+        if "<EVIDENCE>" not in prompt:
+            rewrite_payloads.append(prompt)
+            body = {"standalone_query": "출장비 정산 기준을 알려 주세요", "is_followup": True}
+        else:
+            answer_payloads.append(prompt)
+            ids = SENT_CHUNK.findall(prompt)
+            assert ids
+            body = {"status": "answered", "answer": [{"text": "멀티턴 합성 근거 답변입니다.", "citations": [ids[0]]}]}
+        return httpx.Response(200, json={
+            "id": "mock", "object": "chat.completion", "created": 0, "model": "synthetic-qa",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(body)}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(main, "LLMClient", lambda cfg, *, approve: LLMClient(
+        cfg, approve=approve, transport=httpx.MockTransport(provider)))
+
+    async def run():
+        parsed = urlsplit(test_dsn)
+        monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@127.0.0.1:{parsed.port}").geturl())
+        async with asyncpg.create_pool(test_dsn) as owner:
+            await grant_reads(owner)
+            await owner.execute("""
+                INSERT INTO user_account(user_id,login_id,name,dept_code,status,role)
+                VALUES($1,$2,'synthetic','FIN','active','employee') ON CONFLICT (user_id) DO NOTHING
+            """, FIN, ISOLATED_LOGIN["mcp_qa_fin"])
+            app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=authenticate, llm_approval=lambda _: True)
+            async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, _), (
+                httpx.AsyncClient(base_url=base_url, trust_env=False)
+            ) as rest:
+                set_identity(mcp_http, "fin")
+                listed = await client.list_tools()
+                qa_tool = listed.tools[1]
+                assert "history" in qa_tool.input_schema["properties"]
+
+                req_body = {
+                    "question": "그럼 기준은?",
+                    "history": [
+                        {"role": "user", "content": "출장비 정산 알려줘"},
+                        {"role": "assistant", "content": "SECRET_ASSISTANT_GRADE_A_MARKER"},
+                    ],
+                }
+                remote = success(await client.call_tool(QA_TOOL, req_body))
+                local = await rest.post(QA, json=req_body, headers=auth_headers("fin"))
+                assert local.status_code == 200 and remote["result"] == "answered"
+                assert no_trace(remote) == no_trace(local.json())
+                assert {d["doc_id"] for d in remote["evidence"]} <= {"T-FIN", "T-ALL", "T-PUB", "T-LGL"}
+                # 외부(비-루프백) Rewrite 에는 assistant 턴이 절대 포함되지 않음(P1-2)
+                assert len(rewrite_payloads) == 2
+                assert all("SECRET_ASSISTANT_GRADE_A_MARKER" not in p for p in rewrite_payloads)
+                assert all("출장비 정산 알려줘" in p for p in rewrite_payloads)
+                assert len(answer_payloads) == 2 and all("<CONVERSATION_HISTORY>" in p for p in answer_payloads)
+
+                # 잘못된 history 는 MCP VALIDATION_FAILED
+                error(await client.call_tool(QA_TOOL, {
+                    "question": "그럼 기준은?",
+                    "history": [{"role": "system", "content": "금지"}],
+                }), "VALIDATION_FAILED")
+
+    asyncio.run(run())

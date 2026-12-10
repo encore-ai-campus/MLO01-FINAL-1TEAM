@@ -222,3 +222,30 @@ def test_policy_does_not_combine_partial_approvals(tmp_path):
     file.write_text(json.dumps(obj))
     split = dataclasses.replace(SCOPE, grades=("D", "C"), fields=SCOPE.fields | {"conflicts"})
     assert not load_transfer_policy(str(file)).allows(dataclasses.replace(approved, scope=split))
+
+
+def test_transfer_policy_accepts_qa_rewrite_and_history_while_keeping_legacy_compat(tmp_path):
+    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS, Transfer, load_transfer_policy
+
+    legacy = write_policy(tmp_path / "legacy.json", "openai", "https://api.openai.com", "qa")
+    legacy_policy = load_transfer_policy(str(legacy))
+    rewrite_scope = InputScope("qa_rewrite", "t-rw", "it_service", ("B",), REWRITE_FIELDS)
+    assert not legacy_policy.allows(Transfer(("https", "api.openai.com", 443), "openai", "gpt-5", rewrite_scope, ()))
+
+    multiturn = tmp_path / "mt.json"
+    multiturn.write_text(json.dumps({"rules": [
+        {
+            "provider": "openai",
+            "origin": "https://api.openai.com",
+            "purposes": ["qa", "qa_rewrite"],
+            "packs": ["it_service"],
+            "grades": ["B", "C", "D"],
+            "fields": ["question", "evidence", "titles", "departments", "history"],
+        },
+    ]}), encoding="utf-8")
+    mt_policy = load_transfer_policy(str(multiturn))
+    assert mt_policy.status == "loaded"
+    assert mt_policy.allows(Transfer(("https", "api.openai.com", 443), "openai", "gpt-5", rewrite_scope, ()))
+    qa_hist_scope = InputScope("qa", "t-qa", "it_service", ("D",),
+                               frozenset({"question", "evidence", "titles", "departments", "history"}))
+    assert mt_policy.allows(Transfer(("https", "api.openai.com", 443), "openai", "gpt-5", qa_hist_scope, ()))
