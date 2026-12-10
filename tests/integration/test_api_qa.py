@@ -4,6 +4,8 @@ import json
 import socket
 
 import pytest
+from integration_common import CURRENT_LAWS
+from fakes import FakeLLM
 from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import ALL_EMP
@@ -74,7 +76,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
 def test_insufficient_evidence_with_ojt_questions(api):
     async def run(client, conn):
         body = (await ask(client, "fin@company.com", question="회사 근처 점심 맛집 추천해 줘")).json()
-        ojt = json.loads(await conn.fetchval("SELECT ojt_questions::text FROM departments WHERE dept_code = 'FIN'"))
+        ojt = json.loads(await conn.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'FIN'"))
         assert body["result"] == "insufficient_evidence" and body["message"] == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
         assert body["suggested_questions"] == ojt and ojt  # 요청자 주 부서(FIN)의 OJT 추천 질문
         assert body["status"]["is_fallback"] is False
@@ -83,15 +85,15 @@ def test_insufficient_evidence_with_ojt_questions(api):
 
 def test_doc_ids_narrow_to_visible_selected_docs(api):
     async def run(client, conn):
-        uid = await conn.fetchval("SELECT user_id FROM users WHERE email = 'fin@company.com'")
-        before = await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'")
+        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = 'fin@company.com'")
+        before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
         body = (await ask(client, "fin@company.com", doc_ids=["T-HR", "T-FIN", "없는-문서", "T-LGL-ECO", "T-LGL-OLD", "T-LGL-BAD",
                                                               "T-ECO", "T-BADPTR", "T-BENCH"])).json()
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 T-HR 만 감사 로그 ACL_DENIED 한 줄. 없는 ID·다른 팩(T-LGL-ECO 는 부서로도 못 봄)·
         # 현행 포인터 없음(T-LGL-OLD)·포인터가 폐기 버전(T-LGL-BAD)·벤치마크는 남기지 않음(거짓 기록). 응답에는 알리지 않음
-        rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_logs"
-                                " WHERE action = 'ACL_DENIED' ORDER BY created_at")
+        rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_log"
+                                " WHERE action = 'acl_denied' ORDER BY created_at")
         assert len(rows) == before + 1 and rows[-1]["actor_user_id"] == uid and rows[-1]["target_user_id"] is None
         detail = json.loads(rows[-1]["d"])
         assert detail["doc_id"] == "T-HR" and detail["trace_id"] == body["trace_id"] and rows[-1]["ip_address"] == "127.0.0.1"
@@ -153,19 +155,52 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
     """벤치마크 팩 문서는 기본 검색·답변 범위 밖(활성 팩이 아님)이라 부서로 못 봐도 ACL_DENIED 를 남기지 않음(거짓 기록).
     준비 데이터에는 부서로 제한된 벤치마크 문서가 없어 시험이 직접 넣고 지움."""
     async def run(client, conn):
-        await conn.execute("INSERT INTO documents (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts)"
-                           " VALUES ('T-BENCH-HR', '벤치마크 인사', 'benchmark_reference', 2, 'benchmark', 'HR', '{HR}')")
+        await conn.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+                           " VALUES ('T-BENCH-HR', '벤치마크 인사', 'benchmark_reference', 2, 'benchmark', 'HR', '{HR}', 'B')")
         try:
-            vid = await conn.fetchval("INSERT INTO document_versions (doc_id, version_tag, raw_markdown, content_hash, version_status)"
+            vid = await conn.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
                                       " VALUES ('T-BENCH-HR', 'v1.0', '-', $1, 'active') RETURNING version_id", "0" * 64)
-            await conn.execute("UPDATE documents SET current_version_id = $1 WHERE doc_id = 'T-BENCH-HR'", vid)
-            before = await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'")
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-BENCH-HR'", vid)
+            before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
             await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-BENCH-HR"])
-            assert await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'") == before
+            assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
             await ask(client, "fin@company.com", doc_ids=["T-FIN", "T-HR"])  # 같은 요청에 현행 활성 팩 문서가 있으면 그것만 남음
-            assert await conn.fetchval("SELECT count(*) FROM auth_audit_logs WHERE action = 'ACL_DENIED'") == before + 1
+            assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before + 1
         finally:
-            await conn.execute("UPDATE documents SET current_version_id = NULL WHERE doc_id = 'T-BENCH-HR'")
-            await conn.execute("DELETE FROM document_versions WHERE doc_id = 'T-BENCH-HR'")
-            await conn.execute("DELETE FROM documents WHERE doc_id = 'T-BENCH-HR'")
+            await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-BENCH-HR'")
+            await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-BENCH-HR'")
+            await conn.execute("DELETE FROM document WHERE doc_id = 'T-BENCH-HR'")
+    api(run)
+
+
+@pytest.mark.parametrize("law_tables", [True, False])
+@pytest.mark.parametrize("insufficient, llm, outcome", [
+    (False, None, "answered"), (True, None, "insufficient_evidence"),
+    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
+    """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
+
+    async def run(client, conn):
+        if not law_tables:
+            await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
+        try:
+            r = await ask(client, "fin@company.com")
+        finally:
+            if not law_tables:
+                await conn.execute("ALTER TABLE law_chunk_off RENAME TO law_chunk")
+        body = r.json()
+        assert r.status_code == 200 and body["result"] == outcome
+        laws = {(x["doc_code"], x["law_version"]) for x in body["related_laws"]}
+        assert (1 <= len(body["related_laws"]) <= 3 and laws <= CURRENT_LAWS) if law_tables else body["related_laws"] == []  # 노출 하한(18차 2절 2)을 넘는 법령만
+        rest = json.dumps({k: v for k, v in body.items() if k != "related_laws"}, ensure_ascii=False)
+        assert "LAW-T" not in rest and "시험법" not in rest
+    api(run, llm=llm)
+
+
+def test_related_laws_also_when_documents_are_picked(api):
+    async def run(client, conn):
+        body = (await ask(client, "fin@company.com", doc_ids=["T-FIN"])).json()
+        assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
+        assert 1 <= len(body["related_laws"]) <= 3 and {(x["doc_code"], x["law_version"]) for x in body["related_laws"]} <= CURRENT_LAWS
     api(run)

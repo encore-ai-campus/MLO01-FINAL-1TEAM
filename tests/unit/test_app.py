@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from datetime import UTC, datetime
 import asyncpg
 import pytest
 from asgi_client import post, request
+from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fastapi import Request
 from test_rules import rules_file
 
@@ -40,6 +42,15 @@ def get_context(app, headers: dict) -> AuthContext:
 def user(status="ACTIVE", role="EMPLOYEE", principal="user") -> AuthContext:
     return AuthContext(principal_type=principal, user_id=uuid.UUID(int=1) if principal == "user" else None, status=status if principal == "user" else None,
                        dept_code="FIN", role=role if principal == "user" else None, active_pack="it_service", snapshot_at=NOW)
+
+
+def test_health_checks_http_liveness_without_database_or_runtime_details(app):
+    response = request(app, "GET", "/health")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"status": "ok"}
+    assert response.headers["cache-control"] == "no-store"
+    assert "/health" not in app.openapi()["paths"]
 
 
 # --- 기본 요청자와 require_active(인증 경계 2절) ------------------------------------------------------------------
@@ -109,7 +120,7 @@ def test_error_bodies(app, caplog):
     with caplog.at_level(logging.ERROR, logger="rag_api.main"):
         r = request(app, "GET", "/api/v1/search/boom")
     assert r.status_code == 500 and r.json()["error"]["code"] == "INTERNAL_ERROR" and "민감한" not in r.text
-    assert any(r.json()["error"]["trace_id"] in rec.getMessage() and rec.exc_info for rec in caplog.records)
+    assert any(getattr(rec, "trace_id", None) == r.json()["error"]["trace_id"] and rec.exc_info for rec in caplog.records)
 
 
 def test_405_has_allow_header(app):
@@ -136,11 +147,11 @@ def test_db_unavailable_is_503(app, caplog, exc, status):
     @app.get("/api/v1/search/probe")
     async def probe(request: Request):
         await request.app.state.pool.fetchrow("SELECT 1")
-    with caplog.at_level(logging.ERROR, logger="rag_api.main"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.errors"):
         r = request(app, "GET", "/api/v1/search/probe")
     code = {503: "SERVICE_UNAVAILABLE", 500: "INTERNAL_ERROR"}[status]
     assert (r.status_code, r.json()["error"]["code"]) == (status, code) and "내부 내용" not in r.text
-    assert any(r.json()["error"]["trace_id"] in rec.getMessage() for rec in caplog.records)
+    assert any(getattr(rec, "trace_id", None) == r.json()["error"]["trace_id"] for rec in caplog.records)
 
 
 def test_unhandled_db_error_logs_only_class_sqlstate_constraint(app, caplog):
@@ -154,8 +165,8 @@ def test_unhandled_db_error_logs_only_class_sqlstate_constraint(app, caplog):
     with caplog.at_level(logging.DEBUG):
         r = request(app, "GET", "/api/v1/search/boom-db")
     assert (r.status_code, r.json()["error"]["code"]) == (500, "INTERNAL_ERROR") and "secret" not in r.text
-    assert [x.getMessage() for x in caplog.records if x.name == "rag_api.main"] == [
-        f"처리하지 못한 DB 오류 trace_id={r.json()['error']['trace_id']} UniqueViolationError sqlstate=23505 constraint=users_email_key"]
+    assert [(x.getMessage(), x.trace_id) for x in caplog.records if x.name == "rag_shared.errors"] == [
+        ("처리하지 못한 DB 오류 UniqueViolationError sqlstate=23505 constraint=users_email_key", r.json()["error"]["trace_id"])]
     assert "secret" not in caplog.text and "$2b$" not in caplog.text and all(x.exc_info is None for x in caplog.records)
 
 
@@ -201,12 +212,20 @@ def startup_runner(monkeypatch, create_app):
     async def no_depts(conn, pack):
         return {}, departments.QADepartments({}, {})
 
-    class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2)
+    class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2). warm_up_error 를 주면 미리 부르기가 그 예외를 냄
+        warm_up_error: Exception | None = None
+
         def __init__(self, cfg):
-            self.cfg, self.closed = cfg, False
+            self.cfg, self.closed, self.warmed = cfg, False, 0
+
+        async def warm_up(self):
+            self.warmed += 1
+            if FakeLLM.warm_up_error:
+                raise FakeLLM.warm_up_error
 
         async def close(self):
             self.closed = True
+    run_llm = FakeLLM
 
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
@@ -219,7 +238,7 @@ def startup_runner(monkeypatch, create_app):
     def run(**env):
         base = {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service",
                 "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
-                "EMBED_TIMEOUT_S": "0.5", "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
+                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
             monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
 
@@ -227,10 +246,12 @@ def startup_runner(monkeypatch, create_app):
             app = create_app()
             async with app.router.lifespan_context(app):
                 app.state.running_tasks = [t.get_coro().__name__ for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+                stopping = time.monotonic()
+            app.state.stop_s = time.monotonic() - stopping  # 시간 상한이 작업을 대신 취소해 주는 변형을 잡으려고 끝나는 데 걸린 시간을 잼
             app.state.leftover_tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             return app
-        return asyncio.run(go())
-    run.pool_calls = pool_calls
+        return asyncio.run(asyncio.wait_for(go(), 10))  # 종료 때 작업을 안 취소하는 변형이 멈추지 않고 TimeoutError 로 실패하게
+    run.pool_calls, run.llm = pool_calls, run_llm
     return run
 
 
@@ -246,6 +267,24 @@ def test_app_does_not_start_with_invalid_packs_or_llm_settings(startup, env, err
     with pytest.raises(error):
         startup(**env)
     assert startup.pool_calls == []  # DB 에 붙기 전에 멈춤: 가짜 풀을 한 번도 만들지 않음
+
+
+def test_app_does_not_start_without_the_tokenizer(startup, tmp_path):
+    """계약 3.4: 토크나이저가 없으면(경로 없음·빈 값·없는 파일) 900자 추정으로 대신하지 않고 DB 에 붙기 전에 멈춤."""
+    for value in (None, "", str(tmp_path / "없음.json")):
+        with pytest.raises(FileNotFoundError, match="EMBED_TOKENIZER_PATH"):
+            startup(EMBED_TOKENIZER_PATH=value)
+    assert startup.pool_calls == []
+
+
+def test_app_does_not_start_with_another_tokenizer_file(startup):
+    """계약 3.4: 파일이 있어도 SHA-256 이 기대값과 다르면(다른 모델·판) DB 에 붙기 전에 멈춤. 기본 기대값은 실제 KURE-v3 판이라 시험용 파일은 안 맞음."""
+    for sha in ("0" * 64, None):  # 틀린 값 / 설정하지 않음(기본값 = KURE-v3 revision 5b0494e8 의 해시)
+        with pytest.raises(ValueError, match="EMBED_TOKENIZER_SHA256") as e:
+            startup(EMBED_TOKENIZER_SHA256=sha)
+        assert tiny_tokenizer_path() not in str(e.value) and tiny_tokenizer_sha256()[:8] in str(e.value)  # 글에 경로는 없고 실제 해시 앞 8자
+    assert startup.pool_calls == []
+    startup()  # 맞는 해시는 시작
 
 
 def test_app_starts_with_defaults(startup):
@@ -271,13 +310,27 @@ def test_startup_reads_pool_and_rules_settings(startup, tmp_path):
 def test_llm_client_from_settings_closed_at_end(startup):
     app = startup()
     assert app.state.llm.cfg.llm_base_url == "http://unused.invalid/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
+    assert app.state.llm.warmed == 1  # 시작 때 한 번 미리 부름(4단계 검토 P2-2)
     assert startup(LLM_BASE_URL=None, LLM_MODEL=None).state.llm is None  # 주소가 비면 LLM 없이(qa 가 대체 응답)
 
 
-def test_lifespan_runs_and_stops_term_stats_refresh(startup):
+def test_app_starts_when_llm_warm_up_fails(startup, caplog):
+    startup.llm.warm_up_error = ConnectionError("LLM 서버 없음 비밀값")
+    try:
+        with caplog.at_level(logging.WARNING, logger="rag_api.main"):
+            app = startup()  # 미리 부르기가 실패해도 시작함
+    finally:
+        startup.llm.warm_up_error = None
+    assert app.state.engine is not None and app.state.llm.warmed == 1
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+        ("LLM 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글은 없음
+
+
+def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
     app = startup()
-    assert app.state.running_tasks == ["_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 하나
+    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 둘(검색 통계·사전 지문)
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
+    assert app.state.stop_s < 2  # 작업을 취소해 두면 바로 끝남(취소를 빼면 아래 시간 상한이 대신 취소할 때까지 걸림)
 
 
 def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
@@ -302,7 +355,9 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     monkeypatch.setattr(main.term_stats, "refresh", refresh)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         asyncio.run(asyncio.wait_for(go(), 2))
-    assert [r.getMessage() for r in caplog.records][:1] == ["검색 통계 갱신 실패, 다음 주기에 다시: OSError: DB 없음"]
+    first = caplog.records[0]
+    assert (first.getMessage(), first.event, first.code) == ("검색 통계 갱신 실패, 다음 주기에 다시: OSError", "term_stats.refresh_failed", "OSError")
+    assert "DB 없음" not in first.getMessage()  # 예외 글은 로그에 없음
 
 
 def test_active_pack():
@@ -339,7 +394,8 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
-    assert [r.getMessage() for r in caplog.records] == ["임베딩 미리 부르기 실패, 그대로 시작: ConnectionError: 임베딩 서버 없음"]
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+        ("임베딩 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
     assert timeouts == [1.5, 0.5]

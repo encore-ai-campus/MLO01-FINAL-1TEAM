@@ -18,6 +18,10 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 
 ※ 세부 기능과 기술 구성은 프로젝트 진행 상황에 따라 변경될 수 있습니다.
 
+## CI/CD 운영 문서
+
+[7대 서버 CI/CD 아키텍처와 운영 문서](docs/cicd/README.md)에서 서버별 배포, 승인, 장애 복구와 검증 이력을 확인합니다.
+
 ## GitHub 저장소 운영
 
 본 저장소는 프로젝트의 소스코드와 개발 이력을 관리하기 위해 사용합니다.
@@ -27,12 +31,13 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 | 브랜치 | 용도 |
 |---|---|
 | `main` | 최종 통합 및 안정화 |
+| `dev` | 개발 통합 및 검증 |
 | `feature/*` | 신규 기능 개발 |
 | `fix/*` | 버그 수정 |
 | `infra/*` | 인프라 및 배포 구성 |
 | `chore/*` | 설정 및 관리 작업 |
 
-모든 개발 작업은 원칙적으로 개별 작업 브랜치에서 진행하며, Pull Request(PR)를 통해 `main` 브랜치에 통합합니다.
+개별 작업 브랜치는 Pull Request로 `dev`에 통합합니다. 안정화 변경은 별도 Pull Request로 `main`에 반영합니다.
 
 ### 협업 규칙
 

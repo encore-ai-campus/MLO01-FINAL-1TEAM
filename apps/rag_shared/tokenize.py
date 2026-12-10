@@ -20,6 +20,7 @@ class ConceptTerm:
 
 # (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
 _state: tuple[Kiwi, str, re.Pattern | None] | None = None
+_loaded_key: tuple[frozenset[str], frozenset[str], str] | None = None  # `_state` 를 만든 용어 집합·사전 버전. 같으면 다시 만들지 않음
 
 
 def _normalize(text: str) -> str:
@@ -33,8 +34,10 @@ def _strip_symbols(token: str) -> str:
 
 
 def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
-    """사용자 사전(2.4)으로 새 Kiwi 를 다 만든 뒤 프로세스 전역 참조만 바꿉니다."""
-    global _state
+    """사용자 사전(2.4)으로 새 Kiwi 를 다 만든 뒤 프로세스 전역 참조만 바꿉니다.
+    넣을 용어 집합과 `dict_version` 이 지금 올라온 것과 같으면 아무것도 하지 않습니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
+    걸려 이벤트 루프가 멈추는데, 열람 값·설명·팩만 바뀐 수정은 용어가 그대로입니다."""
+    global _state, _loaded_key
     words: set[str] = set()
     spaced: set[str] = set()
     for c in concepts:
@@ -52,6 +55,9 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
                 bare = " ".join(filter(None, map(_strip_symbols, term.split())))
                 if " " in bare:  # 띄어 쓴 기호 용어는 기호 뺀 꼴도 접음(경계 계약 2.4, 7차 회신 2절 확정)
                     spaced.add(bare)
+    key = (frozenset(words), frozenset(spaced), dict_version)
+    if _state is not None and key == _loaded_key:
+        return
     kiwi = Kiwi()
     for w in sorted(words):
         kiwi.add_user_word(w, "NNP", 0.0)
@@ -59,6 +65,7 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     # 2.2의 4번: 긴 용어부터, 공백 여러 칸도 같은 것으로
     alts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(spaced, key=len, reverse=True)]
     _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None)
+    _loaded_key = key
 
 
 def current_dict_version() -> str:

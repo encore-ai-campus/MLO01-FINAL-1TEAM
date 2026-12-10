@@ -58,7 +58,8 @@ def test_request_body_and_parsed(client):
     c, requests = client(ok)
     assert call(c) == [Out(answerable=True)]
     body = json.loads(requests[0].content)
-    assert (body["model"], body["temperature"], body["max_tokens"], body["reasoning_effort"]) == ("m", 0.0, 600, "none")
+    assert (body["model"], body["temperature"], body["top_p"], body["max_tokens"], body["reasoning_effort"]) == (
+        "m", 0.0, 0.9, 1024, "none")  # QA 기준서 4절 권장 기본값
     assert body["response_format"]["type"] == "json_schema"  # 구조화 출력
     c, requests = client(ok, llm_reasoning_effort="")
     call(c)
@@ -167,3 +168,18 @@ def test_slot_saturated_then_released(client):
         return e.value.code, await first, await c.parse([], Out)
     assert asyncio.run(go()) == ("LLM_SATURATED", Out(answerable=True), Out(answerable=True))
     assert len(requests) == 2  # 슬롯 초과는 서버에 보내지 않음
+
+
+def test_warm_up_asks_the_model_for_one_token(client):
+    """시작 때 미리 부르기(4단계 검토 P2-2): 모델을 올리기만 하도록 낱말 하나, 구조화 출력 없이. 실패는 예외로 올려 main 이 로그만 남김."""
+    c, requests = client(ok)
+    asyncio.run(c.warm_up())
+    body = json.loads(requests[0].content)
+    assert (body["model"], body["max_tokens"], body["messages"]) == ("m", 1, [{"role": "user", "content": "준비"}])
+    assert "response_format" not in body
+
+    async def down(request):
+        raise httpx.ConnectError("없음")
+    c, _ = client(down)
+    with pytest.raises(Exception):
+        asyncio.run(c.warm_up())
