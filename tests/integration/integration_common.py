@@ -86,6 +86,15 @@ INCREMENTS = {
         " AND to_regclass('public.pack_eval_run') IS NOT NULL"
         " AND has_column_privilege('rag_app', 'public.department', 'ojt_questions_json', 'UPDATE')"
     ),
+    "20261210_01_document_workflow_review": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.document')"
+        " AND conname = 'chk_document_review_reason')"
+        " AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_intake')"
+        " AND attname = 'requires_review' AND NOT attisdropped)"
+        " AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.pipeline_job')"
+        " AND attname = 'reservation_requires_review' AND NOT attisdropped)"
+        " AND has_column_privilege('rag_pipeline', 'public.pipeline_job', 'reservation_requires_review', 'UPDATE')"
+    ),
 }
 
 
