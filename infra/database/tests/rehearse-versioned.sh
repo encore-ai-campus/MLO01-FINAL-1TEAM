@@ -171,6 +171,8 @@ SQL
             check_acl_rejection 'GRANT UPDATE (tsv) ON public.chunk TO rag_pipeline;' 'v2.2 schema or its privilege contract'
             ;;
         20261208_00_rag_v24.sql)
+            check_acl_rejection 'GRANT UPDATE (content) ON public.chunk TO rag_app;' 'chunk or law_chunk privileges'
+            check_acl_rejection 'GRANT UPDATE (tsv) ON public.chunk TO rag_pipeline WITH GRANT OPTION;' 'chunk or law_chunk privileges'
             check_acl_rejection 'GRANT UPDATE (content) ON public.chunk TO rag_pipeline;' 'chunk or law_chunk privileges'
             check_acl_rejection 'GRANT SELECT (content) ON public.chunk_history TO PUBLIC;' 'chunk_history grants'
             check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_purge_doc_chunks(varchar) TO rag_pipeline;' 'v2.2 schema or its privilege contract'

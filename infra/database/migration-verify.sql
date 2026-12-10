@@ -146,6 +146,8 @@ BEGIN
             LEFT JOIN pg_class c ON c.oid=to_regclass('public.' || target.name)
             WHERE c.relkind IS DISTINCT FROM 'r'
                OR has_table_privilege('rag_pipeline',c.oid,'UPDATE')
+               OR has_any_column_privilege('rag_app',c.oid,'UPDATE')
+               OR has_any_column_privilege('rag_pipeline',c.oid,'UPDATE WITH GRANT OPTION')
                OR NOT target.columns <@ ARRAY(SELECT a.attname::text FROM pg_attribute a
                                               WHERE a.attrelid=c.oid AND a.attnum > 0 AND NOT a.attisdropped)
                OR EXISTS (SELECT FROM pg_attribute a
