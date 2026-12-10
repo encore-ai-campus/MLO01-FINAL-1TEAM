@@ -254,7 +254,7 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
         {"text": "선택 밖 인용", "citations": ["Z::v1.0::c001"]},
     ]})
     response, sent = evaluate(retrieved, llm)
-    assert sent == selected == SENT_CHUNK.findall(llm.calls[0][1]["content"])
+    assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]
     assert [s.citations for s in response.answer] == [selected[:1]]
 
     response, sent = evaluate(retrieved, FakeLLM(error="LLM_TIMEOUT"))
