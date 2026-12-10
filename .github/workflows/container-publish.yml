@@ -1,0 +1,96 @@
+name: Publish WEB or PIPE container
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+         github.ref_protected && !github.event.created && !github.event.deleted && !github.event.forced) ||
+        (inputs.service == 'web' && github.event_name == 'workflow_dispatch' &&
+         (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    concurrency:
+      group: ghcr-${{ inputs.service }}-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Build and verify the image from this SHA
+        id: image
+        env:
+          SERVICE: ${{ inputs.service }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "$SERVICE" in
+            web)
+              dockerfile=infra/web/Dockerfile
+              name=upmutok-web
+              smoke='from ui.main import app; print(app.title)'
+              ;;
+            pipe)
+              dockerfile=infra/pipeline/Dockerfile
+              name=upmutok-pipe
+              smoke='from rag_pipeline.main import app; from rag_pipeline.worker import Worker; print(app.title, Worker.__name__)'
+              ;;
+            *) exit 2 ;;
+          esac
+          image="ghcr.io/encore-ai-campus/mlo01-final-1team/$name"
+          tag="$image:sha-$GITHUB_SHA"
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f "$dockerfile" -t "$tag" .
+          docker run --rm --network none "$tag" python -c "$smoke"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+      - name: Push the verified image to GHCR
+        id: push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$GITHUB_SHA" | tee "$RUNNER_TEMP/image-push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/image-push.log")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest the pushed digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Record the verified artifact
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          printf 'Commit: `%s`\n\nImage: `%s@%s`\n' "$GITHUB_SHA" "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf '{"source_sha":"%s","image":"%s","digest":"%s"}\n' "$GITHUB_SHA" "$IMAGE" "$DIGEST" > "$RUNNER_TEMP/image-publication.json"
+      - name: Store SHA and digest for the release publisher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.service }}-image-publication-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image-publication.json
+          if-no-files-found: error
