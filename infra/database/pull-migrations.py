@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from migrate_v21 import HISTORY, MIGRATIONS, VERIFY, apply, git_plan, pending, psql, run, verify_identity
 from release_policy import (
-    REVIEWED_SHA, ReviewedTeamdevRelease, ReviewedTeamdevV22Release, verify_release,
+    REVIEWED_SHA, ReviewedTeamdevV22Release, verify_release,
 )
 from deployment_status import safe_publish
 
@@ -139,12 +139,6 @@ def enabled_identity():
     if enabled.read_text() != "rag_v21_teamdev\n":
         raise SystemExit("Invalid development target in enable file")
     return enroll_file(ROOT / "target.json")
-
-
-def reviewed_teamdev_release(manifest, evidence, journal, receipts, observed_at):
-    """Entry point for an installed, independently approved signed release feed."""
-    release = ReviewedTeamdevRelease(manifest, evidence, journal, receipts, observed_at)
-    apply_reviewed_release(release)
 
 
 def reviewed_teamdev_v22_release(manifest, evidence, journal, receipts, observed_at):

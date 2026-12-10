@@ -196,7 +196,8 @@ class ReviewedReleaseTests(unittest.TestCase):
             patch.object(runner, "apply_batch", side_effect=lambda *args: events.append("commit")) as commit,
         ):
             def apply():
-                runner.apply("fixture", TEAM_DATABASE, self.temp / "state", self.changes, self.source,
+                runner.apply("fixture", TEAM_DATABASE, self.temp / "state",
+                             {"20261202_01": self.changes["20261202_01"]}, self.source,
                              service_checks="/fixture/service-checks", identity=identity, reviewed_release=gate)
 
             apply()
@@ -232,7 +233,7 @@ class ReviewedReleaseTests(unittest.TestCase):
         gate = self.gate()
         with (
             patch.object(pull, "enabled_identity", return_value={"database": TEAM_DATABASE}),
-            patch.object(pull, "ReviewedTeamdevRelease", return_value=gate),
+            patch.object(pull, "ReviewedTeamdevV22Release", return_value=gate),
             patch.object(pull, "fetch_dev", return_value=self.source),
             patch.object(pull, "protected_dev", return_value=True) as protected,
             patch.object(pull, "approved_merge", return_value=True) as approved,
@@ -242,7 +243,7 @@ class ReviewedReleaseTests(unittest.TestCase):
             patch.object(pull, "apply") as apply,
         ):
             args = (self.manifest, self.evidence, self.journal, {}, self.now)
-            pull.reviewed_teamdev_release(*args)
+            pull.reviewed_teamdev_v22_release(*args)
             apply.assert_called_once()
             for check, message in ((protected, "protected dev"), (approved, "independently reviewed"),
                                    (runs, "exact-SHA")):
@@ -250,7 +251,7 @@ class ReviewedReleaseTests(unittest.TestCase):
                 old = check.return_value
                 check.return_value = False
                 with self.assertRaisesRegex(RuntimeError, message):
-                    pull.reviewed_teamdev_release(*args)
+                    pull.reviewed_teamdev_v22_release(*args)
                 check.return_value = old
                 apply.assert_not_called()
 

@@ -43,6 +43,7 @@ jobs:
           git diff --name-only --no-renames "$BASE" "$HEAD" -- \
             .github/workflows/database-cd.yml \
             infra/database/revalidation/teamdev-v23.json \
+            infra/database/release_policy.py \
             infra/database/tests/check_release_revalidation.py > "$RUNNER_TEMP/db-revalidation-paths"
           if [[ -s "$RUNNER_TEMP/db-revalidation-paths" ]]; then
             echo 'requested=true' >> "$GITHUB_OUTPUT"

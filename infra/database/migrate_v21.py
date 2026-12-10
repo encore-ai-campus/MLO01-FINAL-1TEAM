@@ -356,6 +356,8 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
             print("No pending migrations")
             return
         if reviewed_release is not None:
+            if tuple(changes) != ("20261202_01",):
+                raise ValueError("Release held: reviewed execution accepts only the v2.2 increment")
             if service_checks is None or identity is None:
                 raise ValueError("Release held: enrolled target and reviewed service checks are required")
             reviewed_release.verify_plan(database, sha, changes)
