@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from rag_api.auth.login import COOKIE
 from rag_api.contracts.common import trace_id
-from rag_shared.auth_context import AuthContext, get_auth_context, unauthenticated
+from rag_shared.auth_context import AuthContext, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 
 router = APIRouter()
@@ -60,7 +60,7 @@ async def authenticated_context(request: Request):
         return await get_auth_context(request)
     return AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
                        role=account["role"].upper(), dept_code=account["dept_code"],
-                       extra_depts=account["extra_depts"], active_pack=request.app.state.active_pack,
+                       extra_depts=account["extra_depts"], active_pack=pinned_active_pack(request),
                        snapshot_at=datetime.now(UTC))
 
 

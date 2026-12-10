@@ -1,6 +1,7 @@
 """Entry points for attaching web authentication to the backend application."""
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import timedelta
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -8,8 +9,28 @@ import asyncpg
 from fastapi import FastAPI
 
 from rag_api.auth import account_operations, routes
-from rag_api.auth.login import LoginService
-from rag_shared.auth_context import get_auth_context
+from rag_api.auth.login import (
+    DEFAULT_IP_LIMIT,
+    DEFAULT_IP_WINDOW_S,
+    DEFAULT_LOCK_MAX_FAILURES,
+    DEFAULT_LOCK_WINDOW_S,
+    DEFAULT_SESSION_IDLE_S,
+    LoginService,
+)
+from rag_shared.auth_context import install_auth_resolver
+
+
+def _positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError
+    except ValueError:
+        raise RuntimeError(f"{name} must be a positive integer") from None
+    return value
 
 
 def install(app: FastAPI) -> None:
@@ -59,7 +80,12 @@ def install(app: FastAPI) -> None:
     app.state.login_origin = origin_value
     app.state.login_hmac_key = secret
     app.state.login_database_url = database_url
-    app.dependency_overrides[get_auth_context] = routes.authenticated_context
+    app.state.login_lock_window = timedelta(seconds=_positive_int("AUTH_LOCK_WINDOW_S", DEFAULT_LOCK_WINDOW_S))
+    app.state.login_lock_max_failures = _positive_int("AUTH_LOCK_MAX_FAILURES", DEFAULT_LOCK_MAX_FAILURES)
+    app.state.login_session_idle = timedelta(seconds=_positive_int("AUTH_SESSION_IDLE_S", DEFAULT_SESSION_IDLE_S))
+    app.state.login_ip_window = timedelta(seconds=_positive_int("AUTH_IP_WINDOW_S", DEFAULT_IP_WINDOW_S))
+    app.state.login_ip_limit = _positive_int("AUTH_IP_LIMIT", DEFAULT_IP_LIMIT)
+    install_auth_resolver(app, routes.authenticated_context)
     app.include_router(routes.router)
     if account_url:
         try:
@@ -86,7 +112,15 @@ async def lifespan(app: FastAPI):
         pool = await stack.enter_async_context(asyncpg.create_pool(
             database_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
         ))
-        app.state.login_service = LoginService(pool, app.state.login_hmac_key)
+        app.state.login_service = LoginService(
+            pool,
+            app.state.login_hmac_key,
+            lock_window=getattr(app.state, "login_lock_window", None),
+            lock_max_failures=getattr(app.state, "login_lock_max_failures", None),
+            session_idle=getattr(app.state, "login_session_idle", None),
+            ip_window=getattr(app.state, "login_ip_window", None),
+            ip_limit=getattr(app.state, "login_ip_limit", None),
+        )
         account_url = getattr(app.state, "account_database_url", None)
         if account_url:
             app.state.account_pool = await stack.enter_async_context(asyncpg.create_pool(

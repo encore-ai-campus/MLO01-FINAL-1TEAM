@@ -5,13 +5,17 @@ import asyncio
 
 import httpx
 
+import openapi_check
+
 
 def request(app, method: str, path: str, **kw) -> httpx.Response:
     async def go():
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
             return await c.request(method, path, **kw)
-    return asyncio.run(go())
+    res = asyncio.run(go())
+    openapi_check.check(app, res)  # 모든 응답이 그 경로의 OpenAPI 응답 문서와 맞는지(Swagger = 실제)
+    return res
 
 
 def post(app, path: str, body, headers=None) -> httpx.Response:
