@@ -10,6 +10,26 @@
   {%- endif -%}
 {%- endmacro %}
 
+{% macro answer_source_kind(doc_type) -%}
+  {{- {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(doc_type, "external") -}}
+{%- endmacro %}
+
+{% macro answer_fallback(result) -%}
+  {% if result.result == "fallback_excerpts" or result.status.is_fallback %}
+    <p class="source-banner" role="status">
+      {% if result.result == "fallback_excerpts" %}AI 답변을 제공하기 어려워 확인 가능한 원문 발췌를 보여드려요.
+      {% elif 'EMBEDDING_UNAVAILABLE' in result.status.reason_codes|default([]) %}의미 기반 검색을 사용할 수 없어 키워드로 찾은 근거를 사용했습니다.
+      {% else %}일부 기능에 제한이 있어 확인 가능한 근거를 기준으로 안내합니다.{% endif %}
+    </p>
+  {% endif %}
+{%- endmacro %}
+
+{% macro answer_header(result) -%}
+    {% if result.header and not result.evidence|selectattr('source_tier', 'equalto', 1)|list %}
+      <p class="source-banner" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01"/></svg>{{ result.header }}</p>
+    {% endif %}
+{%- endmacro %}
+
 {% macro document_link(source, chunk_id=None, label=None) -%}
   {% set href = request.url_for('ui-document', doc_id=source.doc_id) %}
   {% set version = source.doc_version|default(source.version_tag)|default(none) %}

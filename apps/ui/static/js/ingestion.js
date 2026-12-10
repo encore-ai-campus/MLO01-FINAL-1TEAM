@@ -5,7 +5,11 @@ const uploadButton = uploadForm.querySelector("button[type=submit]");
 const jobRefresh = document.querySelector("#refresh-upload");
 const jobBadge = document.querySelector("#ingestion-badge");
 const uploadDetail = document.querySelector("#ingestion-detail");
+const loginAgain = document.querySelector("#ingestion-login");
 const uploadPath = "/admin/v1/ingestion/uploads";
+const jobIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const accountId = uploadForm.dataset.accountId;
+const storageKey = jobIdPattern.test(accountId) ? `upmutok.ingestion:${accountId.toLowerCase()}` : null;
 const jobLabels = new Map([
   ["accepted", "접수 완료"], ["processing", "적재 중"],
   ["published", "게시 완료"], ["pending_review", "검토 대기"],
@@ -13,6 +17,30 @@ const jobLabels = new Map([
 ]);
 const terminalStatuses = new Set(["published", "pending_review", "rejected", "skipped", "failed"]);
 let currentJob;
+
+function saveJobId(id) {
+  if (!storageKey) return;
+  try {
+    if (id) sessionStorage.setItem(storageKey, id);
+    else sessionStorage.removeItem(storageKey);
+  } catch {
+    // Tracking still works on this page if storage is unavailable.
+  }
+}
+
+function resumeJob() {
+  if (!storageKey) return;
+  let id;
+  try {
+    id = sessionStorage.getItem(storageKey);
+  } catch {
+    return;
+  }
+  if (!jobIdPattern.test(id)) return;
+  currentJob = {id, path: `${uploadPath}/${id}`};
+  uploadButton.disabled = true;
+  startPolling(currentJob);
+}
 
 function showJobStatus(job, data) {
   if (data?.job_id !== job.id || !jobLabels.has(data.status)) return false;
@@ -40,11 +68,12 @@ function stopTracking(job) {
   job.controller = null;
 }
 
-function endJob(job) {
+function endJob(job, {sessionExpired = false} = {}) {
   stopTracking(job);
+  if (!sessionExpired) saveJobId(null);
   currentJob = null;
   jobRefresh.hidden = true;
-  uploadButton.disabled = false;
+  uploadButton.disabled = sessionExpired;
 }
 
 function pauseTracking(job, message) {
@@ -70,8 +99,12 @@ function startPolling(job) {
       });
       if (currentJob !== job || controller.signal.aborted) return;
       if ([401, 403, 404].includes(response.status)) {
-        endJob(job);
-        uploadDetail.textContent = response.status === 401 ? "다시 로그인한 뒤 확인해 주세요."
+        const sessionExpired = response.status === 401;
+        endJob(job, {sessionExpired});
+        jobBadge.hidden = true;
+        jobBadge.textContent = "";
+        loginAgain.hidden = !sessionExpired;
+        uploadDetail.textContent = sessionExpired ? "다시 로그인한 뒤 같은 작업을 확인할 수 있습니다."
           : "이 작업을 조회할 수 없습니다.";
         return;
       }
@@ -129,7 +162,13 @@ jobRefresh.addEventListener("click", () => {
   startPolling(currentJob);
 });
 window.addEventListener("pagehide", () => {
-  if (currentJob) pauseTracking(currentJob, "상태 다시 확인을 눌러 작업을 이어서 확인할 수 있습니다.");
+  if (currentJob) stopTracking(currentJob);
+  jobBadge.hidden = true;
+  jobBadge.textContent = "";
+  uploadDetail.textContent = "";
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) location.reload();
 });
 
 uploadForm.addEventListener("submit", async event => {
@@ -155,7 +194,7 @@ uploadForm.addEventListener("submit", async event => {
         : "문서 접수를 완료하지 못했습니다.");
       return;
     }
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.job_id || "")) {
+    if (typeof data.job_id !== "string" || !jobIdPattern.test(data.job_id)) {
       uploadDetail.textContent = "접수 응답에서 작업 번호를 확인할 수 없습니다.";
       return;
     }
@@ -164,6 +203,7 @@ uploadForm.addEventListener("submit", async event => {
       docId: data.doc_id, warnings: data.warnings?.length || 0,
     };
     currentJob = job;
+    saveJobId(job.id);
     uploadForm.reset();
     setDocumentField();
     if (!showJobStatus(job, data)) {
@@ -177,3 +217,5 @@ uploadForm.addEventListener("submit", async event => {
     if (!currentJob) uploadButton.disabled = false;
   }
 });
+
+resumeJob();

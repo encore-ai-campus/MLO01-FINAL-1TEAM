@@ -29,7 +29,9 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     if active and ctx.role == "NEW_HIRE" and ctx.dept_code:
         qa_departments = getattr(request.app.state, "qa_departments", None)
         configured = qa_departments.ojt_questions.get(ctx.dept_code, []) if qa_departments else []
-        questions = [question for question in configured if isinstance(question, str) and 0 < len(question.strip()) <= 500][:3]
+        if isinstance(configured, list):
+            questions = [question for question in configured
+                         if isinstance(question, str) and 0 < len(question.strip()) <= 500][:3]
     return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
             "authenticated": active, "role": ctx.role if active else None, "ojt_questions": questions}
 

@@ -27,7 +27,7 @@
   {% if ingestion_enabled %}
     <section class="card stack" id="document-ingestion" aria-labelledby="upload-heading">
       <h2 id="upload-heading">문서 적재</h2>
-      <form class="form" id="ingestion-upload" method="post" enctype="multipart/form-data">
+      <form class="form" id="ingestion-upload" data-account-id="{{ account.user_id|default('') }}" method="post" enctype="multipart/form-data">
         <label>업로드 유형
           <select name="mode"><option value="new">새 문서</option><option value="new_version">새 버전</option></select>
         </label>
@@ -43,6 +43,7 @@
       <div role="status" aria-live="polite">
         <span class="badge" id="ingestion-badge" hidden></span>
         <p id="ingestion-detail"></p>
+        <a id="ingestion-login" href="{{ request.url_for('ui-login').path }}" hidden>다시 로그인</a>
       </div>
     </section>
   {% endif %}
@@ -50,5 +51,5 @@
 </div>
 {% endblock %}
 {% block page_scripts %}
-{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js').include_query_params(v='2') }}"></script>{% endif %}
+{% if ingestion_enabled %}<script defer src="{{ request.url_for('ui-static', path='js/ingestion.js').include_query_params(v='3') }}"></script>{% endif %}
 {% endblock %}

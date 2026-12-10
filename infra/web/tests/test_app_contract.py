@@ -66,6 +66,13 @@ class AppContractTests(TestCase):
             response = client.get("/api/v1/ui/context", headers={"x-fixture-user": username})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["ojt_questions"], questions)
+        for value in (None, 42, "문자열", {"question": "객체"}, [None, 9, "", " ", "질문 A", "질문 B", "질문 C", "제외"]):
+            with self.subTest(value=value):
+                api.state.qa_departments = QADepartments({}, {"HR": value})
+                response = client.get("/api/v1/ui/context", headers={"x-fixture-user": "new"})
+                self.assertEqual(response.status_code, 200)
+                expected = ["질문 A", "질문 B", "질문 C"] if isinstance(value, list) else []
+                self.assertEqual(response.json()["ojt_questions"], expected)
 
     def test_expired_session_keeps_public_acl_and_requires_auth_for_qa(self):
         origin = "https://upmutok.test"
