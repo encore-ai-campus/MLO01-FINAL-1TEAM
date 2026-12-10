@@ -7,8 +7,8 @@ from types import SimpleNamespace as NS
 import pytest
 import yaml
 import eval_retrieval
-from eval_qa import REPO, ask, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import CachedEmbedder, load_meta, visible
+from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
+from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
@@ -263,3 +263,157 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     uncalled = FakeLLM()
     response, sent = evaluate(result([chunk("R")], cosine=0.1), uncalled)
     assert response.result == "insufficient_evidence" and sent == [] and not uncalled.calls
+
+
+def test_load_meta_supports_v2_files_and_ndcg_at_5(tmp_path):
+    """P1-4 · P3-3: documents_v2.yaml + document_versions_v2.yaml 정규화 및 이진 NDCG@5 계산."""
+    docs_v2 = [
+        {"doc_id": "D1", "title": "현행 문서", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-1", "is_discoverable": False},
+        {"doc_id": "D1", "title": "구버전 문서", "allowed_depts": ["HR"], "knowledge_pack": "it_service",
+         "security_level": "B", "current_version_id": "", "is_discoverable": False},
+        {"doc_id": "D2", "title": "중복 제목", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base",
+         "security_level": "D", "current_version_id": "v-2", "is_discoverable": False},
+        {"doc_id": "D3", "title": "중복 제목", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base",
+         "security_level": "D", "current_version_id": "v-3", "is_discoverable": False},
+    ]
+    vers_v2 = [
+        {"version_id": "v-0", "doc_id": "D1", "doc_version": "v0.9", "version_status": "archived"},
+        {"version_id": "v-1", "doc_id": "D1", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-2", "doc_id": "D2", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-3", "doc_id": "D3", "doc_version": "v2.0", "version_status": "active"},
+    ]
+    (tmp_path / "documents_v2.yaml").write_text(yaml.safe_dump(docs_v2, allow_unicode=True), encoding="utf-8")
+    (tmp_path / "document_versions_v2.yaml").write_text(yaml.safe_dump(vers_v2, allow_unicode=True), encoding="utf-8")
+
+    meta = load_meta(tmp_path)
+    assert set(meta) == {"D1", "D2", "D3"}
+    assert (meta["D1"]["version_tag"], meta["D1"]["version_status"], meta["D1"]["allowed_depts"]) == ("v1.0", "published", ["ALL_EMP"])
+    assert (meta["D3"]["version_tag"], meta["D3"]["version_status"]) == ("v2.0", "published")
+
+    # 이진 NDCG@5: 완벽한 순위 1.0, 2위 단독 적중 1/log2(3), 미적중 0.0, 기대 0건 0.0
+    import math
+    assert ndcg_at_5(["D1"], ["D1", "D2"]) == pytest.approx(1.0)
+    assert ndcg_at_5(["D1"], ["D2", "D1"]) == pytest.approx(1.0 / math.log2(3))
+    assert ndcg_at_5(["D1", "D2"], ["D1", "D3", "D2"]) == pytest.approx(
+        (1.0 / math.log2(2) + 1.0 / math.log2(4)) / (1.0 / math.log2(2) + 1.0 / math.log2(3))
+    )
+    assert ndcg_at_5(["D1"], ["D2", "D3"]) == 0.0
+    assert ndcg_at_5([], ["D1"]) == 0.0
+
+
+def test_duplicate_titles_and_graph_ref_alignment():
+    """P1-4 · P1-5: 중복 제목 전체 매칭 및 절차 문항 graph_insufficient 대조."""
+    res = NS(chunks=[chunk("P", 1)])
+    r = answered("P::v1::c1")
+    r.notices = [NS(kind="discoverable", title="같은 제목")]
+    out = inspect(r, res, None, 5, lambda d: True, {"P": "v1", "A": "v1", "B": "v1"},
+                  {"P": "정상", "A": "같은 제목", "B": "같은 제목"}, sent=["P::v1::c1"])
+    assert out["discoverable_docs"] == ["A", "B"] and out["unmatched_notice_titles"] == []
+
+    # 절차 문항은 graph_ref(False)와 대조, 일반 문항은 hybrid ref(True)와 대조
+    rows = [
+        row("Q-PROC", procedure=True, r3_insufficient=False),
+        row("Q-HYB", procedure=False, result="insufficient_evidence", llm=None, r3_insufficient=True),
+    ]
+    s = summarize(rows, {"Q-PROC": True, "Q-HYB": True}, graph_ref={"Q-PROC": False, "Q-HYB": True})
+    assert s["ok"] and s["must"]["r3_diff_from_stage1"] == []
+
+
+def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
+    """P2-2: --ragas-export 필드 구성(reference·security_levels) 및 중단 재개 유실 0건."""
+    import eval_qa
+    from contextlib import asynccontextmanager
+    from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk as qa_chunk, result as qa_result
+    from rag_api.knowledge_engine import term_stats
+
+    monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    docs_v2 = [
+        {"doc_id": "A", "title": "사규 A", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-a", "is_discoverable": False},
+        {"doc_id": "DUP1", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-d1", "is_discoverable": False},
+        {"doc_id": "DUP2", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-d2", "is_discoverable": False},
+    ]
+    vers_v2 = [
+        {"version_id": "v-a", "doc_id": "A", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-d1", "doc_id": "DUP1", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-d2", "doc_id": "DUP2", "doc_version": "v1.0", "version_status": "active"},
+    ]
+    (data_dir / "documents_v2.yaml").write_text(yaml.safe_dump(docs_v2, allow_unicode=True), encoding="utf-8")
+    (data_dir / "document_versions_v2.yaml").write_text(yaml.safe_dump(vers_v2, allow_unicode=True), encoding="utf-8")
+
+    golden = tmp_path / "golden.yaml"
+    golden.write_text(yaml.safe_dump({"cases": [{
+        "id": "Q1", "query": "정산 기한", "mode": "qa", "category": "department_qa",
+        "actor_dept": "FIN", "expected_doc_ids": ["A"], "expected_behavior": "answer_with_citation",
+        "expected_answer_points": ["포인트1", "포인트2"],
+    }]}, allow_unicode=True), encoding="utf-8")
+    ref = tmp_path / "ref.json"
+    ref.write_text(json.dumps({"questions": [{"id": "Q1", "insufficient": False, "graph_insufficient": False}]}), encoding="utf-8")
+
+    monkeypatch.setenv("RAG_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake@127.0.0.1:1/unit")
+    monkeypatch.setenv("LLM_PROVIDER", "compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:18000/v1")
+    monkeypatch.setenv("LLM_MODEL", "local-mock")
+
+    ev = qa_chunk("A", lexemes=("정산", "기한"))
+    import dataclasses
+    ev.doc = dataclasses.replace(ev.doc, security_level="C")
+
+    class _Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield None
+
+        async def close(self):
+            pass
+
+    async def fake_open_engine(cfg):
+        return _Pool(), FakeEngine(qa_result([ev]))
+
+    async def fake_load(_conn, _pack):
+        return DEPTS, QA_DEPTS
+
+    class _MockLLM:
+        def __init__(self, cfg, **kw):
+            pass
+
+        async def parse(self, messages, schema, *, scope=None, transmission=None):
+            if transmission is not None:
+                transmission.latency_s = 0.05
+            return schema.model_validate({"status": "answered", "answer": [{"text": "정산 기한은 5일입니다.", "citations": [ev.chunk_id]}]})
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(eval_qa, "open_engine", fake_open_engine)
+    monkeypatch.setattr(eval_qa.departments, "load", fake_load)
+    monkeypatch.setattr(eval_qa, "LLMClient", _MockLLM)
+
+    work, out, export = tmp_path / "work.jsonl", tmp_path / "out.json", tmp_path / "ragas.jsonl"
+    # 1차 실행: ragas_export 없이 work.jsonl 만 작성
+    assert asyncio.run(eval_qa.main(work, out, ref)) == 0
+    work_lines_before = work.read_text(encoding="utf-8").splitlines()
+    assert len(work_lines_before) == 2  # header + main:Q1
+
+    # 2차 재개: work.jsonl 에 이미 main:Q1 이 있어도 ragas.jsonl 에 없으면 유실 없이 기록하고 work.jsonl 은 중복 없음
+    assert asyncio.run(eval_qa.main(work, out, ref, ragas_export=export)) == 0
+    assert len(work.read_text(encoding="utf-8").splitlines()) == 2
+    exported = [json.loads(line) for line in export.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(exported) == 1
+    rec = exported[0]
+    assert (rec["key"], rec["id"], rec["result"]) == ("main:Q1", "Q1", "answered")
+    assert rec["reference"] == "포인트1\n포인트2"
+    assert rec["security_levels"] == ["C"] and rec["expected_security_levels"] == ["C"]
+    assert rec["answer_text"] == "정산 기한은 5일입니다." and len(rec["contexts"]) == 1
+    assert "정산 기한은 5일입니다." not in work.read_text(encoding="utf-8") + out.read_text(encoding="utf-8")
+
+    # 저장소 내부 export 경로는 거부
+    with pytest.raises(SystemExit, match="저장소 안"):
+        asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))

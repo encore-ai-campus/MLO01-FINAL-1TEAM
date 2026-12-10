@@ -17,7 +17,9 @@ EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 """
 import argparse
 import asyncio
+import contextvars
 import json
+import math
 import os
 import statistics
 import time
@@ -42,6 +44,7 @@ from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 21)
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def outside_repo(path: Path) -> Path:
@@ -64,6 +67,7 @@ class CachedEmbedder:
         self._current_id: str | None = None
         self._current_text: str | None = None
         self._fatal: BaseException | None = None
+        self._ctx_case: contextvars.ContextVar[list | None] = contextvars.ContextVar("cached_embedder_case", default=None)
         if self._readonly:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if data.get("model") != model:
@@ -88,25 +92,35 @@ class CachedEmbedder:
         self._current_id = case_id
         self._current_text = query_text
         self._fatal = None
+        self._ctx_case.set([case_id, query_text, None])
 
     def check_error(self) -> None:
         """엔진 `_embed` 가 삼킨 캐시 오류(예상 외 호출 등)를 `retrieve` 직후 즉시 중단으로 되살립니다."""
-        if self._fatal is not None:
-            raise SystemExit(str(self._fatal))
+        slot = self._ctx_case.get()
+        fatal = slot[2] if slot is not None else self._fatal
+        if fatal is not None:
+            raise SystemExit(str(fatal))
 
     def embed_query(self, text: str) -> list[float]:
-        if self._current_id is None or text != self._current_text:
-            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={self._current_id})")
+        slot = self._ctx_case.get()
+        current_id = slot[0] if slot is not None else self._current_id
+        current_text = slot[1] if slot is not None else self._current_text
+        if current_id is None or text != current_text:
+            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={current_id})")
             self._fatal = err
+            if slot is not None:
+                slot[2] = err
             raise err
-        if self._current_id in self._vectors:
-            return self._vectors[self._current_id]
+        if current_id in self._vectors:
+            return self._vectors[current_id]
         if self._readonly or self._live is None:
-            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {self._current_id}")
+            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {current_id}")
             self._fatal = err
+            if slot is not None:
+                slot[2] = err
             raise err
         vec = [float(x) for x in self._live.embed_query(text)]
-        self._vectors[self._current_id] = vec
+        self._vectors[current_id] = vec
         return vec
 
     def save(self) -> None:
@@ -135,17 +149,62 @@ def recall_rr(expected: list[str], docs: list[str]) -> tuple[float, float]:
     return len(e & set(docs[:5])) / len(e), (1 / first if first else 0.0)
 
 
+def ndcg_at_5(expected: list[str], docs: list[str]) -> float:
+    """이진 관련성(rel in {0, 1}) 기준 NDCG@5 = DCG@5 / IDCG@5. 기대 문서 0건이면 0.0."""
+    e = set(expected)
+    if not e:
+        return 0.0
+    dcg = sum(1.0 / math.log2(i + 1) for i, d in enumerate(docs[:5], 1) if d in e)
+    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, min(5, len(e)) + 1))
+    return dcg / idcg if idcg > 0 else 0.0
+
+
+def _top_chunk_coverages(chunks, tokens: list[str], stats: term_stats.TermStats, top_n: int) -> tuple[float | None, float | None]:
+    """상위 `top_n` 청크의 개별 최대 IDF 덮음(`single_max`)과 합집합 IDF 덮음(`union_cov`)."""
+    if not tokens:
+        return None, None
+    selected = list(chunks[:top_n])
+    if not selected:
+        return None, None
+    single = max((stats.coverage(tokens, c.lexemes) or 0.0 for c in selected), default=None)
+    union_lex = list({lx for c in selected for lx in c.lexemes})
+    union_cov = stats.coverage(tokens, union_lex)
+    return single, union_cov
+
+
 def mean(xs) -> float | None:
     xs = list(xs)
     return round(statistics.mean(xs), 3) if xs else None
 
 
 def load_meta(data: Path) -> dict[str, dict]:
-    """정제본 documents.yaml: 문서 ID → 현행(active) 판, 없으면 첫 판. eval_qa 도 씀."""
+    """정제본 문서 메타: `documents.yaml`(구 호환) 또는 `documents_v2.yaml` + `document_versions_v2.yaml`."""
+    legacy = data / "documents.yaml"
+    if legacy.exists():
+        meta = {}
+        for d in sorted(yaml.load(legacy.read_text(encoding="utf-8"), Loader=_YAML_LOADER),
+                        key=lambda d: d["version_status"] != "active"):
+            meta.setdefault(d["doc_id"], d)
+        return meta
+
+    docs_v2 = yaml.load((data / "documents_v2.yaml").read_text(encoding="utf-8"), Loader=_YAML_LOADER)
+    vers_v2 = yaml.load((data / "document_versions_v2.yaml").read_text(encoding="utf-8"), Loader=_YAML_LOADER)
+    by_vid = {v["version_id"]: v for v in vers_v2}
+    by_doc: dict[str, dict] = {}
+    for v in sorted(vers_v2, key=lambda item: item.get("version_status") != "active"):
+        by_doc.setdefault(v["doc_id"], v)
     meta = {}
-    for d in sorted(yaml.safe_load((data / "documents.yaml").read_text(encoding="utf-8")),
-                    key=lambda d: d["version_status"] != "active"):
-        meta.setdefault(d["doc_id"], d)
+    for d in sorted(docs_v2, key=lambda item: not bool(item.get("current_version_id"))):
+        cur_vid = d.get("current_version_id")
+        v = by_vid.get(cur_vid) if cur_vid else by_doc.get(d["doc_id"])
+        raw_status = v.get("version_status") if v else "published"
+        norm_status = "published" if raw_status == "active" else (raw_status or "published")
+        entry = {
+            **d,
+            "version_tag": v["doc_version"] if v else d.get("version_tag", ""),
+            "version_status": norm_status,
+        }
+        meta.setdefault(d["doc_id"], entry)
     return meta
 
 
@@ -178,7 +237,7 @@ def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config) -> dict:
 async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
                       today: date | None = None) -> tuple[asyncpg.Pool, KnowledgeEngine]:
     """개발 DB 풀, 온톨로지 사전·검색 통계 적재, 임베딩 예열, KnowledgeEngine. eval_qa 도 씀."""
-    pool = await asyncpg.create_pool(cfg.database_url)
+    pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size)
     need_warmup = embedder is None and warmup
     if embedder is None:
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
@@ -198,12 +257,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--snapshot", type=Path, default=None, help="결정적 비교 스냅샷 JSON 경로(저장소 밖)")
     parser.add_argument("--embed-cache", type=Path, default=None, help="문항 ID 기반 질의 임베딩 캐시 경로(저장소 밖)")
     parser.add_argument("--bench", type=int, default=0, help="임베딩 제외 retrieve 반복 측정 횟수(strategy 별)")
+    parser.add_argument("--bench-concurrency", type=int, default=1, help="--bench 동시 요청 수(기본 1)")
+    parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
     parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
     return parser.parse_args(argv)
 
 
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
-               bench: int = 0, today: date | None = None) -> None:
+               bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
+               today: date | None = None) -> None:
     cfg = Config.from_env()
     meta = load_meta(Path(os.environ["RAG_DATA_DIR"]))
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
@@ -254,7 +316,12 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                 row[key + "top_docs"] = docs[:10]
                 if case["expected_doc_ids"]:
                     row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
-                if strategy != "hybrid":
+                    row[key + "ndcg5"] = round(ndcg_at_5(case["expected_doc_ids"], docs), 6)
+                top5_single, top5_union = _top_chunk_coverages(res.chunks, tokens, stats, cfg.qa_evidence_chunks)
+                if strategy == "graph_hybrid":
+                    row["graph_top5_single_max"] = None if top5_single is None else round(top5_single, 3)
+                    row["graph_top5_union_coverage"] = None if top5_union is None else round(top5_union, 3)
+                    row["graph_insufficient"] = term_stats.insufficient(res, tokens, stats, cfg)
                     continue
                 coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
                 cosine = res.vector_top1_cosine
@@ -264,6 +331,8 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
                     non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
                     coverage=None if coverage is None else round(coverage, 3),
+                    top5_single_max=None if top5_single is None else round(top5_single, 3),
+                    top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
                     insufficient=term_stats.insufficient(res, tokens, stats, cfg))  # qa 와 같은 판정 함수
             if snapshot is not None:
@@ -298,19 +367,42 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
         if bench > 0:
             if cached is None:
                 raise SystemExit("--bench 는 임베딩 시간을 빼려고 --embed-cache 와 함께 써야 합니다")
+            if bench_concurrency < 1:
+                raise SystemExit("--bench-concurrency 는 1 이상이어야 합니다")
             bench_summary = {}
             for strategy in ("hybrid", "graph_hybrid"):
-                samples = []
-                for _ in range(bench):
-                    for case in cases:
-                        cached.set_case(case["id"], case["query"])
-                        t = time.perf_counter()
-                        await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), actor(case), today=today)
-                        cached.check_error()
-                        samples.append((time.perf_counter() - t) * 1000)
+                if bench_concurrency == 1:
+                    samples = []
+                    for _ in range(bench):
+                        for case in cases:
+                            cached.set_case(case["id"], case["query"])
+                            t = time.perf_counter()
+                            await engine.retrieve(
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                actor(case), today=today,
+                            )
+                            cached.check_error()
+                            samples.append((time.perf_counter() - t) * 1000)
+                else:
+                    sem = asyncio.Semaphore(bench_concurrency)
+
+                    async def _one(case):
+                        async with sem:
+                            cached.set_case(case["id"], case["query"])
+                            t = time.perf_counter()
+                            await engine.retrieve(
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                actor(case), today=today,
+                            )
+                            cached.check_error()
+                            return (time.perf_counter() - t) * 1000
+
+                    samples = list(await asyncio.gather(*(_one(c) for _ in range(bench) for c in cases)))
                 samples.sort()
                 bench_summary[strategy] = {
                     "runs": bench,
+                    "concurrency": bench_concurrency,
+                    "with_laws": bench_with_laws,
                     "samples": len(samples),
                     "p50_ms": round(samples[len(samples) // 2], 3),
                     "p95_ms": round(samples[min(len(samples) - 1, int(len(samples) * 0.95))], 3),
@@ -341,7 +433,9 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     summary = {
         "today": today.isoformat(),
         "evaluated": len(ev), "reachable": len(reach),
-        **{s: {name: {"recall5": mean(r[key + "recall5"] for r in rs), "mrr10": mean(r[key + "rr10"] for r in rs)}
+        **{s: {name: {"recall5": mean(r[key + "recall5"] for r in rs),
+                      "mrr10": mean(r[key + "rr10"] for r in rs),
+                      "ndcg5": mean(r[key + "ndcg5"] for r in rs)}
                for name, rs in (("all", ev), ("reachable", reach))}
            for s, key in (("hybrid", ""), ("graph_hybrid", "graph_"))},
         "recall5_by_category": {k: mean(v) for k, v in sorted(by_cat.items())},
@@ -377,5 +471,7 @@ if __name__ == "__main__":
         snapshot=args.snapshot,
         embed_cache=args.embed_cache,
         bench=args.bench,
+        bench_concurrency=args.bench_concurrency,
+        bench_with_laws=args.bench_with_laws,
         today=date.fromisoformat(args.today) if args.today else None,
     ))
