@@ -7,9 +7,10 @@ from datetime import date
 from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine.acl import (AccessFilter, access_filter, active_packs, hidden_predicate, usable_concepts)
+from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
+                                          authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
-                                            filter_graph)
+                                            collect_graph_edges, filter_graph)
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
@@ -234,24 +235,23 @@ class KnowledgeEngine:
 
     async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
         """문서 ID → 협업 그래프 메타(볼 수 있는 현행 문서만, 그래프가 있는 것만).
-        외부 그래프 어댑터가 준 명제도 출처 문서·근거 판을 PG 원본 저장소(`edge_sources`)에서 다시 확인합니다(경계 계약 4.9)."""
+        외부 그래프 어댑터가 준 명제도 `assertion_id` 로 PG 원본(`verify_assertions`)에서 직접 검증합니다(P0-3)."""
         if not doc_ids:
             return {}
         docs = await self.store.graph_docs(flt, doc_ids)
         if not docs:
             return {}
-        raw_edges = await self.graph.edges(flt)
-        if not raw_edges:
-            return {}
-        source_ids = list(dict.fromkeys(e.source_doc_id for e in raw_edges))
-        sources = await self.store.edge_sources(flt, source_ids)
-        edges = [
-            e for e in raw_edges
-            if e.source_doc_id in sources and (e.evidence_version_id is None or e.evidence_version_id == sources[e.source_doc_id])
-        ]
+        seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
+        edges = await collect_graph_edges(
+            self.graph, self.store, flt, seeds, self.cfg.graph_budget,
+            path_acl=self.cfg.graph_path_acl_enabled,
+        )
         if not edges:
             return {}
-        metas = {doc_id: build_graph_meta(doc_id, title, edges) for doc_id, title in docs.items()}
+        metas = {
+            doc_id: build_graph_meta(doc_id, title, edges, max_hops=self.cfg.graph_max_hops)
+            for doc_id, title in docs.items()
+        }
         return {d: m for d, m in metas.items() if m}
 
     async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict]) -> list[dict]:
@@ -317,7 +317,8 @@ class KnowledgeEngine:
                               exclude_grade_a: bool = False) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        metas = await self._graph_meta(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), doc_ids)
+        scope = authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a)
+        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
             await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)

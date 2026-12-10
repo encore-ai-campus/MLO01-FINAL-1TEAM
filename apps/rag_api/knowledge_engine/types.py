@@ -112,6 +112,16 @@ class DiscoverHint:
 
 
 @dataclass(frozen=True)
+class GraphBudget:
+    """그래프 탐색량 예산(P0-1 · 계약 3). 홉 수뿐 아니라 방문 정점·간선·프런티어·시간을 함께 제한합니다."""
+    max_hops: int = 5
+    max_visited_vertices: int = 64
+    max_edges: int = 256
+    frontier_limit: int = 32
+    statement_timeout_ms: int = 2000
+
+
+@dataclass(frozen=True)
 class GraphItem:
     """문서 하나의 협업 그래프(옛 ontology_graph_meta 모양, 원천은 knowledge_assertion). 4차 회신 3번대로
     볼 수 없는 문서를 가리키는 항목은 뺌, is_active 는 현행 포인터로 다시 채움, 항목마다 source_doc_id."""

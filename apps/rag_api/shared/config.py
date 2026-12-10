@@ -40,6 +40,12 @@ class Config:
     rrf_weight_vector: float = 1.0
     rrf_weight_graph: float = 1.0
     graph_seed_docs: int = 3  # 그래프 채널이 앞뒤 단계를 볼 상위 문서 수
+    graph_max_hops: int = 5  # 그래프 탐색 최대 홉 수(계약 3)
+    graph_max_visited: int = 64  # 그래프 탐색 누적 방문 정점 상한(단일 씨앗 기준)
+    graph_max_edges: int = 256  # 그래프 탐색 수집 간선 총량 상한
+    graph_frontier_limit: int = 32  # Hop 당 프런티어 정점 상한
+    graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
+    graph_path_acl_enabled: bool = False  # 경로 단위 ACL(P0-1, 결정 2 (나): Phase 2A 기본 False)
     result_top_n: int = 20
     proximity_boost_enabled: bool = False
     rerank_enabled: bool = False
@@ -133,9 +139,11 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
-        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit"):  # 동시 0 이면 모든 답변이 슬롯 초과
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
+        for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
+                     "graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):  # 동시 0 이면 모든 답변이 슬롯 초과
+            val = getattr(self, name)
+            if isinstance(val, bool) or val < 1:
+                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음
         if self.proximity_boost_enabled:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
@@ -161,6 +169,17 @@ class Config:
     @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
+
+    @property
+    def graph_budget(self):
+        from rag_api.knowledge_engine.types import GraphBudget
+        return GraphBudget(
+            max_hops=self.graph_max_hops,
+            max_visited_vertices=self.graph_max_visited,
+            max_edges=self.graph_max_edges,
+            frontier_limit=self.graph_frontier_limit,
+            statement_timeout_ms=self.graph_timeout_ms,
+        )
 
     def pipe_sync_enabled(self) -> bool:
         """APP → PIPE 내부 동기화 설정 3종은 함께 채우거나 함께 비웁니다(부분 설정 시 기동 실패)."""
