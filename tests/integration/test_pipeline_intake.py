@@ -363,9 +363,8 @@ effective_from: "2026-12-01"
                 " WHERE action = 'acl_denied' AND detail_json->>'trace_id' = ANY($1::text[])",
                 [recorded_tid, failed_tid])
             assert len(rows) == 1 and rows[0]["actor_user_id"] == ctx.user_id
-            role_denied = reason == "role_required"  # 역할 확인은 본문을 읽기 전
             assert json.loads(rows[0]["detail_json"]) == {
-                "via": "upload", "doc_id": None if role_denied else doc_id, "mode": None if role_denied else mode,
+                "via": "upload", "doc_id": doc_id, "mode": mode,
                 "http_status": status, "reason": reason, "trace_id": recorded_tid, "actor_role": role.lower(),
             }
             intake.reserve.assert_not_called()
