@@ -31,6 +31,7 @@ SETTINGS_REQUEST_FIELDS = {
     "ojt_question_max_chars",
     "reason_max_chars",
 }
+QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
 PROFILE_FEATURES = {
     "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
@@ -54,6 +55,8 @@ class RequestLimits(SettingsModel):
     archive_limit_max: Positive | None = None
     qa_question_max_chars: Positive
     qa_previous_query_max_chars: Positive
+    qa_history_max_turns: Positive | None = None
+    qa_history_item_max_chars: Positive | None = None
     qa_doc_ids_max_items: Positive
     doc_id_max_chars: Positive
     doc_version_max_chars: Positive
@@ -96,6 +99,10 @@ class RequestLimits(SettingsModel):
                 "settings request limits must be supplied together with"
                 " 0 <= ojt_public_questions_min <= ojt_public_questions_max"
             )
+        if self.model_fields_set & QA_HISTORY_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
+        ):
+            raise ValueError("qa history request limits must be supplied together")
         return self
 
 
@@ -176,6 +183,7 @@ class LimitSettings(SettingsModel):
         omitted = (
             REVIEW_PAGE_FIELDS
             | SETTINGS_REQUEST_FIELDS
+            | QA_HISTORY_REQUEST_FIELDS
             | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
         )
         return self.model_dump(mode="json", exclude={"request": omitted})

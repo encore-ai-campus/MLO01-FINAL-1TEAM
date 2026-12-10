@@ -14,6 +14,8 @@ request:
   archive_limit_max: 50
   qa_question_max_chars: 500
   qa_previous_query_max_chars: 500
+  qa_history_max_turns: 6
+  qa_history_item_max_chars: 500
   qa_doc_ids_max_items: 10
   doc_id_max_chars: 64
   doc_version_max_chars: 32

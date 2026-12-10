@@ -9,11 +9,21 @@ from rag_api.contracts.common import DiscoverableNotice, DocTypeOut, PgText, Rel
 from rag_shared.limit_settings import request_limit
 
 
+HISTORY_MAX_TURNS = request_limit("qa_history_max_turns", required=False)
+HISTORY_ITEM_MAX_CHARS = request_limit("qa_history_item_max_chars", required=False)
+
+
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=HISTORY_ITEM_MAX_CHARS)]
+
+
 class QARequest(BaseModel):
     # 한도는 공용 YAML에서 서버 시작 때 읽음
     question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("qa_question_max_chars"))]  # 앞뒤 공백은 지우고 셈
     doc_ids: list[Annotated[PgText, Field(max_length=request_limit("doc_id_max_chars"))]] = Field(default=[], max_length=request_limit("qa_doc_ids_max_items"))
     previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=request_limit("qa_previous_query_max_chars"))] | None = None
+    history: list[ConversationTurn] = Field(default=[], max_length=HISTORY_MAX_TURNS)
     from_ojt: StrictBool = False
 
 
