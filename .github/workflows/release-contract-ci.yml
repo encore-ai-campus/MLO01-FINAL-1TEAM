@@ -25,4 +25,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the release contract with isolated inputs
-        run: python3 -m unittest infra.release.test_release
+        run: python3 -m unittest infra.release.test_release infra.release.test_publish_teamdev_v22

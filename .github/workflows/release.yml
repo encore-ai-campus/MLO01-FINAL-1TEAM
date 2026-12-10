@@ -1,0 +1,47 @@
+name: Publish DB01 v2.2 manifest
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-approval.yml'
+      - 'infra/release/publish_teamdev_v22.py'
+      - 'infra/database/release_policy.py'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' && github.ref == 'refs/heads/dev' && github.ref_protected && github.run_attempt == 1 && !github.event.forced && !github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recompute the exact revalidation evidence
+        run: python3 infra/database/tests/check_release_revalidation.py "$GITHUB_SHA" "$RUNNER_TEMP/db01-migration-evidence.json"
+      - name: Build the v2.2-only manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -m infra.release.publish_teamdev_v22 manifest
+          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/manifest.json"
+      - name: Attest the manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/manifest.json
+      - name: Publish the manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: db01-v22-manifest
+          path: ${{ runner.temp }}/manifest.json
+          if-no-files-found: error

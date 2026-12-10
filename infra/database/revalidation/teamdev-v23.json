@@ -1,0 +1,14 @@
+{
+  "baseline_sha": "7c6d99ad50077335b311da5527098b949ad9119d",
+  "migration_sha": "7ed5823b32bafbec6ee725fbc1d55026ad3ca230",
+  "migrations": [
+    {
+      "version": "20261202_01",
+      "sha256": "e21a89ed3ac5b783b8635fe69b75f8c927a569e934dca573e2adc9a06f4dc570"
+    },
+    {
+      "version": "20261203_01",
+      "sha256": "8630ee7e40f2b07674b70d30588953a2f9d7bc828e58ec0373e4145697a1da2f"
+    }
+  ]
+}
