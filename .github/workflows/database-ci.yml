@@ -73,6 +73,9 @@ jobs:
           test -s infra/database/init-extensions.sql
           test -s infra/database/README.md
 
+      - name: Verify reviewed development release policy
+        run: python3 -m unittest discover -s infra/database/tests -p test_reviewed_release.py
+
       - name: Validate Docker Compose
         run: |
           docker compose version
