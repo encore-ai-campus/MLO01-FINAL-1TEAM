@@ -3,6 +3,7 @@ import math
 import os
 from dataclasses import dataclass, field
 
+from rag_shared.age import validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import normalize_internal_token
 
@@ -31,6 +32,8 @@ class Config:
     auth_ca_file: str = ""
     settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기
     pipe_settings_sync_token: str = field(default="", repr=False)  # 내부 동기화 경로 인증 토큰(비면 fail-closed 404)
+    graph_backend: str = "pg"  # 쓰기 측 그래프 백엔드: 'pg' 또는 'age'
+    age_graph_name: str = "rag_graph"  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
 
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
@@ -46,6 +49,8 @@ class Config:
         if not 0 < self.settings_refresh_s < math.inf:
             raise ValueError(f"SETTINGS_REFRESH_S: 0 보다 큰 유한한 값이어야 합니다 ({self.settings_refresh_s})")
         normalize_internal_token(self.pipe_settings_sync_token, "PIPE_SETTINGS_SYNC_TOKEN")
+        validate_graph_backend(self.graph_backend)
+        validate_age_graph_name(self.age_graph_name)
 
     def pipe_auth_enabled(self) -> bool:
         """PIPE 인증 설정 셋(PIPE_AUTH_*)은 함께 채우거나 함께 비움. 접수 앱 시작만 부름(워커는 쓰지 않음)"""
@@ -75,4 +80,6 @@ class Config:
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),
-                   pipe_settings_sync_token=normalize_internal_token(e("PIPE_SETTINGS_SYNC_TOKEN", ""), "PIPE_SETTINGS_SYNC_TOKEN"))
+                   pipe_settings_sync_token=normalize_internal_token(e("PIPE_SETTINGS_SYNC_TOKEN", ""), "PIPE_SETTINGS_SYNC_TOKEN"),
+                   graph_backend=e("GRAPH_BACKEND", cls.graph_backend),
+                   age_graph_name=e("AGE_GRAPH_NAME", cls.age_graph_name))

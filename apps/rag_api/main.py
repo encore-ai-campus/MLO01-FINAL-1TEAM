@@ -21,7 +21,8 @@ from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.age_backend import verify_age_ready
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
@@ -158,6 +159,8 @@ async def lifespan(app: FastAPI):
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
+            if cfg.graph_backend == "age":
+                await verify_age_ready(conn, cfg.age_graph_name)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
         if cfg.vector_channel_enabled and cfg.embed_is_local:
@@ -165,7 +168,7 @@ async def lifespan(app: FastAPI):
         embed_approval = policy.approval(app.state.llm_approval)
         raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
         embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
-        search = build_pg_search(pool, embedder, cfg)
+        search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 
         def on_pack_change(new_pack: str) -> None:

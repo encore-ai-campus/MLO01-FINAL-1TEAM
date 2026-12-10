@@ -467,3 +467,21 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
     archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
     engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
+
+
+def build_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
+    """설정(`GRAPH_BACKEND`)에 따라 PG 또는 AGE+PG 폴백 그래프 어댑터로 검색 번들을 조립합니다(계획 2.5절)."""
+    if cfg.graph_backend == "pg":
+        return build_pg_search(pool, embedder, cfg)
+    from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
+
+    keyword = PgKeywordIndex(pool)
+    vector = PgVectorIndex(pool)
+    laws = PgLawIndex(pool)
+    pg_graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
+    age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms)
+    graph: GraphStore = FallbackGraphStore(age_graph, pg_graph)
+    store = DocumentStore(pool)
+    archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
+    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
+    return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)

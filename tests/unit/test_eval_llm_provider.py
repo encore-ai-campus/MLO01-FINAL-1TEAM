@@ -169,7 +169,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     evidence = chunk("A")
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     engine = FakeEngine(result([evidence]))
-    monkeypatch.setattr(main, "build_pg_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
+    monkeypatch.setattr(main, "build_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)

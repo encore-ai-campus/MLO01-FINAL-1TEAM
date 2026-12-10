@@ -31,8 +31,9 @@ import yaml
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -182,8 +183,10 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     need_warmup = embedder is None and warmup
     if embedder is None:
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-    search = build_pg_search(pool, embedder, cfg)
+    search = build_search(pool, embedder, cfg)
     async with pool.acquire() as conn:
+        if cfg.graph_backend == "age":
+            await verify_age_ready(conn, cfg.age_graph_name)
         await ontology.reload_if_changed(conn)
     await term_stats.refresh(search.keyword, today=today)
     if need_warmup:
