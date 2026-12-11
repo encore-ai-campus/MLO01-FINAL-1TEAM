@@ -50,17 +50,45 @@ SENT_CHUNK = re.compile(r"^- chunk_id: (\S+) \|", re.M)  # 프롬프트에 넘�
 class FakeLLM:
     """답변 LLM 대신(실제 LLM 서버에 닿지 않게). 받은 messages 를 calls 에 남김.
     `reply(넘긴 chunk_id 목록)` → LLM 출력 dict(없으면 한 문장이 근거 모두를 인용), `error` 코드면 LLMFailed.
-    `cfg` 는 앱이 `LLMClient(cfg)` 처럼 만들 때 받는 자리(쓰지 않음)."""
-    def __init__(self, reply=None, error: str | None = None, cfg=None):
+    멀티턴 Rewrite(`scope.purpose == "qa_rewrite"`) 호출은 `rewrite_calls` 에 별도 기록하며 `rewrite_reply`/`rewrite_error` 로 제어합니다.
+    `cfg` 는 앱이 `LLMClient(cfg)` 처럼 만들 때 받는 자리."""
+    def __init__(self, reply=None, error: str | None = None, cfg=None, *,
+                 rewrite_reply=None, rewrite_error: str | None = None,
+                 allow_fields: set[str] | frozenset[str] | None = None,
+                 allow_rewrite: bool = True):
         self.reply, self.error, self.calls, self.warmed = reply, error, [], 0
+        self.cfg = cfg
+        self.rewrite_reply, self.rewrite_error = rewrite_reply, rewrite_error
+        self.rewrite_calls, self.scopes, self.parse_kwargs = [], [], []
+        self._allow_fields, self._allow_rewrite = allow_fields, allow_rewrite
+
+    def policy_allows_field(self, purpose, pack, grades, field_name, *, fields=None) -> bool:
+        if purpose == "qa_rewrite":
+            return self._allow_rewrite
+        if self._allow_fields is not None:
+            return field_name in self._allow_fields
+        return True
 
     async def warm_up(self):  # 앱 시작 때 미리 부르기(rag_api.main)
         self.warmed += 1
 
-    async def parse(self, messages, schema):
+    async def parse(self, messages, schema, *, scope=None, **kwargs):
+        is_rewrite = (scope is not None and scope.purpose == "qa_rewrite") or schema.__name__ == "RewriteOutput"
+        self.scopes.append(scope)
+        self.parse_kwargs.append(kwargs)
+        if is_rewrite:
+            self.rewrite_calls.append(messages)
+            err = self.rewrite_error or self.error
+            if err:
+                raise LLMFailed(err, "LLMFailed")
+            if self.rewrite_reply is not None:
+                data = self.rewrite_reply(messages) if callable(self.rewrite_reply) else self.rewrite_reply
+                return schema.model_validate(data)
+            match = re.search(r"<question>\s*(.*?)\s*</question>", messages[1]["content"], re.S)
+            return schema.model_validate({"standalone_query": match.group(1) if match else "", "is_followup": False})
         self.calls.append(messages)
         if self.error:
-            raise LLMFailed(self.error, "가짜")
+            raise LLMFailed(self.error, "LLMFailed")
         ids = SENT_CHUNK.findall(messages[1]["content"])
         return schema.model_validate(self.reply(ids) if self.reply else
                                      {"status": "answered", "answer": [{"text": "답.", "citations": ids}]})

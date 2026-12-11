@@ -14,6 +14,8 @@ class RetrievalQuery:
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
     with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
+    exclude_grade_a: bool = False  # OJT 추천 질문 클릭 시 A급 제외(설정 계획 v0.2 4절 D)
+    law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class DocMeta:
     dept_owner: str
     effective_from: date
     version_id: UUID  # 현행 버전(약속서 03A version_id)
+    security_level: str | None = None  # internal egress classification
 
 
 @dataclass
@@ -40,6 +43,7 @@ class RetrievedChunk:
     keyword_rank: int | None = None  # 키워드 목록 순위(1부터)
     matched_tokens: int = 0          # 키워드 질의 토큰 중 lexemes 에 있는 수
     cosine: float | None = None      # 벡터 채널에 없으면 None
+    vector_rank: int | None = None   # 벡터 채널 목록 순위(1부터, 응답 비노출 · MLOps Phase 0 Feature)
     graph_rank: int | None = None    # 그래프 채널(graph_hybrid) 목록 순위
     rrf: float = 0.0
     final: float = 0.0               # 지금은 rrf 와 같음(개념 일치 가산점 자리)
