@@ -8,8 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`).
 
-실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). 지금은 `ingest` 작업만 맡습니다
-(`delete` 는 대조 v2.2, `restore` 는 청크 복원 작업이 생길 때. 시연 뒤).
+실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
 import asyncio
 import hashlib
@@ -19,37 +18,53 @@ import os
 import re
 import socket
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import asyncpg
 import boto3
 import openai
+from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from rag_pipeline.ingestion import quarter
+from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
+from rag_pipeline.config import (
+    Config,
+    DEFAULT_WORKER_PLAN_RETRIES,
+    DEFAULT_WORKER_POLL_S,
+    DEFAULT_WORKER_RETRY_DELAYS_S,
+)
+from rag_pipeline.document_archive import archive_document, require_versioning, watch_archives
+from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.reconcile import watch_reservations
+from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
-from rag_shared.current_version import KST, today_kst
+from rag_shared.chunking import Chunk
+from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_shared.processing import Previous, Processed, process_document, read_source
-from rag_shared.rule_edges import rule_edges
+from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.source_check import security_level
-from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tsv_source
+from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
 
 log = logging.getLogger(__name__)
 
-RETRY_DELAYS_S = (10, 60, 300)  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
-PLAN_RETRIES = 3                 # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
-EMBED_BATCH = 32                 # 경계 계약 3.4
-POLL_S = 1.0                     # 할 일이 없을 때 다시 보는 간격
+RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
+PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
+POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
-WHERE j.job_status = 'pending' AND j.job_type = 'ingest' AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
+WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore')
+  AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
@@ -57,12 +72,11 @@ ORDER BY j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
-SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by
+SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
+       coalesce(i.requires_review, FALSE) AS requires_review,
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
-# 사전(경계 계약 2.6): tsv 를 자르기 전에 게시 트랜잭션 안에서 승인 · 켜진 개념을 올림(서버 settings/ontology.py 와 같은 조건)
-CONCEPT_TERMS_SQL = "SELECT canonical_term, synonyms FROM ontology_concept WHERE status = 'approved' AND is_active ORDER BY concept_id"
-DICT_VERSION_SQL = "SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept WHERE status = 'approved' AND is_active"
 
 
 class JobError(Exception):
@@ -89,6 +103,11 @@ class Claimed:
     file_hash: str | None
     uploaded_by: uuid.UUID | None
     started_at: datetime = field(default_factory=lambda: datetime.now(KST))
+    job_type: str = "ingest"
+    doc_id: str | None = None
+    target_version_id: uuid.UUID | None = None
+    restore_payload: str | None = None
+    requires_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,7 +126,7 @@ class State:
 async def read_state(conn, doc_id: str, *, lock: bool = False) -> tuple[State | None, Previous | None, dict | None]:
     """(견줄 상태, 처리 함수의 직전 상태, 문서 행). `lock` 이면 문서 행을 FOR UPDATE 로 잠금(경계 계약 1.4)."""
     doc = await conn.fetchrow("SELECT doc_id, title, doc_type, dept_owner, allowed_depts, security_level, classification_method,"
-                              " current_version_id FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
+                              " current_version_id, is_admin_review_needed, review_reason FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
     if doc is None:
         return None, None, None
     versions = await conn.fetch("SELECT version_id, doc_version, content_hash, version_status FROM document_version WHERE doc_id = $1"
@@ -178,7 +197,23 @@ class Worker:
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
-    hooks: dict = field(default_factory=dict)  # 시험용: "before_publish" 에 async fn(conn, job, processed)
+    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
+    embed_max_tokens: int = EMBED_MAX_TOKENS
+    archive_bucket: str | None = None
+    archive_s3: Any = None
+    graph_sync: GraphSync = field(default_factory=PgGraphSync)
+    poll_s: float | None = None
+    plan_retries: int | None = None
+    retry_delays_s: tuple[int | float, ...] | None = None
+    embed_batch_size: int | None = None
+    archive_io_timeout_s: float | None = None
+    workflow_policy: DocumentWorkflowPolicy | None = None
+
+    _restore_header = staticmethod(restore_header)
+    _approve_header = staticmethod(approve_header)
+
+    def _workflow_policy(self) -> DocumentWorkflowPolicy:
+        return self.workflow_policy if self.workflow_policy is not None else startup_workflow_policy()
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -191,8 +226,8 @@ class Worker:
                     if row is None:
                         return None
                     jid, lineage = row["job_id"], row["doc_lineage_key"]
-                    for kind, key in ((2, str(jid)), (4, lineage)):
-                        if not await conn.fetchval("SELECT pg_try_advisory_lock($1, hashtext($2))", kind, key):
+                    for kind, key in ((JOB_LOCK, str(jid)), (4, lineage)):
+                        if not await try_advisory_lock(conn, kind, key):
                             break
                         held.append((kind, key))
                     if len(held) == 2:
@@ -200,7 +235,10 @@ class Worker:
                                            " WHERE job_id = $1", jid, self.name)
                         r = await conn.fetchrow(JOB_SQL, jid)
                         return Claimed(jid, lineage, r["attempt_count"], r["trace_id"], r["intake_id"], r["object_uri"],
-                                       r["object_version_id"], r["file_hash"], r["uploaded_by"])
+                                       r["object_version_id"], r["file_hash"], r["uploaded_by"],
+                                       job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
+                                       restore_payload=r["restore_payload"],
+                                       requires_review=bool(r["requires_review"]))
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -211,10 +249,10 @@ class Worker:
     async def _unlock(self, conn, held: Sequence[tuple[int, str]]) -> None:
         if held and not conn.is_closed():
             for kind, key in held:
-                await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", kind, key)
+                await unlock_advisory(conn, kind, key)
 
     async def release(self, conn, job: Claimed) -> None:
-        await self._unlock(conn, [(2, str(job.job_id)), (4, job.lineage)])
+        await self._unlock(conn, [(JOB_LOCK, str(job.job_id)), (4, job.lineage)])
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
@@ -223,29 +261,36 @@ class Worker:
         if job is None:
             return False
         try:
-            await self.process(conn, job)
+            should_archive = await self.process(conn, job)
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
+        if should_archive and self.archive_bucket:
+            kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
+            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage, **kwargs)
         return True
 
-    async def process(self, conn, job: Claimed) -> None:
+    async def process(self, conn, job: Claimed) -> bool:
         try:
-            outcome = await self._process(conn, job)
+            outcome = await self._restore(conn, job) if job.job_type == "restore" else await self._process(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
-                return await self._retry(conn, job, e.code)
+                await self._retry(conn, job, e.code)
+                return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
         except Exception as e:  # noqa: BLE001 — 처리 코드의 예외는 OPS(다시 하지 않음, §4.6)
             code = _pg_code(e)
             if code and code.startswith("TEMP:"):
-                return await self._retry(conn, job, code)
+                await self._retry(conn, job, code)
+                return False
             log.error("처리하지 못한 예외", exc_info=True, extra={"event": "worker.error", "trace_id": job.trace_id,
                                                                "code": code or "OPS:UNEXPECTED"})
             outcome = ("failed", code or "OPS:UNEXPECTED", None)
         if outcome is not None:
             async with conn.transaction():
                 await self._finish(conn, job, *outcome)
+            return False
+        return True
 
     async def _process(self, conn, job: Claimed) -> tuple[str, str | None, Any] | None:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
@@ -258,24 +303,40 @@ class Worker:
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
         vectors: dict[str, list[float]] = {}
-        for _ in range(PLAN_RETRIES):
+        plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
+        for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
                 prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
                                 embeddings=await reusable_embeddings(conn, state.current_version_id))
-            p = process_document(source, prev, departments=departments, tok=self.tok)
+            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             kind = p.branch.kind
             if kind == "failed":
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if kind == "classify":  # 자동 분류는 아직 없음(§4.5 [제안: 백엔드])
-                return "failed", "DATA:CLASSIFY_UNAVAILABLE", None
+            if kind == "classify":
+                p = await self._pending_plan(job, source, prev, departments)
+                if p.branch.kind == "failed":
+                    return "failed", " ".join(p.branch.errors), None
+                if p.branch.kind == "skip":
+                    return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
+            if kind in ("new_doc", "version_up") and job.requires_review:
+                p = replace(
+                    p,
+                    meta={
+                        **p.meta,
+                        "review_reason": "manual_review",
+                        "classification_method": "manual_frontmatter",
+                        "confidence_score": 1.0,
+                    },
+                    branch=Branch("stage_pending"),
+                )
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            await self._embed(conn, p, vectors)
+            await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
@@ -285,6 +346,40 @@ class Worker:
             except PlanChanged:
                 continue
         raise JobError("TEMP:PLAN_CONFLICT")
+
+    async def _pending_plan(self, job, source, prev, departments) -> Processed:
+        """내부 분류 결과만 받아 기존 검증·정제·청킹을 그대로 거칩니다."""
+        classify = self.hooks.get("classify")
+        if not classify:
+            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
+        meta = await classify(job, source)
+        if meta is None:
+            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
+        if not isinstance(meta, Mapping):
+            raise JobError("DATA:CLASSIFY_INVALID")
+        confidence = meta.get("confidence_score")
+        if (meta.get("doc_id") != job.lineage or meta.get("review_reason") not in ("low_confidence", "sensitive_dept")
+                or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
+            raise JobError("DATA:CLASSIFY_INVALID")
+        plan = process_document(Source(dict(meta), source.body, True), prev, departments=departments, tok=self.tok,
+                                max_tokens=self.embed_max_tokens)
+        return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
+
+    async def _apply_published_metadata(
+        self, conn, doc_id: str, vid: uuid.UUID, meta: Mapping[str, Any], *,
+        classification_method: str, sync_quarter: str,
+    ) -> None:
+        """게시(`_publish`)와 검수 승인(`finish_approve`)이 함께 쓰는 문서 메타 · 포인터 · 버림 해제 갱신."""
+        await conn.execute(
+            "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
+            " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
+            " is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
+            doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"],
+            meta["knowledge_pack"], classification_method, sync_quarter,
+        )
+
+    async def _restore(self, conn, job: Claimed) -> None:
+        await run_restore(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, job: Claimed) -> tuple[str, list[str]]:
@@ -306,80 +401,134 @@ class Worker:
         return text, order
 
     # --- ④ 임베딩 --------------------------------------------------------------------------------------------
-    async def _embed(self, conn, p: Processed, vectors: dict[str, list[float]]) -> None:
+    async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:
         """새로 계산할 조각만(재사용은 `p.reuse`), 32개씩. 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
-        todo = [c.embed_text for c in p.compute if c.embed_text not in vectors]
-        for i in range(0, len(todo), EMBED_BATCH):
-            batch = todo[i:i + EMBED_BATCH]
-            slot = await self._slot(conn)
-            try:
-                got = await asyncio.to_thread(self.embedder.embed_passages, batch)
-            except Exception as e:  # noqa: BLE001
-                raise JobError(_embed_code(e)) from None
-            finally:
-                await conn.execute("SELECT pg_advisory_unlock(3, $1)", slot)
+        todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
+        batch_size = EMBED_BATCH if self.embed_batch_size is None else self.embed_batch_size
+        for i in range(0, len(todo), batch_size):
+            batch = todo[i:i + batch_size]
+            async with embedding_slot(conn, self.embed_slots):
+                try:
+                    got = await asyncio.to_thread(self.embedder.embed_passages, batch)
+                except Exception as e:  # noqa: BLE001
+                    raise JobError(_embed_code(e)) from None
             if len(got) != len(batch):
                 raise JobError("OPS:EMBED_RESPONSE")
             vectors.update(zip(batch, got))
 
-    async def _slot(self, conn) -> int:
-        while True:
-            for k in range(1, self.embed_slots + 1):
-                if await conn.fetchval("SELECT pg_try_advisory_lock(3, $1)", k):
-                    return k
-            await asyncio.sleep(0.2)
-
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
+        await lock_dictionary(conn)
         meta, doc_id = p.meta, p.meta["doc_id"]
+        pending = p.branch.kind == "stage_pending"
+        is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
+        method = "auto_dict_rule" if is_auto_classify else "manual_frontmatter"
+        review_reason = meta.get("review_reason") if pending else None
+        confidence_score = meta.get("confidence_score", 1.0) if pending else 1.0
         if planned is None:  # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
             created = await conn.fetchval(
                 "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
-                " classification_method, sync_quarter) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual_frontmatter', $9)"
+                " classification_method, sync_quarter, is_admin_review_needed, review_reason)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
                 " ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id", doc_id, meta["title"], meta["doc_type"], meta["source_tier"],
-                meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), quarter(datetime.now(KST)))
+                meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), method, quarter(datetime.now(KST)),
+                pending, review_reason)
             if created is None:
                 raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
-        if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
+        if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
         if await self._superseded(conn, job, order):
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
         start = date.fromisoformat(meta["effective_from"]) if meta.get("effective_from") else today  # 표준 양식 · 벤치마크는 적재일(4.4)
-        if state.current_version_id is not None:  # 개정: 이전 현행 archived, 종료일 = 새 시행일 - 1일(4.4)
+        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived + chunk_history 내리기, 종료일 = 새 시행일 - 1일(4.4)
             await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
                                state.current_version_id, start - timedelta(days=1))
-        if state.pending_review_id is not None:  # 더 새 판이 게시됨(4.3)
+            await demote_version_chunks(conn, doc_id, state.current_version_id)
+        if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
+            if pending and job.requires_review and self._workflow_policy().upload.block_overwrite_pending_review:
+                return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
-        head = {**meta, "security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"]),  # 열람 값은 문서 값(16차 4절 #8)
-                "effective_from": start.isoformat(), "classification_method": "manual_frontmatter", "confidence_score": 1.0,
-                "review_reason": None, "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
+        head = {**meta, "security_level": security_level(meta) if is_auto_classify else doc["security_level"],
+                "allowed_depts": meta["allowed_depts"] if is_auto_classify else list(doc["allowed_depts"]),
+                "effective_from": start.isoformat(), "classification_method": method,
+                "confidence_score": confidence_score,
+                "review_reason": review_reason,
+                "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
                 "required_form_id": meta.get("required_form_id") or None}
         await conn.execute(
             "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
             " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url)"
-            " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, 'active', $10, $11, $12, $13)",
+            " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
-            sum(p.pii_counts.values()), p.content_hash, start,
+            sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._load_dictionary(conn)
-        dict_version = current_dict_version()
-        await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding, applied_dict_version)"
-            " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
-              tsv_source(meta["title"], c.section_path, c.content), str(list(p.reuse.get(c.chunk_id) or vectors[c.embed_text])),
-              dict_version) for c in p.chunks])
-        await conn.execute(
-            "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5, knowledge_pack = $6,"
-            " classification_method = 'manual_frontmatter', sync_quarter = $7, is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
-            doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], quarter(datetime.now(KST)))
+        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending,
+                                  table="chunk_history" if pending else "chunk")
+        if pending:
+            if planned is not None:
+                await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
+                await self._set_review_flags(conn, doc, review_reason)
+            await self._finish(conn, job, "done", None, vid)
+            return
+        if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
+            await self._set_review_flags(conn, doc, None)
+        await self._apply_published_metadata(
+            conn, doc_id, vid, meta,
+            classification_method="manual_frontmatter",
+            sync_quarter=quarter(datetime.now(KST)),
+        )
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
+
+    async def _set_review_flags(self, conn, doc, classification_reason: str | None) -> None:
+        """문서 행을 잠근 상태에서 분류 표시와 독립 분기 점검을 조정."""
+        doc_id = doc["doc_id"]
+        legacy_quarterly = doc["is_admin_review_needed"] and doc["review_reason"] == "quarterly_overdue"
+        if legacy_quarterly:
+            # Convert a core-era flag only when it is the sole record of the review.
+            await conn.execute("""
+                INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)
+                SELECT 'quarterly_overdue', 'document', $1::varchar, $2::varchar
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM review_task
+                    WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1
+                )
+                ON CONFLICT (task_type, target_type, target_id) WHERE status='pending' DO NOTHING
+            """, doc_id, doc["dept_owner"])
+        reason = classification_reason
+        if reason is None and await conn.fetchval("""
+            SELECT EXISTS (
+                SELECT 1 FROM review_task
+                WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1 AND status='pending'
+            )
+        """, doc_id):
+            reason = "quarterly_overdue"
+        await conn.execute("""
+            UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
+        """, doc_id, reason is not None, reason)
+
+    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *,
+                             document=None, pending=False, table: str = "chunk") -> None:
+        if table not in ("chunk", "chunk_history"):
+            raise ValueError(f"unsupported chunk table: {table}")
+        dictionary = await IndexDictionary.load(conn)
+        title, acl = version_index_inputs(head, head if document is None else document, pending=pending)
+        rows = []
+        for c in chunks:
+            source = tsv_source(title, c.section_path, c.content)
+            concepts = dictionary.concepts(source, *acl)
+            rows.append((c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
+                         source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
+                         concepts, dictionary.version))
+        await conn.executemany(
+            f"INSERT INTO {table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+            " concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
+            rows)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
@@ -388,25 +537,8 @@ class Worker:
         mine = order.index(job.object_version) if job.object_version in order else len(order)
         return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
 
-    async def _load_dictionary(self, conn) -> None:
-        rows = await conn.fetch(CONCEPT_TERMS_SQL)
-        load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], await conn.fetchval(DICT_VERSION_SQL) or "")
-
-    async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> None:
-        """실시간 규칙 엣지(경계 계약 4.9): 새 판 머리말로 만듦. 이전 판의 엣지는 포인터를 옮길 때 트리거(fn_sync_doc_acl_to_semantics)가 끔.
-        A급은 만들지 않음(fn_block_grade_a_semantic_leak 가 막음).
-        shortcut: 충돌 쌍(conflicts.yaml)의 conflictsWith 는 만들지 않음. 충돌 쌍을 DB · 팩으로 받게 되면 더함"""
-        if doc["security_level"] == "A":
-            return
-        edges = rule_edges(head)
-        keys = list({k for e in edges for k in (e.subject_key, e.object_key)})
-        titles = {r["doc_id"]: r["title"] for r in await conn.fetch("SELECT doc_id, title FROM document WHERE doc_id = ANY($1)", keys)}
-        await conn.executemany(
-            "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, source_doc_id,"
-            " evidence_version_id, security_level, allowed_depts, source_type, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rule', 'approved')",
-            [(e.relation_type, e.subject_key, titles.get(e.subject_key, e.subject_key)[:128], e.object_key,
-              titles.get(e.object_key, e.object_key)[:128], head["doc_id"], vid, doc["security_level"], list(doc["allowed_depts"]))
-             for e in edges])
+    async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> list[SyncedEdge]:
+        return await self.graph_sync.sync_rule_edges(conn, head, vid, doc)
 
     # --- 끝내기 · 다시 시도 -------------------------------------------------------------------------------------
     async def _finish(self, conn, job: Claimed, outcome: str, code: str | None, vid) -> None:
@@ -418,16 +550,17 @@ class Worker:
             code = " ".join(t for t in code.split() if CODE.fullmatch(t)) or "OPS:UNEXPECTED"
         await conn.execute(
             "INSERT INTO pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code, error_message, version_id,"
-            " attempt_count, trace_id, started_at) VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            job.job_id, job.intake_id, job.lineage, outcome, code and code.split()[0][:64], code, vid, job.attempt_count, job.trace_id,
-            job.started_at)
+            " attempt_count, trace_id, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            job.job_id, job.job_type, job.intake_id, job.lineage, outcome, code and code.split()[0][:64], code, vid, job.attempt_count,
+            job.trace_id, job.started_at)
         await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", job.job_id)
 
     async def _retry(self, conn, job: Claimed, code: str) -> None:
-        if job.attempt_count >= len(RETRY_DELAYS_S):
+        retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
+        if job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        delay = RETRY_DELAYS_S[job.attempt_count]
+        delay = retry_delays[job.attempt_count]
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + 1, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
@@ -436,37 +569,36 @@ class Worker:
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
         """주인 세션이 없는 processing 작업을 pending 으로 되돌림(§4.3 5). 작업 잠금(2)이 잡히면 주인이 없음.
-        shortcut: 설계는 대조(§5)가 함. 대조 v2.2(시연 뒤) 전까지 워커가 함"""
+        예약 대조는 별도 주기 작업에서 처리함."""
         n = 0
         async with self.pool.acquire() as c:
             for r in await c.fetch("SELECT job_id FROM pipeline_job WHERE job_status = 'processing'"):
-                if await c.fetchval("SELECT pg_try_advisory_lock(2, hashtext($1))", str(r["job_id"])):
-                    try:
+                async with advisory_lock(c, JOB_LOCK, str(r["job_id"])) as held:
+                    if held:
                         n += int(await c.execute("UPDATE pipeline_job SET job_status = 'pending', locked_at = NULL, locked_by = NULL"
                                                  " WHERE job_id = $1 AND job_status = 'processing'", r["job_id"]) == "UPDATE 1")
-                    finally:
-                        await c.execute("SELECT pg_advisory_unlock(2, hashtext($1))", str(r["job_id"]))
         return n
 
     async def loop(self, dsn: str, stop: asyncio.Event) -> None:
         """전용 연결 하나로 계속 가져와 처리. 연결이 끊기면 새 연결(세션 잠금은 PG 가 이미 풂)."""
         while not stop.is_set():
+            poll_s = POLL_S if self.poll_s is None else self.poll_s
             try:
                 conn = await asyncpg.connect(dsn, server_settings={"timezone": "Asia/Seoul"})
             except (OSError, asyncpg.PostgresError):
-                await asyncio.sleep(POLL_S)
+                await asyncio.sleep(poll_s)
                 continue
             try:
                 while not stop.is_set():
                     try:
                         if not await self.run_once(conn):
                             await self.take_over()
-                            await asyncio.sleep(POLL_S)
+                            await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
                     except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
                         raise
                     except Exception:  # noqa: BLE001 — 한 작업의 예외(이어받긴 작업 등)로 워커가 멈추지 않게. 작업 행은 이어받기가 되돌림
                         log.error("작업 하나를 끝내지 못함", exc_info=True, extra={"event": "worker.error"})
-                        await asyncio.sleep(POLL_S)
+                        await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
             except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
                 log.warning("워커 연결 끊김, 다시 연결", extra={"event": "worker.reconnect"})
             finally:
@@ -475,19 +607,76 @@ class Worker:
 
 
 async def main() -> None:
-    from rag_pipeline.main import Config  # 같은 환경 변수
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
+    workflow_policy = startup_workflow_policy()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key, tokenizer=tok)
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
-    s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
-    stop = asyncio.Event()
+    embedder = OpenAIEmbeddingClient(
+        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
+        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
+    )
+    # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
+    pool = await asyncpg.create_pool(
+        cfg.database_url,
+        min_size=cfg.db_pool_min_size,
+        max_size=cfg.db_pool_max_size,
+        server_settings={"timezone": "Asia/Seoul"},
+    )
     try:
-        await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
-                                      name=f"{socket.gethostname()}:{os.getpid()}:{n}").loop(cfg.database_url, stop)
-                               for n in range(cfg.worker_concurrency)))
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
+        )
+        recovery_s3 = boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(
+                connect_timeout=cfg.s3_connect_timeout_s,
+                read_timeout=cfg.s3_read_timeout_s,
+                retries={"total_max_attempts": 1},
+            ),
+        )
+        background = []
+        stop = asyncio.Event()
+        try:
+            if cfg.chunk_archive_bucket:
+                await require_versioning(recovery_s3, cfg.chunk_archive_bucket, timeout_s=cfg.archive_io_timeout_s)
+                background.append(asyncio.create_task(
+                    watch_archives(
+                        pool,
+                        recovery_s3,
+                        cfg.chunk_archive_bucket,
+                        period_s=cfg.reconcile_period_s,
+                        timeout_s=cfg.archive_io_timeout_s,
+                    )
+                ))
+            background.append(asyncio.create_task(
+                watch_reservations(
+                    pool,
+                    recovery_s3,
+                    cfg.raw_bucket,
+                    period_s=cfg.reconcile_period_s,
+                    stale_minutes=cfg.reconcile_stale_minutes,
+                    s3_io_timeout_s=cfg.s3_io_timeout_s,
+                )
+            ))
+            background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
+            await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
+                                          name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                          embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
+                                          archive_s3=recovery_s3,
+                                          poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
+                                          retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                          workflow_policy=workflow_policy).loop(cfg.database_url, stop)
+                                   for n in range(cfg.worker_concurrency)))
+        finally:
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
+            recovery_s3.close()
     finally:
         await pool.close()
 

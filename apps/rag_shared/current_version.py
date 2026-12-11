@@ -14,6 +14,12 @@ def today_kst() -> date:
     return datetime.now(KST).date()
 
 
+def quarter(now: datetime) -> str:
+    """접수 기록의 `sync_quarter`: 한국 시각 기준 `YYYY-Qn`(16차 3절 #7)."""
+    now = now.astimezone(KST)
+    return f"{now.year}-Q{(now.month - 1) // 3 + 1}"
+
+
 def current_predicate(today: date, d: str = "d", v: str = "v") -> Sql:
     """문서 `d`·그 현행 버전 `v`: 포인터가 가리키는 active 판이고, 종료일이 없거나 오늘 이후(종료일 당일까지 현행)."""
     return Sql(f"{d}.current_version_id = {v}.version_id AND {v}.version_status = 'active'"

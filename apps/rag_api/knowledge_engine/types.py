@@ -14,6 +14,7 @@ class RetrievalQuery:
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
     with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
+    exclude_grade_a: bool = False  # OJT 추천 질문 클릭 시 A급 제외(설정 계획 v0.2 4절 D)
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class DocMeta:
     dept_owner: str
     effective_from: date
     version_id: UUID  # 현행 버전(약속서 03A version_id)
+    security_level: str | None = None  # internal egress classification
 
 
 @dataclass
