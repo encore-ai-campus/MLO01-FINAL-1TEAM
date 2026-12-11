@@ -1,0 +1,47 @@
+<!-- Modal 04 · 오답 신고 · 규정 개정 요청 -->
+<div class="modal-backdrop" id="feedback-modal" hidden>
+  <div class="modal-dialog" style="max-width:508px" role="dialog" aria-modal="true" aria-labelledby="feedback-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="feedback-modal-title">오답 신고 · 규정 개정 요청</h2>
+          <p class="modal-sub" id="fb-modal-target">대상 문서 또는 AI 답변의 오류를 신고합니다.</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="feedback-modal" aria-label="닫기">✕</button>
+    </div>
+    <form method="post" action="{{ request.url_for('ui-feedback') }}" hx-post="{{ request.url_for('ui-feedback') }}" hx-target="#fb-modal-status" id="fb-modal-form">
+      <input type="hidden" name="question" id="fb-modal-question" value="AI 답변 오답 신고">
+      <input type="hidden" name="feedback_type" id="fb-modal-type" value="error_report">
+      <div id="fb-modal-cites"></div>
+      <div class="modal-body">
+        <div class="field">
+          <label>신고 · 요청 유형</label>
+          <div class="row" style="gap:6px" id="fb-type-chips">
+            <button type="button" class="tag-pill is-accent" data-fb-kind="error_report" data-fb-label="오답 · 구버전 안내">오답 · 구버전 안내</button>
+            <button type="button" class="tag-pill is-white" data-fb-kind="revision_request" data-fb-label="규정 개정 필요">규정 개정 필요</button>
+            <button type="button" class="tag-pill is-white" data-fb-kind="error_report" data-fb-label="인용 위치 오류">인용 위치 오류</button>
+            <button type="button" class="tag-pill is-white" data-fb-kind="revision_request" data-fb-label="기타 의견">기타 의견</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="fb-modal-comment">상세 내용</label>
+          <textarea class="textarea" id="fb-modal-comment" name="comment" style="min-height:108px" placeholder="현행 규정과 다르거나 보완이 필요한 부분을 구체적으로 입력해 주세요." required{% if not extended_api_enabled %} disabled{% endif %}></textarea>
+        </div>
+        <div class="callout is-warning" style="font-size:12px">
+          주민등록번호, 계좌번호, 휴대전화번호 등 개인정보가 포함된 신고는 자동 차단됩니다.
+        </div>
+        <div id="fb-modal-status"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="feedback-modal">취소</button>
+        {% if extended_api_enabled %}
+        <button type="submit" class="btn btn-danger-solid">신고 제출</button>
+        {% else %}
+        <button type="submit" class="btn btn-danger-solid" disabled title="피드백 API 연동 후 활성화됩니다">신고 제출 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</div>

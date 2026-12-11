@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>업무톡</title>
+  <title>{% block title %}업무톡{% endblock %}</title>
   <link rel="icon" type="image/png" sizes="32x32" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&amp;family=Noto+Sans+KR:wght@400;500;600;700;800&amp;display=swap">
-  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/upmutok.css') }}">
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/upmutok.css') }}?v=20261211g">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
   {% block head %}{% endblock %}
 </head>
 <body>

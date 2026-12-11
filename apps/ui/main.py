@@ -1,23 +1,31 @@
-"""Jinja2 and HTMX application for WEB01."""
-import os
+"""Production Jinja2 + HTMX WEB01 application (업무톡 Enterprise v10.0)."""
 from contextlib import asynccontextmanager
+from datetime import date
 from ipaddress import ip_address
+import os
 from pathlib import Path
+import re
 from typing import Annotated
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Path as RoutePath, Query, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateError
+from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ui.api_client import ApiFailure, call, invalid_response, make_client
+from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
+
+DOC_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+DEPT_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+SAFE_SECURITY_LEVELS = frozenset({"A", "B", "C", "D"})
+SAFE_DOC_TYPES = frozenset({"official_policy", "ojt_guide", "standard_template", "benchmark_reference"})
 
 
 def render(request, name, data=None, status_code=200):
@@ -25,11 +33,63 @@ def render(request, name, data=None, status_code=200):
     headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
     if partial:
         headers["X-Upmutok-Fragment"] = "true"
-    context = {"fragment": name, "departments": {}, "demo_enabled": request.app.state.demo_enabled,
-               "local_login_enabled": request.app.state.local_login_enabled, **(data or {})}
+    context = {
+        "fragment": name,
+        "departments": {},
+        "authenticated": False,
+        "account": None,
+        "account_dept": None,
+        "ojt_questions": [],
+        "public_docs": [],
+        "guest_mode": False,
+        "local_login_enabled": request.app.state.local_login_enabled,
+        "extended_api_enabled": request.app.state.extended_api_enabled,
+        "workflow_capabilities": None,
+        "today_iso": date.today().isoformat(),
+        **(data or {}),
+    }
+    if context.get("workflow_capabilities") is None:
+        context["workflow_capabilities"] = _effective_workflow_caps(
+            context, local_login=request.app.state.local_login_enabled
+        )
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
+
+
+def _effective_workflow_caps(ctx: dict, *, local_login: bool) -> dict:
+    """Resolve workflow capabilities from /api/v1/ui/context, falling back cleanly for older backends."""
+    raw = ctx.get("workflow_capabilities")
+    if isinstance(raw, dict):
+        return {
+            "can_upload": bool(raw.get("can_upload")),
+            "can_review": bool(raw.get("can_review")),
+            "allowed_doc_types": list(raw.get("allowed_doc_types") or []),
+            "allowed_security_levels": list(raw.get("allowed_security_levels") or []),
+            "allowed_modes": list(raw.get("allowed_modes") or []),
+            "own_dept_only": bool(raw.get("own_dept_only", True)),
+            "always_requires_review": bool(raw.get("always_requires_review", True)),
+            "auto_publish_doc_types": list(raw.get("auto_publish_doc_types") or []),
+            "auto_publish_security_levels": list(raw.get("auto_publish_security_levels") or []),
+            "auto_publish_modes": list(raw.get("auto_publish_modes") or []),
+        }
+    account = ctx.get("account") if isinstance(ctx.get("account"), dict) else None
+    role = str((account or {}).get("role") or "").lower()
+    authenticated = bool(ctx.get("authenticated"))
+    privileged = (not local_login) or (authenticated and role in ("admin", "dept_manager"))
+    is_admin = (not local_login) or (authenticated and role == "admin")
+    return {
+        "can_upload": privileged,
+        "can_review": privileged,
+        "allowed_doc_types": ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"] if privileged else [],
+        "allowed_security_levels": (["C", "B", "A", "D"] if is_admin else ["C", "B", "A"]) if privileged else [],
+        "allowed_modes": ["new", "new_version"] if privileged else [],
+        "own_dept_only": not is_admin,
+        "always_requires_review": False,
+        "auto_publish_doc_types": ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"] if is_admin else (["ojt_guide", "standard_template"] if privileged else []),
+        "auto_publish_security_levels": (["C", "B", "A", "D"] if is_admin else ["C", "B"]) if privileged else [],
+        "auto_publish_modes": ["new", "new_version"] if privileged else [],
+    }
 
 
 async def page_context(request: Request) -> dict:
@@ -38,7 +98,18 @@ async def page_context(request: Request) -> dict:
         raise invalid_response()
     if request.app.state.local_login_enabled and data.get("authenticated"):
         data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+    data["workflow_capabilities"] = _effective_workflow_caps(
+        data, local_login=request.app.state.local_login_enabled
+    )
     return data
+
+
+async def optional_api(coro):
+    """Call an optional/pending-merge backend endpoint without crashing the page when unavailable."""
+    try:
+        return await coro, None
+    except ApiFailure as exc:
+        return None, exc
 
 
 async def render_result(request, name, data):
@@ -46,7 +117,6 @@ async def render_result(request, name, data):
         try:
             data = {**await page_context(request), **data}
         except ApiFailure:
-            # The operation already succeeded. Keep its result available.
             pass
     try:
         return render(request, name, data)
@@ -54,7 +124,7 @@ async def render_result(request, name, data):
         raise invalid_response() from None
 
 
-def check_origin(request: Request) -> None:
+def check_origin(request: Request, *, allow_multipart: bool = False) -> None:
     origin = request.headers.get("Origin")
     if origin is None:
         try:
@@ -64,7 +134,11 @@ def check_origin(request: Request) -> None:
             origin = None
     if origin != request.app.state.public_origin:
         raise ApiFailure(403, "CSRF_REJECTED", "이 페이지에서 다시 요청해 주세요.")
-    if request.headers.get("Content-Type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
+    ctype = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    allowed = {"application/x-www-form-urlencoded"}
+    if allow_multipart:
+        allowed.add("multipart/form-data")
+    if ctype not in allowed:
         raise ApiFailure(415, "UNSUPPORTED_FORM", "이 페이지에서 양식을 다시 제출해 주세요.")
 
 
@@ -76,8 +150,8 @@ def configured_origin(value):
     return f"{url.scheme}://{url.netloc}"
 
 
-def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transport=None) -> FastAPI:
-    # Like APP, Uvicorn may only accept forwarding headers from named proxy peers.
+def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transport=None,
+               pipe_transport=None) -> FastAPI:
     trusted = os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1")
     try:
         if any(ip_address(peer).is_unspecified for peer in trusted.split(",")):
@@ -88,18 +162,27 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     @asynccontextmanager
     async def lifespan(app):
         upstream = configured_origin(api_origin or os.environ["APP_API_ORIGIN"])
+        raw_pipe = pipe_origin or os.environ.get("PIPE_API_ORIGIN")
+        pipe_upstream = configured_origin(raw_pipe) if raw_pipe else None
         ca_file = os.environ.get("APP_API_CA_FILE")
+        pipe_ca_file = os.environ.get("PIPE_API_CA_FILE") or ca_file
         if (app.state.local_login_enabled or ca_file) and urlsplit(upstream).scheme != "https":
             raise ValueError("LOCAL login and private CA settings require an HTTPS APP origin")
         async with make_client(upstream, transport, ca_file) as client:
             app.state.api = client
-            yield
+            if pipe_upstream:
+                async with make_client(pipe_upstream, pipe_transport, pipe_ca_file) as pipe_client:
+                    app.state.pipe_api = pipe_client
+                    yield
+            else:
+                app.state.pipe_api = client
+                yield
 
     app = FastAPI(title="Upmutok UI", lifespan=lifespan, docs_url=None, redoc_url=None,
-                  openapi_url=None, max_body_size=64 * 1024)
+                  openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
-    app.state.demo_enabled = os.getenv("WEB_DEMO_ENABLED") == "true" if demo_enabled is None else demo_enabled
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
@@ -107,7 +190,6 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
 
     @app.middleware("http")
     async def identify_request(request, call_next):
-        # URL generation follows the configured public TLS origin behind Nginx.
         request.scope["scheme"] = urlsplit(app.state.public_origin).scheme
         request.state.request_id = f"web-{uuid4().hex}"
         response = await call_next(request)
@@ -124,6 +206,30 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         return render(request, "partials/error.html",
                       {"error": error, "trace_id": error.trace_id or request.state.request_id}, error.http_status)
 
+    async def require_staff(request: Request, allowed_roles: tuple[str, ...]) -> tuple[dict, dict | None]:
+        ctx = await page_context(request)
+        account = ctx.get("account")
+        if app.state.local_login_enabled:
+            if not ctx.get("authenticated") or not isinstance(account, dict):
+                raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+            if str(account.get("role") or "").lower() not in allowed_roles:
+                raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
+        return ctx, account
+
+    async def require_reviewer(request: Request) -> tuple[dict, dict | None]:
+        ctx = await page_context(request)
+        account = ctx.get("account")
+        if app.state.local_login_enabled:
+            if not ctx.get("authenticated") or not isinstance(account, dict):
+                raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+            caps = _effective_workflow_caps(ctx, local_login=True)
+            if not caps.get("can_review"):
+                raise ApiFailure(403, "FORBIDDEN", "문서 검수 권한이 없습니다.")
+        return ctx, account
+
+    # -----------------------------------------------------------------------
+    # Health & Entry
+    # -----------------------------------------------------------------------
     @app.get("/healthz")
     async def health():
         return {"status": "ok"}
@@ -138,10 +244,44 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def root():
         return RedirectResponse("/ui")
 
+    async def load_public_portal_data(request: Request) -> dict:
+        """Load real D-grade (PUBLIC) documents and public questions using anonymous ACL."""
+        extra = {"public_docs": [], "ojt_questions": []}
+        docs_res, _ = await optional_api(
+            call(request, "POST", "/api/v1/search/documents", anonymous=True, deadline=5,
+                 json={"query": "회사 안내 온보딩", "include_benchmark": False, "dept_filter": [], "cursor": None})
+        )
+        if isinstance(docs_res, dict) and isinstance(docs_res.get("documents"), list):
+            extra["public_docs"] = docs_res["documents"]
+        ojt_res, _ = await optional_api(call(request, "GET", "/api/v1/ojt/questions", anonymous=True, deadline=3))
+        if isinstance(ojt_res, dict) and isinstance(ojt_res.get("questions"), list):
+            extra["ojt_questions"] = ojt_res["questions"]
+        return extra
+
     @app.get("/ui", name="ui-home")
     async def home(request: Request):
-        return render(request, "live.html", await page_context(request))
+        ctx = await page_context(request)
+        if app.state.local_login_enabled and not ctx.get("authenticated") and app.state.extended_api_enabled:
+            ctx.update(await load_public_portal_data(request))
+        return render(request, "live.html", ctx)
 
+    @app.get("/ui/portal", name="ui-portal")
+    @app.get("/ui/guest", name="ui-guest")
+    @app.get("/erp", name="ui-erp")
+    async def public_portal(request: Request):
+        ctx = await page_context(request)
+        pub = await load_public_portal_data(request)
+        return render(request, "live.html", {
+            **ctx,
+            **pub,
+            "authenticated": False,
+            "guest_mode": True,
+            "force_public_portal": True,
+        })
+
+    # -----------------------------------------------------------------------
+    # Auth: Login & Accounts
+    # -----------------------------------------------------------------------
     @app.get("/login", name="ui-login")
     async def login(request: Request):
         if not app.state.local_login_enabled:
@@ -171,6 +311,8 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
                 raise invalid_response()
             departments = (await page_context(request))["departments"]
         return render(request, "account-registration.html", {
+            "authenticated": True,
+            "account": account,
             "account_role": role,
             "account_name": account.get("name"),
             "account_writes_enabled": account.get("account_writes_enabled") is True,
@@ -190,7 +332,7 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
     async def create_account(request: Request):
         check_origin(request)
         await account_for(request, "dept_manager", write=True)
-        async with request.form(max_fields=4) as fields:
+        async with request.form(max_fields=8) as fields:
             data = {"identifier": fields.get("identifier"), "name": fields.get("name")}
         result = await call(request, "POST", "/api/v1/auth/applications", success_status=201,
                             origin=app.state.public_origin, deadline=10, json=data)
@@ -214,51 +356,449 @@ def create_app(*, api_origin=None, public_origin=None, demo_enabled=None, transp
         return RedirectResponse("/account-registration/admin", status_code=303,
                                 headers={"Cache-Control": "private, no-store"})
 
-    @app.get("/ui/demo", name="ui-demo")
-    async def demo(request: Request):
-        if not app.state.demo_enabled:
-            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        return render(request, "demo.html")
-
+    # -----------------------------------------------------------------------
+    # Live Search, Archive Search, AI QA, Feedback, Document Viewer
+    # -----------------------------------------------------------------------
     @app.post("/ui/search", name="ui-search")
+    @app.post("/ui/guest/search", name="ui-guest-search")
     async def search(request: Request):
+        guest_mode = request.scope["route"].name == "ui-guest-search"
         check_origin(request)
         async with request.form(max_fields=32) as fields:
-            payload = {"query": fields.get("query", ""), "include_benchmark": fields.get("include_benchmark") == "true",
-                       "dept_filter": [code for code in fields.getlist("dept_filter") if code],
-                       "cursor": fields.get("cursor")}
-        result = await call(request, "POST", "/api/v1/search/documents", json=payload)
+            payload = {
+                "query": fields.get("query", ""),
+                "include_benchmark": False if guest_mode else (fields.get("include_benchmark") == "true"),
+                "dept_filter": [code for code in fields.getlist("dept_filter") if code],
+                "cursor": fields.get("cursor"),
+            }
+            include_archive = False if guest_mode else (fields.get("include_archive") == "true")
+        result = await call(request, "POST", "/api/v1/search/documents", anonymous=guest_mode, json=payload)
         if not {"total", "status", "documents", "reference_templates", "reference_cases", "term_cards", "notices"} <= result.keys():
             raise invalid_response()
-        return await render_result(request, "partials/search.html", {"result": result, **payload})
+        archive_hits = []
+        archive_error = None
+        if include_archive and payload["query"].strip():
+            arch_res, archive_error = await optional_api(
+                call(request, "POST", "/api/v1/search/archive", json={"query": payload["query"], "limit": 10})
+            )
+            if isinstance(arch_res, dict) and isinstance(arch_res.get("results"), list):
+                archive_hits = arch_res["results"]
+        data = {
+            "result": result,
+            "archive_hits": archive_hits,
+            "archive_error": archive_error,
+            "include_archive": include_archive,
+            "guest_mode": guest_mode,
+            **payload,
+        }
+        if guest_mode:
+            data.update(authenticated=False, force_public_portal=True)
+        return await render_result(request, "partials/search.html", data)
 
     @app.post("/ui/qa", name="ui-qa")
     async def qa(request: Request):
         check_origin(request)
         async with request.form(max_fields=11) as fields:
-            payload = {"question": fields.get("question", "")}
+            question = fields.get("question", "")
+            payload = {"question": question}
             doc_ids = [value for value in fields.getlist("doc_ids") if value]
             if doc_ids:
                 payload["doc_ids"] = doc_ids
         result = await call(request, "POST", "/api/v1/qa/answers", json=payload)
         if "status" not in result or "trace_id" not in result:
             raise invalid_response()
-        return await render_result(request, "partials/answer.html", {"result": result})
+        return await render_result(request, "partials/answer.html", {"result": result, "question": question})
+
+    @app.post("/ui/feedback", name="ui-feedback")
+    async def submit_feedback(request: Request):
+        check_origin(request)
+        async with request.form(max_fields=16) as fields:
+            fb_type = fields.get("feedback_type", "error_report")
+            question = (fields.get("question") or "").strip()
+            answer_text = (fields.get("answer") or "").strip() or None
+            comment = (fields.get("comment") or "").strip() or None
+            cited = [c.strip() for c in fields.getlist("cited_chunk_ids") if c and c.strip()]
+        body = {"feedback_type": fb_type, "question": question, "cited_chunk_ids": cited}
+        if answer_text:
+            body["answer"] = answer_text
+        if fb_type != "like" and comment:
+            body["comment"] = comment
+        res = await call(request, "POST", "/api/v1/feedback", success_status=201,
+                         origin=app.state.public_origin, json=body)
+        return render(request, "partials/feedback_ack.html", {"feedback": res})
+
+    @app.get("/ui/documents/new", name="ui-doc-compose")
+    async def doc_compose_page(
+        request: Request,
+        mode: str = "new",
+        doc_id: str | None = None,
+        job_id: str | None = None,
+    ):
+        ctx = await page_context(request)
+        if app.state.local_login_enabled and not ctx.get("authenticated"):
+            return RedirectResponse("/login", status_code=303)
+        job_status = None
+        job_error = None
+        if job_id:
+            job_status, job_error = await optional_api(
+                call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{quote(job_id, safe='')}", deadline=10)
+            )
+        return render(request, "compose.html", {
+            **ctx,
+            "compose_mode": "new_version" if mode == "new_version" else "new",
+            "target_doc_id": doc_id or "",
+            "job_status": job_status,
+            "job_error": job_error,
+        })
+
+    @app.post("/ui/documents/upload", name="ui-doc-upload")
+    async def doc_upload(request: Request):
+        check_origin(request, allow_multipart=True)
+        async with request.form(max_fields=32) as form:
+            submit_kind = str(form.get("submit_kind") or "compose")
+            mode = "new_version" if str(form.get("mode") or "new") == "new_version" else "new"
+            doc_id = str(form.get("doc_id") or "").strip()
+            title = str(form.get("title") or "").strip()
+            body_text = str(form.get("body") or "").strip()
+            doc_type = str(form.get("doc_type") or "ojt_guide").strip()
+            if doc_type not in SAFE_DOC_TYPES:
+                doc_type = "ojt_guide"
+            dept_owner = str(form.get("dept_owner") or "").strip()
+            allowed_depts = str(form.get("allowed_depts") or "ALL_EMP").strip()
+            if allowed_depts == "ALL":
+                allowed_depts = "ALL_EMP"
+            security_level = str(form.get("security_level") or "C").strip().upper()
+            if security_level not in SAFE_SECURITY_LEVELS:
+                security_level = "C"
+            effective_from = str(form.get("effective_from") or date.today().isoformat()).strip()
+            effective_to = str(form.get("effective_to") or "").strip()
+            chapter_id = str(form.get("chapter_id") or "CH-01").strip()
+            chapter_name = str(form.get("chapter_name") or title or "일반 문서").strip()
+            knowledge_pack = str(form.get("knowledge_pack") or "it_service").strip()
+            reason = str(form.get("reason") or "").strip()[:200]
+            uploaded = form.get("file")
+
+            if submit_kind == "file" and isinstance(uploaded, UploadFile) and uploaded.filename:
+                file_bytes = await uploaded.read()
+                filename = uploaded.filename
+            else:
+                if not title or not body_text:
+                    raise ApiFailure(422, "VALIDATION_FAILED", "문서 제목과 본문을 모두 입력해 주세요.")
+                file_bytes = f"# {title}\n\n{body_text}\n".encode("utf-8")
+                filename = f"{doc_id or 'document'}.md"
+
+        source_tier = "1" if doc_type in ("official_policy", "ojt_guide") else "2"
+        data_fields = {
+            "mode": mode,
+            "title": title,
+            "doc_type": doc_type,
+            "source_tier": source_tier,
+            "knowledge_pack": knowledge_pack,
+            "chapter_id": chapter_id,
+            "chapter_name": chapter_name,
+            "dept_owner": dept_owner,
+            "allowed_depts": allowed_depts,
+            "security_level": security_level,
+            "effective_from": effective_from,
+            "reason": reason,
+        }
+        if doc_id:
+            data_fields["doc_id"] = doc_id
+        if effective_to:
+            data_fields["effective_to"] = effective_to
+
+        result = await call_pipe(
+            request,
+            "POST",
+            "/admin/v1/ingestion/uploads",
+            success_status=202,
+            origin=app.state.public_origin,
+            deadline=30,
+            data=data_fields,
+            files={"file": (filename, file_bytes, "text/markdown; charset=utf-8")},
+        )
+        if request.headers.get("HX-Request") == "true":
+            return render(request, "partials/upload_job.html", {"job": result})
+        return RedirectResponse(f"/ui/documents/new?job_id={quote(str(result.get('job_id', '')), safe='')}", status_code=303)
+
+    @app.get("/ui/documents/jobs/{job_id}", name="ui-doc-job-status")
+    async def doc_job_status(request: Request, job_id: UUID):
+        result = await call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{job_id}", deadline=10)
+        if request.headers.get("HX-Request") == "true":
+            return render(request, "partials/upload_job.html", {"job": result})
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/ui/documents/{doc_id}", name="ui-document")
+    @app.get("/ui/guest/documents/{doc_id}", name="ui-guest-document")
     async def document(request: Request, doc_id: Annotated[str, RoutePath(min_length=1, max_length=64)],
                        doc_version: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
                        chunk_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
+        guest_mode = request.scope["route"].name == "ui-guest-document"
         if doc_id in (".", "..") or "version_tag" in request.query_params:
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 주소를 확인해 주세요.")
         params = {key: value for key, value in (("doc_version", doc_version), ("chunk_id", chunk_id)) if value is not None}
-        result = await call(request, "GET", f"/api/v1/documents/{quote(doc_id, safe='')}", params=params)
+        result = await call(request, "GET", f"/api/v1/documents/{quote(doc_id, safe='')}", anonymous=guest_mode, params=params)
         body, location = result.get("body"), result.get("location")
         if not isinstance(body, str) or (location is not None and not isinstance(location, dict)):
             raise invalid_response()
         match = location.get("text") if location and location.get("found") else None
         highlight = body.partition(match) if isinstance(match, str) and match and match in body else None
-        return await render_result(request, "partials/document.html", {"document": result, "highlight": highlight})
+        data = {"document": result, "highlight": highlight, "guest_mode": guest_mode}
+        if guest_mode:
+            data.update(authenticated=False, force_public_portal=True)
+        return await render_result(request, "partials/document.html", data)
+
+    # -----------------------------------------------------------------------
+    # Department Manager Workspace (부서 관리: 대시보드 | 부서 문서 | 팀원 등록)
+    # -----------------------------------------------------------------------
+    @app.get("/ui/manager", name="ui-manager-dashboard")
+    async def manager_dashboard(request: Request):
+        ctx, _ = await require_staff(request, ("dept_manager", "admin"))
+        dept = ctx.get("account_dept")
+        params = {"view": "all"}
+        if dept:
+            params["dept_owner"] = dept
+        docs_res, docs_err = await optional_api(call(request, "GET", "/admin/v1/documents", params=params, deadline=10))
+        ojt_res, ojt_err = await optional_api(call(request, "GET", "/api/v1/ojt/questions", deadline=5))
+        docs = docs_res.get("documents", []) if isinstance(docs_res, dict) else []
+        review_docs = [d for d in docs if d.get("pending") or d.get("state") == "review_new"]
+        return render(request, "manager.html", {
+            **ctx,
+            "active_subtab": "dashboard",
+            "docs": docs,
+            "review_docs": review_docs,
+            "docs_error": docs_err,
+            "ojt_questions": (ojt_res or {}).get("questions", []),
+            "ojt_error": ojt_err,
+        })
+
+    @app.get("/ui/manager/docs", name="ui-manager-docs")
+    async def manager_docs(request: Request, view: str = "all", q: str = ""):
+        ctx, _ = await require_staff(request, ("dept_manager", "admin"))
+        if view not in ("review", "draft", "expiring", "unverified", "all"):
+            view = "all"
+        params = {"view": view}
+        if ctx.get("account_dept"):
+            params["dept_owner"] = ctx["account_dept"]
+        if q.strip():
+            params["q"] = q.strip()[:100]
+        docs_res, docs_err = await optional_api(call(request, "GET", "/admin/v1/documents", params=params, deadline=10))
+        docs = docs_res.get("documents", []) if isinstance(docs_res, dict) else []
+        return render(request, "manager.html", {
+            **ctx,
+            "active_subtab": "docs",
+            "docs": docs,
+            "docs_view": view,
+            "docs_query": q,
+            "docs_error": docs_err,
+        })
+
+    @app.post("/ui/manager/ojt-questions", name="ui-manager-ojt-save")
+    async def manager_ojt_save(request: Request):
+        check_origin(request)
+        ctx, _ = await require_staff(request, ("dept_manager", "admin"))
+        async with request.form(max_fields=12) as fields:
+            dept_code = (fields.get("dept_code") or ctx.get("account_dept") or "").strip()
+            raw_lines = [line.strip() for line in (fields.get("questions") or "").splitlines() if line.strip()]
+        if not DEPT_CODE_RE.fullmatch(dept_code):
+            raise ApiFailure(422, "VALIDATION_FAILED", "부서 코드를 확인해 주세요.")
+        await call(request, "PUT", f"/admin/v1/departments/{quote(dept_code, safe='')}/ojt-questions",
+                   origin=app.state.public_origin, json={"questions": raw_lines[:3]})
+        return RedirectResponse("/ui/manager?ojt=saved", status_code=303)
+
+    # -----------------------------------------------------------------------
+    # Enterprise Admin Console (문서 관리·검수 | 피드백·계정·OJT | 시스템 설정)
+    # -----------------------------------------------------------------------
+    @app.get("/ui/admin/documents", name="ui-admin-documents")
+    async def admin_documents_page(request: Request, view: str = "review", q: str = "", selected: str = ""):
+        ctx, account = await require_reviewer(request)
+        role_key = str((account or {}).get("role") or "").lower()
+        designated_only = app.state.local_login_enabled and role_key not in ("admin", "dept_manager")
+        if designated_only or view not in ("review", "draft", "expiring", "unverified", "all"):
+            view = "review"
+        params = {"view": view}
+        if q.strip():
+            params["q"] = q.strip()[:100]
+        docs_res, docs_err = await optional_api(call(request, "GET", "/admin/v1/documents", params=params, deadline=10))
+        docs = docs_res.get("documents", []) if isinstance(docs_res, dict) else []
+        target_id = selected if (selected and DOC_ID_RE.fullmatch(selected)) else (docs[0]["doc_id"] if docs else "")
+        detail = None
+        diff_data = None
+        detail_err = None
+        if target_id:
+            detail, detail_err = await optional_api(
+                call(request, "GET", f"/admin/v1/documents/{quote(target_id, safe='')}", deadline=10)
+            )
+            pending = detail.get("pending") if isinstance(detail, dict) else None
+            if isinstance(pending, dict) and pending.get("version_id"):
+                diff_data, _ = await optional_api(
+                    call(request, "GET", f"/admin/v1/documents/{quote(target_id, safe='')}/versions/{quote(str(pending['version_id']), safe='')}/diff", deadline=10)
+                )
+        return render(request, "admin_documents.html", {
+            **ctx,
+            "docs": docs,
+            "docs_view": view,
+            "docs_query": q,
+            "docs_error": docs_err,
+            "selected_id": target_id,
+            "detail": detail,
+            "detail_error": detail_err,
+            "diff": diff_data,
+        })
+
+    @app.post("/ui/admin/documents/{doc_id}/versions/{version_id}/approve", name="ui-admin-doc-approve")
+    async def admin_doc_approve(request: Request, doc_id: str, version_id: UUID):
+        check_origin(request)
+        await require_reviewer(request)
+        async with request.form(max_fields=4) as fields:
+            reason = (fields.get("reason") or "").strip() or None
+        await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/versions/{version_id}/approve",
+                   success_status=(200, 202), origin=app.state.public_origin,
+                   json={"reason": reason} if reason else {})
+        return RedirectResponse(f"/ui/admin/documents?selected={quote(doc_id, safe='')}", status_code=303)
+
+    @app.post("/ui/admin/documents/{doc_id}/versions/{version_id}/reject", name="ui-admin-doc-reject")
+    async def admin_doc_reject(request: Request, doc_id: str, version_id: UUID):
+        check_origin(request)
+        await require_reviewer(request)
+        async with request.form(max_fields=4) as fields:
+            reason = (fields.get("reason") or "").strip()
+        if not reason:
+            raise ApiFailure(422, "VALIDATION_FAILED", "반려 사유를 입력해 주세요.")
+        await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/versions/{version_id}/reject",
+                   origin=app.state.public_origin, json={"reason": reason})
+        return RedirectResponse(f"/ui/admin/documents?selected={quote(doc_id, safe='')}", status_code=303)
+
+    @app.post("/ui/admin/documents/{doc_id}/acl", name="ui-admin-doc-acl")
+    async def admin_doc_acl(request: Request, doc_id: str):
+        check_origin(request)
+        await require_staff(request, ("admin", "dept_manager"))
+        async with request.form(max_fields=12) as fields:
+            sec = (fields.get("security_level") or "").strip().upper() or None
+            allowed = [d.strip() for d in fields.getlist("allowed_depts") if d and d.strip()]
+            dept_owner = (fields.get("dept_owner") or "").strip() or None
+            reason = (fields.get("reason") or "").strip() or None
+            next_url = str(fields.get("next") or "/ui/admin/documents")
+        payload = {}
+        if sec in SAFE_SECURITY_LEVELS:
+            payload["security_level"] = sec
+        if allowed:
+            payload["allowed_depts"] = allowed
+        if dept_owner:
+            payload["dept_owner"] = dept_owner
+        if reason:
+            payload["reason"] = reason
+        await call(request, "PATCH", f"/admin/v1/documents/{quote(doc_id, safe='')}/acl",
+                   origin=app.state.public_origin, json=payload)
+        safe_next = next_url if next_url.startswith("/ui/") else "/ui/admin/documents"
+        return RedirectResponse(safe_next, status_code=303)
+
+    @app.post("/ui/admin/documents/{doc_id}/unpublish", name="ui-admin-doc-unpublish")
+    async def admin_doc_unpublish(request: Request, doc_id: str):
+        check_origin(request)
+        await require_staff(request, ("admin", "dept_manager"))
+        async with request.form(max_fields=4) as fields:
+            reason = (fields.get("reason") or "").strip()
+            next_url = str(fields.get("next") or "/ui/admin/documents")
+        if not reason:
+            raise ApiFailure(422, "VALIDATION_FAILED", "문서 내리기 사유를 입력해 주세요.")
+        await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/unpublish",
+                   origin=app.state.public_origin, json={"reason": reason})
+        safe_next = next_url if next_url.startswith("/ui/") else "/ui/admin/documents"
+        return RedirectResponse(safe_next, status_code=303)
+
+    @app.post("/ui/admin/documents/{doc_id}/verify", name="ui-admin-doc-verify")
+    async def admin_doc_verify(request: Request, doc_id: str):
+        check_origin(request)
+        await require_staff(request, ("admin", "dept_manager"))
+        async with request.form(max_fields=4) as fields:
+            reason = (fields.get("reason") or "").strip() or None
+            next_url = str(fields.get("next") or "/ui/manager/docs")
+        await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/verify",
+                   origin=app.state.public_origin, json={"reason": reason} if reason else {})
+        safe_next = next_url if next_url.startswith("/ui/") else "/ui/manager/docs"
+        return RedirectResponse(safe_next, status_code=303)
+
+    @app.get("/ui/admin/feedback", name="ui-admin-feedback")
+    async def admin_feedback_page(request: Request, status: str = "open,in_review", golden: bool = False):
+        ctx, _ = await require_staff(request, ("admin", "dept_manager"))
+        params = {"status": status, "golden": "true" if golden else "false"}
+        fb_res, fb_err = await optional_api(call(request, "GET", "/admin/v1/feedback", params=params, deadline=10))
+        items = fb_res.get("feedback", []) if isinstance(fb_res, dict) else []
+        return render(request, "admin_ops.html", {
+            **ctx,
+            "active_subtab": "feedback",
+            "feedback_items": items,
+            "feedback_status": status,
+            "feedback_golden": golden,
+            "ops_error": fb_err,
+        })
+
+    @app.get("/ui/admin/ojt", name="ui-admin-ojt")
+    async def admin_ojt_page(request: Request):
+        ctx, _ = await require_staff(request, ("admin",))
+        ojt_res, ojt_err = await optional_api(call(request, "GET", "/api/v1/ojt/questions", deadline=5))
+        return render(request, "admin_ops.html", {
+            **ctx,
+            "active_subtab": "ojt",
+            "public_questions": (ojt_res or {}).get("questions", []),
+            "ops_error": ojt_err,
+        })
+
+    @app.post("/ui/admin/ojt/public", name="ui-admin-ojt-public-save")
+    async def admin_ojt_public_save(request: Request):
+        check_origin(request)
+        await require_staff(request, ("admin",))
+        async with request.form(max_fields=8) as fields:
+            lines = [line.strip() for line in (fields.get("questions") or "").splitlines() if line.strip()]
+        await call(request, "PUT", "/admin/v1/ojt/public-questions",
+                   origin=app.state.public_origin, json={"questions": lines[:3]})
+        return RedirectResponse("/ui/admin/ojt?saved=public", status_code=303)
+
+    @app.post("/ui/admin/ojt/department", name="ui-admin-ojt-dept-save")
+    async def admin_ojt_dept_save(request: Request):
+        check_origin(request)
+        await require_staff(request, ("admin", "dept_manager"))
+        async with request.form(max_fields=8) as fields:
+            dept_code = (fields.get("dept_code") or "").strip()
+            lines = [line.strip() for line in (fields.get("questions") or "").splitlines() if line.strip()]
+        if not DEPT_CODE_RE.fullmatch(dept_code):
+            raise ApiFailure(422, "VALIDATION_FAILED", "부서 코드를 확인해 주세요.")
+        await call(request, "PUT", f"/admin/v1/departments/{quote(dept_code, safe='')}/ojt-questions",
+                   origin=app.state.public_origin, json={"questions": lines[:3]})
+        return RedirectResponse("/ui/admin/ojt?saved=dept", status_code=303)
+
+    @app.get("/ui/admin/settings", name="ui-admin-settings")
+    async def admin_settings_page(request: Request):
+        ctx, _ = await require_staff(request, ("admin",))
+        packs_res, packs_err = await optional_api(call(request, "GET", "/admin/v1/packs", deadline=10))
+        return render(request, "admin_settings.html", {
+            **ctx,
+            "packs": packs_res,
+            "packs_error": packs_err,
+        })
+
+    @app.post("/ui/admin/settings/pack", name="ui-admin-pack-switch")
+    async def admin_pack_switch(request: Request):
+        check_origin(request)
+        await require_staff(request, ("admin",))
+        async with request.form(max_fields=6) as fields:
+            target_pack = (fields.get("active_pack") or "").strip()
+            reason = (fields.get("reason") or "").strip() or None
+        if not target_pack:
+            raise ApiFailure(422, "VALIDATION_FAILED", "전환할 지식 패키지를 선택해 주세요.")
+        await call(request, "PUT", "/admin/v1/packs/active",
+                   origin=app.state.public_origin,
+                   json={"active_pack": target_pack, **({"reason": reason} if reason else {})})
+        return RedirectResponse("/ui/admin/settings?switched=1", status_code=303)
+
+    # -----------------------------------------------------------------------
+    # External Groupware Embed (Live rag_api-connected floating widget!)
+    # -----------------------------------------------------------------------
+    @app.get("/ui/groupware", name="ui-groupware")
+    async def groupware(request: Request):
+        ctx, _ = await optional_api(page_context(request))
+        return render(request, "groupware.html", ctx or {})
 
     return app
 

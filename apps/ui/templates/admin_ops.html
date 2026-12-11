@@ -1,0 +1,320 @@
+{% extends "layout.html" %}
+{% block title %}피드백 · 계정 관리 · 업무톡{% endblock %}
+{% block body %}
+{% set active_nav = 'admin_ops' %}
+{% set acct_mgmt = (account and account.account_management_available is sameas true and account.role == 'admin') %}
+<div class="app-shell">
+  {% include "_sidebar.html" %}
+  <div class="app-main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>업무톡</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <span>피드백 · 계정 관리</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong>{{ "피드백 검수" if active_subtab == "feedback" else "OJT 추천 질문" }}</strong>
+      </div>
+      <div class="topbar-right">
+        {% if active_subtab == "feedback" %}
+        <button type="button" class="btn btn-secondary btn-sm" disabled title="Golden QA CSV 내보내기 API 미구현">Golden QA 후보 내보내기 (CSV) <span class="badge-soon" style="margin-left:4px">미구현</span></button>
+        {% else %}
+        <span class="tag-pill">부서별 최대 3개 추천 질문 노출</span>
+        {% endif %}
+      </div>
+    </header>
+
+    <div class="subtab-bar">
+      <div class="subtab-list">
+        <a class="subtab-btn {{ 'is-active' if active_subtab == 'feedback' else '' }}" href="{{ request.url_for('ui-admin-feedback') }}">피드백 검수</a>
+        {% if acct_mgmt %}
+        <a class="subtab-btn" href="{{ request.url_for('ui-admin-approval') }}">계정 관리</a>
+        {% endif %}
+        <a class="subtab-btn {{ 'is-active' if active_subtab == 'ojt' else '' }}" href="{{ request.url_for('ui-admin-ojt') }}">OJT 추천 질문</a>
+      </div>
+      <span class="subtab-meta">전사 관리자 전용</span>
+    </div>
+
+    <main class="workspace-body">
+      {% if ops_error %}
+      <div class="callout is-warning" role="status">
+        <strong>백엔드 API 연결 안내:</strong> {{ ops_error.message }} ({{ ops_error.code }}, HTTP {{ ops_error.http_status }})
+      </div>
+      {% endif %}
+
+      {% if active_subtab == "feedback" %}
+      <!-- Screen 18 · 피드백 검수 (좌우 마스터-디테일 스플릿) -->
+      <div class="row row-between">
+        <div class="row" style="gap:6px">
+          <a class="tag-pill {{ 'is-accent' if feedback_status == 'open,in_review' and not feedback_golden else 'is-white' }}" href="{{ request.url_for('ui-admin-feedback') }}?status=open,in_review">처리 대기</a>
+          <a class="tag-pill {{ 'is-accent' if feedback_golden else 'is-white' }}" href="{{ request.url_for('ui-admin-feedback') }}?status=open,in_review,resolved&golden=true">Golden QA 후보</a>
+          <a class="tag-pill {{ 'is-accent' if feedback_status == 'resolved,dismissed' else 'is-white' }}" href="{{ request.url_for('ui-admin-feedback') }}?status=resolved,dismissed">처리 완료</a>
+        </div>
+        <input class="input" id="fb-search-input" style="width:260px;height:32px;font-size:12.5px" placeholder="신고 내용 · 질문 · 작성자 검색...">
+      </div>
+
+      <div class="split-left-narrow">
+        <section class="panel" style="overflow:hidden">
+          <div class="panel-header">
+            <h2 class="panel-title">신고 검수 목록</h2>
+            <span class="status-dot is-warning">{{ feedback_items|length }}건</span>
+          </div>
+          {% if feedback_items %}
+            <div id="fb-master-list">
+            {% for fb in feedback_items %}
+            <button type="button" class="guest-result-row {{ 'is-highlight' if loop.first else '' }}" style="min-height:66px;padding:12px 16px"
+                    data-fb-row
+                    data-fb-id="{{ fb.feedback_id|default(loop.index) }}"
+                    data-fb-type="{{ fb.feedback_type }}"
+                    data-fb-status="{{ fb.review_status }}"
+                    data-fb-golden="{{ 'true' if fb.is_golden_candidate else 'false' }}"
+                    data-fb-question="{{ fb.question }}"
+                    data-fb-comment="{{ fb.comment or '상세 코멘트 없음' }}"
+                    data-fb-answer="{{ fb.answer or '당시 AI 답변 스냅샷이 기록되지 않았습니다.' }}"
+                    data-fb-reporter="{{ fb.reporter.name or '임직원' }} ({{ fb.reporter.dept_code or '-' }})"
+                    data-fb-created="{{ fb.created_at or '-' }}">
+              <div>
+                <div class="row" style="gap:6px;margin-bottom:4px">
+                  <span class="tag-pill">{{ fb.feedback_type }}</span>
+                  {% if fb.is_golden_candidate %}<span class="tag-pill is-accent">Golden 후보</span>{% endif %}
+                </div>
+                <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{{ fb.question }}</div>
+                <div class="small">{{ fb.reporter.name or '임직원' }} ({{ fb.reporter.dept_code or '-' }}) · {{ fb.comment or '코멘트 없음' }}</div>
+              </div>
+              <span class="status-dot {{ 'is-success' if fb.review_status == 'resolved' else 'is-warning' }}">{{ fb.review_status }}</span>
+            </button>
+            {% endfor %}
+            </div>
+          {% else %}
+            <div style="padding:32px;text-align:center" class="small">표시할 신고 검수 항목이 없습니다.</div>
+          {% endif %}
+        </section>
+
+        <section class="panel panel-padded stack" id="fb-detail-panel">
+          {% if feedback_items %}
+            {% set first = feedback_items[0] %}
+            <div class="row row-between">
+              <div class="row" style="gap:8px">
+                <strong style="font-size:16px" id="fb-det-title">신고 상세</strong>
+                <span class="tag-pill" id="fb-det-type">{{ first.feedback_type }}</span>
+                <span class="status-dot {{ 'is-success' if first.review_status == 'resolved' else 'is-warning' }}" id="fb-det-status">{{ first.review_status }}</span>
+              </div>
+              <a class="btn btn-sm btn-secondary" href="{{ request.url_for('ui-admin-documents') }}">문서 관리로 ↗</a>
+            </div>
+            <div class="small" id="fb-det-meta">신고자: {{ first.reporter.name or '임직원' }} ({{ first.reporter.dept_code or '-' }}) · 접수 {{ first.created_at or '-' }}</div>
+            <div class="kv-box">
+              <strong style="font-size:12.5px">질문 내용</strong>
+              <p style="margin:0;font-size:13.5px;font-weight:600" id="fb-det-question">{{ first.question }}</p>
+            </div>
+            <div class="kv-box">
+              <strong style="font-size:12.5px">신고 사유 (직원 작성)</strong>
+              <p style="margin:0;font-size:13px;color:var(--text-secondary)" id="fb-det-comment">{{ first.comment or '상세 코멘트 없음' }}</p>
+            </div>
+            <div class="kv-box" style="background:var(--surface-shell)">
+              <strong style="font-size:12.5px">당시 AI 답변 스냅샷</strong>
+              <p style="margin:0;font-size:13px;color:var(--text-secondary)" id="fb-det-answer">{{ first.answer or '당시 AI 답변 스냅샷이 기록되지 않았습니다.' }}</p>
+            </div>
+            <div class="row" style="justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid var(--border-subtle)">
+              <button type="button" class="btn btn-secondary" disabled title="Golden QA 승격 API 미구현">Golden QA 승격 <span class="badge-soon" style="margin-left:4px">미구현</span></button>
+              <button type="button" class="btn btn-primary" disabled title="피드백 종결 API 미구현">종결 처리 <span class="badge-soon" style="margin-left:4px">미구현</span></button>
+            </div>
+          {% else %}
+            <div style="padding:40px;text-align:center" class="small">왼쪽 목록에서 검수할 신고 항목을 선택하면 상세 내용과 AI 답변 스냅샷이 표시됩니다.</div>
+          {% endif %}
+        </section>
+      </div>
+
+      {% else %}
+      <!-- Screen 20 · OJT 추천 질문 통합 관리 (Design System v10.1: 클릭형 KPI + 카테고리별 현황·편집 통합) -->
+      {% set default_ojt_scope = account_dept if (account_dept and account_dept in departments) else (departments.keys()|list|first if departments else 'COMMON') %}
+      {% set default_ojt_label = departments.get(default_ojt_scope, default_ojt_scope) %}
+      {% set cat_groups = [
+        ('전사 · 대외 공개', [('COMMON', departments.get('COMMON', '전사 공통')), ('__PUBLIC__', '비회원 · 공개 포털')]),
+        ('경영 · 지원', [('HR', departments.get('HR')), ('FIN', departments.get('FIN')), ('LGL', departments.get('LGL')), ('OPS', departments.get('OPS'))]),
+        ('프로덕트 · 기술', [('PLN', departments.get('PLN')), ('ENG', departments.get('ENG')), ('INF', departments.get('INF'))]),
+        ('사업 · 고객', [('CX', departments.get('CX')), ('SLS', departments.get('SLS'))])
+      ] %}
+      {% set grouped_codes = ['COMMON', 'HR', 'FIN', 'LGL', 'OPS', 'PLN', 'ENG', 'INF', 'CX', 'SLS'] %}
+
+      <!-- 1. 상단 클릭형 KPI 스트립 (클릭 시 하단 통합 패널로 즉시 전환) -->
+      <div class="kpi-strip" role="tablist" aria-label="OJT 추천 질문 요약 지표">
+        <button type="button" class="kpi-cell is-clickable is-selected" data-ojt-kpi="all" role="tab" aria-selected="true">
+          <span class="kpi-label">전체 등록 질문</span>
+          <div class="kpi-value-row"><span class="kpi-value" id="ojt-kpi-total">{{ public_questions|length }}건</span><span class="kpi-sub">클릭 시 전체 현황 보기</span></div>
+        </button>
+        <button type="button" class="kpi-cell is-clickable" data-ojt-kpi="common" role="tab" aria-selected="false">
+          <span class="kpi-label is-success">전사 공통 · 온보딩</span>
+          <div class="kpi-value-row"><span class="kpi-value" id="ojt-kpi-common">{{ public_questions|length }} / 3건</span><span class="kpi-sub">공통 · 공개 포털 카테고리</span></div>
+        </button>
+        <button type="button" class="kpi-cell is-clickable" data-ojt-kpi="dept" role="tab" aria-selected="false">
+          <span class="kpi-label">직무 · 부서 카테고리</span>
+          <div class="kpi-value-row"><span class="kpi-value" id="ojt-kpi-dept">0건</span><span class="kpi-sub">{{ (departments|length - 1) if departments|length > 1 else departments|length }}개 카테고리 · 일괄 조회 예정</span></div>
+        </button>
+        <button type="button" class="kpi-cell is-clickable" data-ojt-kpi="pending" role="tab" aria-selected="false">
+          <span class="kpi-label is-warning">부서장 제안 승인 대기</span>
+          <div class="kpi-value-row"><span class="kpi-value">-</span><span class="kpi-sub">제안 승인 API 미연동</span></div>
+        </button>
+      </div>
+
+      <!-- 2. 카테고리별 현황 + 인라인 편집 통합 마스터-디테일 -->
+      <div class="split-left-narrow" id="ojt-unified-workspace"
+           data-default-scope="{{ default_ojt_scope }}"
+           data-default-label="{{ default_ojt_label }}"
+           data-initial-questions='{{ public_questions|tojson }}'>
+
+        <!-- 좌측: 카테고리 목록 (카테고리 그룹별 등록 건수 표시) -->
+        <section class="panel" style="overflow:hidden">
+          <div class="panel-header">
+            <h2 class="panel-title">카테고리별 현황</h2>
+            <span class="status-dot is-success" id="ojt-total-badge">확인됨 {{ public_questions|length }}건</span>
+          </div>
+          <div id="ojt-category-list">
+            <button type="button" class="ojt-cat-row is-active" data-ojt-cat="__ALL__">
+              <span class="ojt-cat-name">전체 추천 질문 현황</span>
+              <span class="tag-pill is-accent" id="ojt-cat-all-pill">{{ public_questions|length }}건</span>
+            </button>
+
+            {% for grp_title, grp_items in cat_groups %}
+            {% set ns_has = namespace(any=false) %}
+            {% for code, name in grp_items %}{% if code == '__PUBLIC__' or (code in departments and name) %}{% set ns_has.any = true %}{% endif %}{% endfor %}
+            {% if ns_has.any %}
+            <div class="ojt-cat-group-label">{{ grp_title }}</div>
+            {% for code, name in grp_items %}
+              {% if code == '__PUBLIC__' or (code in departments and name) %}
+              <button type="button" class="ojt-cat-row" data-ojt-cat="{{ code }}" data-cat-group="{{ grp_title }}" data-cat-label="{{ name if code == '__PUBLIC__' else (name ~ ' (' ~ code ~ ')') }}">
+                <span class="ojt-cat-name">{{ name }}{% if code != '__PUBLIC__' %} <span class="small">({{ code }})</span>{% endif %}</span>
+                {% if code == default_ojt_scope %}
+                <span class="status-dot is-success" data-ojt-count-pill>{{ public_questions|length }} / 3건</span>
+                {% else %}
+                <span class="badge-soon" data-ojt-count-pill>미조회</span>
+                {% endif %}
+              </button>
+              {% endif %}
+            {% endfor %}
+            {% endif %}
+            {% endfor %}
+
+            {% set ns_other = namespace(items=[]) %}
+            {% for code, name in departments.items() %}
+              {% if code not in grouped_codes %}{% set _ = ns_other.items.append((code, name)) %}{% endif %}
+            {% endfor %}
+            {% if ns_other.items %}
+            <div class="ojt-cat-group-label">기타 카테고리</div>
+            {% for code, name in ns_other.items %}
+            <button type="button" class="ojt-cat-row" data-ojt-cat="{{ code }}" data-cat-group="기타 카테고리" data-cat-label="{{ name }} ({{ code }})">
+              <span class="ojt-cat-name">{{ name }} <span class="small">({{ code }})</span></span>
+              <span class="badge-soon" data-ojt-count-pill>미조회</span>
+            </button>
+            {% endfor %}
+            {% endif %}
+          </div>
+        </section>
+
+        <!-- 우측: 현황 확인 + 인라인 편집 통합 패널 -->
+        <section class="panel" style="overflow:hidden" id="ojt-right-panel">
+          <!-- View A: 전체 추천 질문 현황 (건당 1행 테이블) -->
+          <div id="ojt-view-all">
+            <div class="panel-header">
+              <div class="row" style="gap:8px">
+                <h2 class="panel-title">전체 추천 질문 현황</h2>
+                <span class="small">카테고리를 선택하거나 항목의 편집을 누르면 바로 수정할 수 있습니다</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" data-ojt-cat="{{ default_ojt_scope }}">전사 공통 편집</button>
+            </div>
+            <table class="data-table" id="ojt-items-table">
+              <thead>
+                <tr>
+                  <th style="width:58px">순번</th>
+                  <th style="width:175px">카테고리</th>
+                  <th>추천 질문 내용</th>
+                  <th style="width:100px">상태</th>
+                  <th style="width:82px;text-align:right">작업</th>
+                </tr>
+              </thead>
+              <tbody id="ojt-items-tbody">
+                {% if public_questions %}
+                  {% for q in public_questions %}
+                  <tr data-ojt-item-scope="{{ default_ojt_scope }}">
+                    <td><span class="ojt-slot-num">{{ loop.index }}</span></td>
+                    <td><span class="tag-pill">{{ default_ojt_label }}</span></td>
+                    <td><strong style="font-size:13px;font-weight:600;color:var(--text-primary)">{{ q }}</strong></td>
+                    <td><span class="status-dot is-success">노출 중</span></td>
+                    <td style="text-align:right">
+                      <button type="button" class="btn btn-sm btn-secondary" data-pick-ojt-dept="{{ default_ojt_scope }}" data-pick-ojt-slot="{{ loop.index }}">편집</button>
+                    </td>
+                  </tr>
+                  {% endfor %}
+                {% else %}
+                  <tr><td colspan="5" style="text-align:center;padding:28px" class="small">현재 조회된 추천 질문이 없습니다. 좌측 카테고리를 선택해 등록해 주세요.</td></tr>
+                {% endif %}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- View B: 선택 카테고리 현황 · 인라인 편집 통합 폼 -->
+          <div id="ojt-view-category" hidden>
+            <div class="panel-header">
+              <div class="row" style="gap:8px">
+                <span class="tag-pill" id="ojt-editor-group-tag">전사 · 대외 공개</span>
+                <h2 class="panel-title" id="ojt-editor-title">{{ default_ojt_label }} ({{ default_ojt_scope }})</h2>
+              </div>
+              <span class="tag-pill is-accent" id="ojt-slot-count">등록됨 {{ public_questions|length }} / 3건</span>
+            </div>
+            <form method="post" action="{{ request.url_for('ui-admin-ojt-dept-save') }}" class="panel-padded stack" style="gap:12px" id="admin-ojt-unified-form"
+                  data-dept-action="{{ request.url_for('ui-admin-ojt-dept-save') }}"
+                  data-public-action="{{ request.url_for('ui-admin-ojt-public-save') }}">
+              <input type="hidden" name="dept_code" id="ojt-target-scope" value="{{ default_ojt_scope }}">
+              <div class="callout" id="ojt-scope-hint" style="padding:10px 14px;font-size:12.5px">
+                선택한 카테고리의 검색 초기 화면에 아래 항목이 순서대로 최대 3건 노출됩니다. 항목을 바로 수정한 뒤 저장하세요.
+              </div>
+              <div class="stack" style="gap:8px" id="ojt-slot-list">
+                {% for slot_idx in [1, 2, 3] %}
+                {% set slot_val = public_questions[slot_idx - 1] if public_questions and (public_questions|length >= slot_idx) else '' %}
+                <div class="ojt-unified-item">
+                  <span class="ojt-slot-num">{{ slot_idx }}</span>
+                  <input class="input" type="text" maxlength="200" data-ojt-slot="{{ slot_idx }}" value="{{ slot_val }}" placeholder="추천 질문 {{ slot_idx }} 입력 (예: 출장비 정산 서류와 기한은?)"{% if ops_error %} disabled{% endif %}>
+                  <span class="status-dot {{ 'is-success' if slot_val else 'is-muted' }}" data-ojt-slot-status="{{ slot_idx }}">{{ '노출 중' if slot_val else '비어 있음' }}</span>
+                  <button type="button" class="btn btn-sm btn-ghost" data-ojt-clear-slot="{{ slot_idx }}" title="항목 비우기"{% if ops_error %} disabled{% endif %}>✕</button>
+                </div>
+                {% endfor %}
+              </div>
+              <textarea name="questions" id="ojt-combined-questions" hidden>{{ public_questions|join('\n') }}</textarea>
+              <div class="row row-between" style="padding-top:8px;border-top:1px solid var(--border-subtle)">
+                <button type="button" class="btn btn-secondary btn-sm" data-ojt-cat="__ALL__">← 전체 현황으로</button>
+                <div class="row" style="gap:8px">
+                  <span class="small">빈 항목은 저장 시 제외됩니다</span>
+                  <button type="submit" class="btn btn-primary" id="ojt-save-btn"{% if ops_error %} disabled{% endif %}>이 카테고리 질문 저장</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <!-- View C: 부서장 제안 승인 대기 (KPI 4 클릭 시 표시) -->
+          <div id="ojt-view-pending" hidden>
+            <div class="panel-header">
+              <div class="row" style="gap:8px">
+                <h2 class="panel-title">부서장 추천 질문 제안 승인 대기</h2>
+                <span class="badge-soon">API 미연동</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" data-ojt-cat="__ALL__">← 전체 현황으로</button>
+            </div>
+            <div class="panel-padded stack" style="gap:14px">
+              <div class="callout is-warning">
+                부서장 추천 질문 제안·승인 워크플로우 백엔드 API 연동 후 대기 목록이 이 영역에 건별로 표시됩니다. 현재는 좌측 카테고리를 선택해 관리자가 직접 등록·저장할 수 있습니다.
+              </div>
+              <div class="row" style="justify-content:flex-end;gap:8px">
+                <button type="button" class="btn btn-secondary" disabled title="OJT 제안 반려 API 미연동">반려 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+                <button type="button" class="btn btn-primary" disabled title="OJT 제안 승인 API 미연동">승인 후 노출 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      {% endif %}
+    </main>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+{% endblock %}

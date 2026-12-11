@@ -1,0 +1,26 @@
+{% set st = job.status|default('accepted') %}
+{% set is_final = st in ('published', 'pending_review', 'rejected', 'skipped', 'failed') %}
+<div class="panel panel-padded stack" id="upload-job-card"
+     {% if not is_final and job.job_id %}hx-get="{{ request.url_for('ui-doc-job-status', job_id=job.job_id) }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="row row-between">
+    <div>
+      <strong style="font-size:14.5px">문서 등록 처리 상태</strong>
+      <div class="small">문서 ID: {{ job.doc_id }} · 작업 ID: {{ job.job_id }}</div>
+    </div>
+    <span class="status-dot {{ 'is-success' if st == 'published' else ('is-warning' if st in ('pending_review', 'pending', 'accepted') else ('is-danger' if st in ('rejected', 'failed') else 'is-accent')) }}">
+      {{ {'accepted':'접수 완료', 'pending':'대기 중', 'processing':'색인·구조화 중', 'published':'게시 완료', 'pending_review':'검수 대기 전환', 'rejected':'반려됨', 'skipped':'변경 없음', 'failed':'처리 실패'}.get(st, st) }}
+      {% if job.queue_position is not none %} · #{{ job.queue_position }}{% endif %}
+    </span>
+  </div>
+  {% if job.warnings %}
+  <div class="callout is-warning">점검 안내: {{ job.warnings|join(', ') }}</div>
+  {% endif %}
+  {% if job.errors %}
+  <div class="callout is-danger">오류 내역: {{ job.errors|join(', ') }}</div>
+  {% endif %}
+  {% if st == 'published' and job.doc_id %}
+  <div><a class="btn btn-primary btn-sm" href="{{ request.url_for('ui-document', doc_id=job.doc_id) }}">게시된 원문 보기 ↗</a></div>
+  {% elif st == 'pending_review' %}
+  <div class="callout is-accent">검수 정책에 따라 <strong>문서 검수 대기함</strong>으로 접수되었습니다. 검수 승인 후 사내 검색에 게시됩니다.</div>
+  {% endif %}
+</div>
