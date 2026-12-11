@@ -10,12 +10,13 @@ from typing import Any, Literal
 
 from tokenizers import Tokenizer
 
-from rag_shared.chunking import EMBED_MAX_TOKENS, Chunk, chunk_markdown
+from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
 
-BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "failed"]
+BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
 
 
@@ -144,7 +145,9 @@ def process_document(source: Source, prev: Previous | None, *, departments: Mapp
     doc_version = next_doc_version(prev.used_versions if prev else ())  # 운영 적재는 머리말의 판 표기를 쓰지 않음(4.5)
     try:
         chunks = chunk_markdown({**meta, "doc_version": doc_version}, body, tok, max_tokens)
-    except ValueError:  # 청크 999개 초과
+    except ChunkTokenLimitExceeded:
+        return Processed(Branch("failed", ("DATA:EMBED_TOKEN_LIMIT",)), meta, digest, warnings=tuple(warnings))
+    except TooManyChunks:
         return Processed(Branch("failed", ("DATA:TOO_MANY_CHUNKS",)), meta, digest, warnings=tuple(warnings))
     reuse, compute = plan_embeddings(chunks, prev.embeddings if prev else {})
     return Processed(branch, meta, digest, doc_version, version_id(meta["doc_id"], doc_version, digest), body, pii_counts,

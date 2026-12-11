@@ -54,8 +54,8 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
         if hit:
             cards.append(TermCard(concept_id=c.concept_id, canonical_term=c.canonical_term, definition=c.description,
                                   matched_text=hit, dept_owner=c.dept_owner))
-    mine = {ctx.dept_code, *ctx.extra_depts} - {None} if ctx.status == "ACTIVE" else set()
-    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner not in (None, "COMMON"), t.concept_id))
+    mine = {ctx.dept_code, *ctx.extra_depts} - {None, "COMMON"} if ctx.status == "ACTIVE" else set()
+    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != "COMMON", t.concept_id))
 
 
 async def search_documents(engine: KnowledgeEngine, departments: dict[str, str], rules: Rules, req: SearchRequest,
@@ -65,7 +65,7 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
     offset = _decode_cursor(req.cursor)
     first = offset == 0
     # 표준 양식·외부 참고 사례는 doc_types 와 관계없이 따로 오므로 유형 필터에 늘 더함
-    # (외부 참고 사례는 include_benchmark 가 아니면 팩 조건에서 걸러져 결과가 늘지 않음)
+    # (외부 참고 사례는 include_benchmark 가 아니면 doc_type <> 'benchmark_reference' 로 걸러져 결과가 늘지 않음)
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,

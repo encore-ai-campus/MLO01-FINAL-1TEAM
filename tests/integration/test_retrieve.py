@@ -7,9 +7,9 @@ import pytest
 from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine import channels, term_stats
-from rag_api.knowledge_engine.acl import acl_predicate, active_packs
-from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine.acl import access_filter, active_packs
+from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgLawIndex, PgVectorIndex, build_pg_search
 from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -64,22 +64,22 @@ def test_no_chunk_outside_acl(with_pool, who, include_benchmark):
     ctx = REQUESTERS[who]
     docs = VISIBLE[who] | ({"T-BENCH"} if include_benchmark else set())
     allowed = visible_chunks(docs)
-    where = acl_predicate(ctx, active_packs(ctx, include_benchmark), TODAY)
+    flt = access_filter(ctx, active_packs(ctx, include_benchmark), TODAY)
     query = "출장비 정산 기준"
 
     async def run(pool):
-        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 100)
-        vec = await channels.vector(pool, where, fake_vec(query), 100)
-        res = await KnowledgeEngine(pool, FakeEmbedder(), cfg(result_top_n=100)).retrieve(
+        kw = await PgKeywordIndex(pool).search(flt, " ".join(tokenize_ko(query)), 100)
+        vec = await PgVectorIndex(pool).search(flt, fake_vec(query), 100)
+        res = await build_pg_search(pool, FakeEmbedder(), cfg(result_top_n=100)).engine.retrieve(
             RetrievalQuery(query, include_benchmark=include_benchmark), ctx, today=TODAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
     # 키워드(토큰 OR): 볼 수 있고 토큰이 하나라도 맞는 현행 청크가 모두, 그 밖은 0건(ACTIVE 가 PUBLIC 을 보는 것 포함)
     qtok = set(tokenize_ko(query))
-    assert {r["chunk_id"] for r in kw} == {cid for cid, src in allowed.items() if qtok & set(tokenize_ko("\n".join(src)))}
+    assert {r.chunk_id for r in kw} == {cid for cid, src in allowed.items() if qtok & set(tokenize_ko("\n".join(src)))}
     # 벡터: 상한이 커서 볼 수 있는 현행 청크 전부, 그 밖은 0건
-    assert {r["chunk_id"] for r in vec} == set(allowed)
+    assert {r.chunk_id for r in vec} == set(allowed)
     assert {c.chunk_id for c in res.chunks} <= set(allowed) and res.chunks
     assert not res.status.is_fallback
 
@@ -98,7 +98,7 @@ def test_related_docs_respect_acl_and_pick_best_chunk(with_pool, who):
 
     async def run(pool):
         config = cfg(ontology_expansion_enabled=True, keyword_top_k=0, vector_channel_enabled=False, result_top_n=100)
-        return await KnowledgeEngine(pool, FakeEmbedder(), config).retrieve(RetrievalQuery(query), ctx, today=TODAY)
+        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(RetrievalQuery(query), ctx, today=TODAY)
 
     res = with_pool(run)
     assert [c.concept_id for c in res.matched_concepts] == ["CON-T-001"]
@@ -114,10 +114,10 @@ def test_narrow_scope_still_fills_top_k(with_pool):
     query = "연봉 밴드 기준 연봉 밴드 표"
 
     async def top3(pool, ctx):
-        where = acl_predicate(ctx, active_packs(ctx, False), TODAY)
-        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 3)
-        vec = await channels.vector(pool, where, fake_vec(query), 3)
-        return [r["doc_id"] for r in kw], [r["doc_id"] for r in vec]
+        flt = access_filter(ctx, active_packs(ctx, False), TODAY)
+        kw = await PgKeywordIndex(pool).search(flt, " ".join(tokenize_ko(query)), 3)
+        vec = await PgVectorIndex(pool).search(flt, fake_vec(query), 3)
+        return [r.doc_id for r in kw], [r.doc_id for r in vec]
 
     async def run(pool):
         return await top3(pool, REQUESTERS["hr"]), await top3(pool, REQUESTERS["anonymous"])
@@ -150,17 +150,17 @@ def test_halfvec_text_argument(with_pool):
         dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunk WHERE chunk_id = 'T-ALL::v1.0::c001'",
                                    str(fake_vec(text)))
         ctx = REQUESTERS["system"]
-        top = await channels.vector(pool, acl_predicate(ctx, active_packs(ctx, False), TODAY), fake_vec(text), 1)
+        top = await PgVectorIndex(pool).search(access_filter(ctx, active_packs(ctx, False), TODAY), fake_vec(text), 1)
         return dist, top
 
     dist, top = with_pool(run)
     assert dist < 1e-3  # halfvec 정밀도
-    assert top[0]["chunk_id"] == "T-ALL::v1.0::c001" and 1 - top[0]["distance"] > 0.999
+    assert top[0].chunk_id == "T-ALL::v1.0::c001" and 1 - top[0].distance > 0.999
 
 
 def test_embedding_failure_degrades_to_keyword(with_pool):
     async def run(pool):
-        eng = KnowledgeEngine(pool, FakeEmbedder(fail=ConnectionError("down")), cfg())
+        eng = build_pg_search(pool, FakeEmbedder(fail=ConnectionError("down")), cfg()).engine
         return await eng.retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
 
     res = with_pool(run)
@@ -203,7 +203,7 @@ def steps(item, key):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
-    items = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg()).procedure_graph(
+    items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.procedure_graph(
         ["T-PUB", "T-ALL", "T-HR"], REQUESTERS[who], today=TODAY))
     by_src = {i.source_doc_id: i for i in items}
     assert list(by_src) == [d for d in ("T-PUB", "T-ALL", "T-HR") if d in VISIBLE[who]]  # T-HR 은 T-ALL 의 앞 단계라 그래프가 있음
@@ -240,7 +240,7 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
     """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계 중 볼 수 있는 현행 문서만(단계 순)."""
-    res = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).retrieve(
+    res = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).engine.retrieve(
         RetrievalQuery("회사 소개", strategy="graph_hybrid"), REQUESTERS[who], today=TODAY))
     order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
     expected = ["T-PUB", *(d for d in order if d in VISIBLE[who])]
@@ -254,14 +254,14 @@ def test_discoverable_hints_per_requester(with_pool, who):
     """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, ACTIVE 비ADMIN 에게만.
     hr: T-FIN 만. hr 가 볼 수 없는 T-LGL-ECO(다른 팩)·T-LGL-OLD(폐기, 포인터 NULL)·T-LGL-BAD(포인터가 archived)는
     팩·현행 조건으로 빠짐. T-ECO·T-RETIRED·T-PUB 은 ALL_EMP·PUBLIC 이라 hr 가 볼 수 있는 열람 대상이어서 애초에 대상 아님."""
-    hints = with_pool(lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg()).discoverable_hints(
+    hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.discoverable_hints(
         "인사 규정 문의", REQUESTERS[who], today=TODAY))
     assert [h.doc_id for h in hints] == (["T-FIN"] if who == "hr" else [])
 
 
 def test_discoverable_hints_order_limit_and_fields(with_pool):
     lgl = user("ACTIVE", "LGL")
-    hints = lambda pool, n: KnowledgeEngine(pool, FakeEmbedder(), cfg(discover_hint_limit=n)).discoverable_hints(
+    hints = lambda pool, n: build_pg_search(pool, FakeEmbedder(), cfg(discover_hint_limit=n)).engine.discoverable_hints(
         "인사 규정 문의", lgl, today=TODAY)
     three, one = with_pool(lambda pool: asyncio.gather(hints(pool, 3), hints(pool, 1)))
     assert three == [DiscoverHint("T-HR", "인사 규정", "인사·노무", "HR"), DiscoverHint("T-FIN", "재무 규정", "재무·회계·세무", "FIN")]
@@ -273,8 +273,7 @@ def test_term_stats_match_fixture(with_pool):
     term_stats._current = None
 
     async def run(pool):
-        async with pool.acquire() as conn:
-            await term_stats.refresh(conn)
+        await term_stats.refresh(PgKeywordIndex(pool))
 
     with_pool(run)
     st = term_stats.current()
@@ -290,11 +289,11 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
     async def run(pool):
         out = {}
         for who in ("anonymous", "hr", "admin"):
-            res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+            res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
                 RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS[who], today=TODAY)
             out[who] = res
-        plain = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
-        down = await KnowledgeEngine(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).retrieve(
+        plain = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(RetrievalQuery("출장비 정산 기준"), REQUESTERS["hr"], today=TODAY)
+        down = await build_pg_search(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).engine.retrieve(
             RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
         return out, plain, down
 
@@ -312,18 +311,19 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
 
 
 def test_law_channels_see_only_versions_in_force(with_pool):
-    where, query = channels.law_current(TODAY), " ".join(tokenize_ko("출장비 정산"))
+    query = " ".join(tokenize_ko("출장비 정산"))
 
     async def run(pool):
-        kw = await channels.keyword(pool, where, query, 100, channels.LAW_KEYWORD_SQL)
-        vec = await channels.vector(pool, where, fake_vec("출장비 정산"), 100, channels.LAW_VECTOR_SQL)
+        laws = PgLawIndex(pool)
+        kw = await laws.keyword(TODAY, query, 100)
+        vec = await laws.vector(TODAY, fake_vec("출장비 정산"), 100)
         return kw, vec
 
     kw, vec = with_pool(run)
     want = {"LAW-T-001::v2::c001", "LAW-T-001::v2::c002", "LAW-T-005::v1::c001", "LAW-T-006::v1::c001", "LAW-T-007::v1::c001"}
-    assert {r["chunk_id"] for r in kw} == want  # 키워드는 검색어가 든 조각만
-    assert {r["chunk_id"] for r in vec} == want | {"LAW-T-102::v1::c001", "LAW-T-104::v1::c001"}  # 벡터는 시행 중인 조각 전부(k=100)
-    assert all({"bm25", "law_version", "effective_from"} <= set(r.keys()) for r in kw)
+    assert {r.chunk_id for r in kw} == want  # 키워드는 검색어가 든 조각만
+    assert {r.chunk_id for r in vec} == want | {"LAW-T-102::v1::c001", "LAW-T-104::v1::c001"}  # 벡터는 시행 중인 조각 전부(k=100)
+    assert all(r.bm25 is not None and r.law_version and r.effective_from for r in kw)
 
 
 @pytest.mark.parametrize("query", ["경계표지", "경계표지 병", "경계표지 정"])
@@ -331,32 +331,31 @@ def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
     """판 고르기의 경계(경계 계약 4.15): 오늘 시행(LAW-T-101)·오늘 종료(102)는 나오고, 내일 시행(103)·어제 종료(104)는 안 나옴.
     "병"·"정" 질의는 빠져야 할 판이 벡터로 가장 가까워, 법령 찾기의 키워드·벡터 어느 쪽이 판 조건을 빠뜨려도 결과에 들어옴."""
     bound = {"LAW-T-101", "LAW-T-102", "LAW-T-103", "LAW-T-104"}
-    where = channels.law_current(BOUNDARY_DAY)
 
     async def run(pool):
-        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 100, channels.LAW_KEYWORD_SQL)
-        vec = await channels.vector(pool, where, fake_vec(query), 100, channels.LAW_VECTOR_SQL)
-        res = await KnowledgeEngine(pool, FakeEmbedder(), cfg()).retrieve(
+        laws = PgLawIndex(pool)
+        kw = await laws.keyword(BOUNDARY_DAY, " ".join(tokenize_ko(query)), 100)
+        vec = await laws.vector(BOUNDARY_DAY, fake_vec(query), 100)
+        res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
             RetrievalQuery(query, with_laws=True), REQUESTERS["anonymous"], today=BOUNDARY_DAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
-    assert {r["doc_code"] for r in kw} & bound == {r["doc_code"] for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
+    assert {r.doc_code for r in kw} & bound == {r.doc_code for r in vec} & bound == {"LAW-T-101", "LAW-T-102"}
     assert {x.doc_code for x in res.related_laws} & bound <= {"LAW-T-101", "LAW-T-102"}
 
 
 @pytest.mark.parametrize("query, want", [("경계표지 을", "LAW-T-102::v1::c001"), ("경계표지 갑", "LAW-T-101::v1::c001")])
 def test_law_channels_return_the_best_match_first(with_pool, query, want):
     """채널마다 정렬 상위 k(ORDER BY … LIMIT k). k=1 이면 가장 잘 맞는 조각 하나: 정렬이 빠지면 아무 조각이나 옴."""
-    where = channels.law_current(BOUNDARY_DAY)
-
     async def run(pool):
-        kw = await channels.keyword(pool, where, " ".join(tokenize_ko(query)), 1, channels.LAW_KEYWORD_SQL)
-        vec = await channels.vector(pool, where, fake_vec(query), 1, channels.LAW_VECTOR_SQL)
+        laws = PgLawIndex(pool)
+        kw = await laws.keyword(BOUNDARY_DAY, " ".join(tokenize_ko(query)), 1)
+        vec = await laws.vector(BOUNDARY_DAY, fake_vec(query), 1)
         return kw, vec
 
     kw, vec = with_pool(run)
-    assert [r["chunk_id"] for r in kw] == [want] and [r["chunk_id"] for r in vec] == [want]
+    assert [r.chunk_id for r in kw] == [want] and [r.chunk_id for r in vec] == [want]
 
 
 @pytest.mark.parametrize("embedder", [FakeEmbedder(), FakeEmbedder(fail=RuntimeError("down"))], ids=["vector", "keyword_only"])
@@ -364,10 +363,36 @@ def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
     """관련 법령 노출 하한(18차 회신 2절 2): 관련 없는 질문은 벡터 코사인이 하한 아래 · 키워드 일치도 없어 빈 목록.
     관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
     async def run(pool):
-        eng = KnowledgeEngine(pool, embedder, cfg())
+        eng = build_pg_search(pool, embedder, cfg()).engine
         far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True), REQUESTERS["hr"], today=TODAY)
         near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True), REQUESTERS["hr"], today=TODAY)
         return far, near
     far, near = with_pool(run)
     assert far.related_laws == []
     assert near.related_laws and {(x.doc_code, x.law_version) for x in near.related_laws} <= CURRENT_LAWS
+
+
+@pytest.mark.parametrize("who", REQUESTERS)
+def test_hierarchical_expansion_respects_acl_and_sets_vector_rank(with_pool, who):
+    """P1-A hierarchical 모드는 3레인(원본·확장전용·대표사규) 병렬 검색에서도 ACL 을 100% 준수하고 vector_rank 를 기록."""
+    ctx = REQUESTERS[who]
+    allowed = visible_chunks(VISIBLE[who])
+    query = "여비규정 접속 코딩"
+
+    async def run(pool):
+        config = cfg(
+            ontology_expansion_enabled=True,
+            ontology_expansion_mode="hierarchical",
+            rrf_weight_expansion=0.4,
+            rrf_weight_related_docs=0.25,
+            result_top_n=100,
+        )
+        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(
+            RetrievalQuery(query), ctx, today=TODAY
+        )
+
+    res = with_pool(run)
+    assert res.chunks and {c.chunk_id for c in res.chunks} <= set(allowed)
+    assert any(c.vector_rank == 1 for c in res.chunks)
+    assert all(c.vector_rank is None or c.vector_rank >= 1 for c in res.chunks)
+    assert ("출장여비", "synonym") in [(t.token, t.source) for t in res.trace.keyword_tokens]

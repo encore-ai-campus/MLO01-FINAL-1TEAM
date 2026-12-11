@@ -3,15 +3,18 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
-from rag_api.contracts.common import DiscoverableNotice, PgText, RelatedLaw, Status
+from rag_api.contracts.common import DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
+from rag_shared.limit_settings import request_limit
 
 
 class QARequest(BaseModel):
-    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]  # 앞뒤 공백은 지우고 셈
-    doc_ids: list[Annotated[PgText, Field(max_length=64)]] = Field(default=[], max_length=10)  # documents.doc_id VARCHAR(64)
-    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    # 한도는 공용 YAML에서 서버 시작 때 읽음
+    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("qa_question_max_chars"))]  # 앞뒤 공백은 지우고 셈
+    doc_ids: list[Annotated[PgText, Field(max_length=request_limit("doc_id_max_chars"))]] = Field(default=[], max_length=request_limit("qa_doc_ids_max_items"))
+    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=request_limit("qa_previous_query_max_chars"))] | None = None
+    from_ojt: StrictBool = False
 
 
 class GuideNotice(BaseModel):
@@ -43,8 +46,8 @@ class Evidence(BaseModel):
     section_path: str
     clause_label: str  # 화면 표시용 [문서명 제N조]
     text: str          # 조항 전문(chunks.content)
-    doc_type: str      # 사규·표준 양식·외부 참고 사례를 가르는 기준(source_tier 로는 표준 양식과 외부 사례를 못 가름)
-    source_tier: int
+    doc_type: DocTypeOut  # 사규·표준 양식·외부 참고 사례를 가르는 기준(source_tier 로는 표준 양식과 외부 사례를 못 가름)
+    source_tier: SourceTier
     source_badge: Literal["official"] | None
     version_id: UUID
     doc_version: str
@@ -66,7 +69,7 @@ class Excerpt(BaseModel):
     chunk_id: str
     doc_id: str
     title: str
-    doc_type: str
+    doc_type: DocTypeOut
     section_path: str
     text: str
     effective_from: date
