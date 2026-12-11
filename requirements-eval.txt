@@ -1,0 +1,6 @@
+# RAGAS evaluation dependencies (isolated from production requirements.txt, Docker, and CI).
+# Install into an external virtualenv (e.g. ~/bootcamp/Final_Project_local/tools/eval-venv).
+ragas>=0.2.0,<0.3
+langchain-anthropic>=0.3,<0.4
+langchain-openai>=0.3,<0.4
+datasets>=2.20,<4
