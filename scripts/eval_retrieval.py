@@ -208,6 +208,228 @@ def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
     return bool(set(d["allowed_depts"]) & groups) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
 
 
+def _safe_rate(num: int, den: int) -> float | None:
+    return round(num / den, 6) if den > 0 else None
+
+
+def _f1_score(precision: float | None, recall: float | None) -> float | None:
+    if precision is None or recall is None:
+        return None
+    if precision + recall == 0:
+        return 0.0
+    return round(2 * precision * recall / (precision + recall), 6)
+
+
+def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
+    """정제본 법령 원천(law_reference_v2_1.jsonl)의 현행 판 메타. 파일이 없으면 None."""
+    path = data / "law_reference_v2_1.jsonl"
+    if not path.is_file():
+        return None
+    by_code: dict[str, list[dict]] = defaultdict(list)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        raw = json.loads(line)
+        eff_from = date.fromisoformat(raw["effective_from"]) if raw.get("effective_from") else None
+        eff_to = date.fromisoformat(raw["effective_to"]) if raw.get("effective_to") else None
+        by_code[str(raw["doc_code"])].append({
+            "law_version": str(raw.get("law_version") or ""),
+            "status": str(raw.get("status") or ""),
+            "effective_from": eff_from,
+            "effective_to": eff_to,
+        })
+    return dict(by_code)
+
+
+def is_law_valid(law: dict, today: date, law_meta: dict[str, list[dict]] | None = None) -> bool:
+    """반환된 RelatedLaw 한 건의 시점 유효성(effective_from <= today 및 정제본 현행 law_version 대조)."""
+    eff_raw = law.get("effective_from")
+    if isinstance(eff_raw, date):
+        eff_from = eff_raw
+    elif isinstance(eff_raw, str) and eff_raw.strip():
+        try:
+            eff_from = date.fromisoformat(eff_raw.strip())
+        except ValueError:
+            return False
+    else:
+        return False
+    if eff_from > today:
+        return False
+    if law_meta is None:
+        return True
+    candidates = law_meta.get(str(law.get("doc_code") or ""), ())
+    ver = str(law.get("law_version") or "")
+    return any(
+        rec["status"] == "active"
+        and rec["law_version"] == ver
+        and rec["effective_from"] is not None
+        and rec["effective_from"] <= today
+        and (rec["effective_to"] is None or rec["effective_to"] >= today)
+        and rec["effective_from"] == eff_from
+        for rec in candidates
+    )
+
+
+def _unreachable_reason(meta: dict[str, dict] | None, row: dict) -> str:
+    if meta is None:
+        return "other"
+    actor_dept = row.get("actor") or row.get("actor_dept") or "PUBLIC"
+    pack = row.get("pack") or "it_service"
+    groups = {"PUBLIC"} if actor_dept == "PUBLIC" else {"PUBLIC", "ALL_EMP", actor_dept}
+    has_acl_hidden = False
+    for doc_id in row.get("expected") or ():
+        doc = meta.get(doc_id)
+        if doc is None:
+            continue
+        pack_ok = doc["knowledge_pack"] in ("base", pack)
+        dept_ok = bool(set(doc["allowed_depts"]) & groups)
+        if pack_ok and dept_ok:
+            continue
+        if doc["knowledge_pack"] == "benchmark" and not pack_ok:
+            return "benchmark_pack"
+        if not dept_ok:
+            has_acl_hidden = True
+    return "acl_hidden" if has_acl_hidden else "other"
+
+
+def compute_deterministic_metrics(
+    rows: list[dict],
+    *,
+    meta: dict[str, dict] | None = None,
+    summary: dict | None = None,
+    related_laws: dict[str, list[dict]] | None = None,
+    law_meta: dict[str, list[dict]] | None = None,
+    today: date | None = None,
+) -> dict:
+    """검색 평가 rows 로 결정론 4지표(ACL·Temporal·Abstention·Unreachable)를 산출(라이브·오프라인 공용)."""
+    total_queries = len(rows)
+    total_chunks = sum(int(r.get("chunks", 0)) for r in rows)
+    leaked_chunks = sum(int(r.get("leaks", 0)) for r in rows)
+    leaked_queries = sum(1 for r in rows if int(r.get("leaks", 0)) > 0)
+    acl_violation = {
+        "leaked_chunks": leaked_chunks,
+        "total_chunks": total_chunks,
+        "chunk_rate": _safe_rate(leaked_chunks, total_chunks),
+        "leaked_queries": leaked_queries,
+        "total_queries": total_queries,
+        "query_rate": _safe_rate(leaked_queries, total_queries),
+    }
+
+    non_current_chunks = sum(int(r.get("non_current_chunks", 0)) for r in rows)
+    doc_valid_rate = round(1.0 - (non_current_chunks / total_chunks), 6) if total_chunks > 0 else None
+    eval_today = today
+    if eval_today is None and summary and summary.get("today"):
+        eval_today = date.fromisoformat(str(summary["today"]))
+    law_collected = related_laws is not None
+    total_laws = 0
+    invalid_laws = 0
+    if law_collected:
+        check_day = eval_today or today_kst()
+        for law_list in related_laws.values():
+            for law in law_list:
+                total_laws += 1
+                if not is_law_valid(law, check_day, law_meta):
+                    invalid_laws += 1
+    law_valid_rate = (
+        round(1.0 - (invalid_laws / total_laws), 6)
+        if law_collected and total_laws > 0
+        else None
+    )
+    temporal_validity = {
+        "total_chunks": total_chunks,
+        "non_current_chunks": non_current_chunks,
+        "doc_valid_rate": doc_valid_rate,
+        "law_collected": law_collected,
+        "total_laws": total_laws,
+        "invalid_laws": invalid_laws,
+        "law_valid_rate": law_valid_rate,
+    }
+
+    ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
+          and r["mode"] != "history_view" and r.get("expected")]
+    neg = [r for r in rows if r["category"] in ("insufficient_evidence", "acl_block")]
+    answered = [r for r in ev if set(r["expected"]) & set(r.get("top_docs", ())[:5])]
+    tp = sum(bool(r.get("insufficient")) for r in neg)
+    fn = len(neg) - tp
+    fp = sum(bool(r.get("insufficient")) for r in answered)
+    precision = _safe_rate(tp, tp + fp)
+    recall = _safe_rate(tp, tp + fn)
+    abstention = {
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": precision,
+        "recall": recall,
+        "f1": _f1_score(precision, recall),
+        "far": _safe_rate(fn, tp + fn),
+        "frr": _safe_rate(fp, len(answered)),
+    }
+
+    if meta is not None:
+        unreachable_rows = [
+            r for r in ev
+            if not all(
+                e in meta and visible(meta, {"actor_dept": r["actor"], "pack": r.get("pack")}, e)
+                for e in r["expected"]
+            )
+        ]
+        reachable_count = len(ev) - len(unreachable_rows)
+    elif summary is not None and "unreachable" in summary:
+        unreachable_ids = set(summary["unreachable"])
+        unreachable_rows = [r for r in ev if r["id"] in unreachable_ids]
+        reachable_count = int(summary.get("reachable", len(ev) - len(unreachable_rows)))
+    else:
+        unreachable_rows = []
+        reachable_count = len(ev)
+    by_reason = {"benchmark_pack": 0, "acl_hidden": 0, "other": 0}
+    for r in unreachable_rows:
+        by_reason[_unreachable_reason(meta, r)] += 1
+    unreachable_count = len(unreachable_rows)
+    unreachable_metrics = {
+        "evaluated": len(ev),
+        "reachable": reachable_count,
+        "unreachable_count": unreachable_count,
+        "unreachable_rate": _safe_rate(unreachable_count, len(ev)),
+        "by_reason": by_reason,
+    }
+    return {
+        "acl_violation": acl_violation,
+        "temporal_validity": temporal_validity,
+        "abstention": abstention,
+        "unreachable_metrics": unreachable_metrics,
+    }
+
+
+def recompute_file(
+    eval_path: Path,
+    *,
+    data_dir: Path | None = None,
+    snapshot_path: Path | None = None,
+    today: date | None = None,
+) -> dict:
+    """저장된 retrieval_eval.json 에 DB 재기동 없이 결정론 4지표를 오프라인 재집계합니다."""
+    payload = json.loads(eval_path.read_text(encoding="utf-8"))
+    rows = payload.get("questions") or payload.get("rows") or []
+    summary = payload.get("summary") or {}
+    meta = load_meta(data_dir) if data_dir is not None else None
+    law_meta = load_law_meta(data_dir) if data_dir is not None else None
+    related_laws: dict[str, list[dict]] | None = None
+    snap_today = today
+    if snapshot_path is not None:
+        snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        if snap_today is None and snap.get("today"):
+            snap_today = date.fromisoformat(str(snap["today"]))
+        related_laws = {str(q["id"]): list(q.get("related_laws") or []) for q in snap.get("questions", ())}
+    return compute_deterministic_metrics(
+        rows,
+        meta=meta,
+        summary=summary,
+        related_laws=related_laws,
+        law_meta=law_meta,
+        today=snap_today,
+    )
+
+
 def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config, *, multi_hop: bool = False) -> dict:
     return {
         "chunks": [
@@ -253,6 +475,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--bench-concurrency", type=int, default=1, help="--bench 동시 요청 수(기본 1)")
     parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
     parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
+    parser.add_argument("--recompute", type=Path, default=None, help="기존 retrieval_eval.json 오프라인 결정론 지표 재집계(DB 불필요)")
+    parser.add_argument("--data-dir", type=Path, default=None, help="--recompute 시 정제본 메타 디렉터리(미지정 시 RAG_DATA_DIR)")
     return parser.parse_args(argv)
 
 
@@ -260,7 +484,9 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None) -> None:
     cfg = Config.from_env()
-    meta = load_meta(Path(os.environ["RAG_DATA_DIR"]))
+    data_dir = Path(os.environ["RAG_DATA_DIR"])
+    meta = load_meta(data_dir)
+    law_meta = load_law_meta(data_dir)
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
     if snapshot is not None:
@@ -445,6 +671,17 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                "missed": [r["id"] for r in neg if not r["insufficient"]],
                "wrong": [r["id"] for r in answered if r["insufficient"]]},
         "term_stats": {"n": stats.n, "vocabulary": len(stats.df)},
+        **compute_deterministic_metrics(
+            rows,
+            meta=meta,
+            related_laws=(
+                {str(q["id"]): list(q.get("related_laws") or []) for q in snap_questions}
+                if snapshot is not None
+                else None
+            ),
+            law_meta=law_meta,
+            today=today,
+        ),
     }
     if bench_summary is not None:
         summary["bench"] = bench_summary
@@ -465,12 +702,20 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
 
 if __name__ == "__main__":
     args = parse_args()
-    asyncio.run(main(
-        Path(args.out),
-        snapshot=args.snapshot,
-        embed_cache=args.embed_cache,
-        bench=args.bench,
-        bench_concurrency=args.bench_concurrency,
-        bench_with_laws=args.bench_with_laws,
-        today=date.fromisoformat(args.today) if args.today else None,
-    ))
+    eval_today = date.fromisoformat(args.today) if args.today else None
+    if args.recompute is not None:
+        data_dir = args.data_dir or (Path(os.environ["RAG_DATA_DIR"]) if os.environ.get("RAG_DATA_DIR") else None)
+        print(json.dumps(
+            recompute_file(args.recompute, data_dir=data_dir, snapshot_path=args.snapshot, today=eval_today),
+            ensure_ascii=False, indent=2,
+        ))
+    else:
+        asyncio.run(main(
+            Path(args.out),
+            snapshot=args.snapshot,
+            embed_cache=args.embed_cache,
+            bench=args.bench,
+            bench_concurrency=args.bench_concurrency,
+            bench_with_laws=args.bench_with_laws,
+            today=eval_today,
+        ))
