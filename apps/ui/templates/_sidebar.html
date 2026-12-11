@@ -1,0 +1,313 @@
+{% set role_key = (account.role|lower) if (local_login_enabled and authenticated and account and account.role) else ('guest' if local_login_enabled else 'open') %}
+{% set role_label = {'dept_manager': '부서장', 'admin': '전사 관리자', 'employee': '일반 직원', 'new_hire': '신입 사원', 'open': '사내 지식 워크스페이스'}.get(role_key, '임직원') %}
+{% set acct_name = account.name if (account and account.name) else '업무톡 사용자' %}
+{% set dept_label = departments.get(account_dept, '전사 공개 · 열람 가능 전체') if account_dept else '전사 공개 · 열람 가능 전체' %}
+{% set acct_mgmt = (account and account.account_management_available is sameas true) %}
+{% set wf = workflow_capabilities or {} %}
+{% set can_upload = wf.can_upload if (wf and 'can_upload' in wf) else ((not local_login_enabled) or (role_key in ('admin', 'dept_manager'))) %}
+{% set can_review = wf.can_review if (wf and 'can_review' in wf) else ((not local_login_enabled) or (role_key in ('admin', 'dept_manager'))) %}
+<aside class="sidebar" id="app-sidebar" aria-label="주 메뉴">
+  <div class="sidebar-top">
+    <div class="brand-row">
+      <a class="brand-lockup" href="{{ request.url_for('ui-home') }}">
+        <span class="brand-logo-box"><img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt=""></span>
+        <span class="brand-text">
+          <span class="brand-name">업무톡</span>
+        </span>
+      </a>
+      <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="사이드바 접기/펼치기" aria-expanded="true">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m14 9-3 3 3 3"/></svg>
+      </button>
+    </div>
+
+    {% if role_key == 'admin' %}
+    <nav class="sidebar-section" aria-label="일상 운영">
+      <div class="sidebar-sec-label">일상 운영</div>
+      {% if extended_api_enabled %}
+      <a class="nav-item {{ 'is-active' if active_nav == 'admin_docs' else '' }}" href="{{ request.url_for('ui-admin-documents') }}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg>
+        <span class="nav-item-label">문서 관리 · 검수</span>
+      </a>
+      {% else %}
+      <span class="nav-item is-disabled" aria-disabled="true" title="문서 관리 API 머지 후 활성화됩니다">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg>
+        <span class="nav-item-label">문서 관리 · 검수</span>
+        <span class="badge-soon">미연동</span>
+      </span>
+      {% endif %}
+
+      <div class="nav-group{{ ' is-open' if active_nav == 'admin_ops' else '' }}" data-nav-group="admin_ops">
+        {% if extended_api_enabled or acct_mgmt %}
+        <button type="button" class="nav-item nav-group-toggle {{ 'is-active' if active_nav == 'admin_ops' else '' }}" data-nav-toggle="admin_ops" aria-expanded="{{ 'true' if active_nav == 'admin_ops' else 'false' }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span class="nav-item-label">피드백 · 계정 관리</span>
+          <svg class="ico ico-xs nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        {% else %}
+        <span class="nav-item is-disabled" aria-disabled="true" title="피드백·계정 관리 API 연동 후 활성화됩니다">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <span class="nav-item-label">피드백 · 계정 관리</span>
+          <span class="badge-soon">미연동</span>
+        </span>
+        {% endif %}
+        {% if extended_api_enabled or acct_mgmt %}
+        <div class="nav-sublist" aria-label="피드백·계정 관리 하위 메뉴"{% if active_nav != 'admin_ops' %} hidden{% endif %}>
+          {% if extended_api_enabled %}
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'feedback' else '' }}" href="{{ request.url_for('ui-admin-feedback') }}"><span>피드백 검수</span></a>
+          {% else %}
+          <span class="nav-subitem is-disabled" aria-disabled="true" title="피드백 검수 API 연동 후 활성화됩니다"><span>피드백 검수</span><span class="badge-soon">미연동</span></span>
+          {% endif %}
+          {% if acct_mgmt %}
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'accounts' else '' }}" href="{{ request.url_for('ui-admin-approval') }}"><span>계정 관리</span></a>
+          {% endif %}
+          {% if extended_api_enabled %}
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'ojt' else '' }}" href="{{ request.url_for('ui-admin-ojt') }}"><span>OJT 추천 질문</span></a>
+          {% else %}
+          <span class="nav-subitem is-disabled" aria-disabled="true" title="OJT 추천 질문 API 연동 후 활성화됩니다"><span>OJT 추천 질문</span><span class="badge-soon">미연동</span></span>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </nav>
+    {% elif role_key == 'dept_manager' %}
+    <nav class="sidebar-section" aria-label="부서 운영">
+      <div class="sidebar-sec-label">부서 운영</div>
+      <div class="nav-group{{ ' is-open' if active_nav == 'manager' else '' }}" data-nav-group="manager">
+        {% if extended_api_enabled or acct_mgmt %}
+        <button type="button" class="nav-item nav-group-toggle {{ 'is-active' if active_nav == 'manager' else '' }}" data-nav-toggle="manager" aria-expanded="{{ 'true' if active_nav == 'manager' else 'false' }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/></svg>
+          <span class="nav-item-label">부서 관리</span>
+          <svg class="ico ico-xs nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        {% else %}
+        <span class="nav-item is-disabled" aria-disabled="true" title="부서 문서 관리 API 머지 후 활성화됩니다">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/></svg>
+          <span class="nav-item-label">부서 관리</span>
+          <span class="badge-soon">미연동</span>
+        </span>
+        {% endif %}
+        {% if extended_api_enabled or acct_mgmt %}
+        <div class="nav-sublist" aria-label="부서 관리 하위 메뉴"{% if active_nav != 'manager' %} hidden{% endif %}>
+          {% if extended_api_enabled %}
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'manager' and active_subtab|default('') == 'dashboard' else '' }}" href="{{ request.url_for('ui-manager-dashboard') }}"><span>대시보드</span></a>
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'manager' and active_subtab|default('') == 'docs' else '' }}" href="{{ request.url_for('ui-manager-docs') }}"><span>부서 문서</span></a>
+          {% else %}
+          <span class="nav-subitem is-disabled" aria-disabled="true" title="부서 문서 관리 API 연동 후 활성화됩니다"><span>대시보드</span><span class="badge-soon">미연동</span></span>
+          <span class="nav-subitem is-disabled" aria-disabled="true" title="부서 문서 관리 API 연동 후 활성화됩니다"><span>부서 문서</span><span class="badge-soon">미연동</span></span>
+          {% endif %}
+          {% if acct_mgmt %}
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'manager' and active_subtab|default('') == 'team_reg' else '' }}" href="{{ request.url_for('ui-team-registration') }}"><span>팀원 등록</span></a>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </nav>
+    {% endif %}
+
+    <nav class="sidebar-section" aria-label="워크스페이스">
+      <div class="sidebar-sec-label">{{ "문서 작성 · 열람" if can_upload else "워크스페이스" }}</div>
+      <a class="nav-item {{ 'is-active' if active_nav == 'search' else '' }}" href="{{ request.url_for('ui-home') }}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="nav-item-label">문서·용어 검색</span>
+      </a>
+      <a class="nav-item {{ 'is-active' if active_nav == 'compose' else '' }}" href="{{ request.url_for('ui-doc-compose') }}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span class="nav-item-label">새 문서 작성</span>
+        {% if not can_upload %}<span class="badge-soon">권한 제한</span>{% endif %}
+      </a>
+      <a class="nav-item {{ 'is-active' if active_nav == 'my_docs' else '' }}" href="{{ request.url_for('ui-doc-compose') }}?tab=my">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z"/></svg>
+        <span class="nav-item-label">내 문서 · 등록 현황</span>
+        <span class="nav-count" id="sidebar-draft-count" hidden>0</span>
+      </a>
+      {% if role_key not in ('admin', 'open') and can_review and extended_api_enabled %}
+      <a class="nav-item {{ 'is-active' if active_nav == 'admin_docs' else '' }}" href="{{ request.url_for('ui-admin-documents') }}?view=review">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg>
+        <span class="nav-item-label">문서 검수함</span>
+      </a>
+      {% endif %}
+
+      {% if role_key == 'open' %}
+        {% if extended_api_enabled %}
+        <a class="nav-item {{ 'is-active' if active_nav == 'manager' else '' }}" href="{{ request.url_for('ui-manager-dashboard') }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          <span class="nav-item-label">부서 관리</span>
+        </a>
+        <a class="nav-item {{ 'is-active' if active_nav == 'admin_docs' else '' }}" href="{{ request.url_for('ui-admin-documents') }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="m9 15 2 2 4-4"/></svg>
+          <span class="nav-item-label">문서 관리 · 검수</span>
+        </a>
+        <a class="nav-item {{ 'is-active' if active_nav == 'admin_ops' else '' }}" href="{{ request.url_for('ui-admin-feedback') }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <span class="nav-item-label">피드백 · OJT 관리</span>
+        </a>
+        <a class="nav-item {{ 'is-active' if active_nav == 'admin_settings' else '' }}" href="{{ request.url_for('ui-admin-settings') }}">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span class="nav-item-label">시스템 설정</span>
+        </a>
+        {% else %}
+        <span class="nav-item is-disabled" aria-disabled="true" title="관리자·부서 API 통합 머지 후 활성화됩니다"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/></svg><span class="nav-item-label">부서 관리</span><span class="badge-soon">미연동</span></span>
+        <span class="nav-item is-disabled" aria-disabled="true" title="문서 검수 API 통합 머지 후 활성화됩니다"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/></svg><span class="nav-item-label">문서 관리 · 검수</span><span class="badge-soon">미연동</span></span>
+        <span class="nav-item is-disabled" aria-disabled="true" title="피드백·OJT API 통합 머지 후 활성화됩니다"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg><span class="nav-item-label">피드백 · OJT 관리</span><span class="badge-soon">미연동</span></span>
+        <span class="nav-item is-disabled" aria-disabled="true" title="지식 패키지 API 통합 머지 후 활성화됩니다"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span class="nav-item-label">시스템 설정</span><span class="badge-soon">미연동</span></span>
+        {% endif %}
+      {% endif %}
+
+      <a class="nav-item {{ 'is-active' if active_nav == 'groupware' else '' }}" href="{{ request.url_for('ui-groupware') }}">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18"/></svg>
+        <span class="nav-item-label">그룹웨어 연동 위젯</span>
+      </a>
+    </nav>
+
+    <nav class="sidebar-section sidebar-recent" aria-label="최근 기록">
+      <div class="sidebar-sec-label">{{ "최근 이벤트" if role_key == 'admin' else "최근 기록" }}</div>
+      <div id="sidebar-recent-list" class="stack" style="gap:2px"{% if role_key != 'admin' %} data-recent-history="true"{% endif %}>
+        <span class="small" style="padding:4px 10px;font-size:11.5px">{{ "실시간 이벤트 API 미연동" if role_key == 'admin' else "최근 검색·열람 기록이 표시됩니다" }}</span>
+      </div>
+    </nav>
+
+    {% if role_key == 'admin' %}
+    <nav class="sidebar-section" aria-label="시스템 관리">
+      <div class="sidebar-sec-label">시스템 관리</div>
+      {% if extended_api_enabled %}
+      <a class="nav-item {{ 'is-active' if active_nav == 'admin_settings' else '' }}" href="{{ request.url_for('ui-admin-settings') }}"{% if local_login_enabled and authenticated %} data-settings-reauth-link="true"{% endif %}>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span class="nav-item-label">시스템 설정</span>
+      </a>
+      {% else %}
+      <span class="nav-item is-disabled" aria-disabled="true" title="업무 팩 API 통합 머지 후 활성화됩니다">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span class="nav-item-label">시스템 설정</span>
+        <span class="badge-soon">미연동</span>
+      </span>
+      {% endif %}
+    </nav>
+    {% endif %}
+  </div>
+
+  <div class="sidebar-footer">
+    {% if role_key == 'admin' %}
+    <div class="sidebar-pack-pill" title="현재 활성 지식 패키지">IT 서비스 팩 · 운영 중</div>
+    {% endif %}
+    {% if local_login_enabled %}
+      {% if authenticated %}
+      <div class="account-popover" id="account-popover" role="menu" hidden>
+        <div class="account-pop-head">
+          <div class="account-pop-name">{{ acct_name }}</div>
+          <div class="account-pop-email">{{ role_label }} · {{ dept_label }}</div>
+        </div>
+        <button type="button" class="account-pop-btn" id="open-profile-modal" role="menuitem">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          내 프로필 · 계정 정보
+        </button>
+        <button type="button" class="account-pop-btn" disabled title="알림·화면 설정 API 미연동" style="opacity:0.48;cursor:not-allowed" role="menuitem">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          알림 · 화면 설정 <span class="badge-soon" style="margin-left:auto">미연동</span>
+        </button>
+        <a class="account-pop-btn" href="{{ request.url_for('ui-portal') }}" role="menuitem">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/></svg>
+          공개 문서 포털 보기
+        </a>
+        <div class="account-pop-sep"></div>
+        <form method="post" action="/api/v1/auth/logout" id="ui-logout">
+          <button class="account-pop-btn is-danger" type="submit" role="menuitem">
+            <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            로그아웃
+          </button>
+        </form>
+      </div>
+      <button type="button" class="user-card" id="user-card-btn" aria-haspopup="menu" aria-expanded="false">
+        <span class="avatar">{{ acct_name[0] if acct_name else '업' }}</span>
+        <span class="user-card-meta">
+          <span class="user-card-name" id="ui-session-name">{{ acct_name }}</span>
+          <span class="user-card-sub">{{ role_label }}</span>
+        </span>
+        <svg class="ico ico-xs user-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+      {% else %}
+      <a class="btn btn-primary btn-wide" href="{{ request.url_for('ui-login') }}">임직원 로그인</a>
+      {% endif %}
+    {% else %}
+    <div class="user-card" aria-label="연동 상태">
+      <span class="avatar">업</span>
+      <span class="user-card-meta">
+        <span class="user-card-name">실시간 API 연동</span>
+        <span class="user-card-sub">{{ dept_label }}</span>
+      </span>
+    </div>
+    {% endif %}
+  </div>
+</aside>
+
+{% if local_login_enabled and authenticated %}
+<div class="modal-backdrop" id="profile-modal" hidden>
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="profile-modal-title">내 프로필 · 계정 정보</h2>
+          <p class="modal-sub">사내 계정 정보와 현재 문서 열람 권한 범위를 확인합니다.</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="profile-modal" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="kv-box">
+        <div class="kv-row"><span>이름</span><strong>{{ acct_name }}</strong></div>
+        <div class="kv-row"><span>계정 권한 역할</span><span class="tag-pill">{{ role_label }}</span></div>
+        <div class="kv-row"><span>문서 열람 범위</span><strong>{{ dept_label }}</strong></div>
+        <div class="kv-row"><span>세션 보안 정책</span><strong>8시간 자동 만료</strong></div>
+        <div class="kv-row"><span>계정 상태</span><span class="status-dot is-success">활성</span></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" disabled title="비밀번호 변경 API 미연동">비밀번호 변경 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+      <button type="button" class="btn btn-primary" data-close-modal="profile-modal">닫기</button>
+    </div>
+  </div>
+</div>
+{% if role_key == 'admin' %}
+<div class="modal-backdrop" id="settings-reauth-modal" hidden>
+  <div class="modal-dialog" style="max-width:440px" role="dialog" aria-modal="true" aria-labelledby="reauth-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="reauth-modal-title">시스템 설정 · 비밀번호 재확인</h2>
+          <p class="modal-sub">고위험 설정 진입 전 관리자 본인 확인이 필요합니다</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="settings-reauth-modal" aria-label="닫기">✕</button>
+    </div>
+    <form id="settings-reauth-modal-form" data-reauth-user-id="{{ account.user_id if (account and account.user_id) else '' }}" data-reauth-target="{{ request.url_for('ui-admin-settings') }}">
+      <div class="modal-body">
+        <div class="callout is-warning" style="font-size:12px">
+          시스템 설정은 전사 검색 기준과 활성 지식 패키지에 영향을 줍니다. 계속하려면 비밀번호를 한 번 더 입력해 주세요.
+        </div>
+        <div class="kv-box" style="padding:9px 12px">
+          <div class="kv-row"><span>현재 관리자</span><strong>{{ acct_name }} (전사 관리자)</strong></div>
+        </div>
+        <div class="field">
+          <label for="reauth-modal-id">관리자 아이디</label>
+          <input class="input" id="reauth-modal-id" name="identifier" type="text" maxlength="64" autocomplete="username" placeholder="관리자 아이디 입력" required>
+        </div>
+        <div class="field">
+          <label for="reauth-modal-pw">비밀번호 확인</label>
+          <input class="input" id="reauth-modal-pw" name="password" type="password" maxlength="72" autocomplete="current-password" placeholder="현재 비밀번호를 다시 입력하세요" required>
+        </div>
+        <p class="reauth-error" id="reauth-modal-error" role="alert"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="settings-reauth-modal">취소</button>
+        <button type="submit" class="btn btn-primary" id="reauth-modal-submit">확인 후 시스템 설정 진입</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endif %}
+{% if active_nav|default('') not in ('search', 'groupware') and (not local_login_enabled or authenticated) %}
+  {% set assistant_mode = 'workspace' %}
+  {% include "_floating_assistant.html" %}
+{% endif %}

@@ -1,0 +1,31 @@
+<!-- Modal 07 · 계정 승인 거절 · 접근 차단 확인 -->
+<div class="modal-backdrop" id="account-reject-modal" hidden>
+  <div class="modal-dialog" style="max-width:472px" role="dialog" aria-modal="true" aria-labelledby="reject-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="5" y1="5" x2="19" y2="19"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="reject-modal-title">계정 승인 거절 · 접근 차단</h2>
+          <p class="modal-sub" id="reject-modal-target">대상 계정 정보</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="account-reject-modal" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="reject-reason">거절 · 차단 사유 (필수 · 개인정보 입력 금지)</label>
+        <textarea class="textarea" id="reject-reason" style="min-height:92px" placeholder="예: 입사 예정일 확인 필요 (인사 발령 대장과 소속 부서 불일치). 확인 후 재신청 요청."></textarea>
+      </div>
+      <div class="callout is-danger" style="font-size:12px">
+        차단·거절 시 사내 문서 검색·AI 질문 권한이 즉시 회수되며, 관리자 감사 로그에 실행자와 사유가 영구 기록됩니다.
+      </div>
+      <div class="callout is-warning" style="font-size:12px">
+        <strong>계정 거절 · 차단 API 미연동:</strong> 백엔드 거절 엔드포인트 구현 후 확정 버튼이 활성화됩니다.
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" data-close-modal="account-reject-modal">취소</button>
+      <button type="button" class="btn btn-danger-solid" disabled title="계정 거절·차단 API 미구현">거절 · 차단 확정 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+    </div>
+  </div>
+</div>

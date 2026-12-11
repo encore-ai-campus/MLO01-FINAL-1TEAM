@@ -1,0 +1,266 @@
+{% extends "layout.html" %}
+{% block title %}새 문서 작성 · 내 문서 · 업무톡{% endblock %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+{% endblock %}
+{% block body %}
+{% set is_my_tab = (request.query_params.get('tab') == 'my') %}
+{% set active_nav = 'my_docs' if is_my_tab else 'compose' %}
+{% set wf = workflow_capabilities or {} %}
+{% set can_upload = wf.can_upload if (wf and 'can_upload' in wf) else ((not local_login_enabled) or (account and account.role|lower in ('admin', 'dept_manager'))) %}
+{% set allowed_doc_types = wf.allowed_doc_types if (wf and wf.allowed_doc_types) else ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
+{% set allowed_sec_levels = wf.allowed_security_levels if (wf and wf.allowed_security_levels) else ['C', 'B', 'A', 'D'] %}
+{% set own_dept_only = wf.own_dept_only if (wf and 'own_dept_only' in wf) else (local_login_enabled and not (account and account.role|lower == 'admin')) %}
+{% set always_review = wf.always_requires_review if (wf and 'always_requires_review' in wf) else false %}
+{% set default_sec = 'C' if 'C' in allowed_sec_levels else allowed_sec_levels[0] %}
+{% set doc_type_labels = {'ojt_guide': '업무 가이드 · OJT 매뉴얼', 'official_policy': '사내 공식 사규', 'standard_template': '표준 양식 · 서식', 'benchmark_reference': '외부 참고 사례'} %}
+{% set sec_labels = {'C': '일반 사내 (C)', 'B': '부서 제한 (B)', 'A': '핵심 규정 (A)', 'D': '대외 공개 (D)'} %}
+<div class="app-shell">
+  {% include "_sidebar.html" %}
+  <div class="app-main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>업무톡</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <span>문서 작성 · 등록</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong id="compose-crumb-title">{{ "내 문서 · 등록 현황" if is_my_tab else ("개정 버전 올리기" if compose_mode == "new_version" else "새 문서 작성") }}</strong>
+      </div>
+      <div class="topbar-right">
+        <span class="small" id="compose-autosave-label" style="margin-right:4px">로컬 임시 저장 지원</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="compose-new-blank" data-new-blank-draft title="현재 초안 연결을 해제하고 새 빈 문서 작성">새 빈 문서</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="compose-save-draft">임시 저장</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-open-modal="upload-modal">파일 바로 올리기</button>
+        <a class="btn btn-secondary btn-sm" href="{{ request.url_for('ui-home') }}">문서·용어 검색으로</a>
+      </div>
+    </header>
+
+    <div class="subtab-bar">
+      <div class="subtab-list">
+        <button type="button" class="subtab-btn {{ '' if is_my_tab else 'is-active' }}" data-doc-screen="compose">새 문서 작성</button>
+        <button type="button" class="subtab-btn {{ 'is-active' if is_my_tab else '' }}" data-doc-screen="my">내 문서 · 등록 현황 <span class="subtab-count" id="my-docs-tab-count">0</span></button>
+      </div>
+      <span class="subtab-meta">작성자: {{ account.name if (account and account.name) else '임직원' }}{% if account_dept %} · {{ departments.get(account_dept, account_dept) }}{% endif %}</span>
+    </div>
+
+    <main class="workspace-body">
+      <!-- Screen 12 · 새 문서 작성 · 등록 -->
+      <div id="screen-compose" class="stack" style="gap:16px"{% if is_my_tab %} hidden{% endif %}>
+        {% if not can_upload %}
+        <div class="callout is-warning" role="status">
+          <strong>권한 안내:</strong> 현재 문서 작성 정책상 등록 권한이 없는 계정입니다. 초안 임시 저장과 미리보기는 가능하지만 최종 등록 버튼은 비활성화됩니다.
+        </div>
+        {% elif always_review %}
+        <div class="callout is-accent" role="status">
+          <strong>검수 절차 안내:</strong> 작성한 문서는 등록 후 검수 대기 상태로 접수되며, 부서장 또는 전사 관리자 승인 후 사내 검색에 게시됩니다.
+        </div>
+        {% endif %}
+        {% if job_error %}
+        <div class="callout is-warning">진행 상태 조회 안내: {{ job_error.message }} ({{ job_error.code }})</div>
+        {% endif %}
+        <div id="upload-job-area">
+          {% if job_status %}{% with job = job_status %}{% include "partials/upload_job.html" %}{% endwith %}{% endif %}
+        </div>
+
+        <form method="post" action="{{ request.url_for('ui-doc-upload') }}" enctype="multipart/form-data"
+              hx-post="{{ request.url_for('ui-doc-upload') }}" hx-encoding="multipart/form-data"
+              hx-target="#upload-job-area" hx-swap="innerHTML" class="split-2col" id="doc-compose-form">
+          <input type="hidden" name="submit_kind" id="compose-submit-kind" value="compose">
+          <input type="hidden" name="mode" value="{{ compose_mode }}">
+          <input type="hidden" id="compose-draft-id" value="">
+
+          <section class="panel" style="overflow:hidden">
+            <div class="panel-header" style="background:#fff">
+              <div class="mode-switch" role="tablist">
+                <button type="button" class="mode-btn is-active-search" data-compose-tab="compose">직접 작성</button>
+                <button type="button" class="mode-btn" data-open-modal="upload-modal">파일로 등록 <span class="badge-soon">미지원</span></button>
+              </div>
+              <span class="small">작성한 내용은 사내 검색·원문 뷰어 규격으로 자동 정리되어 등록됩니다</span>
+            </div>
+
+            <div class="panel-padded stack" id="compose-direct-panel">
+              <div class="field">
+                <label for="doc-title">문서 제목</label>
+                <input class="input" id="doc-title" name="title" maxlength="200" placeholder="예: 신규 입사자 그룹웨어·법인카드 사용 가이드" required>
+              </div>
+              <div class="field">
+                <div class="row row-between">
+                  <div class="editor-toolbar" role="toolbar" aria-label="문서 서식 도구">
+                    <button type="button" class="toolbar-btn" data-fmt="heading" title="소제목 삽입">제목</button>
+                    <button type="button" class="toolbar-btn" data-fmt="bold" title="굵게"><strong>B</strong></button>
+                    <button type="button" class="toolbar-btn" data-fmt="italic" title="기울임"><em>I</em></button>
+                    <button type="button" class="toolbar-btn" data-fmt="list" title="목록 삽입">목록</button>
+                    <button type="button" class="toolbar-btn" data-fmt="check" title="체크리스트 삽입">체크</button>
+                    <button type="button" class="toolbar-btn" data-fmt="table" title="표 삽입">표 삽입</button>
+                    <button type="button" class="toolbar-btn" data-fmt="link" title="링크 삽입">링크</button>
+                    <button type="button" class="toolbar-btn" disabled title="첨부파일 업로드 API 미연동">파일 첨부</button>
+                  </div>
+                  <div class="mode-switch" role="group" aria-label="본문 보기 전환">
+                    <button type="button" class="mode-btn is-active-search" style="height:24px;padding:0 10px;font-size:11.5px" data-compose-preview="live">실시간</button>
+                    <button type="button" class="mode-btn" style="height:24px;padding:0 10px;font-size:11.5px" data-compose-preview="split">분할</button>
+                    <button type="button" class="mode-btn" style="height:24px;padding:0 10px;font-size:11.5px" data-compose-preview="edit">원문</button>
+                    <button type="button" class="mode-btn" style="height:24px;padding:0 10px;font-size:11.5px" data-compose-preview="preview">미리보기</button>
+                  </div>
+                </div>
+                <div id="compose-editor-shell" class="compose-editor-shell">
+                  <div id="obsidian-editor" class="ob-editor md-body" role="region" aria-label="실시간 문서 편집기" hidden></div>
+                  <textarea class="textarea" id="doc-body" name="body" style="min-height:320px" placeholder="업무 절차, 기준, 담당자 안내 등을 작성해 주세요."></textarea>
+                  <div id="doc-body-preview" class="md-body md-preview-box" hidden></div>
+                </div>
+                <div class="ob-status-bar">
+                  <span class="small"># 제목 · **굵게** · *기울임* · - 목록 · - [ ] 체크 · | 표 입력 시 실시간 반영 (Ctrl/Cmd+B·I)</span>
+                  <span class="small" id="compose-editor-stats">0줄 · 0자</span>
+                </div>
+              </div>
+
+              <div class="kv-box" style="gap:6px">
+                <div class="row row-between">
+                  <strong style="font-size:12.5px">첨부 파일</strong>
+                  <button type="button" class="btn btn-sm btn-secondary" disabled title="첨부파일 저장소 API 미연동">파일 추가 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+                </div>
+                <span class="small">첨부 파일 연동 후 문서와 함께 참고 서식(PDF·Word)을 첨부할 수 있습니다.</span>
+              </div>
+            </div>
+
+            <div class="panel-padded" style="border-top:1px solid var(--border-subtle);background:var(--surface-bg)">
+              <div class="row row-between">
+                <input class="input" name="reason" maxlength="200" style="max-width:420px;height:36px" placeholder="등록 또는 개정 사유 (선택, 감사 기록 저장)"{% if not can_upload %} disabled{% endif %}>
+                <div class="row" style="gap:8px">
+                  <button type="button" class="btn btn-secondary" data-doc-screen="my">내 문서함</button>
+                  <button type="submit" class="btn btn-primary btn-lg"{% if not can_upload %} disabled title="현재 계정 권한으로 문서 등록 불가"{% endif %}>문서 등록 요청</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <aside class="stack">
+            <section class="panel panel-padded stack">
+              <strong style="font-size:14.5px">문서 등록 설정</strong>
+              <div class="kv-box" style="padding:9px 12px">
+                <div class="kv-row"><span>작성자</span><strong>{{ account.name if (account and account.name) else '임직원' }}</strong></div>
+              </div>
+              {% if compose_mode == "new_version" or target_doc_id %}
+              <div class="field">
+                <label for="doc-id">대상 문서 ID</label>
+                <input class="input" id="doc-id" name="doc_id" value="{{ target_doc_id }}" placeholder="예: IT-HR-001" {% if compose_mode == "new_version" %}required{% endif %}>
+              </div>
+              {% else %}
+              <div class="field">
+                <label for="doc-id">문서 ID (비워두면 자동 채번)</label>
+                <input class="input" id="doc-id" name="doc_id" value="" placeholder="자동 생성 (예: IT-HR-001)">
+              </div>
+              {% endif %}
+              <div class="field">
+                <label for="doc-type">문서 유형</label>
+                <select class="select" id="doc-type" name="doc_type"{% if not can_upload %} disabled{% endif %}>
+                  {% for dt in ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
+                    {% if dt in allowed_doc_types %}
+                    <option value="{{ dt }}" {% if dt == 'ojt_guide' or (loop.first and 'ojt_guide' not in allowed_doc_types) %}selected{% endif %}>{{ doc_type_labels[dt] }}</option>
+                    {% endif %}
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="doc-dept-owner">소관 부서</label>
+                <select class="select" id="doc-dept-owner" name="dept_owner" required{% if not can_upload %} disabled{% endif %}>
+                  {% for code, name in departments.items() %}
+                    {% if not own_dept_only or not account_dept or code == account_dept %}
+                    <option value="{{ code }}" {% if code == account_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
+                    {% endif %}
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="doc-allowed">열람 허용 범위</label>
+                <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ account_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
+                  {% if 'C' in allowed_sec_levels %}
+                  <option value="ALL_EMP" {% if default_sec == 'C' %}selected{% endif %}>전사 임직원 공개</option>
+                  {% endif %}
+                  {% if 'B' in allowed_sec_levels or 'A' in allowed_sec_levels %}
+                    {% for code, name in departments.items() %}
+                      {% if not own_dept_only or not account_dept or code == account_dept %}
+                      <option value="{{ code }}" {% if default_sec in ('B', 'A') and code == account_dept %}selected{% endif %}>소속 부서 전용 ({{ name }})</option>
+                      {% endif %}
+                    {% endfor %}
+                  {% endif %}
+                  {% if 'D' in allowed_sec_levels %}
+                  <option value="PUBLIC" {% if default_sec == 'D' %}selected{% endif %}>대외 공개 (비회원 포털 포함)</option>
+                  {% endif %}
+                </select>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="doc-sec">보안 수준</label>
+                  <select class="select" id="doc-sec" name="security_level"{% if not can_upload %} disabled{% endif %}>
+                    {% for sec in ['C', 'B', 'A', 'D'] %}
+                      {% if sec in allowed_sec_levels %}
+                      <option value="{{ sec }}" {% if sec == default_sec %}selected{% endif %}>{{ sec_labels[sec] }}</option>
+                      {% endif %}
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="doc-eff">시행일</label>
+                  <input class="input" id="doc-eff" name="effective_from" type="date" value="{{ today_iso }}" required{% if not can_upload %} disabled{% endif %}>
+                </div>
+              </div>
+            </section>
+            <div class="callout">
+              <strong>실시간 적재 파이프라인 연동</strong>
+              <p class="small" style="margin:6px 0 0">등록 요청 시 백엔드 문서 파이프라인으로 즉시 접수되며, 상단 상태 카드에서 처리 진행 현황을 자동 갱신합니다.</p>
+            </div>
+          </aside>
+        </form>
+      </div>
+
+      <!-- Screen 13 · 내 문서 · 등록 현황 -->
+      <div id="screen-my-docs" class="stack" style="gap:16px"{% if not is_my_tab %} hidden{% endif %}>
+        <div class="kpi-strip">
+          <div class="kpi-cell"><span class="kpi-label">내가 등록한 문서</span><div class="kpi-value-row"><span class="kpi-value" id="my-kpi-total">0건</span><span class="kpi-sub">임시 저장 + 등록 이력</span></div></div>
+          <div class="kpi-cell"><span class="kpi-label is-muted">임시 저장</span><div class="kpi-value-row"><span class="kpi-value" id="my-kpi-drafts">0건</span><span class="kpi-sub">브라우저 로컬 저장</span></div></div>
+          <div class="kpi-cell"><span class="kpi-label is-warning">검토 · 처리 중</span><div class="kpi-value-row"><span class="kpi-value">-</span><span class="kpi-sub">개인 이력 API 미연동</span></div></div>
+          <div class="kpi-cell"><span class="kpi-label is-success">게시 완료</span><div class="kpi-value-row"><span class="kpi-value">-</span><span class="kpi-sub">개인 이력 API 미연동</span></div></div>
+        </div>
+
+        <div class="dropzone">
+          <div>
+            <strong>기존 문서 파일을 끌어다 놓아 바로 등록하세요</strong>
+            <div class="small">지원 형식: PDF · Word (.docx) · 한글 (.hwp) · PowerPoint · 텍스트 (최대 50MB)</div>
+          </div>
+          <div class="row" style="gap:8px">
+            <button type="button" class="btn btn-secondary btn-sm" data-open-modal="upload-modal">파일 선택</button>
+            <button type="button" class="btn btn-primary btn-sm" data-new-blank-draft>새 문서 작성</button>
+          </div>
+        </div>
+
+        <div class="row row-between">
+          <div class="row" style="gap:6px">
+            <button type="button" class="tag-pill is-accent" data-my-filter="all">전체</button>
+            <button type="button" class="tag-pill is-white" data-my-filter="draft">임시 저장</button>
+            <button type="button" class="tag-pill is-white" disabled title="개인 처리 중 문서 조회 API 미연동">검토 · 처리 중</button>
+            <button type="button" class="tag-pill is-white" disabled title="개인 게시 문서 조회 API 미연동">게시 완료</button>
+          </div>
+          <span class="small">서버 개인 등록 이력·요청 취소 API 연동 전까지 로컬 임시 저장 문서가 우선 표시됩니다.</span>
+        </div>
+
+        <section class="panel" style="overflow:hidden">
+          <table class="data-table">
+            <thead>
+              <tr><th>문서 유형 · 제목 · 등록 요약</th><th>등록 상태</th><th style="text-align:right">작업</th></tr>
+            </thead>
+            <tbody id="my-docs-table-body">
+              <tr><td colspan="3" style="text-align:center;padding:28px" class="small">저장된 임시 문서가 없습니다. 상단 '새 문서 작성'에서 초안을 작성하고 임시 저장할 수 있습니다.</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+{% include "_upload_modal.html" %}
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+{% endblock %}

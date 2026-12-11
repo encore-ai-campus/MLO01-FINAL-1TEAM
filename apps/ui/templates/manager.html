@@ -1,0 +1,216 @@
+{% extends "layout.html" %}
+{% block title %}부서 관리 · 업무톡{% endblock %}
+{% block body %}
+{% set active_nav = 'manager' %}
+{% set dept_name = departments.get(account_dept, '소속 부서') if account_dept else '전사' %}
+{% set is_admin = (not local_login_enabled) or (account and account.role|lower == 'admin') %}
+{% set acct_mgmt = (account and account.account_management_available is sameas true and account.role == 'dept_manager') %}
+<div class="app-shell">
+  {% include "_sidebar.html" %}
+  <div class="app-main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>업무톡</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <span>부서 관리 · {{ dept_name }}</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong>{{ "대시보드" if active_subtab == "dashboard" else "부서 문서" }}</strong>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="btn btn-secondary btn-sm" disabled title="사규 초안 빌더 API 미구현">사규 초안 빌더 <span class="badge-soon" style="margin-left:4px">미구현</span></button>
+        <a class="btn btn-primary btn-sm" href="{{ request.url_for('ui-doc-compose') }}">새 문서 작성</a>
+        <button type="button" class="btn btn-secondary btn-sm" data-open-modal="upload-modal">파일 업로드</button>
+      </div>
+    </header>
+
+    <div class="subtab-bar">
+      <div class="subtab-list">
+        <a class="subtab-btn {{ 'is-active' if active_subtab == 'dashboard' else '' }}" href="{{ request.url_for('ui-manager-dashboard') }}">대시보드</a>
+        <a class="subtab-btn {{ 'is-active' if active_subtab == 'docs' else '' }}" href="{{ request.url_for('ui-manager-docs') }}">부서 문서 <span class="subtab-count">{{ docs|length }}</span></a>
+        {% if acct_mgmt %}
+        <a class="subtab-btn" href="{{ request.url_for('ui-team-registration') }}">팀원 등록</a>
+        {% endif %}
+      </div>
+      <span class="subtab-meta">{{ dept_name }} · 부서장 전용</span>
+    </div>
+
+    <main class="workspace-body">
+      {% if docs_error %}
+      <div class="callout is-warning" role="status">
+        <strong>부서 문서 관리 API 상태:</strong> {{ docs_error.message }} ({{ docs_error.code }}, HTTP {{ docs_error.http_status }})
+        <div class="small" style="margin-top:4px">문서 관리 백엔드(<code>/admin/v1/documents</code>)가 현재 연결된 서버에 활성화되어 있어야 목록이 표시됩니다.</div>
+      </div>
+      {% endif %}
+
+      {% if active_subtab == "dashboard" %}
+      <div class="kpi-strip">
+        <div class="kpi-cell"><span class="kpi-label">부서 보유 문서</span><div class="kpi-value-row"><span class="kpi-value">{{ docs|length }}건</span><span class="kpi-sub">{{ dept_name }} 소관</span></div></div>
+        <div class="kpi-cell"><span class="kpi-label is-warning">확인 · 검수 대기</span><div class="kpi-value-row"><span class="kpi-value">{{ review_docs|length }}건</span><span class="kpi-sub">승인·확인 필요</span></div></div>
+        <div class="kpi-cell"><span class="kpi-label is-muted">부서 구성원</span><div class="kpi-value-row"><span class="kpi-value">-</span><span class="kpi-sub">구성원 API 미연동</span></div></div>
+        <div class="kpi-cell"><span class="kpi-label is-success">부서 OJT 질문</span><div class="kpi-value-row"><span class="kpi-value">{{ ojt_questions|length }}건</span><span class="kpi-sub">팀원 초기 화면 노출</span></div></div>
+      </div>
+
+      <div class="split-2col">
+        <section class="panel" style="overflow:hidden">
+          <div class="panel-header">
+            <h2 class="panel-title">확인 · 검수 필요 문서</h2>
+            <a class="btn btn-sm btn-ghost" href="{{ request.url_for('ui-manager-docs') }}">부서 문서 전체 보기 →</a>
+          </div>
+          {% if review_docs %}
+            {% for d in review_docs %}
+            <div class="guest-result-row" style="cursor:default">
+              <div>
+                <div class="row" style="gap:8px;margin-bottom:4px">
+                  <span class="tag-pill">{{ d.doc_id }}</span>
+                  <strong>{{ d.title }}</strong>
+                  {% if d.pending and d.pending.can_approve is sameas false %}
+                  <span class="badge-soon">승인 제한 · 관리자 승인 필요</span>
+                  {% endif %}
+                </div>
+                <div class="small">상태: {{ d.state }} · 열람: {{ d.allowed_depts|join(', ') }}</div>
+              </div>
+              <a class="btn btn-sm btn-secondary" href="{{ request.url_for('ui-admin-documents') }}?view=review&selected={{ d.doc_id }}">검수 보기</a>
+            </div>
+            {% endfor %}
+          {% else %}
+            <div style="padding:28px;text-align:center" class="small">현재 검수 대기 중인 부서 문서가 없습니다.</div>
+          {% endif %}
+        </section>
+
+        <aside class="stack">
+          {% if acct_mgmt %}
+          <section class="panel panel-padded stack">
+            <strong style="font-size:14px">신규 팀원 등록</strong>
+            <p class="small" style="margin:0">신규 입사자 계정을 등록하고 전사 관리자 승인을 요청합니다.</p>
+            <a class="btn btn-secondary btn-wide" href="{{ request.url_for('ui-team-registration') }}">팀원 등록 화면으로 이동 ↗</a>
+          </section>
+          {% endif %}
+
+          <section class="panel panel-padded stack">
+            <div class="row row-between"><strong style="font-size:14px">{{ dept_name }} OJT 추천 질문</strong><span class="tag-pill is-accent">{{ ojt_questions|length }} / 3건</span></div>
+            <p class="small" style="margin:0">신입·팀원 검색 초기 화면에 노출할 추천 질문을 건별로 입력해 저장합니다.</p>
+            <form method="post" action="{{ request.url_for('ui-manager-ojt-save') }}" class="stack" id="manager-ojt-form">
+              <input type="hidden" name="dept_code" value="{{ account_dept or '' }}">
+              <div class="stack" style="gap:6px">
+                {% for slot_idx in [1, 2, 3] %}
+                {% set slot_val = ojt_questions[slot_idx - 1] if ojt_questions and (ojt_questions|length >= slot_idx) else '' %}
+                <div class="ojt-slot-row">
+                  <span class="ojt-slot-num">{{ slot_idx }}</span>
+                  <input class="input" type="text" maxlength="200" data-mgr-ojt-slot="{{ slot_idx }}" value="{{ slot_val }}" placeholder="추천 질문 {{ slot_idx }} 입력"{% if ojt_error %} disabled{% endif %}>
+                </div>
+                {% endfor %}
+              </div>
+              <textarea name="questions" id="manager-ojt-combined" hidden>{{ ojt_questions|join('\n') }}</textarea>
+              <button type="submit" class="btn btn-primary btn-sm"{% if ojt_error %} disabled{% endif %}>추천 질문 저장</button>
+            </form>
+          </section>
+
+          <section class="panel panel-padded stack" style="gap:8px">
+            <div class="row row-between">
+              <strong style="font-size:14px">최근 부서 문서 활동</strong>
+              <span class="badge-soon">미연동</span>
+            </div>
+            <p class="small" style="margin:0">부서 문서 수정·검수·권한 변경 활동 로그 API 연동 시 타임라인이 표시됩니다.</p>
+          </section>
+        </aside>
+      </div>
+
+      {% else %}
+      <div class="dropzone" style="padding:14px 18px">
+        <div>
+          <strong>부서 사내 문서 직접 작성 · 파일 업로드</strong>
+          <div class="small">팀원이 등록한 업무 문서를 확인하고, 전사 공식 사규는 사규 초안 빌더로 관리합니다.</div>
+        </div>
+        <div class="row" style="gap:8px">
+          <a class="btn btn-primary btn-sm" href="{{ request.url_for('ui-doc-compose') }}">새 문서 작성</a>
+          <button type="button" class="btn btn-secondary btn-sm" data-open-modal="upload-modal">파일 선택</button>
+        </div>
+      </div>
+
+      <div class="row row-between">
+        <div class="row" style="gap:6px">
+          {% for v_key, v_label in [('all', '전체'), ('review', '검수 대기'), ('draft', '초안·반려'), ('expiring', '만료 임박'), ('unverified', '미확인')] %}
+          <a class="tag-pill {{ 'is-accent' if docs_view == v_key else 'is-white' }}" href="{{ request.url_for('ui-manager-docs') }}?view={{ v_key }}&q={{ docs_query|urlencode }}">{{ v_label }}</a>
+          {% endfor %}
+          <span class="guest-nav-sep"></span>
+          <button type="button" class="tag-pill is-accent" data-mgr-type="all">유형 전체</button>
+          <button type="button" class="tag-pill is-white" data-mgr-type="official_policy">공식 사규</button>
+          <button type="button" class="tag-pill is-white" data-mgr-type="guide">가이드·매뉴얼</button>
+        </div>
+        <div class="row" style="gap:6px">
+          <label class="filter-chip" style="height:32px">열람 범위
+            <select id="mgr-scope-filter">
+              <option value="">전체</option>
+              <option value="ALL_EMP">전사 공개</option>
+              <option value="PUBLIC">대외 공개</option>
+              {% if account_dept %}<option value="{{ account_dept }}">우리 부서 전용</option>{% endif %}
+            </select>
+          </label>
+          <form method="get" action="{{ request.url_for('ui-manager-docs') }}" class="row" style="gap:6px">
+            <input type="hidden" name="view" value="{{ docs_view }}">
+            <input class="input" name="q" value="{{ docs_query }}" style="width:200px;height:32px;font-size:12.5px" placeholder="문서 제목 검색...">
+            <button type="submit" class="btn btn-secondary btn-sm">검색</button>
+          </form>
+        </div>
+      </div>
+
+      <section class="panel" style="overflow:hidden">
+        {% if docs %}
+        <table class="data-table" id="mgr-docs-table">
+          <thead>
+            <tr><th>문서 유형 · ID · 제목</th><th>소관 · 시행일</th><th>열람 범위</th><th>상태</th><th style="text-align:right">관리 작업</th></tr>
+          </thead>
+          <tbody>
+            {% for d in docs %}
+            <tr data-doc-type="{{ d.doc_type|default('ojt_guide') }}" data-doc-scope="{{ d.allowed_depts|join(',') }}">
+              <td>
+                <div class="row" style="gap:7px">
+                  <span class="tag-pill">{{ '공식 사규' if d.doc_type == 'official_policy' else '가이드' }}</span>
+                  <span class="tag-pill is-white">{{ d.doc_id }}</span>
+                  <a class="source-link" href="{{ request.url_for('ui-document', doc_id=d.doc_id) }}">{{ d.title }}</a>
+                </div>
+              </td>
+              <td>
+                <div class="small">{{ departments.get(d.dept_owner, d.dept_owner) }}</div>
+                <div class="small">현행 {{ d.current.doc_version if d.current else '없음' }} · {{ d.current.effective_from if d.current else '-' }}</div>
+              </td>
+              <td><span class="tag-pill">{{ d.allowed_depts|join(', ') }}</span></td>
+              <td><span class="status-dot {{ 'is-success' if d.state == 'published' else ('is-warning' if d.state == 'review_new' else 'is-danger') }}">{{ d.state }}</span></td>
+              <td style="text-align:right">
+                <div class="row" style="justify-content:flex-end;gap:5px">
+                  <a class="btn btn-sm btn-secondary" href="{{ request.url_for('ui-doc-compose') }}?mode=new_version&doc_id={{ d.doc_id }}">편집</a>
+                  <form method="post" action="{{ request.url_for('ui-admin-doc-verify', doc_id=d.doc_id) }}" style="display:inline">
+                    <input type="hidden" name="next" value="/ui/manager/docs?view={{ docs_view }}">
+                    <button type="submit" class="btn btn-sm btn-secondary">확인</button>
+                  </form>
+                  {% if is_admin %}
+                  <button type="button" class="btn btn-sm btn-secondary" data-open-acl="{{ d.doc_id }}" data-doc-title="{{ d.title }}" data-doc-sec="{{ d.security_level }}" data-doc-owner="{{ d.dept_owner }}" data-doc-allowed="{{ d.allowed_depts|join(',') }}" data-next="/ui/manager/docs?view={{ docs_view }}">권한</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-open-unpublish="{{ d.doc_id }}" data-doc-title="{{ d.title }}" data-next="/ui/manager/docs?view={{ docs_view }}">내리기</button>
+                  {% else %}
+                  <button type="button" class="btn btn-sm btn-secondary" disabled title="열람 권한 변경은 전사 관리자 전용입니다">권한</button>
+                  <button type="button" class="btn btn-sm btn-danger" disabled title="문서 내리기는 전사 관리자 전용입니다">내리기</button>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <div style="padding:32px;text-align:center" class="small">표시할 부서 문서가 없습니다.</div>
+        {% endif %}
+      </section>
+      {% endif %}
+    </main>
+  </div>
+</div>
+
+{% include "_upload_modal.html" %}
+{% if is_admin %}
+{% include "_doc_action_modals.html" %}
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+{% endblock %}

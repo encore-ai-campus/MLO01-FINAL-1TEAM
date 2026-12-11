@@ -1,0 +1,69 @@
+{% extends "layout.html" %}
+{% block title %}사내 그룹웨어 · 업무톡 위젯 연동{% endblock %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+{% endblock %}
+{% block body %}
+<div class="gw-shell">
+  <header class="guest-header">
+    <div class="guest-nav-left">
+      <div class="brand-lockup">
+        <span class="brand-logo-box" style="background:#111827;color:#fff;border-color:#111827">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/></svg>
+        </span>
+        <span class="brand-name">사내 그룹웨어</span>
+      </div>
+      <span class="guest-nav-sep"></span>
+      <span class="guest-nav-link is-active">홈</span>
+      <span class="guest-nav-link">전자결재 <span class="nav-count" style="margin-left:3px">4</span></span>
+      <span class="guest-nav-link">메일</span>
+      <span class="guest-nav-link">일정</span>
+      <span class="guest-nav-link">조직도</span>
+    </div>
+    <div class="guest-nav-right">
+      <span class="status-dot is-success">업무톡 위젯 연동 중</span>
+    </div>
+  </header>
+
+  <main class="guest-main">
+    <!-- Screen 22 · 그룹웨어 상단 통합 검색바 -->
+    <form id="gw-portal-search-form" class="guest-search-bar is-pill" style="max-width:760px">
+      <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="gw-portal-search-input" type="text" placeholder="그룹웨어 메뉴, 결재 문서 또는 사내 규정 검색..." maxlength="200">
+      <button type="submit" class="guest-search-submit" aria-label="업무톡 위젯으로 검색">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </form>
+
+    <div class="portal-grid">
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/></svg></span><div><div class="portal-tile-title">전자결재</div><div class="portal-tile-desc">품의서·지출결의·출장 승인 기안 및 결재 대기함(4건)을 처리합니다.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span><div><div class="portal-tile-title">출장 · 경비 정산</div><div class="portal-tile-desc">국내·해외 출장비 정산 신청, 법인카드 매출전표 연동 및 지급 내역 조회.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span><div><div class="portal-tile-title">근태 · 연차 관리</div><div class="portal-tile-desc">출퇴근 기록, 연차·반차·경조사 휴가 신청 및 잔여 일수 확인.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span><div><div class="portal-tile-title">사내 메일 · 메신저</div><div class="portal-tile-desc">부서 메일함, 전사 발송 공지 및 프로젝트 채널 알림을 확인합니다.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><div><div class="portal-tile-title">사내 규정 · 업무 포털</div><div class="portal-tile-desc">업무톡 연동 사규 검색, 표준 업무 가이드 및 최신 개정 공지.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span><div><div class="portal-tile-title">조직도 · 임직원 검색</div><div class="portal-tile-desc">본부·팀별 담당자 연락처, 결재선 및 협조전 수신 부서를 조회합니다.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg></span><div><div class="portal-tile-title">IT 자산 · 보안 요청</div><div class="portal-tile-desc">VPN·계정 권한 신청, 소프트웨어 설치 및 보안 서약 관리.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg></span><div><div class="portal-tile-title">인사 · 급여 포털</div><div class="portal-tile-desc">급여 명세서, 원천징수영수증, 재직증명서 및 평가 안내.</div></div></div>
+      <div class="portal-tile"><span class="portal-tile-icon"><svg class="ico" viewBox="0 0 24 24"><path d="M3 10h18M7 15h1m4 0h5M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/></svg></span><div><div class="portal-tile-title">회의실 · 비품 예약</div><div class="portal-tile-desc">사옥 회의실 예약, 법인 차량 배차 및 팀 비품 구매 신청.</div></div></div>
+    </div>
+
+    <div class="callout" style="max-width:1140px;width:100%">
+      <strong>외부 그룹웨어 페이지 임베드 스니펫</strong>
+      <div class="small" style="margin-top:4px">타 그룹웨어 HTML 하단에 <code>&lt;script src="{{ request.url_for('ui-static', path='js/embed-widget.js') }}" defer&gt;&lt;/script&gt;</code> 한 줄을 추가하면 우측 하단 업무톡 호버 버튼과 플로팅 위젯이 바로 표시됩니다.</div>
+    </div>
+  </main>
+
+  <footer class="guest-footer">
+    <strong>사내 그룹웨어 포털</strong>
+    <div class="row" style="gap:14px"><span>전자결재</span><span class="status-dot is-success">업무톡 임베드 실연동</span></div>
+  </footer>
+
+  {% set assistant_mode = 'groupware' %}
+  {% set assistant_welcome = '전자결재·경비 정산 화면을 벗어나지 않고 사내 규정과 업무 용어를 바로 검색하거나 Tab 키로 AI에게 물어보세요.' %}
+  {% include "_floating_assistant.html" %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+{% endblock %}

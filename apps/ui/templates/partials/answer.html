@@ -1,48 +1,108 @@
 {% import "partials/cards.html" as cards with context %}
-<section class="card" aria-label="AI 답변">
-  <h2>AI 답변</h2>
+<section class="result-section" aria-label="AI 답변">
+  <div class="row row-between">
+    <div class="row" style="gap:8px">
+      <h2 style="margin:0;font-size:16px;font-weight:800">업무톡 AI 답변</h2>
+      {% if result.result == "answered" %}
+      <span class="status-dot is-accent">근거 원문 {{ result.evidence|length }}건 검증</span>
+      {% endif %}
+    </div>
+    <button type="button" class="btn btn-sm btn-secondary" data-desk-reset>← 초기 화면</button>
+  </div>
+
   {% if result.result == "answered" %}
-    {% if result.header and not result.evidence|selectattr('source_tier', 'equalto', 1)|list %}
-      <p class="source-banner" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01"/></svg>{{ result.header }}</p>
-    {% endif %}
-    {% for sentence in result.answer %}
-      <p>{{ sentence.text }}
-        {% for citation in sentence.citations %}
-          {% for evidence in result.evidence if evidence.chunk_id == citation %}
-            {% set evidence_index = result.evidence.index(evidence) + 1 %}
-            <a href="#evidence-{{ evidence_index }}" aria-label="근거 {{ evidence_index }}">[{{ evidence_index }}]</a>
-          {% endfor %}
+    <div class="answer-split-grid">
+      <div class="stack" style="gap:14px">
+        {% if result.header and not result.evidence|selectattr('source_tier', 'equalto', 1)|list %}
+          <p class="source-banner" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01"/></svg>{{ result.header }}</p>
+        {% endif %}
+
+        <div class="stack" style="gap:10px;padding:16px 18px;background:var(--surface-bg);border:1px solid var(--border-subtle);border-radius:var(--radius-md)">
+        {% for sentence in result.answer %}
+          <p style="margin:0;line-height:1.7"><span data-markdown="inline">{{ sentence.text }}</span>
+            {% for citation in sentence.citations %}
+              {% for evidence in result.evidence if evidence.chunk_id == citation %}
+                {% set evidence_index = result.evidence.index(evidence) + 1 %}
+                <a class="cite-link" href="#evidence-{{ evidence_index }}" aria-label="근거 {{ evidence_index }}">[{{ evidence_index }}]</a>
+              {% endfor %}
+            {% endfor %}
+          </p>
         {% endfor %}
-      </p>
-    {% endfor %}
-    {% for evidence in result.evidence %}
-      {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(evidence.doc_type, "external") %}
-      <article id="evidence-{{ loop.index }}" class="source-card" data-source="{{ 'template' if kind == 'external' else kind }}">
-        {{ cards.source_badge(kind) }}
-        <strong>[{{ loop.index }}] {{ evidence.clause_label }}</strong>
-        <p>{{ evidence.text }}</p>
-        {{ cards.document_link(evidence, evidence.chunk_id) }}
-      </article>
-    {% endfor %}
-    {{ cards.conflicts(result.conflict_clauses) }}
+        </div>
+
+        {{ cards.conflicts(result.conflict_clauses) }}
+
+        <div class="stack" style="padding-top:10px;border-top:1px solid var(--border-subtle)" id="qa-feedback-box">
+          <div class="row row-between">
+            <span class="small">현행 규정 원문 기반 · 열람 권한 검증 완료</span>
+            <div class="row" style="gap:6px">
+              {% if extended_api_enabled %}
+              <form method="post" action="{{ request.url_for('ui-feedback') }}" hx-post="{{ request.url_for('ui-feedback') }}" hx-target="#qa-feedback-status">
+                <input type="hidden" name="feedback_type" value="like">
+                <input type="hidden" name="question" value="{{ question|default('AI 질문') }}">
+                {% for evidence in result.evidence %}<input type="hidden" name="cited_chunk_ids" value="{{ evidence.chunk_id }}">{% endfor %}
+                <button type="submit" class="btn btn-sm btn-secondary">도움이 됐어요</button>
+              </form>
+              <button type="button" class="btn btn-sm btn-danger" data-open-feedback
+                      data-fb-target="AI 답변 · {{ question|default('규정 질문') }}"
+                      data-fb-question="{{ question|default('AI 질문') }}"
+                      data-fb-cites="{{ result.evidence|map(attribute='chunk_id')|join(',') }}">오답 신고 · 개정 요청</button>
+              {% else %}
+              <button type="button" class="btn btn-sm btn-secondary" disabled title="피드백 API 연동 후 활성화됩니다">도움이 됐어요</button>
+              <button type="button" class="btn btn-sm btn-danger" data-open-feedback
+                      data-fb-target="AI 답변 · {{ question|default('규정 질문') }}"
+                      data-fb-question="{{ question|default('AI 질문') }}"
+                      data-fb-cites="">오답 신고 · 개정 요청</button>
+              {% endif %}
+            </div>
+          </div>
+          <div id="qa-feedback-status"></div>
+        </div>
+      </div>
+
+      <aside class="stack answer-evidence-col" style="gap:10px">
+        <div class="row row-between">
+          <strong style="font-size:13px">답변 근거 원문 ({{ result.evidence|length }})</strong>
+          <span class="tag-pill">권한 검증됨</span>
+        </div>
+        {% for evidence in result.evidence %}
+          {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(evidence.doc_type, "external") %}
+          <article id="evidence-{{ loop.index }}" class="source-card" data-source="{{ 'template' if kind == 'external' else kind }}">
+            <div class="row row-between">
+              <div class="row" style="gap:6px">
+                {{ cards.source_badge(kind) }}
+                <span class="status-dot is-success">현행</span>
+              </div>
+              {{ cards.document_link(evidence, evidence.chunk_id, "인용 위치 보기 →") }}
+            </div>
+            <strong style="font-size:13px">[{{ loop.index }}] {{ evidence.clause_label }}</strong>
+            <div class="md-body md-compact" data-markdown>{{ evidence.text }}</div>
+          </article>
+        {% endfor %}
+        {{ cards.notices(result.notices) }}
+      </aside>
+    </div>
   {% elif result.result == "fallback_excerpts" %}
-    <p class="source-banner" role="status">AI 답변을 제공하기 어려워 확인 가능한 원문 발췌를 보여드려요.</p>
+    <p class="source-banner" role="status">AI 답변을 제공하기 어려워 확인 가능한 원문 발췌를 보여드립니다.</p>
     {% for excerpt in result.excerpts %}
       <article class="source-card">
-        <strong>{{ excerpt.title }}</strong><p>{{ excerpt.text }}</p>
+        <strong>{{ excerpt.title }}</strong><div class="md-body md-compact" data-markdown>{{ excerpt.text }}</div>
         {{ cards.document_link(excerpt, excerpt.chunk_id) }}
       </article>
     {% endfor %}
+    {{ cards.notices(result.notices) }}
   {% else %}
-    <p>{{ result.message }}</p>
+    <p class="state-note">{{ result.message }}</p>
     {% if result.suggested_questions %}
-      <h3>추천 질문</h3>
-      <ul>
-        {% for question in result.suggested_questions %}
-          <li>{{ question }} <button type="button" class="btn" data-qa-suggestion="{{ question }}" hidden>질문에 넣기</button></li>
-        {% endfor %}
-      </ul>
+      <div class="stack" style="gap:8px">
+        <h3 style="margin:0;font-size:13.5px;font-weight:700">추천 질문</h3>
+        <div class="row">
+          {% for question in result.suggested_questions %}
+            <button type="button" class="rec-chip" data-qa-suggestion="{{ question }}" hidden>{{ question }}</button>
+          {% endfor %}
+        </div>
+      </div>
     {% endif %}
+    {{ cards.notices(result.notices) }}
   {% endif %}
-  {{ cards.notices(result.notices) }}
 </section>

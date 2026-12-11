@@ -21,29 +21,25 @@ def error(request, status, code, message, **extra):
 
 
 class UiTests(unittest.TestCase):
-    def open_ui(self, handle, *, demo=False, client_ip="198.51.100.44"):
-        app = create_app(api_origin="https://app.test", public_origin=ORIGIN, demo_enabled=demo,
+    def open_ui(self, handle, *, client_ip="198.51.100.44"):
+        app = create_app(api_origin="https://app.test", public_origin=ORIGIN,
                          transport=httpx.MockTransport(handle))
         app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
         return TestClient(app, base_url=ORIGIN, client=(client_ip, 50000))
 
     def test_pages_assets_demo_and_readiness(self):
-        with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT), demo=True) as client:
+        with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
             home = client.get("/ui")
             self.assertIn('hx-post="https://testserver/ui/search"', home.text)
             self.assertIn('<div id="desk-ask-panel" hidden>', home.text)
             self.assertIn("인사팀", home.text)
-            demo = client.get("/ui/demo").text
-            self.assertIn('id="login-form" data-auth-view="login" method="post"', demo)
-            demo_login = demo.split('id="login-form"', 1)[1].split("</form>", 1)[0]
-            self.assertIn('id="demo-login-password"', demo_login)
-            self.assertNotIn("name=", demo_login)
-            self.assertIn('id="application-verification" method="post"', demo)
-            self.assertNotIn('name="password" type="password" value=', demo)
-            for path in ("js/htmx.min.js", "css/upmutok.css", "images/question-desk-favicon.png"):
+            self.assertEqual(client.get("/ui/demo").status_code, 404)
+            self.assertEqual(client.get("/ui/static/js/demo.js").status_code, 404)
+            self.assertNotIn("화면 시연", home.text)
+            for path in ("js/htmx.min.js", "js/ui.js", "js/embed-widget.js", "css/upmutok.css", "images/question-desk-favicon.png"):
                 self.assertEqual(client.get(f"/ui/static/{path}").status_code, 200)
             self.assertEqual(client.get("/readyz").status_code, 200)
-        with self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
+        with patch.dict(os.environ, {"WEB_DEMO_ENABLED": "true"}), self.open_ui(lambda r: httpx.Response(200, json=CONTEXT)) as client:
             self.assertEqual(client.get("/ui/demo").status_code, 404)
             self.assertNotIn("화면 시연", client.get("/ui").text)
 
