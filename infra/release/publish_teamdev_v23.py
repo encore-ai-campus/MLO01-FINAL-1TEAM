@@ -7,7 +7,10 @@ from pathlib import Path
 
 from .contract import GitHubAttestations, InvalidRelease
 from .publish_db_receipt import download_document
-from .publish_teamdev_v22 import require_current_dev, require_migration_checks, require_release_run, require_review, reviewer_policy, wait_for
+from .publish_teamdev_v22 import (
+    require_current_dev, require_migration_checks, require_release_run, require_review,
+    reviewer_policy, wait_for_migration_checks,
+)
 from .v23_documents import authorize, manifest_bytes
 from release_policy import ReviewedTeamdevV23Increment
 
@@ -31,14 +34,14 @@ def main():
     raw = manifest_bytes(sha, previous, receipt, verifier)
     evidence = args.evidence.read_bytes()
     if args.mode == "manifest":
-        wait_for(lambda: require_migration_checks(sha))
+        wait_for_migration_checks(sha)
         verifier.verify(evidence, "db-revalidation", source_sha=sha)
         require_current_dev(sha)
         args.output.write_bytes(raw)
         return
     if args.mode == "preflight":
         reviewer_policy()
-        release = wait_for(lambda: ReviewedTeamdevV23Increment(raw, evidence, None, {}, None))
+        release = ReviewedTeamdevV23Increment(raw, evidence, None, {}, None)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
             print(f"Review DB01 rag_v21_teamdev, v2.3 only, dev {sha}, "
                   f"manifest SHA-256 {release.manifest.digest}", file=summary)
