@@ -6,22 +6,27 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import PgText, trace_id
+from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import DocumentResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.qa import service as qa
 from rag_api.search import service as search
+from rag_shared.audit import client_ip
 
 router = APIRouter(prefix="/api/v1")
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 
 
-def client_ip(request: Request) -> str | None:
-    """감사 로그의 접속 IP. 지금은 직접 붙은 주소(프록시 뒤의 실제 IP 는 인프라 확인 뒤)."""
-    return request.client.host if request.client else None
+@router.get("/ui/context", include_in_schema=False)
+async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | bool | None]:
+    """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
+    response.headers["Cache-Control"] = "private, no-store"
+    active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
+    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
+            "authenticated": active}
 
 
 @router.post("/search/documents")
@@ -41,10 +46,13 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
 
 @router.get("/documents/{doc_id}")
 async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=64)],
-                       version_tag: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
+                       doc_version: Annotated[PgText, Query(min_length=1, max_length=32)] | None = None,
                        chunk_id: Annotated[PgText, Query(min_length=1, max_length=128)] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
+    # 구형 이름 version_tag 는 별칭 없이 거부(백엔드 결정 2026-12-02, #55 리뷰): 모르는 쿼리로 무시하면 특정 판 요청이 현행 판 조회로 바뀜
+    if "version_tag" in request.query_params:
+        raise ApiError(422, "VALIDATION_FAILED", "query.version_tag: 쓰지 않는 이름입니다. doc_version 을 쓰세요.")
     s = request.app.state
     response.headers["Cache-Control"] = "private, no-store"
-    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, version_tag, chunk_id, ctx, trace_id(request),
+    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, trace_id(request),
                                 ip=client_ip(request))

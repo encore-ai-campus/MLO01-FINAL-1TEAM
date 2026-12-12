@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from rag_api.shared.embed_tokens import load_tokenizer
+from rag_shared.embed_tokens import load_tokenizer
 
 
 @pytest.fixture(scope="session")

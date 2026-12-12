@@ -1,6 +1,7 @@
 """원문 보기(원문보기 구현계획 6절 DB 없이). 가짜 풀·가짜 엔진으로 입력 확인·머리말 판정·403/404 가르기·감사·응답 조립.
 DB 와 함께인 열람 표·감사 줄은 tests/integration/test_api_documents.py."""
 import asyncio
+import json
 import logging
 import signal
 import uuid
@@ -38,9 +39,9 @@ ANON, FIN, ADMIN = ctx("anonymous"), ctx(), ctx(role="ADMIN")
 HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\n---\n# 제목\n"
 
 
-def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=None, head=None):
-    return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN",
-            "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "version_tag": tag, "effective_from": eff, "effective_to": eff_to,
+def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=None, head=None, level="C"):
+    return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN", "security_level": level,
+            "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "doc_version": tag, "effective_from": eff, "effective_to": eff_to,
             "is_current": current, "head": HEAD.format(allowed) if head is None else head,
             # 점검 기준(낡은 문서 배지): 오늘(TODAY)보다 6개월 안이라 낡지 않음
             "last_verified_at": None, "current_created_at": datetime(2026, 11, 1)}
@@ -55,7 +56,7 @@ class Pool:
     async def fetch(self, sql, *args):
         self.sqls.append(sql)
         self.args.append(args)
-        assert "FROM documents d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
+        assert "FROM document d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
         return self.versions
 
     async def fetchrow(self, sql, *args):
@@ -90,10 +91,10 @@ def body_for(*versions, text="본문"):
     return {v["version_id"]: {"raw_markdown": HEAD.format("ALL_EMP") + text} for v in versions}
 
 
-def view(pool, c=FIN, doc_id="D", version_tag=None, chunk_id=None, engine=None, **kw):
+def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, **kw):
     async def go():
         try:
-            return await service.view(engine or Engine(), pool, DEPTS, RULES, doc_id, version_tag, chunk_id, c, "doc-test",
+            return await service.view(engine or Engine(), pool, DEPTS, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
             await service.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
@@ -125,8 +126,8 @@ def test_bad_chunk_id_is_422_before_any_db_read(chunk_id):
 
 
 @pytest.mark.parametrize("chunk_id", ["A:B::v1.0::c001", "D::v:1::c001", "D:::v1.0::c001", "D::v1.0:::c001"])
-def test_colon_inside_doc_id_or_version_tag_is_ambiguous_and_rejected(chunk_id):
-    """`::` 로 나누는 ID 라 doc_id·version_tag 안의 콜론은 어디서 끊을지 모호함 → 모양 오류."""
+def test_colon_inside_doc_id_or_doc_version_is_ambiguous_and_rejected(chunk_id):
+    """`::` 로 나누는 ID 라 doc_id·doc_version 안의 콜론은 어디서 끊을지 모호함 → 모양 오류."""
     with pytest.raises(ApiError) as e:
         parse_chunk_id(chunk_id)
     assert (e.value.http_status, e.value.code) == (422, "VALIDATION_FAILED")
@@ -134,12 +135,12 @@ def test_colon_inside_doc_id_or_version_tag_is_ambiguous_and_rejected(chunk_id):
     assert error(pool, doc_id=chunk_id.split("::")[0], chunk_id=chunk_id).http_status == 422 and pool.sqls == []
 
 
-def test_chunk_id_must_match_path_doc_and_version_tag_separately():
+def test_chunk_id_must_match_path_doc_and_doc_version_separately():
     pool = Pool()
     e = error(pool, doc_id="D", chunk_id="OTHER::v1.0::c001")  # 다른 문서의 조각
     assert (e.http_status, e.code) == (422, "VALIDATION_FAILED") and "doc_id" in e.message
-    e = error(pool, doc_id="D", version_tag="v2.0", chunk_id="D::v1.0::c001")  # 다른 판의 조각
-    assert (e.http_status, e.code) == (422, "VALIDATION_FAILED") and "version_tag" in e.message
+    e = error(pool, doc_id="D", doc_version="v2.0", chunk_id="D::v1.0::c001")  # 다른 판의 조각
+    assert (e.http_status, e.code) == (422, "VALIDATION_FAILED") and "doc_version" in e.message
     assert pool.sqls == []  # 둘 다 DB 를 읽기 전에
 
 
@@ -165,8 +166,8 @@ def test_split_header():
     (HEAD.format("HR, FIN"), ["PUBLIC", "ALL_EMP", "FIN"], True),
     (HEAD.format("PUBLIC"), ["PUBLIC"], True),
     (HEAD.format("ALL_EMP"), ["PUBLIC"], False),
-    (HEAD.format("HR"), None, True),                                  # ADMIN 은 머리말을 보지 않음
-    ("-", None, True),
+    (HEAD.format("HR"), None, True),                                  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
+    ("-", None, False),                                               # 머리말이 아예 없는 판: ADMIN 도 닫힘(그 판의 등급을 모름)
     ("-", ["PUBLIC", "ALL_EMP"], False),                              # 머리말 없음 → 닫힘
     ("", ["PUBLIC"], False),
     ("---\ndoc_id: D\n---\n", ["PUBLIC", "ALL_EMP"], False),          # allowed_depts 없음
@@ -180,16 +181,77 @@ def test_header_allows(head, depts, allowed):
     assert header_allows(head, depts) is allowed
 
 
+A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\n"
+
+
+@pytest.mark.parametrize("head, own, doc_level, allowed", [
+    (A_HEAD.format("FIN"), ["FIN"], "C", True),                        # 판 등급 A: 자기 부서가 머리말 허용 부서에 있음
+    (A_HEAD.format("HR"), ["FIN"], "C", False),                        # 없음 → ADMIN 도 막힘(지금 문서 등급이 낮아도)
+    (A_HEAD.format("HR, FIN"), ["LGL", "FIN"], "C", True),            # 겸직 부서도
+    (A_HEAD.format("ALL_EMP"), ["FIN"], "C", False),                   # A급은 전사 값으로 열리지 않음
+    (A_HEAD.format("FIN"), [], "C", False),                            # 소속이 없으면 닫힘
+    ("---\ndoc_id: D\nsecurity_level: A\n---\n", ["FIN"], "C", False),  # A급인데 허용 부서를 읽을 수 없음
+    (HEAD.format("HR"), ["FIN"], "A", False),                          # 머리말에 등급 없음 → 지금 문서의 등급(A)으로
+    (HEAD.format("FIN"), ["FIN"], "A", True),
+    (HEAD.format("HR"), ["FIN"], "B", True),                           # 지금 문서가 A 가 아니면 ADMIN 통과 그대로
+    (HEAD.format("HR"), ["FIN"], "", True),
+    ("---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", ["FIN"], "A", False),  # 알 수 없는 값은 없는 것으로(지금 문서 등급)
+    ("---\ndoc_id: D\nsecurity_level: B\nallowed_depts: [HR]\n---\n", ["FIN"], "A", True),  # 판 등급이 B 면 지금 문서가 A 라도 판 기준
+])
+def test_header_allows_admin_for_a_grade_version(head, own, doc_level, allowed):
+    """판 머리말의 등급이 A 면 ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있어야 열림(14차 회신 2절 1번, 계약 4.14)."""
+    assert header_allows(head, None, own, doc_level) is allowed
+
+
+LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_reason: " + "x" * 4300 + "\n---\n# 제목\n"
+
+
+@pytest.mark.parametrize("head", [
+    LONG_A_HEAD[:service.HEAD_CHARS],                                   # 4,096자에 잘려 닫는 줄이 없음(A급 판)
+    "---\ndoc_id: D\nsecurity_level: A\nallowed_depts: [FIN\n---\n본문",  # YAML 오류
+    "---\n- security_level\n- A\n---\n본문",                         # 맵이 아님
+    "---\n---\n본문",                                                  # 빈 머리말
+    "본문만 있음",                                                       # 머리말이 아예 없음
+])
+@pytest.mark.parametrize("doc_level", ["A", "C", ""])
+def test_unreadable_header_closes_even_for_admin_whatever_the_current_level(head, doc_level):
+    """머리말이 있는데 못 읽으면 그 판의 등급을 몰라 닫힘: 지금 문서가 C급으로 내려와도 A급이던 판이 ADMIN 에게 열리지 않음."""
+    assert len(LONG_A_HEAD) > service.HEAD_CHARS
+    assert header_allows(head, None, ["FIN", "HR"], doc_level) is False
+    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], ["HR"], doc_level) is False
+
+
+def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
+    """SQL 이 본문 앞 4,096자(`HEAD_CHARS`)만 가져오므로 긴 머리말은 잘려 읽을 수 없음 → 판 목록에서 빠지고 직접 열면 404 + 감사."""
+    cur = version("v2.0", True, level="C")
+    old = version("v1.0", head=LONG_A_HEAD[:service.HEAD_CHARS], level="C")
+    pool = Pool([cur, old], body_for(cur, old))
+    e = error(pool, c=ADMIN, doc_version="v1.0")
+    assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+    assert [v.doc_version for v in view(Pool([cur, old], body_for(cur, old)), c=ADMIN).versions] == ["v2.0"]
+
+
+def test_readable_header_without_level_uses_the_documents_level():
+    """읽었는데 security_level 이 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2·4.14): 옛 판이 문서 등급 A 면 막히고 아니면 열림."""
+    for head in (HEAD.format("HR"), "---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", "---\ndoc_id: D\nsecurity_level:\nallowed_depts: [HR]\n---\n"):
+        assert header_allows(head, None, ["FIN"], "A") is False and header_allows(head, None, ["FIN"], "C") is True
+
+
+def test_header_allows_non_admin_ignores_own_depts_and_level():
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ["HR"], "A") is True  # 일반은 열람 집합과 겹치면
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ["FIN"], "A") is False
+
+
 # --- 열기: 현행·이전 버전·조항 위치·배지·흐름도 ------------------------------------------------------------------
 
 def test_current_view_shape():
     cur, old = version("v2.0", True, eff=date(2026, 6, 1)), version("v1.0", allowed="HR", eff=date(2026, 1, 1), eff_to=date(2026, 5, 31))
     pool = Pool([cur, old], body_for(cur, old, text="현행 본문"))
     r = view(pool)
-    assert (r.doc_id, r.title, r.version_tag, r.is_current, r.version_badge) == ("D", "문서 제목", "v2.0", True, None)
+    assert (r.doc_id, r.title, r.doc_version, r.is_current, r.version_badge) == ("D", "문서 제목", "v2.0", True, None)
     assert r.dept_name == "재무·회계·세무" and r.body == "# 제목\n현행 본문"
     assert r.location is None and r.workflow is None and r.trace_id == "doc-test"
-    assert [v.version_tag for v in r.versions] == ["v2.0"]  # FIN 은 HR 전용 옛 판을 못 엶: 선택기에도 없음
+    assert [v.doc_version for v in r.versions] == ["v2.0"]  # FIN 은 HR 전용 옛 판을 못 엶: 선택기에도 없음
     assert "v1.0" not in r.model_dump_json()
 
 
@@ -207,7 +269,7 @@ def test_current_view_badge_unverified_scheduled_wins_and_previous_stays_previou
     cur = {**cur, "current_created_at": datetime(2025, 11, 1)}  # 13개월 전
     assert view(Pool([cur], body_for(cur))).version_badge == "unverified"
     cur, old = {**version("v2.0", True), **stale}, version("v1.0", eff_to=date(2026, 5, 31))
-    assert view(Pool([cur, old], body_for(cur, old)), version_tag="v1.0").version_badge == "previous"  # 이전 판은 그대로
+    assert view(Pool([cur, old], body_for(cur, old)), doc_version="v1.0").version_badge == "previous"  # 이전 판은 그대로
 
 
 def test_one_today_goes_to_every_sql_and_the_graph_call():
@@ -224,15 +286,31 @@ def test_one_today_goes_to_every_sql_and_the_graph_call():
 def test_older_version_opens_with_badge_and_header_check_per_requester():
     cur, old = version("v2.0", True), version("v1.0", allowed="HR", eff_to=date(2026, 5, 31))
     pool = Pool([cur, old], body_for(cur, old))
-    e = error(pool, version_tag="v1.0")  # FIN: 머리말 HR 만
+    e = error(pool, doc_version="v1.0")  # FIN: 머리말 HR 만
     assert (e.http_status, e.code) == (404, "NOT_FOUND")
-    assert [a[0] for a in pool.audit] == ["ACL_DENIED"]  # 있는 판을 못 엶 → 감사
-    assert pool.audit[0][1:] == (UID, None, f'{{"doc_id": "D", "version_tag": "v1.0", "trace_id": "doc-test"}}', "10.0.0.1")
-    r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), version_tag="v1.0")
+    assert [a[0] for a in pool.audit] == ["acl_denied"]  # 있는 판을 못 엶 → 감사
+    assert pool.audit[0][1:] == (UID, None, f'{{"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test"}}', "10.0.0.1")
+    r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), doc_version="v1.0")
     assert (r.is_current, r.version_badge, r.workflow) == (False, "previous", None)
-    assert [v.version_tag for v in r.versions] == ["v2.0", "v1.0"] and r.effective_to == date(2026, 5, 31)
-    admin = view(Pool([cur, old], body_for(cur, old)), c=ADMIN, version_tag="v1.0")  # ADMIN 은 머리말을 보지 않음
-    assert admin.version_tag == "v1.0"
+    assert [v.doc_version for v in r.versions] == ["v2.0", "v1.0"] and r.effective_to == date(2026, 5, 31)
+    admin = view(Pool([cur, old], body_for(cur, old)), c=ADMIN, doc_version="v1.0")  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
+    assert admin.doc_version == "v1.0"
+
+
+def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
+    """판 머리말 등급 A: ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있을 때만(지금 문서는 B급으로 내려와도). 막히면 404 + 감사."""
+    cur = version("v2.0", True, level="B")
+    old = version("v1.0", head=A_HEAD.format("HR"), eff_to=date(2026, 5, 31), level="B")
+    pool = Pool([cur, old], body_for(cur, old))
+    e = error(pool, c=ADMIN, doc_version="v1.0")  # ADMIN(FIN): 머리말 HR 만
+    assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="LGL", extra=["HR"]), doc_version="v1.0").doc_version == "v1.0"
+    listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
+    assert [v.doc_version for v in listed.versions] == ["v2.0"]
+    old_no_level = version("v0.9", head=HEAD.format("HR"), level="A")  # 머리말에 등급 없음 → 지금 문서 등급
+    cur_a = version("v2.0", True, level="A", allowed="FIN")
+    assert error(Pool([cur_a, old_no_level], body_for(cur_a, old_no_level)), c=ADMIN, doc_version="v0.9").http_status == 404
 
 
 def test_scheduled_badge_only_for_current_with_future_effective_date():
@@ -245,33 +323,33 @@ def test_scheduled_badge_only_for_current_with_future_effective_date():
 
 def test_previous_badge_even_if_old_version_has_future_date():
     cur, old = version("v2.0", True), version("v1.0", eff=date(2099, 1, 1))
-    assert view(Pool([cur, old], body_for(cur, old)), version_tag="v1.0").version_badge == "previous"
+    assert view(Pool([cur, old], body_for(cur, old)), doc_version="v1.0").version_badge == "previous"
 
 
 def test_unknown_or_unlisted_version_is_404_without_audit():
     cur = version("v2.0", True)
     pool = Pool([cur], body_for(cur))
     for tag in ("v9.9", "v2.0 ", "V2.0"):
-        assert error(pool, version_tag=tag).code == "NOT_FOUND"
-    assert error(pool, version_tag="v9.9", chunk_id="D::v9.9::c001").code == "NOT_FOUND"
+        assert error(pool, doc_version=tag).code == "NOT_FOUND"
+    assert error(pool, doc_version="v9.9", chunk_id="D::v9.9::c001").code == "NOT_FOUND"
     assert pool.audit == []
 
 
 def test_chunk_id_picks_version_and_reports_location():
     cur, old = version("v2.0", True), version("v1.0")
     chunk = {"chunk_id": "D::v1.0::c002", "section_path": "제1장 > 제2조", "content": "옛 조항 본문"}
-    r = view(Pool([cur, old], body_for(cur, old), chunk=chunk), chunk_id="D::v1.0::c002")  # version_tag 없이: chunk_id 의 판
-    assert (r.version_tag, r.is_current, r.version_badge) == ("v1.0", False, "previous")
+    r = view(Pool([cur, old], body_for(cur, old), chunk=chunk), chunk_id="D::v1.0::c002")  # doc_version 없이: chunk_id 의 판
+    assert (r.doc_version, r.is_current, r.version_badge) == ("v1.0", False, "previous")
     assert r.location.model_dump() == {"chunk_id": "D::v1.0::c002", "found": True, "section_path": "제1장 > 제2조", "text": "옛 조항 본문"}
-    r = view(Pool([cur, old], body_for(cur, old), chunk=chunk), version_tag="v1.0", chunk_id="D::v1.0::c002")  # 같으면 됨
-    assert r.version_tag == "v1.0" and r.location.found
+    r = view(Pool([cur, old], body_for(cur, old), chunk=chunk), doc_version="v1.0", chunk_id="D::v1.0::c002")  # 같으면 됨
+    assert r.doc_version == "v1.0" and r.location.found
 
 
 def test_pruned_chunk_is_not_found_location_but_version_opens():
     cur, old = version("v2.0", True), version("v1.0")
     r = view(Pool([cur, old], body_for(cur, old, text="정리된 판 본문")), chunk_id="D::v1.0::c001")  # 청크 행 없음
     assert r.location.model_dump() == {"chunk_id": "D::v1.0::c001", "found": False, "section_path": None, "text": None}
-    assert r.body.endswith("정리된 판 본문") and r.version_tag == "v1.0"
+    assert r.body.endswith("정리된 판 본문") and r.doc_version == "v1.0"
 
 
 def test_body_has_no_version_header():
@@ -294,7 +372,7 @@ def test_workflow_only_with_current_view():
     assert r.workflow.prev_steps[0].required_form_id is None and r.workflow.conflicts[0].target_doc_id == "X"
     assert "target_dept_owner" not in r.model_dump_json()  # 엔진 안쪽 키는 내지 않음(03B 와 같음)
     engine = Engine(graph)
-    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, version_tag="v1.0").workflow is None and engine.calls == []
+    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, doc_version="v1.0").workflow is None and engine.calls == []
     assert view(Pool([cur], body_for(cur)), engine=Engine(None)).workflow is None  # 그래프 없는 문서
 
 
@@ -303,9 +381,9 @@ def test_versions_list_order_and_only_openable():
     rows = [cur, version("v2.0", allowed="ALL_EMP", eff=date(2026, 3, 1)), version("v1.5", allowed="HR", eff=date(2026, 2, 1)),
             version("v1.0", allowed="PUBLIC", eff=date(2025, 1, 1)), version("v0.1", head="-", eff=date(2024, 1, 1))]
     r = view(Pool(rows, body_for(cur)), c=FIN)
-    assert [(v.version_tag, v.is_current) for v in r.versions] == [("v3.0", True), ("v2.0", False), ("v1.0", False)]  # HR 전용·머리말 없음은 빠짐
+    assert [(v.doc_version, v.is_current) for v in r.versions] == [("v3.0", True), ("v2.0", False), ("v1.0", False)]  # HR 전용·머리말 없음은 빠짐
     r = view(Pool(rows, body_for(cur)), c=ADMIN)
-    assert [v.version_tag for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0", "v0.1"]
+    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0"]  # 머리말이 없는 v0.1 은 ADMIN 도 빠짐
 
 
 # --- 문서 문에서 걸림: 403 대 404, 감사 -------------------------------------------------------------------------
@@ -321,7 +399,7 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
     assert e.extra == {"dept_owner": "HR", "dept_name": "인사·노무",
                        "text": "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
                                "'문서 열람 협조전'을 신청해 주시기 바랍니다."}  # 약속서 00 4.2 예시와 같은 글
-    assert pool.audit == [("ACL_DENIED", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]
+    assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]
 
 
 def test_department_label_of_active_pack_wins_in_403():
@@ -343,7 +421,7 @@ def test_not_active_requesters_get_404_even_if_discoverable_but_audit_is_kept(wh
     pool = Pool(denied=denied(True))
     e = error(pool, c=who, doc_id="HR-1")
     assert (e.http_status, e.code, e.message, e.extra) == (404, "NOT_FOUND", "문서를 찾을 수 없습니다.", {})
-    assert pool.audit == [("ACL_DENIED", who.user_id, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]  # 비로그인은 actor None
+    assert pool.audit == [("acl_denied", who.user_id, None, '{"doc_id": "HR-1", "trace_id": "doc-test"}', "10.0.0.1")]  # 비로그인은 actor None
 
 
 def test_not_discoverable_is_404_same_body_as_missing_and_audited():
@@ -361,17 +439,62 @@ def test_admin_never_denied_and_no_denied_lookup():
 
 
 def test_audit_failure_does_not_change_response(caplog):
-    with caplog.at_level(logging.ERROR, logger="rag_api.audit.service"):
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         e = error(Pool(denied=denied(), audit_fail=True), doc_id="HR-1")
         e2 = error(Pool(denied=denied(False), audit_fail=True), doc_id="HR-1")
     assert (e.http_status, e2.http_status) == (403, 404)
-    assert [r.getMessage() for r in caplog.records] == ["감사 로그를 쓰지 못함 action=ACL_DENIED trace_id=doc-test ConnectionError"] * 2
+    assert [(r.getMessage(), r.event, r.trace_id) for r in caplog.records] == [
+        ("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", "audit.write_failed", "doc-test")] * 2
 
 
 def test_audit_detail_has_no_title_or_body():
     pool = Pool(denied=denied())
     error(pool, doc_id="HR-1")
     assert "제목" not in str(pool.audit) and "인사" not in str(pool.audit)
+
+
+@pytest.mark.parametrize("level, audited", [("A", True), ("B", True), ("C", False), ("D", False)])
+def test_successful_view_of_a_or_b_document_records_doc_view(level, audited):
+    """성공한 A·B급 원문 보기만 doc_view 한 줄(14차 회신 2절 4번): 문서 ID·판·trace_id. 제목·본문·검색어는 없음.
+    이전 판을 열어도 문서의 지금 등급으로 봄."""
+    cur, old = version("v2.0", current=True, level=level), version("v1.0", level=level)
+    for tag, expected_version in ((None, "v2.0"), ("v1.0", "v1.0")):
+        pool = Pool([cur, old], body_for(cur, old))
+        view(pool, doc_version=tag)
+        assert pool.audit == ([("doc_view", UID, None, json.dumps({"doc_id": "D", "doc_version": expected_version,
+                                                                    "trace_id": "doc-test"}), "10.0.0.1")] if audited else [])
+
+
+@pytest.mark.parametrize("doc_level, head, audited", [
+    ("C", A_HEAD.format("ALL_EMP"), True),    # 지금은 C급이어도 그 판 머리말이 A → 남김
+    ("C", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: B\n---\n", True),
+    ("A", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", False),  # 지금은 A여도 그 판은 C → 안 남김
+    ("B", HEAD.format("ALL_EMP"), True),      # 머리말에 등급 없음 → 문서 등급
+    ("C", HEAD.format("ALL_EMP"), False),
+    ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", True),  # A~D 밖 → 문서 등급
+])
+def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, audited):
+    """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
+    cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
+    pool = Pool([cur, old], body_for(cur, old))
+    view(pool, c=ctx(role="ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
+    assert [a[0] for a in pool.audit] == (["doc_view"] if audited else [])
+
+
+def test_doc_view_of_the_current_version_ignores_its_header_level():
+    cur = version("v2.0", current=True, level="C", head=A_HEAD.format("ALL_EMP"))
+    pool = Pool([cur], body_for(cur))
+    view(pool)
+    assert pool.audit == []  # 현행은 문서의 지금 등급(C)
+
+
+def test_doc_view_audit_failure_does_not_change_response(caplog):
+    cur = version("v1.0", current=True, level="B")
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
+        res = view(Pool([cur], body_for(cur), audit_fail=True))
+    assert res.doc_version == "v1.0"
+    assert [(r.getMessage(), r.event, r.trace_id) for r in caplog.records] == [
+        ("감사 로그를 쓰지 못함 action=doc_view ConnectionError", "audit.write_failed", "doc-test")]
 
 
 # --- 감사를 응답 경로에서 뗌(응답 시간으로 문서가 있는지 드러나지 않게) ---------------------------------------------------
@@ -406,7 +529,7 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         return e.value, pool.audit
     for kind, status in (("doc", 403), ("version", 404)):
         err, rows = asyncio.run(go(FIN, kind))
-        assert err.http_status == status and [r[0] for r in rows] == ["ACL_DENIED"], kind
+        assert err.http_status == status and [r[0] for r in rows] == ["acl_denied"], kind
 
 
 def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
@@ -573,19 +696,34 @@ def get(app, path):
 def test_http_ok_has_no_store_header_and_doc_trace_prefix(app):
     r = get(app, "/api/v1/documents/D")
     assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
-    assert r.json()["trace_id"].startswith("doc-") and r.json()["version_tag"] == "v1.0"
+    assert r.json()["trace_id"].startswith("doc-") and r.json()["doc_version"] == "v1.0"
 
 
-@pytest.mark.parametrize("path", ["/api/v1/documents/" + "D" * 65, "/api/v1/documents/D%00X", "/api/v1/documents/D?version_tag=",
-                                  "/api/v1/documents/D?version_tag=" + "v" * 33, "/api/v1/documents/D?version_tag=v1%00",
+@pytest.mark.parametrize("path", ["/api/v1/documents/" + "D" * 65, "/api/v1/documents/D%00X", "/api/v1/documents/D?doc_version=",
+                                  "/api/v1/documents/D?doc_version=" + "v" * 33, "/api/v1/documents/D?doc_version=v1%00",
                                   "/api/v1/documents/D?chunk_id=", "/api/v1/documents/D?chunk_id=" + "c" * 129,
                                   "/api/v1/documents/D?chunk_id=D::v1.0::c001%00", "/api/v1/documents/D?chunk_id=bad",
-                                  "/api/v1/documents/D?chunk_id=OTHER::v1.0::c001", "/api/v1/documents/D?version_tag=v2.0&chunk_id=D::v1.0::c001"])
+                                  "/api/v1/documents/D?chunk_id=OTHER::v1.0::c001", "/api/v1/documents/D?doc_version=v2.0&chunk_id=D::v1.0::c001"])
 def test_http_422_never_reaches_db(app, path):
     r = get(app, path)
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED" and r.json()["error"]["trace_id"].startswith("doc-")
     assert app.state.pool.sqls == []
     assert r.headers["cache-control"] == "no-store"  # 오류 응답은 전부 no-store(main.py)
+
+
+@pytest.mark.parametrize("query, status", [("version_tag=v1.0", 422), ("version_tag=", 422),
+                                           ("doc_version=v1.0&version_tag=v1.0", 422), ("version_tag=v1.0&doc_version=v1.0", 422),
+                                           ("doc_version=v1.0", 200)])
+def test_http_legacy_version_tag_is_rejected_not_ignored(app, query, status):
+    """구형 이름 version_tag 는 혼자든 doc_version 과 함께든 422(별칭 없음, 백엔드 결정 2026-12-02). 무시하면 특정 판 요청이
+    현행 판 조회로 바뀜(#55 리뷰). 새 이름만이면 지금처럼."""
+    r = get(app, f"/api/v1/documents/D?{query}")
+    assert r.status_code == status
+    if status == 422:
+        assert r.json()["error"]["code"] == "VALIDATION_FAILED" and "version_tag" in r.json()["error"]["message"]
+        assert app.state.pool.sqls == [] and r.headers["cache-control"] == "no-store"
+    else:
+        assert r.json()["doc_version"] == "v1.0"
 
 
 def test_every_error_response_is_no_store_and_success_keeps_private_no_store(app):

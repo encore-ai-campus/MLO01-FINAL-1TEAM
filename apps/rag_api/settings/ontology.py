@@ -1,16 +1,28 @@
 """메모리 온톨로지 사전 (settings.md §2, 경계 계약 2.6).
 
-`reload_if_changed` 를 앱 시작 때와 짧은 주기마다 부릅니다(주기 루프는 앱을 띄울 때 붙임).
+`reload_if_changed` 를 앱 시작 때 한 번, 뒤로는 `ONTOLOGY_REFRESH_S`(기본 5초)마다 부릅니다(`main._refresh_ontology`, 워커 프로세스마다).
 Kiwi 사용자 사전에는 팩과 관계없이 모든 개념을 넣습니다(계약 2.4 "전부"). 팩으로 거르는 것은 쓰는 쪽입니다.
 """
 from dataclasses import dataclass
 
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
-FINGERPRINT_SQL = "SELECT string_agg(DISTINCT dict_version, ',') || ':' || count(*) FROM ontology_concepts"
-CONCEPTS_SQL = """
-SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner
-FROM ontology_concepts ORDER BY concept_id
+# 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음).
+LIVE = "WHERE status = 'approved' AND is_active"
+# 지문(계약 2.6): 서버가 읽는 열 전체의 md5. 행 수·판만 보면 열람 값(`allowed_depts`)이나 동의어만 고친 수정을 놓침.
+# 계약 SQL 과 다른 점: 서버가 읽는 나머지 열(dict_version·related_doc_ids·description·knowledge_pack·dept_owner)도 넣음,
+# 행마다 JSON 배열로 묶어 `,`·`|` 가 든 값에도 어긋나지 않게 함, LIVE 로 거르지 않음(상태·활성 값이 지문에 들어 회수·승인도 잡힘).
+FINGERPRINT_SQL = """
+SELECT md5(string_agg(jsonb_build_array(concept_id, dict_version, canonical_term, synonyms, related_doc_ids, description,
+                                        knowledge_pack, dept_owner, security_level, allowed_depts, status, is_active)::text,
+                      ';' ORDER BY concept_id))
+FROM ontology_concept
+"""
+DICT_VERSION_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept {LIVE}"  # 토큰화가 기록하는 사전 판
+CONCEPTS_SQL = f"""
+SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts,
+       security_level, status, is_active
+FROM ontology_concept {LIVE} ORDER BY concept_id
 """
 
 
@@ -23,11 +35,16 @@ class Concept:
     description: str
     knowledge_pack: str
     dept_owner: str | None = None  # 해설의 부서(용어 카드 순서, search.md §4). NULL 이면 전사로 봄
+    allowed_depts: tuple[str, ...] = ("ALL_EMP",)  # 개념의 열람 대상(v2.1). B급은 부서 목록이라 그 부서만 봄(04 v2.1 "B급 비노출")
+    # 쓰는 조건(경계 계약 2.7)은 rag_shared.concept_access. 올리는 행은 LIVE 라 status·is_active 는 늘 승인·켜짐
+    security_level: str = "C"
+    status: str = "approved"
+    is_active: bool = True
 
 
 @dataclass(frozen=True)
 class OntologyDictionary:
-    fingerprint: str | None  # 계약 2.6 지문. 표가 비었으면 None
+    fingerprint: str | None  # 계약 2.6 지문(md5). 표가 비었으면 None
     concepts: tuple[Concept, ...]
 
 
@@ -48,14 +65,16 @@ async def reload_if_changed(conn) -> bool:
     # 지문과 행을 같은 스냅샷에서 읽음(파이프라인은 사전·재태깅을 한 트랜잭션으로 커밋, 계약 2.6)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         fingerprint = await conn.fetchval(FINGERPRINT_SQL)
+        dict_version = await conn.fetchval(DICT_VERSION_SQL) or ""
         rows = await conn.fetch(CONCEPTS_SQL)
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
-                r["description"], r["knowledge_pack"], r["dept_owner"])
+                r["description"], r["knowledge_pack"], r["dept_owner"], tuple(r["allowed_depts"]),
+                r["security_level"], r["status"], r["is_active"])
         for r in rows
     )
-    dict_version = fingerprint.rsplit(":", 1)[0] if fingerprint else ""
-    # ponytail: 사전 교체 때 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음). 교체가 잦아지면 토큰화를 별도 프로세스로.
+    # ponytail: 용어(대표어·동의어)가 바뀐 교체는 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음).
+    # 열람 값·설명·팩만 바뀐 수정은 `load_dictionary` 가 건너뜀. 용어 교체가 잦아지면 토큰화를 별도 프로세스로.
     load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], dict_version)
     _current = OntologyDictionary(fingerprint, concepts)
     return True

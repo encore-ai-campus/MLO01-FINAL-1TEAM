@@ -4,17 +4,19 @@ import re
 from pathlib import Path
 
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
+SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
 KE = APP / "knowledge_engine"
 SEARCH = APP / "search"  # 검색도 생성 LLM 0건(search.md, 검색 API 계획 3.4)
 DOCUMENTS = APP / "documents"  # 원문 보기도 생성 LLM 0건(원문보기 구현계획 6절)
-READS_DOCS = re.compile(r"\b(FROM|JOIN)\s+(chunks|documents)\b", re.I)
+READS_DOCS = re.compile(r"\b(FROM|JOIN)\s+(chunk|document)\b", re.I)  # v2.1 단수형. document_version 은 따로
 # 생성 LLM 클라이언트로 쓰일 수 있는 라이브러리·모듈
 LLM_MODULES = re.compile(r"^(openai|anthropic|vllm|ollama|litellm|langchain\w*|google\.generativeai)(\.|$)|(^|\.)(llm\w*|qa)(\.|$)")
 
 
 def trees(*roots):
-    for f in sorted(f for root in roots or (APP,) for f in root.rglob("*.py")):
-        yield str(f.relative_to(APP)), ast.parse(f.read_text(encoding="utf-8"))
+    for f in sorted(f for root in roots or (APP, SHARED) for f in root.rglob("*.py")):
+        name = f.relative_to(APP) if f.is_relative_to(APP) else f.relative_to(APP.parent)  # 공용은 rag_shared/...
+        yield str(name), ast.parse(f.read_text(encoding="utf-8"))
 
 
 # `{where}`(acl.py 의 열람 조각) 대신 다른 조각을 쓰거나 조각이 없는 SQL. 이름 → 있어야 할 자리(None 은 없음)
@@ -44,7 +46,7 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                 var = assigned.get(id(node))
                 if var in EXEMPT:
                     assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunks|raw_markdown)\b", node.value), \
+                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
                         "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
                     exempted.add(var)
                     continue
@@ -81,10 +83,10 @@ def test_no_generation_llm_import():
 
 
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
-    """올라가는 본체에는 `users` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 audit/service.py 에만(인증분리 계획 1.3).
+    """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
-    users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+users\b", re.I)
-    audit_sql = re.compile(r"\bauth_audit_logs\b", re.I)
+    users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
+    audit_sql = re.compile(r"\bauth_audit_log\b", re.I)
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
@@ -94,7 +96,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                 hits["users"].add(name)
             if audit_sql.search(text) and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", text, re.I):
                 hits["audit"].add(name)
-    assert hits == {"users": set(), "audit": {"audit/service.py"}}
+    assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
 
 
 def test_body_does_not_import_the_local_auth_package():
@@ -102,3 +104,12 @@ def test_body_does_not_import_the_local_auth_package():
     for name, tree in trees():
         for lineno, m in imported(tree):
             assert not m.startswith("rag_api_local_auth"), f"{name}:{lineno} {m}"
+
+
+def test_tests_do_not_import_conftest():
+    """tests/unit · tests/integration 두 conftest 는 같은 모듈 이름 `conftest`(__init__.py 없음)라 `from conftest import` 는
+    수집 순서에 따라 다른 쪽을 가져감. 시험 공용 값 · 도우미는 conftest 밖 모듈(asgi_client · integration_common)에 둠."""
+    tests = Path(__file__).parents[1]
+    found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
+             for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
+    assert found == []

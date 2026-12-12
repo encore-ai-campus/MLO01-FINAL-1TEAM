@@ -1,9 +1,11 @@
 import asyncio
+import json
 import math
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 
+import asyncpg
 import pytest
 
 from rag_api.auth.context import AuthContext
@@ -14,7 +16,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
-from rag_api.shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 CONCEPTS = (
     Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base"),
@@ -38,7 +40,7 @@ def dictionary():
 
 def row(chunk_id, doc_id="D1", tier=1, lexemes=("지결",), **score):
     return {"chunk_id": chunk_id, "section_path": "제1조", "content": "본문", "lexemes": list(lexemes), "doc_id": doc_id,
-            "title": "제목", "version_tag": "v1.0", "doc_type": "official_policy", "source_tier": tier,
+            "title": "제목", "doc_version": "v1.0", "doc_type": "official_policy", "source_tier": tier,
             "dept_owner": "FIN", "effective_from": date(2026, 1, 1), "version_id": "ver-" + doc_id, **score}
 
 D1, D2 = date(2026, 12, 1), date(2026, 12, 2)  # 현행 판 조건의 오늘(시험 데이터에는 종료일이 없어 어느 날이든 같음)
@@ -84,23 +86,98 @@ def test_fuse_tie_survives_float_sum_order():
 
 
 def test_expand_off_matches_concept_only():
-    matched, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", False, 20)
+    matched, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", False, 20, 5)
     assert [c.concept_id for c in matched] == ["CON-XX-901"]
     assert kw == [KeywordToken("지결", "query"), KeywordToken("때", "query")] and related == []
 
 
 def test_expand_on_adds_synonyms_with_source_and_cap():
-    _, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", True, 20)
+    _, kw, related = expand(["지결", "때"], list(CONCEPTS), "v1.0:3", True, 20, 5)
     assert kw[2:] == [KeywordToken("지출결의서", "canonical", "CON-XX-901"),
                       KeywordToken("비용정산", "synonym", "CON-XX-901")]  # 지결은 이미 질의에 있음
     assert related == ["XX-FIN-901", "XX-FIN-902"]
-    _, kw, _ = expand(["지결"], list(CONCEPTS), "v1.0:3", True, 1)
+    _, kw, _ = expand(["지결"], list(CONCEPTS), "v1.0:3", True, 1, 5)
     assert [t.token for t in kw] == ["지결", "지출결의서"]
 
 
 def test_spaced_term_concept_matches():
-    matched, _, _ = expand(["운영배포승인", "절차"], list(CONCEPTS), "v1.0:3", False, 20)
+    matched, _, _ = expand(["운영배포승인", "절차"], list(CONCEPTS), "v1.0:3", False, 20, 5)
     assert [c.concept_id for c in matched] == ["CON-XX-902"]
+
+
+# 맞는 개념 7개(concept_id 순). 6번째(CON-XX-965)만 연봉 → 급여(검토 재현 probe_chip.py)
+SEVEN = tuple(Concept(f"CON-XX-96{i}", "급여" if i == 5 else f"용어{i}", ("연봉",) if i == 5 else ("공통약어",), (f"DOC-{i}",),
+                      "설명", "base") for i in range(7))
+
+
+def test_expand_limit_applies_to_expansion_only():
+    """상한(04 v2.1 4.3 expansion_limit)은 확장 토큰·대표 사규에만. 맞은 개념(개념 칩)은 모두, None 이면 확장도 모두."""
+    use_dictionary(SEVEN, "v1.0:7")
+    matched, kw, related = expand(["공통약어", "연봉"], list(SEVEN), "v1.0:7", True, 20, 5)
+    assert [c.concept_id for c in matched] == [f"CON-XX-96{i}" for i in range(7)]
+    assert {t.concept_id for t in kw[2:]} == {f"CON-XX-96{i}" for i in range(5)} and related == [f"DOC-{i}" for i in range(5)]
+    _, kw, related = expand(["공통약어", "연봉"], list(SEVEN), "v1.0:7", True, 20, None)
+    assert "급여" in [t.token for t in kw] and len(related) == 7
+
+
+@pytest.mark.parametrize("limit", [5, 2])
+def test_retrieve_chips_all_matched_but_expands_only_the_first_limit(monkeypatch, limit):
+    """설정 ONTOLOGY_EXPANSION_LIMIT 가 찾기의 확장까지 감. 칩은 7개, 6번째 개념의 급여는 상한 5 안에 없어 확장 안 됨."""
+    use_dictionary(SEVEN, "v1.0:7")
+    ch = FakeChannels(monkeypatch, [row("K", bm25=1.0)], [], [])
+    res = run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True, ontology_expansion_limit=limit, keyword_top_k=0)),
+              RetrievalQuery("공통약어 연봉"))
+    assert [c.concept_id for c in res.matched_concepts] == [f"CON-XX-96{i}" for i in range(7)]
+    assert {t.concept_id for t in res.trace.keyword_tokens if t.concept_id} == {f"CON-XX-96{i}" for i in range(limit)}
+    assert "급여" not in [t.token for t in res.trace.keyword_tokens]
+    assert ch.calls["representative"][1][0] == [f"DOC-{i}" for i in range(limit)]
+
+
+def test_discoverable_hints_widen_with_every_matched_concept(monkeypatch):
+    """존재 공개 안내의 제목 매칭은 개념 수 상한 없이: 6번째 개념의 연봉 → 급여로 "급여 지급 규정"이 걸림."""
+    use_dictionary(SEVEN, "v1.0:7")
+    FakeChannels(monkeypatch, discoverable=TITLES)
+    hints = asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).discoverable_hints("공통약어 연봉", HR, today=D1))
+    assert [h.doc_id for h in hints] == ["D1"]
+
+
+LEVELS = (  # 등급마다 하나(A급은 적재 금지지만 들어와도 쓰지 않는지 봄)
+    Concept("CON-LV-A", "가급기밀", ("가급약어",), ("DOC-A",), "설명", "base", "HR", ("HR",), "A"),
+    Concept("CON-LV-B", "나급인사", ("나급약어",), ("DOC-B",), "설명", "base", "HR", ("HR",), "B"),
+    Concept("CON-LV-C", "다급전사", ("다급약어",), ("DOC-C",), "설명", "base", "FIN", ("ALL_EMP",), "C"),
+    Concept("CON-LV-D", "라급공개", ("라급약어",), ("DOC-D",), "설명", "base", "COMMON", ("PUBLIC",), "D"),
+)
+WHO = {
+    "anonymous": AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
+    "pending": AuthContext(principal_type="user", status="PENDING", dept_code="HR", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
+    "fin": HR.model_copy(update={"dept_code": "FIN"}),
+    "hr": HR,
+    "fin_hr": HR.model_copy(update={"dept_code": "FIN", "extra_depts": ["HR"]}),
+    "admin": HR.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"}),
+}
+USES = {"anonymous": "D", "pending": "D", "fin": "CD", "hr": "BCD", "fin_hr": "BCD", "admin": "BCD"}
+
+
+@pytest.mark.parametrize("who", WHO)
+def test_retrieve_uses_only_concepts_in_the_requesters_visible_set(monkeypatch, who):
+    """경계 계약 2.7: 문서와 같은 열람 집합. 비로그인·승인 전은 D급만(C급 동의어로 확장·개념 칩 없음), 승인 사용자는 C·D 와
+    소속·겸직 부서의 B급, ADMIN 은 B·C·D. A급은 누구에게도 안 씀. 대표 사규 후보도 쓴 개념에서만."""
+    use_dictionary(LEVELS, "v1.0:lv")
+    ch = FakeChannels(monkeypatch, [row("K", bm25=1.0)], [], [])
+    res = run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True, keyword_top_k=0)),
+              RetrievalQuery("가급약어 나급약어 다급약어 라급약어"), WHO[who])
+    used = [c.concept_id[-1] for c in res.matched_concepts]
+    assert used == list(USES[who])
+    assert {t.concept_id[-1] for t in res.trace.keyword_tokens if t.concept_id} == set(USES[who])
+    assert ch.calls["representative"][1][0] == [f"DOC-{x}" for x in USES[who]]
+
+
+def test_discoverable_hints_widen_only_with_usable_concepts(monkeypatch):
+    """존재 공개 안내의 제목 매칭도 같은 함수로 거름: FIN 직원은 B급(HR) 동의어로 넓히지 않음."""
+    use_dictionary(LEVELS, "v1.0:lv")
+    FakeChannels(monkeypatch, discoverable=[{"doc_id": "T", "title": "나급인사 기준", "dept_name": "인사·노무", "dept_owner": "HR"}])
+    hints = lambda ctx: asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).discoverable_hints("나급약어", ctx, today=D1))
+    assert [h.doc_id for h in hints(WHO["hr"])] == ["T"] and hints(WHO["fin"]) == []
 
 
 class FakeChannels:
@@ -109,7 +186,7 @@ class FakeChannels:
     def __init__(self, monkeypatch, keyword_rows=(), vector_rows=(), rep_rows=(), **others):
         self.calls = {}
         returns = {"keyword": list(keyword_rows), "vector": list(vector_rows), "representative": list(rep_rows),
-                   "graph_meta": {}, "graph_targets": ({}, {}), "discoverable": [], **others}
+                   "graph_meta": {}, "graph_targets": ({}, {}, {}), "discoverable": [], **others}
         for name, value in returns.items():
             monkeypatch.setattr(channels, name, self._fake(name, value))
 
@@ -150,26 +227,27 @@ def test_retrieve_hybrid(monkeypatch):
     assert where.text.endswith(" AND d.dept_owner = ANY($?::text[]) AND d.doc_type = ANY($?::text[])")
     assert where.args[-2:] == (["FIN"], ["official_policy"])
     assert ch.calls["vector"][0] == where  # 두 채널이 같은 조건
-    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.degraded
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback
     assert [c.concept_id for c in res.matched_concepts] == ["CON-XX-901"]
     assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.dict_version) == (1, 1, "v1.0")
     assert "representative" not in ch.calls  # 확장 꺼짐
 
 
 @pytest.mark.parametrize("embedder, config, msg", [
-    (Embedder(fail=RuntimeError("down")), cfg(), "RuntimeError: down"),
-    (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError: EMBED_TIMEOUT_S 0.05초 초과"),
+    (Embedder(fail=RuntimeError("down")), cfg(), "RuntimeError"),
+    (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05), "TimeoutError"),
     (Embedder(), cfg(vector_channel_enabled=False), None),
 ])
-def test_retrieve_degraded(monkeypatch, caplog, embedder, config, msg):
+def test_retrieve_is_fallback(monkeypatch, caplog, embedder, config, msg):
     ch = FakeChannels(monkeypatch, [row("A", bm25=1.0)], [row("B", distance=0.2)])
     res = run(KnowledgeEngine(None, embedder, config), RetrievalQuery("지결 기한"))
-    assert res.status.degraded and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
+    assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
     assert "vector" not in ch.calls and [c.chunk_id for c in res.chunks] == ["A"]
     if not config.vector_channel_enabled:
         assert embedder.texts == []
     assert all(r.exc_info is None for r in caplog.records)  # 요청마다 traceback 을 남기지 않음
-    assert [r.getMessage() for r in caplog.records] == ([f"임베딩 실패, 키워드 채널만 씀: {msg}"] if msg else [])
+    assert [(r.getMessage(), r.code) for r in caplog.records] == ([(f"임베딩 실패, 키워드 채널만 씀: {msg}", msg)] if msg else [])
+    assert "down" not in "".join(r.getMessage() for r in caplog.records)  # 예외 글은 로그에 없음
 
 
 def test_vector_top1_cosine_kept_outside_results(monkeypatch):
@@ -248,21 +326,21 @@ def test_channels_break_score_ties_by_chunk_id():
     assert [r["chunk_id"] for r in asyncio.run(channels.vector(vec, Sql("TRUE"), [1.0] + [0.0] * 1023, 3))] == ["B", "C", "A"]
 
 
-GRAPH_META = {
+GRAPH_META = {  # channels.build_graph_meta 가 만든 모양(제목·소관 부서·현행 여부는 filter_graph 가 채움)
     "workflow_name": "W", "current_step": 2,
-    "prev_steps": [{"step": 1, "doc_id": "A", "title": "a", "dept_code": "HR", "required_form_id": "OLD", "is_active": False}],
-    "next_steps": [{"step": 3, "doc_id": "B", "title": "b", "dept_code": "FIN", "required_form_id": "F", "is_active": True},
-                   {"step": 4, "doc_id": "HIDDEN", "title": "h", "dept_code": "LGL", "is_active": True}],
-    "conflicts": [{"target_doc_id": "A", "target_title": "a", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "B", "target_title": "b", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "HIDDEN", "target_title": "h", "clause_pair": "x", "priority_rule": "y"}],
+    "prev_steps": [{"step": 1, "doc_id": "A", "required_form_id": "OLD"}],
+    "next_steps": [{"step": 3, "doc_id": "B", "required_form_id": "F"}, {"step": 4, "doc_id": "HIDDEN"}],
+    "conflicts": [{"target_doc_id": "A", "clause_pair": "x", "priority_rule": "y"},
+                  {"target_doc_id": "B", "clause_pair": "x", "priority_rule": "y"},
+                  {"target_doc_id": "HIDDEN", "clause_pair": "x", "priority_rule": "y"}],
 }
 VISIBLE = {"A": True, "B": False, "F": True, "OLD": False}  # 볼 수 있는 문서 → 현행 여부. HIDDEN 은 볼 수 없음
 OWNERS = {"A": "HR", "B": "FIN", "F": "OPS", "OLD": "OPS"}  # 볼 수 있는 문서 → 소관 부서
+GRAPH_TITLES = {"A": "a", "B": "b", "F": "f", "OLD": "old"}  # 볼 수 있는 문서 → 제목
 
 
 def test_filter_graph_drops_invisible_refills_active_adds_source():
-    out = filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS)
+    out = filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS, GRAPH_TITLES)
     assert out == {
         "workflow_name": "W", "current_step": 2,
         # 서식 OLD 는 볼 수 있지만 현행이 아니어서 키만 빠짐
@@ -270,18 +348,42 @@ def test_filter_graph_drops_invisible_refills_active_adds_source():
         # 단계 B 는 현행이 아니어도 볼 수 있어 남음(is_active=false). 서식 F 는 현행이라 남음
         "next_steps": [{"step": 3, "doc_id": "B", "title": "b", "dept_code": "FIN", "required_form_id": "F",
                         "is_active": False, "source_doc_id": "SRC"}],
-        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐. 상대의 소관 부서를 더함(qa R2)
+        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐. 상대 제목과 소관 부서를 더함(qa R2)
         "conflicts": [{"target_doc_id": "A", "target_title": "a", "clause_pair": "x", "priority_rule": "y",
                        "source_doc_id": "SRC", "target_dept_owner": "HR"}],
     }
-    assert GRAPH_META["prev_steps"][0]["is_active"] is False  # 원본은 그대로
-    assert filter_graph("SRC", {"workflow_name": "W"}, {}, {}) == {"workflow_name": "W"}  # 없는 키는 만들지 않음
+    assert "is_active" not in GRAPH_META["prev_steps"][0]  # 원본은 그대로
+    assert filter_graph("SRC", {"workflow_name": "W"}, {}, {}, {}) == {"workflow_name": "W"}  # 없는 키는 만들지 않음
+
+
+def edge(rel, s, o, **cond):
+    return {"relation_type": rel, "subject_key": s, "object_key": o, "cond": json.dumps(cond) if cond else None}
+
+
+def test_build_graph_meta_follows_the_refine_script_rules():
+    """정제 스크립트 precompile_ontology_graph_meta 와 같은 규칙(정제본 179건 대조는 PR 본문):
+    precedes 양방향 넓이 우선, 앞 단계 번호는 가장 먼 앞 기준, 순환은 한 번만, 서식은 단계 문서의 requiresForm."""
+    edges = [edge("precedes", "P2", "P1"), edge("precedes", "P1", "D"), edge("precedes", "X", "D"),
+             edge("precedes", "D", "N1"), edge("precedes", "N1", "D"),  # 순환
+             edge("requiresForm", "N1", "FORM"), edge("conflictsWith", "D", "C", clause_pair="1 ↔ 2", priority_rule="r"),
+             edge("conflictsWith", "OTHER", "D", clause_pair="z", priority_rule="z")]  # 다른 문서의 충돌은 그 문서 것
+    assert channels.build_graph_meta("D", "제목", edges) == {
+        "workflow_name": "제목 연계 절차", "current_step": 3,
+        "prev_steps": [{"step": 1, "doc_id": "P2"}, {"step": 2, "doc_id": "N1", "required_form_id": "FORM"},
+                       {"step": 2, "doc_id": "P1"}, {"step": 2, "doc_id": "X"}],
+        "next_steps": [{"step": 4, "doc_id": "N1", "required_form_id": "FORM"}],
+        "conflicts": [{"target_doc_id": "C", "clause_pair": "1 ↔ 2", "priority_rule": "r"}]}
+    assert channels.build_graph_meta("LONE", "t", edges) is None  # 단계·충돌이 없으면 그래프 없음
+    chain = [edge("precedes", f"S{i}", f"S{i + 1}") for i in range(8)]
+    assert [s["doc_id"] for s in channels.build_graph_meta("S0", "t", chain)["next_steps"]] == ["S1", "S2", "S3", "S4", "S5"]
+    assert channels.build_graph_meta("C", "t", [edge("conflictsWith", "C", "D", clause_pair="p", priority_rule="q")])[
+        "workflow_name"] == ""  # 충돌만 있으면 흐름 이름 없음(정제 스크립트와 같음)
 
 
 def test_procedure_graph_reads_targets_once_without_current_condition(monkeypatch):
-    ch = FakeChannels(monkeypatch, graph_meta={"SRC": GRAPH_META}, graph_targets=(VISIBLE, OWNERS))
+    ch = FakeChannels(monkeypatch, graph_meta={"SRC": GRAPH_META}, graph_targets=(VISIBLE, OWNERS, GRAPH_TITLES))
     items = asyncio.run(KnowledgeEngine(None, Embedder(), cfg()).procedure_graph(["SRC", "NOPE"], HR, today=D1))
-    assert items == [GraphItem("SRC", filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS))]
+    assert items == [GraphItem("SRC", filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS, GRAPH_TITLES))]
     meta_where, (doc_ids,) = ch.calls["graph_meta"]
     assert "current_version_id" in meta_where.text and doc_ids == ["SRC", "NOPE"]  # 요청 문서는 현행·열람 조건
     target_where, (target_ids, target_today) = ch.calls["graph_targets"]
@@ -390,3 +492,242 @@ def test_engine_entries_require_today_as_a_keyword(call):
     """오늘(경계 계약 4.1)은 부르는 쪽이 요청마다 한 번 계산해 넘김: 기본값이 없어 빠뜨리면 TypeError(조용히 다른 날짜로 가지 않음)."""
     with pytest.raises(TypeError):
         call(KnowledgeEngine(None, Embedder(), cfg()))
+
+
+# --- 관련 법령(참고, 경계 계약 4.15): 사내 찾기와 함께, 같은 임베딩으로, 열람·확장 없이 ----------------------------------------
+
+
+def law(chunk_id, doc_code, **score):
+    """법령 조각 행. 점수 기본값: 키워드 bm25 1.0(일치), 벡터 거리 0.1(코사인 0.9, 노출 하한 위)."""
+    return {"chunk_id": chunk_id, "doc_code": doc_code, "title": f"{doc_code} 법", "law_version": "v1", "section_path": f"{chunk_id} 조",
+            "content": "가" * 300, "effective_from": date(2026, 1, 1), "bm25": 1.0, "distance": 0.1, **score}
+
+
+class LawChannels:
+    """사내 채널(sql 없이 또는 사내 SQL 로 부름)과 법령 채널(LAW_*_SQL 로 부름)을 나눠 받음. 부른 순서·인자를 남기고, 모두 한 번씩 양보해
+    함께 도는지 보게 함. `fail` 은 이름 → 그 채널이 낼 예외, `delay` 는 이름 → 기다리는 초(기본 0.01)."""
+
+    def __init__(self, monkeypatch, kw=(), vec=(), law_kw=(), law_vec=(), fail=None, delay=None):
+        self.calls, self.events, self.ef = {}, [], {}
+        returns = {("keyword", None): list(kw), ("vector", None): list(vec),
+                   ("keyword", channels.LAW_KEYWORD_SQL): list(law_kw), ("vector", channels.LAW_VECTOR_SQL): list(law_vec)}
+        for name in ("keyword", "vector"):
+            async def f(pool, where, q, k, sql=None, ef_search=None, _name=name):
+                internal = sql in (None, channels.KEYWORD_SQL, channels.VECTOR_SQL)
+                key = (_name, None if internal else sql)
+                label = _name if internal else "law_" + _name
+                self.calls[label] = (where, q, k)
+                self.ef[label] = ef_search
+                self.events.append(("start", label))
+                try:
+                    await asyncio.sleep((delay or {}).get(label, 0.01))
+                except asyncio.CancelledError:
+                    self.events.append(("cancelled", label))
+                    raise
+                if label in (fail or {}):
+                    self.events.append(("raise", label))
+                    raise fail[label]
+                self.events.append(("end", label))
+                return returns[key]
+            monkeypatch.setattr(channels, name, f)
+
+        async def representative(pool, where, doc_ids, q):
+            return []
+        monkeypatch.setattr(channels, "representative", representative)
+
+
+def test_fuse_laws_rrf_one_chunk_per_law_top3_without_scores():
+    kw = [law("A1", "LAW-A"), law("B1", "LAW-B"), law("A2", "LAW-A"), law("C1", "LAW-C"), law("D1", "LAW-D")]
+    vec = [law("B1", "LAW-B"), law("A2", "LAW-A"), law("D1", "LAW-D")]
+    out = engine.fuse_laws(kw, vec, 60, 200, 0.21)
+    # B1: 1/62+1/61, A2: 1/63+1/62, D1: 1/65+1/63, A1: 1/61, C1: 1/64 → 법령마다 가장 높은 조각(A 는 A2), 앞 3건
+    assert [(x.doc_code, x.section_path) for x in out] == [("LAW-B", "B1 조"), ("LAW-A", "A2 조"), ("LAW-D", "D1 조")]
+    assert len(out[0].text) == 200 and out[0].effective_from == date(2026, 1, 1)
+    assert set(vars(out[0])) == {"doc_code", "title", "law_version", "section_path", "text", "effective_from"}  # 점수 필드 없음
+    tie = engine.fuse_laws([law("Z", "LAW-Z"), law("Y", "LAW-Y")], [law("Y", "LAW-Y"), law("Z", "LAW-Z")], 60, 5, 0.21)
+    assert [x.doc_code for x in tie] == ["LAW-Y", "LAW-Z"]  # 점수가 같으면 조각 ID 순
+
+
+def test_retrieve_finds_laws_alongside_with_one_embedding_and_unexpanded_tokens(monkeypatch):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)],
+                     law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2", distance=0.05)])
+    emb = Embedder()
+    res = run(KnowledgeEngine(None, emb, cfg(ontology_expansion_enabled=True)), RetrievalQuery("지결 올릴 때 영수증은?", with_laws=True))
+    assert emb.texts == ["지결 올릴 때 영수증은?"]  # 임베딩은 한 번(사내·법령이 같이 씀)
+    assert ch.calls["keyword"][1] == "지결 때 영수증 지출결의서 비용정산"  # 사내는 확장
+    assert ch.calls["law_keyword"][1:] == ("지결 때 영수증", engine.LAW_TOP_K)  # 법령은 이번 질의 토큰만(확장 없음)
+    assert ch.calls["law_vector"][1] == emb.embed_query("x") and ch.calls["law_vector"][2] == engine.LAW_TOP_K
+    where = ch.calls["law_keyword"][0]
+    assert ch.calls["law_vector"][0] == where == channels.law_current(D1)  # 판 고르기만, 열람 조건 없음
+    assert "allowed_depts" not in where.text and "knowledge_pack" not in where.text
+    assert [x.doc_code for x in res.related_laws] == ["LAW-2"]  # 임베딩이 있으면 키워드로만 잡힌 법령(LAW-1)은 노출 안 함(18차 2절 2)
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and math.isclose(res.vector_top1_cosine, 0.8)  # 사내 결과·코사인에 안 섞임
+    starts = [i for i, (e, _) in enumerate(ch.events) if e == "start"]
+    first_end = next(i for i, (e, _) in enumerate(ch.events) if e == "end")
+    assert len(starts) == 4 and max(starts) < first_end  # 네 채널이 함께 돎(하나가 끝나기 전에 모두 시작)
+
+
+def test_law_current_picks_active_versions_in_force_on_today():
+    where = channels.law_current(D2)
+    assert where.text == ("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)")
+    assert where.args == (D2, D2)
+
+
+@pytest.mark.parametrize("embedder, config", [
+    (Embedder(fail=RuntimeError("down")), cfg()), (Embedder(sleep=0.3), cfg(embed_timeout_s=0.05)),
+    (Embedder(), cfg(vector_channel_enabled=False)),
+])
+def test_laws_fall_back_to_keyword_when_embedding_is_unavailable(monkeypatch, embedder, config):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2")])
+    res = run(KnowledgeEngine(None, embedder, config), RetrievalQuery("지결 기한", with_laws=True))
+    assert "law_vector" not in ch.calls and [x.doc_code for x in res.related_laws] == ["LAW-1"]
+    assert len(embedder.texts) <= 1  # 실패해도 다시 부르지 않음
+
+
+def test_laws_only_when_asked_and_same_for_every_requester(monkeypatch):
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")])
+    assert run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한")).related_laws == []
+    assert "law_keyword" not in ch.calls and "law_vector" not in ch.calls  # 묻지 않으면(다음 쪽 등) 찾지 않음
+    anon = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21))
+    seen = []
+    for ctx in (anon, HR):
+        res = asyncio.run(KnowledgeEngine(None, Embedder(), cfg(ontology_expansion_enabled=True)).retrieve(
+            RetrievalQuery("지결 기한", with_laws=True), ctx, today=D1))
+        seen.append((ch.calls["law_keyword"], ch.calls["law_vector"], res.related_laws))
+    assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
+
+
+@pytest.mark.parametrize("err", [
+    asyncpg.exceptions.UndefinedTableError('relation "law_chunk" does not exist'),  # 표 없음(커밋된 init.sql)
+    asyncpg.InterfaceError("cannot call Transaction.__aexit__(): the underlying connection is closed (law_chunk)"),  # 질의 도중 끊김
+    ConnectionRefusedError("law_chunk 연결 거부"),  # 새 연결 실패(OSError)
+], ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("failing", ["law_keyword", "law_vector"])
+def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(monkeypatch, caplog, failing, err):
+    """법령은 참고 칸: 법령 찾기만의 DB 오류는 빈 목록으로, 사내 결과·상태는 그대로(백엔드 결정, search_documents.md 5절)."""
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_kw=[law("L1", "LAW-1")],
+                law_vec=[law("L2", "LAW-2")], fail={failing: err})
+    res = run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert res.related_laws == [] and [c.chunk_id for c in res.chunks] == ["A", "B"]
+    assert res.status == engine.Status()  # 새 reason_code 없음
+    name = type(err).__name__
+    assert [(r.getMessage(), r.code) for r in caplog.records] == [(f"관련 법령 찾기 실패, 빈 목록으로: {name}", name)]
+    assert "law_chunk" not in caplog.text  # 예외 글은 남기지 않음
+
+
+def test_law_non_db_error_is_not_swallowed(monkeypatch):
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], fail={"law_keyword": RuntimeError("코드 오류")})
+    with pytest.raises(RuntimeError):
+        run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+
+
+@pytest.mark.parametrize("failing", ["keyword", "law_keyword"])
+def test_a_failing_channel_cancels_the_others_and_raises_its_own_error(monkeypatch, failing):
+    """사내 채널이 실패하면(DB 오류) 남은 채널·임베딩 기다림을 취소하고 그 예외를 그대로 올림(DB 오류 처리기가 503·500 을 가름).
+    법령 채널이 DB 오류가 아닌 예외로 실패해도 같음. 임베딩 뒤에 시작하는 벡터 채널들은 새로 시작되지 않음."""
+    err = asyncpg.exceptions.UndefinedTableError("x") if failing == "keyword" else RuntimeError("코드 오류")
+    ch = LawChannels(monkeypatch, fail={failing: err}, delay={"keyword": 0.2, "law_keyword": 0.2, failing: 0})
+    eng = KnowledgeEngine(None, Embedder(sleep=0.05), cfg())
+
+    async def go():
+        with pytest.raises(type(err)):
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True), HR, today=D1)
+        await asyncio.sleep(0.4)  # 남은 작업이 돌았다면 그동안 사건이 남음
+    asyncio.run(go())
+    started = {label for e, label in ch.events if e == "start"}
+    assert "vector" not in started and "law_vector" not in started  # 임베딩이 끝나도 벡터 채널은 시작되지 않음
+    assert not [label for e, label in ch.events if e == "end"]  # 다른 채널은 끝까지 돌지 않고 취소됨
+    assert {label for e, label in ch.events if e == "cancelled"} == started - {failing}
+
+
+def test_law_db_error_does_not_cancel_the_internal_vector_channel(monkeypatch):
+    """법령 키워드의 DB 오류로 법령 벡터가 취소돼도, 같은 임베딩을 기다리는 사내 벡터 채널은 끝까지 돎(shield)."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)],
+                     fail={"law_keyword": asyncpg.exceptions.UndefinedTableError("x")}, delay={"law_keyword": 0})
+    res = run(KnowledgeEngine(None, Embedder(sleep=0.05), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback and res.related_laws == []
+    assert "law_vector" not in {label for e, label in ch.events if e == "start"}
+
+
+def test_fuse_laws_groups_the_parts_of_one_law_and_drops_the_part_mark_from_the_title():
+    """나눈 파일(-P01·-P02)이 함께 맞아도 법령 한 칸, 남은 칸은 다른 법령. doc_code 는 맞은 부분 그대로, 제목은 끝 (n/m) 만 뗌."""
+    def part(cid, code, title):
+        return {**law(cid, code), "title": title}
+    kw = [part("A1", "LAW-API-100-P01", "[법령 원문] 가법 (1/2)"), part("A2", "LAW-API-100-P02", "[법령 원문] 가법 (2/2)"),
+          part("B1", "LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시 (1/3)"), part("C1", "LAW-API-300-P01", "[법령 원문] 다법"),
+          part("D1", "LAW-API-1000-P01", "[법령 원문] 라법")]
+    out = engine.fuse_laws(kw, None, 60, 200, 0.21)  # 키워드만(묶기 · 제목만 봄)
+    assert [(x.doc_code, x.title) for x in out] == [("LAW-API-100-P01", "[법령 원문] 가법"), ("LAW-API-ADM-200-P01", "[행정규칙·고시] 나 고시"),
+                                                    ("LAW-API-300-P01", "[법령 원문] 다법")]
+    # 뒷부분이 더 잘 맞으면 그 부분의 코드 · 조각이 나옴. 코드 끝 숫자만 같은 다른 법령(100 ↔ 1000)은 따로
+    out = engine.fuse_laws([kw[1], kw[0], kw[4]], None, 60, 200, 0.21)
+    assert [(x.doc_code, x.section_path) for x in out] == [("LAW-API-100-P02", "A2 조"), ("LAW-API-1000-P01", "D1 조")]
+
+
+def test_a_failing_channel_also_stops_the_embedding_wait(monkeypatch, caplog):
+    """채널이 먼저 실패하면 임베딩 기다림도 취소: 그 뒤 임베딩이 실패해도 끝난 요청의 로그('임베딩 실패')가 남지 않음."""
+    LawChannels(monkeypatch, fail={"keyword": asyncpg.exceptions.UndefinedTableError("x")}, delay={"keyword": 0})
+    eng = KnowledgeEngine(None, Embedder(sleep=0.1, fail=RuntimeError("down")), cfg())
+
+    async def go():
+        with pytest.raises(asyncpg.exceptions.UndefinedTableError):
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True), HR, today=D1)
+        await asyncio.sleep(0.3)  # 임베딩 스레드가 끝나 실패할 때까지
+    asyncio.run(go())
+    assert not [r for r in caplog.records if r.getMessage().startswith("임베딩 실패")]
+
+
+def test_channels_use_their_own_top_k(monkeypatch):
+    """사내 키워드·벡터는 설정의 K, 법령 채널은 LAW_TOP_K(15). 서로 바뀌지 않음."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)])
+    run(KnowledgeEngine(None, Embedder(), cfg(keyword_top_k=7, vector_top_k=9)), RetrievalQuery("지결 기한", with_laws=True))
+    assert (ch.calls["keyword"][2], ch.calls["vector"][2]) == (7, 9)
+    assert (ch.calls["law_keyword"][2], ch.calls["law_vector"][2]) == (engine.LAW_TOP_K, engine.LAW_TOP_K) == (15, 15)
+
+
+def test_fuse_laws_shows_only_laws_with_a_vector_chunk_at_or_above_the_floor():
+    """관련 법령 노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 하한 이상인 조각이 있는 법령만, 순서는 RRF.
+    키워드로만 잡힌 법령 · 하한 아래 법령은 빠지고, 넘는 법령이 없으면 빈 목록. 경계: 하한과 같으면 나옴, 바로 아래면 빠짐."""
+    kw = [law("A1", "LAW-A"), law("B1", "LAW-B"), law("C1", "LAW-C")]
+    vec = [law("B1", "LAW-B", distance=0.75), law("C1", "LAW-C", distance=0.7500001), law("D1", "LAW-D", distance=0.5)]
+    assert [x.doc_code for x in engine.fuse_laws(kw, vec, 60, 200, 0.25)] == ["LAW-B", "LAW-D"]  # 1-0.75 = 0.25 정확히(같으면 나옴)
+    assert engine.fuse_laws(kw, [law("X", "LAW-X", distance=0.99)], 60, 200, 0.25) == []  # 관련 없는 질의: 넘는 법령 없음
+    assert engine.fuse_laws(kw, [], 60, 200, 0.25) == []  # 벡터 채널은 돌았지만 후보가 없으면 키워드만으로 내지 않음
+    # 기본값 0.21 둘레(1 - 거리 는 소수 계산이라 0.21 정확히는 만들 수 없어 바로 위 · 아래로)
+    near = [law("U", "LAW-U", distance=0.789), law("V", "LAW-V", distance=0.791)]  # 코사인 0.211 · 0.209
+    assert [x.doc_code for x in engine.fuse_laws([], near, 60, 200, 0.21)] == ["LAW-U"]
+    # 나눈 파일(-Pnn): 한 부분이라도 하한 위면 그 법령은 후보, 칸은 RRF 가 가장 높은 부분
+    parts = [law("P1", "LAW-API-9-P01", distance=0.95), law("P2", "LAW-API-9-P02", distance=0.3)]
+    assert [x.doc_code for x in engine.fuse_laws([parts[0]], parts, 60, 200, 0.21)] == ["LAW-API-9-P01"]
+
+
+def test_fuse_laws_without_embedding_shows_only_keyword_matches():
+    """임베딩이 없어 벡터 채널을 못 돌면(None) 키워드 일치 점수 > 0 인 법령만."""
+    kw = [law("A1", "LAW-A", bm25=2.0), law("B1", "LAW-B", bm25=0.0), law("C1", "LAW-C", bm25=None)]
+    assert [x.doc_code for x in engine.fuse_laws(kw, None, 60, 200, 0.21)] == ["LAW-A"]
+    assert engine.fuse_laws([], None, 60, 200, 0.21) == []
+
+
+def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor(monkeypatch):
+    """노출 하한은 새 설정 없이 근거 부족 판정의 INSUFFICIENT_COSINE_MIN 을 함께 씀."""
+    LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L1", "LAW-1", distance=0.6)])
+    q = RetrievalQuery("지결 기한", with_laws=True)
+    assert [x.doc_code for x in run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.3)), q).related_laws] == ["LAW-1"]
+    assert run(KnowledgeEngine(None, Embedder(), cfg(insufficient_cosine_min=0.5)), q).related_laws == []  # 코사인 0.4 < 0.5
+
+
+def test_vector_channel_widens_hnsw_only_when_asked():
+    """ef_search 를 주면 같은 트랜잭션에 SET LOCAL 로만 넓힘(다른 요청 · 사내 채널에 번지지 않음). 주지 않으면 서버 기본."""
+    pool = FakePool([])
+    asyncio.run(channels.vector(pool, Sql("TRUE"), [1.0] + [0.0] * 1023, 15, channels.LAW_VECTOR_SQL, 200))
+    assert pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'", "SET LOCAL hnsw.ef_search = 200"]
+    pool = FakePool([])
+    asyncio.run(channels.vector(pool, Sql("TRUE"), [1.0] + [0.0] * 1023, 20))
+    assert pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'"]
+
+
+def test_only_the_law_vector_channel_uses_the_wider_hnsw_search(monkeypatch):
+    """법령 벡터 채널만 LAW_EF_SEARCH(200). 사내 벡터 채널 · 키워드 채널은 그대로(18차 반영 뒤 백엔드 결정)."""
+    ch = LawChannels(monkeypatch, kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_vec=[law("L1", "LAW-1")])
+    run(KnowledgeEngine(None, Embedder(), cfg()), RetrievalQuery("지결 기한", with_laws=True))
+    assert ch.ef == {"keyword": None, "vector": None, "law_keyword": None, "law_vector": 200} and engine.LAW_EF_SEARCH == 200
