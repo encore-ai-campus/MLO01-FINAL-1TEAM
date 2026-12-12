@@ -139,6 +139,50 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(self.runtime.switches, [NEW, OLD])
         self.assertEqual(state["failed"], {DIGEST: SHA})
 
+    def test_invalid_rollback_json_holds_recovery_until_operator_retry(self):
+        self.runtime.api_error = True
+        runtime = cd.Runtime(self.path)
+
+        def check_contract(target, *, rollback=False):
+            if rollback:
+                runtime.rollback_contract(target["image_id"])
+
+        with (
+            patch.object(self.runtime, "preflight", side_effect=check_contract),
+            patch.object(runtime, "run", return_value="["),
+            self.assertRaises(json.JSONDecodeError),
+        ):
+            self.deploy()
+
+        state = cd.read_state(self.path / "state.json")
+        self.assertTrue(state["recovery_required"])
+        self.assertEqual(state["pending"], {"previous": OLD, "target": NEW})
+        history = (self.path / "history.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(history[-1])["event"], "recovery-required")
+        with self.assertRaisesRegex(RuntimeError, "requires operator verification"):
+            self.deploy(approved=None)
+        self.assertEqual(self.runtime.switches, [NEW])
+
+        state = self.deploy("rollback", None)
+        self.assertNotIn("recovery_required", state)
+        self.assertNotIn("pending", state)
+        self.assertEqual(state["current"], OLD)
+        self.assertEqual(state["failed"], {DIGEST: SHA})
+        self.assertEqual(self.runtime.switches, [NEW, OLD])
+
+    def test_non_string_image_environment_blocks_rollback_before_compose(self):
+        runtime = cd.Runtime(self.path)
+        with (
+            patch.object(runtime, "image_id", return_value=OLD["image_id"]),
+            patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.1", null]'),
+            patch.object(cd, "read_rollback_contracts") as history,
+            patch.object(runtime, "compose") as compose,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected image environment"):
+                runtime.preflight(OLD, rollback=True)
+            history.assert_not_called()
+            compose.assert_not_called()
+
     def test_incompatible_manual_rollback_keeps_the_active_release(self):
         self.deploy()
         self.runtime.rollback_schema_error = True

@@ -194,7 +194,9 @@ class Runtime:
             ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image_id],
             capture=True,
         ))
-        if variables is not None and not isinstance(variables, list):
+        if variables is not None and (
+            not isinstance(variables, list) or not all(isinstance(item, str) for item in variables)
+        ):
             raise RuntimeError("Unexpected image environment")
         declared = [
             variable.partition("=")[2] for variable in (variables or [])
@@ -270,7 +272,7 @@ class Deployment:
             self.runtime.preflight(previous, rollback=True)
             self.runtime.activate(previous)
             self.runtime.verify(previous)
-        except (RuntimeError, OSError, subprocess.SubprocessError):
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             self.state["recovery_required"] = True
             self.save()
             self.audit("recovery-required", target)
