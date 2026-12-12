@@ -1,7 +1,12 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
 from unittest import TestCase
 from unittest.mock import patch
 
-from classify_database_changes import ZERO_SHA, changed_paths, database_input
+from classify_database_changes import ZERO_SHA, changed_paths, classify, database_input, main
 
 
 class DatabaseChangeTests(TestCase):
@@ -29,11 +34,83 @@ class DatabaseChangeTests(TestCase):
         self.assertIn("--no-renames", git.call_args.args[0])
 
     @patch("classify_database_changes.subprocess.check_output")
-    def test_new_push_classifies_checked_out_tree(self, git):
-        git.return_value = b"db/init.sql\0"
+    def test_new_push_uses_merge_base_including_deletions(self, git):
+        git.side_effect = ["a" * 40 + "\n", b"db/init.sql\0"]
         self.assertEqual(changed_paths(ZERO_SHA, "b" * 40, new_ref=True), ["db/init.sql"])
-        self.assertEqual(git.call_args.args[0][1], "ls-tree")
+        self.assertEqual(git.call_args_list[0].args[0], ["git", "merge-base", "origin/dev", "b" * 40])
+        self.assertIn("a" * 40, git.call_args.args[0])
+
+    def test_only_allowlisted_changes_can_skip_legacy_coverage(self):
+        paths = ["infra/database/migrations/v2.1/20261212_01_example.sql",
+                 "infra/database/tests/contracts/20261212_01.sh",
+                 "infra/rehearsal/fixtures/prepare-rag-v22-owners.sql",
+                 "infra/database/tests/rehearse-versioned.sh", "apps/rag_pipeline/worker.py"]
+        for path in paths:
+            self.assertEqual(classify([path], allow_scoped=True), "versioned", path)
+        self.assertEqual(classify(paths + ["README.md"], allow_scoped=True), "versioned")
+        self.assertEqual(classify(paths), "full")
+        self.assertEqual(classify(["docs/db.md", "apps/ui/index.html"]), "none")
+        self.assertEqual(classify(["infra/database/migrations/v2.1/invalid.md"]), "full")
+        for path in ("db/init.sql", "db/legacy/init-v1.12.sql", "infra/database/compose.yml",
+                     "infra/database/schema-v2.1-roles.sql", "infra/app/verify_database.py",
+                     "infra/database/tests/start-fixture.sh", "infra/database/tests/new.sh",
+                     "infra/database/tests/classify_database_changes.py", "infra/release/contract.py",
+                     ".github/workflows/database-ci.yml", ".github/workflows/database-cd.yml",
+                     "infra/database/tests/verify-backend-service-logins.py", "requirements.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(classify(paths + [path], allow_scoped=True), "full")
+
+    def test_command_emits_suite_and_plan_base(self):
+        for event, ref, expected in (("pull_request", "refs/pull/123/merge", "versioned"),
+                                     ("push", "refs/heads/infra/example", "versioned"),
+                                     ("push", "refs/heads/dev", "full"),
+                                     ("merge_group", "refs/heads/gh-readonly-queue/dev", "full")):
+            with self.subTest(event=event, ref=ref), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "outputs"
+                env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output)}
+                with (patch.dict(os.environ, env), patch("sys.argv", ["scope", "a"*40, "b"*40]),
+                      patch("classify_database_changes.changed_paths",
+                            return_value=["infra/database/tests/contracts/20261212_01.sh"])):
+                    main()
+                self.assertEqual(output.read_text().splitlines(),
+                                 ["database=true", f"suite={expected}", "base=" + "a"*40])
 
     def test_missing_base_fails_without_new_ref(self):
         with self.assertRaises(ValueError):
             changed_paths(ZERO_SHA, "b" * 40)
+
+
+class RequiredJobTests(TestCase):
+    """Exercise the actual required job, including errors, without a YAML dependency."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[3] / ".github/workflows/database-ci.yml"
+        job = path.read_text(encoding="utf-8").split("  required:\n", 1)[1]
+        cls.script = textwrap.dedent(job.split("        run: |\n", 1)[1])
+
+    def check(self, expected, scope, states, event="pull_request", ref="refs/pull/1/merge", result="success"):
+        keys = ["VALIDATION", "REHEARSAL", "MIGRATIONS", "BACKEND"]
+        env = dict(zip(keys, states, strict=True), SCOPE=scope, CLASSIFICATION=result,
+                   GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_STEP_SUMMARY=os.devnull)
+        process = subprocess.run(["bash", "-c", self.script], env=env, capture_output=True)
+        self.assertEqual(process.returncode == 0, expected, (env, process.stderr))
+
+    def test_exact_results_only(self):
+        for suite, states in [
+            ("none", ["skipped"] * 4), ("full", ["success"] * 4),
+            ("versioned", ["success", "skipped", "success", "skipped"]),
+        ]:
+            self.check(True, suite, states)
+            self.check(False, suite, states, result="failure")
+            for index, expected in enumerate(states):
+                for other in {"success", "skipped", "failure", "cancelled", ""} - {expected}:
+                    self.check(False, suite, states[:index] + [other] + states[index + 1:])
+        self.check(False, "", ["skipped"] * 4)
+        self.check(False, "unknown", ["success"] * 4)
+
+    def test_previews_only(self):
+        states = ["success", "skipped", "success", "skipped"]
+        self.check(True, "versioned", states, "push", "refs/heads/infra/demo")
+        self.check(False, "versioned", states, "push", "refs/heads/dev")
+        self.check(False, "versioned", states, "merge_group")

@@ -14,13 +14,19 @@ on:
 permissions:
   contents: read
 
+# A new PR revision supersedes its predecessor. Each dev push and merge-group
+# revision must retain its own exact-SHA result for the release checks.
+concurrency:
+  group: database-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: Classify database inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      database: ${{ steps.scope.outputs.database }}
+      suite: ${{ steps.scope.outputs.suite }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -39,16 +45,13 @@ jobs:
             python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
           fi
       - name: Validate migration history and release contracts
-        if: steps.scope.outputs.database == 'true'
+        if: steps.scope.outputs.suite != 'none'
         id: plan
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ steps.scope.outputs.base }}
           HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
-            BASE=$(git merge-base origin/dev "$HEAD")
-          fi
           python3 infra/database/tests/check_migration_plan.py "$BASE" "$HEAD" --rehearsal
 
   validate:
@@ -56,11 +59,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: changes
-    if: needs.changes.outputs.database == 'true'
+    if: needs.changes.outputs.suite == 'full' || needs.changes.outputs.suite == 'versioned'
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
 
@@ -74,7 +77,11 @@ jobs:
           test -s infra/database/README.md
 
       - name: Verify reviewed development release policy
-        run: python3 -m unittest discover -s infra/database/tests -p test_reviewed_release.py
+        run: |
+          python3 -m unittest discover -s infra/database/tests -p test_reviewed_release.py
+          python3 -m unittest discover -s infra/database/tests -p test_v23_increment.py
+          python3 -m unittest discover -s infra/database/tests -p test_migration_timings.py
+          python3 -m unittest infra.release.test_release infra.release.test_publish_teamdev_v22 infra.release.test_db_timeline
 
       - name: Validate Docker Compose
         run: |
@@ -86,6 +93,8 @@ jobs:
 
       - name: Validate deployment script
         run: |
+          bash -n infra/database/tests/rehearse-versioned.sh
+          bash -n infra/database/tests/start-fixture.sh
           bash -n infra/database/deploy.sh
           bash -n infra/database/deploy-schema.sh
           bash -n infra/database/prepare-v2.1-development.sh
@@ -95,9 +104,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     needs: changes
-    if: needs.changes.outputs.database == 'true'
+    if: needs.changes.outputs.suite == 'full'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
       - name: Rehearse against the pinned DB container
@@ -109,7 +118,7 @@ jobs:
   migrations:
     name: Rehearse versioned DB migrations
     needs: changes
-    if: needs.changes.outputs.database == 'true'
+    if: needs.changes.outputs.suite == 'full' || needs.changes.outputs.suite == 'versioned'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -121,11 +130,11 @@ jobs:
         run: bash infra/database/tests/rehearse-versioned.sh
 
   backend:
-    name: v2.1 integration PR #${{ matrix.backend.pr }}
+    name: 'v2.1 integration PR #${{ matrix.backend.pr }}'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: changes
-    if: needs.changes.outputs.database == 'true'
+    if: needs.changes.outputs.suite == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -134,14 +143,25 @@ jobs:
           - {pr: 70, sha: bf85a5d6a9c48c30bcfb468d19d3086de4fcf6b5}
           - {pr: 72, sha: b63efc327073cec2c55fe7bddc67e726a84df6ef}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.14'
-      - name: Start pinned PostgreSQL
-        run: bash infra/database/tests/start-fixture.sh
+      - name: Prepare pinned PostgreSQL and backend dependencies in parallel
+        env:
+          BACKEND_SHA: ${{ matrix.backend.sha }}
+        run: |
+          set -euo pipefail
+          bash infra/database/tests/start-fixture.sh &
+          fixture=$!
+          git fetch --no-tags origin "$BACKEND_SHA"
+          git worktree add --detach "$RUNNER_TEMP/backend" FETCH_HEAD
+          cd "$RUNNER_TEMP/backend"
+          test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
+          python -m pip install -r requirements.txt
+          wait "$fixture"
       - name: Verify backend snapshots against the 15th-reply schema
         env:
           BACKEND_SHA: ${{ matrix.backend.sha }}
@@ -150,11 +170,8 @@ jobs:
           RAG_ROLE_SQL: ${{ github.workspace }}/infra/database/schema-v2.1-roles.sql
           RAG_VERIFY_DB_SCRIPT: ${{ github.workspace }}/infra/app/verify_database.py
         run: |
-          git fetch --no-tags origin "$BACKEND_SHA"
-          git worktree add --detach "$RUNNER_TEMP/backend" FETCH_HEAD
           cd "$RUNNER_TEMP/backend"
           test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
-          pip install -r requirements.txt
           pytest -q tests/integration -ra
           if [[ "${{ matrix.backend.pr }}" == 72 ]]; then
             PYTHONPATH="$PWD/apps:$PWD/tests" python "$GITHUB_WORKSPACE/infra/database/tests/verify-backend-service-logins.py"
@@ -169,7 +186,7 @@ jobs:
     steps:
       - name: Report required database check
         env:
-          SCOPE: ${{ needs.changes.outputs.database }}
+          SCOPE: ${{ needs.changes.outputs.suite }}
           CLASSIFICATION: ${{ needs.changes.result }}
           VALIDATION: ${{ needs.validate.result }}
           REHEARSAL: ${{ needs.rehearse.result }}
@@ -177,12 +194,18 @@ jobs:
           BACKEND: ${{ needs.backend.result }}
         run: |
           set -euo pipefail
+          printf '### Database CI · %s\n\nSuite `%s` · configuration %s · shadow %s · migrations %s · snapshots %s\n' \
+            "$CLASSIFICATION" "$SCOPE" "$VALIDATION" "$REHEARSAL" "$MIGRATIONS" "$BACKEND" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$CLASSIFICATION" != success ]]; then
             echo '::error::Database change scope or migration plan could not be verified.'
             exit 1
           fi
           case "$SCOPE:$VALIDATION:$REHEARSAL:$MIGRATIONS:$BACKEND" in
-            true:success:success:success:success) echo 'Database migration checks passed.' ;;
-            false:skipped:skipped:skipped:skipped) echo 'No database inputs changed.' ;;
+            full:success:success:success:success) echo 'Full database checks passed.' ;;
+            versioned:success:skipped:success:skipped)
+              [[ "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/infra/* ) ]] || exit 1
+              echo 'Versioned migration checks passed.'
+              ;;
+            none:skipped:skipped:skipped:skipped) echo 'No database inputs changed.' ;;
             *) echo '::error::Database verification incomplete or failed.'; exit 1 ;;
           esac
