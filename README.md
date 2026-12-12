@@ -1,10 +1,10 @@
-# MLO01-FINAL-1TEAM
+# 업무톡 · MLO01-FINAL-1TEAM
 
 ## 프로젝트 소개
 
 **AI 기반 사내 문서 검색 및 질의응답 시스템**
 
-본 프로젝트는 사내 문서를 활용하여 사용자의 질문에 관련 정보를 제공하는 AI 기반 질의응답 서비스를 개발하는 것을 목표로 합니다.
+업무톡은 사내 규정과 업무 문서를 찾아 원문 근거를 확인하는 검색·질의응답 서비스입니다. 문서 등급과 부서 권한을 검색 및 원문 접근에 적용합니다.
 
 RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여 문서 검색과 LLM(Large Language Model, 대규모 언어 모델) 기반 답변 생성을 구현합니다.
 
@@ -16,7 +16,11 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 - **Infrastructure:** 서버, 네트워크, 컨테이너 및 배포 환경
 - **Authentication:** 사용자 인증 및 접근 관리
 
-※ 세부 기능과 기술 구성은 프로젝트 진행 상황에 따라 변경될 수 있습니다.
+## 중간발표 자료
+
+[기술 구성과 검증 자료](docs/midterm/README.md)에서 문서 처리, 접근 권한, 검색과 답변의 흐름을 확인할 수 있습니다. [시연 순서와 예상 질문](docs/midterm/run-of-show.md)에는 20분 발표 구성과 시연 시나리오가 있습니다.
+
+자료의 일정과 검증 결과는 12월 1일 초안 작성 당시의 기록입니다. 이후 코드의 검증 결과는 해당 커밋의 GitHub Actions 실행에서 확인하세요.
 
 ## CI/CD 운영 문서
 
@@ -51,7 +55,9 @@ GitHub는 소스코드 버전 관리와 개발 협업을 중심으로 운영합�
 
 ## 개발 환경 및 실행 방법
 
-기술 스택과 실행 환경이 확정되면 설치 및 실행 방법을 추가할 예정입니다.
+Python 3.14 가상환경에서 `requirements.txt`를 설치하고 `pytest -q tests/unit tests/security`로 기본 검증을 실행합니다. DB 통합 시험에는 [격리 PostgreSQL 시험 안내](tests/README.md)를 따릅니다. 운영 DB 연결 문자열은 개발용 설정에 재사용하지 않습니다.
+
+운영 구성과 재현 절차는 [APP01 배포](infra/app/README.md), [DB 구성](infra/database/README.md), [모니터링](infra/monitoring/README.md)에 있습니다.
 
 ## 보안 유의사항
 
