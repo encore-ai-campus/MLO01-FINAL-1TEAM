@@ -5,6 +5,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,10 @@ from release_policy import TEAM_V22, ReviewedTeamdevV22Release
 ENVIRONMENT = "teamdev-db-v22-execution"
 REVALIDATION_JOB = "Revalidate the previously merged v2.2 and v2.3 batch"
 CI_JOB = "Verify versioned DB migrations"
+ACTIVE_STATES = {"requested", "waiting", "pending", "queued", "in_progress"}
+CHECK_TIMEOUT = 900
+DISCOVERY_TIMEOUT = 60
+POLL_INTERVAL = 15
 
 
 def github(path):
@@ -50,20 +55,80 @@ def require_release_run(sha, run_id, workflows=("release.yml", "release-approval
     return run
 
 
+class ChecksPending(InvalidRelease):
+    """Only a missing push run or an active check can advance by polling."""
+
+    def __init__(self, messages, *, missing):
+        super().__init__(", ".join(messages))
+        self.missing = missing
+
+
+def _items(response, key):
+    # Never select a success from a truncated or ambiguous response.
+    items = response.get(key) if isinstance(response, dict) else None
+    if (not isinstance(items, list) or type(response.get("total_count")) is not int
+            or response["total_count"] != len(items) or not all(isinstance(item, dict) for item in items)):
+        raise InvalidRelease(f"malformed or incomplete GitHub {key}")
+    return items
+
+
+def _active(item, label):
+    status = item.get("status")
+    if isinstance(status, str) and status in ACTIVE_STATES and "conclusion" in item and item["conclusion"] is None:
+        return True
+    if status != "completed" or item.get("conclusion") != "success":
+        raise InvalidRelease(f"{label} cannot release ({status}, {item.get('conclusion')})")
+    return False
+
+
 def require_migration_checks(sha):
-    checks = {"database-ci.yml": CI_JOB, "database-cd.yml": REVALIDATION_JOB}
-    for workflow, name in checks.items():
-        runs = github(f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10")
-        for run in runs["workflow_runs"]:
-            if (run["head_sha"] != sha or run["head_branch"] != "dev" or run["event"] != "push"
-                    or run["head_repository"]["full_name"] != REPO or run["conclusion"] != "success"):
-                continue
-            jobs = github(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
-            if any(job["name"] == name and job["conclusion"] == "success"
-                   and job["head_sha"] == sha for job in jobs["jobs"]):
-                break
-        else:
-            raise InvalidRelease(f"waiting for exact-SHA {name}")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise InvalidRelease("invalid migration check SHA")
+    pending = []
+    missing = False
+    # Inspect both workflows even while one is running. A skipped CD job
+    # cannot become eligible just because a long CI rehearsal later finishes.
+    for workflow, name in (("database-ci.yml", CI_JOB), ("database-cd.yml", REVALIDATION_JOB)):
+        runs = _items(github(
+            f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10"
+        ), "workflow_runs")
+        if not runs:
+            pending.append(f"{workflow} push not visible")
+            missing = True
+            continue
+        if len(runs) != 1:
+            raise InvalidRelease(f"ambiguous {workflow} runs for dev {sha}")
+        run = runs[0]
+        run_id, attempt = run.get("id"), run.get("run_attempt")
+        if (type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1
+                or run.get("path") != f".github/workflows/{workflow}" or run.get("event") != "push"
+                or run.get("head_sha") != sha or run.get("head_branch") != "dev"
+                or not all(isinstance(run.get(key), dict) and run[key].get("full_name") == REPO
+                           for key in ("repository", "head_repository"))):
+            raise InvalidRelease(f"unexpected {workflow} push for dev {sha}")
+        label = f"{workflow} run {run_id} attempt {attempt}"
+        active = _active(run, label)
+        jobs = _items(github(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs")
+        if any(not isinstance(job.get("name"), str) or not job["name"] for job in jobs):
+            raise InvalidRelease(f"{label} malformed job name")
+        matches = [job for job in jobs if job["name"] == name]
+        if not matches and active:
+            pending.append(f"{label} waiting for {name}")
+            continue
+        if len(matches) != 1:
+            raise InvalidRelease(f"{label} missing or ambiguous job {name}")
+        job = matches[0]
+        if (job.get("head_sha") != sha or job.get("head_branch") != "dev"
+                or type(job.get("run_id")) is not int or job["run_id"] != run_id
+                or type(job.get("run_attempt")) is not int or job["run_attempt"] != attempt):
+            raise InvalidRelease(f"{label} mismatched job {name}")
+        job_active = _active(job, f"{label} job {name}")
+        if active:
+            pending.append(f"{label} {run['status']}, {name} {job['status']}")
+        elif job_active:
+            raise InvalidRelease(f"{label} completed with unfinished job {name}")
+    if pending:
+        raise ChecksPending(pending, missing=missing)
 
 
 def reviewer_policy():
@@ -137,15 +202,24 @@ def verified_documents(raw, evidence, approval, sha, *, now):
     return manifest, authorization
 
 
-def wait_for(check):
-    deadline = time.monotonic() + 900
+def wait_for_migration_checks(sha):
+    started = time.monotonic()
     while True:
         try:
-            return check()
-        except InvalidRelease:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(15)
+            # Re-read both run IDs and attempts on every poll. A rerun
+            # invalidates an earlier success even for the same commit.
+            require_migration_checks(sha)
+            return
+        except ChecksPending as pending:
+            elapsed = time.monotonic() - started
+            limit = DISCOVERY_TIMEOUT if pending.missing else CHECK_TIMEOUT
+            if elapsed < limit:
+                print(f"DB checks for dev {sha} ({elapsed:.0f}s/{limit}s): {pending}", flush=True)
+                time.sleep(min(POLL_INTERVAL, limit - elapsed))
+                elapsed = time.monotonic() - started
+            if elapsed >= limit:
+                raise InvalidRelease(f"DB checks timed out for dev {sha} after {elapsed:.0f}s: {pending}") from pending
+        require_current_dev(sha)
 
 
 def main():
@@ -175,14 +249,14 @@ def main():
     raw = manifest_bytes(sha)
     evidence = args.evidence.read_bytes()
     if args.mode == "manifest":
-        wait_for(lambda: require_migration_checks(sha))
+        wait_for_migration_checks(sha)
         GitHubAttestations().verify(evidence, "db-revalidation", source_sha=sha)
         require_current_dev(sha)
         args.output.write_bytes(raw)
         return
     if args.mode == "preflight":
         reviewer_policy()
-        manifest = wait_for(lambda: verify_revalidation(raw, evidence))
+        manifest = verify_revalidation(raw, evidence)
         summary = f"Review DB01 rag_v21_teamdev, v2.2 only, dev {sha}, manifest SHA-256 {manifest.digest}"
         print(summary)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as handle:
