@@ -1,0 +1,10 @@
+**
+!infra/
+!infra/web/
+!infra/web/requirements.txt
+!apps/
+!apps/ui/
+!apps/ui/**
+**/.env*
+**/__pycache__/
+**/*.py[cod]

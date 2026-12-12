@@ -1,0 +1,142 @@
+"""원본 머리말 입력 검사(경계 계약 5.4, 오류 코드는 W1-R4-03A 4.1). 통합 적재 API·데이터 팩 설치가 같은 함수를 부름.
+
+`meta` 는 `version_header.parse_source` 결과(선택 키 기본값이 채워진 값)입니다. 이전 상태가 있어야 아는 검사
+(`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`·`DUPLICATE_DOC_ID`)와 빈 본문(`EMPTY_BODY`)은 문서 유입 분기에서 합니다.
+"""
+import re
+from collections.abc import Mapping
+from datetime import date
+from typing import Any
+from urllib.parse import urlsplit
+
+DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
+DOC_ID_MAX = 64
+TITLE_MAX = 255
+DOC_TYPES = frozenset({"official_policy", "standard_template", "ojt_guide", "benchmark_reference"})
+KNOWLEDGE_PACKS = frozenset({"base", "it_service", "ecommerce", "benchmark"})
+SECURITY_LEVELS = ("A", "B", "C", "D")
+WHOLE = {"PUBLIC": "D", "ALL_EMP": "C"}  # 혼자만 쓰는 허용 부서 값 → 짝인 보안 등급
+NEEDS_EFFECTIVE_FROM = frozenset({"official_policy", "ojt_guide"})  # 사규·OJT 필수
+REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")
+KNOWN_KEYS = frozenset(REQUIRED) | {
+    "security_level", "effective_from", "effective_to", "source_org", "source_url", "step_prev", "step_next",
+    "required_form_id", "glossary_terms", "chapter_id", "chapter_name",
+    "doc_version", "version_status",  # 시드 적재 때만 씀
+    "classification_method", "confidence_score", "review_reason",  # 버전 머리말(5.1)을 다시 읽을 때
+}
+
+
+def _blank(v: Any) -> bool:
+    return v is None or v == "" or v == []
+
+
+def _is_doc_id(v: Any) -> bool:
+    return isinstance(v, str) and len(v) <= DOC_ID_MAX and DOC_ID.fullmatch(v) is not None
+
+
+def _is_date(v: Any) -> bool:
+    if not (isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)):
+        return False
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_url(v: Any) -> bool:
+    if not isinstance(v, str):
+        return False
+    try:
+        parts = urlsplit(v)
+    except ValueError:  # `http://[::1` 처럼 대괄호가 어긋난 주소
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _one_of(v: Any, allowed: frozenset[str]) -> bool:
+    """목록·정수처럼 해시할 수 없는 값이 와도 예외 없이 거짓(집합 조회는 TypeError)."""
+    return isinstance(v, str) and v in allowed
+
+
+def _str_list(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def security_level(meta: Mapping[str, Any]) -> str:
+    """머리말 값, 없으면 허용 부서로 추론: `['PUBLIC']` → D, `['ALL_EMP']` → C, 부서 → B. A 는 추론하지 않음(5.4).
+    검사(`validate_source`)를 통과한 머리말에만 씁니다."""
+    level = meta.get("security_level")
+    if not _blank(level):
+        return str(level)
+    depts = meta.get("allowed_depts") or []
+    return WHOLE.get(depts[0], "B") if len(depts) == 1 else "B"
+
+
+def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool]) -> tuple[list[str], list[str]]:
+    """(오류, 경고). 오류가 하나라도 있으면 그 원본은 받지 않음. `departments` 는 부서 코드 → 활성 여부(`department`).
+    오류 코드: `DATA:MISSING_FIELD:{키}`·`DATA:INVALID_VALUE:{키}`·`DATA:ALLOWED_DEPTS`·`DATA:UNKNOWN_DEPT`.
+    경고: 모르는 키 `WARN:UNKNOWN_KEY:{키}`(무시하고 진행).
+    `parse_source` 가 돌려주는 어떤 값(문자열·정수·목록)이 와도 예외를 내지 않고 오류 코드로 돌려줍니다(업로드 입구가 500 이 아니라 422 로 끝나도록)."""
+    errors: list[str] = [f"DATA:MISSING_FIELD:{k}" for k in REQUIRED if _blank(meta.get(k))]
+    bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
+    present = lambda key: not _blank(meta.get(key))  # noqa: E731
+
+    if present("doc_id") and not _is_doc_id(meta["doc_id"]):
+        bad("doc_id")
+    if present("title") and not (isinstance(meta["title"], str) and len(meta["title"]) <= TITLE_MAX):
+        bad("title")
+    if present("doc_type") and not _one_of(meta["doc_type"], DOC_TYPES):
+        bad("doc_type")
+    if present("knowledge_pack") and not _one_of(meta["knowledge_pack"], KNOWLEDGE_PACKS):
+        bad("knowledge_pack")
+    tier = meta.get("source_tier")
+    if present("source_tier") and (isinstance(tier, bool) or tier not in (1, 2)):
+        bad("source_tier")
+    if present("dept_owner"):
+        if not isinstance(meta["dept_owner"], str):  # 목록·정수는 부서 코드가 아님
+            bad("dept_owner")
+        elif not departments.get(meta["dept_owner"]):  # 없는 코드, 폐지된 코드
+            errors.append("DATA:UNKNOWN_DEPT")
+
+    depts: Any = meta.get("allowed_depts")
+    depts_ok = False
+    if present("allowed_depts"):
+        if not _str_list(depts) or (len(depts) > 1 and any(d in WHOLE for d in depts)):  # PUBLIC·ALL_EMP 는 혼자만
+            errors.append("DATA:ALLOWED_DEPTS")
+        elif any(d not in WHOLE and d not in departments for d in depts):
+            errors.append("DATA:UNKNOWN_DEPT")
+        else:
+            depts_ok = True
+
+    level = meta.get("security_level")
+    if present("security_level"):
+        if level not in SECURITY_LEVELS:
+            bad("security_level")
+        elif depts_ok:  # 짝: C ↔ ALL_EMP, D ↔ PUBLIC, A·B 는 부서 목록
+            whole = WHOLE.get(depts[0]) if len(depts) == 1 else None
+            if (level in ("C", "D")) != (whole is not None) or (whole is not None and whole != level):
+                bad("security_level")
+
+    if _one_of(meta.get("doc_type"), NEEDS_EFFECTIVE_FROM) and not present("effective_from"):
+        errors.append("DATA:MISSING_FIELD:effective_from")
+    for key in ("effective_from", "effective_to"):
+        if present(key) and not _is_date(meta[key]):
+            bad(key)
+    if present("source_org") and not isinstance(meta["source_org"], str):
+        bad("source_org")
+    if present("source_url") and not _is_url(meta["source_url"]):
+        bad("source_url")
+    for key in ("step_prev", "step_next"):
+        if not (isinstance(meta.get(key, []), list) and all(_is_doc_id(x) for x in meta.get(key, []))):
+            bad(key)
+    if present("required_form_id") and not _is_doc_id(meta["required_form_id"]):
+        bad("required_form_id")
+    if not _str_list(meta.get("glossary_terms", [])):
+        bad("glossary_terms")
+    for key in ("chapter_id", "chapter_name"):
+        if present(key) and not isinstance(meta[key], str):
+            bad(key)
+
+    warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
+    return errors, warnings

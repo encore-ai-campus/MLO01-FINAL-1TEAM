@@ -1,0 +1,30 @@
+name: Release Contract CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'infra/release/**'
+      - '.github/workflows/release-contract-ci.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'infra/release/**'
+      - '.github/workflows/release-contract-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the release contract with isolated inputs
+        run: |
+          python3 -m unittest infra.release.test_release infra.release.test_publish_teamdev_v22
+          python3 -m unittest discover -s infra/database/tests -p test_v23_increment.py

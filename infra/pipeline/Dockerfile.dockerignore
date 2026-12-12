@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!apps/
+!apps/rag_pipeline/
+!apps/rag_pipeline/**
+!apps/rag_shared/
+!apps/rag_shared/**
+**/.env*
+**/__pycache__/
+**/*.py[cod]

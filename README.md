@@ -16,17 +16,15 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 - **Infrastructure:** 서버, 네트워크, 컨테이너 및 배포 환경
 - **Authentication:** 사용자 인증 및 접근 관리
 
-### 구현 및 검증 범위
+## 중간발표 자료
 
-| 범위 | 현재 상태 |
-|---|---|
-| RAG API | APP01의 기존 서비스와 DB 연결 확인. 키워드 검색과 원문·QA 코드가 있으며 외부 모델 연결은 환경에 따라 달라짐 |
-| 검색 데이터 | PostgreSQL의 BM25와 pgvector 기반 검색. 업무 데이터 적재량과 현장 검색 성능은 검증 근거 확보 후 공개 |
-| DB v2.1 | 운영 백업을 사용한 격리 복구와 시드 대조 완료. 운영 전환은 승인 대기 |
-| 파이프라인·로그인 | 후보 브랜치에서 적재 큐와 역할 정책을 검증. 운영 통합 검증은 별도 진행 |
-| 모니터링 | HTTPS·CRL 확인과 Grafana PKI 대시보드 운영 |
+[기술 구성과 검증 자료](docs/midterm/README.md)에서 문서 처리, 접근 권한, 검색과 답변의 흐름을 확인할 수 있습니다. [시연 순서와 예상 질문](docs/midterm/run-of-show.md)에는 20분 발표 구성과 시연 시나리오가 있습니다.
 
-[중간발표 기술·검증 자료](docs/midterm/README.md) · [시연 순서 및 예상 질문](docs/midterm/run-of-show.md)
+자료의 일정과 검증 결과는 12월 1일 초안 작성 당시의 기록입니다. 이후 코드의 검증 결과는 해당 커밋의 GitHub Actions 실행에서 확인하세요.
+
+## CI/CD 운영 문서
+
+[7대 서버 CI/CD 아키텍처와 운영 문서](docs/cicd/README.md)에서 서버별 배포, 승인, 장애 복구와 검증 이력을 확인합니다.
 
 ## GitHub 저장소 운영
 
@@ -36,14 +34,14 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 
 | 브랜치 | 용도 |
 |---|---|
-| `main` | 승인된 최종 릴리스 |
-| `dev` | 팀 기능 통합 및 CI 검증 |
+| `main` | 최종 통합 및 안정화 |
+| `dev` | 개발 통합 및 검증 |
 | `feature/*` | 신규 기능 개발 |
 | `fix/*` | 버그 수정 |
 | `infra/*` | 인프라 및 배포 구성 |
 | `chore/*` | 설정 및 관리 작업 |
 
-작업 브랜치의 PR은 `dev`에서 검토하고 통합합니다. 검증된 릴리스만 별도 승인 후 `main`에 반영합니다.
+개별 작업 브랜치는 Pull Request로 `dev`에 통합합니다. 안정화 변경은 별도 Pull Request로 `main`에 반영합니다.
 
 ### 협업 규칙
 
@@ -57,7 +55,7 @@ GitHub는 소스코드 버전 관리와 개발 협업을 중심으로 운영합�
 
 ## 개발 환경 및 실행 방법
 
-Python 3.14 가상환경에서 `requirements.txt`를 설치하고 `pytest -q`로 기본 검증을 실행합니다. DB 통합 시험에는 [격리 PostgreSQL 시험 안내](tests/README.md)를 따릅니다. 운영 DB 연결 문자열은 개발용 설정에 재사용하지 않습니다.
+Python 3.14 가상환경에서 `requirements.txt`를 설치하고 `pytest -q tests/unit tests/security`로 기본 검증을 실행합니다. DB 통합 시험에는 [격리 PostgreSQL 시험 안내](tests/README.md)를 따릅니다. 운영 DB 연결 문자열은 개발용 설정에 재사용하지 않습니다.
 
 운영 구성과 재현 절차는 [APP01 배포](infra/app/README.md), [DB 구성](infra/database/README.md), [모니터링](infra/monitoring/README.md)에 있습니다.
 
