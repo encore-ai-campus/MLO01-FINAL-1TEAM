@@ -84,6 +84,16 @@ jobs:
             -f infra/database/compose.yml \
             config --quiet
 
+      - name: Verify the disposable reader and certificate profile
+        run: |
+          set -euo pipefail
+          bash -n infra/database/tests/rehearse-teamdev-reader.sh
+          bash -n infra/database/tests/verify-teamdev-cert-profile.sh
+          bash infra/database/tests/verify-teamdev-cert-profile.sh
+          bash infra/database/tests/start-fixture.sh rag-postgres --no-publish
+          trap 'docker rm -fv rag-postgres >/dev/null' EXIT
+          bash infra/database/tests/rehearse-teamdev-reader.sh
+
       - name: Validate deployment script
         run: |
           bash -n infra/database/deploy.sh
