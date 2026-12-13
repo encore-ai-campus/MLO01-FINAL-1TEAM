@@ -1,20 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+report() {
+    printf -- '- DB rehearsal %s, %ss, exit %s\n' "$1" "$SECONDS" "$2"
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+        printf -- '- DB rehearsal %s, %ss, exit %s\n' "$1" "$SECONDS" "$2" >>"$GITHUB_STEP_SUMMARY"
+    fi
+}
+
+# Workers are fresh shells so handling their exit codes cannot disable errexit
+# inside a test. Both suites must finish even if one of them fails.
+case "$*" in
+    ''|--serial)
+        # The rejection suite depends on this immutable, already merged SQL.
+        test -s infra/database/migrations/v2.1/20261202_01_rag_v22.sql
+        image=$(awk '$1 == "image:" {print $2}' infra/database/compose.yml)
+        [[ $image =~ @sha256:[0-9a-f]{64}$ ]]
+        docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+        report image 0
+        status=0
+        trap 'for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done; wait; exit 143' TERM INT
+        bash "$0" --worker rejections &
+        rejects=$!
+        if [[ ${1:-} == --serial ]]; then
+            wait "$rejects" || status=$?
+        fi
+        bash "$0" --worker upgrade &
+        upgrade=$!
+        if [[ ${1:-} != --serial ]]; then
+            wait "$rejects" || status=$?
+        fi
+        wait "$upgrade" || status=$?
+        # Both suites can have an active restore container until the join.
+        leaked=$(docker ps -aq --filter name=db-cd-restore-)
+        if [[ -n $leaked ]]; then
+            echo '::error::Isolated restore containers were left behind.'
+            status=1
+        fi
+        report total "$status"
+        exit "$status"
+        ;;
+    '--worker rejections'|'--worker upgrade') [[ $# == 2 ]]; suite=$2 ;;
+    *) echo "Usage: $0 [--serial]" >&2; exit 2 ;;
+esac
+
 # The legacy migration is part of db/init.sql and is never replayed as v2.1.
 legacy=infra/database/migrations/20261126_01_review_reason.sql
 if [[ "$(git hash-object "$legacy")" != c9894f252c58ef3e64e21efc1367e5f9007d7c85 ]]; then
     echo '::error::The archived v1.12 migration is immutable; add a new migration.'
     exit 1
 fi
-
-work=$(mktemp -d)
-plan="$work/plan"
-state="$work/state"
-mkdir "$plan"
-db=rag_v21_teamdev
-container="db-cd-fixture-$$-$RANDOM"
-unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 
 PYTHONPATH=infra/database python3 - <<'PY'
 from migrate_v21 import read_plan
@@ -30,16 +67,47 @@ for name in ("20261202_01_rag_v22.sql", "20261203_01_rag_v23.sql", "20261204_01_
         raise AssertionError(f"Incompatible migration accepted for release: {name}")
 PY
 
+work=$(mktemp -d)
+plan="$work/plan"
+state="$work/state"
+mkdir "$plan"
+db=rag_v21_teamdev
+container="db-cd-fixture-$suite-$$-$RANDOM"
 cleanup() {
     status=$?
     if [[ $status != 0 ]]; then
         find "$state" -name deploy.log -exec grep -HE '^(ERROR|FATAL|DETAIL|HINT):' {} + 2>/dev/null || true
     fi
-    docker rm -fv "$container" >/dev/null 2>&1 || true
+    docker rm -fv "$container" >/dev/null || status=1
     rm -rf -- "$work"
+    report "$suite" "$status"
     exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM INT
+
+# Several inputs reject with the same message. Only this invocation's new
+# backup may prove the rejection, never an earlier successful assertion.
+reject() {
+    local pattern=$1 log
+    local -A previous=()
+    local -a fresh=()
+    for log in "$state"/backup-*/deploy.log; do previous["$log"]=1; done
+    if apply; then echo "Expected rejection matching $pattern" >&2; exit 1; fi
+    test ! -e "$state/recovery-required"
+    for log in "$state"/backup-*/deploy.log; do
+        if [[ -f $log && ! ${previous[$log]+known} ]]; then fresh+=("$log"); fi
+    done
+    test "${#fresh[@]}" = 1
+    grep -El "$pattern" "${fresh[0]}"
+}
+
+check_backups() {
+    for backup in "$state"/backup-*; do
+        (cd "$backup" && sha256sum -c before.dump.sha256)
+    done
+}
+
 bash infra/database/tests/start-fixture.sh "$container" --no-publish
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 "$@"; }
 psql_fixture -d postgres <<'SQL'
@@ -84,30 +152,32 @@ INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdo
 VALUES ('00000000-0000-4000-8000-000000000024', 'fixture-doc', 'v1', 'fixture content', 'fixture-version-hash');
 SQL
     cp "$v22" "$plan/"
-    if apply; then echo 'Missing DDL ownership was accepted'; exit 1; fi
-    grep -El '^ERROR: +Migration role must own answer_feedback' "$state"/backup-*/deploy.log
+    if [[ $suite == rejections ]]; then
+        reject '^ERROR: +Migration role must own answer_feedback'
+    fi
     # Archive maintenance is held, so the migrator does not need to own the audit table.
     sed '/^ALTER TABLE public.auth_audit_log OWNER TO /d' infra/rehearsal/fixtures/prepare-rag-v22-owners.sql |
         psql_fixture -d "$db"
-    if apply; then echo 'Missing login mapping was accepted'; exit 1; fi
-    grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
-    for blank in "E'\\t\\n'" "U&'\\00A0\\2003\\3000'" "'   '"; do
-        psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=$blank WHERE name='first fixture'"
-        if apply; then echo 'Whitespace-only LOCAL login was accepted'; exit 1; fi
-        grep -El '^ERROR: +Existing accounts require an approved login_id mapping' "$state"/backup-*/deploy.log
-    done
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\0009SECOND\\00A0' WHERE name='first fixture'"
-    if apply; then echo 'Normalized login collision was accepted'; exit 1; fi
-    grep -El '^ERROR: +Existing login_id values collide' "$state"/backup-*/deploy.log
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\000Afirst\\202F' WHERE name='first fixture'"
-    if apply; then echo 'Noncanonical LOCAL login was accepted'; exit 1; fi
-    grep -El '^ERROR: +Existing login_id values require a reviewed mapping' "$state"/backup-*/deploy.log
-    psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='local@example.invalid', status='active' WHERE name='first fixture'"
-    if apply; then echo 'Email-shaped LOCAL login was accepted'; exit 1; fi
-    grep -El '^ERROR: +Existing LOCAL login_id values are not accepted' "$state"/backup-*/deploy.log
+    if [[ $suite == rejections ]]; then
+        reject '^ERROR: +Existing accounts require an approved login_id mapping'
+        for blank in "E'\\t\\n'" "U&'\\00A0\\2003\\3000'" "'   '"; do
+            psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=$blank WHERE name='first fixture'"
+            reject '^ERROR: +Existing accounts require an approved login_id mapping'
+        done
+        psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\0009SECOND\\00A0' WHERE name='first fixture'"
+        reject '^ERROR: +Existing login_id values collide'
+        psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id=U&'\\000Afirst\\202F' WHERE name='first fixture'"
+        reject '^ERROR: +Existing login_id values require a reviewed mapping'
+        psql_fixture -d "$db" -c "UPDATE public.user_account SET login_id='local@example.invalid', status='active' WHERE name='first fixture'"
+        reject '^ERROR: +Existing LOCAL login_id values are not accepted'
+    fi
     test "$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NULL AND to_regclass('public.pipeline_job') IS NULL")" = t
+    if [[ $suite == rejections ]]; then
+        check_backups
+        exit 0
+    fi
     psql_fixture -d "$db" <<'SQL'
-UPDATE public.user_account SET login_id='first' WHERE login_id='local@example.invalid';
+UPDATE public.user_account SET login_id='first', status='active' WHERE name='first fixture';
 INSERT INTO public.user_account(user_id,login_id,email,name,auth_provider)
 VALUES ('00000000-0000-4000-8000-000000000023','AD.User@Example.Invalid','ad@example.invalid','AD fixture','ad');
 INSERT INTO public.document_ingest_queue(doc_lineage_key,source_type,object_uri,file_hash,process_status)
@@ -155,9 +225,7 @@ test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM db_release.migration_hist
 test "$(psql_fixture -d "$db" -c 'SELECT handle FROM upmutok_auth.db_cicd_identity')" = isolated-identity
 test "$(psql_fixture -d "$db" -c "SELECT to_regclass('public.db_cicd_fixture_note_idx') IS NOT NULL")" = t
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture WHERE note IS NULL')" = 'pre-existing data'
-for backup in "$state"/backup-*; do
-    (cd "$backup" && sha256sum -c before.dump.sha256)
-done
+check_backups
 (
     flock -x 9
     if apply; then echo 'An overlapping deploy was accepted'; exit 1; fi
@@ -170,14 +238,11 @@ cat >"$plan/99991231_01_mutates_existing_data.sql" <<'SQL'
 ALTER TABLE public.db_cicd_fixture ADD COLUMN must_roll_back integer;
 UPDATE public.db_cicd_fixture SET payload='changed';
 SQL
-if apply; then echo 'Data-changing migration was accepted'; exit 1; fi
-test ! -e "$state/recovery-required"
-grep -Fl 'Migration modified or removed existing application data' "$state"/backup-*/deploy.log
+reject 'Migration modified or removed existing application data'
 test "$(psql_fixture -d "$db" -c 'SELECT payload FROM public.db_cicd_fixture')" = 'pre-existing data'
 test "$(psql_fixture -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_name='db_cicd_fixture' AND column_name='must_roll_back'")" = 0
 test "$(psql_fixture -d "$db" -c 'SELECT count(*) FROM db_release.migration_history')" = "$((base_count + 2))"
 touch "$state/recovery-required"
 if apply; then echo 'Recovery hold did not stop a retry'; exit 1; fi
-test -z "$(docker ps -aq --filter name=db-cd-restore-)"
 rm "$state/recovery-required" "$plan/99991231_01_mutates_existing_data.sql"
 PYTHONPATH=infra/database python3 infra/database/tests/verify_deployment_safety.py "$container" "$state" "$plan"
