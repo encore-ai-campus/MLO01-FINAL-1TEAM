@@ -1,0 +1,125 @@
+﻿#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidatePattern('^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$')]
+    [string]$ServerFqdn,
+    [Parameter(Mandatory)]
+    [ipaddress]$ExpectedAddress,
+    [Parameter(Mandatory)]
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$ExpectedLeafSha256,
+    [pscredential]$Credential,
+    [switch]$KeepSession
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$resolved = @(Resolve-DnsName -Name $ServerFqdn -Type A -DnsOnly | Where-Object Type -eq 'A' | Select-Object -ExpandProperty IPAddress)
+if (@($resolved | Select-Object -Unique).Count -ne 1 -or $resolved[0] -ne $ExpectedAddress.ToString()) {
+    throw 'The management PC does not resolve the FQDN to the approved address.'
+}
+$tcp = [Net.Sockets.TcpClient]::new()
+$tls = $null
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $pending = $tcp.ConnectAsync($ExpectedAddress, 5986)
+    if (-not $pending.Wait(5000)) { throw 'WinRM HTTPS did not respond on TCP 5986.' }
+    $tcp.ReceiveTimeout = 15000
+    $tcp.SendTimeout = 15000
+    $tls = [Net.Security.SslStream]::new($tcp.GetStream(), $false)
+    $tls.AuthenticateAsClient($ServerFqdn, $null, [Security.Authentication.SslProtocols]::None, $true)
+    $peer = [BitConverter]::ToString($sha.ComputeHash($tls.RemoteCertificate.GetRawCertData())).Replace('-','')
+    if ($peer -ine $ExpectedLeafSha256) { throw 'The trusted TLS peer differs from the approved WinRM leaf.' }
+    $tlsVersion = [string]$tls.SslProtocol
+} finally {
+    if ($tls) { $tls.Dispose() }
+    $sha.Dispose()
+    $tcp.Dispose()
+}
+
+if (-not $Credential) {
+    $Credential = Get-Credential -Message 'Use an existing approved DC administrator account. The name and certificate are verified.'
+}
+if (-not $Credential) { throw 'Existing DC administrator credentials are required.' }
+
+$session = $null
+$probeFolder = $null
+$remoteProbe = $null
+$localProbe = $null
+$returnedProbe = $null
+$ownsRemoteProbe = $false
+$verified = $false
+try {
+    $connection = @{
+        ComputerName = $ServerFqdn
+        Port = 5986
+        UseSSL = $true
+        Authentication = 'Negotiate'
+        ConfigurationName = 'Microsoft.PowerShell'
+        Credential = $Credential
+    }
+    $session = New-PSSession @connection
+    $server = Invoke-Command -Session $session -ScriptBlock {
+        $machine = Get-CimInstance Win32_ComputerSystem
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        [pscustomobject]@{
+            Fqdn = "$($machine.DNSHostName).$($machine.Domain)"
+            DomainController = ($machine.DomainRole -in 4,5)
+            Administrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+    }
+    if ($server.Fqdn -ine $ServerFqdn -or -not $server.DomainController -or -not $server.Administrator) {
+        throw 'The remote endpoint is not the approved DC administrator session.'
+    }
+
+    $probeId = [guid]::NewGuid().ToString('N')
+    $probeFolder = Join-Path ([IO.Path]::GetTempPath()) "UpmuTok-WinRM-$probeId"
+    $null = New-Item -Path $probeFolder -ItemType Directory
+    $localProbe = Join-Path $probeFolder 'out.txt'
+    $returnedProbe = Join-Path $probeFolder 'back.txt'
+    Set-Content -LiteralPath $localProbe -Value $probeId -Encoding Ascii
+    $remoteProbe = Invoke-Command -Session $session -ScriptBlock {
+        param([string]$Id)
+        Join-Path ([IO.Path]::GetTempPath()) "UpmuTok-WinRM-$Id.txt"
+    } -ArgumentList $probeId
+    if (Invoke-Command -Session $session -ScriptBlock { param($Path) Test-Path -LiteralPath $Path } -ArgumentList $remoteProbe) {
+        throw 'The unique remote transfer probe already exists.'
+    }
+    $ownsRemoteProbe = $true
+    Copy-Item -LiteralPath $localProbe -Destination $remoteProbe -ToSession $session
+    $remoteDigest = Invoke-Command -Session $session -ScriptBlock {
+        param($Path)
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    } -ArgumentList $remoteProbe
+    Copy-Item -LiteralPath $remoteProbe -Destination $returnedProbe -FromSession $session
+    $digest = (Get-FileHash -LiteralPath $localProbe -Algorithm SHA256).Hash
+    if ($remoteDigest -ne $digest -or (Get-FileHash -LiteralPath $returnedProbe -Algorithm SHA256).Hash -ne $digest) {
+        throw 'File transfer round-trip verification failed.'
+    }
+    $verified = $true
+    [pscustomobject]@{
+        Server = $server.Fqdn
+        Transport = 'HTTPS'
+        TlsProtocol = $tlsVersion
+        Port = 5986
+        Administration = 'Verified'
+        RemoteCommand = 'Verified'
+        FileTransfer = 'Verified both directions with SHA-256'
+        Session = if ($KeepSession) { $session } else { $null }
+    }
+} finally {
+    if ($session -and $ownsRemoteProbe) {
+        Invoke-Command -Session $session -ErrorAction Continue -ScriptBlock {
+            param($Path)
+            if (Test-Path -LiteralPath $Path -PathType Leaf) { Remove-Item -LiteralPath $Path }
+        } -ArgumentList $remoteProbe
+    }
+    if ($probeFolder -and (Test-Path -LiteralPath $probeFolder -PathType Container)) {
+        foreach ($probe in @($localProbe,$returnedProbe)) {
+            if ($probe -and (Test-Path -LiteralPath $probe -PathType Leaf)) { Remove-Item -LiteralPath $probe -ErrorAction Continue }
+        }
+        Remove-Item -LiteralPath $probeFolder -ErrorAction Continue
+    }
+    if ($session -and (-not $KeepSession -or -not $verified)) { Remove-PSSession -Session $session }
+}
