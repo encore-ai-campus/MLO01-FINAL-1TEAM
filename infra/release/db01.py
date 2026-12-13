@@ -121,6 +121,8 @@ class ReviewedDB01Release:
         self.journal.check_authorization(self.manifest, SERVICE, {}, observed_at=checked, now=checked)
 
     def reserve(self):
+        # Recheck after the backup and isolated restore, just before applying.
+        require_checks(self.manifest.source_sha)
         checked = now()
         if not self.journal.start(self.manifest, SERVICE, {}, observed_at=checked, now=checked):
             raise InvalidRelease("the approved DB01 release is no longer pending")

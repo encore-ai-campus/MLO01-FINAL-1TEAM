@@ -72,6 +72,25 @@ class DB01Tests(unittest.TestCase):
         with self.assertRaisesRegex(InvalidRelease, "applied prefix"):
             release.verify_history(db01.history_for(self.plan))
 
+    def test_reservation_checks_the_signed_source_again_after_rehearsal(self):
+        release = self.release()
+        release.journal.start.return_value = True
+        with patch.object(db01, "require_checks", side_effect=InvalidRelease("protected dev moved")) as checks:
+            with self.assertRaisesRegex(InvalidRelease, "protected dev moved"):
+                release.reserve()
+            checks.assert_called_once_with(self.source)
+        release.journal.start.assert_not_called()
+        with patch.object(db01, "require_checks") as checks:
+            release.reserve()
+            checks.assert_called_once_with(self.source)
+        release.journal.start.assert_called_once()
+
+    def test_already_committed_batch_is_rejected_by_the_predecessor_check(self):
+        release = self.release()
+        committed = db01.history_for({**self.prefix, **self.batch})
+        with self.assertRaisesRegex(InvalidRelease, "applied prefix"):
+            release.verify_history(committed)
+
     def test_gaps_and_historical_checksum_changes_are_rejected(self):
         expected = self.versions
         self.versions = expected[1:]

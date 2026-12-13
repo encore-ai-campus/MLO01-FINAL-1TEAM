@@ -25,6 +25,10 @@ DB01의 실패 또는 취소를 정리하려면 DB 배치와 체크섬이 일치
    PYTHONPATH=. python3 infra/database/register-db-receipt.py manifest.json --observe > receipt.json
    ```
 
+   실행기는 시작 시점과 새 백업·격리 복원 검증 후 DB 작업을 예약하기 직전에 동일한 보호 dev SHA와 최신 필수 CI/CD 성공을 확인한다. 이 사이에 SHA가 바뀌거나 필요한 실행 시도가 진행 중 또는 실패한 상태가 되면 적용을 보류한다.
+
 5. 위 결과 JSON을 기존 `Sign reviewed DB01 result receipt`에서 독립 검토 및 서명한 뒤, DB01의 `register-db-receipt.py manifest.json <signed-receipt.json>`으로 등록한다. 실제 이력과 서명을 대조한 뒤 저널이 `DEPLOYED`로 종결된다. 커밋 여부가 불분명하거나 복구 표식이 있으면 기존 복구 절차로 증빙부터 대조한다.
+
+DB 커밋 뒤 저널이 DEPLOYING에 남으면 적용 명령과 일반 성공 영수증 발행을 보류한다. 복구 표식과 쓰기 제한 상태를 보존하고, 등록 대상의 실제 적용 순서·SQL 체크섬·커밋 SHA를 매니페스트 및 저널과 대조한다. 독립 검토된 RECOVERY_REQUIRED 결과를 기록한 뒤 기존 Journal.reconcile_db에서 서명된 DB 이력과 그 이력 해시에 묶인 독립 복구 승인을 사용한다. 미확인 또는 부분 적용은 복구 상태를 유지한다.
 
 `rag-v2.4`에는 `20261208_00`~`20261208_03`의 기본 스키마와 해당 소유권·`api_rate` 준비만 포함한다. 접수 `reconcile` 가드, 문서 관리 증분, 데이터 이관 및 파이프라인 기동은 각 승인 범위에서 처리한다. 실제 결과 JSON 생성은 DB01에서 자동으로 수행하고, GitHub로의 전달과 서명은 기존 수동 실행 및 독립 승인 경계를 재사용한다.
