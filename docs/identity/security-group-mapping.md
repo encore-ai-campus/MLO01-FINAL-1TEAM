@@ -2,24 +2,24 @@
 
 ## 증거 기준
 
-DB01의 팀 개발·기존 서비스 DB 모두 `ad_group_name`이 10개 부서에서 공개 dev 시드의 `AD_GRP_<부서 코드>`와 일치했다. 이 문자열은 디렉터리 후보를 찾는 데 사용할 수 있다. 기존 DC01 진단에서 RootDSE를 확인했고 익명 OU·그룹 검색은 인증을 요구했다. 아래 표는 이번 재조회에서 추가 확인한 접근 및 TLS 증거를 기록한다. **실제 DC01 OU, 그룹 객체·유형·범위·소유자·GUID·DN은 미확정이다.** [공개 dev 부서 시드](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/a3ad13b548c63f3554dbecbf6a9532cd6aa59a97/db/init.sql#L419) · [Plane 업무 MLO01FINAL-115 — Phase 2 — DC01 LDAPS 읽기 전용 사전 진단](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-115/)
-
+DB01의 팀 개발·기존 서비스 DB 모두 10개 부서 행의 `ad_group_name`이 dev 시드의 `AD_GRP_<부서 코드>`와 일치했다. DC01의 실제 객체는 2026-12-13 20:35~20:43 KST에 승인된 관리자 세션에서 도메인 전체를 대상으로 조회했다. 표의 신규 필요 판정은 업무톡 전용 관리 경계를 채택한다는 전제의 설계 결과다. [dev 부서 시드](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/a3ad13b548c63f3554dbecbf6a9532cd6aa59a97/db/init.sql#L419) · [Plane 업무 MLO01FINAL-115 — Phase 2 — DC01 LDAPS 읽기 전용 사전 진단](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-115/)
 
 ## DC01 최신 읽기 전용 증거
 
-| 확인 경로 | 2026-12-13 KST 결과 |
+| 확인 대상 | 2026-12-13 KST 결과 |
 | --- | --- |
-| APP01 → DC01 이름 해석 | 20:21 KST에 APP01의 기본 리졸버에서 DC01 이름 해석이 실패했다. |
-| APP01 → DC01 LDAPS | 20:22 KST에 기존 승인 주소로 연결하고 SNI 및 서버 이름 검증 조건을 유지했다. 636과 3269에서 연결이 리셋됐고 636은 TLS 수신 0바이트 및 피어 인증서 미수신을 확인했다. 인증서 신뢰 판정 단계까지 도달하지 않았다. |
-| DC01 인증서 저장소 | 기존 Phase 2는 LDAPS 서버 인증서 미구성을 관찰했다. 현재 DC01의 Local Computer·NTDS 저장소, 적격 피어 인증서 및 인증된 bind는 내부 승인 세션에서 재검증해야 한다. |
-| AD 관리 경로 | ADWS TCP 9389와 WinRM HTTP 응답을 관찰했다. 조사 단말은 도메인에 가입하지 않았고 승인된 관리자 세션과 기존 WinRM 신뢰 경로를 확보하지 못했다. 내부 `Get-ADRootDSE`·`Get-ADOrganizationalUnit`·`Get-ADGroup` 실행 결과는 미확인이다. AD PowerShell의 ADWS 경로와 앱의 LDAPS 경로는 별도로 판정한다. |
-| OU·서비스 계정·위임 | 전체 OU, 실제 `AD_GRP_*` 그룹 유형·범위, 인증·Worker 계정, 기존 ACL과 실효 위임은 승인된 DC01 세션에서 읽을 항목이다. 결과 확인 전 재사용·신규 생성 판정은 보류한다. |
-
-[Plane 업무 MLO01FINAL-115 — Phase 2 — DC01 LDAPS 읽기 전용 사전 진단](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-115/) · [Microsoft AD PowerShell의 ADWS 연결 방식](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/specify-server-port-active-directory-powershell-cmdlet)
+| 포리스트와 도메인 | 조회한 포리스트에 루트 도메인 1개가 표시됐다. 도메인과 포리스트 기능 수준은 Windows Server 2016이다. |
+| OU 전체 | 도메인 범위 조직 단위 검색은 기본 `Domain Controllers` 1개를 반환했다. 업무톡 관리 OU와 실부서 OU는 0개다. 일반 `Users`는 컨테이너로 표시됐다. |
+| 그룹 유형·범위 | 도메인 전체 그룹 48개를 확인했다. 보안 그룹 48개는 기본 제공 로컬 28개, 도메인 로컬 5개, 글로벌 11개, 유니버설 4개로 집계됐다. 배포 그룹은 0개다. 그룹의 `name` 또는 `sAMAccountName`이 `AD_GRP_`로 시작하는 검색 결과는 0개다. [Microsoft 그룹 유형과 범위 검색](https://learn.microsoft.com/en-us/windows/win32/ad/searching-for-groups-by-scope-or-type-in-a-domain) |
+| 디렉터리 서비스 계정 | MSA·gMSA 0개. 사용자형 계정은 기본 계정 3개였고, SPN이 있는 사용자형 계정은 기본 Kerberos 시스템 계정 1개였다. 업무톡 조회 계정과 Worker 계정의 재사용 후보는 확인되지 않았다. |
+| 기존 위임 | 도메인 루트, 기존 `Domain Controllers` OU, 기본 글로벌 보안 그룹 한 개의 고급 보안 속성을 검토했다. 그 범위에서 업무톡 전용 위임을 확인하지 못했다. 기존 그룹 48개 전체의 ACL 원본과 계정별 실효 권한은 이번 검토 범위 밖이다. |
+| DC01 내부 ADWS/AD PowerShell | AD 관리 센터에서 로컬 도메인 객체가 조회됐고 PowerShell 기록에서 읽기 작업 `Get-ADObject`를 확인했다. 내부 ADWS 기반 관리 조회가 가능하다. 독립 PowerShell 콘솔의 개별 명령 실행과 애플리케이션 바인드는 별도 검증 항목이다. [Microsoft AD 관리 센터와 ADWS](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/adac/active-directory-administrative-center) · [Microsoft AD 관리 센터 PowerShell 기록](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/adac/use-active-directory-administrative-center-powershell-history) |
+| DC01 내부 LDAPS·인증서 | DC01 FQDN으로 LDP에서 SSL을 선택해 636·3269에 연결했으며 둘 다 오류 81로 실패했다. Local Computer와 NTDS 서비스의 개인 인증서 저장소는 모두 비어 있었다. 연결 실패로 인증된 조회(bind)에는 도달하지 못했다. [Microsoft LDAPS 인증서 요건과 연결 확인](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/configure-ldap-signing-certificates) |
+| APP01 → DC01 LDAPS | 20:21 KST에 APP01 기본 리졸버에서 DC01 이름 해석에 실패했다. 20:22 KST에 주소를 지정하고 SNI·서버 이름 검증 조건을 유지했으며 636·3269가 리셋됐다. 636의 TLS 수신은 0바이트였고 피어 인증서는 없었다. |
 
 ## 업무톡 관리 OU 구조 후보
 
-아래 이름은 비교용 논리 이름이다. 실제 DN·상위 OU·기존 운영 객체의 이동 여부는 승인된 인벤토리 대조 후 결정한다.
+전용 관리 OU를 도메인 루트 아래 두는 구성을 우선 검토한다. 아래는 논리 이름이며 실제 관리 OU의 이름·위치와 권한 상속은 운영 검토에서 승인한다.
 
 ```text
 업무톡 전용 관리 OU
@@ -32,35 +32,33 @@ DB01의 팀 개발·기존 서비스 DB 모두 `ad_group_name`이 10개 부서�
 └─ Retired
 ```
 
-- **Users.** 부서 코드가 안정적인 식별자인지 확인하고 부서별 하위 OU 이름으로 우선 검토한다. 표시명과 조직 UI 분류는 코드와 별도로 관리한다. COMMON은 공통 콘텐츠 분류이므로 사용자 OU 후보에서 제외한다.
-- **DepartmentGroups·RoleGroups.** 부서와 업무 역할용 보안 그룹을 별도 경계로 둔다. 기존 그룹의 유형·범위·소유자를 확인한다. 업무톡 서비스 역할과 AD 그룹 부여의 관계는 별도 승인 대상이며 HR 승인·시스템 관리자 권한을 이름 일치로 부여하지 않는다.
-- **ServiceAccounts.** 인증 조회 주체와 프로비저닝 Worker 주체의 소유권과 위임을 별도 확인한다. 관리 계정 OU에 속한다는 이유로 서비스 계정이나 그룹 자체의 생성·권한 변경을 Worker에 위임하지 않는다.
+- **Users.** 부서 코드를 하위 OU의 식별자로 사용한다. 코드 변경·폐기와 조직 개편 때의 이동 기준은 검토 대상이다. COMMON은 공통 콘텐츠 분류이므로 사용자 OU 후보에서 제외한다.
+- **DepartmentGroups·RoleGroups.** 부서별 보안 그룹 9개는 단일 도메인의 글로벌 보안 그룹을 우선 후보로 둔다. 실제 권한 대상과 중첩 방식을 검토한 뒤 범위를 승인한다. 역할별 그룹은 별도 OU에 두고 그룹 이름·범위·역할 대응은 별도로 승인한다.
+- **ServiceAccounts.** 전용 인증 조회 주체와 프로비저닝 Worker 주체의 신규 제공 방안을 검토한다. 계정 종류, 자격증명 수명주기, 운영 담당, 권한과 실효 위임을 승인한다. Worker에는 승인된 관리 대상의 작업 단위로 권한을 부여한다.
 - **Retired.** 승인된 이동 경로·상속·위임과 퇴직 후 접근 차단을 확인한다. 이동 시 기존 연결 식별자와 퇴직 이력을 보존한다.
 
 ## 부서별 DC01 매핑 후보
 
-각 행은 [조직 매핑](organization-mapping.md#부서별-연결)의 조직명·상위 코드·UI 표시명과 같은 부서 코드로 연결한다. DB 부서 행은 확인된 대상을 재사용한다. 아래 AD 재사용·생성 열은 디렉터리 판정이다. 업무톡 역할은 별도 승인 결과를 사용하며 승인 응답의 `role`과 DB의 `user_account.role`이 기준이다.
+각 행은 [조직 매핑](organization-mapping.md#부서별-연결)의 조직명·상위 코드·UI 표시명과 같은 부서 코드로 연결한다. DB 부서 행을 재사용한다. 사용자 OU 후보의 DN 형식은 `OU=<부서 코드>,OU=Users,OU=<업무톡 관리 OU>,<도메인 기준 DN>`이다. 조회 시점에 9개 실부서에 대응하는 기존 OU와 그룹이 없으므로 기존 객체의 실제 DN 및 GUID는 해당 없다. 업무톡 역할은 별도 승인 결과를 사용하며 승인 응답의 `role`과 DB의 `user_account.role`이 기준이다.
 
-| 부서 코드 | DB 시드의 보안 그룹 후보 | DC01 실제 OU DN | DC01 실제 보안 그룹명 및 GUID | 기존 AD 객체 재사용 | 새 AD 객체 필요 | 업무톡 역할 매핑 |
-| --- | --- | --- | --- | --- | --- | --- |
-| HR | AD_GRP_HR | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| FIN | AD_GRP_FIN | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| LGL | AD_GRP_LGL | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| OPS | AD_GRP_OPS | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| CX | AD_GRP_CX | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| PLN | AD_GRP_PLN | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| ENG | AD_GRP_ENG | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| INF | AD_GRP_INF | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| SLS | AD_GRP_SLS | 미확정 | 미확정 | 미확정 | 미확정 | 별도 승인 |
-| COMMON | AD_GRP_COMMON | 사용자 OU 후보 제외 | 미확정 | 기존 그룹은 용도 확인 | 사용자 OU 후보 제외 | 공통 콘텐츠 분류 |
+| 부서 코드 | 사용자 OU 논리 경로 | DB 시드의 AD 보안 그룹 후보 | 기존 AD 객체 재사용 | 새 AD 객체 필요 | 업무톡 역할 매핑 |
+| --- | --- | --- | --- | --- | --- |
+| HR | Users / HR | AD_GRP_HR | 없음 | OU·그룹 신규 | 별도 승인 |
+| FIN | Users / FIN | AD_GRP_FIN | 없음 | OU·그룹 신규 | 별도 승인 |
+| LGL | Users / LGL | AD_GRP_LGL | 없음 | OU·그룹 신규 | 별도 승인 |
+| OPS | Users / OPS | AD_GRP_OPS | 없음 | OU·그룹 신규 | 별도 승인 |
+| CX | Users / CX | AD_GRP_CX | 없음 | OU·그룹 신규 | 별도 승인 |
+| PLN | Users / PLN | AD_GRP_PLN | 없음 | OU·그룹 신규 | 별도 승인 |
+| ENG | Users / ENG | AD_GRP_ENG | 없음 | OU·그룹 신규 | 별도 승인 |
+| INF | Users / INF | AD_GRP_INF | 없음 | OU·그룹 신규 | 별도 승인 |
+| SLS | Users / SLS | AD_GRP_SLS | 없음 | OU·그룹 신규 | 별도 승인 |
+| COMMON | 사용자 OU 후보 제외 | AD_GRP_COMMON (DB 시드) | 기존 그룹 없음 | 사용자 OU 제외, 그룹 필요 여부 미확정 | 공통 콘텐츠 분류 |
 
-관리 OU의 상위 경로, 퇴직 OU, 과도기·격리 OU 필요 여부와 실제 위치, 동적 TF의 AD 반영 기준, 공유·중첩 그룹의 회수 범위는 모두 미확정이다. `PUBLIC`·`ALL_EMP`의 접근 범위는 앱 문서 ACL에서 처리한다. 실제 내부 DN·GUID와 ACL 원본은 승인된 내부 증거 보관 경로에서 대조한다.
+관리 OU의 정확한 경로, 과도기·격리 OU의 필요와 위치, 동적 TF의 AD 반영 기준, 공유·중첩 그룹의 회수 범위는 미확정이다. `PUBLIC`·`ALL_EMP`의 접근 범위는 앱 문서 ACL에서 처리한다.
 
-## 재사용과 신규 필요 판정
+## 운영 검토 조건
 
-1. 승인된 읽기 세션에서 대상 도메인과 검색 범위를 기록한다. OU 이름·DN·부모 DN·objectGUID와 보안 그룹의 Name·sAMAccountName·DN·objectGUID·GroupScope·관리 책임자·중첩 여부를 수집한다. 사람 목록, 자격증명, 전체 ACL 원문은 이 설계 자료에 복제하지 않는다. OU·그룹의 정확한 메타데이터 확인에 공식 ActiveDirectory 조회를 사용한다. [Microsoft Get-ADOrganizationalUnit](https://learn.microsoft.com/en-us/powershell/module/activedirectory/get-adorganizationalunit) · [Microsoft Get-ADGroup](https://learn.microsoft.com/en-us/powershell/module/activedirectory/get-adgroup)
-2. 부서 코드를 기준으로 후보를 하나씩 대조한다. 이름만 일치하면 다른 도메인, 동명 객체, 잘못된 범위·유형, 다른 서비스 의존성을 구분한다. 재사용에는 승인된 객체 GUID, 범위, 소유자, 유효 위임 권한과 충돌 없는 멤버십 관리 근거가 필요하다.
-3. 인증된 조회 범위 안에서 적합한 기존 객체가 없다는 근거가 있을 때만 신규 필요 후보로 표시한다. 접근 실패나 매핑 모호는 미확정으로 남긴다. 별도 요청에서만 생성·위임을 승인한다.
-4. 서비스 인증 주체에는 인증·조회에 필요한 권한, Worker 주체에는 승인된 관리 OU와 보안 그룹에서 필요한 작업만 위임한다. 소스·목적지 OU의 이동 권한, 그룹 멤버 변경 권한, 상속·거부, 특권 그룹 제외, 수동 멤버십의 보존·회수 기준을 별도로 검증한다.
-
-겸직 및 기간 한정 문서 열람의 AD 연동 범위는 [정책 충돌](policy-conflicts.md#6-겸직과-기간-한정-열람)에 남겨 둔다. 정상화와 착수의 승인 기록은 기존 Phase 2 업무를 따른다. [Plane 업무 MLO01FINAL-118 — Phase 2 — DC01 LDAPS 인증서 발급·설치 및 정상화](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-118/) · [Plane 업무 MLO01FINAL-117 — Phase 2 이후 — AD 프로비저닝 구현 착수 승인 검토](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-117/)
+1. 구현 승인 직전에 도메인 전체 OU와 그룹을 재조회하고, 이름·어카운트 이름 충돌 및 별도 운영 객체의 재사용 가능성을 다시 확인한다. 재사용 판단에는 유형·범위·소유자·중첩·서비스 의존성과 승인된 내부 DN 및 GUID를 대조한다. [Microsoft Get-ADOrganizationalUnit](https://learn.microsoft.com/en-us/powershell/module/activedirectory/get-adorganizationalunit) · [Microsoft Get-ADGroup](https://learn.microsoft.com/en-us/powershell/module/activedirectory/get-adgroup)
+2. 도메인 기본 OU·보안 그룹은 운영 시스템용으로 두고 업무톡의 관리 권한과 분리한다. 전용 관리 OU에서 읽기 주체와 Worker의 권한, 소스·목적지 OU 이동, 그룹 멤버 변경, 권한 상속·거부, 수동 멤버십 보존·회수 및 특권 그룹 제외를 검증한다. 실제 DN·GUID와 ACL 원본의 대조는 승인된 내부 경로에서 수행한다.
+3. LDAPS 정상화 업무에서 운영 클라이언트가 쓰는 이름 해석, 인증서 이름·신뢰 체인, TLS 연결과 인증된 조회를 검증한다. [Plane 업무 MLO01FINAL-118 — Phase 2 — DC01 LDAPS 인증서 발급·설치 및 정상화](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-118/)
+4. 겸직 및 기간 한정 열람의 AD 범위와 구현 착수는 기존 정책·승인 과제로 검토한다. [정책 충돌](policy-conflicts.md#6-겸직과-기간-한정-열람) · [Plane 업무 MLO01FINAL-117 — Phase 2 이후 — AD 프로비저닝 구현 착수 승인 검토](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-117/)

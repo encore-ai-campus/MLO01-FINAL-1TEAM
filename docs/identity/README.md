@@ -21,7 +21,7 @@
 | DB01 팀 개발 대상 | 2026-12-13 20:23 KST 읽기 전용 재조회 및 20:06~20:08 KST 기준선 대조. PostgreSQL 17.12, v2.2와 v2.3 성공 이력. `department`, `user_account`, `auth_audit_log` 확인. 10개 활성 부서 행과 0개 계정 행을 관찰했다. `rag_auth` 로그인 역할은 존재했고, `rag_account_ops` 및 인증·계정운영·AD 프로비저닝 전용 객체는 대상에서 확인되지 않았다. |
 | DB01 기존 서비스 DB | 같은 날 별도 읽기 전용 조회. `departments`, `users`, `auth_audit_logs`, 필수 이메일, 대문자 역할·상태·인증 제공자, 고정 부서 배열 제약을 확인했다. 기본 부서 10개 코드·이름은 팀 개발 대상과 일치한다. |
 | WEB과 APP 후보 | 강한솔의 HR 가입 처리 PR과 v10 통합 PR의 고정 커밋을 비교했다. 한솔의 후보는 HR 승인 UI를 제공하며 v10 통합 후보는 현행 APP 권한에 맞춘 화면을 유지한다. 조직도 트리와 HR 조직 마스터는 별도 계약이 필요하다. [GitHub PR #137 — \[Feature\] 사내지식그룹웨어 화면·API 연동 및 HR 가입 처리](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/137) · [GitHub PR #172 — feat(web): v10 그룹웨어 UI와 기존 인증·적재 계약 통합](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/172) |
-| DC01 | 기존 Phase 2 증거에서 도메인 RootDSE 응답과 LDAPS 서버 인증서 미구성을 확인했다. APP01에서 LDAPS를 재시험했으며 서버 인증서를 받기 전 연결이 끊겼다. ADWS 포트 응답도 별도로 확인했다. 내부 ActiveDirectory PowerShell 명령과 객체의 조회는 승인된 관리자 세션에서 검증할 항목이다. [DC01 조사 및 OU 설계](security-group-mapping.md) · [Plane 업무 MLO01FINAL-115 — Phase 2 — DC01 LDAPS 읽기 전용 사전 진단](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-115/) |
+| DC01 | 2026-12-13 20:35~20:43 KST에 내부 관리자 세션으로 확인했다. 도메인 범위에서 기본 OU 1개와 보안 그룹 48개를 확인했고 업무톡 전용 OU와 `AD_GRP_*` 그룹은 0개였다. 9개 실부서는 신규 OU·그룹 설계 후보다. AD 관리 센터의 내부 ADWS 조회는 성공했다. 636·3269 LDAPS 연결은 실패했고 Local Computer·NTDS 개인 인증서 저장소는 모두 비어 있었다. [DC01 조사 및 OU 설계](security-group-mapping.md) · [Plane 업무 MLO01FINAL-115 — Phase 2 — DC01 LDAPS 읽기 전용 사전 진단](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-115/) |
 
 ## DB 적용과 후속 변경 경계
 
