@@ -127,6 +127,19 @@ for migration in infra/database/migrations/v2.1/*.sql; do
     name=${migration##*/}
     cp "$migration" "$plan/"
     apply
+    if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
+        PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db"
+        {
+            printf '%s\n' 'BEGIN;' "SET LOCAL upmutok.pipeline_guard_proposal = 'off';"
+            cat infra/database/tests/contracts/pipeline-intake-audit.sql
+            printf '%s\n' 'ROLLBACK;' 'BEGIN;'
+            cat infra/database/proposals/v2.4/pipeline-intake-audit.sql
+            printf '%s\n' "SET LOCAL upmutok.pipeline_guard_proposal = 'on';"
+            cat infra/database/tests/contracts/pipeline-intake-audit.sql
+            printf '%s\n' 'ROLLBACK;'
+        } | psql_fixture -d "$db"
+        echo 'PASS: pipeline audit and reconcile proposal preserves denied actions and mismatched reservations'
+    fi
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
 done
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
