@@ -203,22 +203,26 @@ class Runtime:
             variable.partition("=")[2] for variable in (variables or [])
             if variable.startswith("APP_IMAGE_DB_CONTRACT=")
         ]
+        features = [entry.partition("=")[2] for entry in (variables or [])
+                    if entry.startswith("APP_IMAGE_DB_FEATURES=")]
+        if len(features) > 1 or (features and declared != ["v2.4"]):
+            raise RuntimeError("Rollback image has invalid DB capability metadata")
         if declared:
             if len(declared) != 1 or declared[0] not in DB_CONTRACTS:
                 raise RuntimeError("Rollback image has an invalid DB contract")
-            return declared[0]
+            return declared[0], features[0] if features else ""
         history = read_rollback_contracts(self.app / "cd" / "rollback-contracts.json")
         if image_id not in history:
             raise RuntimeError("Rollback image DB contract could not be verified")
-        return history[image_id]
+        return history[image_id], ""
 
     def preflight(self, target, *, rollback=False):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
         flags = ["run", "--rm", "-T", "--no-deps", "--pull", "never"]
         if rollback:
-            contract = self.rollback_contract(target["image_id"])
-            flags.extend(("-e", f"APP_IMAGE_DB_CONTRACT={contract}"))
+            contract, features = self.rollback_contract(target["image_id"])
+            flags.extend(("-e", f"APP_IMAGE_DB_CONTRACT={contract}", "-e", f"APP_IMAGE_DB_FEATURES={features}"))
         self.compose(target, ["config", "--quiet"])
         probe = Path(__file__).with_name("verify_database.py").read_text()
         self.compose(target, flags + ["--entrypoint", "python", "rag-api", "-"], stdin=probe, timeout=90)

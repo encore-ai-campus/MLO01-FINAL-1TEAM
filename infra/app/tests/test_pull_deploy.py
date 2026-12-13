@@ -241,8 +241,18 @@ class DeploymentTest(unittest.TestCase):
             patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.4", "APP_IMAGE_DB_FEATURES=settings"]'),
             patch.object(cd, "read_rollback_contracts") as history,
         ):
-            self.assertEqual(runtime.rollback_contract(NEW["image_id"]), "v2.4")
+            self.assertEqual(runtime.rollback_contract(NEW["image_id"]), ("v2.4", "settings"))
             history.assert_not_called()
+
+    def test_rollback_probe_uses_v24_requirements_from_the_inspected_image(self):
+        runtime = cd.Runtime(self.path)
+        with (
+            patch.object(runtime, "image_id", return_value=NEW["image_id"]),
+            patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.4", "APP_IMAGE_DB_FEATURES=settings"]'),
+            patch.object(runtime, "compose") as compose,
+        ):
+            runtime.preflight(NEW, rollback=True)
+        self.assertIn("APP_IMAGE_DB_FEATURES=settings", compose.call_args_list[1].args[1])
 
     def test_concurrent_invocation_does_not_acquire_lock(self):
 
