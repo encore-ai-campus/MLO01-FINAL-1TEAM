@@ -11,6 +11,7 @@ param(
 
     [switch]$Apply,
     [switch]$VerifyOnly,
+    [switch]$DescriptionOnly,
     [guid]$ResumeRunId = [guid]::Empty,
 
     [string]$ReceiptDirectory = (Join-Path $env:LOCALAPPDATA 'UpmuTok\AD-Foundation')
@@ -20,6 +21,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($VerifyOnly -and ($Apply -or $ResumeRunId -ne [guid]::Empty)) {
     throw 'VerifyOnly cannot be combined with Apply or ResumeRunId.'
+}
+if ($DescriptionOnly -and $ResumeRunId -ne [guid]::Empty) {
+    throw 'DescriptionOnly cannot be combined with ACL recovery.'
 }
 
 $departmentNames = [ordered]@{
@@ -91,9 +95,9 @@ function Find-Target {
         throw "Name or path collision at $($Target.RelativePath)."
     }
     if ($Target.Kind -eq 'OU') {
-        $object = Get-ADOrganizationalUnit -Identity $matches[0].ObjectGUID -Server $Server -Properties ProtectedFromAccidentalDeletion
+        $object = Get-ADOrganizationalUnit -Identity $matches[0].ObjectGUID -Server $Server -Properties ProtectedFromAccidentalDeletion,Description
         if ($object.DistinguishedName -ine $Target.DN -or
-            (-not $object.ProtectedFromAccidentalDeletion -and $object.ObjectGUID -ne $PermittedUnprotectedOU)) {
+            (-not $DescriptionOnly -and -not $object.ProtectedFromAccidentalDeletion -and $object.ObjectGUID -ne $PermittedUnprotectedOU)) {
             throw "OU path or deletion protection differs at $($Target.RelativePath)."
         }
     } else {
@@ -109,6 +113,14 @@ function Find-Target {
     $object
 }
 
+function Get-OuDescriptionState {
+    param($Target, $DirectoryObject)
+    $descriptions = @($DirectoryObject.Description | Where-Object { $null -ne $_ -and $_ -cne '' })
+    if ($descriptions.Count -eq 0) { return 'Missing' }
+    if ($descriptions.Count -eq 1 -and $descriptions[0] -ceq $Target.Description) { return 'Matches' }
+    'Conflict'
+}
+
 function Get-Plan {
     param([switch]$AllowResume)
 
@@ -120,7 +132,12 @@ function Get-Plan {
         }
         $existing = Find-Target $target ($present[$target.Parent] -eq $true) $pendingGuid
         $present[$target.DN] = $null -ne $existing
-        [pscustomobject]@{ Target = $target; Existing = $existing }
+        $descriptionState = if ($null -ne $existing -and $target.Kind -eq 'OU') {
+            Get-OuDescriptionState $target $existing
+        } else {
+            'NotApplicable'
+        }
+        [pscustomobject]@{ Target = $target; Existing = $existing; DescriptionState = $descriptionState }
     }
 }
 
@@ -220,6 +237,7 @@ $createdCount = 0
 $plannedCount = 0
 $recoveredCount = 0
 $wouldRecover = 0
+$updatedDescriptions = 0
 
 try {
     Write-Receipt -Status 'Started'
@@ -232,19 +250,19 @@ try {
         throw 'The selected controller is not the expected writable target.'
     }
 
-    $root = New-Target OU UpmuTok $domainDN 'UpmuTok'
-    $users = New-Target OU Users $root.DN 'UpmuTok/Users'
-    $departmentGroups = New-Target OU DepartmentGroups $root.DN 'UpmuTok/DepartmentGroups'
+    $root = New-Target OU UpmuTok $domainDN 'UpmuTok' '업무톡 통합 사용자 및 권한 관리'
+    $users = New-Target OU Users $root.DN 'UpmuTok/Users' '업무톡 부서별 사용자 계정 관리'
+    $departmentGroups = New-Target OU DepartmentGroups $root.DN 'UpmuTok/DepartmentGroups' '부서별 보안 그룹 관리'
     $targets = @(
         $root
         $users
         foreach ($code in $departmentNames.Keys) {
-            New-Target OU $code $users.DN "UpmuTok/Users/$code"
+            New-Target OU $code $users.DN "UpmuTok/Users/$code" $departmentNames[$code]
         }
         $departmentGroups
-        New-Target OU RoleGroups $root.DN 'UpmuTok/RoleGroups'
-        New-Target OU ServiceAccounts $root.DN 'UpmuTok/ServiceAccounts'
-        New-Target OU Retired $root.DN 'UpmuTok/Retired'
+        New-Target OU RoleGroups $root.DN 'UpmuTok/RoleGroups' '업무톡 역할별 보안 그룹 관리'
+        New-Target OU ServiceAccounts $root.DN 'UpmuTok/ServiceAccounts' '업무톡 서비스 계정 관리'
+        New-Target OU Retired $root.DN 'UpmuTok/Retired' '퇴직자 및 비활성 사용자 계정 관리'
         foreach ($code in $departmentNames.Keys) {
             $name = "AD_GRP_$code"
             New-Target Group $name $departmentGroups.DN "UpmuTok/DepartmentGroups/$name" "$($departmentNames[$code]) — 업무톡 부서 관리용 보안 그룹"
@@ -267,6 +285,27 @@ try {
         }
     }
     $missing = @($plan | Where-Object { $null -eq $_.Existing })
+    $missingDescriptions = @($plan | Where-Object DescriptionState -eq 'Missing')
+    $descriptionConflicts = @($plan | Where-Object DescriptionState -eq 'Conflict')
+    foreach ($step in $descriptionConflicts) {
+        $observed = $step.Existing.Description -join ' | '
+        $detail = "Expected '$($step.Target.Description)', observed '$observed'."
+        Write-Receipt -Status 'DescriptionConflict' -Target $step.Target -ObjectGuid $step.Existing.ObjectGUID -Detail $detail
+        Write-Warning "Existing description differs at $($step.Target.RelativePath). $detail"
+    }
+    if ($DescriptionOnly -and $missing.Count -gt 0) {
+        throw 'DescriptionOnly requires all planned OUs and groups to exist.'
+    }
+    if (-not $DescriptionOnly -and $descriptionConflicts.Count -gt 0) {
+        throw 'Existing OU descriptions differ from the plan. Review the reported values before applying foundation changes.'
+    }
+    foreach ($step in $missingDescriptions) {
+        Write-Receipt -Status 'DescriptionMissing' -Target $step.Target -ObjectGuid $step.Existing.ObjectGUID -Detail $step.Target.Description
+        if ($mode -ne 'Apply') {
+            Write-Host "Would set the missing description on $($step.Target.RelativePath)"
+        }
+    }
+
     foreach ($step in $plan) {
         $currentTarget = $step.Target
         if ($null -ne $recovery -and $step.Target.DN -ieq $recovery.Target.DN) {
@@ -285,8 +324,8 @@ try {
     }
     $currentTarget = $null
 
-    if ($VerifyOnly -and $missing.Count -gt 0) {
-        throw "Verification found $($missing.Count) missing objects."
+    if ($VerifyOnly -and ($missing.Count -gt 0 -or $missingDescriptions.Count -gt 0 -or $descriptionConflicts.Count -gt 0)) {
+        throw "Verification found $($missing.Count) missing objects, $($missingDescriptions.Count) empty OU descriptions and $($descriptionConflicts.Count) conflicting OU descriptions."
     }
 
     if ($null -ne $resume -or ($mode -eq 'Apply' -and @($missing | Where-Object { $_.Target.Kind -eq 'OU' }).Count -gt 0)) {
@@ -313,6 +352,30 @@ try {
             $recoveredCount = 1
             Write-Host "Completed and verified deletion protection on $($currentTarget.RelativePath)"
         }
+        foreach ($step in $missingDescriptions) {
+            $currentTarget = $step.Target
+            if (-not $PSCmdlet.ShouldProcess($currentTarget.RelativePath, 'Add missing OU description')) {
+                throw "Apply stopped at $($currentTarget.RelativePath)."
+            }
+            $current = Find-Target $currentTarget $true
+            if ($null -eq $current -or $current.ObjectGUID -ne $step.Existing.ObjectGUID) {
+                throw "OU identity changed at $($currentTarget.RelativePath)."
+            }
+            $state = Get-OuDescriptionState $currentTarget $current
+            if ($state -eq 'Matches') { continue }
+            if ($state -ne 'Missing') {
+                throw "OU description changed after preflight at $($currentTarget.RelativePath)."
+            }
+            # Add preserves concurrent values. Readback alerts the operator if one was added.
+            Set-ADOrganizationalUnit -Identity $current.ObjectGUID -Server $Server -Add @{ description = $currentTarget.Description } -Confirm:$false
+            $verified = Find-Target $currentTarget $true
+            if ($null -eq $verified -or $verified.ObjectGUID -ne $current.ObjectGUID -or
+                (Get-OuDescriptionState $currentTarget $verified) -ne 'Matches') {
+                throw "Description readback differs at $($currentTarget.RelativePath)."
+            }
+            $updatedDescriptions++
+            Write-Receipt -Status 'DescriptionUpdated' -Target $currentTarget -ObjectGuid $verified.ObjectGUID -Detail $currentTarget.Description
+        }
         foreach ($step in $missing) {
             $currentTarget = $step.Target
             if (-not $PSCmdlet.ShouldProcess($currentTarget.RelativePath, "Create AD $($currentTarget.Kind)")) {
@@ -324,7 +387,7 @@ try {
             Write-Receipt -Status 'Creating' -Target $currentTarget
 
             if ($currentTarget.Kind -eq 'OU') {
-                $newObject = New-ADOrganizationalUnit -Name $currentTarget.Name -Path $currentTarget.Parent -Server $Server -ProtectedFromAccidentalDeletion $false -PassThru -Confirm:$false
+                $newObject = New-ADOrganizationalUnit -Name $currentTarget.Name -Path $currentTarget.Parent -Server $Server -Description $currentTarget.Description -ProtectedFromAccidentalDeletion $false -PassThru -Confirm:$false
             } else {
                 $newObject = New-ADGroup -Name $currentTarget.Name -SamAccountName $currentTarget.Name -Path $currentTarget.Parent -Server $Server -GroupScope Global -GroupCategory Security -Description $currentTarget.Description -PassThru -Confirm:$false
             }
@@ -335,7 +398,8 @@ try {
             }
 
             $verified = Find-Target $currentTarget $true
-            if ($null -eq $verified -or $verified.ObjectGUID -ne $newObject.ObjectGUID) {
+            if ($null -eq $verified -or $verified.ObjectGUID -ne $newObject.ObjectGUID -or
+                ($currentTarget.Kind -eq 'OU' -and (Get-OuDescriptionState $currentTarget $verified) -ne 'Matches')) {
                 throw "Post-create verification failed at $($currentTarget.RelativePath)."
             }
             if ($currentTarget.Kind -eq 'Group' -and (Get-ADObject -Server $Server -SearchBase $currentTarget.DN -SearchScope Base -LDAPFilter '(member=*)')) {
@@ -350,16 +414,23 @@ try {
         if (@($verification | Where-Object { $null -eq $_.Existing }).Count -gt 0) {
             throw 'Post-apply verification found missing directory objects.'
         }
-        Write-Receipt -Status 'RecheckNoChanges' -Detail "Verified $($verification.Count) objects."
+        if (@($verification | Where-Object DescriptionState -eq 'Missing').Count -gt 0 -or
+            @($verification | Where-Object DescriptionState -eq 'Conflict').Count -ne $descriptionConflicts.Count) {
+            throw 'Post-apply verification found changed OU description status.'
+        }
+        Write-Receipt -Status 'RecheckNoChanges' -Detail "Rechecked $($verification.Count) objects; existing description conflicts=$($descriptionConflicts.Count)."
     }
 
-    Write-Receipt -Status 'Completed' -Detail "Created=$createdCount; WouldCreate=$plannedCount; Recovered=$recoveredCount; WouldRecover=$wouldRecover; Total=$($targets.Count)."
+    Write-Receipt -Status 'Completed' -Detail "Created=$createdCount; WouldCreate=$plannedCount; Recovered=$recoveredCount; WouldRecover=$wouldRecover; UpdatedDescriptions=$updatedDescriptions; DescriptionConflicts=$($descriptionConflicts.Count); Total=$($targets.Count)."
     [pscustomobject]@{
         Mode = $mode
         Created = $createdCount
         WouldCreate = $plannedCount
         Recovered = $recoveredCount
         WouldRecover = $wouldRecover
+        UpdatedDescriptions = $updatedDescriptions
+        WouldUpdateDescriptions = if ($mode -ne 'Apply') { $missingDescriptions.Count } else { 0 }
+        DescriptionConflicts = $descriptionConflicts.Count
         Desired = $targets.Count
         Receipt = $receipt
     }

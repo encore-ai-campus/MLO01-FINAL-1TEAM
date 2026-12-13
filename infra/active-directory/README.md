@@ -24,6 +24,12 @@
 
 사용자 자동 생성 후보와 위임 범위는 [AD Worker 설계](account-worker.md)에 있다. Windows PowerShell 5.1에서 `tests/Test-DirectoryFoundationIdempotence.ps1`은 빈 인벤토리 계획 24개, 일치 인벤토리 재적용 시 쓰기 0개 및 기존 루트 보호 불일치 중단을 확인한다. 사용자 생성 모의 테스트는 실제 AD 사용자나 서비스 계정을 생성하지 않는다.
 
+## OU 설명 관리
+
+신규 OU는 부서 공식명 또는 지정된 관리 용도를 `Description`에 함께 저장한다. 전체 실행의 사전 점검은 기존 설명 충돌을 보고하고 쓰기를 중단한다. 기존 인벤토리에서 설명만 검토할 때는 `-DescriptionOnly`를 사용한다. 기본 실행은 읽기와 계획이며, `-Apply`를 추가하면 값이 없는 OU의 설명만 채운다. 기존 비공란 설명은 보존하고 예상값과 현재값을 보고한다. `-DescriptionOnly -VerifyOnly`는 비어 있거나 다른 설명이 남아 있으면 실패한다. 설명 모드에서는 객체 생성, ACL 복구 및 보호 변경을 수행할 수 없다.
+
+스크립트는 Windows PowerShell 5.1에서 한글을 읽을 수 있도록 UTF-8 BOM을 유지한다. 운영의 변경 전후는 [DC01 OU 설명 변경 전후 비교](description-audit.md)에 있다.
+
 ## 실행과 검증
 
 ActiveDirectory 모듈을 사용할 수 있는 승인된 DC01 관리자 PowerShell에서 실행한다. 두 매개변수에 운영 인벤토리의 DC01 FQDN과 AD 도메인 DNS 이름을 넣는다. 스크립트는 지정 DC의 정확한 FQDN과 쓰기 가능 여부, 도메인 일치를 검사하고 모든 읽기와 쓰기를 같은 DC에 고정한다.

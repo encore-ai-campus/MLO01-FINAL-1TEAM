@@ -1,6 +1,6 @@
 # AD 전용 Root CA 발급·복구 계획
 
-신규 AD 전용 CA와 WinRM HTTPS 실구성은 보류 중이다. 기존 WEB용 신뢰 체인과 운영 인증서는 기존 수명주기로 관리한다. AD 전용 CA 공개 인증서의 신뢰 대상은 승인된 관리 PC, 필요한 DC와 클라이언트, 해당 서비스와 모니터링으로 제한한다.
+지정된 관리 PC에 상속을 끈 전용 보관 폴더를 준비하고 기존 공개 CSR의 체크섬과 자체 서명을 검증했다. 암호의 분리 보관 경로는 아직 승인되지 않았다. 신규 AD 전용 CA 발급 및 WinRM HTTPS 실구성은 보류 중이다. 기존 WEB용 신뢰 체인과 운영 인증서는 기존 수명주기로 관리한다. AD 전용 CA 공개 인증서의 신뢰 대상은 승인된 관리 PC, 필요한 DC와 클라이언트, 해당 서비스와 모니터링으로 제한한다.
 
 | 단계 | 운영 기준 |
 | --- | --- |
@@ -12,3 +12,7 @@
 | 백업·복구 | 발급·폐기 직후 암호화된 키, 공개 인증서, OpenSSL 구성, 발급 DB, serial과 CRL 번호, 현재 CRL을 같은 시점으로 백업한다. 격리된 승인 환경에서 파일 무결성, 루트 지문, 기존 발급물 검증 및 다음 일련번호 충돌 여부를 검증한다. 예전 상태만 회복된 경우 최신 발급·폐기 대장과 비교한 후 서명을 재개한다. |
 
 발급 전 복구 보관 체계의 승인과 별도 시스템에서의 검증을 기록한다. CA 암호는 승인된 암호 입력 인터페이스에서만 다룬다. [Plane 업무 MLO01FINAL-145 — OfficeManLab AD 전용 Root CA 구축 — 키 보관·복구 및 공개 신뢰 배포](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-145/)
+
+## WinRM 접근 범위 검증
+
+기존 WinRM HTTP 리스너가 확인된 인벤토리를 기준으로 HTTPS와 기존 수신 경로를 함께 감사한다. HTTPS 리스너용 방화벽 규칙을 관리 PC로 제한한 뒤에도 다른 활성 규칙과 기존 5985 경로가 관리 PC 외에서 열려 있는지 별도로 검증한다. HTTPS 연결·원격 명령·파일 전송을 먼저 확인하고 기존 경로 의존성과 승인 범위를 대조한 후 나머지 수신 경로를 관리망 정책과 맞춘다. 발급 시 AD 전용으로 승인한 CRL 공개 경로를 배포하고 WinRM과 LDAPS의 검증 지점에서 접근 가능해야 한다. 기존 WEB CA와 발급·폐기 파일은 계속 별도 수명주기로 관리한다. [Microsoft WinRM HTTPS 설정](https://learn.microsoft.com/en-us/troubleshoot/windows-client/system-management-components/configure-winrm-for-https)

@@ -17,3 +17,9 @@
 Blackbox Exporter에 인증서 검증이 켜진 별도 TCP TLS 모듈을 두고, 승인된 DC FQDN과 636 포트를 대상으로 지정한다. GC 사용이 확인되면 3269에도 같은 검증을 적용한다. `tls_config.ca_file`은 읽기 전용으로 마운트한 AD 전용 공개 루트 파일을 참조한다. 기존 WEB 신뢰 설정은 기존 모듈에서 관리한다.
 
 `probe_success`는 TLS 검증 실패 감지에 사용한다. `probe_ssl_earliest_cert_expiry`는 TLS 검증이 성공한 경로에서 만료까지 남은 기간을 관찰한다. 운영 시작 전에 정상 연결과 실패 알림, 만료 임계값 및 알림 전달을 확인한다. 인증된 LDAP bind 결과는 별도의 승인된 읽기 전용 경로에서 기록한다. AD 전용 신뢰 체인이 준비되면 배포와 대상 활성화를 검토한다. [Prometheus Blackbox Exporter 설정](https://github.com/prometheus/blackbox_exporter/blob/master/CONFIGURATION.md)
+
+## 2026-12-13 APP01 적용 및 후속 조건
+
+기존 `systemd-resolved`에 AD 도메인 전용 라우팅과 기존 업링크의 기본 DNS 경로를 추가했다. 적용 후 호스트에서 DC A 레코드, AD LDAP SRV 레코드와 기존 공개 DNS 응답을 확인했다. 실행 중인 애플리케이션 컨테이너에서도 기본 주소 조회로 DC와 공개 도메인 해석이 성공했다. 호스트 DNS 두 드롭인만 추가하고 리졸버 설정을 다시 불러왔다. 애플리케이션 서비스와 컨테이너는 기존 상태로 유지됐다.
+
+AD 전용 루트 인증서가 발급되면 앱 클라이언트가 실제로 읽는 신뢰 경로에 공개 루트만 넣고, 이미 정상화된 DNS 경로에서 TLS와 인증된 bind를 검증한다. MON01에서는 모니터링 컨테이너와 DC FQDN 해석을 확인했다. TLS 점검 대상의 실제 활성화는 신뢰 체인과 TLS 636·3269의 서버 응답을 확보한 뒤에 한다. [systemd-resolved DNS 라우팅](https://www.freedesktop.org/software/systemd/man/259/systemd-resolved.service.html)
