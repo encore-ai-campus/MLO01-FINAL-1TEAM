@@ -212,6 +212,9 @@ SQL
         20261210_01_document_workflow_review.sql)
             check_acl_rejection 'GRANT UPDATE (reservation_requires_review) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION;' 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" followups
+            if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+                bash infra/database/tests/verify-v24-container-contracts.sh "$container" "$db"
+            fi
             ;;
     esac
 done
