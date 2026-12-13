@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager, suppress
 from difflib import diff_bytes, unified_diff
 import fcntl
 import hashlib
@@ -175,19 +176,49 @@ def schema_dump(container, database):
             if not line.startswith((b"\\restrict ", b"\\unrestrict "))]
 
 
-def offline_restore(container, database, backup, log, changes, history, sha):
+@contextmanager
+def measure(log, stage):
+    """Record durations locally. A logging error must never change recovery behavior."""
+    start = time.monotonic_ns()
+    result = "failed"
+    try:
+        yield
+        result = "ok"
+    finally:
+        elapsed = (time.monotonic_ns() - start) // 1_000_000
+        with suppress(OSError, ValueError):
+            log.write(f"DB_TIMING stage={stage} elapsed_ms={elapsed} result={result}\n".encode("ascii"))
+
+
+def wait_for_restore(scratch, log):
+    # Only the final PostgreSQL process accepts TCP. Probe more often during
+    # normal startup, then back off without extending the readiness deadline.
+    deadline = time.monotonic() + 90
+    delay = 0.25
+    while (remaining := deadline - time.monotonic()) > 0:
+        ready = subprocess.run(DOCKER + ["exec", scratch, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                               stdout=log, stderr=log, timeout=min(5, remaining))
+        if ready.returncode == 0:
+            return
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(2, delay + 0.25)
+    raise RuntimeError("Isolated restore container was not ready")
+
+
+def offline_restore(container, database, backup, log, changes, history, sha, *, prepare=b""):
     archive = backup / "before.dump"
-    with archive.open("wb") as stream:
-        pg_tool(container, "pg_dump", "-Fc", database, stdout=stream, stderr=log)
-    with archive.open("rb") as stream:
-        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-        os.fsync(stream.fileno())
-    (backup / "before.dump.sha256").write_text(f"{checksum}  before.dump\n", encoding="ascii")
-    with archive.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
-            raise RuntimeError("Backup checksum verification failed")
-        stream.seek(0)
-        pg_tool(container, "pg_restore", "--list", stdin=stream, stdout=log, stderr=log)
+    with measure(log, "backup"):
+        with archive.open("wb") as stream:
+            pg_tool(container, "pg_dump", "-Fc", database, stdout=stream, stderr=log)
+        with archive.open("rb") as stream:
+            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            os.fsync(stream.fileno())
+        (backup / "before.dump.sha256").write_text(f"{checksum}  before.dump\n", encoding="ascii")
+        with archive.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                raise RuntimeError("Backup checksum verification failed")
+            stream.seek(0)
+            pg_tool(container, "pg_restore", "--list", stdin=stream, stdout=log, stderr=log)
     role_sql = psql(container, database, """
         SELECT format('CREATE ROLE %I %s;', rolname, CASE WHEN rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END)
         FROM pg_roles WHERE oid >= 16384 AND rolname <> 'postgres' ORDER BY rolname;
@@ -197,36 +228,32 @@ def offline_restore(container, database, backup, log, changes, history, sha):
                   "--name", scratch, "-e", "POSTGRES_PASSWORD=" + uuid4().hex,
                   IMAGE, "-c", "shared_preload_libraries=timescaledb,pg_textsearch"], stderr=log)
     try:
-        # Wait for the final server. Its init phase listens on Unix sockets only.
-        for _ in range(45):
-            ready = subprocess.run(DOCKER + ["exec", scratch, "pg_isready", "-h", "127.0.0.1"],
-                                   stdout=log, stderr=log, timeout=5)
-            if ready.returncode == 0:
-                break
-            time.sleep(2)
-        else:
-            raise RuntimeError("Isolated restore container was not ready")
-        psql(scratch, "postgres", role_sql, stderr=log)
-        with archive.open("rb") as stream:
-            pg_tool(scratch, "pg_restore", "--create", "--exit-on-error", "-d", "postgres",
-                    stdin=stream, stdout=log, stderr=log)
-        source_schema = schema_dump(container, database)
-        restored_schema = schema_dump(scratch, database)
-        if source_schema != restored_schema:
-            log.writelines(diff_bytes(unified_diff, source_schema, restored_schema,
-                                      fromfile=b"source schema", tofile=b"restored schema"))
-            raise RuntimeError("Restored schema, ownership or database/object ACL differs")
-        psql(scratch, database, SESSION + VERIFY, stderr=log)
-        layout = psql(scratch, database, LAYOUT, stderr=log)
-        fingerprint = psql(scratch, database, SESSION + FINGERPRINT +
-                           f"SELECT pg_temp.fingerprint({sql_literal(layout)}::jsonb);", stderr=log)
-        psql(scratch, database, batch_sql(changes, history, layout, fingerprint, sha), stderr=log)
+        with measure(log, "restore_ready"):
+            wait_for_restore(scratch, log)
+        with measure(log, "restore_verify"):
+            psql(scratch, "postgres", role_sql, stderr=log)
+            with archive.open("rb") as stream:
+                pg_tool(scratch, "pg_restore", "--create", "--exit-on-error", "-d", "postgres",
+                        stdin=stream, stdout=log, stderr=log)
+            source_schema = schema_dump(container, database)
+            restored_schema = schema_dump(scratch, database)
+            if source_schema != restored_schema:
+                log.writelines(diff_bytes(unified_diff, source_schema, restored_schema,
+                                          fromfile=b"source schema", tofile=b"restored schema"))
+                raise RuntimeError("Restored schema, ownership or database/object ACL differs")
+            psql(scratch, database, SESSION + VERIFY, stderr=log)
+            layout = psql(scratch, database, LAYOUT, stderr=log)
+            fingerprint = psql(scratch, database, SESSION + FINGERPRINT +
+                               f"SELECT pg_temp.fingerprint({sql_literal(layout)}::jsonb);", stderr=log)
+        with measure(log, "rehearse_sql"):
+            psql(scratch, database, batch_sql(changes, history, layout, fingerprint, sha, prepare=prepare),
+                 stderr=log)
         return layout, fingerprint
     finally:
         run(DOCKER + ["rm", "-fv", scratch], stdout=log, stderr=log)
 
 
-def batch_sql(plan, history, layout, fingerprint, sha, identity=None):
+def batch_sql(plan, history, layout, fingerprint, sha, identity=None, *, prepare=b""):
     layout_arg = sql_literal(layout) + "::jsonb"
     expected_rows = sql_literal(fingerprint) + "::jsonb"
     expected_history = sql_literal(json.dumps(history)) + "::jsonb"
@@ -248,6 +275,10 @@ BEGIN
 END;
 $identity$;
 """
+    preparation = ""
+    if prepare:
+        payload = sql_literal(base64.b64encode(prepare).decode("ascii"))
+        preparation = f"DO $prepare$ BEGIN EXECUTE convert_from(decode({payload}, 'base64'), 'UTF8'); END; $prepare$;"
     return SESSION + f"""
 BEGIN;
 {identity_guard}
@@ -297,6 +328,7 @@ BEGIN
     END IF;
 END;
 $history$;
+{preparation}
 CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS bigint[]
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $migration$
 DECLARE
@@ -355,18 +387,14 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
         if not changes:
             print("No pending migrations")
             return
+        prepare = b""
         if reviewed_release is not None:
-            from release_policy import ReviewedTeamdevV23Increment
-
-            if isinstance(reviewed_release, ReviewedTeamdevV23Increment):
-                if tuple(changes) != ("20261203_01",) or tuple(history) != ("20261202_01",):
-                    raise ValueError("Release held: v2.3 requires the reviewed v2.2 history and one increment")
-            elif tuple(changes) != ("20261202_01",):
-                raise ValueError("Release held: reviewed execution accepts only the v2.2 increment")
             if service_checks is None or identity is None:
                 raise ValueError("Release held: enrolled target and reviewed service checks are required")
+            reviewed_release.verify_history(history)
             reviewed_release.verify_plan(database, sha, changes)
             reviewed_release.check_approval()
+            prepare = reviewed_release.prepare
         elif service_checks is not None:
             from release_policy import verify_release
             verify_release(changes)
@@ -398,7 +426,11 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
             """, stderr=log)
             def check(mode):
                 if service_checks is not None:
-                    run([str(service_checks), mode, database, sha], stdout=log, stderr=log)
+                    with measure(log, "service_" + mode):
+                        if callable(service_checks):
+                            service_checks(mode)
+                        else:
+                            run([str(service_checks), mode, database, sha], stdout=log, stderr=log)
 
             check("preflight")
             try:
@@ -406,11 +438,13 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
                 if reviewed_release is not None:
                     psql(container, database, (HERE / "v23-cutover-readiness.sql").read_text(encoding="utf-8"),
                          stderr=log)
-                layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha)
+                batch_options = {"prepare": prepare} if prepare else {}
+                layout, fingerprint = offline_restore(container, database, backup, log, changes, history, sha,
+                                                      **batch_options)
                 if reviewed_release is not None:
                     reviewed_release.reserve()
                 apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha,
-                            backup, marker, log, check, identity)
+                            backup, marker, log, check, identity, **batch_options)
             except Exception:
                 if not marker.exists():
                     check("resume")
@@ -418,7 +452,8 @@ def apply(container, database, state, plan, sha, *, service_checks=None, identit
         print(f"Applied and verified {len(changes)} migration(s)")
 
 
-def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log, check, identity):
+def apply_batch(container, database, state, plan, changes, history, layout, fingerprint, sha, backup, marker, log,
+                check, identity, *, prepare=b""):
     # A disconnect during COMMIT can be ambiguous. Leave a durable marker
     # until fresh DB and service checks verify the release.
     with marker.open("x") as handle:
@@ -428,13 +463,16 @@ def apply_batch(container, database, state, plan, changes, history, layout, fing
     state_fd = os.open(state, os.O_DIRECTORY)
     try:
         os.fsync(state_fd)
-        psql(container, database, batch_sql(changes, history, layout, fingerprint, sha, identity), stderr=log)
-        if identity is not None:
-            verify_identity(container, database, identity)
-        applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +
-                                   VERIFY + HISTORY + "COMMIT;\n", stderr=log))
-        if pending(plan, applied):
-            raise RuntimeError("Post-commit migration history is incomplete")
+        with measure(log, "apply_sql"):
+            psql(container, database, batch_sql(changes, history, layout, fingerprint, sha, identity, prepare=prepare),
+                 stderr=log)
+        with measure(log, "post_commit"):
+            if identity is not None:
+                verify_identity(container, database, identity)
+            applied = json.loads(psql(container, database, SESSION + "BEGIN READ ONLY;\n" +
+                                       VERIFY + HISTORY + "COMMIT;\n", stderr=log))
+            if pending(plan, applied):
+                raise RuntimeError("Post-commit migration history is incomplete")
         check("verify")
         check("resume")
         marker.unlink()

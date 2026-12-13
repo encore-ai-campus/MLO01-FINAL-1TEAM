@@ -236,6 +236,29 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse(journal.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW))
             self.assertEqual(journal.state(release, "DB01"), "DEPLOYED")
 
+    def test_committed_db_release_still_deploying_uses_independent_recovery(self):
+        release = self.manifest(database(), risk="high")
+        proof = self.db_recovery_proof(release, [("20261202_01", "2" * 64)])
+        approval = self.db_resolution(release, proof)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.db"
+            journal = Journal(path)
+            journal.add_manifest(release)
+            journal.add_authorization(self.authorization(release, "DB01", mode="independent"))
+            self.assertTrue(journal.start(release, "DB01", {}, observed_at=NOW, now=NOW))
+
+            reopened = Journal(path)
+            self.assertEqual(reopened.state(release, "DB01"), "DEPLOYING")
+            self.assertFalse(reopened.start(release, "DB01", {}, observed_at=NOW, now=NOW))
+            with self.assertRaisesRegex(InvalidRelease, "cannot transition"):
+                reopened.finish(release, self.receipt(release, "DB01"))
+            with self.assertRaisesRegex(InvalidRelease, "not awaiting recovery"):
+                reopened.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW)
+
+            reopened.finish(release, self.receipt(release, "DB01", status="RECOVERY_REQUIRED"))
+            self.assertTrue(reopened.reconcile_db(release, proof, approval, identity=DB_IDENTITY, now=NOW))
+            self.assertEqual(reopened.state(release, "DB01"), "DEPLOYED")
+
     def test_revoked_db_release_resumes_through_exact_pending_replacement(self):
         original = self.manifest(database(), risk="high")
         replacement = self.manifest(database(), sequence=2, previous=original.digest, risk="high")
