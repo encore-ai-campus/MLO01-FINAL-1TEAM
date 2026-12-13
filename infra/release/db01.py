@@ -6,14 +6,13 @@ from pathlib import Path
 import re
 
 from .contract import InvalidRelease, Migrations, read_manifest, read_receipt
-from .publish_teamdev_v22 import encode, require_migration_checks
+from .publish_teamdev_v22 import MIGRATION_CD_JOB, encode, require_migration_checks
 from migrate_v21 import MAX_SQL_BYTES, MIGRATIONS, git_plan, pending, run
 
 
 SERVICE = "DB01"
 DATABASE = "rag_v21_teamdev"
 RELEASES = "infra/database/releases"
-CD_JOB = "Verify development migration release"
 
 
 def db_target(manifest):
@@ -35,7 +34,7 @@ def deployed_predecessor(manifest_bytes, receipt_bytes, verifier):
 
 
 def require_checks(sha):
-    require_migration_checks(sha, cd_job=CD_JOB)
+    require_migration_checks(sha, cd_job=MIGRATION_CD_JOB)
 
 
 def entries(plan):

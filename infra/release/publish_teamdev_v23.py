@@ -8,8 +8,8 @@ from pathlib import Path
 from .contract import GitHubAttestations, InvalidRelease
 from .publish_db_receipt import download_document
 from .publish_teamdev_v22 import (
-    require_current_dev, require_migration_checks, require_release_run, require_review,
-    reviewer_policy, wait_for_migration_checks,
+    require_current_dev, require_release_run, require_review, reviewer_policy,
+    wait_for_migration_checks, write_release_document,
 )
 from .v23_documents import authorize, manifest_bytes
 from release_policy import ReviewedTeamdevV23Increment
@@ -36,8 +36,7 @@ def main():
     if args.mode == "manifest":
         wait_for_migration_checks(sha)
         verifier.verify(evidence, "db-revalidation", source_sha=sha)
-        require_current_dev(sha)
-        args.output.write_bytes(raw)
+        write_release_document(sha, args.output, raw)
         return
     if args.mode == "preflight":
         reviewer_policy()
@@ -48,9 +47,7 @@ def main():
         return
     require_review(run)
     manifest = ReviewedTeamdevV23Increment(raw, evidence, None, {}, None).manifest
-    require_migration_checks(sha)
-    require_current_dev(sha)
-    args.output.write_bytes(authorize(manifest, datetime.now(timezone.utc)))
+    write_release_document(sha, args.output, authorize(manifest, datetime.now(timezone.utc)))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
+from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -28,19 +29,154 @@ class MigrationCheckTests(TestCase):
         job = dict(common, name=name, run_id=run_id)
         return {"total_count": 1, "workflow_runs": [run]}, {"total_count": 1, "jobs": [job]}
 
+    def successful_attempts(self):
+        return [self.ci, self.ci_jobs, self.cd, self.cd_jobs, self.dev,
+                self.ci["workflow_runs"][0], self.cd["workflow_runs"][0]]
+
+    def test_late_rerun_blocks_document_on_both_workflows(self):
+        for workflow in ("ci", "cd"):
+            for state, result in (("completed", "failure"), ("in_progress", None)):
+                with self.subTest(workflow=workflow, state=state), TemporaryDirectory() as directory:
+                    replies = self.successful_attempts()
+                    index = 5 if workflow == "ci" else 6
+                    replies[index] = dict(replies[index], run_attempt=3, status=state, conclusion=result)
+                    self.api.side_effect = replies
+                    output = Path(directory) / "release.json"
+                    with self.assertRaisesRegex(InvalidRelease, "attempt 3"):
+                        publisher.write_release_document(self.sha, output, b"{}")
+                    self.assertFalse(output.exists())
+
+    def test_late_successful_rerun_must_pass_its_own_required_job(self):
+        for conclusion in ("success", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                replies = self.successful_attempts()
+                latest = dict(replies[6], run_attempt=3)
+                jobs = {"total_count": 1, "jobs": [
+                    dict(self.cd_jobs["jobs"][0], run_attempt=3, conclusion=conclusion),
+                ]}
+                self.api.reset_mock()
+                self.api.side_effect = [
+                    *replies[:6], latest, self.ci, self.ci_jobs, jobs, self.dev, replies[5], latest,
+                ]
+                with TemporaryDirectory() as directory:
+                    output = Path(directory) / "release.json"
+                    if conclusion == "success":
+                        publisher.write_release_document(self.sha, output, b"{}")
+                        self.assertEqual(output.read_bytes(), b"{}")
+                    else:
+                        with self.assertRaisesRegex(InvalidRelease, "attempt 3.*skipped"):
+                            publisher.write_release_document(self.sha, output, b"{}")
+                        self.assertFalse(output.exists())
+                paths = [call.args[0] for call in self.api.call_args_list]
+                self.assertIn("actions/runs/102/attempts/3/jobs?per_page=100", paths)
+                self.assertEqual(paths.count("actions/runs/102/attempts/2/jobs?per_page=100"), 1)
+
+    def test_manifest_publishers_recheck_after_attestation_verification(self):
+        from . import publish_teamdev_v23 as successor
+
+        for module, extra in ((publisher, []), (successor, ["19"])):
+            with self.subTest(module=module), TemporaryDirectory() as directory:
+                evidence = Path(directory) / "evidence.json"
+                evidence.write_bytes(b"{}")
+                output = Path(directory) / "manifest.json"
+                replies = self.successful_attempts()
+                rerun = {**replies[5], "run_attempt": 3, "conclusion": "failure"}
+                with (
+                    patch.dict("os.environ", {"GITHUB_SHA": self.sha, "GITHUB_RUN_ID": "42"}),
+                    patch("sys.argv", ["publish", "manifest", str(evidence), str(output), *extra]),
+                    patch.object(module, "require_release_run", return_value={
+                        "path": ".github/workflows/release.yml", "event": "workflow_dispatch",
+                    }),
+                    patch.object(successor, "download_document"),
+                    patch.object(successor, "manifest_bytes", return_value=b"{}"),
+                    patch.object(publisher.GitHubAttestations, "verify") as verify,
+                ):
+                    self.api.side_effect = [self.dev, *replies, *replies[:5], rerun]
+                    with self.assertRaisesRegex(InvalidRelease, "attempt 3.*failure"):
+                        module.main()
+                    verify.assert_called_once_with(b"{}", "db-revalidation", source_sha=self.sha)
+                self.assertFalse(output.exists())
+
+    def test_writer_rejects_dev_moving_after_the_jobs_succeed(self):
+        replies = self.successful_attempts()
+        replies[4] = dict(self.dev, commit={"sha": "b" * 40})
+        self.api.side_effect = replies
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "release.json"
+            with self.assertRaisesRegex(InvalidRelease, "current protected dev"):
+                publisher.write_release_document(self.sha, output, b"{}")
+            self.assertFalse(output.exists())
+
+    def test_post_upload_guard_selects_the_cd_gate_for_the_workflow(self):
+        for args, cd_job in (([], publisher.REVALIDATION_JOB), (["--migration-push"], publisher.MIGRATION_CD_JOB)):
+            with (
+                self.subTest(cd_job=cd_job),
+                patch.dict("os.environ", {"GITHUB_SHA": self.sha}),
+                patch("sys.argv", ["publish", "check-publication", *args]),
+                patch.object(publisher, "require_migration_checks",
+                             side_effect=InvalidRelease("latest attempt failed")) as check,
+            ):
+                with self.assertRaisesRegex(InvalidRelease, "latest attempt failed"):
+                    publisher.main()
+                check.assert_called_once_with(self.sha, cd_job=cd_job)
+
+    def test_checks_reject_late_api_success_at_deadline_or_919_seconds(self):
+        for arrival in (899, 900, 919):
+            with self.subTest(arrival=arrival):
+                self.clock.monotonic.return_value = 0
+                replies = iter(self.successful_attempts())
+
+                def request(path, *, timeout):
+                    response = next(replies)
+                    if path == "actions/runs/101":
+                        self.clock.monotonic.return_value = 898
+                    elif path == "actions/runs/102":
+                        self.assertEqual(timeout, 2)
+                        self.clock.monotonic.return_value = arrival
+                    return response
+
+                self.api.side_effect = request
+                if arrival < 900:
+                    publisher.wait_for_migration_checks(self.sha)
+                else:
+                    with self.assertRaisesRegex(InvalidRelease, "timed out"):
+                        publisher.wait_for_migration_checks(self.sha)
+
+    def test_api_timeout_uses_remaining_budget_and_does_not_retry(self):
+        self.clock.monotonic.return_value = 896
+
+        def request(path, *, timeout):
+            self.assertEqual(timeout, 4)
+            raise TimeoutExpired(path, timeout)
+
+        self.api.side_effect = request
+        with self.assertRaisesRegex(InvalidRelease, "timed out querying"):
+            publisher.require_migration_checks(self.sha, deadline=900)
+        self.api.assert_called_once()
+        self.clock.sleep.assert_not_called()
+
+    def test_wait_checks_deadline_after_a_successful_check(self):
+        def verify(sha, *, deadline):
+            self.assertEqual(deadline, 900)
+            self.clock.monotonic.return_value = 900
+
+        with patch.object(publisher, "require_migration_checks", side_effect=verify):
+            with self.assertRaisesRegex(InvalidRelease, "timed out"):
+                publisher.wait_for_migration_checks(self.sha)
+
     def test_transient_absence_and_active_jobs_then_exact_attempt_success(self):
         active = dict(self.cd["workflow_runs"][0], status="in_progress", conclusion=None)
         self.api.side_effect = [
             {"total_count": 0, "workflow_runs": []}, self.cd, self.cd_jobs, self.dev,
             self.ci, self.ci_jobs, {"total_count": 1, "workflow_runs": [active]},
             {"total_count": 0, "jobs": []}, self.dev,
-            self.ci, self.ci_jobs, self.cd, self.cd_jobs,
+            *self.successful_attempts(),
         ]
         publisher.wait_for_migration_checks(self.sha)
         self.assertEqual(self.clock.sleep.call_count, 2)
         self.assertIn("push not visible", self.log.call_args_list[0].args[0])
         self.assertIn("run 102 attempt 2", self.log.call_args_list[1].args[0])
-        self.assertEqual(self.api.call_args.args[0], "actions/runs/102/attempts/2/jobs?per_page=100")
+        self.assertEqual(self.api.call_args.args[0], "actions/runs/102")
         for call in self.api.call_args_list:
             if call.args[0].startswith("actions/workflows/"):
                 self.assertIn(f"branch=dev&event=push&head_sha={self.sha}&", call.args[0])
@@ -103,12 +239,26 @@ class MigrationCheckTests(TestCase):
         self.ci_jobs["jobs"][0].update(status="queued", conclusion=None)
         for limit, replies in ((60, [{"total_count": 0, "workflow_runs": []}]), (900, [self.ci, self.ci_jobs])):
             with self.subTest(limit=limit):
-                self.api.side_effect = [*replies, self.cd, self.cd_jobs]
-                self.clock.monotonic.side_effect = [0, limit - 2, limit]
-                with self.assertRaisesRegex(InvalidRelease, f"timed out.*after {limit}s"):
+                self.clock.monotonic.return_value = 0
+                responses = iter([*replies, self.cd, self.cd_jobs])
+
+                def request(path, *, timeout):
+                    response = next(responses)
+                    if path.startswith("actions/runs/102/attempts/"):
+                        self.clock.monotonic.return_value = limit - 2
+                    return response
+
+                def sleep(seconds):
+                    self.clock.monotonic.return_value += seconds
+
+                self.api.side_effect = request
+                self.clock.sleep.side_effect = sleep
+                with self.assertRaisesRegex(InvalidRelease, "timed out"):
                     publisher.wait_for_migration_checks(self.sha)
                 self.clock.sleep.assert_called_once_with(2)
                 self.clock.sleep.reset_mock()
+                self.clock.sleep.side_effect = None
+                self.assertEqual(self.clock.monotonic.return_value, limit)
 
     def test_preflight_signature_failures_are_terminal_for_both_publishers(self):
         from . import publish_teamdev_v23 as successor
@@ -203,8 +353,8 @@ class PublisherTests(TestCase):
                     publisher.main()
                 self.assertFalse(output.exists())
                 publisher.main()
-                self.assertEqual(current_dev.call_count, 3)
-                checks.assert_called_once_with(self.sha)
+                self.assertEqual(current_dev.call_count, 2)
+                checks.assert_called_once_with(self.sha, cd_job=publisher.REVALIDATION_JOB)
             self.assertIn(b'"decision":"deploy"', output.read_bytes())
 
     def test_verify_exact_v22_manifest_and_independent_signed_approval(self):
