@@ -45,6 +45,8 @@ async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from rag_shared.db_contract_v24 import verify_pipeline_release
+
     logs.setup("rag_pipeline")
     if os.environ.get("ACTIVE_PACKS"):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
@@ -61,6 +63,7 @@ async def lifespan(app: FastAPI):
     )
     refreshers: list[asyncio.Task] = []
     try:
+        await verify_pipeline_release(pool)
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
         async with pool.acquire() as conn:
             snap = await load_pipe_snapshot(conn)
