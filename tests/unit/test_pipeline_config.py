@@ -1,6 +1,7 @@
 """파이프라인 설정(rag_pipeline.config.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
 워커 수 0 이면 워커 없이 바로 끝나고, 슬롯 0 이면 임베딩 슬롯을 끝없이 기다리며, 시간 제한 0 · 음수 · nan · inf 는 묶음 시간 상한이 아님."""
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
@@ -107,7 +108,7 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env):
         assert checked is pool
         events.append("verify")
 
-    async def loop(self, dsn, stop):  # 워커는 각 Worker 의 처리 루프가 첫 DB 사용
+    async def loop(self, dsn, stop):  # 워커는 Worker 처리 루프(와 그 앞 배경 작업)가 DB 를 씀
         await self.pool.fetchrow("SELECT 1")
 
     async def start():
@@ -117,11 +118,11 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env):
     pool = Pool()
     env.setattr(db_contract_v24, "verify_pipeline_release", verify)
     env.setattr(worker.asyncpg, "create_pool", create_pool)
-    env.setattr(worker.boto3, "client", lambda *args, **kwargs: object())
+    env.setattr(worker.boto3, "client", lambda *args, **kwargs: Mock())
     env.setattr(worker.Worker, "loop", loop)
-    env.setenv("WORKER_CONCURRENCY", "1")
     for run in (start, worker.main):
         events = []
         with pytest.raises(Stop):
             asyncio.run(run())
-        assert events[:2] == ["pool", "verify"] and len(events) == 3, (run.__name__, events)
+        # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
+        assert events[:2] == ["pool", "verify"] and events.count("verify") == 1 and len(events) > 2, (run.__name__, events)
