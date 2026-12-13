@@ -74,6 +74,25 @@ def test_protection_and_ip_limit_response(app):
     assert result.json()["error"]["retry_after"] == 19
 
 
+def test_authenticated_cookie_passes_through_auth_resolver_and_fails_closed(app, monkeypatch):
+    login = request(app, "POST", "/api/v1/auth/login", json=PAYLOAD, headers={"Origin": ORIGIN})
+    assert login.status_code == 200
+    headers = {"Cookie": f"{COOKIE}={TOKEN}"}
+
+    ui = request(app, "GET", "/api/v1/ui/context", headers=headers)
+    assert ui.status_code == 200
+    assert ui.json()["authenticated"] is True
+
+    async def broken_session(token):
+        raise RuntimeError("synthetic session store failure")
+
+    monkeypatch.setattr(app.state.login_service, "session", broken_session)
+    failed = request(app, "GET", "/api/v1/ui/context", headers=headers)
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert "synthetic" not in failed.text
+
+
 def test_application_status_does_not_issue_session(app):
     result = request(app, "POST", "/api/v1/auth/applications/status", json=PAYLOAD, headers={"Origin": ORIGIN})
     assert result.status_code == 200
@@ -184,3 +203,49 @@ def test_account_operations_cannot_use_login_role(app, monkeypatch):
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_auth@localhost/auth")
     with pytest.raises(RuntimeError, match="dedicated login"):
         create_app()
+
+
+def test_auth_timing_env_constants_and_validation(app, monkeypatch):
+    from datetime import timedelta
+
+    from rag_api.auth.login import (
+        DEFAULT_IP_LIMIT,
+        DEFAULT_IP_WINDOW_S,
+        DEFAULT_LOCK_MAX_FAILURES,
+        DEFAULT_LOCK_WINDOW_S,
+        DEFAULT_SESSION_IDLE_S,
+        IDLE,
+        IP_LIMIT,
+        IP_WINDOW,
+        LOCK_MAX_FAILURES,
+        LoginService,
+        WINDOW,
+    )
+
+    assert (DEFAULT_LOCK_WINDOW_S, DEFAULT_LOCK_MAX_FAILURES, DEFAULT_SESSION_IDLE_S, DEFAULT_IP_WINDOW_S, DEFAULT_IP_LIMIT) == (
+        900, 5, 3600, 60, 60
+    )
+    assert (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT) == (
+        timedelta(seconds=900), 5, timedelta(seconds=3600), timedelta(seconds=60), 60
+    )
+    default_svc = LoginService(None, b"k" * 32)
+    assert (default_svc.lock_window, default_svc.lock_max_failures, default_svc.session_idle,
+            default_svc.ip_window, default_svc.ip_limit) == (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT)
+
+    monkeypatch.setenv("AUTH_LOCK_WINDOW_S", "300")
+    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "7")
+    monkeypatch.setenv("AUTH_SESSION_IDLE_S", "1800")
+    monkeypatch.setenv("AUTH_IP_WINDOW_S", "30")
+    monkeypatch.setenv("AUTH_IP_LIMIT", "25")
+    configured = create_app()
+    assert configured.state.login_lock_window == timedelta(seconds=300)
+    assert configured.state.login_lock_max_failures == 7
+    assert configured.state.login_session_idle == timedelta(seconds=1800)
+    assert configured.state.login_ip_window == timedelta(seconds=30)
+    assert configured.state.login_ip_limit == 25
+
+    for env_name in ("AUTH_LOCK_WINDOW_S", "AUTH_LOCK_MAX_FAILURES", "AUTH_SESSION_IDLE_S", "AUTH_IP_WINDOW_S", "AUTH_IP_LIMIT"):
+        monkeypatch.setenv(env_name, "0")
+        with pytest.raises(RuntimeError, match=env_name):
+            create_app()
+        monkeypatch.setenv(env_name, "60")

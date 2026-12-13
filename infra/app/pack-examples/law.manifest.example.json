@@ -1,0 +1,10 @@
+{
+  "pack_id": "example-law",
+  "kind": "law",
+  "version": "2026-Q4",
+  "target_schema": "v2.3",
+  "files": {
+    "rag_ready_v2/law_reference_v2_1.jsonl": "<sha256>",
+    "rag_ready_v2/law_chunk_v2_1.jsonl": "<sha256>"
+  }
+}

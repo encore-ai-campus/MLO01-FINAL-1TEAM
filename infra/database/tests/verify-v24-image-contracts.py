@@ -22,12 +22,16 @@ class FixtureConnection:
 
 async def main():
     container, database = sys.argv[1:3]
+    require_followups = sys.argv[3:] == ["followups"]
     for role, followups in (
         ("rag_app", ("review-tasks", "restore-results", "settings", "document-review")),
         ("rag_pipeline", ("settings", "document-review")),
     ):
         conn = FixtureConnection(container, database, role)
         await verify_v24(conn, role)
+        if require_followups:
+            await verify_v24(conn, role, ",".join(followups))
+            continue
         for feature in followups:
             try:
                 await verify_v24(conn, role, feature)
@@ -41,7 +45,10 @@ async def main():
             assert "capabilities" in str(exc)
         else:
             raise AssertionError("Unrecognized image capability was accepted")
-    print("PASS: APP and PIPE base v2.4 access; absent follow-up capabilities are rejected")
+    if require_followups:
+        print("PASS: APP and PIPE v2.4 follow-up capabilities under their service roles")
+    else:
+        print("PASS: APP and PIPE base v2.4 access; absent follow-up capabilities are rejected")
 
 
 if __name__ == "__main__":

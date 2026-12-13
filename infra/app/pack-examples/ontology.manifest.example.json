@@ -1,0 +1,9 @@
+{
+  "pack_id": "example-ontology",
+  "kind": "ontology",
+  "version": "2026-Q4",
+  "target_schema": "v2.3",
+  "files": {
+    "rag_ready_v2/ontology_concepts_v2.yaml": "<sha256>"
+  }
+}

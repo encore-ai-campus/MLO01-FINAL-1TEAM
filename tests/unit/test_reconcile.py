@@ -38,3 +38,111 @@ def test_current_version_back_to_an_older_registered_one_is_added():
     assert diff_sources([O("a.md", "v1")], rows) == ([O("a.md", "v1")], [])
     assert diff_sources([O("a.md", "v2")], rows) == ([], [])
     assert diff_sources([O("a.md", "v2")], [*rows, R("a.md", "v1")]) == ([O("a.md", "v2")], [])  # 다시 맞춘 뒤 또 바뀜
+
+
+def test_reservation_watch_runs_on_five_minute_ticks(monkeypatch):
+    import asyncio
+
+    import pytest
+    from rag_pipeline import reconcile
+
+    observed = []
+
+    async def tick(seconds):
+        observed.append(seconds)
+        if len(observed) == 3:
+            raise asyncio.CancelledError
+
+    async def cycle(pool, s3, bucket):
+        observed.append((pool, s3, bucket))
+
+    monkeypatch.setattr(reconcile.asyncio, "sleep", tick)
+    monkeypatch.setattr(reconcile, "reconcile_reservations", cycle)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(reconcile.watch_reservations("pool", "s3", "bucket"))
+    assert observed == [300, ("pool", "s3", "bucket"), 300]
+
+
+def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
+    """P2-1: E′ 내리기 대조가 오래 걸려도 독립 task 로 돌아 예약 대조 주기를 막지 않는다."""
+    import asyncio
+
+    from rag_pipeline import chunk_history, reconcile
+
+    monkeypatch.setattr(reconcile, "RECONCILE_PERIOD_S", 0.01)
+    monkeypatch.setattr(chunk_history, "RECONCILE_PERIOD_S", 0.01)
+
+    async def run():
+        demote_started = asyncio.Event()
+        demote_finished = asyncio.Event()
+        release_demote = asyncio.Event()
+        three_reservation_ticks = asyncio.Event()
+        reservation_runs = 0
+
+        async def slow_demote(pool):
+            demote_started.set()
+            await release_demote.wait()
+            demote_finished.set()
+            return 1
+
+        async def fast_reservations(pool, s3, bucket):
+            nonlocal reservation_runs
+            reservation_runs += 1
+            if reservation_runs >= 3:
+                three_reservation_ticks.set()
+
+        monkeypatch.setattr(chunk_history, "reconcile_noncurrent_chunks", slow_demote)
+        monkeypatch.setattr(reconcile, "reconcile_reservations", fast_reservations)
+
+        demote_task = asyncio.create_task(chunk_history.watch_noncurrent_chunks("pool"))
+        reserve_task = asyncio.create_task(reconcile.watch_reservations("pool", "s3", "bucket"))
+        try:
+            await asyncio.wait_for(demote_started.wait(), 2.0)
+            await asyncio.wait_for(three_reservation_ticks.wait(), 2.0)
+            # 예약 대조가 3주기를 마칠 때까지 E′ 는 첫 주기에 머물러 있어도 서로 막지 않는다.
+            assert reservation_runs >= 3
+            assert not demote_finished.is_set()
+            release_demote.set()
+            await asyncio.wait_for(demote_finished.wait(), 2.0)
+        finally:
+            demote_task.cancel()
+            reserve_task.cancel()
+            await asyncio.gather(demote_task, reserve_task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_reconcile_one_propagates_requires_review(monkeypatch):
+    """예약 대조 복구가 reservation_requires_review 값을 Job 및 감사 detail로 그대로 전달한다."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from rag_pipeline import reconcile
+
+    captured = []
+
+    class FakeIntake:
+        async def finalize_intake(self, job, source_type, detail, reason, *, via, expected):
+            captured.append((job, source_type, detail, via))
+
+    monkeypatch.setattr(reconcile, "_find_raw", lambda s3, bucket, key, row, deadline: "v-rec-1")
+
+    for expected_flag in (True, False):
+        row = {
+            "job_id": "00000000-0000-4000-8000-000000000101",
+            "doc_lineage_key": "IT-ENG-777",
+            "trace_id": "trace-rec-1",
+            "reservation_intake_id": "00000000-0000-4000-8000-000000000202",
+            "reservation_uploaded_by": "00000000-0000-4000-8000-000000000303",
+            "reservation_source_type": "ojt_guide",
+            "reservation_warnings": [],
+            "reservation_requires_review": expected_flag,
+            "reservation_sha256": "a" * 64,
+            "reservation_bytes": 12,
+            "reservation_put_started_at": SimpleNamespace(),
+        }
+        asyncio.run(reconcile._reconcile_one(FakeIntake(), object(), "raw", row, "reconcile-cycle-1"))
+
+    assert [j.requires_review for j, _, _, _ in captured] == [True, False]
+    assert [d["requires_review"] for _, _, d, _ in captured] == [True, False]
+    assert all(via == "reconcile" for _, _, _, via in captured)

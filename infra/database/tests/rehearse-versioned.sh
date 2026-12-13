@@ -163,6 +163,11 @@ SQL
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
+        20261209_03_settings.sql)
+            if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
+            ;;
     esac
     apply
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
@@ -203,6 +208,10 @@ SQL
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
+            ;;
+        20261210_01_document_workflow_review.sql)
+            check_acl_rejection 'GRANT UPDATE (reservation_requires_review) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION;' 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" followups
             ;;
     esac
 done
