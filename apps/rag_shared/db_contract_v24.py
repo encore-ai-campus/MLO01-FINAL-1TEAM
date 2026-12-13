@@ -37,12 +37,17 @@ PIPE_ACCESS = """
        AND has_table_privilege('public.document_intake', 'INSERT')
        AND has_table_privilege('public.chunk', 'DELETE')
        AND has_table_privilege('public.chunk_history', 'DELETE')
+       AND has_table_privilege('public.chunk_history', 'INSERT')
+       AND NOT has_table_privilege('public.chunk_history', 'INSERT WITH GRANT OPTION')
        AND has_column_privilege('public.chunk', 'tsv', 'UPDATE')
        AND has_column_privilege('public.chunk_history', 'tsv', 'UPDATE')
        AND NOT has_column_privilege('public.chunk', 'tsv', 'UPDATE WITH GRANT OPTION')
        AND NOT has_column_privilege('public.chunk', 'content', 'UPDATE')
        AND NOT has_column_privilege('public.chunk_history', 'content', 'UPDATE')
+       AND NOT has_table_privilege('public.pipeline_job', 'UPDATE')
        AND has_column_privilege('public.pipeline_job', 'reservation_intake_id', 'UPDATE')
+       AND has_column_privilege('public.pipeline_job', 'reservation_sha256', 'UPDATE')
+       AND NOT has_column_privilege('public.pipeline_job', 'reservation_sha256', 'UPDATE WITH GRANT OPTION')
        AND has_column_privilege('public.document_version', 'chunk_archive_sha256', 'UPDATE')
 """
 FEATURES = {

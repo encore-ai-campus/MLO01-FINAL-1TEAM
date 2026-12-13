@@ -9,15 +9,52 @@ from rag_shared.db_contract_v24 import verify_v24
 
 
 class FixtureConnection:
-    def __init__(self, container, database, role):
+    def __init__(self, container, database, role, acl_change=""):
         self.target = container, database
         self.role = role
+        self.acl_change = acl_change
 
     async def fetch(self, query):
-        return psql(*self.target, f"BEGIN READ ONLY; SET LOCAL ROLE {self.role}; {query}; ROLLBACK;")
+        # Each privilege mutation and its probe share a transaction in the
+        # disposable fixture, while the probe itself runs as the service role.
+        begin = f"BEGIN; {self.acl_change};" if self.acl_change else "BEGIN READ ONLY;"
+        return psql(*self.target, f"{begin} SET LOCAL ROLE {self.role}; {query}; ROLLBACK;")
 
     async def fetchval(self, query):
         return (await self.fetch(query)) == "t"
+
+
+async def verify_pipeline_acl_regressions(container, database):
+    cases = (
+        ("missing pipeline_job.reservation_sha256 UPDATE",
+         "REVOKE UPDATE (reservation_sha256) ON public.pipeline_job FROM rag_pipeline"),
+        ("missing chunk_history INSERT",
+         "REVOKE INSERT ON public.chunk_history FROM rag_pipeline"),
+        ("table-wide pipeline_job UPDATE",
+         "GRANT UPDATE ON public.pipeline_job TO rag_pipeline"),
+        ("chunk.content UPDATE",
+         "GRANT UPDATE (content) ON public.chunk TO rag_pipeline"),
+        ("chunk.tsv UPDATE WITH GRANT OPTION",
+         "GRANT UPDATE (tsv) ON public.chunk TO rag_pipeline WITH GRANT OPTION"),
+        ("pipeline_job.reservation_sha256 UPDATE WITH GRANT OPTION",
+         "GRANT UPDATE (reservation_sha256) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION"),
+        ("chunk_history INSERT WITH GRANT OPTION",
+         "GRANT INSERT ON public.chunk_history TO rag_pipeline WITH GRANT OPTION"),
+    )
+    accepted = []
+    for description, sql in cases:
+        conn = FixtureConnection(container, database, "rag_pipeline", acl_change=sql)
+        try:
+            await verify_v24(conn, "rag_pipeline")
+        except RuntimeError as error:
+            if "service privileges" not in str(error):
+                raise
+        else:
+            accepted.append(description)
+    if accepted:
+        raise AssertionError(f"PIPE deployment check accepted: {', '.join(accepted)}")
+    await verify_v24(FixtureConnection(container, database, "rag_pipeline"), "rag_pipeline")
+    print("PASS: PIPE rejects missing and excessive grants while preserving the minimum ACL")
 
 
 async def main():
@@ -42,6 +79,7 @@ async def main():
         else:
             raise AssertionError("Unrecognized image capability was accepted")
     print("PASS: APP and PIPE base v2.4 access; absent follow-up capabilities are rejected")
+    await verify_pipeline_acl_regressions(container, database)
 
 
 if __name__ == "__main__":
