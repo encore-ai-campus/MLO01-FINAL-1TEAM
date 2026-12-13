@@ -623,6 +623,7 @@ class Worker:
 
 
 async def main() -> None:
+    from rag_shared.db_contract_v24 import verify_pipeline_release
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
@@ -633,6 +634,7 @@ async def main() -> None:
     )
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
     try:
+        await verify_pipeline_release(pool)
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
         recovery_s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
                                    config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))

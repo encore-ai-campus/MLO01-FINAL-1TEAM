@@ -1,0 +1,82 @@
+name: Approve DB01 migration execution
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_run:
+        description: Successful GitHub run containing the signed DB01 manifest
+        required: true
+        type: string
+      authorization_sequence:
+        description: Next journal authorization sequence when it differs from the release sequence
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  preflight:
+    if: github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' && github.ref == 'refs/heads/dev' && github.ref_protected && github.run_attempt == 1 && !github.event.forced && !github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Show the signed manifest and check the approval environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          APPROVAL_SEQUENCE: ${{ inputs.authorization_sequence }}
+        run: |
+          args=("$MANIFEST_RUN")
+          if [[ -n "$APPROVAL_SEQUENCE" ]]; then args+=("--sequence=$APPROVAL_SEQUENCE"); fi
+          python3 -m infra.release.publish_db01 preflight "${args[@]}"
+
+  authorize:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: teamdev-db-v22-execution
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Produce the independent DB01 authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          APPROVAL_SEQUENCE: ${{ inputs.authorization_sequence }}
+        run: |
+          args=("$MANIFEST_RUN")
+          if [[ -n "$APPROVAL_SEQUENCE" ]]; then args+=("--sequence=$APPROVAL_SEQUENCE"); fi
+          python3 -m infra.release.publish_db01 authorization "${args[@]}" --output "$RUNNER_TEMP/authorization.json"
+      - name: Attest authorization
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/authorization.json
+      - name: Recheck release eligibility before uploading the document
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m infra.release.publish_teamdev_v22 check-publication --migration-push
+      - name: Store authorization
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: db01-authorization
+          path: ${{ runner.temp }}/authorization.json
+          if-no-files-found: error
+      - name: Recheck release eligibility after uploading the document
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m infra.release.publish_teamdev_v22 check-publication --migration-push
