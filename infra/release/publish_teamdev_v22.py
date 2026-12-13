@@ -245,10 +245,10 @@ def verify_revalidation(raw, evidence):
     return ReviewedTeamdevV22Release(raw, evidence, None, {}, None).manifest
 
 
-def authorization_bytes(manifest, now):
+def authorization_bytes(manifest, now, *, sequence=1):
     now = now.replace(microsecond=0)
     return encode({
-        "schema_version": 1, "environment": "teamdev", "sequence": 1,
+        "schema_version": 1, "environment": "teamdev", "sequence": sequence,
         "manifest_sha256": manifest.digest, "service": "DB01", "mode": "independent",
         "decision": "deploy", "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
