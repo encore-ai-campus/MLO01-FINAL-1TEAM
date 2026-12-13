@@ -40,6 +40,8 @@ async def verify_pipeline_acl_regressions(container, database):
          "GRANT UPDATE (reservation_sha256) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION"),
         ("chunk_history INSERT WITH GRANT OPTION",
          "GRANT INSERT ON public.chunk_history TO rag_pipeline WITH GRANT OPTION"),
+        ("chunk_history.doc_id INSERT WITH GRANT OPTION",
+         "GRANT INSERT (doc_id) ON public.chunk_history TO rag_pipeline WITH GRANT OPTION"),
     )
     accepted = []
     for description, sql in cases:

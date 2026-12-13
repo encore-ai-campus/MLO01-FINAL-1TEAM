@@ -38,7 +38,7 @@ PIPE_ACCESS = """
        AND has_table_privilege('public.chunk', 'DELETE')
        AND has_table_privilege('public.chunk_history', 'DELETE')
        AND has_table_privilege('public.chunk_history', 'INSERT')
-       AND NOT has_table_privilege('public.chunk_history', 'INSERT WITH GRANT OPTION')
+       AND NOT has_any_column_privilege('public.chunk_history', 'INSERT WITH GRANT OPTION')
        AND has_column_privilege('public.chunk', 'tsv', 'UPDATE')
        AND has_column_privilege('public.chunk_history', 'tsv', 'UPDATE')
        AND NOT has_column_privilege('public.chunk', 'tsv', 'UPDATE WITH GRANT OPTION')
