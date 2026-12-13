@@ -1,0 +1,97 @@
+name: Sign reviewed DB01 result receipt
+
+on:
+  push:
+    branches: [dev]
+    paths: ['infra/release/db01-v22-receipt.json']
+  workflow_dispatch:
+    inputs:
+      receipt_json:
+        description: Exact minimal JSON from the DB01 outcome audit
+        required: true
+        type: string
+      manifest_run:
+        description: Run ID of the signed release manifest
+        required: true
+        type: string
+      manifest_artifact:
+        description: Artifact name of the signed release manifest
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  preflight:
+    if: github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' && github.ref == 'refs/heads/dev' && github.ref_protected && github.run_attempt == 1 && !github.event.forced && !github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the outcome before independent review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RECEIPT: ${{ inputs.receipt_json }}
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          MANIFEST_ARTIFACT: ${{ inputs.manifest_artifact }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            cp infra/release/db01-v22-receipt.json "$RUNNER_TEMP/requested-receipt.json"
+            MANIFEST_RUN=48478006683
+            MANIFEST_ARTIFACT=db01-v22-manifest
+          else
+            printf '%s' "$REQUESTED_RECEIPT" > "$RUNNER_TEMP/requested-receipt.json"
+          fi
+          python3 -m infra.release.publish_db_receipt preflight "$RUNNER_TEMP/requested-receipt.json" \
+            "$RUNNER_TEMP/receipt.json" "$MANIFEST_RUN" "$MANIFEST_ARTIFACT"
+
+  issue:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: teamdev-db-v22-execution
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the independent review and produce the receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RECEIPT: ${{ inputs.receipt_json }}
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          MANIFEST_ARTIFACT: ${{ inputs.manifest_artifact }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            cp infra/release/db01-v22-receipt.json "$RUNNER_TEMP/requested-receipt.json"
+            MANIFEST_RUN=48478006683
+            MANIFEST_ARTIFACT=db01-v22-manifest
+          else
+            printf '%s' "$REQUESTED_RECEIPT" > "$RUNNER_TEMP/requested-receipt.json"
+          fi
+          python3 -m infra.release.publish_db_receipt publish "$RUNNER_TEMP/requested-receipt.json" \
+            "$RUNNER_TEMP/receipt.json" "$MANIFEST_RUN" "$MANIFEST_ARTIFACT"
+      - name: Attest receipt
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/receipt.json
+      - name: Store receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: db01-release-receipt
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
