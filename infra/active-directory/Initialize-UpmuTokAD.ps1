@@ -11,14 +11,15 @@ param(
 
     [switch]$Apply,
     [switch]$VerifyOnly,
+    [guid]$ResumeRunId = [guid]::Empty,
 
     [string]$ReceiptDirectory = (Join-Path $env:LOCALAPPDATA 'UpmuTok\AD-Foundation')
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($Apply -and $VerifyOnly) {
-    throw 'Choose either -Apply or -VerifyOnly.'
+if ($VerifyOnly -and ($Apply -or $ResumeRunId -ne [guid]::Empty)) {
+    throw 'VerifyOnly cannot be combined with Apply or ResumeRunId.'
 }
 
 $departmentNames = [ordered]@{
@@ -73,7 +74,7 @@ function New-Target {
 }
 
 function Find-Target {
-    param($Target, [bool]$ParentExists)
+    param($Target, [bool]$ParentExists, [guid]$PermittedUnprotectedOU = [guid]::Empty)
 
     if ($Target.Kind -eq 'Group') {
         $filter = "(|(name=$($Target.Name))(sAMAccountName=$($Target.Name)))"
@@ -91,7 +92,8 @@ function Find-Target {
     }
     if ($Target.Kind -eq 'OU') {
         $object = Get-ADOrganizationalUnit -Identity $matches[0].ObjectGUID -Server $Server -Properties ProtectedFromAccidentalDeletion
-        if ($object.DistinguishedName -ine $Target.DN -or -not $object.ProtectedFromAccidentalDeletion) {
+        if ($object.DistinguishedName -ine $Target.DN -or
+            (-not $object.ProtectedFromAccidentalDeletion -and $object.ObjectGUID -ne $PermittedUnprotectedOU)) {
             throw "OU path or deletion protection differs at $($Target.RelativePath)."
         }
     } else {
@@ -108,46 +110,116 @@ function Find-Target {
 }
 
 function Get-Plan {
+    param([switch]$AllowResume)
+
     $present = @{ $domainDN = $true }
     foreach ($target in $targets) {
-        $existing = Find-Target $target ($present[$target.Parent] -eq $true)
+        $pendingGuid = [guid]::Empty
+        if ($AllowResume -and $null -ne $resume -and $target.DN -ieq $resume.Target.DN) {
+            $pendingGuid = $resume.Guid
+        }
+        $existing = Find-Target $target ($present[$target.Parent] -eq $true) $pendingGuid
         $present[$target.DN] = $null -ne $existing
         [pscustomobject]@{ Target = $target; Existing = $existing }
     }
 }
 
-function Protect-NewOU {
-    param([guid]$ObjectGuid, [string]$ExpectedDN)
-
-    # An explicit ACE on the new object preserves the preexisting parent's DACL.
-    $authentication = [DirectoryServices.AuthenticationTypes]::Secure -bor
-        [DirectoryServices.AuthenticationTypes]::Signing -bor
-        [DirectoryServices.AuthenticationTypes]::Sealing
-    $entry = [DirectoryServices.DirectoryEntry]::new("LDAP://$Server/<GUID=$($ObjectGuid.ToString('N'))>", $null, $null, $authentication)
-    try {
-        $entry.Options.SecurityMasks = [DirectoryServices.SecurityMasks]::Dacl
-        $entry.RefreshCache(@('distinguishedName'))
-        if ([string]$entry.Properties['distinguishedName'].Value -ine $ExpectedDN) {
-            throw 'The newly created OU moved before deletion protection was applied.'
-        }
-        $rights = [DirectoryServices.ActiveDirectoryRights]::Delete -bor [DirectoryServices.ActiveDirectoryRights]::DeleteTree
-        $everyone = [Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::WorldSid, $null)
-        $rule = [DirectoryServices.ActiveDirectoryAccessRule]::new(
-            $everyone, $rights, [Security.AccessControl.AccessControlType]::Deny,
-            [DirectoryServices.ActiveDirectorySecurityInheritance]::None
-        )
-        $security = $entry.ObjectSecurity
-        $security.AddAccessRule($rule)
-        $entry.ObjectSecurity = $security
-        $entry.CommitChanges()
-    } finally {
-        $entry.Dispose()
+function Read-ResumeTarget {
+    $priorPath = Join-Path $ReceiptDirectory "$ResumeRunId.jsonl"
+    $rows = @(Get-Content -LiteralPath $priorPath -Encoding UTF8 | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+    if ($rows.Count -lt 4 -or $rows[0].status -ne 'Started' -or $rows[-1].status -ne 'Error' -or
+        @($rows | Where-Object { $_.runId -ne $ResumeRunId.ToString() -or $_.mode -ne 'Apply' -or
+            $_.server -ine $Server -or $_.domain -ine $ExpectedDomain }).Count -gt 0) {
+        throw 'Resume requires a failed Apply receipt from the same controller and domain.'
     }
+
+    $failed = $rows[-1]
+    $created = @($rows | Where-Object { $_.status -eq 'Created' -and $_.kind -eq 'OU' -and $_.dn -ieq $failed.dn })
+    $matchingTarget = @($targets | Where-Object { $_.Kind -eq 'OU' -and $_.DN -ieq $failed.dn })
+    $createdGuid = [guid]::Empty
+    if ($created.Count -ne 1 -or $matchingTarget.Count -ne 1 -or
+        -not [guid]::TryParse($created[0].guid, [ref]$createdGuid) -or $createdGuid -eq [guid]::Empty -or
+        @($rows | Where-Object { $_.status -eq 'CreatedVerified' -and $_.guid -eq $createdGuid.ToString() }).Count -gt 0) {
+        throw 'The failed step does not identify one newly created, unverified OU.'
+    }
+    [pscustomobject]@{ Target = $matchingTarget[0]; Guid = $createdGuid }
+}
+
+function Open-ProtectionConnection {
+    Add-Type -AssemblyName System.DirectoryServices.Protocols
+    $destination = [DirectoryServices.Protocols.LdapDirectoryIdentifier]::new($Server, 389, $true, $false)
+    $connection = [DirectoryServices.Protocols.LdapConnection]::new($destination)
+    try {
+        $connection.AuthType = [DirectoryServices.Protocols.AuthType]::Negotiate
+        $connection.Timeout = [TimeSpan]::FromSeconds(15)
+        $connection.SessionOptions.ProtocolVersion = 3
+        $connection.SessionOptions.ReferralChasing = [DirectoryServices.Protocols.ReferralChasingOptions]::None
+        $connection.SessionOptions.Signing = $true
+        $connection.SessionOptions.Sealing = $true
+        $connection.Bind()
+    } catch {
+        $connection.Dispose()
+        throw
+    }
+    $connection
+}
+
+function Read-OUDacl {
+    param($Connection, [string]$GuidDN, [string]$ExpectedDN)
+
+    $scope = [DirectoryServices.Protocols.SecurityMasks]::Dacl
+    $search = [DirectoryServices.Protocols.SearchRequest]::new(
+        $GuidDN, '(objectClass=organizationalUnit)', [DirectoryServices.Protocols.SearchScope]::Base,
+        [string[]]@('nTSecurityDescriptor')
+    )
+    $null = $search.Controls.Add([DirectoryServices.Protocols.SecurityDescriptorFlagControl]::new($scope))
+    $response = $Connection.SendRequest($search)
+    if ($response.Entries.Count -ne 1 -or $response.Entries[0].DistinguishedName -ine $ExpectedDN) {
+        throw 'The recorded OU GUID does not resolve to the expected path.'
+    }
+    $descriptor = $response.Entries[0].Attributes['nTSecurityDescriptor']
+    if ($null -eq $descriptor -or $descriptor.Count -ne 1) {
+        throw 'The OU DACL is unavailable.'
+    }
+    $security = [DirectoryServices.ActiveDirectorySecurity]::new()
+    $security.SetSecurityDescriptorBinaryForm([byte[]]$descriptor.GetValues([byte[]])[0], [Security.AccessControl.AccessControlSections]::Access)
+    $security
+}
+
+function Protect-NewOU {
+    param($Connection, [guid]$ObjectGuid, [string]$ExpectedDN)
+
+    # Target the recorded GUID and replace only the DACL of the new OU.
+    $guidDN = "<GUID=$($ObjectGuid.ToString())>"
+    $security = Read-OUDacl $Connection $guidDN $ExpectedDN
+    $rights = [DirectoryServices.ActiveDirectoryRights]::Delete -bor [DirectoryServices.ActiveDirectoryRights]::DeleteTree
+    $everyone = [Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::WorldSid, $null)
+    $rule = [DirectoryServices.ActiveDirectoryAccessRule]::new(
+        $everyone, $rights, [Security.AccessControl.AccessControlType]::Deny,
+        [DirectoryServices.ActiveDirectorySecurityInheritance]::None
+    )
+    $security.AddAccessRule($rule)
+
+    $change = [DirectoryServices.Protocols.DirectoryAttributeModification]::new()
+    $change.Name = 'nTSecurityDescriptor'
+    $change.Operation = [DirectoryServices.Protocols.DirectoryAttributeOperation]::Replace
+    $null = $change.Add([byte[]]$security.GetSecurityDescriptorBinaryForm())
+    $request = [DirectoryServices.Protocols.ModifyRequest]::new()
+    $request.DistinguishedName = $guidDN
+    $null = $request.Modifications.Add($change)
+    $null = $request.Controls.Add([DirectoryServices.Protocols.SecurityDescriptorFlagControl]::new(
+        [DirectoryServices.Protocols.SecurityMasks]::Dacl
+    ))
+    $null = $Connection.SendRequest($request)
 }
 
 $currentTarget = $null
+$ldap = $null
+$resume = $null
 $createdCount = 0
 $plannedCount = 0
+$recoveredCount = 0
+$wouldRecover = 0
 
 try {
     Write-Receipt -Status 'Started'
@@ -180,11 +252,30 @@ try {
     )
 
     # Collect every collision before performing the first directory write.
-    $plan = @(Get-Plan)
+    if ($ResumeRunId -ne [guid]::Empty) {
+        $resume = Read-ResumeTarget
+    }
+    $plan = @(Get-Plan -AllowResume)
+    $recovery = $null
+    if ($null -ne $resume) {
+        $step = $plan | Where-Object { $_.Target.DN -ieq $resume.Target.DN }
+        if ($null -eq $step.Existing -or $step.Existing.ObjectGUID -ne $resume.Guid) {
+            throw 'The recorded OU is missing or its identity changed. No recovery was applied.'
+        }
+        if (-not $step.Existing.ProtectedFromAccidentalDeletion) {
+            $recovery = $step
+        }
+    }
     $missing = @($plan | Where-Object { $null -eq $_.Existing })
     foreach ($step in $plan) {
         $currentTarget = $step.Target
-        if ($null -ne $step.Existing) {
+        if ($null -ne $recovery -and $step.Target.DN -ieq $recovery.Target.DN) {
+            if ($mode -ne 'Apply') {
+                Write-Receipt -Status 'WouldRecoverProtection' -Target $currentTarget -ObjectGuid $resume.Guid
+                Write-Host "Would enable deletion protection on $($currentTarget.RelativePath)"
+                $wouldRecover = 1
+            }
+        } elseif ($null -ne $step.Existing) {
             Write-Receipt -Status 'ExistingVerified' -Target $currentTarget -ObjectGuid $step.Existing.ObjectGUID
         } elseif ($mode -ne 'Apply') {
             Write-Receipt -Status 'WouldCreate' -Target $currentTarget
@@ -198,7 +289,30 @@ try {
         throw "Verification found $($missing.Count) missing objects."
     }
 
+    if ($null -ne $resume -or ($mode -eq 'Apply' -and @($missing | Where-Object { $_.Target.Kind -eq 'OU' }).Count -gt 0)) {
+        $ldap = Open-ProtectionConnection
+    }
+    if ($null -ne $resume) {
+        $currentTarget = $resume.Target
+        $null = Read-OUDacl $ldap "<GUID=$($resume.Guid.ToString())>" $currentTarget.DN
+    }
+
     if ($mode -eq 'Apply') {
+        if ($null -ne $recovery) {
+            $currentTarget = $recovery.Target
+            if (-not $PSCmdlet.ShouldProcess($currentTarget.RelativePath, 'Complete deletion protection for recorded OU')) {
+                throw "Apply stopped at $($currentTarget.RelativePath)."
+            }
+            Write-Receipt -Status 'RecoveringProtection' -Target $currentTarget -ObjectGuid $resume.Guid -Detail "Original run $ResumeRunId"
+            Protect-NewOU $ldap $resume.Guid $currentTarget.DN
+            $protected = Find-Target $currentTarget $true
+            if ($null -eq $protected -or $protected.ObjectGUID -ne $resume.Guid) {
+                throw 'Verification of the recovered OU failed.'
+            }
+            Write-Receipt -Status 'RecoveredProtection' -Target $currentTarget -ObjectGuid $resume.Guid
+            $recoveredCount = 1
+            Write-Host "Completed and verified deletion protection on $($currentTarget.RelativePath)"
+        }
         foreach ($step in $missing) {
             $currentTarget = $step.Target
             if (-not $PSCmdlet.ShouldProcess($currentTarget.RelativePath, "Create AD $($currentTarget.Kind)")) {
@@ -217,7 +331,7 @@ try {
             $createdCount++
             Write-Receipt -Status 'Created' -Target $currentTarget -ObjectGuid $newObject.ObjectGUID
             if ($currentTarget.Kind -eq 'OU') {
-                Protect-NewOU $newObject.ObjectGUID $currentTarget.DN
+                Protect-NewOU $ldap $newObject.ObjectGUID $currentTarget.DN
             }
 
             $verified = Find-Target $currentTarget $true
@@ -239,11 +353,13 @@ try {
         Write-Receipt -Status 'RecheckNoChanges' -Detail "Verified $($verification.Count) objects."
     }
 
-    Write-Receipt -Status 'Completed' -Detail "Created=$createdCount; WouldCreate=$plannedCount; Total=$($targets.Count)."
+    Write-Receipt -Status 'Completed' -Detail "Created=$createdCount; WouldCreate=$plannedCount; Recovered=$recoveredCount; WouldRecover=$wouldRecover; Total=$($targets.Count)."
     [pscustomobject]@{
         Mode = $mode
         Created = $createdCount
         WouldCreate = $plannedCount
+        Recovered = $recoveredCount
+        WouldRecover = $wouldRecover
         Desired = $targets.Count
         Receipt = $receipt
     }
@@ -255,4 +371,6 @@ try {
         Write-Warning "Run $runId stopped. Review $receipt and any Created entries before retrying."
     }
     throw $failure
+} finally {
+    if ($null -ne $ldap) { $ldap.Dispose() }
 }
