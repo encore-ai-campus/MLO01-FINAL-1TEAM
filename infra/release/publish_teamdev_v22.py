@@ -81,14 +81,14 @@ def _active(item, label):
     return False
 
 
-def require_migration_checks(sha):
+def require_migration_checks(sha, *, cd_job=REVALIDATION_JOB):
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise InvalidRelease("invalid migration check SHA")
     pending = []
     missing = False
     # Inspect both workflows even while one is running. A skipped CD job
     # cannot become eligible just because a long CI rehearsal later finishes.
-    for workflow, name in (("database-ci.yml", CI_JOB), ("database-cd.yml", REVALIDATION_JOB)):
+    for workflow, name in (("database-ci.yml", CI_JOB), ("database-cd.yml", cd_job)):
         runs = _items(github(
             f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10"
         ), "workflow_runs")
@@ -181,10 +181,10 @@ def verify_revalidation(raw, evidence):
     return ReviewedTeamdevV22Release(raw, evidence, None, {}, None).manifest
 
 
-def authorization_bytes(manifest, now):
+def authorization_bytes(manifest, now, *, sequence=1):
     now = now.replace(microsecond=0)
     return encode({
-        "schema_version": 1, "environment": "teamdev", "sequence": 1,
+        "schema_version": 1, "environment": "teamdev", "sequence": sequence,
         "manifest_sha256": manifest.digest, "service": "DB01", "mode": "independent",
         "decision": "deploy", "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),

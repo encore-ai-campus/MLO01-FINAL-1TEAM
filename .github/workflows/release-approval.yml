@@ -1,11 +1,15 @@
-name: Approve DB01 v2.3 execution
+name: Approve DB01 migration execution
 
 on:
   workflow_dispatch:
     inputs:
-      receipt_run:
-        description: Successful GitHub run containing the signed v2.2 DB01 result receipt
+      manifest_run:
+        description: Successful GitHub run containing the signed DB01 manifest
         required: true
+        type: string
+      authorization_sequence:
+        description: Next journal authorization sequence when it differs from the release sequence
+        required: false
         type: string
 
 permissions: {}
@@ -24,15 +28,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Recompute exact revalidation evidence
-        run: python3 infra/database/tests/check_release_revalidation.py "$GITHUB_SHA" "$RUNNER_TEMP/db01-migration-evidence.json"
-      - name: Check the signed v2.2 receipt and v2.3 manifest
+      - name: Show the signed manifest and check the approval environment
         env:
           GH_TOKEN: ${{ github.token }}
-          RECEIPT_RUN: ${{ inputs.receipt_run }}
-        run: >-
-          python3 -m infra.release.publish_teamdev_v23 preflight
-          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/authorization.json" "$RECEIPT_RUN"
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          APPROVAL_SEQUENCE: ${{ inputs.authorization_sequence }}
+        run: |
+          args=("$MANIFEST_RUN")
+          if [[ -n "$APPROVAL_SEQUENCE" ]]; then args+=("--sequence=$APPROVAL_SEQUENCE"); fi
+          python3 -m infra.release.publish_db01 preflight "${args[@]}"
 
   authorize:
     needs: preflight
@@ -49,15 +53,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Recompute exact revalidation evidence
-        run: python3 infra/database/tests/check_release_revalidation.py "$GITHUB_SHA" "$RUNNER_TEMP/db01-migration-evidence.json"
-      - name: Produce the separate v2.3 execution authorization
+      - name: Produce the independent DB01 authorization
         env:
           GH_TOKEN: ${{ github.token }}
-          RECEIPT_RUN: ${{ inputs.receipt_run }}
-        run: >-
-          python3 -m infra.release.publish_teamdev_v23 authorization
-          "$RUNNER_TEMP/db01-migration-evidence.json" "$RUNNER_TEMP/authorization.json" "$RECEIPT_RUN"
+          MANIFEST_RUN: ${{ inputs.manifest_run }}
+          APPROVAL_SEQUENCE: ${{ inputs.authorization_sequence }}
+        run: |
+          args=("$MANIFEST_RUN")
+          if [[ -n "$APPROVAL_SEQUENCE" ]]; then args+=("--sequence=$APPROVAL_SEQUENCE"); fi
+          python3 -m infra.release.publish_db01 authorization "${args[@]}" --output "$RUNNER_TEMP/authorization.json"
       - name: Attest authorization
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -65,6 +69,6 @@ jobs:
       - name: Store authorization
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: db01-v23-authorization
+          name: db01-authorization
           path: ${{ runner.temp }}/authorization.json
           if-no-files-found: error
