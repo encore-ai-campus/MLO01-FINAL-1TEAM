@@ -94,7 +94,23 @@ jobs:
         run: bash infra/app/tests/rehearse-deploy.sh v1.12
 
       - name: Rehearse the v2.2 release candidate
-        run: bash infra/app/tests/rehearse-deploy.sh v2.2
+        run: |
+          set -euo pipefail
+          if [[ -f infra/database/migrations/v2.1/20261209_03_settings.sql ]]; then
+            legacy=$(mktemp -d)
+            trap 'rm -rf -- "$legacy"' EXIT
+            # Keep the previously reviewed v2.2 consumer after APP starts requiring settings.
+            git archive c0652c11a8420f35dc318cf91d9636ebe9f8163d | tar -x -C "$legacy"
+            docker build -f "$legacy/infra/app/Dockerfile" -t rag-api:v22-ci "$legacy"
+            export APP_REHEARSAL_IMAGE=rag-api:v22-ci
+          fi
+          bash infra/app/tests/rehearse-deploy.sh v2.2
+
+      - name: Rehearse the v2.4 APP follow-up contract
+        run: |
+          if [[ -f infra/database/migrations/v2.1/20261209_03_settings.sql ]]; then
+            APP_REHEARSAL_V24_IMAGE=rag-api:ci bash infra/database/tests/rehearse-versioned.sh
+          fi
 
       - name: Rehearse the pre-cutover v2.1 consumer
         run: |
