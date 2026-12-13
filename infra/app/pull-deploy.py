@@ -22,7 +22,8 @@ IMAGE = "ghcr.io/encore-ai-campus/mlo01-final-1team/rag-api"
 WORKFLOW = ".github/workflows/rag-ci.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-DB_CONTRACTS = frozenset({"v1.12", "v2.1", "v2.2", "v2.3"})
+LEGACY_DB_CONTRACTS = frozenset({"v1.12", "v2.1", "v2.2", "v2.3"})
+DB_CONTRACTS = LEGACY_DB_CONTRACTS | {"v2.4"}
 APP = Path("/opt/app")
 STATE_DIR = APP / "cd-state"
 APPROVAL = APP / "cd" / "approved.json"
@@ -83,7 +84,7 @@ def read_rollback_contracts(path):
         raise RuntimeError("Rollback history must be a root-owned, non-writable-by-others regular file")
     data = json.loads(path.read_text())
     if not isinstance(data, dict) or any(
-        not DIGEST.fullmatch(image_id) or not isinstance(contract, str) or contract not in DB_CONTRACTS
+        not DIGEST.fullmatch(image_id) or not isinstance(contract, str) or contract not in LEGACY_DB_CONTRACTS
         for image_id, contract in data.items()
     ):
         raise RuntimeError("Rollback history requires image IDs and recognized DB contracts")

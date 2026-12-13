@@ -238,10 +238,10 @@ class DeploymentTest(unittest.TestCase):
     def test_declared_image_contract_takes_precedence_over_host_history(self):
         runtime = cd.Runtime(self.path)
         with (
-            patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.2"]'),
+            patch.object(runtime, "run", return_value='["APP_IMAGE_DB_CONTRACT=v2.4", "APP_IMAGE_DB_FEATURES=settings"]'),
             patch.object(cd, "read_rollback_contracts") as history,
         ):
-            self.assertEqual(runtime.rollback_contract(NEW["image_id"]), "v2.2")
+            self.assertEqual(runtime.rollback_contract(NEW["image_id"]), "v2.4")
             history.assert_not_called()
 
     def test_concurrent_invocation_does_not_acquire_lock(self):
