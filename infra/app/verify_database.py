@@ -11,7 +11,9 @@ WITH markers AS (
     SELECT to_regclass('public.document_ingest_queue') IS NOT NULL AS legacy_queue,
            to_regclass('public.document_intake') AS intake,
            to_regclass('public.pipeline_job') IS NOT NULL AS jobs,
-           to_regclass('public.pipeline_job_result') IS NOT NULL AS results
+           to_regclass('public.pipeline_job_result') IS NOT NULL AS results,
+           to_regclass('public.chunk_history') IS NOT NULL AS chunk_history,
+           to_regclass('api_rate.policy') IS NOT NULL AS rate_policy
 ), contract AS (
     SELECT *, EXISTS (SELECT FROM pg_attribute WHERE attrelid = intake
                          AND attname = 'warnings' AND attnum > 0 AND NOT attisdropped) AS warnings,
@@ -22,7 +24,9 @@ WITH markers AS (
                       AND pg_get_expr(d.adbin, d.adrelid) = '''{}''::text[]') AS valid_warnings
     FROM markers
 )
-SELECT CASE WHEN intake IS NOT NULL AND jobs AND results AND valid_warnings THEN 'v2.3'
+SELECT CASE WHEN chunk_history AND rate_policy AND intake IS NOT NULL AND jobs AND results AND valid_warnings THEN 'v2.4'
+            WHEN chunk_history OR rate_policy THEN NULL
+            WHEN intake IS NOT NULL AND jobs AND results AND valid_warnings THEN 'v2.3'
             WHEN intake IS NOT NULL AND jobs AND results AND NOT warnings THEN 'v2.2'
             WHEN intake IS NULL AND NOT jobs AND NOT results AND legacy_queue THEN 'v2.1'
        END
@@ -34,10 +38,13 @@ async def check():
     contract = os.environ.get("RAG_DB_CONTRACT", "v1.12")
     database = os.environ.get("RAG_DB_NAME", "rag_dev")
     required = os.environ.get("APP_IMAGE_DB_CONTRACT")
-    compatible = {"v2.1": {"v2.1"}, "v2.2": {"v2.2", "v2.3"}, "v2.3": {"v2.3"}}
+    compatible = {"v2.1": {"v2.1"}, "v2.2": {"v2.2", "v2.3"}, "v2.3": {"v2.3"}, "v2.4": {"v2.4"}}
+    features = os.environ.get("APP_IMAGE_DB_FEATURES", "")
+    if (contract == "v2.4" or features) and required != "v2.4":
+        raise RuntimeError("v2.4 requires a declared APP image contract")
     if required and contract not in compatible.get(required, {required}):
         raise RuntimeError("Image and configured database contract differ")
-    if required in {"v2.2", "v2.3"}:
+    if required in {"v2.2", "v2.3", "v2.4"}:
         from rag_api.shared.config import Config
         from rag_shared.embed_tokens import load_verified_tokenizer
 
@@ -47,12 +54,12 @@ async def check():
     if not (
         (contract == "v1.12" and database == "rag_dev")
         or (contract == "v2.1" and re.fullmatch(r"rag_v21_[a-z0-9_]{1,40}", database))
-        or (contract in {"v2.2", "v2.3"} and (database == "rag_v21_teamdev"
-              or re.fullmatch(r"rag_v2[23]_[a-z0-9_]{1,40}", database)))
+        or (contract in {"v2.2", "v2.3", "v2.4"} and (database == "rag_v21_teamdev"
+              or re.fullmatch(r"rag_v2[234]_[a-z0-9_]{1,40}", database)))
     ):
         raise RuntimeError("Unrecognized DB contract and database pairing")
-    if local_auth and contract not in {"v2.2", "v2.3"}:
-        raise RuntimeError("LOCAL authentication requires v2.2 or v2.3")
+    if local_auth and contract not in {"v2.2", "v2.3", "v2.4"}:
+        raise RuntimeError("LOCAL authentication requires the versioned v2.2 or later contract")
     conn = await asyncpg.connect(os.environ["DATABASE_URL"], timeout=10)
     try:
         async with conn.transaction(readonly=True):
@@ -64,8 +71,12 @@ async def check():
                 if actual not in compatible[contract]:
                     raise RuntimeError(f"Expected DB contract {contract}; detected {actual or 'unknown/partial'}")
                 await verify_v21(conn)
-                if actual in {"v2.2", "v2.3"}:
+                if actual in {"v2.2", "v2.3", "v2.4"}:
                     await conn.fetch("SELECT is_abandoned, abandoned_at FROM public.document LIMIT 0")
+                if actual == "v2.4":
+                    from rag_shared.db_contract_v24 import verify_v24
+
+                    await verify_v24(conn, "rag_app", features)
                 print(f"Verified RAG DB schema {actual}")
             else:
                 await verify_legacy(conn)

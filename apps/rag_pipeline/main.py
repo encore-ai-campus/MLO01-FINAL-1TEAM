@@ -74,6 +74,8 @@ class Config:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from rag_shared.db_contract_v24 import verify_pipeline_release
+
     logs.setup("rag_pipeline")
     cfg = Config.from_env()
     auth_settings = (cfg.auth_app_origin, cfg.auth_public_origin, cfg.auth_ca_file)
@@ -85,6 +87,7 @@ async def lifespan(app: FastAPI):
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
+        await verify_pipeline_release(pool)
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
         rows = await pool.fetch("SELECT dept_code, is_active FROM department")
         app.state.cfg, app.state.active_pack = cfg, pack
