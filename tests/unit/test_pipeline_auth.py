@@ -5,10 +5,10 @@ import httpx
 import pytest
 from asgi_client import request
 from botocore.stub import ANY, Stubber
-from test_ingestion import DOC, URL, app
+from test_ingestion import DOC, URL, make_app
 
-from rag_pipeline.auth import https_origin, pipeline_auth_context
-from rag_shared.auth_context import LOCAL_SESSION_COOKIE, get_auth_context
+from rag_pipeline.auth import https_origin
+from rag_shared.auth_context import LOCAL_SESSION_COOKIE
 
 ORIGIN = "https://web.example.test"
 COOKIE = f"{LOCAL_SESSION_COOKIE}={'a' * 43}"
@@ -16,8 +16,8 @@ ACCOUNT = {"user_id": str(UUID(int=1)), "dept_code": "FIN", "extra_depts": [], "
 
 
 @pytest.fixture
-def connect_app(app):
-    app.dependency_overrides[get_auth_context] = pipeline_auth_context
+def connect_app():
+    app = make_app()
     app.state.auth_public_origin = ORIGIN
 
     def connect(handler):
@@ -79,7 +79,26 @@ def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
 ])
 def test_expired_denied_or_invalid_app_session(connect_app, reply, status):
     app = connect_app(lambda upstream: reply)
-    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == status
+    assert request(
+        app,
+        "POST",
+        URL,
+        headers={"Cookie": COOKIE, "Origin": ORIGIN},
+        files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))},
+        data={"mode": "new"},
+    ).status_code == status
+    assert app.state.intake.jobs == {}
+
+
+def test_disabled_employee_upload_policy_is_denied_before_form_parsing(connect_app):
+    import yaml
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+
+    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw["upload"]["roles"]["EMPLOYEE"]["enabled"] = False
+    app = connect_app(lambda upstream: httpx.Response(200, json={**ACCOUNT, "role": "employee"}))
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == 403
     assert app.state.intake.jobs == {}
 
 

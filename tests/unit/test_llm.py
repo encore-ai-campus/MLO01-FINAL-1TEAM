@@ -3,7 +3,6 @@ import asyncio
 import json
 
 import httpx
-import openai
 import pytest
 from pydantic import BaseModel
 
@@ -30,12 +29,8 @@ def mock_llm(monkeypatch, handler, **cfg) -> tuple[LLMClient, list]:
     async def record(request):
         requests.append(request)
         return await handler(request)
-    real = openai.AsyncOpenAI
-    # openai 3 은 안에서 httpx2 를 쓰지만 httpx 클라이언트도 받아 같은 예외로 바꿈(시험은 requirements 의 httpx 로)
-    monkeypatch.setattr(llm, "AsyncOpenAI", lambda **kw: real(
-        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(record))))  # type: ignore[arg-type]
-    c = Config(database_url="x", llm_base_url="http://unused.invalid/v1", llm_model="m", **cfg)
-    return LLMClient(c), requests
+    c = Config(database_url="x", llm_base_url="http://127.0.0.1:1/v1", llm_model="m", **cfg)
+    return LLMClient(c, transport=httpx.MockTransport(record)), requests
 
 
 @pytest.fixture
@@ -59,7 +54,7 @@ def test_request_body_and_parsed(client):
     assert call(c) == [Out(answerable=True)]
     body = json.loads(requests[0].content)
     assert (body["model"], body["temperature"], body["top_p"], body["max_tokens"], body["reasoning_effort"]) == (
-        "m", 0.0, 0.9, 1024, "none")  # QA 기준서 4절 권장 기본값
+        "m", 0.0, 0.9, 4096, "none")  # 기본 max_tokens=4096
     assert body["response_format"]["type"] == "json_schema"  # 구조화 출력
     c, requests = client(ok, llm_reasoning_effort="")
     call(c)

@@ -1,6 +1,7 @@
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app/apps TZ=Asia/Seoul
+ENV PIPE_IMAGE_DB_CONTRACT=v2.4 PIPE_IMAGE_DB_FEATURES=settings,document-review
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

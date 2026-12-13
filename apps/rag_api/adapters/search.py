@@ -1,0 +1,14 @@
+"""REST와 MCP에서 같은 검색과 D1 호출 한도를 사용합니다."""
+from fastapi import Request
+
+from rag_api.contracts.search import SearchRequest, SearchResponse
+from rag_api.search import service
+from rag_api.settings.snapshot import request_departments
+from rag_shared.auth_context import AuthContext
+from rag_shared.rate_limits import enforce
+
+
+async def run_search(request: Request, ctx: AuthContext, body: SearchRequest, trace_id: str) -> SearchResponse:
+    state = request.app.state
+    await enforce(request, ctx, "search", trace_id)
+    return await service.search_documents(state.engine, request_departments(request), state.rules, body, ctx, trace_id)

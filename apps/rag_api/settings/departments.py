@@ -10,19 +10,44 @@ class QADepartments(NamedTuple):
     ojt_questions: dict[str, list[str]]     # 부서 코드 → OJT 추천 질문(근거 부족 응답)
 
 
+def sanitize_questions(raw: object) -> tuple[str, ...]:
+    """JSONB 질문 목록 읽기 방어 정제(OJT 보기 · QA suggested_questions · 공개 OJT 공용).
+
+    문자열 목록만 수락하며 손상된 객체·혼합 배열은 빈 튜플로 처리합니다.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return ()
+    if isinstance(raw, (list, tuple)) and all(isinstance(item, str) for item in raw):
+        return tuple(raw)
+    return ()
+
+
+def _parse_labels(raw: object) -> dict[str, object]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 async def load(conn, pack: str) -> tuple[dict[str, str], QADepartments]:
     """한 쿼리로 (부서 코드 → 표시 이름, qa 부서 정보). 표시 이름은 활성 팩 라벨(pack_labels_json[pack]), 없으면
-    default_name(폐지 부서도 넣음). 이름 조각은 활성 팩 라벨과 default_name 을 `·` 로 나눈 것.
-    ponytail: 시작 때 한 번. OJT 질문 수정 기능(settings.md §3)을 만들 때 다시 읽기."""
+    default_name(폐지 부서도 넣음). 이름 조각은 활성 팩 라벨과 default_name 을 `·` 로 나눈 것."""
     rows = await conn.fetch("SELECT dept_code, default_name, pack_labels_json::text AS labels, ojt_questions_json::text AS ojt"
                             " FROM department")
     names, parts, ojt = {}, {}, {}
     for r in rows:
-        code, label = r["dept_code"], json.loads(r["labels"]).get(pack)
+        code = r["dept_code"]
+        raw_label = _parse_labels(r["labels"]).get(pack)
+        label = raw_label if isinstance(raw_label, str) and raw_label.strip() else None
         names[code] = label or r["default_name"]
         parts[code] = tuple(dict.fromkeys(p.strip() for name in (label, r["default_name"]) if name
                                           for p in name.split("·") if p.strip()))
-        ojt[code] = json.loads(r["ojt"])
+        ojt[code] = list(sanitize_questions(r["ojt"]))
     return names, QADepartments(parts, ojt)
 
 

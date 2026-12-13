@@ -1,15 +1,17 @@
-"""찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6)."""
+"""찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6, 검색 포트·어댑터 계획 3~4절)."""
 import asyncio
 import logging
 import re
+from collections.abc import Sequence
 from datetime import date
 from functools import lru_cache
 
-import asyncpg
-
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine import channels
-from rag_api.knowledge_engine.acl import Sql, acl_predicate, active_packs, hidden_predicate, usable_concepts, visible_predicate
+from rag_api.knowledge_engine.acl import (AccessFilter, access_filter, active_packs, hidden_predicate, usable_concepts)
+from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
+                                            filter_graph)
+from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
+                                            LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
 from rag_api.settings import ontology
@@ -19,9 +21,6 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
-# 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
-# 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로
-LAW_EF_SEARCH = 200
 # 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
 LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
@@ -57,43 +56,6 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     return matched, kw, related
 
 
-def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
-                 titles: dict[str, str]) -> dict:
-    """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
-    단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
-    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
-    - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
-    - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
-      둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
-    out = dict(meta)
-    for key in ("prev_steps", "next_steps"):
-        if key in meta:
-            out[key] = [{**{k: v for k, v in s.items() if k != "required_form_id" or visible.get(v) is True},
-                         "title": titles[s["doc_id"]], "dept_code": owners[s["doc_id"]],
-                         "is_active": visible[s["doc_id"]], "source_doc_id": source_doc_id}
-                        for s in meta[key] if s.get("doc_id") in visible]
-    if "conflicts" in meta:
-        out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
-                             "target_dept_owner": owners[c["target_doc_id"]]}
-                            for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
-    return out
-
-
-def _steps(meta: dict) -> list[dict]:
-    return [s for key in ("prev_steps", "next_steps") for s in meta.get(key, [])]
-
-
-def _step_doc_ids(meta: dict) -> list[str]:
-    return [s["doc_id"] for s in _steps(meta) if s.get("doc_id")]
-
-
-def _referenced_ids(meta: dict) -> set[str]:
-    """그래프가 가리키는 모든 문서: 단계·서식·충돌 상대."""
-    ids = [*(s.get("doc_id") for s in _steps(meta)), *(s.get("required_form_id") for s in _steps(meta)),
-           *(c.get("target_doc_id") for c in meta.get("conflicts", []))]
-    return {i for i in ids if i}
-
-
 def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config, graph_rows: list | None = None
          ) -> list[RetrievedChunk]:
     """RRF 로 합치고 같은 청크는 하나로, 점수가 같으면 공식 사규를 앞에 두어 상위 N 개."""
@@ -102,7 +64,7 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
     def get(r) -> RetrievedChunk:
         if r["chunk_id"] not in found:
             doc = DocMeta(r["doc_id"], r["title"], r["doc_version"], r["doc_type"], r["source_tier"],
-                          r["dept_owner"], r["effective_from"], r["version_id"])
+                          r["dept_owner"], r["effective_from"], r["version_id"], r.get("security_level"))
             found[r["chunk_id"]] = RetrievedChunk(r["chunk_id"], r["section_path"], r["content"], list(r["lexemes"]),
                                                   doc, matched_tokens=len(kw_tokens & set(r["lexemes"])))
         return found[r["chunk_id"]]
@@ -140,46 +102,50 @@ async def gather_or_cancel(*aws):
         raise
 
 
-def fuse_laws(keyword_rows: list, vector_rows: list | None, k: int, chars: int, min_cosine: float) -> list[RelatedLaw]:
+def fuse_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | None, k: int, chars: int,
+              min_cosine: float) -> list[RelatedLaw]:
     """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건.
     법령은 doc_code 끝 -Pnn 을 뗀 값으로 묶음(나눈 파일이 여러 칸을 차지하지 않게, 백엔드 결정). 응답 doc_code 는 맞은 부분 값 그대로,
     제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠).
     노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 `min_cosine` 이상인 조각이 하나라도 있는 법령만. 임베딩이 없어
     벡터 채널을 못 돌면(`vector_rows` None) 키워드 일치 점수(bm25) > 0 인 법령만. 넘는 법령이 없으면 빈 목록. 순서는 RRF 그대로."""
     if vector_rows is None:
-        shown = {LAW_PART.sub("", r["doc_code"]) for r in keyword_rows if (r["bm25"] or 0) > 0}
+        shown = {LAW_PART.sub("", r.doc_code) for r in keyword_rows if (r.bm25 or 0) > 0}
         vector_rows = []
     else:  # 근거 부족 판정의 코사인과 같은 계산(1 - 거리, 기준보다 작으면 뺌)
-        shown = {LAW_PART.sub("", r["doc_code"]) for r in vector_rows if not 1 - r["distance"] < min_cosine}
+        shown = {LAW_PART.sub("", r.doc_code) for r in vector_rows
+                 if r.distance is not None and not 1 - r.distance < min_cosine}
     score: dict[str, float] = {}
-    rows: dict[str, dict] = {}
+    rows: dict[str, LawRow] = {}
     for ranked in (keyword_rows, vector_rows):
         for rank, r in enumerate(ranked, 1):
-            score[r["chunk_id"]] = score.get(r["chunk_id"], 0.0) + 1 / (k + rank)
-            rows[r["chunk_id"]] = r
-    best: dict[str, dict] = {}
+            score[r.chunk_id] = score.get(r.chunk_id, 0.0) + 1 / (k + rank)
+            rows[r.chunk_id] = r
+    best: dict[str, LawRow] = {}
     for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
-        if (law := LAW_PART.sub("", rows[cid]["doc_code"])) in shown:
+        if (law := LAW_PART.sub("", rows[cid].doc_code)) in shown:
             best.setdefault(law, rows[cid])
-    return [RelatedLaw(r["doc_code"], TITLE_PART.sub("", r["title"]), r["law_version"], r["section_path"], r["content"][:chars], r["effective_from"])
+    return [RelatedLaw(r.doc_code, TITLE_PART.sub("", r.title), r.law_version, r.section_path, r.content[:chars], r.effective_from)
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
 
 class KnowledgeEngine:
-    def __init__(self, pool, embedder, cfg: Config):
-        self.pool, self.embedder, self.cfg = pool, embedder, cfg
+    def __init__(self, keyword: KeywordIndex, vector: VectorIndex, laws: LawIndex, graph: GraphStore,
+                 store, embedder: Embedder, cfg: Config):
+        self.keyword = keyword
+        self.vector = vector
+        self.laws = laws
+        self.graph = graph
+        self.store = store
+        self.embedder = embedder
+        self.cfg = cfg
 
     async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
-        where = acl_predicate(ctx, packs, today)
-        if q.dept_filter:  # 필터는 열람 조건 위에 더함(범위를 넓히지 못함)
-            where += Sql(" AND d.dept_owner = ANY($?::text[])", (list(q.dept_filter),))
-        if q.doc_types:
-            where += Sql(" AND d.doc_type = ANY($?::text[])", (list(q.doc_types),))
-        if q.doc_ids:  # 모든 채널(키워드·벡터·그래프·대표 청크)이 이 조건을 써서 범위를 넓히지 못함
-            where += Sql(" AND d.doc_id = ANY($?::text[])", (list(q.doc_ids),))
+        flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
+                            doc_ids=q.doc_ids, exclude_grade_a=q.exclude_grade_a)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()
@@ -193,33 +159,40 @@ class KnowledgeEngine:
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         vec = asyncio.ensure_future(self._embed(q.text))
         try:
-            keyword_rows, vector_rows, laws = await gather_or_cancel(
-                self._keyword(where, query, related), self._vector(vec, where, cfg.vector_top_k),
+            keyword_hits, vector_hits, laws = await gather_or_cancel(
+                self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
                 self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
-        status = Status() if vector_rows is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
-        vector_rows = vector_rows or []
+        status = Status() if vector_hits is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
+        vector_hits = vector_hits or []
+
+        # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
+        candidate_ids = list(dict.fromkeys([*(h.chunk_id for h in keyword_hits), *(h.chunk_id for h in vector_hits)]))
+        hydrated = await self.store.hydrate_chunks(flt, candidate_ids) if candidate_ids else {}
+        keyword_rows = [{**hydrated[h.chunk_id], "bm25": h.bm25} for h in keyword_hits if h.chunk_id in hydrated]
+        vector_rows = [{**hydrated[h.chunk_id], "distance": h.distance} for h in vector_hits if h.chunk_id in hydrated]
+
         kw_set = {t.token for t in kw_tokens}
-        graph_rows: list = []
+        graph_rows: list[dict] = []
         if q.strategy == "graph_hybrid":  # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로
             seeds = list(dict.fromkeys(c.doc.doc_id for c in fuse(keyword_rows, vector_rows, kw_set, cfg)))
-            graph_rows = await self._graph(where, seeds[: cfg.graph_seed_docs], query)
+            graph_rows = await self._graph(flt, seeds[: cfg.graph_seed_docs], query, hydrated)
         chunks = fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
         trace = Trace(dict_version, tuple(kw_tokens), len(keyword_rows), len(vector_rows), len(graph_rows))
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
-        top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # channels.vector 가 거리순으로 줌
+        top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
-    async def _keyword(self, where: Sql, query: str, related: list[str]) -> list:
+    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit]:
         if not query:
             return []
-        rows = list(await channels.keyword(self.pool, where, query, self.cfg.keyword_top_k))
-        have = {r["doc_id"] for r in rows}
+        hits = list(await self.keyword.search(flt, query, self.cfg.keyword_top_k))
+        have = {h.doc_id for h in hits}
         missing = [d for d in related if d not in have]
         if missing:  # 대표 사규는 키워드 목록 끝(doc_id 순)에 붙여 후보에 넣기만 함(가산 없음)
-            rows += await channels.representative(self.pool, where, missing, query)
-        return rows
+            hits += await self.keyword.representative(flt, missing, query)
+        return hits
 
     async def _embed(self, text: str) -> list[float] | None:
         """질의 임베딩. 못 쓰면(꺼짐·장애·시간 초과) None: 사내·법령 모두 키워드만."""
@@ -234,67 +207,95 @@ class KnowledgeEngine:
                         extra={"event": "search.fallback", "code": type(e).__name__})
             return None
 
-    async def _vector(self, vec: asyncio.Future, where: Sql, k: int, sql: str = channels.VECTOR_SQL,
-                      ef_search: int | None = None) -> list | None:
-        """사내·법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 둘이 같은 임베딩을 기다리므로 shield: 법령 쪽이 취소돼도(DB 오류)
-        사내 쪽이 쓰는 임베딩은 남김. 임베딩 자체의 취소는 retrieve 가 함."""
+    async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
+        """사내 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
         v = await asyncio.shield(vec)
-        return None if v is None else await channels.vector(self.pool, where, v, k, sql, ef_search)
+        return None if v is None else await self.vector.search(flt, v, k)
+
+    async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
+        """법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령 쪽이 취소돼도 사내 쪽 임베딩은 남김(shield)."""
+        v = await asyncio.shield(vec)
+        return None if v is None else await self.laws.vector(today, v, LAW_TOP_K)
 
     async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
         쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
-        참고 칸이라 법령 찾기만의 DB 오류는 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정, search_documents.md 5절):
-        SQL 오류(표·색인·권한 없음), 질의 도중 끊긴 연결(InterfaceError), 새 연결 실패(OSError). 그 밖의 예외는 올림.
-        풀이 닫힌 경우 등은 사내 채널도 같이 실패해 요청 전체가 오류 응답이 됨."""
-        where = channels.law_current(today)
+        참고 칸이라 법령 색인의 일시 장애(`IndexUnavailable`)만 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정)."""
         try:
             keyword_rows, vector_rows = await gather_or_cancel(
-                channels.keyword(self.pool, where, query, LAW_TOP_K, channels.LAW_KEYWORD_SQL) if query else asyncio.sleep(0, []),
-                self._vector(vec, where, LAW_TOP_K, channels.LAW_VECTOR_SQL, LAW_EF_SEARCH))
-        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as e:
+                self.laws.keyword(today, query, LAW_TOP_K) if query else asyncio.sleep(0, []),
+                self._law_vector(vec, today))
+        except IndexUnavailable as e:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
-            log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", type(e).__name__, extra={"event": "search.laws_failed", "code": type(e).__name__})
+            code = type(e.__cause__ or e).__name__
+            log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
             return []
         return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
 
-    async def _graph(self, where: Sql, seeds: list[str], query: str) -> list:
-        """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`where`)을
-        통과한 문서만. 씨앗을 빼면 이웃이 씨앗을 밀어내 절차 질문이 아닌 질의의 순위가 크게 떨어짐."""
-        metas = await channels.graph_meta(self.pool, where, seeds) if seeds else {}
+    async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
+        """문서 ID → 협업 그래프 메타(볼 수 있는 현행 문서만, 그래프가 있는 것만).
+        외부 그래프 어댑터가 준 명제도 출처 문서·근거 판을 PG 원본 저장소(`edge_sources`)에서 다시 확인합니다(경계 계약 4.9)."""
+        if not doc_ids:
+            return {}
+        docs = await self.store.graph_docs(flt, doc_ids)
+        if not docs:
+            return {}
+        raw_edges = await self.graph.edges(flt)
+        if not raw_edges:
+            return {}
+        source_ids = list(dict.fromkeys(e.source_doc_id for e in raw_edges))
+        sources = await self.store.edge_sources(flt, source_ids)
+        edges = [
+            e for e in raw_edges
+            if e.source_doc_id in sources and (e.evidence_version_id is None or e.evidence_version_id == sources[e.source_doc_id])
+        ]
+        if not edges:
+            return {}
+        metas = {doc_id: build_graph_meta(doc_id, title, edges) for doc_id, title in docs.items()}
+        return {d: m for d, m in metas.items() if m}
+
+    async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict]) -> list[dict]:
+        """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`flt`)을
+        통과한 문서만. 아직 안 채운 대표 청크만 원본 저장소에서 한 번 더 채웁니다."""
+        metas = await self._graph_meta(flt, seeds) if seeds else {}
         docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
         if not docs:
             return []
-        rows = await channels.representative(self.pool, where, docs, query)
+        hits = await self.keyword.representative(flt, docs, query)
+        missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
+        if missing_ids:
+            hydrated = {**hydrated, **(await self.store.hydrate_chunks(flt, missing_ids))}
         order = {d: i for i, d in enumerate(docs)}  # 씨앗(키워드·벡터 순) 다음 이웃(씨앗 순, 앞 → 뒤 단계). 이미 넣은 문서는 건너뜀
+        rows = [hydrated[h.chunk_id] for h in hits if h.chunk_id in hydrated and hydrated[h.chunk_id]["doc_id"] in order]
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
-    async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[str]:
+    async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                              exclude_grade_a: bool = False) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
-        where = acl_predicate(ctx, active_packs(ctx, False), today) + Sql(" AND d.doc_id = ANY($?::text[])", (doc_ids,))
-        visible = await channels.visible_docs(self.pool, where)
-        return [d for d in dict.fromkeys(doc_ids) if d in visible]
-
-    async def hidden_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[str]:
-        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상).
-        없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 목록. 순서는 받은 대로."""
-        hidden = hidden_predicate(ctx, active_packs(ctx, False), today)
-        if hidden is None:
+        ids = list(dict.fromkeys(doc_ids))
+        if not ids:
             return []
-        found = await channels.visible_docs(self.pool, hidden + Sql(" AND d.doc_id = ANY($?::text[])", (doc_ids,)))
-        return [d for d in dict.fromkeys(doc_ids) if d in found]
+        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, exclude_grade_a=exclude_grade_a)
+        visible = await self.store.visible_docs(flt)
+        return [d for d in ids if d in visible]
+
+    async def hidden_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> dict[str, str]:
+        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,
+        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 값. 순서는 받은 대로."""
+        ids = list(dict.fromkeys(doc_ids))
+        if not ids:
+            return {}
+        found = await self.store.hidden_docs(ctx, active_packs(ctx, False), today, ids)
+        return {d: found[d] for d in ids if d in found}
 
     async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""
-        # ponytail: split_header(머리말 읽기)가 documents.service 에 있어 순환 import 를 피하려고 안에서 import. 공유 모듈로 옮겨 오면 위로 올림
-        from rag_api.documents.service import stale_docs
-        return await stale_docs(self.pool, acl_predicate(ctx, active_packs(ctx, True), today), list(dict.fromkeys(doc_ids)), today, self.cfg)
+        return await self.store.stale_docs(ctx, active_packs(ctx, True), list(dict.fromkeys(doc_ids)), today, self.cfg)
 
     async def discoverable_hints(self, q: str, ctx: AuthContext, *, today: date) -> list[DiscoverHint]:
         """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE·비ADMIN 이 아니면 빈 목록."""
         packs = active_packs(ctx, False)
-        hidden = hidden_predicate(ctx, packs, today)
-        if hidden is None:
+        if hidden_predicate(ctx, packs, today) is None:
             return []
         dictionary = ontology.current()
         concepts = usable_concepts(ctx, dictionary.concepts, packs)
@@ -306,17 +307,19 @@ class KnowledgeEngine:
         if not qset:
             return []
         hits = []
-        for r in await channels.discoverable(self.pool, hidden):
+        for r in await self.store.discoverable(ctx, packs, today):
             overlap = len(qset & set(_term_tokens(r["title"], dictionary.fingerprint)))  # 제목 토큰은 제목·사전 지문으로 캐시
             if overlap:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
-    async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[GraphItem]:
+    async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                              exclude_grade_a: bool = False) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        metas = await channels.graph_meta(self.pool, acl_predicate(ctx, packs, today), doc_ids)
+        metas = await self._graph_meta(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
-        visible, owners, titles = (await channels.graph_targets(self.pool, visible_predicate(ctx, packs), sorted(targets), today)
-                                   if targets else ({}, {}, {}))
+        visible, owners, titles = (
+            await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)
+            if targets else ({}, {}, {}))
         return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

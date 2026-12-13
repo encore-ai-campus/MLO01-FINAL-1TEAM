@@ -28,6 +28,11 @@ def _normalize(text: str) -> str:
     return unicodedata.normalize("NFC", text.translate(_FULLWIDTH)).lower()
 
 
+def dictionary_match_key(text: str) -> str:
+    """Conservative candidate key for changed dictionary terms across spacing and punctuation."""
+    return "".join(ch for ch in _normalize(text) if ch.isalnum())
+
+
 def _strip_symbols(token: str) -> str:
     """2.2의 8번: 글자·숫자·`.`·`,` 만 남김."""
     return "".join(ch for ch in token if ch.isalnum() or ch in ".,")
