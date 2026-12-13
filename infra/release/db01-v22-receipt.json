@@ -1,0 +1,1 @@
+{"artifact_key":"sql:7bd3f90321c3de434151323961ebe4323e93dc54783f16988720dffe6fed5aa9","environment":"teamdev","manifest_sha256":"5503bbbf179af19e68b4cd27461c5f047325c763feb33f1ad0b74fcded05c9e3","observed_at":"2026-12-10T06:42:03Z","provides":["rag-v2.2"],"schema_version":1,"sequence":1,"service":"DB01","status":"DEPLOYED"}
