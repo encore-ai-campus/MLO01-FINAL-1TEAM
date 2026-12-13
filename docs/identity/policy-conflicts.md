@@ -19,7 +19,7 @@
 ## 3. 임시 비밀번호 방식
 
 - **DBA 공유팩 23차 §1.** 초기 비밀번호를 초기 로그인 ID와 동일하게 정하고 최초 변경을 강제한다.
-- **Plane 확정 정책.** 승인 뒤 임시 자격증명을 발급하고, 평문을 DB·로그에 보관하지 않으며, 최초 변경 전 일반 업무를 차단한다. 전달·만료·재발급, 일회용 설정 링크 채택은 검토 사항이다.
+- **Plane 확정 정책.** 승인 뒤 임시 자격증명을 발급하고, 평문을 DB·로그에 보관하지 않으며, 최초 변경 전 일반 업무를 차단한다. 활성화용 메일 발송은 사용하지 않는다. 웹 기반 본인 확인·전달·만료·재발급, 일회용 설정 링크 채택은 검토 사항이다.
 - **GitHub.** dev는 쓰기 허용 시 등록에서 독립 난수 초기 비밀번호를 만들고 등록자에게 한 번 반환한다. PR #129는 비밀번호 대신 24시간 일회용 설정 링크를 승인 후 발급하는 Draft다.
 - **영향.** UI의 사전 발급·복사·최초 변경 화면, APP 응답의 비밀 노출 범위·만료·재발급과 DB의 해시 또는 토큰 소비 계약이 달라진다. LOCAL과 AD에서 각각 사용할 전달·변경 방식을 승인한다. [Plane 업무 MLO01FINAL-136 — Phase 1 — LOCAL·AD 최초 비밀번호 변경 강제 및 자격증명 보안](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-136/) · [dev 자격증명 발급 코드](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/a3ad13b548c63f3554dbecbf6a9532cd6aa59a97/apps/rag_api/auth/account_operations.py#L68) · [GitHub PR #129 — \[Feature\] 일회용 비밀번호 설정 링크 추가](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/129)
 
@@ -33,7 +33,7 @@
 ## 5. LOCAL과 AD 생성 분기
 
 - **DBA 공유팩.** v2.5 사전등록·초기 비밀번호·세션 규칙은 업무톡 DB 중심이다. 실제 AD 생성·연결 계약은 공유팩에서 확인되지 않았다.
-- **Plane 확정 정책.** 회사별 단일 모드에서 승인 뒤 생성한다. AD는 별도 Worker·최소 위임·OU 및 관리 그룹, 퇴직과 동일인 재입사, 역동기화 금지를 적용한다.
+- **Plane 확정 정책.** 회사별 단일 모드에서 승인 뒤 생성하며 회사는 설치 설정으로 자동 할당한다. LOCAL ID는 기존 규격을 유지한다. AD는 login_id와 sAMAccountName을 일치시키고 20자 이내로 제한한다. UPN은 login_id@AD도메인으로 구성한다. AD 장애 시 LOCAL 자동 전환을 금지한다. AD는 별도 Worker·최소 위임·OU 및 관리 그룹, 퇴직과 동일인 재입사, 역동기화 금지를 적용한다.
 - **GitHub·DB01.** dev 설정은 `disabled/local`만 받는다. DB01 스키마의 `local/ad` 값과 외부 식별자 필드는 확인됐고, 대상에서 AD 연결·Worker 객체는 확인되지 않았다.
 - **영향.** UI는 공통 승인·생성 상태를 표시한다. APP은 선택된 모드와 제공자 경계, DB는 조직 목표·디렉터리 연결·실행·감사 계약을 검토한다. DC01 정상화와 구현 착수 승인 여부는 기존 Phase 2 업무에서 판단한다. [dev 인증 모드](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/a3ad13b548c63f3554dbecbf6a9532cd6aa59a97/apps/rag_api/auth/setup.py#L22) · [Plane 업무 MLO01FINAL-117 — Phase 2 이후 — AD 프로비저닝 구현 착수 승인 검토](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-117/)
 
