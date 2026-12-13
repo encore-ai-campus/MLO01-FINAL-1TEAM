@@ -158,7 +158,37 @@ class UiV10ProductionTests(unittest.TestCase):
 
         client = self.make_client(app_handle)
         job = "00000000-0000-0000-0000-000000000111"
+        page = client.get("/ui/documents/new")
+        self.assertIn('class="btn btn-primary btn-lg" disabled', page.text)
+        self.assertIn("문서 등록 서비스에 연결할 수 없습니다", page.text)
         self.assertEqual(client.get(f"/ui/documents/jobs/{job}").status_code, 503)
+
+    def test_unreachable_pipe_disables_compose_without_bypassing_permissions(self):
+        pipe_calls = []
+
+        def app_handle(request):
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role)})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": role})
+            self.fail(f"Unexpected APP request: {request.url.path}")
+
+        def unreachable(request):
+            pipe_calls.append((request.method, request.url.path))
+            raise httpx.ConnectError("fixture connection refused", request=request)
+
+        client = self.make_client(app_handle, unreachable)
+        form = {"title": "격리 문서", "body": "합성 본문"}
+        for role, expected in (("dept_manager", 503), ("employee", 403), ("", 303)):
+            headers = {"Origin": ORIGIN}
+            if role:
+                headers["Cookie"] = f"{SESSION_COOKIE}={role}"
+                page = client.get("/ui/documents/new", headers=headers)
+                self.assertIn('class="btn btn-primary btn-lg" disabled', page.text)
+            result = client.post("/ui/documents/upload", data=form, headers=headers, follow_redirects=False)
+            self.assertEqual(result.status_code, expected)
+        self.assertEqual(pipe_calls, [("GET", "/healthz"), ("POST", "/admin/v1/ingestion/uploads")])
 
     def test_live_document_compose_upload_and_job_polling(self):
         pipe_calls = []
@@ -172,6 +202,10 @@ class UiV10ProductionTests(unittest.TestCase):
 
         def pipe_handle(request):
             pipe_calls.append((request.method, request.url.path))
+            if request.method == "GET" and request.url.path == "/healthz":
+                self.assertNotIn("cookie", request.headers)
+                self.assertNotIn("authorization", request.headers)
+                return httpx.Response(200, json={"status": "ok"})
             if request.method == "POST" and request.url.path == "/admin/v1/ingestion/uploads":
                 self.assertIn("multipart/form-data", request.headers["content-type"])
                 return httpx.Response(202, json={
@@ -196,6 +230,7 @@ class UiV10ProductionTests(unittest.TestCase):
         page = client.get("/ui/documents/new", headers={"Cookie": f"{SESSION_COOKIE}=mgr"})
         self.assertEqual(page.status_code, 200)
         self.assertIn("문서 등록 요청", page.text)
+        self.assertNotIn('class="btn btn-primary btn-lg" disabled', page.text)
         self.assertIn('id="obsidian-editor"', page.text)
         self.assertIn('data-compose-preview="live"', page.text)
         self.assertIn('data-compose-preview="split"', page.text)
@@ -214,6 +249,7 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertEqual(st.status_code, 200)
         self.assertIn("게시 완료", st.text)
         self.assertEqual(pipe_calls, [
+            ("GET", "/healthz"),
             ("POST", "/admin/v1/ingestion/uploads"),
             ("GET", "/admin/v1/ingestion/uploads/00000000-0000-0000-0000-000000000111"),
         ])
@@ -581,6 +617,8 @@ class UiV10ProductionTests(unittest.TestCase):
             return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "not found", "trace_id": "x"}})
 
         def pipe_handle(request):
+            if request.method == "GET" and request.url.path == "/healthz":
+                return httpx.Response(200, json={"status": "ok"})
             pipe_bodies.append(request.content.decode("utf-8", errors="replace"))
             return httpx.Response(202, json={
                 "job_id": "00000000-0000-0000-0000-000000000777", "status": "accepted",

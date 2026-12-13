@@ -446,10 +446,17 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         job_id: UUID | None = None,
     ):
         ctx, _ = await require_account(request)
+        can_upload = ctx["workflow_capabilities"]["can_upload"]
+        pipe_ready = False
+        if can_upload and app.state.pipe_api is not None:
+            health, _ = await optional_api(
+                call_pipe(request, "GET", "/healthz", deadline=3, anonymous=True)
+            )
+            pipe_ready = health is not None and health.get("status") == "ok"
         job_status = None
         job_error = None
         if job_id:
-            if not ctx["workflow_capabilities"]["can_upload"]:
+            if not can_upload:
                 raise ApiFailure(403, "FORBIDDEN", "문서 등록 권한이 없습니다.")
             job_status, job_error = await optional_api(
                 call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{job_id}", deadline=10)
@@ -458,6 +465,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                 raise job_error
         return render(request, "compose.html", {
             **ctx,
+            "pipe_ready": pipe_ready,
             "compose_mode": "new_version" if mode == "new_version" else "new",
             "target_doc_id": doc_id or "",
             "job_status": job_status,

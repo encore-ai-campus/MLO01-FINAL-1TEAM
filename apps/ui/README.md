@@ -7,10 +7,18 @@
 ```sh
 pip install -r infra/web/requirements.txt
 export APP_API_ORIGIN=http://127.0.0.1:8000
-export PIPE_API_ORIGIN=http://127.0.0.1:8021
 export WEB_PUBLIC_ORIGIN=http://127.0.0.1:8010
 uvicorn --app-dir apps ui.main:app --host 127.0.0.1 --port 8010 --no-access-log --no-proxy-headers
 ```
+
+문서 등록이 필요한 경우 WEB에서 접속 가능한 PIPE 내부 HTTPS origin과 검증된 사설 CA를 지정합니다. 리스너의 포트는 환경에 맞춰 지정합니다.
+
+```sh
+export PIPE_API_ORIGIN=https://pipe01.ad.officemanlab.com:8443
+export PIPE_API_CA_FILE=/path/to/verified-internal-root-ca.crt
+```
+
+Compose에서는 같은 `PIPE_API_ORIGIN`을 릴리스 환경 파일에 지정하고, APP과 PIPE가 같은 사설 CA를 쓰면 `infra/web/compose.yml`과 `infra/web/compose.internal-tls.yml`을 함께 사용합니다. 내부 TLS 설정의 `APP_API_CA_HOST_FILE`을 컨테이너에 읽기 전용으로 마운트하며 PIPE도 그 CA를 사용합니다. [PIPE 내부 프록시 예제](../../infra/reverse-proxy/pipe01-internal-tls.conf.example)는 WEB01에서만 접근 가능한 `GET /healthz`를 포함합니다. PIPE를 비워 두거나 상태 검사에 실패하면 작성 화면에서 등록이 비활성화되고 초안은 계속 저장할 수 있습니다.
 
 ## 주요 실서비스 라우트
 

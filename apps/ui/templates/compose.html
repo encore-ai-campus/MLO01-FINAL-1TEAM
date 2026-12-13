@@ -8,6 +8,7 @@
 {% set active_nav = 'my_docs' if is_my_tab else 'compose' %}
 {% set wf = workflow_capabilities or {} %}
 {% set can_upload = wf.can_upload if (wf and 'can_upload' in wf) else ((not local_login_enabled) or (account and account.role|lower in ('admin', 'dept_manager'))) %}
+{% set can_submit = can_upload and pipe_ready %}
 {% set allowed_doc_types = wf.allowed_doc_types if (wf and wf.allowed_doc_types) else ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
 {% set allowed_sec_levels = wf.allowed_security_levels if (wf and wf.allowed_security_levels) else ['C', 'B', 'A', 'D'] %}
 {% set own_dept_only = wf.own_dept_only if (wf and 'own_dept_only' in wf) else (local_login_enabled and not (account and account.role|lower == 'admin')) %}
@@ -49,6 +50,10 @@
         {% if not can_upload %}
         <div class="callout is-warning" role="status">
           <strong>권한 안내:</strong> 현재 문서 작성 정책상 등록 권한이 없는 계정입니다. 초안 임시 저장과 미리보기는 가능하지만 최종 등록 버튼은 비활성화됩니다.
+        </div>
+        {% elif not pipe_ready %}
+        <div class="callout is-warning" role="status">
+          문서 등록 서비스에 연결할 수 없습니다. 초안을 저장한 뒤 페이지를 새로고침해 다시 확인해 주세요.
         </div>
         {% elif always_review %}
         <div class="callout is-accent" role="status">
@@ -128,7 +133,7 @@
                 <input class="input" name="reason" maxlength="200" style="max-width:420px;height:36px" placeholder="등록 또는 개정 사유 (선택, 감사 기록 저장)"{% if not can_upload %} disabled{% endif %}>
                 <div class="row" style="gap:8px">
                   <button type="button" class="btn btn-secondary" data-doc-screen="my">내 문서함</button>
-                  <button type="submit" class="btn btn-primary btn-lg"{% if not can_upload %} disabled title="현재 계정 권한으로 문서 등록 불가"{% endif %}>문서 등록 요청</button>
+                  <button type="submit" class="btn btn-primary btn-lg"{% if not can_submit %} disabled{% endif %}>문서 등록 요청</button>
                 </div>
               </div>
             </div>
@@ -263,5 +268,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261213a"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261213b"></script>
 {% endblock %}

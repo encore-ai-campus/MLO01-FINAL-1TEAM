@@ -444,34 +444,70 @@ function buildDocToc(root) {
     : '<span class="small">본문 내 구분 조항이 없습니다.</span>';
 }
 
-/* Recent Activity History in Sidebar (localStorage) */
-const RECENT_KEY = "upmutok.recent.v1";
+/* Keep anonymous history in this page and signed-in history under the session's user ID. */
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const recentSidebar = document.querySelector('[data-recent-history="true"]');
+const recentEmpty = recentSidebar?.firstElementChild;
+const recentAccount = recentSidebar?.dataset.recentAccountId;
+const recentKey = uuidPattern.test(recentAccount || "") ? `upmutok.recent.v2:${recentAccount.toLowerCase()}` : null;
+let anonymousRecent = [];
+let recentActive = true;
+try { localStorage.removeItem("upmutok.recent.v1"); } catch {}
+
 function readRecentItems() {
+  if (recentAccount === undefined) return anonymousRecent;
+  if (!recentKey) return [];
   try {
-    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
+    const parsed = JSON.parse(localStorage.getItem(recentKey) || "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter(item => typeof item?.label === "string" && typeof item?.query === "string").slice(0, 3)
+      : [];
   } catch { return []; }
 }
 function renderRecentSidebar() {
-  const host = document.getElementById("sidebar-recent-list");
-  if (!host || host.dataset.recentHistory !== "true") return;
+  if (!recentSidebar || !recentActive) return;
   const items = readRecentItems();
-  if (!items.length) return;
-  host.innerHTML = items.map(item => `
+  if (!items.length) {
+    recentSidebar.replaceChildren(recentEmpty);
+    return;
+  }
+  recentSidebar.innerHTML = items.map(item => `
     <button type="button" class="sidebar-recent-item" data-recent-query="${escapeMdHtml(item.query || item.label)}">
       <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
       <span>${escapeMdHtml(item.label)}</span>
     </button>`).join("");
 }
 function pushRecentItem(label, query) {
+  if (!recentSidebar || !recentActive) return;
   const clean = String(label || "").trim();
   if (!clean) return;
-  const items = readRecentItems().filter(x => x.label !== clean);
-  items.unshift({ label: clean.slice(0, 48), query: String(query || clean).trim() });
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(items.slice(0, 3))); } catch {}
+  const searchText = String(query || clean).trim();
+  const items = readRecentItems().filter(item => item.query !== searchText);
+  items.unshift({ label: clean.slice(0, 48), query: searchText });
+  if (recentKey) {
+    try { localStorage.setItem(recentKey, JSON.stringify(items.slice(0, 3))); } catch {}
+  } else if (recentAccount === undefined) {
+    anonymousRecent = items.slice(0, 3);
+  }
   renderRecentSidebar();
 }
+
+function clearRecentView() {
+  recentActive = false;
+  anonymousRecent = [];
+  recentSidebar?.replaceChildren();
+}
+
 renderRecentSidebar();
+const sessionChanges = "BroadcastChannel" in window ? new BroadcastChannel("upmutok.session-change") : null;
+sessionChanges?.addEventListener("message", () => {
+  clearRecentView();
+  location.reload();
+});
+if (recentSidebar) {
+  window.addEventListener("pagehide", clearRecentView);
+  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+}
 
 /* HTMX Fragment Swap & Citation Focus */
 document.addEventListener("htmx:beforeSwap", event => {
@@ -811,6 +847,8 @@ document.querySelector("#ui-logout")?.addEventListener("submit", async event => 
   try {
     const response = await fetch(event.currentTarget.action, {method: "POST"});
     if (response.ok || response.status === 401) {
+      clearRecentView();
+      sessionChanges?.postMessage("changed");
       try {
         sessionStorage.removeItem("upmutok.login_id");
         sessionStorage.removeItem("upmutok.settings.reauth");
@@ -1846,7 +1884,6 @@ if (regName && regId) {
 
 /* Compose Formatting Toolbar, Canonical Local Drafts (Zero-Duplication) & Screen 13 (My Documents) */
 const uploadArea = document.getElementById("upload-job-area");
-const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const composeAccountId = uploadArea?.dataset.accountId;
 const composeOwner = uuidPattern.test(composeAccountId || "") ? composeAccountId.toLowerCase() : null;
 const DRAFTS_KEY = composeOwner && `upmutok.drafts.v2:${composeOwner}`;

@@ -101,6 +101,11 @@ form.addEventListener("submit", async (event) => {
       sessionStorage.setItem("upmutok.login_id", form.elements.identifier.value.trim());
       sessionStorage.removeItem("upmutok.settings.reauth");
     } catch {}
+    if ("BroadcastChannel" in window) {
+      const channel = new BroadcastChannel("upmutok.session-change");
+      channel.postMessage("changed");
+      channel.close();
+    }
     location.assign("/");
   } catch {
     notice.textContent = "연결 상태를 확인하고 다시 시도해 주세요.";
