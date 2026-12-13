@@ -477,6 +477,7 @@ class Worker:
 
 
 async def main() -> None:
+    from rag_shared.db_contract_v24 import verify_pipeline_release
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
@@ -489,6 +490,7 @@ async def main() -> None:
     s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
     stop = asyncio.Event()
     try:
+        await verify_pipeline_release(pool)
         await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                       name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                       embed_max_tokens=cfg.embed_max_tokens).loop(cfg.database_url, stop)

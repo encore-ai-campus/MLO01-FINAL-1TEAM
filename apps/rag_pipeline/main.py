@@ -25,6 +25,8 @@ from rag_shared.packs import active_pack
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from rag_shared.db_contract_v24 import verify_pipeline_release
+
     logs.setup("rag_pipeline")
     cfg = Config.from_env()
     auth_enabled = cfg.pipe_auth_enabled()  # 셋을 함께 채우거나 함께 비움. 틀리면 여기서 멈춤
@@ -34,6 +36,7 @@ async def lifespan(app: FastAPI):
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     refresh = None
     try:
+        await verify_pipeline_release(pool)
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
         # ponytail: 부서 표는 시작 때 한 번(서버와 같음). 부서를 더하거나 폐지하면 재시작
         rows = await pool.fetch("SELECT dept_code, is_active FROM department")
