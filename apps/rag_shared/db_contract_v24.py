@@ -1,0 +1,119 @@
+"""Read-only capability checks for APP and PIPE images built for v2.4."""
+
+import os
+
+
+BASE_COLUMNS = (
+    "SELECT content, tsv, applied_dict_version FROM public.chunk_history LIMIT 0",
+    "SELECT chunk_archive_version_id, chunk_archive_sha256 FROM public.document_version LIMIT 0",
+    "SELECT version, digest, settings FROM api_rate.policy LIMIT 0",
+    "SELECT subject_key, state, retain_until FROM api_rate.counter LIMIT 0",
+)
+PIPE_COLUMNS = (
+    "SELECT intake_id, warnings FROM public.document_intake LIMIT 0",
+    """SELECT reservation_intake_id, reservation_uploaded_by, reservation_source_type,
+              reservation_warnings, reservation_sha256, reservation_bytes, reservation_put_started_at
+       FROM public.pipeline_job LIMIT 0""",
+)
+BASE_ACCESS = """
+    SELECT has_schema_privilege('api_rate', 'USAGE')
+       AND has_table_privilege('api_rate.counter', 'INSERT')
+       AND has_table_privilege('api_rate.counter', 'UPDATE')
+       AND has_function_privilege(to_regprocedure('public.tsv_to_text(tsvector)'), 'EXECUTE')
+       AND NOT has_function_privilege(to_regprocedure('api_rate.purge_expired_counters()'), 'EXECUTE')
+       AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.pipeline_job'::regclass
+                       AND conname = 'chk_pipeline_job_reservation' AND convalidated)
+       AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.document_version'::regclass
+                       AND conname = 'chk_document_version_archive_pin' AND convalidated)
+"""
+APP_ACCESS = """
+    SELECT has_table_privilege('api_rate.policy', 'INSERT')
+       AND has_table_privilege('api_rate.policy', 'UPDATE')
+       AND NOT has_any_column_privilege('public.chunk', 'UPDATE')
+       AND NOT has_any_column_privilege('public.chunk_history', 'UPDATE')
+"""
+PIPE_ACCESS = """
+    SELECT NOT has_any_column_privilege('api_rate.policy', 'UPDATE')
+       AND has_table_privilege('public.document_intake', 'INSERT')
+       AND has_table_privilege('public.chunk', 'DELETE')
+       AND has_table_privilege('public.chunk_history', 'DELETE')
+       AND has_table_privilege('public.chunk_history', 'INSERT')
+       AND NOT has_any_column_privilege('public.chunk_history', 'INSERT WITH GRANT OPTION')
+       AND has_column_privilege('public.chunk', 'tsv', 'UPDATE')
+       AND has_column_privilege('public.chunk_history', 'tsv', 'UPDATE')
+       AND NOT has_column_privilege('public.chunk', 'tsv', 'UPDATE WITH GRANT OPTION')
+       AND NOT has_column_privilege('public.chunk', 'content', 'UPDATE')
+       AND NOT has_column_privilege('public.chunk_history', 'content', 'UPDATE')
+       AND NOT has_table_privilege('public.pipeline_job', 'UPDATE')
+       AND has_column_privilege('public.pipeline_job', 'reservation_intake_id', 'UPDATE')
+       AND has_column_privilege('public.pipeline_job', 'reservation_sha256', 'UPDATE')
+       AND NOT has_column_privilege('public.pipeline_job', 'reservation_sha256', 'UPDATE WITH GRANT OPTION')
+       AND has_column_privilege('public.document_version', 'chunk_archive_sha256', 'UPDATE')
+"""
+FEATURES = {
+    "review-tasks": {"rag_app": """
+        SELECT bool_and(has_column_privilege('public.review_task', name, 'UPDATE'))
+           AND NOT has_table_privilege('public.review_task', 'UPDATE')
+        FROM unnest(ARRAY['status', 'decided_by', 'decision_note', 'decided_at']) AS columns(name)
+    """},
+    "restore-results": {"rag_app": "SELECT has_table_privilege('public.pipeline_job_result', 'SELECT')"},
+    "settings": {
+        "rag_app": """SELECT has_table_privilege('public.system_setting', 'INSERT')
+                         AND has_table_privilege('public.system_setting', 'UPDATE')
+                         AND has_table_privilege('public.pack_eval_run', 'SELECT')
+                         AND has_column_privilege('public.department', 'ojt_questions_json', 'UPDATE')""",
+        "rag_pipeline": """SELECT has_table_privilege('public.system_setting', 'SELECT')
+                              AND NOT has_any_column_privilege('public.system_setting', 'INSERT, UPDATE')""",
+    },
+    "document-review": {
+        "rag_app": "SELECT has_column_privilege('public.document', 'review_reason', 'SELECT')",
+        "rag_pipeline": "SELECT has_column_privilege('public.pipeline_job', 'reservation_requires_review', 'UPDATE')",
+    },
+}
+
+
+async def verify_v24(conn, role, feature_list=""):
+    features = feature_list.split(",") if feature_list else []
+    if role not in {"rag_app", "rag_pipeline"} or len(set(features)) != len(features) or any(
+        role not in FEATURES.get(feature, {}) for feature in features
+    ):
+        raise RuntimeError("Invalid v2.4 image capabilities")
+    for query in BASE_COLUMNS + (PIPE_COLUMNS if role == "rag_pipeline" else ()):
+        await conn.fetch(query)
+    if not await conn.fetchval(BASE_ACCESS) or not await conn.fetchval(APP_ACCESS if role == "rag_app" else PIPE_ACCESS):
+        raise RuntimeError("Incomplete v2.4 database objects or service privileges")
+    for feature in features:
+        if feature == "settings":
+            if not await conn.fetchval("""SELECT EXISTS (
+                SELECT FROM public.system_setting WHERE setting_key = 'active_packs'
+                  AND jsonb_typeof(setting_value) = 'object' AND version > 0
+            )"""):
+                raise RuntimeError("Incomplete v2.4 settings seed")
+        if feature == "document-review":
+            if not await conn.fetchval("""SELECT
+                EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass
+                          AND attname = 'requires_review' AND NOT attisdropped)
+                AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.pipeline_job'::regclass
+                          AND attname = 'reservation_requires_review' AND NOT attisdropped)
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.document'::regclass
+                          AND conname = 'chk_document_review_reason' AND convalidated
+                          AND pg_get_constraintdef(oid) LIKE '%manual_review%')
+            """):
+                raise RuntimeError("Incomplete v2.4 document-review objects")
+        if not await conn.fetchval(FEATURES[feature][role]):
+            raise RuntimeError(f"Incomplete v2.4 {feature} database permissions")
+
+
+async def verify_pipeline_release(pool):
+    expected = os.getenv("RAG_DB_CONTRACT")
+    declared = os.getenv("PIPE_IMAGE_DB_CONTRACT")
+    features = os.getenv("PIPE_IMAGE_DB_FEATURES", "")
+    if expected != "v2.4" and declared != "v2.4" and not features:
+        return
+    if expected != "v2.4" or declared != "v2.4":
+        raise RuntimeError("PIPE image and configured database contract differ")
+    database = os.environ.get("RAG_DB_NAME")
+    async with pool.acquire() as conn, conn.transaction(readonly=True):
+        if tuple(await conn.fetchrow("SELECT current_user, current_database()")) != ("rag_pipeline", database):
+            raise RuntimeError("Unexpected PIPE DB identity")
+        await verify_v24(conn, "rag_pipeline", features)
