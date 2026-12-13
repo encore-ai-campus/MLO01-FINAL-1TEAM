@@ -1,6 +1,7 @@
 """파이프라인 설정(rag_pipeline.config.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
 워커 수 0 이면 워커 없이 바로 끝나고, 슬롯 0 이면 임베딩 슬롯을 끝없이 기다리며, 시간 제한 0 · 음수 · nan · inf 는 묶음 시간 상한이 아님."""
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
@@ -81,3 +82,47 @@ def test_worker_does_not_start_with_zero_embedding_slots(env):
     with pytest.raises(ValueError, match="EMBED_SLOTS"):
         asyncio.run(worker.main())
     assert started == []
+
+
+def test_pipeline_checks_the_db_release_once_right_after_the_pool(env):
+    """서버 시작(lifespan)과 문서 처리 워커(worker.main)는 풀을 만든 바로 뒤, 첫 DB 사용 앞에서 DB 계약 확인을 한 번 부름.
+    확인 함수는 계약 환경 변수가 없으면 바로 돌아가므로(db_contract_v24.verify_pipeline_release), 이 줄이 빠지거나 늦어지면 이 시험만 잡음."""
+    from rag_shared import db_contract_v24
+
+    class Stop(Exception):
+        pass
+
+    class Pool:
+        def __getattr__(self, name):  # 확인 뒤 첫 DB 사용(어떤 메서드든)에서 멈춤
+            events.append(name)
+            raise Stop
+
+        async def close(self):
+            pass
+
+    async def create_pool(*args, **kwargs):
+        events.append("pool")
+        return pool
+
+    async def verify(checked):
+        assert checked is pool
+        events.append("verify")
+
+    async def loop(self, dsn, stop):  # 워커는 Worker 처리 루프(와 그 앞 배경 작업)가 DB 를 씀
+        await self.pool.fetchrow("SELECT 1")
+
+    async def start():
+        async with pipeline_main.app.router.lifespan_context(pipeline_main.app):
+            pass
+
+    pool = Pool()
+    env.setattr(db_contract_v24, "verify_pipeline_release", verify)
+    env.setattr(worker.asyncpg, "create_pool", create_pool)
+    env.setattr(worker.boto3, "client", lambda *args, **kwargs: Mock())
+    env.setattr(worker.Worker, "loop", loop)
+    for run in (start, worker.main):
+        events = []
+        with pytest.raises(Stop):
+            asyncio.run(run())
+        # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
+        assert events[:2] == ["pool", "verify"] and events.count("verify") == 1 and len(events) > 2, (run.__name__, events)
