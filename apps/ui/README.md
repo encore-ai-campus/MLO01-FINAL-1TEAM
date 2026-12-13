@@ -1,19 +1,24 @@
-# 업무톡 UI
+# 업무톡 UI (Enterprise v10.0 — 실서비스 연동)
 
-저장소 루트에서 WEB 전용 Python 3.14 환경을 만든 뒤 실행합니다.
+저장소 루트에서 WEB 전용 Python 3.14 환경으로 실행합니다. 모든 화면은 목업이 아닌 실제 `rag_api`와 `rag_pipeline` HTTP API를 호출합니다.
+
+## 실행 방법
 
 ```sh
 pip install -r infra/web/requirements.txt
 export APP_API_ORIGIN=http://127.0.0.1:8000
+export PIPE_API_ORIGIN=http://127.0.0.1:8021
 export WEB_PUBLIC_ORIGIN=http://127.0.0.1:8010
 uvicorn --app-dir apps ui.main:app --host 127.0.0.1 --port 8010 --no-access-log --no-proxy-headers
 ```
 
-- `/ui`에서 문서 검색·AI 질문·원문을 이용합니다. 검색·답변·원문 갱신은 htmx가 같은 서버의 HTML 조각을 요청합니다.
-- 격리 시연에서 `WEB_DEMO_ENABLED=true`를 지정하면 `/ui/demo`에서 직원·관리자 로그인, 가입 신청과 관리 화면을 볼 수 있습니다. 시연 상태는 브라우저에서 관리하며 새로고침하면 초기화됩니다.
-- 답변 실패 화면은 `/ui/demo?qa=fail`에서 확인합니다. 열람 불가 화면은 직원으로 로그인한 뒤 주소 끝에 `#document/restricted-travel`을 붙여 확인합니다.
-- 실제 검색과 원문 열람은 기존 API의 접근 범위를 따릅니다. 실제 AI 답변에는 승인된 사용자 인증이 필요합니다. 운영 로그인과 관리자 기능은 인증·관리 API가 연결되는 시점에 통합합니다.
-- 검색과 QA 출처 배지는 API의 `doc_type`을 사용합니다.
-- 정적 파일의 htmx는 2.0.11이며 배포 파일과 Zero-Clause BSD 라이선스를 함께 포함합니다.
+## 주요 실서비스 라우트
 
-전체 후보 검증 절차는 [7대 서버 전환 보고서](../../docs/server-boundaries.md)와 [WEB01 배포 절차](../../infra/web/README.md)를 참고하세요.
+- `/ui`: 비로그인 시 공개 문서 포털(PUBLIC ACL 검색·열람), 로그인 시 Role별 워크스페이스(문서·용어 검색, Tab AI 질문, 이전 자료 아카이브, 오답 신고, 원문 상세 뷰어)
+- `/login`: `WEB_LOCAL_LOGIN_ENABLED=true` 환경의 사내 계정 로그인
+- `/ui/documents/new`: 새 문서 직접 작성·파일 업로드 (`POST /admin/v1/ingestion/uploads` + 실시간 2초 폴링 상태 카드)
+- `/ui/manager`, `/ui/manager/docs`, `/account-registration/team`: 부서 관리(대시보드 · 부서 문서 · 팀원 등록)
+- `/ui/admin/documents`: 전사 문서 관리·검수(Diff 비교 · 승인 · 반려 · 열람 권한(ACL) · 문서 내리기)
+- `/ui/admin/feedback`, `/account-registration/admin`, `/ui/admin/ojt`: 피드백 검수 · 계정 승인 · OJT 추천 질문 관리
+- `/ui/admin/settings`: 활성 지식 패키지 조회 및 Danger Zone 3단계 전환(`GET /admin/v1/packs`, `PUT /admin/v1/packs/active`)
+- `/ui/groupware` & `/ui/static/js/embed-widget.js`: 타 그룹웨어 호버 툴팁 FAB 및 실 API 연동 플로팅 위젯

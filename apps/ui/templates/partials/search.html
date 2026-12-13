@@ -1,39 +1,97 @@
 {% import "partials/cards.html" as cards with context %}
-<section class="card" aria-label="검색 결과">
-  <div class="row row-between"><h2>검색 결과</h2><span class="small">{{ result.total }}건</span></div>
-  {% if result.status.is_fallback %}<p class="source-banner">일부 검색 기능에 제한이 있어 확인 가능한 결과를 표시합니다.</p>{% endif %}
+{% set is_guest_ctx = guest_mode or (local_login_enabled and not authenticated and not request.cookies.get('__Host-upmutok_session')) %}
+<section class="result-section" aria-label="검색 결과">
+  <div class="row row-between">
+    <div class="row" style="gap:8px">
+      <h2 style="margin:0;font-size:16px;font-weight:800">검색 결과{% if query %}: {{ query }}{% endif %}</h2>
+      <span class="tag-pill">{{ result.total }}건</span>
+      <span class="small">하이브리드 검색 · AI 미사용</span>
+    </div>
+    <div class="row" style="gap:8px">
+      {% if is_guest_ctx %}
+      <button type="button" class="btn btn-sm btn-secondary" data-static-home>← 전체 공개 문서</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-secondary" data-desk-reset>← 초기 화면</button>
+      {% endif %}
+    </div>
+  </div>
+  {% if result.status.is_fallback %}
+  <p class="source-banner">일부 검색 기능에 제한이 있어 확인 가능한 결과를 표시합니다.</p>
+  {% endif %}
   {% for term in result.term_cards %}
-    <article class="source-card"><strong>{{ term.canonical_term }}</strong><p>{{ term.definition }}</p></article>
+  <article class="source-card" style="background:var(--surface-bg)">
+    <div class="row"><span class="tag-pill is-accent">용어 사전</span><strong>{{ term.canonical_term }}</strong></div>
+    <p>{{ term.definition }}</p>
+  </article>
   {% endfor %}
   {% set reference_cases = result.reference_cases %}
   {% for group in (result.documents, result.reference_templates, reference_cases) %}
     {% for hit in group %}
       {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(hit.doc_type) %}
       <article class="source-card" data-source="{{ kind }}">
-        {{ cards.source_badge(kind) }}
-        <strong>{{ cards.document_link(hit) }}</strong>
-        {% if kind in ("official", "template") %}
-          <button type="button" class="btn" data-ask-doc="{{ hit.doc_id }}" data-doc-title="{{ hit.title }}" hidden>이 문서로 질문</button>
-        {% endif %}
-        <p class="small">{{ hit.dept_name }} · 시행 {{ hit.effective_from }}{% if hit.version_badge == 'scheduled' %} · 시행 예정{% elif hit.version_badge == 'unverified' %} · 검증 필요{% endif %}</p>
+        <div class="row row-between">
+          <div class="row" style="gap:8px">
+            {{ cards.source_badge(kind) }}
+            {% if hit.version_badge == 'scheduled' %}<span class="tag-pill">시행 예정</span>{% elif hit.version_badge == 'unverified' %}<span class="tag-pill">검증 필요</span>{% else %}<span class="status-dot is-success">현행</span>{% endif %}
+            <strong>{{ cards.document_link(hit) }}</strong>
+          </div>
+          <div class="row" style="gap:6px">
+            {{ cards.document_link(hit, None, "원문 보기") }}
+            {% if kind in ("official", "template") and not is_guest_ctx %}
+            <button type="button" class="btn btn-sm btn-secondary" data-ask-doc="{{ hit.doc_id }}" data-doc-title="{{ hit.title }}" hidden>이 문서로 AI 질문</button>
+            {% endif %}
+          </div>
+        </div>
+        <p class="small">{{ hit.dept_name }} · 시행 {{ hit.effective_from }}{% if hit.doc_version %} · {{ hit.doc_version }}{% endif %}</p>
         {% for snippet in hit.snippets %}
-          <p>{{ snippet.text }}</p>
-          {{ cards.document_link(hit, snippet.chunk_id, snippet.section_path or "인용 위치 보기") }}
+          <div class="md-body md-compact" data-markdown>{{ snippet.text }}</div>
+          <div class="small">인용 위치: {{ cards.document_link(hit, snippet.chunk_id, snippet.section_path or "인용 위치 보기") }}</div>
         {% endfor %}
         {% if kind == "benchmark" %}<p class="source-fixed-label">타사/타기관 참고 사례입니다</p>{% endif %}
       </article>
     {% endfor %}
   {% endfor %}
-  {% if not result.documents and not result.reference_templates and not reference_cases and not result.term_cards and not result.notices %}<p>조건에 맞는 문서가 없어요.</p>{% endif %}
+  {% if not result.documents and not result.reference_templates and not reference_cases and not result.term_cards and not result.notices %}
+  <p class="state-note">조건에 맞는 문서가 없습니다. 다른 키워드나 부서 필터로 다시 검색해 보세요.</p>
+  {% endif %}
   {{ cards.notices(result.notices) }}
   {% if result.next_cursor %}
-    <form method="post" action="{{ request.url_for('ui-search') }}" hx-post="{{ request.url_for('ui-search') }}"
-          hx-target="#ui-result" hx-sync="#ui-result:replace" hx-disabled-elt="find button">
-      <input type="hidden" name="query" value="{{ query }}">
-      {% for code in dept_filter %}<input type="hidden" name="dept_filter" value="{{ code }}">{% endfor %}
-      <input type="hidden" name="cursor" value="{{ result.next_cursor }}">
-      {% if include_benchmark %}<input type="hidden" name="include_benchmark" value="true">{% endif %}
-      <button class="btn" type="submit">다음 결과</button>
-    </form>
+  {% set next_url = request.url_for('ui-guest-search') if guest_mode else request.url_for('ui-search') %}
+  <form method="post" action="{{ next_url }}" hx-post="{{ next_url }}"
+        hx-target="#ui-result" hx-sync="#ui-result:replace" hx-disabled-elt="find button">
+    <input type="hidden" name="query" value="{{ query }}">
+    {% for code in dept_filter %}<input type="hidden" name="dept_filter" value="{{ code }}">{% endfor %}
+    <input type="hidden" name="cursor" value="{{ result.next_cursor }}">
+    {% if include_benchmark %}<input type="hidden" name="include_benchmark" value="true">{% endif %}
+    {% if include_archive %}<input type="hidden" name="include_archive" value="true">{% endif %}
+    <button class="btn btn-secondary" type="submit">다음 결과 더 보기</button>
+  </form>
   {% endif %}
 </section>
+
+{% if include_archive %}
+<section class="result-section" aria-label="이전 자료 검색 결과">
+  <div class="row row-between">
+    <h3 style="margin:0;font-size:15px;font-weight:800">이전 자료 (아카이브)</h3>
+    <span class="tag-pill">{{ archive_hits|length }}건</span>
+  </div>
+  {% if archive_error %}
+  <p class="state-note">이전 자료 검색 API 연결 상태: {{ archive_error.message }} ({{ archive_error.code }})</p>
+  {% elif archive_hits %}
+    {% for hit in archive_hits %}
+    <article class="source-card">
+      <div class="row row-between">
+        <div class="row" style="gap:8px">
+          <span class="tag-pill">{{ '현행' if hit.is_current else '이전 버전' }} · {{ hit.doc_version }}</span>
+          <strong>{{ cards.document_link(hit) }}</strong>
+        </div>
+        <span class="small">{{ hit.effective_from }}{% if hit.effective_to %} ~ {{ hit.effective_to }}{% endif %}</span>
+      </div>
+      <div class="md-body md-compact" data-markdown>{{ hit.snippet }}</div>
+    </article>
+    {% endfor %}
+  {% else %}
+  <p class="state-note">일치하는 이전 버전 자료가 없습니다.</p>
+  {% endif %}
+</section>
+{% endif %}
