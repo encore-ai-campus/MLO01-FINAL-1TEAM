@@ -6,7 +6,7 @@
 값 자리 이름은 SQL 안의 글자(JSON 키 등)와 겹치지 않게 짓습니다(`render` 는 따옴표 안도 바꿈).
 """
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from uuid import UUID
 
@@ -475,13 +475,8 @@ def build_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
         return build_pg_search(pool, embedder, cfg)
     from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
 
-    keyword = PgKeywordIndex(pool)
-    vector = PgVectorIndex(pool)
-    laws = PgLawIndex(pool)
-    store = DocumentStore(pool)
-    pg_graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
-    age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=store)
-    graph: GraphStore = FallbackGraphStore(age_graph, pg_graph)
-    archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
-    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
-    return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
+    pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
+    age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
+    graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
+    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg)
+    return replace(pg, graph=graph, engine=engine)
