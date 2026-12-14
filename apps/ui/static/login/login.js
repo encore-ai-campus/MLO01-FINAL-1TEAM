@@ -40,25 +40,27 @@ if (new URLSearchParams(location.search).get("tab") === "signup") {
   setAuthTab("signup");
 }
 
-document.getElementById("open-pw-reset-modal")?.addEventListener("click", () => {
-  if (resetModal) resetModal.hidden = false;
-});
+const resetOpener = document.getElementById("open-pw-reset-modal");
+resetOpener?.addEventListener("click", () => resetModal?.showModal());
+resetModal?.addEventListener("close", () => resetOpener?.focus());
 
 document.addEventListener("click", event => {
   const closeBtn = event.target.closest("[data-close-modal]");
   if (closeBtn) {
     const m = document.getElementById(closeBtn.dataset.closeModal);
-    if (m) m.hidden = true;
+    if (m === resetModal) resetModal.close();
+    else if (m) m.hidden = true;
     return;
   }
   if (event.target.classList.contains("modal-backdrop")) {
-    event.target.hidden = true;
+    if (event.target === resetModal) resetModal.close();
+    else event.target.hidden = true;
   }
 });
 
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
-    document.querySelectorAll(".modal-backdrop:not([hidden])").forEach(m => { m.hidden = true; });
+    document.querySelectorAll(".modal-backdrop:not(dialog):not([hidden])").forEach(m => { m.hidden = true; });
   }
 });
 
@@ -98,7 +100,10 @@ form.addEventListener("submit", async (event) => {
       return;
     }
     try {
-      sessionStorage.setItem("upmutok.login_id", form.elements.identifier.value.trim());
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith("upmutok.gw.handoff.")) sessionStorage.removeItem(key);
+      }
+      sessionStorage.removeItem("upmutok.login_id");
       sessionStorage.removeItem("upmutok.settings.reauth");
     } catch {}
     if ("BroadcastChannel" in window) {

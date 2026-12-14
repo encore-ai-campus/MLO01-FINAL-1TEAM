@@ -1,5 +1,5 @@
 /* 업무톡 Enterprise v10.0 — Split-Screen Login Styles */
-@import url("/ui/static/css/upmutok.css");
+@import url("/ui/static/css/upmutok.css?v=20261214a");
 
 .login-notice {
   margin: 0;
@@ -28,3 +28,14 @@
 .login-check input {
   accent-color: var(--accent-primary);
 }
+dialog.modal-backdrop {
+  border: 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  color: inherit;
+}
+
+dialog.modal-backdrop:not([open]) { display: none; }

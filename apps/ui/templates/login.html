@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>사내 계정 로그인 · 업무톡</title>
   <link rel="icon" type="image/png" sizes="32x32" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
-  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/ui.css') }}?v=20261211g">
-  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261213b" defer></script>
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/ui.css') }}?v=20261214a">
+  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261214a" defer></script>
 </head>
 <body>
   <div class="auth-split">
@@ -168,8 +168,8 @@
   </div>
 
   <!-- 비밀번호 재설정 · 계정 문의 안내 모달 -->
-  <div class="modal-backdrop" id="pw-reset-modal" hidden>
-    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="pw-reset-title">
+  <dialog class="modal-backdrop" id="pw-reset-modal" aria-labelledby="pw-reset-title">
+    <div class="modal-dialog">
       <div class="modal-head">
         <div class="modal-head-left">
           <span class="modal-icon"><svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
@@ -192,6 +192,6 @@
         <button type="button" class="btn btn-primary" disabled title="비밀번호 재설정 API 미연동">재설정 메일 발송 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
       </div>
     </div>
-  </div>
+  </dialog>
 </body>
 </html>

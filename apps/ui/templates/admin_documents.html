@@ -123,8 +123,8 @@
             </div>
             {% endif %}
 
-            {% set can_approve_pending = detail.pending.can_approve is not sameas false %}
-            {% set can_reject_pending = detail.pending.can_reject is not sameas false %}
+            {% set can_approve_pending = detail.pending.can_approve is sameas true %}
+            {% set can_reject_pending = detail.pending.can_reject is sameas true %}
             {% set approve_blocked_msg = "승인 권한 제한(본인 작성 문서 또는 반려 전용 검수자) · 관리자 승인 필요" %}
             <div class="stack" style="gap:10px;padding-top:8px;border-top:1px solid var(--border-subtle)">
               {% if not can_approve_pending %}
@@ -158,5 +158,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261213b"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}

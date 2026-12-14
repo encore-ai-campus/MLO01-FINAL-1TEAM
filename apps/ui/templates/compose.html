@@ -7,13 +7,14 @@
 {% set is_my_tab = (request.query_params.get('tab') == 'my') %}
 {% set active_nav = 'my_docs' if is_my_tab else 'compose' %}
 {% set wf = workflow_capabilities or {} %}
-{% set can_upload = wf.can_upload if (wf and 'can_upload' in wf) else ((not local_login_enabled) or (account and account.role|lower in ('admin', 'dept_manager'))) %}
+{% set owner_dept = (account.dept_code if account and account.dept_code is defined else account_dept) %}
+{% set own_dept_only = wf.own_dept_only is not sameas false %}
+{% set can_upload = wf.can_upload is sameas true and compose_mode in (wf.allowed_modes or []) and (not own_dept_only or owner_dept in departments) %}
 {% set can_submit = can_upload and pipe_ready %}
-{% set allowed_doc_types = wf.allowed_doc_types if (wf and wf.allowed_doc_types) else ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
-{% set allowed_sec_levels = wf.allowed_security_levels if (wf and wf.allowed_security_levels) else ['C', 'B', 'A', 'D'] %}
-{% set own_dept_only = wf.own_dept_only if (wf and 'own_dept_only' in wf) else (local_login_enabled and not (account and account.role|lower == 'admin')) %}
+{% set allowed_doc_types = wf.allowed_doc_types or [] %}
+{% set allowed_sec_levels = wf.allowed_security_levels or [] %}
 {% set always_review = wf.always_requires_review if (wf and 'always_requires_review' in wf) else false %}
-{% set default_sec = 'C' if 'C' in allowed_sec_levels else allowed_sec_levels[0] %}
+{% set default_sec = 'C' if 'C' in allowed_sec_levels else (allowed_sec_levels | first | default('')) %}
 {% set doc_type_labels = {'ojt_guide': '업무 가이드 · OJT 매뉴얼', 'official_policy': '사내 공식 사규', 'standard_template': '표준 양식 · 서식', 'benchmark_reference': '외부 참고 사례'} %}
 {% set sec_labels = {'C': '일반 사내 (C)', 'B': '부서 제한 (B)', 'A': '핵심 규정 (A)', 'D': '대외 공개 (D)'} %}
 <div class="app-shell">
@@ -170,22 +171,22 @@
                 <label for="doc-dept-owner">소관 부서</label>
                 <select class="select" id="doc-dept-owner" name="dept_owner" required{% if not can_upload %} disabled{% endif %}>
                   {% for code, name in departments.items() %}
-                    {% if not own_dept_only or not account_dept or code == account_dept %}
-                    <option value="{{ code }}" {% if code == account_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
+                    {% if not own_dept_only or code == owner_dept %}
+                    <option value="{{ code }}" {% if code == owner_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
                     {% endif %}
                   {% endfor %}
                 </select>
               </div>
               <div class="field">
                 <label for="doc-allowed">열람 허용 범위</label>
-                <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ account_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
+                <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ owner_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
                   {% if 'C' in allowed_sec_levels %}
                   <option value="ALL_EMP" {% if default_sec == 'C' %}selected{% endif %}>전사 임직원 공개</option>
                   {% endif %}
                   {% if 'B' in allowed_sec_levels or 'A' in allowed_sec_levels %}
                     {% for code, name in departments.items() %}
-                      {% if not own_dept_only or not account_dept or code == account_dept %}
-                      <option value="{{ code }}" {% if default_sec in ('B', 'A') and code == account_dept %}selected{% endif %}>소속 부서 전용 ({{ name }})</option>
+                      {% if not own_dept_only or code == owner_dept %}
+                      <option value="{{ code }}" {% if default_sec in ('B', 'A') and code == owner_dept %}selected{% endif %}>소속 부서 전용 ({{ name }})</option>
                       {% endif %}
                     {% endfor %}
                   {% endif %}
@@ -268,5 +269,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261213b"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}

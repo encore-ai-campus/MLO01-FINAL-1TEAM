@@ -16,9 +16,16 @@ function escapeMdHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-function isSafeMdUrl(url) {
+function isSafeMdUrl(url, image = false) {
   const u = String(url ?? "").trim();
-  return /^(?:https?:\/\/|mailto:|\/(?!\/)|#)/i.test(u);
+  if (/[\\\u0000-\u001f\u007f]/.test(u)) return false;
+  if (!/^(?:https?:\/\/|mailto:|\/(?!\/)|#)/i.test(u)) return false;
+  try {
+    const parsed = new URL(u, location.origin);
+    if (parsed.username || parsed.password) return false;
+    if (u.startsWith("/") || u.startsWith("#")) return parsed.origin === location.origin && (!image || u.startsWith("/"));
+    return ["https:", "http:"].includes(parsed.protocol) || (!image && parsed.protocol === "mailto:");
+  } catch { return false; }
 }
 
 function formatMdEmphasis(escapedText) {
@@ -55,7 +62,7 @@ function renderMdInline(raw) {
 
   // 4. Images ![alt](url) -> safe <img> placeholder
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, alt, url) => {
-    if (!/^(?:https?:\/\/|\/(?!\/))/i.test(url)) return full;
+    if (!isSafeMdUrl(url, true)) return full;
     const idx = links.length;
     links.push(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy">`);
     return `\uE014${idx}\uE015`;
@@ -78,6 +85,7 @@ function renderMdInline(raw) {
       trail = url.slice(-1) + trail;
       url = url.slice(0, -1);
     }
+    if (!isSafeMdUrl(url)) return lead + rawUrl;
     const idx = links.length;
     links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
     return `${lead}\uE014${idx}\uE015${trail}`;
@@ -446,6 +454,20 @@ function buildDocToc(root) {
 
 /* Keep anonymous history in this page and signed-in history under the session's user ID. */
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const sessionAccount = document.body.dataset.sessionAccountId;
+const handoffPrefix = "upmutok.gw.handoff.";
+const handoffOwner = uuidPattern.test(sessionAccount || "") ? sessionAccount.toLowerCase() : null;
+const handoffKey = handoffOwner && handoffPrefix + "v2:" + handoffOwner;
+function clearHandoffStorage(keep = null) {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(handoffPrefix) && key !== keep) sessionStorage.removeItem(key);
+    }
+    sessionStorage.removeItem("upmutok.settings.reauth");
+    sessionStorage.removeItem("upmutok.login_id");
+  } catch {}
+}
+clearHandoffStorage(handoffKey);
 const recentSidebar = document.querySelector('[data-recent-history="true"]');
 const recentEmpty = recentSidebar?.firstElementChild;
 const recentAccount = recentSidebar?.dataset.recentAccountId;
@@ -502,12 +524,15 @@ renderRecentSidebar();
 const sessionChanges = "BroadcastChannel" in window ? new BroadcastChannel("upmutok.session-change") : null;
 sessionChanges?.addEventListener("message", () => {
   clearRecentView();
+  clearHandoffStorage();
   location.reload();
 });
 if (recentSidebar) {
   window.addEventListener("pagehide", clearRecentView);
-  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 }
+window.addEventListener("pageshow", event => {
+  if (event.persisted && sessionAccount !== undefined) location.reload();
+});
 
 /* HTMX Fragment Swap & Citation Focus */
 document.addEventListener("htmx:beforeSwap", event => {
@@ -562,7 +587,7 @@ document.querySelector("#ui-citation")?.focus();
 const sidebar = document.querySelector("#app-sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 if (sidebar && sidebarToggle) {
-  if (localStorage.getItem("upmutok.sidebar.collapsed") === "true") {
+  if (window.matchMedia("(max-width: 720px)").matches || localStorage.getItem("upmutok.sidebar.collapsed") === "true") {
     sidebar.classList.add("is-collapsed");
     sidebarToggle.setAttribute("aria-expanded", "false");
   }
@@ -706,7 +731,7 @@ document.addEventListener("click", event => {
     if (threadTitle) { threadTitle.textContent = ""; threadTitle.hidden = true; }
     document.getElementById("content")?.classList.remove("is-chat-active");
     document.body.dataset.deskThreadActive = "false";
-    try { sessionStorage.removeItem("upmutok.gw.handoff.v1"); } catch {}
+    clearHandoffStorage();
     const pop = document.getElementById("presearch-popular-docs");
     if (pop) pop.hidden = false;
     document.getElementById("question-desk-home")?.classList.remove("is-compact");
@@ -848,11 +873,8 @@ document.querySelector("#ui-logout")?.addEventListener("submit", async event => 
     const response = await fetch(event.currentTarget.action, {method: "POST"});
     if (response.ok || response.status === 401) {
       clearRecentView();
+      clearHandoffStorage();
       sessionChanges?.postMessage("changed");
-      try {
-        sessionStorage.removeItem("upmutok.login_id");
-        sessionStorage.removeItem("upmutok.settings.reauth");
-      } catch {}
       location.assign("/login");
     }
     else showRequestError({detail: {}});
@@ -2555,244 +2577,6 @@ if (fbList) {
 
 /* System Settings Danger Zone 3-Step Unlock Gate + Modal 05 */
 const packForm = document.getElementById("pack-switch-form");
-const sysChk = document.getElementById("sys-confirm-1");
-const sysInp = document.getElementById("sys-confirm-2");
-const sysBtn = document.getElementById("sys-unlock-submit");
-if (packForm && sysChk && sysInp && sysBtn) {
-  const expectedPack = packForm.dataset.currentPack || "it_service";
-  const gate3 = document.getElementById("sys-gate3-status");
-  const syncGate = () => {
-    const unlocked = sysChk.checked && sysInp.value.trim() === expectedPack;
-    sysBtn.disabled = !unlocked;
-    if (gate3) {
-      gate3.textContent = unlocked ? "준비 완료" : "미완료";
-      gate3.classList.toggle("is-success", unlocked);
-      gate3.classList.toggle("is-warning", !unlocked);
-    }
-  };
-  sysChk.addEventListener("change", syncGate);
-  sysInp.addEventListener("input", syncGate);
-
-  sysBtn.addEventListener("click", () => {
-    const modal = document.getElementById("pack-confirm-modal");
-    const target = document.getElementById("target-pack")?.value || expectedPack;
-    const summary = document.getElementById("pack-modal-summary");
-    if (summary) summary.textContent = `${expectedPack} → ${target} 전환 시 모든 임직원의 검색 대상과 AI 답변 근거 기준이 즉시 변경됩니다.`;
-    if (modal) modal.hidden = false;
-  });
-  document.getElementById("pack-modal-exec")?.addEventListener("click", () => {
-    packForm.submit();
-  });
-}
-
-/* System Settings Entry Password Re-Verification Gate (Sidebar Modal + Direct-URL Page Gate) */
-(() => {
-  const REAUTH_KEY = "upmutok.settings.reauth";
-  const LOGIN_ID_KEY = "upmutok.login_id";
-  const REAUTH_TTL_MS = 10 * 60 * 1000;
-  const isSettingsPage = location.pathname.replace(/\/+$/, "") === "/ui/admin/settings";
-
-  function readReauthTicket() {
-    try {
-      const parsed = JSON.parse(sessionStorage.getItem(REAUTH_KEY) || "null");
-      if (!parsed || typeof parsed.ts !== "number") return null;
-      if (Date.now() - parsed.ts > REAUTH_TTL_MS) {
-        sessionStorage.removeItem(REAUTH_KEY);
-        return null;
-      }
-      return parsed;
-    } catch { return null; }
-  }
-
-  function clearReauthTicket() {
-    try { sessionStorage.removeItem(REAUTH_KEY); } catch {}
-  }
-
-  function storeReauthTicket(userId, loginId) {
-    try {
-      if (loginId) sessionStorage.setItem(LOGIN_ID_KEY, loginId);
-      sessionStorage.setItem(REAUTH_KEY, JSON.stringify({ userId: userId || "", ts: Date.now() }));
-    } catch {}
-  }
-
-  function readSavedLoginId() {
-    try { return sessionStorage.getItem(LOGIN_ID_KEY) || ""; } catch { return ""; }
-  }
-
-  /* Leaving System Settings always re-locks it so the next entry requires password confirmation again */
-  if (!isSettingsPage) {
-    clearReauthTicket();
-  }
-
-  async function verifyAdminPassword({ identifier, password, expectedUserId }) {
-    const id = String(identifier || "").trim();
-    const pw = String(password || "");
-    if (!id || !pw) {
-      return { ok: false, message: "관리자 아이디와 비밀번호를 모두 입력해 주세요." };
-    }
-    try {
-      const res = await fetch("/api/v1/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier: id, password: pw }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const retry = res.headers.get("Retry-After") ?? data.error?.retry_after;
-        return {
-          ok: false,
-          message: retry
-            ? `${retry}초 후에 다시 시도해 주세요.`
-            : (data.error?.message || "아이디 또는 비밀번호를 확인해 주세요."),
-        };
-      }
-      const meRes = await fetch("/api/v1/auth/me", { cache: "no-store" });
-      if (!meRes.ok) {
-        return { ok: false, message: "관리자 권한을 확인할 수 없습니다. 다시 로그인해 주세요." };
-      }
-      const me = await meRes.json().catch(() => ({}));
-      if (String(me.role || "").toLowerCase() !== "admin") {
-        return { ok: false, message: "전사 관리자 계정의 비밀번호로만 시스템 설정에 진입할 수 있습니다.", nonAdmin: true };
-      }
-      if (expectedUserId && me.user_id && String(me.user_id) !== String(expectedUserId)) {
-        storeReauthTicket(me.user_id, id);
-      } else {
-        storeReauthTicket(me.user_id || expectedUserId, id);
-      }
-      return { ok: true, userId: me.user_id || expectedUserId };
-    } catch {
-      return { ok: false, message: "연결 상태를 확인하고 다시 시도해 주세요." };
-    }
-  }
-
-  /* 1. Sidebar '시스템 설정' click -> prompt password confirmation modal before entering */
-  const reauthModal = document.getElementById("settings-reauth-modal");
-  const reauthModalForm = document.getElementById("settings-reauth-modal-form");
-  const reauthModalId = document.getElementById("reauth-modal-id");
-  const reauthModalPw = document.getElementById("reauth-modal-pw");
-  const reauthModalErr = document.getElementById("reauth-modal-error");
-  const reauthModalBtn = document.getElementById("reauth-modal-submit");
-
-  document.querySelectorAll("[data-settings-reauth-link]").forEach(link => {
-    link.addEventListener("click", event => {
-      if (isSettingsPage || !reauthModal || !reauthModalForm) return;
-      event.preventDefault();
-      const targetHref = link.getAttribute("href") || reauthModalForm.dataset.reauthTarget || "/ui/admin/settings";
-      reauthModalForm.dataset.reauthTarget = targetHref;
-      const savedId = readSavedLoginId();
-      if (reauthModalId) reauthModalId.value = savedId;
-      if (reauthModalPw) reauthModalPw.value = "";
-      if (reauthModalErr) reauthModalErr.textContent = "";
-      reauthModal.hidden = false;
-      setTimeout(() => {
-        (savedId ? reauthModalPw : reauthModalId)?.focus();
-      }, 20);
-    });
-  });
-
-  reauthModalForm?.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!reauthModalBtn || reauthModalBtn.disabled) return;
-    reauthModalBtn.disabled = true;
-    const origText = reauthModalBtn.textContent;
-    reauthModalBtn.textContent = "확인 중...";
-    if (reauthModalErr) reauthModalErr.textContent = "";
-    const result = await verifyAdminPassword({
-      identifier: reauthModalId?.value,
-      password: reauthModalPw?.value,
-      expectedUserId: reauthModalForm.dataset.reauthUserId || "",
-    });
-    if (result.ok) {
-      location.assign(reauthModalForm.dataset.reauthTarget || "/ui/admin/settings");
-      return;
-    }
-    if (reauthModalErr) reauthModalErr.textContent = result.message;
-    if (result.nonAdmin) {
-      setTimeout(() => location.assign("/ui"), 1200);
-    } else if (reauthModalPw) {
-      reauthModalPw.value = "";
-      reauthModalPw.focus();
-    }
-    reauthModalBtn.disabled = false;
-    reauthModalBtn.textContent = origText;
-  });
-
-  /* 2. Direct /ui/admin/settings page gate + bfcache/relock enforcement */
-  const pageGate = document.getElementById("settings-reauth-gate");
-  const protectedWrap = document.getElementById("settings-protected-content");
-  const gateForm = document.getElementById("settings-gate-form");
-  const gateId = document.getElementById("reauth-gate-id");
-  const gatePw = document.getElementById("reauth-gate-pw");
-  const gateErr = document.getElementById("reauth-gate-error");
-  const gateBtn = document.getElementById("reauth-gate-submit");
-  const relockBtn = document.getElementById("settings-relock-btn");
-  const verifiedBadge = document.getElementById("settings-verified-badge");
-
-  function syncSettingsLockState() {
-    if (!pageGate || !protectedWrap) return;
-    const expectedUid = pageGate.dataset.reauthUserId || "";
-    const ticket = readReauthTicket();
-    const unlocked = Boolean(ticket && (!expectedUid || !ticket.userId || String(ticket.userId) === String(expectedUid)));
-    pageGate.hidden = unlocked;
-    protectedWrap.hidden = !unlocked;
-    if (relockBtn) relockBtn.hidden = !unlocked;
-    if (verifiedBadge) verifiedBadge.hidden = !unlocked;
-    const fabWrap = document.getElementById("gw-fab-wrap");
-    const fabWidget = document.getElementById("gw-widget");
-    if (!unlocked) {
-      if (fabWrap) fabWrap.hidden = true;
-      if (fabWidget) fabWidget.hidden = true;
-    } else if (fabWrap && (!fabWidget || fabWidget.hidden)) {
-      fabWrap.hidden = false;
-    }
-    if (!unlocked) {
-      const savedId = readSavedLoginId();
-      if (gateId && !gateId.value && savedId) gateId.value = savedId;
-      if (gatePw) gatePw.value = "";
-      setTimeout(() => {
-        (gateId?.value ? gatePw : gateId)?.focus();
-      }, 20);
-    }
-  }
-
-  if (pageGate && protectedWrap) {
-    syncSettingsLockState();
-    window.addEventListener("pageshow", syncSettingsLockState);
-    relockBtn?.addEventListener("click", () => {
-      clearReauthTicket();
-      if (gateErr) gateErr.textContent = "";
-      syncSettingsLockState();
-    });
-    gateForm?.addEventListener("submit", async event => {
-      event.preventDefault();
-      if (!gateBtn || gateBtn.disabled) return;
-      gateBtn.disabled = true;
-      const origText = gateBtn.textContent;
-      gateBtn.textContent = "확인 중...";
-      if (gateErr) gateErr.textContent = "";
-      const result = await verifyAdminPassword({
-        identifier: gateId?.value,
-        password: gatePw?.value,
-        expectedUserId: pageGate.dataset.reauthUserId || "",
-      });
-      if (result.ok) {
-        if (gatePw) gatePw.value = "";
-        syncSettingsLockState();
-      } else {
-        if (gateErr) gateErr.textContent = result.message;
-        if (result.nonAdmin) {
-          setTimeout(() => location.assign("/ui"), 1200);
-        } else if (gatePw) {
-          gatePw.value = "";
-          gatePw.focus();
-        }
-      }
-      gateBtn.disabled = false;
-      gateBtn.textContent = origText;
-    });
-  }
-})();
-
 /* Groupware Floating Widget Toggle + Top Portal Search + Multi-Turn Accumulation */
 const gwFabWrap = document.querySelector("#gw-fab-wrap");
 const gwFabBtn = document.querySelector("#gw-fab-btn");
@@ -3039,8 +2823,6 @@ if (gwFabBtn && gwWidget) {
     if (gwFabWrap) gwFabWrap.hidden = false;
   });
   document.addEventListener("keydown", event => {
-    const settingsLocked = Boolean(document.getElementById("settings-reauth-gate") && !document.getElementById("settings-reauth-gate").hidden);
-    if (settingsLocked) return;
     if ((event.metaKey || event.ctrlKey) && event.key === ".") {
       event.preventDefault();
       if (gwWidget.hidden) {
@@ -3057,46 +2839,80 @@ if (gwFabBtn && gwWidget) {
 }
 
 /* Groupware Widget -> Main Workspace Conversation Handoff & Multi-Turn Continuation */
-const GW_HANDOFF_KEY = "upmutok.gw.handoff.v1";
+function handoffDocumentUrl(value) {
+  if (typeof value !== "string" || !isSafeMdUrl(value)) return null;
+  const url = new URL(value, location.origin);
+  const match = /^\/ui\/documents\/([A-Za-z0-9._-]{1,64})$/.exec(url.pathname);
+  if (url.origin !== location.origin || !match || [".", ".."].includes(match[1])) return null;
+  const params = new URLSearchParams();
+  for (const [name, limit] of [["doc_version", 32], ["chunk_id", 128]]) {
+    const part = url.searchParams.get(name);
+    if (part && part.length <= limit) params.set(name, part);
+  }
+  return url.pathname + (params.size ? "?" + params : "");
+}
 
-function serializeGwTurnNode(node) {
-  const clone = node.cloneNode(true);
-  clone.querySelectorAll('[hx-target="#gw-widget-result"]').forEach(el => {
-    el.setAttribute("hx-target", "#ui-result");
-    el.setAttribute("hx-sync", "#ui-result:replace");
-  });
-  clone.querySelectorAll("#ui-citation").forEach(el => el.removeAttribute("id"));
-  return clone.innerHTML;
+function handoffTurn(node) {
+  const parts = [...node.querySelectorAll(".result-section, .gw-msg-user-row, .state-note")]
+    .filter(el => !el.parentElement.closest(".result-section"));
+  const text = parts.map(el => el.innerText?.trim()).filter(Boolean).join("\n\n").slice(0, 16000);
+  if (!text) return null;
+  const sources = [...node.querySelectorAll("a.source-link, a[hx-get]")]
+    .map(link => ({ href: handoffDocumentUrl(link.getAttribute("href")), label: link.textContent.trim().slice(0, 200) }))
+    .filter(link => link.href && link.label).slice(0, 12);
+  return { text, sources };
+}
+
+function showHandoffTurn(target, turn) {
+  const summary = document.createElement("div");
+  summary.className = "result-section panel panel-padded stack";
+  const text = document.createElement("p");
+  text.className = "handoff-summary";
+  text.textContent = turn.text.slice(0, 16000);
+  summary.appendChild(text);
+  const sources = Array.isArray(turn.sources) ? turn.sources.slice(0, 12) : [];
+  for (const source of sources) {
+    const href = handoffDocumentUrl(source?.href);
+    if (!href || typeof source.label !== "string") continue;
+    const link = document.createElement("a");
+    link.className = "source-link";
+    link.href = href;
+    link.textContent = source.label.slice(0, 200);
+    summary.appendChild(link);
+  }
+  target.replaceChildren(summary);
 }
 
 document.getElementById("gw-expand-workspace")?.addEventListener("click", () => {
+  if (!handoffKey) return;
   const turns = [];
   if (gwHistory) {
     gwHistory.querySelectorAll(":scope > .gw-turn-archived").forEach(turnEl => {
-      const html = serializeGwTurnNode(turnEl).trim();
-      if (html) turns.push(html);
+      const turn = handoffTurn(turnEl);
+      if (turn) turns.push(turn);
     });
   }
   if (gwResult && !gwResult.querySelector("[data-gw-welcome]") && !gwResult.querySelector(".gw-msg-loading")) {
     const hasContent = gwResult.querySelector(".result-section, .gw-msg-user-row, .state-note");
     if (hasContent) {
-      const html = serializeGwTurnNode(gwResult).trim();
-      if (html) turns.push(html);
+      const turn = handoffTurn(gwResult);
+      if (turn) turns.push(turn);
     }
   }
   const mode = gwAskForm && !gwAskForm.hidden ? "ask" : "search";
   const draft = (mode === "ask" ? gwAskInput?.value : gwSearchInput?.value) || "";
   if (turns.length || draft.trim()) {
     try {
-      sessionStorage.setItem(GW_HANDOFF_KEY, JSON.stringify({
-        turns,
+      sessionStorage.setItem(handoffKey, JSON.stringify({
+        owner: handoffOwner,
+        turns: turns.slice(-6),
         mode,
-        draft: draft.trim(),
+        draft: draft.trim().slice(0, 2000),
         ts: Date.now(),
       }));
     } catch {}
   } else {
-    try { sessionStorage.removeItem(GW_HANDOFF_KEY); } catch {}
+    try { sessionStorage.removeItem(handoffKey); } catch {}
   }
 });
 
@@ -3115,32 +2931,6 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
   if (!deskStage?.classList.contains("desk-chat-stage") || !deskChatScroll || !deskResult || !threadHist) return;
 
   let deskLastPrompt = null;
-
-  function sanitizeHandoffHtml(rawHtml) {
-    const doc = new DOMParser().parseFromString(String(rawHtml || ""), "text/html");
-    doc.body.querySelectorAll("script, iframe, object, embed, link, style, meta, base, template").forEach(n => n.remove());
-    doc.body.querySelectorAll("*").forEach(el => {
-      for (const attr of Array.from(el.attributes)) {
-        const name = attr.name.toLowerCase();
-        const val = attr.value.trim();
-        if (name.startsWith("on") || name.startsWith("hx-on") || name === "srcdoc") {
-          el.removeAttribute(attr.name);
-        } else if (name === "href" || name === "src" || name === "action") {
-          if (!isSafeMdUrl(val)) el.removeAttribute(attr.name);
-        } else if (name === "hx-get" || name === "hx-post") {
-          let ok = false;
-          try {
-            const parsed = new URL(val, window.location.origin);
-            ok = parsed.origin === window.location.origin && /^\/ui(?:\/|\?|$)/.test(parsed.pathname);
-          } catch {}
-          if (!ok) el.removeAttribute(attr.name);
-        } else if (name === "hx-put" || name === "hx-patch" || name === "hx-delete") {
-          el.removeAttribute(attr.name);
-        }
-      }
-    });
-    return doc.body.innerHTML;
-  }
 
   function enterDeskChatMode(titleCandidate = "") {
     deskStage.classList.add("is-chat-active");
@@ -3170,17 +2960,6 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
     const total = histCount + (curHasTurn ? 1 : 0);
     if (threadBannerText) {
       threadBannerText.textContent = `위젯에서 이어진 대화 (${total}건) · 아래 입력창에서 바로 추가 검색·질문을 이어갈 수 있습니다.`;
-    }
-  }
-
-  function hydrateRestoredContainer(el) {
-    hydrateMarkdown(el);
-    buildDocToc(el);
-    el.querySelectorAll("[data-ask-doc], [data-qa-suggestion]").forEach(btn => {
-      btn.hidden = false;
-    });
-    if (window.htmx?.process) {
-      el.querySelectorAll("[hx-get], [hx-post]").forEach(node => window.htmx.process(node));
     }
   }
 
@@ -3224,31 +3003,35 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
 
   /* Restore handed-off groupware/floating widget conversation into thread workspace */
   try {
-    const raw = sessionStorage.getItem(GW_HANDOFF_KEY);
+    const raw = handoffKey && sessionStorage.getItem(handoffKey);
     if (raw) {
-      sessionStorage.removeItem(GW_HANDOFF_KEY);
+      sessionStorage.removeItem(handoffKey);
       const handoff = JSON.parse(raw);
-      if (handoff && Date.now() - Number(handoff.ts || 0) < 10 * 60 * 1000) {
-        const turns = Array.isArray(handoff.turns) ? handoff.turns.filter(Boolean) : [];
+      const age = Date.now() - handoff?.ts;
+      if (handoff?.owner === handoffOwner && Number.isFinite(handoff.ts) && age >= 0 && age < 10 * 60 * 1000) {
+        const turns = Array.isArray(handoff.turns)
+          ? handoff.turns.slice(-6).filter(turn => typeof turn?.text === "string" && turn.text) : [];
         const mode = handoff.mode === "ask" ? "ask" : "search";
         setDeskMode(mode);
-        if (handoff.draft) {
-          if (mode === "ask" && questionInput) questionInput.value = handoff.draft;
-          else if (keywordInput) keywordInput.value = handoff.draft;
+        if (typeof handoff.draft === "string") {
+          if (mode === "ask" && questionInput) questionInput.value = handoff.draft.slice(0, 2000);
+          else if (keywordInput) keywordInput.value = handoff.draft.slice(0, 200);
         }
         if (turns.length) {
           document.body.dataset.deskThreadActive = "true";
           enterDeskChatMode("위젯에서 이어진 대화");
-          turns.slice(0, -1).forEach(html => {
+          turns.slice(0, -1).forEach(turn => {
             const turnEl = document.createElement("div");
             turnEl.className = "desk-thread-turn stack";
-            turnEl.innerHTML = sanitizeHandoffHtml(html);
+            showHandoffTurn(turnEl, turn);
             threadHist.appendChild(turnEl);
           });
           threadHist.hidden = turns.length <= 1;
-          deskResult.innerHTML = sanitizeHandoffHtml(turns[turns.length - 1]);
-          hydrateRestoredContainer(threadHist);
-          hydrateRestoredContainer(deskResult);
+          showHandoffTurn(deskResult, turns[turns.length - 1]);
+          window.addEventListener("pagehide", () => {
+            threadHist.replaceChildren();
+            deskResult.replaceChildren();
+          }, { once: true });
           if (threadBanner) threadBanner.hidden = false;
           updateThreadBannerCount();
           scrollDeskToLatest();
