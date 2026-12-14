@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -47,7 +47,7 @@ from rag_api.contracts.documents_admin import (
     VersionDiffResponse,
     VersionRejection,
 )
-from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
+from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.settings import departments as dept_store
 from rag_api.shared.config import Config
@@ -120,7 +120,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.content_hash, v.raw_markdown
+       v.effective_to, v.created_at, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
@@ -205,6 +205,31 @@ def _meta_date(value: Any) -> date | None:
 
 def _own_depts(ctx: AuthContext) -> set[str]:
     return {d for d in (ctx.dept_code, *ctx.extra_depts) if d}
+
+
+class ReviewAccess(NamedTuple):
+    blocked: bool  # 404 + acl_denied(via=review)
+    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음 → 변경점 doc_view)
+
+
+def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> ReviewAccess:
+    """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄.
+    어느 한쪽이든 소속 밖 A급이거나 머리말을 못 읽으면(닫힘 쪽) ADMIN 만 통과. 판의 등급은 `version_level`(머리말에 없으면 문서 등급),
+    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음)."""
+    own = _own_depts(ctx)
+    meta = split_header(target["head"])[0]
+    allowed = meta.get("allowed_depts")
+    if doc["security_level"] == "A" and not (own & set(doc["allowed_depts"])):
+        reason = "grade_a_denied"
+    elif not meta:
+        reason = "header_unreadable"
+    elif version_level(meta, doc["security_level"]) != "A":
+        reason = None
+    elif not (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)):
+        reason = "header_unreadable"
+    else:
+        reason = None if own & set(allowed) else "grade_a_denied"
+    return ReviewAccess(reason is not None and ctx.role != "ADMIN", reason)
 
 
 def can_view_rejection(ctx: AuthContext, allowed_depts: Sequence[str]) -> bool:
@@ -355,8 +380,8 @@ def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
     return hunks
 
 
-def _conflict(reason: str, message: str) -> ApiError:
-    return ApiError(409, "CONFLICT", message, {"detail": {"reason": reason}})
+def _conflict(reason: str, message: str, **detail: Any) -> ApiError:
+    return ApiError(409, "CONFLICT", message, {"detail": {"reason": reason, **detail}})
 
 
 def _review_version_changed(version_status: str) -> ApiError:
@@ -568,15 +593,14 @@ async def get_version_diff(
         if doc is None:
             raise not_found()
 
-        t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id)
+        t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(t_sql, *t_args)
         if target is None:
             raise not_found()
 
-        own = _own_depts(ctx)
-        outside_grade_a = doc["security_level"] == "A" and not (own & set(doc["allowed_depts"]))
-        if outside_grade_a and ctx.role == "DEPT_MANAGER":
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
@@ -584,7 +608,8 @@ async def get_version_diff(
 
         base = None
         if doc["current_version_id"] is not None:
-            b_sql, b_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=doc["current_version_id"])
+            b_sql, b_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=doc["current_version_id"],
+                                   head=HEAD_CHARS)
             cand = await conn.fetchrow(b_sql, *b_args)
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
@@ -608,7 +633,7 @@ async def get_version_diff(
         review_reason=_classify_reason(target_meta, doc["review_reason"]),
     )
 
-    if outside_grade_a and ctx.role == "ADMIN":
+    if access.reason is not None:  # 소속 밖 A급(머리말을 못 읽은 판 포함)을 통과한 ADMIN
         # 22차 1-1: 변경점 A급 열람 doc_view 는 응답 밖에서 쓰며, 실패해도 200 유지 + 운영 로그 기록
         audit_later(
             pool,
@@ -661,8 +686,9 @@ async def reject_version(
         if target is None:
             raise not_found()
 
-        if doc["security_level"] == "A" and ctx.role == "DEPT_MANAGER" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
@@ -1210,7 +1236,9 @@ async def _enqueue_restore_job(
     *,
     extra: dict[str, Any] | None = None,
 ) -> UUID:
-    """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록(중복 요청은 기존 job_id · 감사 0건)."""
+    """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록. 같은 문서 · 대상 판의 끝나지 않은 작업이 있으면
+    요청 내용(종류 · 요청 때 스냅샷 · 되살리기 종료일)이 그 작업의 요청 감사와 같을 때만 기존 job_id(감사 0건),
+    다르거나 요청 감사를 못 찾으면 409 RESTORE_IN_PROGRESS(detail.job_id). 사유 · 요청자는 견주지 않음."""
     doc_id = doc["doc_id"]
     snapshot = _restore_before_snapshot(doc, base_cur)
     payload: dict[str, Any] = {
@@ -1231,6 +1259,10 @@ async def _enqueue_restore_job(
             return job_id
         existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target["version_id"])
         if existing is not None:
+            prior = await audit.get_restore_request_audit(conn, existing)
+            asked = (kind, snapshot, (extra or {}).get("effective_to"))
+            if prior is None or (prior["kind"], prior["before"], prior["effective_to"]) != asked:
+                raise _conflict("RESTORE_IN_PROGRESS", "내용이 다른 복원 작업이 진행 중입니다.", job_id=str(existing))
             return existing
     raise _conflict("RESTORE_RACE", "진행 중인 복원 작업 상태를 확인하지 못했습니다.")
 
@@ -1254,8 +1286,9 @@ async def approve_version(
         if target is None:
             raise not_found()
 
-        if doc["security_level"] == "A" and ctx.role == "DEPT_MANAGER" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
