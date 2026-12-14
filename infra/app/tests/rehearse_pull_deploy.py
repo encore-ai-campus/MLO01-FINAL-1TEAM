@@ -105,9 +105,9 @@ if contract == "v1.12":
     except (RuntimeError, subprocess.CalledProcessError):
         assert source.state["failed"][wrong_contract["digest"]] == wrong_contract["sha"]
     else:
-        raise AssertionError("v2.2 image was not blocked on v1.12")
+        raise AssertionError("candidate image was not blocked on v1.12")
     assert runtime.live()[0] == good["image_id"]
-    print("PASS: v2.2 image blocked before switching the v1.12 consumer", flush=True)
+    print("PASS: candidate image blocked before switching the v1.12 consumer", flush=True)
 table = {"v1.12": "documents", "v2.2": "document"}[contract]
 sql = ["docker", "exec", "--user", "postgres", "rag-cd-db", "psql",
        "-X", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-c"]
