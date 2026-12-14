@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
@@ -42,6 +42,8 @@ if (-not $Credential) {
     $Credential = Get-Credential -Message 'Use an existing approved DC administrator account. The name and certificate are verified.'
 }
 if (-not $Credential) { throw 'Existing DC administrator credentials are required.' }
+$identity = Test-WSMan -ComputerName $ServerFqdn -Port 5986 -UseSSL -Authentication Negotiate -Credential $Credential -ErrorAction Stop
+if (-not $identity) { throw 'No WS-Management identity returned by the HTTPS endpoint.' }
 
 $session = $null
 $probeFolder = $null
@@ -116,6 +118,7 @@ try {
         Transport = 'HTTPS'
         TlsProtocol = $tlsVersion
         Port = 5986
+        TestWSMan = 'Verified'
         Administration = 'Verified'
         RemoteCommand = 'Verified'
         Reconnection = 'Verified'

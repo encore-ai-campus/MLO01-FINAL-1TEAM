@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)]
@@ -104,7 +104,10 @@ $eku = @($leaf.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Cer
     ForEach-Object { $_.EnhancedKeyUsages } | Select-Object -ExpandProperty Value)
 if ($leaf.GetNameInfo('SimpleName', $false) -ine $ServerFqdn -or
     $leaf.GetNameInfo('DnsFromAlternativeName', $false) -ine $ServerFqdn -or
-    '1.3.6.1.5.5.7.3.1' -notin $eku -or
+    $eku.Count -ne 1 -or '1.3.6.1.5.5.7.3.1' -notin $eku -or
+    $leaf.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11' -or
+    ($leaf.NotAfter.ToUniversalTime() - $leaf.NotBefore.ToUniversalTime()).TotalDays -gt 365 -or
+    $leaf.NotAfter -gt $root.NotAfter -or
     (Get-Date) -lt $leaf.NotBefore -or (Get-Date) -gt $leaf.NotAfter) {
     throw 'The leaf certificate name, EKU, or validity does not match.'
 }
@@ -120,6 +123,7 @@ if (-not $hasLeaf) {
         $_.GetPublicKeyString() -ceq $leaf.GetPublicKeyString()
     })
     if ($pending.Count -ne 1) { throw 'No unique pending machine request matches the server public key.' }
+    if (-not $pending[0].HasPrivateKey) { throw 'The pending machine key is unavailable. Review enrollment before importing trust.' }
 }
 
 function Assert-ScopedRule($Rule) {
@@ -174,24 +178,12 @@ if ($overlap.Count -gt 0) { throw "Review overlapping inbound allow rules before
 }
 if (-not $Apply -or -not $PSCmdlet.ShouldProcess($ServerFqdn, 'Install reviewed certificate and enable scoped WinRM HTTPS')) { return }
 
-$ruleAdded = $false
-$listenerAdded = $null
-try {
-    if (-not $hasRoot) {
-        $null = Import-Certificate -FilePath $RootCertificate -CertStoreLocation Cert:\LocalMachine\Root
-        Write-Host 'Imported the verified public CA certificate.'
-    }
-    Assert-ApprovedLeafChain $leaf $root
-    if (-not $hasLeaf) {
-        & certreq.exe -q -accept -machine $ServerCertificate
-        if ($LASTEXITCODE -ne 0) { throw 'The leaf could not be associated with the pending machine key.' }
-    }
-    $installed = Get-Item -LiteralPath $leafStore
-    if (-not $installed.HasPrivateKey) { throw 'The installed leaf does not have its server machine key.' }
+function Assert-ServerKey($installed) {
+    if (-not $installed.HasPrivateKey) { throw 'Missing server machine key.' }
     $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($installed)
     $pub = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($leaf)
     try {
-        if ($key.KeySize -lt 2048) { throw 'Insufficient key size.' }
+        if ($key.KeySize -ne 3072) { throw 'Expected the approved RSA 3072 machine key.' }
         if ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
             if ($key.CspKeyContainerInfo.Exportable -or -not $key.CspKeyContainerInfo.MachineKeyStore) { throw 'The CSP key must be a non-exportable machine key.' }
         } elseif ($key -is [Security.Cryptography.RSACng]) {
@@ -202,6 +194,23 @@ try {
         $response = $key.Decrypt($pub.Encrypt($challenge,$padding),$padding)
         if ([Convert]::ToBase64String($challenge) -cne [Convert]::ToBase64String($response)) { throw 'Machine key mismatch.' }
     } finally { if ($key) { $key.Dispose() }; if ($pub) { $pub.Dispose() } }
+}
+
+$ruleAdded = $false
+$listenerAdded = $null
+try {
+    if ($hasLeaf) { Assert-ServerKey (Get-Item -LiteralPath $leafStore) }
+    else { Assert-ServerKey $pending[0] }
+    if (-not $hasRoot) {
+        $null = Import-Certificate -FilePath $RootCertificate -CertStoreLocation Cert:\LocalMachine\Root
+        Write-Host 'Imported the verified public CA certificate.'
+    }
+    Assert-ApprovedLeafChain $leaf $root
+    if (-not $hasLeaf) {
+        & certreq.exe -q -accept -machine $ServerCertificate | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The leaf could not be associated with the pending machine key.' }
+    }
+    Assert-ServerKey (Get-Item -LiteralPath $leafStore)
     if ($existingListeners.Count -eq 0) {
         $listenerAdded = New-Item -Path WSMan:\localhost\Listener -Address $targetListener -Transport HTTPS -HostName $ServerFqdn -CertificateThumbPrint $leaf.Thumbprint
     }
