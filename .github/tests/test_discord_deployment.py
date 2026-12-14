@@ -40,6 +40,7 @@ class DeploymentTest(unittest.TestCase):
         self.approvals = [REVIEW]
         self.pending = [PENDING]
         self.artifacts = []
+        self.receipts = []
         self.posts = []
         self.routes = []
         self.enterContext(patch.object(d, "github", side_effect=self.get))
@@ -61,7 +62,12 @@ class DeploymentTest(unittest.TestCase):
         if path.endswith("/pending_deployments"):
             return self.pending
         if path.startswith("/actions/artifacts?"):
-            return {"total_count": len(self.artifacts), "artifacts": self.artifacts}
+            items = [a for a in self.artifacts if f"name={a['name']}&" in path]
+            return {"total_count": len(items), "artifacts": items}
+        if path == "/actions/runs/987/artifacts?per_page=100":
+            return {"total_count": len(self.receipts), "artifacts": self.receipts}
+        if path == "/actions/runs/123/attempts/1":
+            return self.run
         if path == "/actions/runs/987":
             return {"path": d.OBSERVER, "event": "workflow_run", "head_branch": "main"}
         if path == "/actions/runs/123":
@@ -178,7 +184,7 @@ class DeploymentTest(unittest.TestCase):
         d.inspect(self.run, self.config, "completed", self.temp)
         claim = (self.temp / "discord-claim.txt").read_text()
         self.assertEqual(claim, "discord-deploy-123-1-completed")
-        self.artifacts.append({"name": claim, "expired": False, "workflow_run": {"id": 987}})
+        self.artifacts.append({"name": claim, "id": 52, "expired": False, "workflow_run": {"id": 987}})
         d.inspect(self.run, self.config, "completed", self.temp)
         self.assertEqual(self.output.read_text().splitlines(), ["claim=" + claim])
         self.assertNotEqual(claim, d.claim_name(self.run, "requested"))
@@ -232,20 +238,19 @@ class DeploymentTest(unittest.TestCase):
 
     def test_ignore_unrelated_or_ambiguous_decisions(self):
         self.approvals = [dict(REVIEW, environments=[{"name": "other"}])]
-        with self.assertRaises(RuntimeError):
-            self.finish()
+        self.assertEqual(self.finish(), [])
         self.approvals = [REVIEW, dict(REVIEW, state="rejected")]
         with self.assertRaises(RuntimeError):
             self.finish()
 
     def test_wrong_workflow_cannot_suppress_notification(self):
         key = d.claim_name(self.run, "completed")
-        artifact = {"name": key, "expired": False, "workflow_run": {"id": 987}}
+        artifact = {"name": key, "id": 52, "expired": False, "workflow_run": {"id": 987}}
         with patch.object(d, "github", side_effect=[
             {"artifacts": [artifact], "total_count": 1},
             {"path": ".github/workflows/other.yml", "event": "workflow_run", "head_branch": "main"},
         ]):
-            self.assertFalse(d.already_claimed(key))
+            self.assertTrue(d.delivery(key).ready)
 
     def test_failed_post_does_not_swallow_result_and_preserves_thread(self):
         os.environ["DISCORD_WEBHOOK_URL"] += "&thread_id=123"
@@ -286,7 +291,7 @@ class DeploymentTest(unittest.TestCase):
 
     def put_claim(self, phase):
         key = d.claim_name(self.run, phase)
-        self.artifacts.append({"name": key, "expired": False, "workflow_run": {"id": 987}})
+        self.artifacts.append({"name": key, "id": 52, "expired": False, "workflow_run": {"id": 987}})
 
     def test_live_decisions_before_completion_within_polling_target(self):
         self.fake_clock()
@@ -333,7 +338,8 @@ class DeploymentTest(unittest.TestCase):
         d.send(self.run, self.config, self.temp)
         self.assertEqual(len(self.posts), 2)
         self.assertEqual(self.output.read_text().splitlines(), [
-            "claim=discord-deploy-123-1-decision", "claim=discord-deploy-123-1-completed"])
+            "claim=discord-deploy-123-1-decision", "receipt=SENT",
+            "claim=discord-deploy-123-1-completed", "receipt=SENT"])
 
     def test_completion_catches_late_review_even_when_cancelled_or_skipped(self):
         self.run["conclusion"] = "cancelled"
@@ -382,8 +388,9 @@ class DeploymentTest(unittest.TestCase):
             with patch.object(d, "github", side_effect=[
                 {"total_count": 1, "artifacts": self.artifacts},
                 {"path": d.OBSERVER, "head_branch": branch, "event": "schedule"},
+                {"total_count": 0, "artifacts": []},
             ]):
-                self.assertEqual(d.already_claimed(key), expected)
+                self.assertEqual(not d.delivery(key).ready, expected)
 
     def test_rerun_recovers_original_review_without_attributing_it_to_attempt_two(self):
         os.environ["GITHUB_EVENT_NAME"] = "workflow_run"
@@ -395,10 +402,13 @@ class DeploymentTest(unittest.TestCase):
             get.assert_called_once_with("/actions/runs/123/attempts/1")
         self.assertEqual(d.claim_name(original, "decision"), "discord-deploy-123-1-decision")
 
-    def test_schedule_rechecks_fresh_metadata_and_cannot_emit_results(self):
-        os.environ.update(GITHUB_EVENT_NAME="schedule", SOURCE_ID="123")
+    def test_schedule_rechecks_fresh_metadata_for_each_result_attempt(self):
+        os.environ.update(GITHUB_EVENT_NAME="schedule", SOURCE_ID="123", SOURCE_ATTEMPT="1")
         self.assertEqual(d.resolve({}, "decision"), self.run)
+        self.assertEqual(d.resolve({}, "completed"), self.run)
+        self.run["run_attempt"] = 2
         self.assertIsNone(d.resolve({}, "completed"))
+        self.run["run_attempt"] = 1
         self.run["head_branch"] = "unsafe"
         self.assertIsNone(d.resolve({}, "decision"))
 
@@ -433,12 +443,15 @@ class DeploymentTest(unittest.TestCase):
         now = d.datetime.fromisoformat("2026-12-14T00:55:00Z").timestamp()
         for claimed in (False, True):
             with patch.object(d.time, "time", return_value=now), patch.object(
-                    d, "already_claimed", return_value=claimed), patch.object(
-                    d, "decision", return_value=REVIEW) as decision, patch.object(d, "github", side_effect=[
-                        {"created_at": "2026-12-14T00:30:00Z"},
-                        {"workflow_runs": [recent, old]}, {"workflow_runs": []}]):
-                self.assertEqual(list(d.recent_unclaimed()), [] if claimed else [124])
-                self.assertEqual(decision.call_count, 0 if claimed else 1)
+                    d, "delivery", return_value=d.Delivery("test", "key", not claimed)), patch.object(
+                    d, "decision", return_value=REVIEW) as decision, patch.object(
+                    d, "outcome", return_value=[{"kind": "success"}]), patch.object(
+                    d, "github", side_effect=[{"created_at": "2026-12-14T00:30:00Z"},
+                        {"workflow_runs": [recent, old]}] + [{"workflow_runs": []}] * 4):
+                reviews, results = d.recent_unclaimed()
+                self.assertEqual(reviews, set() if claimed else {124})
+                self.assertEqual(results, [] if claimed else [{"id": 124, "attempt": 1}])
+                decision.assert_called_once_with(124)
 
     def test_low_api_budget_reserves_capacity_for_deployment(self):
         class Response(io.StringIO):
@@ -475,3 +488,148 @@ class DeploymentTest(unittest.TestCase):
                     self.assertIsNone(d.watch_decision(run))
                 self.assertEqual(d.watch_decision(run)["state"], state)
                 self.assertLessEqual(now[0] - target, 15)
+
+    def save_state(self, key, receipt=None, number=314):
+        self.artifacts.append({"name": key, "id": number, "expired": False, "workflow_run": {"id": 987}})
+        if receipt:
+            self.receipts.append({"name": f"discord-receipt-{number}-{receipt}", "expired": False})
+
+    def test_delivery_state_and_missing_receipt_fail_closed(self):
+        key = d.claim_name(self.run, "decision")
+        self.assertEqual(d.delivery(key), d.Delivery("PENDING", key, True))
+        self.save_state(key)
+        self.assertEqual(d.delivery(key), d.Delivery("UNKNOWN", key))
+        self.receipts.append({"name": "discord-receipt-999-FAILED-0", "expired": False})
+        self.assertFalse(d.delivery(key).ready)
+        self.receipts.append({"name": "discord-receipt-314-SENT", "expired": False})
+        self.assertEqual(d.delivery(key), d.Delivery("SENT", key))
+        self.receipts.append({"name": "discord-receipt-314-FAILED-0", "expired": False})
+        self.assertEqual(d.delivery(key), d.Delivery("UNKNOWN", key))
+
+    def test_only_explicit_failures_allow_bounded_retries(self):
+        key = d.claim_name(self.run, "completed")
+        self.save_state(key, "FAILED-1000")
+        with patch.object(d.time, "time", return_value=990):
+            self.assertEqual(d.delivery(key), d.Delivery("FAILED", key))
+        self.assertEqual(d.delivery(key), d.Delivery("PENDING", key + "-retry2", True))
+        self.save_state(key + "-retry2", "FAILED-0", 315)
+        self.assertTrue(d.delivery(key).ready)
+        self.save_state(key + "-retry3", "FAILED-0", 316)
+        self.assertEqual(d.delivery(key), d.Delivery("FAILED", key + "-retry3"))
+
+    def test_missing_mapping_recovered_before_discord_post(self):
+        key = d.claim_name(self.run, "decision")
+        d.inspect(self.run, self.config, "decision", self.temp)
+        with patch.dict(os.environ, {"DISCORD_USER_MAP": "{}"}), self.assertRaises(RuntimeError):
+            d.send(self.run, self.config, self.temp)
+        self.assertEqual(self.posts, [])
+        self.assertIn("receipt=FAILED-0", self.output.read_text())
+        self.save_state(key, "FAILED-0")
+        d.inspect(self.run, self.config, "decision", self.temp)
+        self.assertIn("claim=" + key + "-retry2", self.output.read_text())
+        d.send(self.run, self.config, self.temp)
+        self.save_state(key + "-retry2", "SENT", 315)
+        self.assertFalse(d.delivery(key).ready)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_discord_rejections_versus_ambiguous_post(self):
+        d.inspect(self.run, self.config, "decision", self.temp)
+        for status, expected in [(400, "FAILED-0"), (429, "FAILED-1060"), (500, "UNKNOWN"),
+                                 (502, "UNKNOWN"), (408, "UNKNOWN")]:
+            error = d.HTTPError("redacted", status, "test", {"Retry-After": "60"}, None)
+            with error, patch.object(d.time, "time", return_value=1000), patch.object(
+                    d, "read", side_effect=error), self.assertRaises(RuntimeError):
+                d.send(self.run, self.config, self.temp)
+            self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=" + expected)
+        for response, expected in [({}, "UNKNOWN"), ({"id": ADMIN, "mentions": []}, "SENT")]:
+            with patch.object(d, "read", return_value=response), self.assertRaises(RuntimeError):
+                d.send(self.run, self.config, self.temp)
+            self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=" + expected)
+
+    def test_retry_after_and_connection_failure_receipts(self):
+        d.inspect(self.run, self.config, "decision", self.temp)
+        for error, expected in [
+            (d.HTTPError("redacted", 429, "", {"Retry-After": "bad"}, None), "FAILED-1900"),
+            (d.HTTPError("redacted", 429, "", {"Retry-After": "12.4"}, None), "FAILED-1013"),
+            (d.URLError(ConnectionRefusedError()), "FAILED-0"),
+            (d.URLError(TimeoutError()), "UNKNOWN"),
+            (d.URLError(ConnectionResetError()), "UNKNOWN"),
+        ]:
+            if isinstance(error, d.HTTPError):
+                self.addCleanup(error.close)
+            with patch.object(d.time, "time", return_value=1000), patch.object(
+                    d, "read", side_effect=error), self.assertRaises(RuntimeError):
+                d.send(self.run, self.config, self.temp)
+            self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=" + expected)
+
+    def test_one_unavailable_listing_does_not_block_other_results(self):
+        run = dict(self.run, path=".github/workflows/release.yml", updated_at="2026-12-14T00:45:00Z")
+        now = d.datetime.fromisoformat("2026-12-14T00:55:00Z").timestamp()
+        pages = [{"created_at": "2026-12-14T00:00:00Z"}, TimeoutError(), {"workflow_runs": []},
+                 {"workflow_runs": [run]}, {"total_count": 0, "artifacts": []},
+                 {"jobs": [{"name": "publish", "conclusion": "success"}]},
+                 {"workflow_runs": []}, {"workflow_runs": []}]
+        with patch.object(d.time, "time", return_value=now), patch.object(d, "github", side_effect=pages):
+            self.assertEqual(d.recent_unclaimed(), (set(), [{"id": 123, "attempt": 1}]))
+
+    def test_recovery_after_late_rejection_only_queues_decision(self):
+        run = dict(self.run, conclusion="failure", updated_at="2026-12-14T00:45:00Z")
+        self.jobs[0]["conclusion"] = "failure"
+        now = d.datetime.fromisoformat("2026-12-14T00:55:00Z").timestamp()
+
+        def read_api(path):
+            if path.endswith("discord-deployment.yml"):
+                return {"created_at": "2026-12-14T00:00:00Z"}
+            if "/actions/workflows/" in path:
+                return {"workflow_runs": [run] if "release-approval" in path else []}
+            return self.get(path)
+
+        with patch.object(d.time, "time", return_value=now), patch.object(d, "github", side_effect=read_api):
+            self.approvals = []
+            self.assertEqual(d.recent_unclaimed(), (set(), []))
+            self.approvals = [dict(REVIEW, state="rejected")]
+            self.assertEqual(d.recent_unclaimed(), ({123}, []))
+            self.save_state(d.claim_name(run, "decision"), "SENT")
+            self.assertEqual(d.recent_unclaimed(), (set(), []))
+
+    def test_missing_review_never_turns_a_late_rejection_into_failure(self):
+        self.run["conclusion"] = "failure"
+        self.approvals = []
+        for state in ("failure", "skipped", "cancelled"):
+            self.jobs[0]["conclusion"] = state
+            self.assertEqual(self.finish(), [])
+        self.approvals = [dict(REVIEW, state="rejected")]
+        self.assertEqual([e["kind"] for e in self.finish()], ["rejected"])
+
+    def test_preflight_failure_is_conclusive_and_late_approval_unblocks_result(self):
+        self.run["conclusion"] = "failure"
+        self.approvals = []
+        gate = self.jobs[0]
+        gate["conclusion"] = "skipped"
+        self.jobs.append({"name": "preflight", "conclusion": "failure"})
+        self.assertTrue(self.finish()[0]["preflight"])
+        self.jobs[-1]["conclusion"] = "success"
+        gate["conclusion"] = "failure"
+        self.assertFalse(self.finish())
+        self.approvals = [REVIEW]
+        self.assertEqual([e["kind"] for e in self.finish()], ["approved", "failure"])
+
+    def test_recover_non_environment_result_for_success_and_failure(self):
+        for conclusion in ("success", "failure"):
+            run = dict(self.run, conclusion=conclusion, run_attempt=2, head_branch="main",
+                       path=".github/workflows/monitoring-cd.yml", updated_at="2026-12-14T00:45:00Z")
+            now = d.datetime.fromisoformat("2026-12-14T00:55:00Z").timestamp()
+            def read_api(path):
+                if path.endswith("discord-deployment.yml"):
+                    return {"created_at": "2026-12-14T00:00:00Z"}
+                if "/actions/workflows/" in path:
+                    return {"workflow_runs": [run] if "monitoring-cd" in path else []}
+                if path.endswith("/jobs?per_page=100"):
+                    return {"jobs": [{"name": "MON01 실제 배포", "conclusion": conclusion}]}
+                return self.get(path)
+            with patch.object(d.time, "time", return_value=now), patch.object(d, "github", side_effect=read_api):
+                self.assertEqual(d.recent_unclaimed(), (set(), [{"id": 123, "attempt": 2}]))
+                self.save_state(d.claim_name(run, "completed"), "UNKNOWN")
+                self.assertEqual(d.recent_unclaimed(), (set(), []))
+                self.artifacts.clear()
+                self.receipts.clear()

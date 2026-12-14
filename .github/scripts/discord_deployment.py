@@ -1,7 +1,9 @@
 """Read trusted Actions metadata. No deployment, review or repository mutation."""
 import json
+import math
 import os
 import re
+import socket
 import sys
 import time
 from dataclasses import dataclass
@@ -112,19 +114,58 @@ def claim_name(run, phase):
     return f"discord-deploy-{int(run['id'])}-{int(run['run_attempt'])}-{phase}"
 
 
-def already_claimed(key):
-    # Trust the producing workflow, never download or execute artifact content.
-    result = github("/actions/artifacts?name=" + key + "&per_page=100")
-    for artifact in result["artifacts"]:
-        if artifact["name"] != key or artifact["expired"]:
+@dataclass(frozen=True)
+class Delivery:
+    state: str
+    key: str
+    ready: bool = False
+
+
+def reservation(key):
+    page = github("/actions/artifacts?name=" + key + "&per_page=100")
+    if page["total_count"] > len(page["artifacts"]):
+        raise RuntimeError("Incomplete delivery history")
+    matches = []
+    for marker in page["artifacts"]:
+        if marker["name"] != key or marker["expired"]:
             continue
-        owner = github(f"/actions/runs/{int(artifact['workflow_run']['id'])}")
-        if (owner["path"].split("@", 1)[0] == OBSERVER and owner["event"] in ("workflow_run", "schedule")
+        owner = github(f"/actions/runs/{int(marker['workflow_run']['id'])}")
+        if (owner["path"].split("@", 1)[0] == OBSERVER
+                and owner["event"] in ("workflow_run", "schedule")
                 and owner["head_branch"] == "main"):
-            return True
-    if result["total_count"] > len(result["artifacts"]):
-        raise RuntimeError("Incomplete claim history")
-    return False
+            matches.append((marker, owner))
+    if len(matches) != 1:
+        return Delivery("UNKNOWN" if matches else "PENDING", key, not matches)
+
+    marker, owner = matches[0]
+    # A receipt must belong to this exact reservation in the same trusted run.
+    # Never download artifact data or trust a receipt from another workflow.
+    run_id = int(marker["workflow_run"]["id"])
+    prefix = f"discord-receipt-{int(marker['id'])}-"
+    page = github(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    receipts = [item["name"][len(prefix):] for item in page["artifacts"]
+                if not item["expired"] and item["name"].startswith(prefix)]
+    if page["total_count"] > len(page["artifacts"]) or len(receipts) > 1:
+        return Delivery("UNKNOWN", key)
+    if not receipts:
+        # A crash after POST is indistinguishable from a crash just before POST.
+        state = "PENDING" if owner.get("status") == "in_progress" else "UNKNOWN"
+        return Delivery(state, key)
+    if receipts[0] in ("SENT", "RESOLVED"):
+        return Delivery(receipts[0], key)
+    match = re.fullmatch(r"FAILED-([0-9]+)", receipts[0])
+    if match:
+        return Delivery("FAILED", key, time.time() >= int(match[1]))
+    return Delivery("UNKNOWN", key)
+
+
+def delivery(key):
+    # A failed receipt, never the absence of a receipt, authorizes another POST.
+    for attempt in range(1, 4):
+        entry = reservation(key if attempt == 1 else f"{key}-retry{attempt}")
+        if entry.state != "FAILED" or not entry.ready:
+            return entry
+    return Delivery("FAILED", entry.key)  # Three confirmed failures: operator review.
 
 
 def current_pending(run_id):
@@ -235,20 +276,39 @@ def watch_decision(run, deadline=None):
 
 
 def recent_unclaimed():
-    # Cover a cancelled/missed observer even after the deployment has ended.
-    # Never backfill decisions from before this observer was installed.
+    # Discover both queues. Delivery jobs re-read metadata under their own lock.
     installed = github("/actions/workflows/discord-deployment.yml")["created_at"]
     cutoff = max(datetime.fromisoformat(installed).timestamp(), time.time() - 3600)
+    reviews, results = set(), set()
     for name, cfg in SOURCES.items():
-        if not cfg.protected:
+        url = f"/actions/workflows/{name}/runs?branch={cfg.branch}&status=completed&per_page=100"
+        try:
+            runs = github(url)["workflow_runs"]
+        except HTTPError as error:
+            if error.code != 404 and error.code < 500:
+                raise  # Do not continue after a permissions or rate-limit error.
+            print("::warning::Deferred recovery for", name, error.code)
             continue
-        url = f"/actions/workflows/{name}/runs?branch=dev&status=completed&per_page=100"
-        for run in github(url)["workflow_runs"]:
-            if (source(run) != cfg or datetime.fromisoformat(run["updated_at"]).timestamp() < cutoff
-                    or already_claimed(claim_name(run, "decision"))):
+        except (URLError, TimeoutError, ConnectionError):
+            print("::warning::Deferred recovery for", name)
+            continue
+        for run in runs:
+            if (source(run) != cfg or run["status"] != "completed"
+                    or datetime.fromisoformat(run["updated_at"]).timestamp() < cutoff):
                 continue
-            if decision(int(run["id"])):
-                yield int(run["id"])
+            run_id = int(run["id"])
+            review = decision(run_id) if cfg.protected else None
+            if review and delivery(claim_name(run, "decision")).ready:
+                reviews.add(run_id)
+            if run["conclusion"] not in ("success", "failure", "timed_out"):
+                continue
+            if review and review["state"] == "rejected":
+                continue
+            if not delivery(claim_name(run, "completed")).ready:
+                continue
+            if outcome(run, cfg, review):
+                results.add((run_id, int(run["run_attempt"])))
+    return reviews, [{"id": rid, "attempt": attempt} for rid, attempt in sorted(results)]
 
 
 def recovery_ids():
@@ -306,14 +366,25 @@ def events(run, config, phase, deadline=None):
 
     if phase != "completed" or run["status"] != "completed":
         return []
+    review = final_review(run_id) if config.protected else None
+    return outcome(run, config, review)
+
+
+def outcome(run, config, review):
+    run_id = int(run["id"])
     jobs = github(f"/actions/runs/{run_id}/attempts/{int(run['run_attempt'])}/jobs?per_page=100")["jobs"]
     selected = [j for j in jobs if j["name"] in config.jobs and j["conclusion"] != "skipped"]
-    review = final_review(run_id) if config.protected else None
     if review and review["state"] == "rejected":
         return []  # A denied gate is not a failed deployment.
     result = run["conclusion"]
-    if config.protected and selected and result == "success" and not review:
-        raise RuntimeError("Missing decision on a successful protected job")
+    if config.protected and not review:
+        # A rejected gate may look like a failed/skipped job before /approvals
+        # catches up. Only an independently failed preflight is conclusive.
+        preflight_failed = any(j["name"] == "preflight" and j["conclusion"] in ("failure", "timed_out")
+                               for j in jobs)
+        if selected or not preflight_failed or result not in ("failure", "timed_out"):
+            print("DEFERRED no verified gate outcome", run_id)
+            return []
     if result in ("failure", "timed_out") or (result == "success" and selected):
         if result == "success" and not all(j["conclusion"] == "success" for j in selected):
             raise RuntimeError("Inconsistent job results")
@@ -401,7 +472,7 @@ def payload(run, config, event, users):
     }
 
 
-def post(message):
+def discord_request(message):
     hook = urlsplit(os.environ["DISCORD_WEBHOOK_URL"])
     if (hook.scheme != "https" or hook.netloc not in {"discord.com", "discordapp.com"}
             or not re.fullmatch(r"/api(?:/v[0-9]+)?/webhooks/[0-9]+/[A-Za-z0-9._-]+/?", hook.path)):
@@ -411,6 +482,11 @@ def post(message):
     request = Request(hook._replace(query=urlencode(query), fragment="").geturl(),
                       data=json.dumps(message).encode(), headers={
                           "Content-Type": "application/json", "User-Agent": "TEAM1-GitHub-Notifications/1.0"})
+    return request
+
+
+def post(message, request=None):
+    request = request or discord_request(message)
     # A timeout can follow successful delivery. Never retry a POST automatically.
     response = read(request)
     message_id = response.get("id")
@@ -419,15 +495,16 @@ def post(message):
     expected = set(message["allowed_mentions"]["users"])
     confirmed = {user["id"] for user in response.get("mentions", [])}
     if expected != confirmed:
-        raise RuntimeError("Mention mismatch")
+        raise MentionMismatch("Mention mismatch")
     return message_id, len(confirmed)
 
 
 def inspect(run, config, phase, temp):
-    key = claim_name(run, phase)
-    if already_claimed(key):
-        print("SKIPPED duplicate", key)
+    entry = delivery(claim_name(run, phase))
+    if not entry.ready:
+        print("SKIPPED", entry.state, entry.key)
         return
+    key = entry.key
     # Steps run on the same hosted VM. Preflight and review share a budget.
     clock = temp / "discord-watch-deadline"
     if not clock.exists():
@@ -440,44 +517,91 @@ def inspect(run, config, phase, temp):
     for item in batch:
         item["detected"] = detected
         item["noticed"] = time.monotonic()
-    # Only the key is uploaded. Review comments stay on the ephemeral runner.
+    print("PENDING", key)
+    # Only non-sensitive delivery metadata is uploaded.
     (temp / "discord-batch.json").write_text(json.dumps(batch), encoding="utf-8")
     (temp / "discord-claim.txt").write_text(key, encoding="utf-8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print("claim=" + key, file=output)
 
 
+class MentionMismatch(RuntimeError):
+    """A message was created. Do not send another to fix mentions."""
+
+
+def receipt(temp, key, state, retry_at=0):
+    # No payload, credentials, comments or webhook URL in the artifact.
+    suffix = f"FAILED-{retry_at}" if state == "FAILED" else state
+    (temp / "discord-receipt.txt").write_text(f"{key} {suffix}", encoding="utf-8")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("receipt=" + suffix, file=output)
+
+
 def send(run, config, temp):
-    batch = json.loads((temp / "discord-batch.json").read_text(encoding="utf-8"))
-    users = {k.lower(): v for k, v in json.loads(os.environ["DISCORD_USER_MAP"]).items()}
-    failed = False
-    for item in batch:
-        context = f"run_id={run['id']} attempt={run['run_attempt']} event={item['kind']}"
+    key = (temp / "discord-claim.txt").read_text(encoding="utf-8")
+    context = f"run_id={run['id']} attempt={run['run_attempt']} key={key}"
+    state, retry_at = "FAILED", 0  # Preparation errors precede any Discord POST.
+    try:
+        item, = json.loads((temp / "discord-batch.json").read_text(encoding="utf-8"))
+        context += f" event={item['kind']}"
+        users = {k.lower(): v for k, v in json.loads(os.environ["DISCORD_USER_MAP"]).items()}
         if item["kind"] == "pending":
             current = current_pending(int(run["id"]))
             if not current:
+                receipt(temp, key, "RESOLVED")
                 print("SKIPPED resolved", context)
-                continue
+                return
             item["reviewers"] = reviewers(current)
+        message = payload(run, config, item, users)
+        request = discord_request(message)
+        state = "UNKNOWN"
         try:
-            message_id, count = post(payload(run, config, item, users))
-            elapsed = round((time.monotonic() - item["noticed"]) * 1000)
-            print(f"SENT {context} discord_message_id={message_id} "
-                  f"requested_mentions={count} confirmed_mentions={count} detection_to_ack_ms={elapsed}")
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-            reason = f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
-            print(f"FAILED {context} {reason}")
-            failed = True
-    if failed:
-        raise RuntimeError("Notification delivery failed")
+            message_id, count = post(message, request)
+        except HTTPError as error:
+            # Only explicit rejections prove Discord did not create a message.
+            if error.code in (400, 401, 403, 404, 405, 413, 415, 422, 429):
+                state = "FAILED"
+                if error.code == 429:
+                    retry_at = math.ceil(time.time() + 900)
+                    try:
+                        delay = float((error.headers or {}).get("Retry-After", 900))
+                        if math.isfinite(delay) and delay > 0:
+                            retry_at = math.ceil(time.time() + max(1, delay))
+                    except (ValueError, TypeError, OverflowError):
+                        pass  # Malformed response: wait at least one scan interval.
+            raise
+        except URLError as error:
+            if isinstance(error.reason, (ConnectionRefusedError, socket.gaierror)):
+                state = "FAILED"
+            raise
+        except MentionMismatch:
+            state = "SENT"
+            raise
+    except Exception as error:
+        receipt(temp, key, state, retry_at)
+        reason = f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
+        print(f"{state} {context} {reason}")
+        raise RuntimeError("Discord delivery requires review") from None
+    receipt(temp, key, "SENT")
+    elapsed = round((time.monotonic() - item["noticed"]) * 1000)
+    print(f"SENT {context} discord_message_id={message_id} "
+          f"requested_mentions={count} confirmed_mentions={count} detection_to_ack_ms={elapsed}")
 
 
 def resolve(event, phase):
     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
-        run = github(f"/actions/runs/{int(os.environ['SOURCE_ID'])}")
-        config = source(run)
-        if not config or not config.protected or phase == "completed":
-            return None
+        run_id = int(os.environ["SOURCE_ID"])
+        if phase == "completed":
+            attempt = int(os.environ["SOURCE_ATTEMPT"])
+            run = github(f"/actions/runs/{run_id}/attempts/{attempt}")
+            if (not source(run) or run["status"] != "completed" or run["id"] != run_id
+                    or run["run_attempt"] != attempt):
+                return None
+        else:
+            run = github(f"/actions/runs/{run_id}")
+            config = source(run)
+            if not config or not config.protected:
+                return None
     else:
         run = event["workflow_run"]
         config = source(run)
@@ -505,9 +629,11 @@ def main():
         return
     command = sys.argv[1]
     if command == "scan" and trigger == "schedule":
-        ids = sorted(set(recovery_ids()).union(recent_unclaimed()))
+        reviews, results = recent_unclaimed()
+        ids = sorted(set(recovery_ids()).union(reviews))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("ids=" + json.dumps(ids), file=output)
+            print("results=" + json.dumps(results), file=output)
         return
 
     temp = Path(os.environ["RUNNER_TEMP"])

@@ -31,15 +31,55 @@ GitHub의 [deployment_review 웹훅](https://docs.github.com/en/webhooks/webhook
 ## 지연 목표와 감시 복구
 
 - 승인 또는 거부부터 Discord 전송까지 30초 이내가 목표다. 정상 감시 중 조회 간격은 15초다. 검토 이력 반영, 러너 시작, API 제한, 발송 키 저장, Discord 응답에는 추가 시간이 든다. `SENT`의 `detection_to_ack_ms`는 감지 후 응답까지의 시간이다. 승인 원본 시각이 없는 경우 총지연은 별도의 승인 증빙과 대조한다.
-- [GitHub 제한](https://docs.github.com/en/actions/reference/limits)에 따라 한 감시 작업은 5시간을 사용한다. 매시 7·22·37·52분에 대기·실행 중인 보호 작업을 확인한다. 감시자가 없거나 감시 시작 후 4시간 30분이 지난 경우 같은 동시성 그룹에 후속 감시를 넣는다. 알림 작업 중단, 취소, 시간 초과 후에도 새 감시자가 현재 상태를 다시 읽는다. 최근 1시간 안에 갱신된 보호 워크플로별 종료 실행 최대 100건에서 미발송 결정도 확인한다. 알림 워크플로 설치 전 종료 기록은 제외한다.
+- [GitHub 제한](https://docs.github.com/en/actions/reference/limits)에 따라 한 감시 작업은 5시간을 사용한다. 매시 7·22·37·52분에 대기·실행 중인 보호 작업을 확인한다. 감시자가 없거나 감시 시작 후 4시간 30분이 지난 경우 같은 동시성 그룹에 후속 감시를 넣는다. 알림 작업 중단, 취소, 시간 초과 후에도 새 감시자가 현재 상태를 다시 읽는다. 최근 1시간 안에 갱신된 워크플로별 종료 실행 최대 100건에서 보호된 2종의 결정과 전체 5종의 성공·실패를 각각 확인한다. 장시간 장애나 조회 범위를 벗어난 실행은 수동 대조가 필요하다. 알림 워크플로 설치 전 종료 기록은 제외한다.
 - 감시에는 GitHub 호스팅 러너 시간이 들며 정기 검색은 하루 96회다. [조건부 요청](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)으로 조회를 줄인다. 응답상 남은 요청량이 150건 미만이면 알림 작업을 중단하여 저장소의 다른 작업에 여유를 남긴다. 반복 장애 시 감시 잠금을 해제하고 다음 검색 또는 종료 이벤트로 복구한다.
 - [예약 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) 지연·누락, 러너 교체, API 장애 시 30초를 초과할 수 있다. 지속적인 저지연이 필요하면 별도 승인 후 GitHub App의 `deployment_review`와 상시 실행 수신 서버, 내구성 있는 처리 기록을 사용한다. 현재 구성에는 새 앱이나 서버가 없다.
 
 ## 격리와 중복 방지
 
 - 기본 브랜치의 알림 코드만 실행한다. 원본 실행의 코드·캐시·산출물을 내려받지 않는다. GitHub 토큰은 `contents`, `actions`, `deployments` 읽기 권한만 사용한다. 기존 `DISCORD_USER_MAP`과 `DISCORD_WEBHOOK_URL`은 발송 단계에서만 참조한다.
-- 원본 실행 ID와 시도 번호별로 알림을 [직렬화](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)한다. 발송 직전에 요청·결정·결과별 키를 Actions 아티팩트로 보관한다. 키에는 코멘트·자격 증명이 들어가지 않는다. [동일 이름의 기존 기록](https://docs.github.com/en/rest/actions/artifacts#list-artifacts-for-a-repository)을 확인해 같은 단계의 재처리를 차단한다. 보존 요청 기간은 30일이며 저장소 정책 또는 삭제에 따라 짧아질 수 있다. 실시간·예약·종료 경로에서 결정 키를 공유한다. 알림 재실행에서도 이미 예약한 키는 건너뛴다. 보호된 실행은 기존 정책대로 첫 시도만 승인 가능하다. 원본 재실행에서는 첫 시도의 미발송 결정만 복구하고 과거 승인을 새로운 시도에 귀속하지 않는다.
-- Discord `wait=true` 응답의 메시지 ID와 허용한 멘션을 검증한다. 응답 유실이나 키 저장 이후 장애에는 누락 가능성이 있다. 같은 POST를 자동 재시도하지 않는다. 알림 실행의 `SENT`, `FAILED`, `SKIPPED` 및 Discord 수신 내역과 원본 run ID를 대조한다. 알림을 복구하려고 배포 재실행이나 재승인을 하지 않는다.
+- 원본 실행 ID·시도·단계별로 [직렬화](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)한다. 실시간·종료·예약 경로가 같은 키를 사용한다. 보호된 실행은 첫 시도만 승인 가능하며 재실행에 과거 승인을 귀속하지 않는다. [예약 아티팩트](https://docs.github.com/en/rest/actions/artifacts#list-artifacts-for-a-repository)와 같은 알림 실행의 예약 ID에 연결된 결과 기록만 신뢰한다. 키·상태·재시도 가능 시각만 저장한다. 보존 요청은 30일이다. 만료·삭제 후 중복 방지를 보장할 수 없으므로 기록 삭제나 오래된 실행의 임의 재실행을 피한다.
+
+| 상태 | 판단과 처리 |
+|---|---|
+| PENDING | 최초 예약 전에는 발송 가능하다. 예약 후 처리 중인 건은 다른 경로에서 발송하지 않는다. |
+| SENT | Discord wait=true 응답의 메시지 ID를 확인했다. 멘션 불일치는 작업 오류를 남기되 이미 생성된 메시지는 재전송하지 않는다. |
+| FAILED | POST 전 준비 오류, DNS 조회 실패·연결 거절 또는 명시적 HTTP 거절만 해당한다. [429의 Retry-After](https://docs.discord.com/developers/topics/rate-limits)를 지키며 값이 유효하지 않으면 15분 이상 기다린다. 이후 동일 키를 검사할 때만 새 예약으로 최대 2회 더 시도한다. |
+| UNKNOWN | POST 타임아웃, 응답 유실, 5xx, 모순된 기록, 종료 후 결과 기록 유실 등은 자동 재전송하지 않는다. |
+| RESOLVED | 발송 직전 해소된 승인 요청은 생략한다. |
+
+- 거부 이력 반영 전에는 보호된 단계의 실패 판정을 보류한다. 보호 단계에 도달하지 못한 사전 검사 실패만 별도로 알린다. 이후 이력이 거부로 확인되면 결정 카드만 발송한다.
+- 장애 시 알림 실행 로그, 키와 결과, 원본 run ID, Discord 수신 기록을 대조한다. 미발송이 확정되고 원인이 해소된 건은 다음 검색 또는 해당 **알림** 실행 재처리에서 복구한다. 승인 요청은 여전히 대기 중이어야 하며 기존 감시가 종료될 때까지 재처리가 지연될 수 있다. 결과 불명과 시도 소진은 운영자 확인이 필요하다. 배포 재실행·재승인으로 복구하지 않는다.
+
+## 알림 전용 러너와 REST 요청량 추정
+
+2026-11-14~12-13 KST 30일간 생성된 원본 실행을 현재 파일 기준으로 집계했다. 승인서 4건, 영수증 2건, 매니페스트 3건, Database CD 29건, MON01 1건으로 총 39건이다. 보호된 6건의 첫 waiting부터 다음 큐 진입 또는 종료까지 중복 상태를 제거한 대기 시간은 각각 [41,439](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49118231947), [144](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48505274820), [615](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48501317122), [129](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48495695591), [396](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48484276475), [1,823](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48478006796)초다. 취소까지 포함해 44,546초다. 아래는 같은 분포를 가정한 예상치로, 알림 운영 실측과 구분한다.
+
+| 구간 | 30일 가정 | 점유 시간 | 작업별 분 올림 |
+|---|---|---:|---:|
+| 예약 검색 | 96회/일 × 30일 × 10초 | 480분 | 2,880분 |
+| 결과 검사와 종료 시 결정 확인 | (39 + 6)건 × 20초 | 15분 | 45분 |
+| 실시간 감시 | 5시간씩 분할한 8건, 대기 44,546초 + 각 60초 준비 | 750.43분 | 754분 |
+| 합계 | 2,933개 작업 | 1,245.43분(20.76시간) | 3,679분 |
+
+현재 [공개 저장소 표준 호스팅 러너](https://docs.github.com/en/billing/concepts/product-billing/github-actions)는 월 $0이다. 비교용으로 비공개 Linux x64 2코어에 [작업별 분 올림과 단가](https://docs.github.com/en/billing/reference/actions-runner-pricing)를 적용하면 무료 제공량 차감 전 3,679 × $0.006 ≈ $22.07이다. 원본 배포, PR CI, 저장 공간, 추가 복구·재시도 비용은 제외했다. 대기가 하루 늘면 약 1,440분과 교대 비용이 추가된다.
+
+- 기본 검색은 대기·실행 목록 2회, 설치 시각 1회, 완료 목록 5회로 8 × 2,880 = 23,040 GET이다. 이전 결정 전용 검색은 5 × 2,880 = 14,400회였다.
+- 승인 대기 1건당 시간당 이력 240회와 실행 상태 60회를 조회한다. 각 대기의 15초 단위 올림 합 2,972회, 60초 단위 올림 합 746회, 마지막 이력 조회 6회를 합하면 약 3,724회다. 사전 검사 중에는 대기·이력·상태를 합해 시간당 최대 약 540회다.
+- 기본 검색과 승인 대기 합계는 월 약 26,764회다. 예를 들어 완료 후 4번씩 결과 기록 확인 39 × 4 × 3회, 보호된 결정 확인 6 × 4 × 4회, 활성 감시 확인 50 × 2회를 더하면 약 27,428회다. 미발송 건의 작업 목록 조회, 사전 검사, 교대, 페이지 수, 재시도로 변동한다. Discord POST와 Actions 내부 통신은 제외했다.
+- [기본 GITHUB_TOKEN 한도](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)는 저장소당 시간당 1,000회다. 동시 대기 3건이면 기본 감시만 약 900회에 이르므로 잔여량 보호에 따라 감시 공백이 생길 수 있다. 인증된 조건부 304 응답도 물리 요청량에 포함했으며 기본 한도에서는 제외된다.
+
+| 구조 | 비용과 지연 | 운영 조건 |
+|---|---|---|
+| 현재 Actions + REST | 위 산정치, 정상 시 15초 조회 | 러너 교대, 예약 지연, 공유 API 한도, 아티팩트 보존에 의존 |
+| MON01 상시 감시 | 전용 Actions 시간 0분, 15초마다 전체 탐색 1회만 해도 월 172,800 GET + 활성 감시 | 서버 여유 용량과 상시 인증, 감시 장애 탐지·재시작, 영속 기록 필요 |
+| GitHub App 웹훅 | 전용 Actions 시간 0분, 기본 주기 조회 0회, 이벤트별 보강·복구 조회 및 수신 서버 비용 | deployment_review와 workflow_run 구독, 서명 검증, 전달 ID·업무 키 중복 처리, 누락 대사 필요 |
+
+두 대안의 서버 비용은 배치 위치와 가용 용량에 따라 달라진다. 이번 변경은 Actions 방식을 유지한다. 관리자 승인 없이 MON01 서비스나 GitHub App을 설치하지 않는다.
+
+## 운영 검증과 롤백
+
+- main 반영 뒤 자연 발생한 승인·거부의 원본 시각과 Discord 메시지 생성 시각을 같은 시간대로 맞춰 차이를 기록한다. 원본 시각이 없으면 승인자 측 증빙을 사용하고, 증빙도 없으면 측정 불가로 기록한다. 감지부터 응답까지의 시간은 별도 지표다. 건별 30초 초과 여부, 표본 수, 누락·중복, 충분한 표본의 p95를 Plane에 기록한다.
 - 운영 반영 후 자연 발생한 실행에서 원본 시각·멘션·코멘트·링크·수신 건수를 확인한다. 운영 채널에 테스트 메시지를 보내지 않는다. 문제가 생기면 관리자 승인으로 알림 변경만 되돌리는 PR을 사용한다. 배포 보호 규칙과 DB 롤백 절차는 그대로 유지한다.
 
 ## 로컬 회귀 검사
