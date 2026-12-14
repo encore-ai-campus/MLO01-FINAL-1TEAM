@@ -12,6 +12,8 @@
 | DC01 | AD 영역 SOA·A·LDAP SRV 및 외부 재귀 응답 확인. 역방향 SOA와 점검 대상 PTR 두 건은 NXDOMAIN | DNS 관리 경로에서 영역·Forwarder·NIC 설정 백업 필요 |
 | FW01 | OPNsense 관리 경로에서 Resolver·DHCP·DNS 정책 확인 필요 | 설정 XML 보호 백업 필요 |
 
+`ad.officemanlab.com` 영역에서 서버명 7개를 직접 A 질의했다. `app01`과 `dc01`은 응답했고, `web01`, `pipe01`, `db01`, `mon01`, `fw01`은 NXDOMAIN이었다. 기존 서비스 이름과 의도한 주소를 확인한 뒤 필요한 레코드를 DC01에서 등록한다.
+
 ## 영구 설정과 검증
 
 PIPE01 → DB01 → APP01 순서로 적용했다. `/etc/netplan/99-upmutok-dc01-dns.yaml`은 `ens33`의 DNS 주소를 `[192.168.0.161]`로 지정하고 DHCPv4/v6의 `use-dns`를 비활성화한다. 기존 주소와 경로는 유지한다. 백업 파일은 root 전용으로 보관한다. 권한 제한은 백업 경로에 적용하고 Netplan 실행 전 기본 umask를 `022`로 되돌린다. 지나치게 제한된 umask는 systemd-networkd의 생성된 프로필 읽기를 막을 수 있다.
