@@ -96,55 +96,64 @@ class DiscordPrNotificationTest(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         return json.loads(requests[0].data)
 
+    def assert_inline_fields(self, payload, event, time_name, time_value):
+        self.assertEqual(payload["embeds"][0]["fields"][:2], [
+            {"name": "이벤트", "value": event, "inline": True},
+            {"name": time_name, "value": time_value, "inline": True},
+        ])
+
     def test_pr_open_date_boundary_and_existing_payload(self):
         payload = self.sent_payload("opened")
-        self.assertEqual(payload["content"].splitlines(), [
-            "발생 일시: 2026-12-13 23:59:59 KST",
-            f"<@{DISCORD_ID}> 새로운 PR이 등록되었습니다.",
-        ])
+        self.assertEqual(payload["content"], f"<@{DISCORD_ID}> 새로운 PR이 등록되었습니다.")
+        self.assert_inline_fields(payload, "신규 PR", "발생 일시", "2026-12-13 23:59:59 KST")
         self.assertEqual(payload["allowed_mentions"], {"parse": [], "users": [DISCORD_ID]})
         self.assertEqual(payload["embeds"][0]["title"], "PR #7 | Improve notifications")
         self.assertEqual(payload["embeds"][0]["url"], self.pr["html_url"])
 
         self.pr["created_at"] = "2026-12-13T15:00:00Z"
-        self.assertEqual(self.sent_payload("opened")["content"].splitlines()[0],
-                         "발생 일시: 2026-12-14 00:00:00 KST")
+        self.assert_inline_fields(self.sent_payload("opened"),
+                                  "신규 PR", "발생 일시", "2026-12-14 00:00:00 KST")
 
     def test_pr_merge_uses_merged_timestamp_at_year_boundary(self):
-        self.assertEqual(self.sent_payload("closed")["content"].splitlines()[0],
-                         "발생 일시: 2027-01-01 00:00:00 KST")
+        payload = self.sent_payload("closed")
+        self.assertEqual(payload["content"], f"<@{self.author_id}> PR이 정상적으로 병합되었습니다.")
+        self.assert_inline_fields(payload, "머지 완료", "발생 일시", "2027-01-01 00:00:00 KST")
 
     def test_each_review_state_uses_submission_timestamp(self):
         states = {
-            "approved": "PR 리뷰가 승인되었습니다.",
-            "changes_requested": "PR 수정이 요청되었습니다.",
-            "commented": "PR 리뷰 코멘트가 등록되었습니다.",
+            "approved": ("리뷰 승인", "PR 리뷰가 승인되었습니다."),
+            "changes_requested": ("수정 요청", "PR 수정이 요청되었습니다."),
+            "commented": ("리뷰 코멘트", "PR 리뷰 코멘트가 등록되었습니다."),
         }
-        for state, message in states.items():
+        for state, (event, message) in states.items():
             with self.subTest(state=state):
                 self.review["state"] = state
                 payload = self.sent_payload("submitted")
-                self.assertEqual(payload["content"].splitlines(), [
-                    "발생 일시: 2026-12-14 09:07:00 KST",
-                    f"<@{self.author_id}> {message}",
-                ])
+                self.assertEqual(payload["content"], f"<@{self.author_id}> {message}")
+                self.assert_inline_fields(payload, event, "발생 일시", "2026-12-14 09:07:00 KST")
                 embed = payload["embeds"][0]
                 self.assertEqual(embed["url"], self.review["html_url"])
                 body = next(field["value"] for field in embed["fields"] if field["name"] == "본문")
                 self.assertEqual(body, self.review["body"])
 
     def test_actions_without_event_timestamp_use_labeled_send_time(self):
-        for action in ("ready_for_review", "assigned", "review_requested"):
+        actions = {
+            "ready_for_review": ("검토 준비 완료", "PR 검토가 필요합니다."),
+            "assigned": ("담당자 배정", "PR 담당자로 배정되었습니다."),
+            "review_requested": ("리뷰 요청", "PR 코드 리뷰가 요청되었습니다."),
+        }
+        for action, (event, message) in actions.items():
             with self.subTest(action=action):
-                self.assertEqual(self.sent_payload(action)["content"].splitlines()[0],
-                                 "알림 전송 시각: 2026-12-14 09:09:00 KST")
+                payload = self.sent_payload(action)
+                self.assertEqual(payload["content"], f"<@{DISCORD_ID}> {message}")
+                self.assert_inline_fields(payload, event, "알림 전송 시각", "2026-12-14 09:09:00 KST")
 
     def test_missing_or_invalid_event_timestamp_uses_labeled_send_time(self):
         del self.pr["merged_at"]
-        self.assertEqual(self.sent_payload("closed")["content"].splitlines()[0],
-                         "알림 전송 시각: 2026-12-14 09:09:00 KST")
+        self.assert_inline_fields(self.sent_payload("closed"),
+                                  "머지 완료", "알림 전송 시각", "2026-12-14 09:09:00 KST")
         for timestamp in (None, "", "invalid", "2026-12-14T00:07:00", 1234):
             with self.subTest(timestamp=timestamp):
                 self.review["submitted_at"] = timestamp
-                self.assertEqual(self.sent_payload("submitted")["content"].splitlines()[0],
-                                 "알림 전송 시각: 2026-12-14 09:09:00 KST")
+                self.assert_inline_fields(self.sent_payload("submitted"),
+                                          "리뷰 승인", "알림 전송 시각", "2026-12-14 09:09:00 KST")
