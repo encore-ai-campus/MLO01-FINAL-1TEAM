@@ -633,3 +633,178 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual(d.recent_unclaimed(), (set(), []))
                 self.artifacts.clear()
                 self.receipts.clear()
+
+    def rerun_fixture(self, protected=False):
+        self.calls = []
+        self.first = dict(self.run, conclusion="failure", updated_at="2026-12-14T00:45:00Z")
+        if not protected:
+            self.first.update(head_branch="main", path=".github/workflows/monitoring-cd.yml",
+                              name="MON01 모니터링 배포")
+        self.latest = dict(self.first, run_attempt=2, conclusion="success", updated_at="2026-12-14T01:10:00Z")
+        self.old_error = None
+        self.attempts = {1: self.first, 2: self.latest}
+        self.pages = [[self.latest]]
+        now = d.datetime.fromisoformat("2026-12-14T01:15:00Z").timestamp()
+        self.enterContext(patch.object(d.time, "time", return_value=now))
+        os.environ.update(GITHUB_EVENT_NAME="schedule", SOURCE_ID="123")
+
+        def read_api(path):
+            self.calls.append(path)
+            if path.endswith("discord-deployment.yml"):
+                return {"created_at": "2026-12-13T00:00:00Z"}
+            if path.startswith("/actions/workflows/"):
+                self.assertNotIn("status=completed", path)
+                name = self.latest["path"].split("/")[-1]
+                if f"/{name}/" not in path:
+                    return {"workflow_runs": []}
+                page = int(path.rsplit("&page=", 1)[1])
+                return {"workflow_runs": self.pages[page - 1], "total_count": sum(map(len, self.pages))}
+            if path == "/actions/runs/123":
+                return self.latest
+            if path.startswith("/actions/runs/123/attempts/"):
+                number = int(path.split("/")[5])
+                if path.endswith("/jobs?per_page=100"):
+                    return {"jobs": [{"name": "authorize" if protected else "MON01 실제 배포",
+                                      "conclusion": self.attempts[number]["conclusion"],
+                                      "completed_at": self.attempts[number]["updated_at"]}]}
+                if number == 1 and self.old_error:
+                    raise self.old_error
+                return self.attempts[number]
+            return self.get(path)
+
+        self.enterContext(patch.object(d, "github", side_effect=read_api))
+
+    def assert_recovery(self, *numbers):
+        self.assertEqual(d.recent_unclaimed(), (set(), [{"id": 123, "attempt": n} for n in numbers]))
+
+    def test_missing_failure_then_success_deliver_separately_once(self):
+        self.rerun_fixture()
+        self.assert_recovery(1, 2)
+        # Activation + five lists + one historical GET + two keys + two job lists.
+        self.assertEqual(len(self.calls), 11)
+        for n in (1, 2):
+            os.environ["SOURCE_ATTEMPT"] = str(n)
+            run = d.resolve({}, "completed")
+            cfg = d.source(run)
+            d.inspect(run, cfg, "completed", self.temp)
+            key = f"discord-deploy-123-{n}-completed"
+            self.assertEqual((self.temp / "discord-claim.txt").read_text(), key)
+            d.send(run, cfg, self.temp)
+            self.save_state(key, "SENT", 400 + n)
+        fields = [p["embeds"][0]["fields"] for p in self.posts]
+        self.assertEqual([f[0]["value"] for f in fields], ["배포 실패", "배포 성공"])
+        self.assertEqual([f[1]["value"] for f in fields],
+                         ["2026-12-14 09:45:00 KST", "2026-12-14 10:10:00 KST"])
+        self.assert_recovery()
+
+    def test_already_sent_first_attempt_only_second_is_queued(self):
+        self.rerun_fixture()
+        self.save_state(d.claim_name(self.first, "completed"), "SENT")
+        self.assert_recovery(2)
+
+    def test_running_rerun_still_recovers_previous_failure(self):
+        self.rerun_fixture()
+        self.latest.update(status="in_progress", conclusion=None)
+        self.assert_recovery(1)
+        self.assertNotIn("/actions/runs/123/attempts/2/jobs?per_page=100", self.calls)
+
+    def test_both_sent_no_additional_result_jobs(self):
+        self.rerun_fixture()
+        for n, run in self.attempts.items():
+            self.save_state(d.claim_name(run, "completed"), "SENT", n)
+        self.assert_recovery()
+        self.assertFalse(any("/jobs?" in path for path in self.calls))
+
+    def test_previous_attempt_cutoff_and_expired_run(self):
+        self.rerun_fixture()
+        self.first["updated_at"] = "2026-12-14T00:15:00Z"
+        self.assert_recovery(1, 2)
+        self.first["updated_at"] = "2026-12-14T00:14:59Z"
+        self.assert_recovery(2)
+        self.latest["updated_at"] = "2026-12-14T00:14:59Z"
+        self.calls.clear()
+        self.assert_recovery()
+        self.assertEqual(len(self.calls), 6)
+
+    def test_failed_or_mismatched_history_is_deferred_without_blocking_latest(self):
+        self.rerun_fixture()
+        with d.HTTPError("redacted", 503, "", {}, None) as unavailable:
+            for self.old_error in (unavailable, TimeoutError()):
+                self.assert_recovery(2)
+        self.old_error = None
+        for bad in ({"id": 456}, {"run_attempt": 2}, {"status": "queued"}, {"head_repository": None},
+                    {"updated_at": "bad timestamp"}, {"path": None}):
+            self.attempts[1] = dict(self.first, **bad)
+            self.assert_recovery(2)
+        self.attempts[1] = self.first
+        self.assert_recovery(1, 2)
+
+    def test_rejected_first_gate_never_attached_to_rerun(self):
+        self.rerun_fixture(protected=True)
+        self.approvals = [dict(REVIEW, state="rejected")]
+        self.assertEqual(d.recent_unclaimed(), ({123}, []))
+        self.assertIsNone(d.resolve({}, "requested"))
+        self.assertEqual(d.resolve({}, "decision"), self.first)
+        os.environ["SOURCE_ATTEMPT"] = "2"
+        self.assertIsNone(d.resolve({}, "completed"))
+        self.save_state(d.claim_name(self.first, "decision"), "SENT")
+        self.assert_recovery()
+        self.assertFalse(any("123-2-decision" in path for path in self.calls))
+
+    def test_unknown_old_post_is_blocked_even_after_rerun(self):
+        self.rerun_fixture()
+        cfg = d.source(self.first)
+        d.inspect(self.first, cfg, "completed", self.temp)
+        with patch.object(d, "read", side_effect=TimeoutError()), self.assertRaises(RuntimeError):
+            d.send(self.first, cfg, self.temp)
+        self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=UNKNOWN")
+        self.save_state(d.claim_name(self.first, "completed"), "UNKNOWN")
+        self.assert_recovery(2)
+
+    def test_previous_failed_retry_respects_deadline_and_independent_keys(self):
+        self.rerun_fixture()
+        key = d.claim_name(self.first, "completed")
+        now = int(d.time.time())
+        self.save_state(key, f"FAILED-{now + 60}")
+        self.save_state(d.claim_name(self.latest, "completed"), "SENT", 315)
+        self.assert_recovery()
+        with patch.object(d.time, "time", return_value=now + 60):
+            self.assert_recovery(1)
+            self.assertEqual(d.delivery(key).key, key + "-retry2")
+
+    def test_reruns_on_later_page_and_repeated_rows(self):
+        self.rerun_fixture()
+        old = dict(self.first, updated_at="2026-12-12T00:00:00Z")
+        self.pages = [[dict(old, id=i) for i in range(100)], [self.latest, self.latest]]
+        self.assert_recovery(1, 2)
+        self.assertEqual(len(self.calls), 12)
+        self.assertEqual(self.calls.count("/actions/runs/123/attempts/1"), 1)
+
+    def test_walk_back_until_first_expired_attempt(self):
+        self.rerun_fixture()
+        self.latest["run_attempt"] = 4
+        self.attempts = {4: self.latest, 3: dict(self.first, run_attempt=3),
+                         2: dict(self.first, run_attempt=2, updated_at="2026-12-14T00:00:00Z")}
+        self.assert_recovery(3, 4)
+        self.assertNotIn("/actions/runs/123/attempts/1", self.calls)
+
+    def test_previous_jobs_unavailable_defers_only_that_attempt(self):
+        self.rerun_fixture()
+        read_api = d.github.side_effect
+
+        def jobs_unavailable(path):
+            if path == "/actions/runs/123/attempts/1/jobs?per_page=100":
+                raise TimeoutError()
+            return read_api(path)
+
+        with patch.object(d, "github", side_effect=jobs_unavailable):
+            self.assert_recovery(2)
+        self.assert_recovery(1, 2)
+
+    def test_prior_attempt_rate_limit_stops_scan(self):
+        self.rerun_fixture()
+        with d.HTTPError("redacted", 429, "", {}, None) as error:
+            self.old_error = error
+            with self.assertRaises(d.HTTPError):
+                d.recent_unclaimed()
+        self.assertFalse(self.posts)

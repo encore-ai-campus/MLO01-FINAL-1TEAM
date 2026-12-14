@@ -275,39 +275,98 @@ def watch_decision(run, deadline=None):
         time.sleep(min(remaining, max(1, started + POLL_SECONDS - time.monotonic())))
 
 
+def recovery_get(path):
+    # A missing attempt must not suppress independent results in this scan.
+    try:
+        return github(path)
+    except HTTPError as error:
+        if error.code != 404 and error.code < 500:
+            raise  # Preserve permissions and rate-limit safeguards.
+    except (URLError, TimeoutError, ConnectionError, json.JSONDecodeError):
+        pass
+    print("::warning::Deferred recovery for", path)
+    return None
+
+
+def recovery_runs(name, cfg):
+    # Filtering by completed would hide previous attempts during a re-run.
+    # Creation order is not completion order. Old runs can be re-run today.
+    url = f"/actions/workflows/{name}/runs?branch={cfg.branch}&per_page=100"
+    seen = set()
+    for page in range(1, 11):
+        data = recovery_get(f"{url}&page={page}")
+        if data is None:
+            return
+        rows = data["workflow_runs"]
+        for latest in rows:
+            if latest["id"] not in seen:
+                seen.add(latest["id"])
+                yield latest
+        if len(rows) < 100 or page * 100 >= data.get("total_count", 1001):
+            return
+    print("::warning::Workflow run search limit reached", name)
+
+
+def completed_attempt(run_id, number):
+    run = recovery_get(f"/actions/runs/{run_id}/attempts/{number}")
+    if (not isinstance(run, dict) or run.get("id") != run_id
+            or run.get("run_attempt") != number or run.get("status") != "completed"):
+        return None
+    try:
+        if source(run):
+            return run
+    except (KeyError, TypeError, AttributeError):
+        print("::warning::Incomplete attempt metadata", run_id, number)
+    return None
+
+
+def recovery_attempts(latest, cfg, cutoff):
+    # Validate origin before following attempt URLs. Protected DB re-runs
+    # cannot enter the gate, so only their first attempt is eligible.
+    if (source(dict(latest, run_attempt=1)) != cfg
+            or datetime.fromisoformat(latest["updated_at"]).timestamp() < cutoff):
+        return
+    number = int(latest["run_attempt"])
+    if latest["status"] == "completed" and source(latest) == cfg:
+        yield latest
+    if number <= 1:
+        return
+    previous = (1,) if cfg.protected else range(number - 1, 0, -1)
+    for attempt in previous:
+        run = completed_attempt(int(latest["id"]), attempt)
+        if not run or source(run) != cfg:
+            continue
+        try:
+            updated = datetime.fromisoformat(run["updated_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not updated.tzinfo:
+            continue
+        if updated.timestamp() < cutoff:
+            break  # All earlier attempts finished before this one.
+        yield run
+
+
 def recent_unclaimed():
     # Discover both queues. Delivery jobs re-read metadata under their own lock.
     installed = github("/actions/workflows/discord-deployment.yml")["created_at"]
     cutoff = max(datetime.fromisoformat(installed).timestamp(), time.time() - 3600)
     reviews, results = set(), set()
     for name, cfg in SOURCES.items():
-        url = f"/actions/workflows/{name}/runs?branch={cfg.branch}&status=completed&per_page=100"
-        try:
-            runs = github(url)["workflow_runs"]
-        except HTTPError as error:
-            if error.code != 404 and error.code < 500:
-                raise  # Do not continue after a permissions or rate-limit error.
-            print("::warning::Deferred recovery for", name, error.code)
-            continue
-        except (URLError, TimeoutError, ConnectionError):
-            print("::warning::Deferred recovery for", name)
-            continue
-        for run in runs:
-            if (source(run) != cfg or run["status"] != "completed"
-                    or datetime.fromisoformat(run["updated_at"]).timestamp() < cutoff):
-                continue
-            run_id = int(run["id"])
-            review = decision(run_id) if cfg.protected else None
-            if review and delivery(claim_name(run, "decision")).ready:
-                reviews.add(run_id)
-            if run["conclusion"] not in ("success", "failure", "timed_out"):
-                continue
-            if review and review["state"] == "rejected":
-                continue
-            if not delivery(claim_name(run, "completed")).ready:
-                continue
-            if outcome(run, cfg, review):
-                results.add((run_id, int(run["run_attempt"])))
+        for latest in recovery_runs(name, cfg):
+            for run in recovery_attempts(latest, cfg, cutoff):
+                run_id = int(run["id"])
+                review = decision(run_id) if cfg.protected else None
+                if review and delivery(claim_name(run, "decision")).ready:
+                    reviews.add(run_id)
+                if run["conclusion"] not in ("success", "failure", "timed_out"):
+                    continue
+                if review and review["state"] == "rejected":
+                    continue
+                if not delivery(claim_name(run, "completed")).ready:
+                    continue
+                if outcome(run, cfg, review, recovering=True):
+                    results.add((run_id, int(run["run_attempt"])))
     return reviews, [{"id": rid, "attempt": attempt} for rid, attempt in sorted(results)]
 
 
@@ -370,9 +429,13 @@ def events(run, config, phase, deadline=None):
     return outcome(run, config, review)
 
 
-def outcome(run, config, review):
+def outcome(run, config, review, *, recovering=False):
     run_id = int(run["id"])
-    jobs = github(f"/actions/runs/{run_id}/attempts/{int(run['run_attempt'])}/jobs?per_page=100")["jobs"]
+    lookup = recovery_get if recovering else github
+    page = lookup(f"/actions/runs/{run_id}/attempts/{int(run['run_attempt'])}/jobs?per_page=100")
+    if page is None:
+        return []  # No reliable job evidence for this attempt. Try the next scan.
+    jobs = page["jobs"]
     selected = [j for j in jobs if j["name"] in config.jobs and j["conclusion"] != "skipped"]
     if review and review["state"] == "rejected":
         return []  # A denied gate is not a failed deployment.
@@ -588,30 +651,37 @@ def send(run, config, temp):
           f"requested_mentions={count} confirmed_mentions={count} detection_to_ack_ms={elapsed}")
 
 
+def review_attempt(run):
+    # The approvals API has no attempt number. A later attempt can only
+    # recover the original decision, never acquire a review of its own.
+    if run["run_attempt"] > 1:
+        cfg = source(dict(run, run_attempt=1))
+        if cfg and cfg.protected:
+            first = completed_attempt(int(run["id"]), 1)
+            return first if first and source(first) == cfg else None
+    return run
+
+
 def resolve(event, phase):
     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
         run_id = int(os.environ["SOURCE_ID"])
         if phase == "completed":
             attempt = int(os.environ["SOURCE_ATTEMPT"])
-            run = github(f"/actions/runs/{run_id}/attempts/{attempt}")
-            if (not source(run) or run["status"] != "completed" or run["id"] != run_id
-                    or run["run_attempt"] != attempt):
-                return None
+            return completed_attempt(run_id, attempt)
         else:
             run = github(f"/actions/runs/{run_id}")
-            config = source(run)
+            if run["id"] != run_id:
+                return None
+            if phase == "decision":
+                run = review_attempt(run)
+            config = source(run) if run else None
             if not config or not config.protected:
                 return None
     else:
         run = event["workflow_run"]
-        config = source(run)
-        if not config and phase == "decision" and run["run_attempt"] > 1:
-            # A re-run can recover a missed first decision. Never assign the
-            # run-wide review to a later attempt, which cannot enter the gate.
-            first = source(dict(run, run_attempt=1))
-            if first and first.protected:
-                run = github(f"/actions/runs/{int(run['id'])}/attempts/1")
-                config = source(run)
+        if phase == "decision":
+            run = review_attempt(run)
+        config = source(run) if run else None
         if not config or event["action"] not in ("requested", "in_progress", "completed"):
             return None
         if phase == "completed" and event["action"] != "completed":
