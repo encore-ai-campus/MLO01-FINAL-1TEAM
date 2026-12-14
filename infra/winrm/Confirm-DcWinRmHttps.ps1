@@ -86,18 +86,51 @@ try {
     Set-Content -LiteralPath $localProbe -Value $probeId -Encoding Ascii
     $remoteProbe = Invoke-Command -Session $session -ScriptBlock {
         param([string]$Id)
-        Join-Path ([IO.Path]::GetTempPath()) "UpmuTok-WinRM-$Id.txt"
-    } -ArgumentList $probeId
-    if (Invoke-Command -Session $session -ScriptBlock { param($Path) Test-Path -LiteralPath $Path } -ArgumentList $remoteProbe) {
-        throw 'The unique remote transfer probe already exists.'
-    }
+        $ErrorActionPreference = 'Stop'
+        if ($Id -notmatch '^[a-f0-9]{32}$') { throw 'Invalid probe ID.' }
+        $dir = Join-Path $env:ProgramData "WinRM-test-$Id"
+        if (Test-Path -LiteralPath $dir) { throw 'Probe folder in use.' }
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true,$false)
+        foreach ($sid in 'S-1-5-18','S-1-5-32-544') {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+        }
+        $null = [IO.Directory]::CreateDirectory($dir,$acl)
+        if (-not (Test-Path -LiteralPath $dir -PathType Container) -or -not (Get-Acl -LiteralPath $dir).AreAccessRulesProtected) {
+            throw 'Cannot create protected probe folder.'
+        }
+        Join-Path $dir 'out.txt'
+    } -ArgumentList $probeId -ErrorAction Stop
+    $remoteProbe = [string]$remoteProbe
     $ownsRemoteProbe = $true
-    Copy-Item -LiteralPath $localProbe -Destination $remoteProbe -ToSession $session
+    $transferMethod = 'Copy-Item'
+    try {
+        Copy-Item -Path $localProbe -Destination (Split-Path -Parent $remoteProbe) -ToSession $session -ErrorAction Stop
+        Copy-Item -Path $remoteProbe -Destination $returnedProbe -FromSession $session -ErrorAction Stop
+    } catch {
+        # Some Windows PowerShell configurations cannot copy across providers.
+        # Exercise the same authenticated session with only this fixed-size nonce.
+        $transferMethod = 'Invoke-Command byte array'
+        $payload = [IO.File]::ReadAllBytes($localProbe)
+        $reply = Invoke-Command -Session $session -ScriptBlock {
+            param([string]$Id,[byte[]]$Bytes)
+            $ErrorActionPreference = 'Stop'
+            if ($Id -notmatch '^[a-f0-9]{32}$' -or $Bytes.Length -gt 36 -or [Text.Encoding]::ASCII.GetString($Bytes).Trim() -cne $Id) {
+                throw 'Unexpected transfer probe.'
+            }
+            $dir = Join-Path $env:ProgramData "WinRM-test-$Id"
+            $file = Join-Path $dir 'out.txt'
+            if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllBytes($file,$Bytes) }
+            $return = [IO.File]::ReadAllBytes($file)
+            if ($return.Length -gt 36 -or [Text.Encoding]::ASCII.GetString($return).Trim() -cne $Id) { throw 'Probe content differs.' }
+            [Convert]::ToBase64String($return)
+        } -ArgumentList $probeId,$payload -ErrorAction Stop
+        [IO.File]::WriteAllBytes($returnedProbe,[Convert]::FromBase64String($reply))
+    }
     $remoteDigest = Invoke-Command -Session $session -ScriptBlock {
         param($Path)
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-    } -ArgumentList $remoteProbe
-    Copy-Item -LiteralPath $remoteProbe -Destination $returnedProbe -FromSession $session
+    } -ArgumentList $remoteProbe -ErrorAction Stop
     $digest = (Get-FileHash -LiteralPath $localProbe -Algorithm SHA256).Hash
     if ($remoteDigest -ne $digest -or (Get-FileHash -LiteralPath $returnedProbe -Algorithm SHA256).Hash -ne $digest) {
         throw 'File transfer round-trip verification failed.'
@@ -125,15 +158,20 @@ try {
         Administration = 'Verified'
         RemoteCommand = 'Verified'
         Reconnection = 'Verified'
+        Method = $transferMethod
         FileTransfer = 'Verified both directions with SHA-256'
         Session = if ($KeepSession) { $session } else { $null }
     }
 } finally {
     if ($session -and $ownsRemoteProbe) {
         Invoke-Command -Session $session -ErrorAction Continue -ScriptBlock {
-            param($Path)
-            if (Test-Path -LiteralPath $Path -PathType Leaf) { Remove-Item -LiteralPath $Path }
-        } -ArgumentList $remoteProbe
+            param([string]$Id)
+            if ($Id -notmatch '^[a-f0-9]{32}$') { throw 'Unexpected cleanup ID.' }
+            $dir = Join-Path $env:ProgramData "WinRM-test-$Id"
+            $path = Join-Path $dir 'out.txt'
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -ErrorAction Stop }
+            if (Test-Path -LiteralPath $dir -PathType Container) { [IO.Directory]::Delete($dir,$false) }
+        } -ArgumentList $probeId
     }
     if ($probeFolder -and (Test-Path -LiteralPath $probeFolder -PathType Container)) {
         foreach ($probe in @($localProbe,$returnedProbe)) {
