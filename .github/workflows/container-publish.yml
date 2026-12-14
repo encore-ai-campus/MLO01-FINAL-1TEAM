@@ -42,6 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          build_args=()
           case "$SERVICE" in
             web)
               dockerfile=infra/web/Dockerfile
@@ -51,17 +52,23 @@ jobs:
             pipe)
               dockerfile=infra/pipeline/Dockerfile
               name=upmutok-pipe
+              # Without a reviewed DB declaration there is no publishable PIPE image.
+              features=$(python3 -I apps/rag_shared/image_db.py PIPE)
+              build_args+=(--build-arg "DB_FEATURES=$features")
               smoke='from rag_pipeline.main import app; from rag_pipeline.worker import Worker; print(app.title, Worker.__name__)'
               ;;
             *) exit 2 ;;
           esac
           image="ghcr.io/encore-ai-campus/mlo01-final-1team/$name"
           tag="$image:sha-$GITHUB_SHA"
-          docker build --platform linux/amd64 \
+          docker build --platform linux/amd64 "${build_args[@]}" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -f "$dockerfile" -t "$tag" .
           docker run --rm --network none "$tag" python -c "$smoke"
+          if [[ "$SERVICE" == pipe ]]; then
+            docker run --rm --network none "$tag" python -m rag_shared.image_db PIPE --check
+          fi
           echo "name=$image" >> "$GITHUB_OUTPUT"
       - name: Push the verified image to GHCR
         id: push
@@ -76,11 +83,24 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest the pushed digest
+        id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      - name: Verify the signed digest before recording the publication
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE"
+          gh attestation verify "oci://$IMAGE@$DIGEST" --bundle "$BUNDLE" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/container-publish.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
       - name: Record the verified artifact
         env:
           IMAGE: ${{ steps.image.outputs.name }}
