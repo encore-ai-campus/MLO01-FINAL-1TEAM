@@ -76,16 +76,23 @@ class DiscordCommentNotificationTest(unittest.TestCase):
         self.assertIn("SENT PR #7, comment_id=42", log)
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0].full_url, "https://discord.invalid/webhook?wait=true")
-        return json.loads(requests[0].data)
+        payload = json.loads(requests[0].data)
+        self.assertEqual(payload["content"], f"<@{DISCORD_ID}> PR에 새로운 댓글이 등록되었습니다.")
+        self.assertEqual(payload["embeds"][0]["fields"][0], {
+            "name": "이벤트", "value": "PR 일반 댓글", "inline": True,
+        })
+        return payload
+
+    def assert_time_field(self, payload, name, value):
+        self.assertEqual(payload["embeds"][0]["fields"][1], {
+            "name": name, "value": value, "inline": True,
+        })
 
     def test_creation_timestamp_and_existing_payload(self):
         self.comment["created_at"] = "2026-12-13T15:00:00Z"
         self.comment["updated_at"] = "2026-12-14T00:08:00Z"
         payload = self.sent_payload()
-        self.assertEqual(payload["content"].splitlines(), [
-            "발생 일시: 2026-12-14 00:00:00 KST",
-            f"<@{DISCORD_ID}> PR에 새로운 댓글이 등록되었습니다.",
-        ])
+        self.assert_time_field(payload, "발생 일시", "2026-12-14 00:00:00 KST")
         self.assertEqual(payload["allowed_mentions"], {"parse": [], "users": [DISCORD_ID]})
         self.assertEqual(payload["embeds"][0]["title"], "PR #7 | Improve notifications")
         self.assertEqual(payload["embeds"][0]["url"], self.comment["html_url"])
@@ -101,18 +108,15 @@ class DiscordCommentNotificationTest(unittest.TestCase):
         for timestamp, expected in cases:
             with self.subTest(timestamp=timestamp):
                 self.comment["created_at"] = timestamp
-                self.assertEqual(self.sent_payload()["content"].splitlines()[0],
-                                 f"발생 일시: {expected} KST")
+                self.assert_time_field(self.sent_payload(), "발생 일시", f"{expected} KST")
 
     def test_unknown_event_time_uses_labeled_send_time(self):
         for timestamp in (None, "", "invalid", "2026-12-14T00:07:00", 1234):
             with self.subTest(timestamp=timestamp):
                 self.comment["created_at"] = timestamp
-                self.assertEqual(self.sent_payload()["content"].splitlines()[0],
-                                 "알림 전송 시각: 2026-12-14 09:09:00 KST")
+                self.assert_time_field(self.sent_payload(), "알림 전송 시각", "2026-12-14 09:09:00 KST")
         del self.comment["created_at"]
-        self.assertEqual(self.sent_payload()["content"].splitlines()[0],
-                         "알림 전송 시각: 2026-12-14 09:09:00 KST")
+        self.assert_time_field(self.sent_payload(), "알림 전송 시각", "2026-12-14 09:09:00 KST")
 
     def test_bot_comment_sends_no_notification(self):
         self.comment["user"]["type"] = "Bot"

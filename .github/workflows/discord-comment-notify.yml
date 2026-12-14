@@ -35,16 +35,24 @@ jobs:
           from datetime import datetime
           from zoneinfo import ZoneInfo
 
-          def notification_time(timestamp):
+          def notification_time_field(timestamp):
               seoul = ZoneInfo("Asia/Seoul")
               if isinstance(timestamp, str):
                   try:
                       occurred_at = datetime.fromisoformat(timestamp)
                       if occurred_at.tzinfo is not None:
-                          return f"발생 일시: {occurred_at.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST"
+                          return {
+                              "name": "발생 일시",
+                              "value": f"{occurred_at.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST",
+                              "inline": True
+                          }
                   except (ValueError, OverflowError):
                       pass
-              return f"알림 전송 시각: {datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST"
+              return {
+                  "name": "알림 전송 시각",
+                  "value": f"{datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST",
+                  "inline": True
+              }
 
 
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
@@ -189,10 +197,9 @@ jobs:
           if len(body) > 3500:
               body = body[:3500] + "\n\n... (GitHub에서 확인)"
 
-          time_line = notification_time(comment.get("created_at"))
           message = f"{discord_mentions} PR에 새로운 댓글이 등록되었습니다.".strip()
           payload = {
-              "content": f"{time_line}\n{message}",
+              "content": message,
               "embeds": [
                   {
                       "title": f"PR #{number} | {pr['title']}"[:256],
@@ -202,8 +209,9 @@ jobs:
                           {
                               "name": "이벤트",
                               "value": "PR 일반 댓글",
-                              "inline": False
+                              "inline": True
                           },
+                          notification_time_field(comment.get("created_at")),
                           {
                               "name": "댓글 작성자",
                               "value": f"{sender_name} ({sender})"[:256],
