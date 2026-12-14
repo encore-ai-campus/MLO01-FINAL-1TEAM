@@ -19,6 +19,18 @@
 - 인증 판정 접점은 [GitHub Issue #126 — \[Feature\] 감사 보강, 이전 자료 검색, 신고, 문서 복구·보관 워커, 인증 접점, 외부 LLM, 팩 설치, MCP 연결](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/126) 및 [GitHub PR #127 — \[Feature\] 감사 보강, 이전 자료 검색, 신고, 문서 복구·보관 워커, 인증 접점, 외부 LLM, 팩 설치, MCP 연결](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/127)의 install_auth_resolver와 AuthContext 후보를 검토한다.
 - [GitHub PR #129 — \[Feature\] 일회용 비밀번호 설정 링크 추가](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/129) 위에 [GitHub PR #137 — \[Feature\] 사내지식그룹웨어 화면·API 연동 및 HR 가입 처리](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/137)가 쌓여 있다. [GitHub Issue #136 — \[Feature\] 사내지식그룹웨어 화면·API 연동 및 HR 가입 처리 적용](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/issues/136)의 HR 화면과 API·DB 제안을 한 묶음으로 검토한다. [GitHub PR #172 — feat(web): v10 그룹웨어 UI와 기존 인증·적재 계약 통합](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/172)는 별도 화면 통합 후보다. 병합 전에는 현재 계약으로 가정하지 않는다.
 
+## 인증과 업무 접근 판정
+
+| 검증 결과 | 앱의 처리 |
+| --- | --- |
+| 회사 인증 모드 불일치, 디렉터리 TLS 오류, 사용자 인증 실패 | 일반 세션을 발급하지 않는다. 다른 인증 모드로 전환하지 않는다. |
+| 조회용 서비스 계정 Bind 성공 | 검색용 연결만 확인했다. 사용자 인증과 앱 승인은 별도다. |
+| 사용자 인증 성공, GUID 연결 오류 또는 승인·활성화·개시일·재직 조건 미충족 | 일반 접근과 문서 조회를 거부한다. 기존 세션 재조회에도 같은 조건을 적용한다. |
+| 최초 변경 필요 | 정책상 허용된 최초 변경 절차만 허용한다. AD가 비밀번호 변경 필요로 Bind를 거부하는 경우도 일반 인증 성공으로 간주하지 않는다. |
+| 사용자 인증과 모든 앱 조건 통과 | 기존 사용자 UUID와 앱 역할·주부서로 AuthContext를 구성한다. 기존 문서 ACL, 문서별 권한과 한시 열람 기간을 다시 평가한다. |
+
+서비스 Bind, 사용자 인증과 접근 허용을 각각 감사한다. AD 그룹이나 인증 성공만으로 앱 권한을 확장하지 않는다. LOCAL 로그인 구현과 PIPE의 AuthContext 계약은 변경하지 않는다. 로그인 후 부서 이동·퇴직·권한 회수 시 이전 세션을 폐기하거나 재평가한다. 독립 신청 ID, 승인 예외와 상태 전이, 재처리 세부 계약은 후속 합의 항목이다.
+
 ## Worker 컨테이너와 상태 계약 초안
 
 1. APP의 기존 승인 트랜잭션에서 신청 버전, 승인자, 계정 UUID, 불변 작업 키와 감사 참조를 묶는다. LOCAL 회사에서는 AD 작업이 생기지 않는다. 회사 모드가 AD인 경우에만 실행할 수 있다. 승인 성공이 AD 계정 사용 가능 상태를 의미하지 않는다.

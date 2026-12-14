@@ -15,7 +15,7 @@
 
 ## 부서별 연결
 
-DB01 팀 개발·기존 서비스 DB에서 아래 10개 기본 이름, 코드, 분류, 활성 상태를 대조했다. 웹 기본 표시는 `default_name`이고 활성 팩에 라벨이 있으면 그 표시를 사용한다. `/api/v1/ui/context.departments`의 객체 키가 부서 코드다. 계정 승인 API는 `dept_code`, 상신 결과는 `requested_dept_code`를 사용한다. 현재 상신 요청의 부서는 부서장 세션과 DB 함수에서 정한다. 실제 DN·보안 그룹 및 AD 재사용 판정은 같은 코드로 [OU·보안 그룹 표](security-group-mapping.md#부서별-dc01-매핑-후보)와 연결한다.
+DB01 팀 개발·기존 서비스 DB에서 아래 10개 기본 이름, 코드, 분류, 활성 상태를 대조했다. 웹 기본 표시는 `default_name`이고 활성 팩에 라벨이 있으면 그 표시를 사용한다. `/api/v1/ui/context.departments`의 객체 키가 부서 코드다. 계정 승인 API는 `dept_code`, 상신 결과는 `requested_dept_code`를 사용한다. 현재 상신 요청의 부서는 부서장 세션과 DB 함수에서 정한다. 실제 DN·보안 그룹 및 AD 재사용 판정은 같은 코드로 [OU·보안 그룹 표](security-group-mapping.md#부서별-dc01-매핑)와 연결한다.
 
 | 코드 | 공식 기준명·기본 UI명 | DB 분류 | 상위 조직 코드 | IT 서비스 / 이커머스 UI 라벨 | v10 OJT 화면 묶음 |
 | --- | --- | --- | --- | --- | --- |
