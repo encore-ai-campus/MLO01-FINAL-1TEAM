@@ -570,6 +570,7 @@ class Worker:
 
 
 async def main() -> None:
+    from rag_shared.db_contract_v24 import verify_pipeline_release
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
@@ -581,6 +582,7 @@ async def main() -> None:
     # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
     pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
+        await verify_pipeline_release(pool)
         graph_sync: GraphSync = PgGraphSync()
         if cfg.graph_backend == "age":
             async with pool.acquire() as conn:
