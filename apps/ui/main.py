@@ -479,6 +479,28 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                          origin=app.state.public_origin, json=body)
         return render(request, "partials/feedback_ack.html", {"feedback": res})
 
+    async def revision_acl(request: Request, ctx: dict, account: dict, doc_id: str) -> dict:
+        """Use the same account's current document, never the browser's saved ACL."""
+        caps = ctx["workflow_capabilities"]
+        denied = ApiFailure(403, "FORBIDDEN", "현재 문서의 소관 부서와 열람 범위를 확인해 주세요.")
+        if not caps["can_upload"] or "new_version" not in caps["allowed_modes"]:
+            raise denied
+        detail = await call(request, "GET", f"/admin/v1/documents/{quote(doc_id, safe='')}", deadline=10)
+        owner, level, acl = detail.get("dept_owner"), detail.get("security_level"), detail.get("allowed_depts")
+        if (detail.get("doc_id") != doc_id or not isinstance(owner, str) or not DEPT_CODE_RE.fullmatch(owner)
+                or owner not in ctx["departments"] or owner in ("PUBLIC", "ALL_EMP", "ALL")
+                or (caps["own_dept_only"] and owner != (account.get("dept_code") or ctx.get("account_dept")))
+                or level not in caps["allowed_security_levels"] or not isinstance(acl, list) or not acl
+                or any(not isinstance(d, str) or not DEPT_CODE_RE.fullmatch(d) for d in acl)
+                or len(set(acl)) != len(acl)):
+            raise denied
+        scope = {"C": {"ALL_EMP"}, "D": {"PUBLIC"}}.get(level)
+        if scope is None:
+            scope = set(ctx["departments"]) - {"ALL", "ALL_EMP", "PUBLIC"}
+        if not set(acl) <= scope:
+            raise denied
+        return {"owner": owner, "level": level, "departments": acl}
+
     @app.get("/ui/documents/new", name="ui-doc-compose")
     async def doc_compose_page(
         request: Request,
@@ -486,12 +508,13 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         doc_id: str | None = None,
         job_id: UUID | None = None,
     ):
-        ctx, _ = await require_account(request)
+        ctx, account = await require_account(request)
         if doc_id is not None:
             require_doc_id(doc_id)
         if mode not in ("new", "new_version") or (mode == "new_version" and not doc_id):
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 작성 방식을 확인해 주세요.")
         can_upload = ctx["workflow_capabilities"]["can_upload"]
+        revision = await revision_acl(request, ctx, account, doc_id) if mode == "new_version" else None
         pipe_ready = False
         if can_upload and app.state.pipe_api is not None:
             health, _ = await optional_api(
@@ -513,6 +536,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "pipe_ready": pipe_ready,
             "compose_mode": "new_version" if mode == "new_version" else "new",
             "target_doc_id": doc_id or "",
+            "revision": revision,
             "job_status": job_status,
             "job_error": job_error,
             "forget_job": job_id if job_error and job_error.http_status in (403, 404) else None,
@@ -531,9 +555,10 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             body_text = str(form.get("body") or "").strip()
             doc_type = str(form.get("doc_type") or "ojt_guide").strip()
             dept_owner = str(form.get("dept_owner") or "").strip()
-            allowed_depts = str(form.get("allowed_depts") or "").strip()
-            if allowed_depts == "ALL":
-                allowed_depts = "ALL_EMP"
+            requested = [code.strip() for field in form.getlist("allowed_depts") for code in str(field).split(",")]
+            if requested == ["ALL"]:
+                requested = ["ALL_EMP"]
+            allowed_depts = ",".join(requested)
             security_level = str(form.get("security_level") or "C").strip().upper()
             if doc_id or mode == "new_version":
                 require_doc_id(doc_id)
@@ -547,7 +572,14 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             allowed_scope = {"C": {"ALL_EMP"}, "D": {"PUBLIC"}}.get(security_level)
             if allowed_scope is None:
                 allowed_scope = ({dept_owner} if caps["own_dept_only"] else set(ctx["departments"])) - {"ALL_EMP", "PUBLIC"}
-            if allowed_depts not in allowed_scope:
+            if mode == "new_version":
+                current = await revision_acl(request, ctx, account, doc_id)
+                expected = current["departments"]
+                if (dept_owner != current["owner"] or security_level != current["level"]
+                        or len(requested) != len(expected) or set(requested) != set(expected)):
+                    raise ApiFailure(403, "FORBIDDEN", "개정 시 기존 소관 부서와 보안 수준, 열람 범위를 유지해 주세요.")
+                allowed_depts = ",".join(expected)
+            elif allowed_depts not in allowed_scope:
                 raise ApiFailure(403, "FORBIDDEN", "보안 수준에 허용된 열람 범위를 선택해 주세요.")
             effective_from = str(form.get("effective_from") or date.today().isoformat()).strip()
             effective_to = str(form.get("effective_to") or "").strip()

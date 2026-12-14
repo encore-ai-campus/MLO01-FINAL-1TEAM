@@ -14,7 +14,7 @@
 {% set allowed_doc_types = wf.allowed_doc_types or [] %}
 {% set allowed_sec_levels = wf.allowed_security_levels or [] %}
 {% set always_review = wf.always_requires_review if (wf and 'always_requires_review' in wf) else false %}
-{% set default_sec = 'C' if 'C' in allowed_sec_levels else (allowed_sec_levels | first | default('')) %}
+{% set default_sec = revision.level if revision else 'C' if 'C' in allowed_sec_levels else (allowed_sec_levels | first | default('')) %}
 {% set doc_type_labels = {'ojt_guide': '업무 가이드 · OJT 매뉴얼', 'official_policy': '사내 공식 사규', 'standard_template': '표준 양식 · 서식', 'benchmark_reference': '외부 참고 사례'} %}
 {% set sec_labels = {'C': '일반 사내 (C)', 'B': '부서 제한 (B)', 'A': '핵심 규정 (A)', 'D': '대외 공개 (D)'} %}
 <div class="app-shell">
@@ -149,7 +149,7 @@
               {% if compose_mode == "new_version" or target_doc_id %}
               <div class="field">
                 <label for="doc-id">대상 문서 ID</label>
-                <input class="input" id="doc-id" name="doc_id" value="{{ target_doc_id }}" placeholder="예: IT-HR-001" {% if compose_mode == "new_version" %}required{% endif %}>
+                <input class="input" id="doc-id" name="doc_id" value="{{ target_doc_id }}"{% if revision %} readonly{% endif %} placeholder="예: IT-HR-001" {% if compose_mode == "new_version" %}required{% endif %}>
               </div>
               {% else %}
               <div class="field">
@@ -171,7 +171,7 @@
                 <label for="doc-dept-owner">소관 부서</label>
                 <select class="select" id="doc-dept-owner" name="dept_owner" required{% if not can_upload %} disabled{% endif %}>
                   {% for code, name in departments.items() %}
-                    {% if not own_dept_only or code == owner_dept %}
+                    {% if (not own_dept_only or code == owner_dept) and (not revision or code == revision.owner) %}
                     <option value="{{ code }}" {% if code == owner_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
                     {% endif %}
                   {% endfor %}
@@ -180,6 +180,9 @@
               <div class="field">
                 <label for="doc-allowed">열람 허용 범위</label>
                 <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ owner_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
+                  {% if revision %}
+                  <option value="{{ revision.departments|join(',') }}" selected>기존 열람 범위 유지 ({{ revision.departments|join(', ') }})</option>
+                  {% else %}
                   {% if 'C' in allowed_sec_levels %}
                   <option value="ALL_EMP" {% if default_sec == 'C' %}selected{% endif %}>전사 임직원 공개</option>
                   {% endif %}
@@ -193,6 +196,7 @@
                   {% if 'D' in allowed_sec_levels %}
                   <option value="PUBLIC" {% if default_sec == 'D' %}selected{% endif %}>대외 공개 (비회원 포털 포함)</option>
                   {% endif %}
+                  {% endif %}
                 </select>
               </div>
               <div class="field-grid-2">
@@ -200,7 +204,7 @@
                   <label for="doc-sec">보안 수준</label>
                   <select class="select" id="doc-sec" name="security_level"{% if not can_upload %} disabled{% endif %}>
                     {% for sec in ['C', 'B', 'A', 'D'] %}
-                      {% if sec in allowed_sec_levels %}
+                      {% if sec in allowed_sec_levels and (not revision or sec == revision.level) %}
                       <option value="{{ sec }}" {% if sec == default_sec %}selected{% endif %}>{{ sec_labels[sec] }}</option>
                       {% endif %}
                     {% endfor %}

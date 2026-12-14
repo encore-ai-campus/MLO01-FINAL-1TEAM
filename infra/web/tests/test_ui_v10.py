@@ -680,6 +680,55 @@ class UiV10ProductionTests(unittest.TestCase):
             303,
         )
 
+    def test_revision_keeps_authoritative_multi_department_acl(self):
+        calls = []
+        detail = {"doc_id": "IT-HR-001", "security_level": "B", "dept_owner": "HR",
+                  "allowed_depts": ["HR", "FIN"]}
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={"authenticated": True, "account_dept": "HR",
+                    "departments": {"HR": "인사", "FIN": "재무", "OPS": "지원"}})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", "dept_code": "HR"})
+            if request.url.path == "/admin/v1/documents/IT-HR-001":
+                return httpx.Response(200, json=detail)
+            self.fail(request.url.path)
+
+        def pipe(request):
+            if request.url.path == "/healthz":
+                return httpx.Response(200, json={"status": "ok"})
+            self.assertEqual(request.url.path, "/admin/v1/ingestion/uploads")
+            calls.append(request.read())
+            return httpx.Response(202, json={"job_id": "00000000-0000-0000-0000-000000000111"})
+
+        client = self.make_client(app, pipe)
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
+        form = {"title": "개정", "body": "합성", "dept_owner": "HR", "mode": "new_version",
+                "security_level": "B", "doc_id": "IT-HR-001", "allowed_depts": "HR,FIN"}
+
+        def upload(**changes):
+            return client.post("/ui/documents/upload", data={**form, **changes},
+                               headers=headers, follow_redirects=False).status_code
+
+        for acl in ("HR,FIN", [" FIN ", "HR"]):
+            self.assertEqual(upload(allowed_depts=acl), 303)
+            self.assertIn(b'name="allowed_depts"\r\n\r\nHR,FIN\r\n', calls[-1])
+        page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('value="HR,FIN" selected', page.text)
+        for changes in ({"mode": "new"}, {"dept_owner": "FIN"}, {"security_level": "A"},
+                        {"security_level": "C", "allowed_depts": "ALL_EMP"},
+                        *({"allowed_depts": acl} for acl in ("HR", "HR,OPS", "HR,FIN,PUBLIC",
+                            "HR,FIN,FIN", "HR,,FIN", ["HR,FIN", "OPS"]))):
+            with self.subTest(changes=changes):
+                self.assertEqual(upload(**changes), 403)
+        for changed in ({"allowed_depts": ["HR", "OPS"]}, {"allowed_depts": "HR,FIN"},
+                        {"dept_owner": "FIN"}, {"doc_id": "IT-HR-002"}, {"security_level": None}):
+            with self.subTest(changed=changed), patch.dict(detail, changed):
+                self.assertEqual(upload(), 403)
+        self.assertEqual(len(calls), 2)
+
     def test_missing_or_empty_capabilities_do_not_enable_document_actions(self):
         calls = []
         caps = {"can_upload": True, "can_review": True, "allowed_doc_types": ["ojt_guide"],
