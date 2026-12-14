@@ -28,6 +28,7 @@ from rag_api.documents.admin.common import (
     VERSIONS_FOR_DOCS_SQL,
     _classify_reason,
     _escape_like,
+    _find_pending,
     _is_current_version,
     _meta_date,
     _own_depts,
@@ -113,7 +114,9 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        docs = [d for d in docs if d.pending is not None]
+        # 대기 판이 검수 화면 권한(_review_access)에 막히는 문서는 검수 목록에서 뺌(다른 view 는 보이고 버튼만 false)
+        docs = [d for r, d in built
+                if d.pending is not None and not _review_access(ctx, r, _find_pending(by_doc[r["doc_id"]])).blocked]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]

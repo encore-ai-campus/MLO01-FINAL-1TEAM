@@ -373,7 +373,9 @@ def build_document(
             pol = policy if policy is not None else startup_workflow_policy()
             p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
-            can_approve = evaluate_review(
+            # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
+            reviewable = not _review_access(ctx, doc_row, pending_row).blocked
+            can_approve = reviewable and evaluate_review(
                 pol,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],
@@ -382,7 +384,7 @@ def build_document(
                 uploaded_by=uploaded_by,
                 action="approve",
             ).allowed
-            can_reject = evaluate_review(
+            can_reject = reviewable and evaluate_review(
                 pol,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],

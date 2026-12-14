@@ -967,3 +967,70 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     assert [v["security_level"] for v in await audits("doc_view", "RVA-UNR-001")] == ["A"]
 
     asyncio.run(run())
+
+
+def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
+    """대기 판이 검수 화면 권한에 막히면 검수 목록(view=review)에서 빠지고, 다른 view · 상세에서는 승인 · 반려 버튼이 false."""
+    import yaml
+
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+
+    designated_uid = uuid.UUID(int=2097)
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _seed_users(owner)
+            raw_policy = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+            raw_policy["review"]["designated_reviewers"] = [{
+                "user_id": str(designated_uid), "dept_codes": ["FIN"], "doc_types": ["official_policy"],
+                "can_approve": True, "can_reject": True,
+            }]
+            policy = DocumentWorkflowPolicy.model_validate(raw_policy)
+
+            async with role_pool(db, "rag_app") as app_pool:
+                pend = {}
+                for did, head in (("RVL-BLK-001", _header("RVL-BLK-001", allowed=["HR"], level="A")),
+                                  ("RVL-OK-001", _header("RVL-OK-001"))):
+                    await _insert_doc(owner, did, f"검수 목록 {did}", dept="FIN", level="C", allowed=["ALL_EMP"],
+                                      review_needed=True, review_reason="low_confidence")
+                    pend[did] = await _insert_ver(owner, did, "v1.0", "pending_review", head=head)
+
+                app = _make_app(app_pool)
+                app.state.workflow_policy = policy
+                contexts = {
+                    "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
+                    "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"),
+                    "designated": _ctx(designated_uid, "EMPLOYEE", "FIN"),
+                }
+
+                async def auth(request: Request):
+                    return contexts[request.headers["x-actor"]]
+
+                app.dependency_overrides[get_auth_context] = auth
+
+                def buttons(docs):
+                    return {d["doc_id"]: (d["pending"]["can_approve"], d["pending"]["can_reject"])
+                            for d in docs if d["doc_id"].startswith("RVL-")}
+
+                async with http(app) as client:
+                    # 부서 관리자 · 지정 검수자: 검수 목록에서 막힌 대기 판 문서는 빠짐
+                    for actor in ("fin", "designated"):
+                        rev = await client.get(DOCS, params={"view": "review"}, headers=_as(actor))
+                        assert rev.status_code == 200, actor
+                        assert buttons(rev.json()["documents"]) == {"RVL-OK-001": (True, True)}, actor
+                        # 상세는 열리되(본문 없음) 버튼은 false, 변경점 · 승인은 404
+                        det = await client.get(f"{DOCS}/RVL-BLK-001", headers=_as(actor))
+                        assert det.status_code == 200, actor
+                        assert (det.json()["pending"]["can_approve"], det.json()["pending"]["can_reject"]) == (False, False)
+                        assert (await client.get(f"{DOCS}/RVL-BLK-001/versions/{pend['RVL-BLK-001']}/diff",
+                                                 headers=_as(actor))).status_code == 404, actor
+                    # 다른 view: 부서 관리자에게 문서는 보이고 버튼만 false
+                    all_docs = await client.get(DOCS, headers=_as("fin"))
+                    assert buttons(all_docs.json()["documents"]) == {"RVL-BLK-001": (False, False), "RVL-OK-001": (True, True)}
+                    # ADMIN: 둘 다 검수 목록에 있고 버튼 true
+                    rev_admin = await client.get(DOCS, params={"view": "review"}, headers=_as("admin"))
+                    assert buttons(rev_admin.json()["documents"]) == {"RVL-BLK-001": (True, True), "RVL-OK-001": (True, True)}
+
+    asyncio.run(run())
