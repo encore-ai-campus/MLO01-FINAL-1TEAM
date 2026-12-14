@@ -293,12 +293,8 @@ SQL
             ;;
     esac
 done
-if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} ]]; then
-    app_features=review-tasks,restore-results,settings
-    if [[ -f "$plan/20261210_01_document_workflow_review.sql" ]]; then
-        app_features+=,document-review
-    fi
-    bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$app_features"
+if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+    bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
 fi
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
 base_count=0

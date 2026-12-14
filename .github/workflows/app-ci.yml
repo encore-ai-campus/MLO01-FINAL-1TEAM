@@ -80,7 +80,8 @@ jobs:
 
       - name: Build API image
         run: |
-          docker build \
+          features=$(python3 -I apps/rag_shared/image_db.py APP)
+          docker build --build-arg "DB_FEATURES=$features" \
             -f infra/app/Dockerfile \
             -t rag-api:ci .
 
@@ -93,24 +94,22 @@ jobs:
       - name: Rehearse the existing v1.12 consumer
         run: bash infra/app/tests/rehearse-deploy.sh v1.12
 
-      - name: Rehearse the v2.2 release candidate
+      - name: Rehearse the reviewed v2.2 consumer and its v2.3 compatibility
         run: |
           set -euo pipefail
-          if [[ -f infra/database/migrations/v2.1/20261209_03_settings.sql ]]; then
-            legacy=$(mktemp -d)
-            trap 'rm -rf -- "$legacy"' EXIT
-            # Keep the previously reviewed v2.2 consumer after APP starts requiring settings.
-            git archive c0652c11a8420f35dc318cf91d9636ebe9f8163d | tar -x -C "$legacy"
-            docker build -f "$legacy/infra/app/Dockerfile" -t rag-api:v22-ci "$legacy"
-            export APP_REHEARSAL_IMAGE=rag-api:v22-ci
-          fi
-          bash infra/app/tests/rehearse-deploy.sh v2.2
+          legacy=$(mktemp -d)
+          trap 'rm -rf -- "$legacy"' EXIT
+          git archive c0652c11a8420f35dc318cf91d9636ebe9f8163d | tar -x -C "$legacy"
+          docker build -f "$legacy/infra/app/Dockerfile" -t rag-api:v22-ci "$legacy"
+          APP_REHEARSAL_IMAGE=rag-api:v22-ci bash infra/app/tests/rehearse-deploy.sh v2.2
 
-      - name: Rehearse the v2.4 APP follow-up contract
+      - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
         run: |
-          if [[ -f infra/database/migrations/v2.1/20261209_03_settings.sql ]]; then
-            APP_REHEARSAL_V24_IMAGE=rag-api:ci bash infra/database/tests/rehearse-versioned.sh
-          fi
+          set -euo pipefail
+          features=$(python3 -I apps/rag_shared/image_db.py PIPE)
+          docker build --build-arg "DB_FEATURES=$features" -f infra/pipeline/Dockerfile -t upmutok-pipe:db-ci .
+          APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
+            bash infra/database/tests/rehearse-versioned.sh --worker upgrade
 
       - name: Rehearse the pre-cutover v2.1 consumer
         run: |
