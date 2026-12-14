@@ -60,9 +60,34 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+# This cache lives only in one process and is never used for Discord POSTs.
+_ETAGS = {}
+
+
 def read(request):
-    with build_opener(NoRedirect).open(request, timeout=12) as response:
-        return json.load(response)
+    if request.get_method() == "POST":
+        with build_opener(NoRedirect).open(request, timeout=12) as response:
+            return json.load(response)
+    url = request.full_url
+    if url in _ETAGS:
+        request.add_header("If-None-Match", _ETAGS[url][0])
+    try:
+        with build_opener(NoRedirect).open(request, timeout=5) as response:
+            # Leave headroom for the release jobs sharing this repository token budget.
+            if int(response.headers.get("X-RateLimit-Remaining", 1000)) < 150:
+                raise RuntimeError("Low shared API budget")
+            data = json.load(response)
+            tag = response.headers.get("ETag")
+            if tag:
+                _ETAGS[url] = (tag, data)
+            else:
+                _ETAGS.pop(url, None)
+            return data
+    except HTTPError as error:
+        if error.code == 304 and url in _ETAGS:
+            error.close()
+            return _ETAGS[url][1]
+        raise
 
 
 def github(path):
@@ -94,7 +119,7 @@ def already_claimed(key):
         if artifact["name"] != key or artifact["expired"]:
             continue
         owner = github(f"/actions/runs/{int(artifact['workflow_run']['id'])}")
-        if (owner["path"].split("@", 1)[0] == OBSERVER and owner["event"] == "workflow_run"
+        if (owner["path"].split("@", 1)[0] == OBSERVER and owner["event"] in ("workflow_run", "schedule")
                 and owner["head_branch"] == "main"):
             return True
     if result["total_count"] > len(result["artifacts"]):
@@ -107,19 +132,22 @@ def current_pending(run_id):
                  if p["environment"]["name"] == ENVIRONMENT), None)
 
 
-def wait_for_review(run_id):
-    # Long human waits do not hold a runner. Stop as soon as the gate opens.
-    deadline = time.monotonic() + 22 * 60
+def wait_for_review(run_id, deadline=None):
+    deadline = deadline or time.monotonic() + WATCH_SECONDS
+    next_status = 0
     while time.monotonic() < deadline:
         pending = current_pending(run_id)
         if pending:
             return pending
-        if github(f"/actions/runs/{run_id}")["status"] == "completed":
+        if decision(run_id):
             return None
-        if github(f"/actions/runs/{run_id}/approvals"):
-            return None
-        time.sleep(15)
-    raise RuntimeError("Preflight exceeded observation window")
+        if time.monotonic() >= next_status:
+            if github(f"/actions/runs/{run_id}")["status"] == "completed":
+                return None
+            next_status = time.monotonic() + 60
+        time.sleep(POLL_SECONDS)
+    print("HANDOFF preflight not yet ready", run_id)
+    return None
 
 
 def waiting_time(run):
@@ -154,12 +182,114 @@ def reviewers(pending):
     return [r["reviewer"]["login"] for r in pending.get("reviewers", []) if r["type"] == "User"]
 
 
-def events(run, config, phase):
+# The approval log has no attempt number. Only attempt 1 can reach the DB gate.
+POLL_SECONDS = 15
+WATCH_SECONDS = 5 * 60 * 60
+
+
+def final_review(run_id):
+    # A completion event can arrive slightly ahead of the review history.
+    for pause in (0, 3, 6, 9):
+        if pause:
+            time.sleep(pause)
+        review = decision(run_id)
+        if review:
+            return review
+    return None
+
+
+def watch_decision(run, deadline=None):
+    run_id = int(run["id"])
+    if run["status"] == "completed":
+        return final_review(run_id)
+    deadline = deadline or time.monotonic() + WATCH_SECONDS
+    next_status = 0
+    failures = 0
+    while True:
+        started = time.monotonic()
+        try:
+            review = decision(run_id)
+            if review:
+                return review
+            if started >= next_status:
+                current = github(f"/actions/runs/{run_id}")
+                if current["status"] == "completed" or current["run_attempt"] != run["run_attempt"]:
+                    return final_review(run_id)
+                next_status = started + 60
+            failures = 0
+        except HTTPError as error:
+            if error.code < 500 and error.code not in (408, 429):
+                raise
+            failures += 1
+            print("Review API temporarily unavailable", error.code)
+        except (URLError, TimeoutError, ConnectionError):
+            failures += 1
+            print("Review API temporarily unavailable")
+        if failures >= 3:
+            raise RuntimeError("Release the observer lock for recovery")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print("HANDOFF waiting for scheduled observer", run_id)
+            return None
+        time.sleep(min(remaining, max(1, started + POLL_SECONDS - time.monotonic())))
+
+
+def recent_unclaimed():
+    # Cover a cancelled/missed observer even after the deployment has ended.
+    # Never backfill decisions from before this observer was installed.
+    installed = github("/actions/workflows/discord-deployment.yml")["created_at"]
+    cutoff = max(datetime.fromisoformat(installed).timestamp(), time.time() - 3600)
+    for name, cfg in SOURCES.items():
+        if not cfg.protected:
+            continue
+        url = f"/actions/workflows/{name}/runs?branch=dev&status=completed&per_page=100"
+        for run in github(url)["workflow_runs"]:
+            if (source(run) != cfg or datetime.fromisoformat(run["updated_at"]).timestamp() < cutoff
+                    or already_claimed(claim_name(run, "decision"))):
+                continue
+            if decision(int(run["id"])):
+                yield int(run["id"])
+
+
+def recovery_ids():
+    # No idle runner between checks. An overlapping successor waits on the
+    # same per-run lock during the last half hour of a five-hour watch.
+    candidates = set()
+    for status in ("waiting", "in_progress"):
+        page = 1
+        while True:
+            rows = github(f"/actions/runs?branch=dev&status={status}&per_page=100&page={page}")["workflow_runs"]
+            for run in rows:
+                cfg = source(run)
+                if cfg and cfg.protected:
+                    candidates.add(int(run["id"]))
+            if len(rows) < 100:
+                break
+            page += 1
+    if not candidates:
+        return []
+    # This check only saves runner time. Claims and job concurrency provide
+    # deduplication even if an active job is absent from this listing.
+    path = "/actions/workflows/discord-deployment.yml/runs?status=in_progress&per_page=100"
+    active = github(path)["workflow_runs"]
+    for observer in active:
+        if str(observer["id"]) == os.environ["GITHUB_RUN_ID"]:
+            continue
+        for job in github(f"/actions/runs/{int(observer['id'])}/jobs?per_page=100")["jobs"]:
+            match = re.fullmatch(r"observe-([0-9]+)", job["name"])
+            if match and job["status"] == "in_progress" and job.get("started_at"):
+                age = time.time() - datetime.fromisoformat(job["started_at"]).timestamp()
+                if age < WATCH_SECONDS - 1800:
+                    candidates.discard(int(match[1]))
+    return sorted(candidates)
+
+
+def events(run, config, phase, deadline=None):
     run_id = int(run["id"])
     if phase == "requested":
         if not config.protected:
             return []
-        pending = wait_for_review(run_id)
+        pending = wait_for_review(run_id, deadline)
         if not pending:
             return []
         try:
@@ -168,24 +298,19 @@ def events(run, config, phase):
             timestamp = None
         return [dict(kind="pending", timestamp=timestamp, reviewers=reviewers(pending))]
 
+    if phase == "decision":
+        review = watch_decision(run, deadline) if config.protected else None
+        if not review:
+            return []
+        return [dict(kind=review["state"], review=review, timestamp=review.get("submitted_at"))]
+
     if phase != "completed" or run["status"] != "completed":
         return []
     jobs = github(f"/actions/runs/{run_id}/attempts/{int(run['run_attempt'])}/jobs?per_page=100")["jobs"]
     selected = [j for j in jobs if j["name"] in config.jobs and j["conclusion"] != "skipped"]
-    review = None
-    notifications = []
-    if config.protected:
-        for attempt in range(3):
-            review = decision(run_id)
-            if review or not selected:
-                break
-            if attempt < 2:
-                time.sleep(3)
-        if review:
-            kind = review["state"].lower()
-            notifications.append(dict(kind=kind, review=review, timestamp=review.get("submitted_at")))
-            if kind == "rejected":
-                return notifications  # A denied gate is not a failed deployment.
+    review = final_review(run_id) if config.protected else None
+    if review and review["state"] == "rejected":
+        return []  # A denied gate is not a failed deployment.
     result = run["conclusion"]
     if config.protected and selected and result == "success" and not review:
         raise RuntimeError("Missing decision on a successful protected job")
@@ -194,10 +319,9 @@ def events(run, config, phase):
             raise RuntimeError("Inconsistent job results")
         finished = [j["completed_at"] for j in (selected or jobs)
                     if j.get("completed_at") and j["conclusion"] in ("success", "failure", "timed_out")]
-        notifications.append(dict(kind="success" if result == "success" else "failure",
-                                  review=review, timestamp=max(finished, default=None),
-                                  preflight=not selected))
-    return notifications
+        return [dict(kind="success" if result == "success" else "failure",
+                     review=review, timestamp=max(finished, default=None), preflight=not selected)]
+    return []
 
 
 def when(timestamp, detected):
@@ -304,13 +428,18 @@ def inspect(run, config, phase, temp):
     if already_claimed(key):
         print("SKIPPED duplicate", key)
         return
-    batch = events(run, config, phase)
+    # Steps run on the same hosted VM. Preflight and review share a budget.
+    clock = temp / "discord-watch-deadline"
+    if not clock.exists():
+        clock.write_text(str(time.monotonic() + WATCH_SECONDS), encoding="ascii")
+    batch = events(run, config, phase, float(clock.read_text(encoding="ascii")))
     if not batch:
         print("SKIPPED no applicable event", key)
         return
     detected = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S KST")
     for item in batch:
         item["detected"] = detected
+        item["noticed"] = time.monotonic()
     # Only the key is uploaded. Review comments stay on the ephemeral runner.
     (temp / "discord-batch.json").write_text(json.dumps(batch), encoding="utf-8")
     (temp / "discord-claim.txt").write_text(key, encoding="utf-8")
@@ -332,8 +461,9 @@ def send(run, config, temp):
             item["reviewers"] = reviewers(current)
         try:
             message_id, count = post(payload(run, config, item, users))
+            elapsed = round((time.monotonic() - item["noticed"]) * 1000)
             print(f"SENT {context} discord_message_id={message_id} "
-                  f"requested_mentions={count} confirmed_mentions={count}")
+                  f"requested_mentions={count} confirmed_mentions={count} detection_to_ack_ms={elapsed}")
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             reason = f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
             print(f"FAILED {context} {reason}")
@@ -342,20 +472,63 @@ def send(run, config, temp):
         raise RuntimeError("Notification delivery failed")
 
 
+def resolve(event, phase):
+    if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+        run = github(f"/actions/runs/{int(os.environ['SOURCE_ID'])}")
+        config = source(run)
+        if not config or not config.protected or phase == "completed":
+            return None
+    else:
+        run = event["workflow_run"]
+        config = source(run)
+        if not config and phase == "decision" and run["run_attempt"] > 1:
+            # A re-run can recover a missed first decision. Never assign the
+            # run-wide review to a later attempt, which cannot enter the gate.
+            first = source(dict(run, run_attempt=1))
+            if first and first.protected:
+                run = github(f"/actions/runs/{int(run['id'])}/attempts/1")
+                config = source(run)
+        if not config or event["action"] not in ("requested", "in_progress", "completed"):
+            return None
+        if phase == "completed" and event["action"] != "completed":
+            return None
+        if phase == "requested" and event["action"] == "completed":
+            return None
+    if phase == "requested" and run["status"] == "completed":
+        return None
+    return run
+
+
 def main():
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    run = event["workflow_run"]
-    config = source(run)
-    if (not config or os.environ["GITHUB_REPOSITORY"] != REPO
-            or os.environ["GITHUB_EVENT_NAME"] != "workflow_run"
-            or event["action"] not in ("requested", "completed")):
-        print("SKIPPED unrelated source")
+    trigger = os.environ["GITHUB_EVENT_NAME"]
+    if os.environ["GITHUB_REPOSITORY"] != REPO or trigger not in ("workflow_run", "schedule"):
         return
+    command = sys.argv[1]
+    if command == "scan" and trigger == "schedule":
+        ids = sorted(set(recovery_ids()).union(recent_unclaimed()))
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("ids=" + json.dumps(ids), file=output)
+        return
+
     temp = Path(os.environ["RUNNER_TEMP"])
-    if sys.argv[1] == "inspect":
-        inspect(run, config, event["action"], temp)
-    elif sys.argv[1] == "send":
-        send(run, config, temp)
+    phase = sys.argv[2]
+    if phase not in ("requested", "decision", "completed"):
+        raise ValueError("Unknown phase")
+    snapshot = temp / f"discord-{phase}.json"
+    if command == "inspect":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        run = resolve(event, phase)
+        if not run:
+            return
+        metadata = {k: run[k] for k in ("id", "run_attempt", "run_number", "head_branch",
+                                          "name", "event", "path")}
+        for repo in ("repository", "head_repository"):
+            metadata[repo] = {"full_name": run[repo]["full_name"]}
+        snapshot.write_text(json.dumps(metadata), encoding="utf-8")
+        inspect(run, source(run), phase, temp)
+    elif command == "send":
+        run = json.loads(snapshot.read_text(encoding="utf-8"))
+        send(run, source(run), temp)
 
 
 if __name__ == "__main__":

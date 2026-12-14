@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import discord_deployment as d
 sys.path.pop(0)
+REAL_READ = d.read
 
 ADMIN = "123456789012345678"
 REVIEWER = "234567890123456789"
@@ -81,7 +82,8 @@ class DeploymentTest(unittest.TestCase):
         return {"id": ADMIN, "mentions": [{"id": uid} for uid in message["allowed_mentions"]["users"]]}
 
     def finish(self):
-        return d.events(self.run, self.config, "completed")
+        return (d.events(self.run, self.config, "decision")
+                + d.events(self.run, self.config, "completed"))
 
     def message(self, event):
         return d.payload(self.run, self.config, dict(event, detected=DETECTED), USERS)
@@ -188,7 +190,7 @@ class DeploymentTest(unittest.TestCase):
         with patch.object(d, "read", side_effect=TimeoutError("sensitive")) as read, redirect_stdout(log):
             with self.assertRaises(RuntimeError):
                 d.send(self.run, self.config, self.temp)
-        self.assertEqual(read.call_count, 2)  # one approval, one result
+        self.assertEqual(read.call_count, 1)
         self.assertNotIn("sensitive", log.getvalue())
         self.assertNotIn(REVIEW["comment"], log.getvalue())
 
@@ -210,7 +212,9 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn("actions: read", source)
         self.assertIn("deployments: read", source)
         self.assertIn("persist-credentials: false", source)
-        self.assertIn("github.run_attempt == 1", source)
+        self.assertIn("discord-observe-", source)
+        self.assertIn("discord-outcome-", source)
+        self.assertIn("github.event.workflow_run.run_attempt > 1", source)
         self.assertNotIn("environment:", source)
         self.assertNotIn(": write", source)
         self.assertNotIn("head_sha", source)
@@ -223,9 +227,8 @@ class DeploymentTest(unittest.TestCase):
         with patch.object(d, "current_pending", side_effect=[None, PENDING]):
             self.assertEqual(d.wait_for_review(123), PENDING)
         d.time.sleep.assert_called_once_with(15)
-        with patch.object(d.time, "monotonic", side_effect=[0, 1400]):
-            with self.assertRaises(RuntimeError):
-                d.wait_for_review(123)
+        with patch.object(d.time, "monotonic", side_effect=[0, d.WATCH_SECONDS + 1]):
+            self.assertIsNone(d.wait_for_review(123))
 
     def test_ignore_unrelated_or_ambiguous_decisions(self):
         self.approvals = [dict(REVIEW, environments=[{"name": "other"}])]
@@ -246,10 +249,12 @@ class DeploymentTest(unittest.TestCase):
 
     def test_failed_post_does_not_swallow_result_and_preserves_thread(self):
         os.environ["DISCORD_WEBHOOK_URL"] += "&thread_id=123"
-        d.inspect(self.run, self.config, "completed", self.temp)
         with patch.object(d, "read", side_effect=[TimeoutError(), {"id": ADMIN}]) as read:
+            d.inspect(self.run, self.config, "decision", self.temp)
             with self.assertRaises(RuntimeError):
                 d.send(self.run, self.config, self.temp)
+            d.inspect(self.run, self.config, "completed", self.temp)
+            d.send(self.run, self.config, self.temp)
         self.assertEqual(read.call_count, 2)
         self.assertTrue(read.call_args.args[0].full_url.endswith("?thread_id=123&wait=true"))
 
@@ -273,3 +278,200 @@ class DeploymentTest(unittest.TestCase):
                                         for line in source.splitlines()), job)
                 if config.protected:
                     self.assertIn("    environment: " + d.ENVIRONMENT, source.splitlines())
+
+    def fake_clock(self):
+        self.now = 0
+        self.enterContext(patch.object(d.time, "monotonic", side_effect=lambda: self.now))
+        d.time.sleep.side_effect = lambda seconds: setattr(self, "now", self.now + seconds)
+
+    def put_claim(self, phase):
+        key = d.claim_name(self.run, phase)
+        self.artifacts.append({"name": key, "expired": False, "workflow_run": {"id": 987}})
+
+    def test_live_decisions_before_completion_within_polling_target(self):
+        self.fake_clock()
+        self.run.update(status="in_progress", conclusion=None)
+        for state in ("approved", "rejected"):
+            for offset in (0.01, 7.5, 14.99):
+                self.now = 0
+                self.posts.clear()
+                with patch.object(d, "decision", side_effect=lambda _: (
+                        dict(REVIEW, state=state) if self.now >= offset else None)):
+                    d.inspect(self.run, self.config, "decision", self.temp)
+                d.send(self.run, self.config, self.temp)
+                self.assertLessEqual(self.now - offset, 15)
+                self.assertEqual(len(self.posts), 1)
+                self.assertEqual(self.posts[0]["allowed_mentions"]["users"],
+                                 [ADMIN] if state == "approved" else [])
+                self.assertEqual(self.run["status"], "in_progress")
+                self.assertFalse(d.events(self.run, self.config, "completed"))
+
+    def test_watch_expiry_then_successor_recovers_without_claiming_early(self):
+        self.fake_clock()
+        self.run["status"] = "waiting"
+        self.approvals.clear()
+        with patch.object(d, "WATCH_SECONDS", 45):
+            d.inspect(self.run, self.config, "decision", self.temp)
+        self.assertEqual(self.now, 45)
+        self.assertFalse(self.output.exists())
+        self.approvals.append(REVIEW)
+        with tempfile.TemporaryDirectory() as next_runner:
+            d.inspect(self.run, self.config, "decision", Path(next_runner))
+            d.send(self.run, self.config, Path(next_runner))
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.now, 45)
+
+    def test_shared_claim_suppresses_completion_and_observer_rerun_only_for_decision(self):
+        self.run["status"] = "waiting"
+        d.inspect(self.run, self.config, "decision", self.temp)
+        d.send(self.run, self.config, self.temp)
+        self.put_claim("decision")
+        self.run["status"] = "completed"
+        for _ in range(2):
+            d.inspect(self.run, self.config, "decision", self.temp)
+        d.inspect(self.run, self.config, "completed", self.temp)
+        d.send(self.run, self.config, self.temp)
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.output.read_text().splitlines(), [
+            "claim=discord-deploy-123-1-decision", "claim=discord-deploy-123-1-completed"])
+
+    def test_completion_catches_late_review_even_when_cancelled_or_skipped(self):
+        self.run["conclusion"] = "cancelled"
+        self.jobs[0]["conclusion"] = "skipped"
+        with patch.object(d, "decision", side_effect=[None, None, dict(REVIEW, state="rejected")]):
+            d.inspect(self.run, self.config, "decision", self.temp)
+        d.send(self.run, self.config, self.temp)
+        self.assertIn("거부", self.posts[0]["content"])
+        self.assertEqual(d.events(self.run, self.config, "completed"), [])
+
+    def test_cancelled_during_watch_does_not_invent_review(self):
+        self.fake_clock()
+        self.approvals.clear()
+        self.run["conclusion"] = "cancelled"
+        active = dict(self.run, status="waiting", conclusion=None)
+        self.assertFalse(d.events(active, self.config, "decision"))
+        self.assertLessEqual(self.now, 30)
+        self.assertFalse(self.posts)
+
+    def test_watch_resumes_after_transient_error(self):
+        self.fake_clock()
+        self.run["status"] = "waiting"
+        with patch.object(d, "decision", side_effect=[TimeoutError(), REVIEW]):
+            self.assertEqual(d.watch_decision(self.run), REVIEW)
+        self.assertEqual(self.now, 15)
+
+    def test_rescan_only_protected_sources_and_handoff_near_timeout(self):
+        os.environ["GITHUB_RUN_ID"] = "888"
+        rows = {"workflow_runs": [dict(self.run, status="waiting"),
+                                  dict(self.run, id=222, path=".github/workflows/release.yml"),
+                                  dict(self.run, id=333, head_repository=None)]}
+        observers = {"workflow_runs": [{"id": 321}, {"id": 888}]}
+        for age, expected in [(100, []), (d.WATCH_SECONDS - 600, [123])]:
+            started = d.datetime.fromtimestamp(d.time.time() - age, d.KST)
+            jobs = {"jobs": [{"name": "observe-123", "status": "in_progress",
+                              "started_at": started.isoformat()}]}
+            with patch.object(d, "github", side_effect=[rows, rows, observers, jobs]):
+                self.assertEqual(d.recovery_ids(), expected)
+        with patch.object(d, "github", side_effect=[rows, rows, {"workflow_runs": []}]):
+            self.assertEqual(d.recovery_ids(), [123])
+
+    def test_recovery_claim_accepted_and_external_workflow_rejected(self):
+        self.put_claim("decision")
+        key = d.claim_name(self.run, "decision")
+        for branch, expected in (("main", True), ("dev", False)):
+            with patch.object(d, "github", side_effect=[
+                {"total_count": 1, "artifacts": self.artifacts},
+                {"path": d.OBSERVER, "head_branch": branch, "event": "schedule"},
+            ]):
+                self.assertEqual(d.already_claimed(key), expected)
+
+    def test_rerun_recovers_original_review_without_attributing_it_to_attempt_two(self):
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_run"
+        event = {"action": "in_progress", "workflow_run": dict(self.run, run_attempt=2)}
+        self.assertIsNone(d.resolve(event, "requested"))
+        self.assertIsNone(d.resolve(event, "completed"))
+        with patch.object(d, "github", return_value=self.run) as get:
+            original = d.resolve(event, "decision")
+            get.assert_called_once_with("/actions/runs/123/attempts/1")
+        self.assertEqual(d.claim_name(original, "decision"), "discord-deploy-123-1-decision")
+
+    def test_schedule_rechecks_fresh_metadata_and_cannot_emit_results(self):
+        os.environ.update(GITHUB_EVENT_NAME="schedule", SOURCE_ID="123")
+        self.assertEqual(d.resolve({}, "decision"), self.run)
+        self.assertIsNone(d.resolve({}, "completed"))
+        self.run["head_branch"] = "unsafe"
+        self.assertIsNone(d.resolve({}, "decision"))
+
+    def test_cli_handoff_reads_only_local_snapshot_and_preserves_mention(self):
+        event = self.temp / "event.json"
+        event.write_text(json.dumps({"workflow_run": dict(self.run, status="waiting"),
+                                     "action": "requested"}), encoding="utf8")
+        os.environ.update(GITHUB_EVENT_PATH=str(event), RUNNER_TEMP=str(self.temp),
+                          GITHUB_REPOSITORY=d.REPO, GITHUB_EVENT_NAME="workflow_run")
+        for cmd in ("inspect", "send"):
+            with patch.object(sys, "argv", ["notify", cmd, "decision"]):
+                d.main()
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0]["allowed_mentions"]["users"], [ADMIN])
+
+    def test_conditional_poll_uses_cached_data_only_on_304(self):
+        class Response(io.StringIO):
+            headers = {"ETag": '"version1"'}
+        url = d.API + "/actions/runs/123/approvals"
+        # Exercise the actual read function behind the test double.
+        with patch.dict(d._ETAGS, {}, clear=True), patch.object(d, "build_opener") as opener:
+            opener.return_value.open.side_effect = [
+                Response(json.dumps([REVIEW])), d.HTTPError(url, 304, "same", {}, None)]
+            second = d.Request(url)
+            self.assertEqual(REAL_READ(d.Request(url)), [REVIEW])
+            self.assertEqual(REAL_READ(second), [REVIEW])
+            self.assertEqual(second.get_header("If-none-match"), '"version1"')
+
+    def test_recent_completion_only_after_activation_and_not_already_claimed(self):
+        old = dict(self.run, updated_at="2026-12-14T00:00:00Z")
+        recent = dict(self.run, id=124, updated_at="2026-12-14T00:45:00Z")
+        now = d.datetime.fromisoformat("2026-12-14T00:55:00Z").timestamp()
+        for claimed in (False, True):
+            with patch.object(d.time, "time", return_value=now), patch.object(
+                    d, "already_claimed", return_value=claimed), patch.object(
+                    d, "decision", return_value=REVIEW) as decision, patch.object(d, "github", side_effect=[
+                        {"created_at": "2026-12-14T00:30:00Z"},
+                        {"workflow_runs": [recent, old]}, {"workflow_runs": []}]):
+                self.assertEqual(list(d.recent_unclaimed()), [] if claimed else [124])
+                self.assertEqual(decision.call_count, 0 if claimed else 1)
+
+    def test_low_api_budget_reserves_capacity_for_deployment(self):
+        class Response(io.StringIO):
+            headers = {"X-RateLimit-Remaining": "149"}
+        with patch.object(d, "build_opener") as opener:
+            opener.return_value.open.return_value = Response("[]")
+            with self.assertRaisesRegex(RuntimeError, "Low shared API budget"):
+                REAL_READ(d.Request(d.API + "/actions/runs/123/approvals"))
+
+    def test_repeat_api_outage_releases_observer_for_recovery(self):
+        self.fake_clock()
+        self.run["status"] = "waiting"
+        with patch.object(d, "decision", side_effect=TimeoutError()):
+            with self.assertRaisesRegex(RuntimeError, "observer lock"):
+                d.watch_decision(self.run)
+        self.assertEqual(self.now, 30)
+
+    def test_virtual_long_wait_across_runner_boundaries(self):
+        # Zero network and runner startup time. Measure polling delay only.
+        run = dict(self.run, status="waiting")
+        for state in ("approved", "rejected"):
+            now = [0]
+            target = 30 * 86400 - 1
+            def advance(seconds):
+                now[0] += seconds
+
+            def review(_):
+                return {"state": state} if now[0] >= target else None
+
+            with patch.object(d.time, "monotonic", lambda: now[0]), patch.object(
+                    d.time, "sleep", advance), patch.object(d, "github", lambda _: run), patch.object(
+                    d, "decision", review):
+                for _ in range(143):
+                    self.assertIsNone(d.watch_decision(run))
+                self.assertEqual(d.watch_decision(run)["state"], state)
+                self.assertLessEqual(now[0] - target, 15)
