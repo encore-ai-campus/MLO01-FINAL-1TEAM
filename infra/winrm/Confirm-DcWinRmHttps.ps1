@@ -39,9 +39,12 @@ try {
 }
 
 if (-not $Credential) {
-    $Credential = Get-Credential -Message 'Use an existing approved DC administrator account. The name and certificate are verified.'
+    $Credential = Get-Credential -Message 'HTTPS identity verified. Use an approved domain-qualified account (DOMAIN\user or user@domain).'
 }
 if (-not $Credential) { throw 'Existing DC administrator credentials are required.' }
+if ($Credential.Password.Length -lt 1 -or $Credential.UserName -notmatch '^(?:[^\\@.\s]+\\[^\\@\s]+|[^@\\\s]+@[^@\\\s]+)$') {
+    throw 'Enter a domain-qualified account and a nonempty password in the local credential prompt.'
+}
 $identity = Test-WSMan -ComputerName $ServerFqdn -Port 5986 -UseSSL -Authentication Negotiate -Credential $Credential -ErrorAction Stop
 if (-not $identity) { throw 'No WS-Management identity returned by the HTTPS endpoint.' }
 

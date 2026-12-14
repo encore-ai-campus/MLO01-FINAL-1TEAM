@@ -15,6 +15,19 @@ $helper = $enable.Find({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-WinRmPort'
 }, $true)
 $filterCheck = $helper.Body.GetScriptBlock()
+$rangeHelper = $enable.Find({param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-OtherSourceRanges'
+}, $true).Body.GetScriptBlock()
+foreach ($row in @(
+    ,@('192.0.2.95','192.0.2.94','192.0.2.96')
+    ,@('192.0.2.255','192.0.2.254','192.0.3.0')
+    ,@('198.51.100.0','198.51.99.255','198.51.100.1')
+)) {
+    $ranges = @(& $rangeHelper ([ipaddress]$row[0]))
+    if ($ranges.Count -ne 2 -or $ranges[0] -ne "0.0.0.1-$($row[1])" -or $ranges[1] -ne "$($row[2])-255.255.255.254") {
+        throw 'Source block failed to exclude just the approved unicast source.'
+    }
+}
 $cases = @(
     ,@('TCP','5986',$true)
     ,@('TCP','5985',$false)
@@ -41,7 +54,8 @@ function Assert-Sequence([string]$Source, [string[]]$Terms) {
 Assert-Sequence $enable.Extent.Text @(
     'REQUEST','GetPublicKeyString()', '$overlap.Count', '$PSCmdlet.ShouldProcess',
     'Assert-ServerKey $pending[0]', 'Import-Certificate', 'Assert-ApprovedLeafChain $leaf $root',
-    'certreq.exe -q -accept -machine', 'Assert-ServerKey (Get-Item', 'New-Item -Path WSMan:', 'New-NetFirewallRule', 'Assert-ScopedRule $effective'
+    'certreq.exe -q -accept -machine', 'Assert-ServerKey (Get-Item', '-Action Block', 'Confirm-OtherSourceBlock',
+    'New-Item -Path WSMan:', 'New-NetFirewallRule', 'Assert-ScopedRule $effective', 'Confirm-OtherSourceBlock'
 )
 Assert-Sequence $asts['Confirm-DcWinRmHttps'].Extent.Text @(
     'Resolve-DnsName','AuthenticateAsClient', '$peer -ine $ExpectedLeafSha256', 'Get-Credential',
@@ -57,4 +71,4 @@ foreach ($ast in $asts.Values) {
         throw 'Unexpected sensitive operation in the transport scripts.'
     }
 }
-"PASS $($asts.Count) scripts, $($cases.Count) firewall cases, safety and sequence checks. No live connections."
+"PASS $($asts.Count) scripts, $($cases.Count) firewall cases, 3 source ranges, safety and sequence checks. No live connections."
