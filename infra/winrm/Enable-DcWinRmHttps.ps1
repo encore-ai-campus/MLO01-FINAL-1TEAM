@@ -115,8 +115,27 @@ $hasRoot = Test-Path -LiteralPath $rootStore
 $hasLeaf = Test-Path -LiteralPath $leafStore
 if ($hasRoot) { Assert-ApprovedLeafChain $leaf $root }
 if ($hasLeaf -and -not (Get-Item -LiteralPath $leafStore).HasPrivateKey) { throw 'The installed leaf has no private key.' }
+if (-not $hasLeaf) {
+    $pending = @(Get-ChildItem Cert:\LocalMachine\REQUEST | Where-Object {
+        $_.GetPublicKeyString() -ceq $leaf.GetPublicKeyString()
+    })
+    if ($pending.Count -ne 1) { throw 'No unique pending machine request matches the server public key.' }
+}
 
-$ruleName = 'UpmuTok-WinRM-HTTPS-Management'
+function Assert-ScopedRule($Rule) {
+    $af = $Rule | Get-NetFirewallAddressFilter
+    $pf = $Rule | Get-NetFirewallPortFilter
+    if ([string]$Rule.Enabled -ne 'True' -or $Rule.Direction -ne 'Inbound' -or
+        $Rule.Action -ne 'Allow' -or [string]$Rule.Profile -ne 'Domain' -or
+        @($af.RemoteAddress).Count -ne 1 -or [string]$af.RemoteAddress -notin $ManagementAddress.ToString(),"$ManagementAddress/32" -or
+        @($af.LocalAddress).Count -ne 1 -or [string]$af.LocalAddress -notin $ServerAddress.ToString(),"$ServerAddress/32" -or
+        [string]$pf.Protocol -notin 'TCP','6' -or [string]$pf.LocalPort -ne '5986' -or
+        [string]($Rule | Get-NetFirewallServiceFilter).Service -ne 'WinRM') {
+        throw 'The effective rule does not match the single approved management source.'
+    }
+}
+
+$ruleName = 'OfficeManLab-WinRM-HTTPS-Management'
 $targetListener = "IP:$ServerAddress"
 $existingListeners = @(Read-HttpsListeners)
 if ($existingListeners.Count -gt 1 -or ($existingListeners.Count -eq 1 -and
@@ -129,16 +148,11 @@ if ($existingListeners.Count -gt 1 -or ($existingListeners.Count -eq 1 -and
 
 $existingRule = Get-NetFirewallRule -Name $ruleName -PolicyStore PersistentStore -ErrorAction SilentlyContinue
 if ($existingRule) {
-    $addresses = $existingRule | Get-NetFirewallAddressFilter
-    $ports = $existingRule | Get-NetFirewallPortFilter
-    if ([string]$existingRule.Enabled -ne 'True' -or $existingRule.Direction -ne 'Inbound' -or
-        $existingRule.Action -ne 'Allow' -or [string]$existingRule.Profile -ne 'Domain' -or
-        @($addresses.RemoteAddress).Count -ne 1 -or [string]$addresses.RemoteAddress -notin $ManagementAddress.ToString(),"$ManagementAddress/32" -or
-        @($addresses.LocalAddress).Count -ne 1 -or [string]$addresses.LocalAddress -notin $ServerAddress.ToString(),"$ServerAddress/32" -or
-        [string]$ports.Protocol -notin 'TCP','6' -or [string]$ports.LocalPort -ne '5986') {
-        throw 'There is an incompatible rule using the expected name.'
-    }
+    Assert-ScopedRule $existingRule
 }
+$activeRule = Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+if ($activeRule) { Assert-ScopedRule $activeRule }
+if ([bool]$existingRule -ne [bool]$activeRule) { throw 'Persistent and effective rules disagree.' }
 $overlap = @(
     foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Inbound -Action Allow) {
         if ($rule.Name -eq $ruleName -or [string]$rule.Profile -notmatch 'Any|Domain') { continue }
@@ -172,17 +186,34 @@ try {
         & certreq.exe -q -accept -machine $ServerCertificate
         if ($LASTEXITCODE -ne 0) { throw 'The leaf could not be associated with the pending machine key.' }
     }
-    if (-not (Get-Item -LiteralPath $leafStore).HasPrivateKey) { throw 'The installed leaf does not have its server machine key.' }
+    $installed = Get-Item -LiteralPath $leafStore
+    if (-not $installed.HasPrivateKey) { throw 'The installed leaf does not have its server machine key.' }
+    $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($installed)
+    $pub = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($leaf)
+    try {
+        if ($key.KeySize -lt 2048) { throw 'Insufficient key size.' }
+        if ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
+            if ($key.CspKeyContainerInfo.Exportable -or -not $key.CspKeyContainerInfo.MachineKeyStore) { throw 'The CSP key must be a non-exportable machine key.' }
+        } elseif ($key -is [Security.Cryptography.RSACng]) {
+            if (-not $key.Key.IsMachineKey -or [int]$key.Key.ExportPolicy -ne 0) { throw 'The CNG key must be a non-exportable machine key.' }
+        } else { throw 'Unrecognized key provider.' }
+        $challenge = [guid]::NewGuid().ToByteArray()
+        $padding = [Security.Cryptography.RSAEncryptionPadding]::Pkcs1
+        $response = $key.Decrypt($pub.Encrypt($challenge,$padding),$padding)
+        if ([Convert]::ToBase64String($challenge) -cne [Convert]::ToBase64String($response)) { throw 'Machine key mismatch.' }
+    } finally { if ($key) { $key.Dispose() }; if ($pub) { $pub.Dispose() } }
     if ($existingListeners.Count -eq 0) {
         $listenerAdded = New-Item -Path WSMan:\localhost\Listener -Address $targetListener -Transport HTTPS -HostName $ServerFqdn -CertificateThumbPrint $leaf.Thumbprint
     }
     if (-not $existingRule) {
-        $null = New-NetFirewallRule -Name $ruleName -DisplayName 'UpmuTok WinRM HTTPS from management PC' -PolicyStore PersistentStore -Direction Inbound -Action Allow -Enabled True -Profile Domain -Protocol TCP -LocalPort 5986 -LocalAddress $ServerAddress.ToString() -RemoteAddress $ManagementAddress.ToString() -Service WinRM
+        $null = New-NetFirewallRule -Name $ruleName -DisplayName 'OfficeManLab WinRM HTTPS from management PC' -PolicyStore PersistentStore -Direction Inbound -Action Allow -Enabled True -Profile Domain -Protocol TCP -LocalPort 5986 -LocalAddress $ServerAddress.ToString() -RemoteAddress $ManagementAddress.ToString() -Service WinRM
         $ruleAdded = $true
     }
     $effective = Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore
+    Assert-ScopedRule $effective
     $activeListener = @(Read-HttpsListeners)
     if (-not $effective -or $activeListener.Count -ne 1 -or $activeListener[0].Values['Port'] -ne '5986' -or
+        $activeListener[0].Values['Address'] -ne $targetListener -or $activeListener[0].Values['Hostname'] -ine $ServerFqdn -or
         $activeListener[0].Values['CertificateThumbprint'] -ine $leaf.Thumbprint) {
         throw 'The new listener or firewall rule is not effective.'
     }

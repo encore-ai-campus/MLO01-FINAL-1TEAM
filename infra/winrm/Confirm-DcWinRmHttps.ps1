@@ -97,6 +97,19 @@ try {
     if ($remoteDigest -ne $digest -or (Get-FileHash -LiteralPath $returnedProbe -Algorithm SHA256).Hash -ne $digest) {
         throw 'File transfer round-trip verification failed.'
     }
+    $firstId = $session.InstanceId
+    Remove-PSSession -Session $session
+    $session = $null
+    $session = New-PSSession @connection
+    $again = Invoke-Command -Session $session -ScriptBlock {
+        $machine = Get-CimInstance Win32_ComputerSystem
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if ($machine.DomainRole -notin 4,5 -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Reconnected session is not an authorized DC session.'
+        }
+        "$($machine.DNSHostName).$($machine.Domain)"
+    } -ErrorAction Stop
+    if ($firstId -eq $session.InstanceId -or $again -ine $ServerFqdn) { throw 'Session reconnection verification failed.' }
     $verified = $true
     [pscustomobject]@{
         Server = $server.Fqdn
@@ -105,6 +118,7 @@ try {
         Port = 5986
         Administration = 'Verified'
         RemoteCommand = 'Verified'
+        Reconnection = 'Verified'
         FileTransfer = 'Verified both directions with SHA-256'
         Session = if ($KeepSession) { $session } else { $null }
     }
