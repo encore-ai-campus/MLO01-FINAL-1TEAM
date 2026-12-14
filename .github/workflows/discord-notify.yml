@@ -42,6 +42,28 @@ jobs:
           import json
           import urllib.request
           import urllib.error
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          def notification_time_field(timestamp):
+              seoul = ZoneInfo("Asia/Seoul")
+              if isinstance(timestamp, str):
+                  try:
+                      occurred_at = datetime.fromisoformat(timestamp)
+                      if occurred_at.tzinfo is not None:
+                          return {
+                              "name": "발생 일시",
+                              "value": f"{occurred_at.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST",
+                              "inline": True
+                          }
+                  except (ValueError, OverflowError):
+                      pass
+              return {
+                  "name": "알림 전송 시각",
+                  "value": f"{datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST",
+                  "inline": True
+              }
+
 
           # Load configuration
           webhook = os.environ["DISCORD_WEBHOOK_URL"]
@@ -69,7 +91,9 @@ jobs:
           sender_name = sender.get("name", sender_login)
 
           # Classify event
+          occurred_at = None
           if action == "opened":
+              occurred_at = pr.get("created_at")
               target = {"login": os.environ["PR_MANAGER"]}
               message = "새로운 PR이 등록되었습니다."
               color = 3066993
@@ -94,6 +118,7 @@ jobs:
               event_name = "리뷰 요청"
 
           elif action == "closed":
+              occurred_at = pr.get("merged_at")
               target = pr["user"]
               message = "PR이 정상적으로 병합되었습니다."
               color = 10181046
@@ -101,6 +126,7 @@ jobs:
 
           elif action == "submitted":
               review = event["review"]
+              occurred_at = review.get("submitted_at")
               target = pr["user"]
               state = review["state"].lower()
 
@@ -152,8 +178,9 @@ jobs:
                           {
                               "name": "이벤트",
                               "value": event_name,
-                              "inline": False
+                              "inline": True
                           },
+                          notification_time_field(occurred_at),
                           {
                               "name": "PR 작성자",
                               "value": f"{author_name} ({author_login})"[:256],

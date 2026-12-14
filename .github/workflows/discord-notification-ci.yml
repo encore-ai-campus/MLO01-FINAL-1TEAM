@@ -1,0 +1,22 @@
+name: Discord Notification CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - '.github/workflows/discord-*.yml'
+      - '.github/tests/test_discord_*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Test Discord notification payloads
+        run: python3 -m unittest discover -s .github/tests -p 'test_discord_*.py' -v
