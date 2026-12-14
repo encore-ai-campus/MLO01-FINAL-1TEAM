@@ -20,8 +20,8 @@ from rag_api.documents.admin.common import (
     _has_pending_quarterly_task,
     _iso_date,
     _iso_kst,
-    _own_depts,
     _pending_reason_from_header,
+    _review_access,
     _review_version_changed,
     build_document,
 )
@@ -54,8 +54,9 @@ async def reject_version(
         if target is None:
             raise not_found()
 
-        if doc["security_level"] == "A" and ctx.role == "DEPT_MANAGER" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
