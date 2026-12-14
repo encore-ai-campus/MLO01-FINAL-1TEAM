@@ -9,6 +9,11 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 PROBES = {"http": "http_health", "tcp": "tcp_connect", "dns": "site_dns"}
+
+DNS_PROFILES = {
+    "dc-dns-internal": ("dns_internal_a", "app01.ad.officemanlab.com.", r"\sIN\s+A\s+192\.168\.0\.158$", False),
+    "dc-dns-external": ("dns_external_a", "github.com.", r"\sIN\s+A\s+(?:[0-9]{1,3}\.){3}[0-9]{1,3}$", True),
+}
 KEEP = {
     "linux": r"node_cpu_seconds_total|node_memory_(MemTotal|MemAvailable)_bytes|node_filesystem_(size_bytes|avail_bytes|device_error)|node_network_(receive|transmit)_bytes_total|node_boot_time_seconds|process_resident_memory_bytes",
     "windows": r"windows_cpu_time_seconds_total|windows_memory_physical_(total|free)_bytes|windows_logical_disk_(size|free)_bytes|windows_net_bytes_(received|sent)_total|windows_system_boot_time_timestamp|windows_service_state",
@@ -173,7 +178,7 @@ def render(output, site):
             **modules["office_https"],
             "http": {**modules["office_https"]["http"], "valid_status_codes": [200]},
         }
-    if any(entry["target"] and entry["job"] == "dns" for entry in entries):
+    if any(entry["target"] and entry["check"] == "dc-dns" for entry in entries):
         dns = defaults["dns"] | site.get("dns", {})
         name = dns["name"]
         pattern = dns["answer_pattern"]
@@ -194,6 +199,19 @@ def render(output, site):
             },
         }
 
+    for entry in entries:
+        if entry["target"] and entry["check"] in DNS_PROFILES:
+            module, name, pattern, recursion = DNS_PROFILES[entry["check"]]
+            modules[module] = {
+                "prober": "dns", "timeout": "5s",
+                "dns": {
+                    "preferred_ip_protocol": "ip4", "transport_protocol": "udp",
+                    "query_name": name, "query_type": "A", "recursion_desired": recursion,
+                    "valid_rcodes": ["NOERROR"],
+                    "validate_answer_rrs": {"fail_if_none_matches_regexp": [pattern]},
+                },
+            }
+
     (output / "targets").mkdir(parents=True, exist_ok=True)
     jobs = []
     for job in sorted({entry["job"] for entry in entries}):
@@ -201,6 +219,13 @@ def render(output, site):
         write_json(output / "targets", f"{job}.json", [target_group(entry) for entry in active])
         if active:
             scrape_config = scrape(job)
+            if job == "dns":
+                for entry in active:
+                    if entry["check"] in DNS_PROFILES:
+                        scrape_config["relabel_configs"].append({
+                            "source_labels": ["check"], "regex": entry["check"],
+                            "target_label": "__param_module", "replacement": DNS_PROFILES[entry["check"]][0],
+                        })
             if pki and job == "http":
                 scrape_config["relabel_configs"].append({
                     "source_labels": ["check"], "regex": "web-https",
