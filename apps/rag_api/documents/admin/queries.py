@@ -29,7 +29,7 @@ from rag_api.documents.admin.common import (
     _escape_like,
     _is_current_version,
     _meta_date,
-    _own_depts,
+    _review_access,
     _review_version_changed,
     _to_kst,
     build_document,
@@ -199,15 +199,14 @@ async def get_version_diff(
         if doc is None:
             raise not_found()
 
-        t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id)
+        t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(t_sql, *t_args)
         if target is None:
             raise not_found()
 
-        own = _own_depts(ctx)
-        outside_grade_a = doc["security_level"] == "A" and not (own & set(doc["allowed_depts"]))
-        if outside_grade_a and ctx.role == "DEPT_MANAGER":
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
@@ -215,7 +214,8 @@ async def get_version_diff(
 
         base = None
         if doc["current_version_id"] is not None:
-            b_sql, b_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=doc["current_version_id"])
+            b_sql, b_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=doc["current_version_id"],
+                                   head=HEAD_CHARS)
             cand = await conn.fetchrow(b_sql, *b_args)
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
@@ -239,7 +239,7 @@ async def get_version_diff(
         review_reason=_classify_reason(target_meta, doc["review_reason"]),
     )
 
-    if outside_grade_a and ctx.role == "ADMIN":
+    if access.reason is not None:  # 소속 밖 A급(머리말을 못 읽은 판 포함)을 통과한 ADMIN
         # 22차 1-1: 변경점 A급 열람 doc_view 는 응답 밖에서 쓰며, 실패해도 200 유지 + 운영 로그 기록
         audit_later(
             pool,
