@@ -271,7 +271,7 @@ def test_hierarchical_graph_hybrid_seeds_and_hydrate_drop_filter():
         search_by_query={"지결 기한": [drop_l1], "지출결의서 비용정산": [ok_l2]},
         vector_rows=[],
         rep_rows=[ok_l2, neighbor],
-        edges=[GraphEdge("precedes", "D-SEED", "D-NEXT", None, "D-SEED", None)],
+        edges=[GraphEdge("precedes", "D-SEED", "D-NEXT", None, "D-SEED", None, UUID(int=1))],
         graph_docs={"D-SEED": "씨앗 문서"},
         edge_sources={"D-SEED": None},
         drop_chunk_ids=("DROP-L1",),
