@@ -19,7 +19,7 @@ DB01의 팀 개발·기존 서비스 DB 모두 10개 부서 행의 `ad_group_nam
 
 ## 회사 관리 OU 목표 구조
 
-OfficeManLab은 회사이고 UpmuTok은 AD를 사용하는 사내 애플리케이션이다. 도메인 루트 바로 아래의 기존 UpmuTok을 GUID로 찾아 OfficeManLab으로 이름만 변경한다. 전환 전후 GUID와 그룹 SID, 멤버십, 보호와 ACL을 대조한다. 이름 변경이 검증되기 전에는 신규 경로로 사용자 작업을 시작하지 않는다.
+OfficeManLab은 회사이고 UpmuTok은 AD를 사용하는 사내 애플리케이션이다. 2026-12-14 기존 UpmuTok 루트를 OfficeManLab으로 변경하고 OU 설명 7개를 정정했다. 객체 GUID 24개와 그룹 SID 9개, 멤버십과 DACL을 보존했다. 루트의 삭제 보호 예외로 전체 보호는 14/15다. 도메인 ACL을 유지한다. [서비스 계정과 위임 검토안](service-boundaries.md)에 따라 사용자 생성과 실제 위임은 별도 승인 후 진행한다.
 
 ```text
 OfficeManLab

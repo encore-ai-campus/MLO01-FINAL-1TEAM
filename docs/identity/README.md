@@ -11,6 +11,7 @@
 | [OU와 보안 그룹](security-group-mapping.md) | 부서별 기존 시드 값, DC01 인벤토리 대조와 재사용 판정 |
 | [계정 생명주기](account-lifecycle.md) | 상신·승인·생성·최초 인증, 이동·퇴직·동일인 재입사 |
 | [정책 충돌](policy-conflicts.md) | DBA 공유팩, Plane 승인 정책, GitHub 구현 사이의 차이와 영향 |
+| [서비스 계정과 위임](service-boundaries.md) | 12월 14일 회사 OU 전환, 조회·실행 분리, 이동 권한, 인증서 신뢰와 CRL 갱신 검토안 |
 | [팀 검토](team-review.md) | 담당자별 승인 질문과 확인할 검증 증거 |
 
 ## 시스템 기준선
