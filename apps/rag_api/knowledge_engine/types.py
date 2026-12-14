@@ -115,7 +115,7 @@ class DiscoverHint:
 @dataclass(frozen=True)
 class GraphBudget:
     """그래프 탐색량 예산(P0-1 · 계약 3). 홉 수뿐 아니라 방문 정점·간선·프런티어·시간을 함께 제한합니다."""
-    max_hops: int = 5
+    max_hops: int = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
     max_visited_vertices: int = 64
     max_edges: int = 256
     frontier_limit: int = 32

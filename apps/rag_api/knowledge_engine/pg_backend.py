@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sql,
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
                                             LawRow, RelationType, VectorHit)
+from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
@@ -319,7 +320,7 @@ def isolated_tx(conn, *, readonly: bool = True):
 class PgGraphStore:
     """`knowledge_assertion` 기반 PG 그래프 어댑터(1-hop 관계별 탐색 + statement_timeout)."""
 
-    def __init__(self, pool, *, timeout_ms: int = 2000):
+    def __init__(self, pool, *, timeout_ms: int = GraphBudget.statement_timeout_ms):
         self.pool = pool
         self.timeout_ms = timeout_ms
 

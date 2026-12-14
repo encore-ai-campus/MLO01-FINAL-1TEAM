@@ -17,7 +17,7 @@ import sys
 
 import asyncpg
 
-from rag_shared.age import (agtype_to_str, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name,
+from rag_shared.age import (DEFAULT_AGE_GRAPH_NAME, agtype_to_str, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name,
                             verify_age_ready)
 from rag_shared.current_version import today_kst
 
@@ -65,7 +65,7 @@ async def _age_assertion_ids(conn, graph_name: str) -> set[str]:
 
 
 async def prune_age_graph(
-    conn, graph_name: str = "rag_graph", *, dry_run: bool = False, today: date | None = None
+    conn, graph_name: str = DEFAULT_AGE_GRAPH_NAME, *, dry_run: bool = False, today: date | None = None
 ) -> dict:
     """PG 원본에서 철회·비활성·A급·비현행(종료일 경과 포함)이 된 잔여 `assertion_id` 간선만 AGE 에서 물리 삭제합니다.
     PG `knowledge_assertion` 행은 절대 삭제하지 않습니다."""
@@ -94,7 +94,7 @@ async def prune_age_graph(
 
 
 async def rebuild_age_graph(
-    conn, graph_name: str = "rag_graph", *, dry_run: bool = False, today: date | None = None
+    conn, graph_name: str = DEFAULT_AGE_GRAPH_NAME, *, dry_run: bool = False, today: date | None = None
 ) -> dict:
     """PG `knowledge_assertion` 의 유효·현행·비A급 명제로 AGE 그래프를 멱등 재구축합니다."""
     name = validate_age_graph_name(graph_name)
@@ -143,8 +143,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="실제 AGE 쓰기·삭제 없이 대상 건수만 계산")
     parser.add_argument(
         "--graph-name",
-        default=os.environ.get("AGE_GRAPH_NAME", "rag_graph"),
-        help="대상 AGE 그래프 이름(기본 AGE_GRAPH_NAME 또는 rag_graph)",
+        default=os.environ.get("AGE_GRAPH_NAME", DEFAULT_AGE_GRAPH_NAME),
+        help=f"대상 AGE 그래프 이름(기본 AGE_GRAPH_NAME 또는 {DEFAULT_AGE_GRAPH_NAME})",
     )
     return parser.parse_args(argv)
 

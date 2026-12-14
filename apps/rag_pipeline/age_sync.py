@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from rag_pipeline.graph_sync import PgGraphSync, SyncedEdge
-from rag_shared.age import lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name
 
 
 def _delete_all_for_source_sql(graph_name: str) -> str:
@@ -39,7 +39,7 @@ def _delete_stale_rules_sql(graph_name: str) -> str:
 class AgeGraphSync:
     """PG `knowledge_assertion` 과 같은 트랜잭션에서 AGE 파생 그래프를 동기 투영합니다."""
 
-    def __init__(self, pg_sync: PgGraphSync, graph_name: str = "rag_graph"):
+    def __init__(self, pg_sync: PgGraphSync, graph_name: str = DEFAULT_AGE_GRAPH_NAME):
         self.pg_sync = pg_sync
         self.graph_name = validate_age_graph_name(graph_name)
 

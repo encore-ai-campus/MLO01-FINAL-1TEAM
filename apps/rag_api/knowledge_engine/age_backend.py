@@ -14,7 +14,8 @@ import asyncpg
 from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.pg_backend import isolated_tx
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, IndexUnavailable, RelationType
-from rag_shared.age import (RELATION_LABELS, agtype_to_str, agtype_to_uuid, validate_age_graph_name,
+from rag_api.knowledge_engine.types import GraphBudget
+from rag_shared.age import (DEFAULT_AGE_GRAPH_NAME, RELATION_LABELS, agtype_to_str, agtype_to_uuid, validate_age_graph_name,
                             verify_age_ready)  # noqa: F401
 from rag_shared.errors import DB_UNAVAILABLE
 
@@ -40,7 +41,8 @@ def _step_cypher_sql(graph_name: str, relation_type: RelationType, direction: Di
 class AgeGraphStore:
     """Apache AGE 1-hop 관계별 탐색 어댑터(`GraphStore` Protocol 구현)."""
 
-    def __init__(self, pool, graph_name: str = "rag_graph", *, timeout_ms: int = 2000, store=None):
+    def __init__(self, pool, graph_name: str = DEFAULT_AGE_GRAPH_NAME, *,
+                 timeout_ms: int = GraphBudget.statement_timeout_ms, store=None):
         self.pool = pool
         self.graph_name = validate_age_graph_name(graph_name)
         self.timeout_ms = timeout_ms

@@ -9,6 +9,7 @@ import re
 from uuid import UUID
 
 AGE_GRAPH_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+DEFAULT_AGE_GRAPH_NAME = "rag_graph"
 GRAPH_BACKENDS = frozenset({"pg", "age"})
 RELATION_LABELS: dict[str, str] = {
     "precedes": "PRECEDES",

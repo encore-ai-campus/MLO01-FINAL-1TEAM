@@ -7,7 +7,7 @@ from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, RelationType
 from rag_api.knowledge_engine.types import GraphBudget
 
-MAX_GRAPH_HOPS = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
+MAX_GRAPH_HOPS = GraphBudget.max_hops
 
 
 def _hops(
