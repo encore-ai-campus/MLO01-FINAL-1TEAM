@@ -12,7 +12,7 @@ from datetime import datetime
 
 from rag_shared.current_version import KST
 
-FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code")
+FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at")
 
 
 class JsonFormatter(logging.Formatter):

@@ -19,8 +19,7 @@ class Rules:
     procedure_patterns: tuple[re.Pattern, ...]        # 절차 질문 → graph_hybrid
     groupware_guides: tuple[tuple[re.Pattern, str], ...]  # 개인·실시간 조회의 메뉴별 그룹웨어 안내
     groupware_guide_default: str                      # 맞는 메뉴가 없을 때
-    standard_template_header: str                     # R1 인용에 공식 사규가 없고 첫 문서가 표준 양식일 때 머리말. {title}
-    benchmark_reference_header: str                   # 같은 때 첫 문서가 외부 참고 사례(benchmark_reference)일 때. {title}
+    standard_template_header: str                     # R1 인용에 공식 사규가 없고 표준 양식만 인용했을 때 머리말. {title}
     scheduled_revision_notice: str                    # 5-08 시행 예정 안내. {effective_from}
     legal_disclaimer: str                             # 5-11 면책 문구
     legal_disclaimer_depts: tuple[str, ...]           # 면책 문구를 붙이는 소관 부서(HR·LGL)
@@ -78,6 +77,5 @@ def load(path: str | Path = "") -> Rules:
                  procedure_patterns=pats("procedure_patterns"),
                  groupware_guides=tuple(guides), groupware_guide_default=text("groupware_guide_default"),
                  standard_template_header=text("standard_template_header", ("title",)),
-                 benchmark_reference_header=text("benchmark_reference_header", ("title",)),
                  scheduled_revision_notice=text("scheduled_revision_notice", ("effective_from",)),
                  legal_disclaimer=text("legal_disclaimer"), legal_disclaimer_depts=texts("legal_disclaimer_depts"))
