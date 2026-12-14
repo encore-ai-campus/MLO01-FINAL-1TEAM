@@ -228,6 +228,9 @@ REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;
 GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;
 SQL
             ;;
+        20261208_04_pipeline_intake_audit.sql)
+            pipeline_guard_catalog=$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)
+            ;;
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
@@ -240,13 +243,9 @@ SQL
         {
             printf '%s\n' 'BEGIN;' "SET LOCAL upmutok.pipeline_guard_proposal = 'off';"
             cat infra/database/tests/contracts/pipeline-intake-audit.sql
-            printf '%s\n' 'ROLLBACK;' 'BEGIN;'
-            cat infra/database/proposals/v2.4/pipeline-intake-audit.sql
-            printf '%s\n' "SET LOCAL upmutok.pipeline_guard_proposal = 'on';"
-            cat infra/database/tests/contracts/pipeline-intake-audit.sql
             printf '%s\n' 'ROLLBACK;'
         } | psql_fixture -d "$db"
-        echo 'PASS: pipeline audit and reconcile proposal preserves denied actions and mismatched reservations'
+        echo 'PASS: base v2.4 guards keep the pre-correction audit and intake contract'
     fi
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
     case "$name" in
@@ -272,6 +271,13 @@ SQL
             ;;
         20261208_03_api_rate_limits.sql)
             check_acl_rejection 'GRANT UPDATE (settings) ON api_rate.policy TO rag_pipeline;' 'api_rate table or purge grants'
+            ;;
+        20261208_04_pipeline_intake_audit.sql)
+            if [[ $pipeline_guard_catalog != "$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)" ]]; then
+                echo 'PIPE guard migration changed function identity, ownership, ACL or invoker behavior'
+                exit 1
+            fi
+            echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'

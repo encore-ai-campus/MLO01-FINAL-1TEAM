@@ -33,8 +33,11 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
 
 
 def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
-    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5)."""
+    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
+    21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
+    if "benchmark" not in packs:
+        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
@@ -62,8 +65,9 @@ def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "
     depts = visible_set(ctx)
     if depts is None:
         return None
+    bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]) AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
 
 
 def hidden_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
