@@ -371,12 +371,9 @@ class KnowledgeEngine:
         docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
         if not docs:
             return []
-        try:
-            hits = await self.keyword.representative(flt, docs, query)
-        except IndexUnavailable as e:
-            code = type(e.__cause__ or e).__name__
-            log.warning("그래프 대표 청크 조회 실패, 그래프 채널 생략: %s", code,
-                        extra={"event": "search.keyword_fallback", "code": code})
+        hits = await self._keyword_lane("그래프 대표 청크 조회 실패, 그래프 채널 생략",
+                                        self.keyword.representative, flt, docs, query)
+        if hits is None:
             return []
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
         if missing_ids:
