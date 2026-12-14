@@ -1,0 +1,62 @@
+name: Discord deployment notifications
+
+on:
+  workflow_run:
+    workflows:
+      - Approve DB01 migration execution
+      - Sign reviewed DB01 result receipt
+      - Publish DB01 migration manifest
+      - Database CD
+      - MON01 모니터링 배포
+    branches: [main, dev]
+    types: [requested, completed]
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+
+# Serialize duplicate deliveries, without joining any deployment concurrency group.
+concurrency:
+  group: discord-deploy-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  notify:
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      (github.event.action == 'completed' ||
+       github.event.workflow_run.name == 'Approve DB01 migration execution' ||
+       github.event.workflow_run.name == 'Sign reviewed DB01 result receipt')
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      # workflow_run uses the default branch SHA. Never check out the source run.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Inspect deployment and check for a previous claim
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/discord_deployment.py inspect
+      - name: Reserve delivery before contacting Discord
+        if: steps.inspect.outputs.claim != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.inspect.outputs.claim }}
+          path: ${{ runner.temp }}/discord-claim.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Deliver once
+        if: steps.inspect.outputs.claim != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -I .github/scripts/discord_deployment.py send
