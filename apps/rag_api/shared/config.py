@@ -19,6 +19,12 @@ from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
 
+DEFAULT_LAW_EF_SEARCH = 200
+DEFAULT_LLM_MAX_TOKENS = 4096
+DEFAULT_LLM_THINKING = ""
+VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
+
+
 @dataclass(frozen=True)
 class Config:
     database_url: str = field(repr=False)  # 비밀번호가 들 수 있어 로그에 안 나오게
@@ -36,6 +42,7 @@ class Config:
     ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
     vector_top_k: int = 20
+    law_ef_search: int = DEFAULT_LAW_EF_SEARCH  # 법령 벡터 HNSW 후보 폭(pg_backend PgLawIndex)
     rrf_k: int = 60
     rrf_weight_keyword: float = 1.0
     rrf_weight_vector: float = 1.0
@@ -87,10 +94,11 @@ class Config:
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
     llm_timeout_s: float = 20.0  # QA 기준서(2026-12-01) 4절 권장 기본값. 넘으면 대체 응답. 운영 값은 분석 과제 2
-    llm_max_tokens: int = 1024  # 기준서 4절
+    llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS  # 기본 출력 상한(구조화 JSON 잘림 방지)
     llm_temperature: float = 0.0
     llm_top_p: float = 0.9  # 기준서 4절
     llm_reasoning_effort: str = "none"  # 생각 모드 끄기. 빈 값이면 보내지 않음
+    llm_thinking: str = DEFAULT_LLM_THINKING  # Anthropic thinking 모드("" | "disabled" | "adaptive")
     llm_max_concurrency: int = 1  # 프로세스당 동시 LLM 호출 수. LLM 서버가 실제로 동시에 처리하는 수에 맞춤
     llm_slot_wait_s: float = 2.0  # 자리가 안 나면 LLM_SATURATED 대체 응답. 백엔드 임시값(15-03)
     # 앱만 씀(기본값 있음)
@@ -124,6 +132,10 @@ class Config:
             origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
+        if self.llm_thinking not in VALID_LLM_THINKING:
+            raise ValueError("LLM_THINKING must be empty, disabled or adaptive")
+        if self.llm_url and self.llm_provider != "anthropic" and self.llm_thinking:
+            raise ValueError("LLM_THINKING is only supported for anthropic")
         if self.llm_url:
             destination = origin(self.llm_url)
             if not self.llm_model.strip():
@@ -145,6 +157,7 @@ class Config:
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
         for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
+                     "law_ef_search",
                      "graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):  # 동시 0 이면 모든 답변이 슬롯 초과
             val = getattr(self, name)
             if isinstance(val, bool) or val < 1:

@@ -164,8 +164,9 @@ async def run_restore(worker, conn, job) -> None:
     if target["chunk_archive_uri"] != archive_uri(worker.archive_bucket, vid):
         raise _job_error("DATA:ARCHIVE_INVALID")
     read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
+    io_timeout = ARCHIVE_IO_TIMEOUT_S if getattr(worker, "archive_io_timeout_s", None) is None else worker.archive_io_timeout_s
     try:
-        async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+        async with asyncio.timeout(io_timeout):
             stored = await asyncio.to_thread(read_archive, worker.archive_s3, worker.archive_bucket, vid,
                                              target["chunk_archive_version_id"], target["chunk_archive_sha256"])
         head = restore_header(target["raw_markdown"], job.doc_id)
