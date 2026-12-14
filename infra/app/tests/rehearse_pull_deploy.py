@@ -67,7 +67,13 @@ incompatible = image("rag-api:cd-good", "c")
 
 def apply(deployment, candidate):
     approved = {k: candidate[k] for k in ("sha", "digest")}
-    with patch.object(runtime, "candidate", return_value=candidate):
+    # The isolated fixture verified its original consumer against this DB above.
+    # The two derived test images use that same consumer image.
+    history = {entry["image_id"]: contract for entry in (initial, good, bad)}
+    with (
+        patch.object(runtime, "candidate", return_value=candidate),
+        patch.object(cd, "read_rollback_contracts", return_value=history),
+    ):
         deployment.run("deploy", approved)
 
 apply(source, good)

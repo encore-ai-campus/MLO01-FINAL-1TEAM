@@ -47,9 +47,8 @@ groupware_guide_default: "개인별·실시간 정보는 사내 규정 문서에
 # --- AI 답변 조립(qa 2단계, 약속서 03B 3.1·3.3, qa.md §3). 자리표시자는 시작 때 한 번 채워 봄 ---
 
 # 인용에 1순위(공식 사규)가 없을 때의 머리말(R1, 7차 회신 1절 4절 3, 9차 회신 확정 문구). {title} 은 인용 첫 문서 제목.
-# 인용 첫 문서가 외부 참고 사례(benchmark_reference)면 benchmark_reference_header, 아니면 standard_template_header
+# 21·22차 회신: 외부 참고 사례(benchmark_reference)는 기본 QA 후보에서 제외되어 표준 양식 머리말만 씀
 standard_template_header: "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 공공 표준 양식([{title}])을 기준으로 안내합니다."
-benchmark_reference_header: "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 외부 참고 사례([{title}])를 기준으로 안내합니다."
 
 # 인용 문서의 시행일이 오늘(한국 날짜)보다 뒤일 때(5-08). 문서마다. {effective_from} 은 YYYY-MM-DD
 scheduled_revision_notice: "[안내] 본 규정은 {effective_from} 시행 예정인 개정판 기준입니다."
