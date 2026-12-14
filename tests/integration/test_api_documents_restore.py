@@ -809,3 +809,110 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                 assert doc_id in [item["doc_id"] for item in r_draft.json()["documents"]]
 
     asyncio.run(run())
+
+
+# --- 5. 승인 검수 권한(대기 판 머리말) · 복원 요청은 같은 내용만 같은 202, 다르면 409(인프라 리뷰 반영) ----------
+
+
+def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _apply_pr6_increments(owner)
+            await _seed_users(owner)
+            today = today_kst()
+
+            async def count(sql, *args):
+                return await owner.fetchval(sql, *args)
+
+            def jobs(did):
+                return count("SELECT count(*) FROM pipeline_job WHERE doc_id = $1 AND job_type = 'restore'", did)
+
+            def audits(action, did):
+                return count("SELECT count(*) FROM auth_audit_log WHERE action = $1 AND detail_json->>'doc_id' = $2", action, did)
+
+            async with role_pool(db, "rag_app") as app_pool:
+                # 1. 승인 대상: 일반 문서 + HR A급 대기 판 / 자기 부서 A급 문서 + HR A급 대기 판 / 머리말 없는 대기 판
+                pend = {}
+                for did, lvl, alw, head in (
+                    ("APV-GEN-001", "C", ["ALL_EMP"], _full_header("APV-GEN-001", title="대기 판 A급", allowed=["HR"], level="A")),
+                    ("APV-OWNA-001", "A", ["FIN"], _full_header("APV-OWNA-001", title="대기 판 A급", allowed=["HR"], level="A")),
+                    ("APV-UNR-001", "C", ["ALL_EMP"], ""),
+                ):
+                    await _insert_doc(owner, did, "검수 권한 승인", dept="FIN", level=lvl, allowed=alw,
+                                      review_needed=True, review_reason="low_confidence")
+                    pend[did] = await _insert_ver(owner, did, "v1.0", "pending_review", head=head)
+
+                # 2 · 3 · 4 · 6: 활성 판 없이 보관 판만 있는 문서(되살리기 대상)
+                arch = {}
+                for did in ("REA-SAME-001", "REA-KIND-001", "REA-NOAU-001"):
+                    await _insert_doc(owner, did, "되살리기 동등 비교", dept="FIN", level="C", allowed=["ALL_EMP"])
+                    arch[did] = await _insert_ver(owner, did, "v1.0", "archived",
+                                                  head=_full_header(did, title="보관 판"), end=today - timedelta(days=1))
+                # 4. 같은 대상 판에 종류만 다른(rollback) 합성 작업 + 요청 감사 / 6. 요청 감사 없는 합성 작업
+                synth = {did: uuid.uuid4() for did in ("REA-KIND-001", "REA-NOAU-001")}
+                for did, job in synth.items():
+                    await owner.execute(
+                        "INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, doc_id, target_version_id)"
+                        " VALUES ($1, 'restore', 'pending', $2, $2, $3)",
+                        job, did, arch[did],
+                    )
+                await owner.execute(
+                    "INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ('doc_rollback', $1, $2::jsonb)",
+                    FIN,
+                    json.dumps({"doc_id": "REA-KIND-001", "version_id": str(arch["REA-KIND-001"]),
+                                "job_id": str(synth["REA-KIND-001"]), "after": None,
+                                "before": {"current_version_id": None, "current_effective_to": None, "security_level": "C",
+                                           "allowed_depts": ["ALL_EMP"], "is_discoverable": False, "dept_owner": "FIN"}}),
+                )
+
+                def approve(did, actor):
+                    return client.post(f"{DOCS}/{did}/versions/{pend[did]}/approve", headers=_as(actor))
+
+                def reactivate(did, end):
+                    return client.post(f"{DOCS}/{did}/reactivate", headers=_as("admin"),
+                                       json={"version_id": str(arch[did]), "effective_to": end and end.isoformat()})
+
+                def in_progress(res, job_id):
+                    return res.status_code == 409 and res.json()["error"]["detail"] == {
+                        "reason": "RESTORE_IN_PROGRESS", "job_id": str(job_id)}
+
+                app = _make_app(app_pool)
+                async with http(app) as client:
+                    # 1. 부서 관리자 승인 404: 작업 0건 · doc_approve 0건 · acl_denied 이유
+                    for did, reason in (("APV-GEN-001", "grade_a_denied"), ("APV-OWNA-001", "grade_a_denied"),
+                                        ("APV-UNR-001", "header_unreadable")):
+                        assert (await approve(did, "fin")).status_code == 404, did
+                        assert (await jobs(did), await audits("doc_approve", did)) == (0, 0), did
+                        await doc_service.drain()
+                        assert await count(
+                            "SELECT detail_json->>'reason' FROM auth_audit_log"
+                            " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = $1", did) == reason, did
+
+                    # 5. ADMIN 은 통과(202). 작업이 걸린 채 열람 값을 바꾸고 같은 승인을 다시 보내면 409, 작업 · 감사 1건씩
+                    ap1 = await approve("APV-GEN-001", "admin")
+                    assert ap1.status_code == 202
+                    r_acl = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"),
+                                               json={"security_level": "B", "allowed_depts": ["FIN"]})
+                    assert r_acl.status_code == 200
+                    assert in_progress(await approve("APV-GEN-001", "admin"), ap1.json()["job_id"])
+                    assert (await jobs("APV-GEN-001"), await audits("doc_approve", "APV-GEN-001")) == (1, 1)
+
+                    # 2. 같은 되살리기 두 번 → 같은 job_id, 작업 · 감사 1건씩
+                    end = today + timedelta(days=30)
+                    re1, re2 = await reactivate("REA-SAME-001", end), await reactivate("REA-SAME-001", end)
+                    assert re1.status_code == 202 and re2.status_code == 202
+                    assert re1.json()["job_id"] == re2.json()["job_id"]
+                    # 3. 종료일만 다른 되살리기 → 409(detail.job_id = 첫 작업), 작업 · 감사 그대로 1건씩
+                    assert in_progress(await reactivate("REA-SAME-001", end + timedelta(days=1)), re1.json()["job_id"])
+                    assert in_progress(await reactivate("REA-SAME-001", None), re1.json()["job_id"])
+                    assert (await jobs("REA-SAME-001"), await audits("doc_reactivate", "REA-SAME-001")) == (1, 1)
+
+                    # 4. 종류만 다른 작업(rollback)이 걸려 있으면 409
+                    assert in_progress(await reactivate("REA-KIND-001", None), synth["REA-KIND-001"])
+                    # 6. 요청 감사가 없는 작업이면 같은 요청이라고 단정하지 않고 409
+                    assert in_progress(await reactivate("REA-NOAU-001", None), synth["REA-NOAU-001"])
+                    for did in synth:
+                        assert (await jobs(did), await audits("doc_reactivate", did)) == (1, 0), did
+
+    asyncio.run(run())
