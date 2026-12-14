@@ -92,10 +92,11 @@ _RESTORE_ACTION_KIND = {
 
 
 async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
-    """복원 작업(`job_id`)을 넣을 때 같은 트랜잭션에서 남긴 요청 감사(6.3 복원 결과용)."""
+    """복원 작업(`job_id`)을 넣을 때 같은 트랜잭션에서 남긴 요청 감사(6.3 복원 결과 · 같은 요청인지 견줄 때 요청 때 스냅샷 `before` · 되살리기 종료일)."""
     row = await conn.fetchrow(
         "SELECT action, actor_user_id, detail_json->>'doc_id' AS doc_id,"
-        " detail_json->>'version_id' AS target_version_id, created_at"
+        " detail_json->>'version_id' AS target_version_id, created_at,"
+        " detail_json->>'before' AS before, detail_json->>'effective_to' AS effective_to"
         " FROM auth_audit_log"
         " WHERE action IN ('doc_approve', 'doc_rollback', 'doc_reactivate')"
         "   AND detail_json->>'job_id' = $1"
@@ -117,6 +118,8 @@ async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
         "doc_id": row["doc_id"],
         "target_version_id": target_vid,
         "requested_at": row["created_at"],
+        "before": json.loads(row["before"]) if row["before"] is not None else None,
+        "effective_to": row["effective_to"],
     }
 
 

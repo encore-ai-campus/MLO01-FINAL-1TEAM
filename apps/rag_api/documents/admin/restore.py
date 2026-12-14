@@ -24,6 +24,7 @@ from rag_api.documents.admin.common import (
     _find_current,
     _iso_date,
     _own_depts,
+    _review_access,
     _review_version_changed,
     _to_kst,
     scope_predicate,
@@ -68,7 +69,9 @@ async def _enqueue_restore_job(
     *,
     extra: dict[str, Any] | None = None,
 ) -> UUID:
-    """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록(중복 요청은 기존 job_id · 감사 0건)."""
+    """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록. 같은 문서 · 대상 판의 끝나지 않은 작업이 있으면
+    요청 내용(종류 · 요청 때 스냅샷 · 되살리기 종료일)이 그 작업의 요청 감사와 같을 때만 기존 job_id(감사 0건),
+    다르거나 요청 감사를 못 찾으면 409 RESTORE_IN_PROGRESS(detail.job_id). 사유 · 요청자는 견주지 않음."""
     doc_id = doc["doc_id"]
     snapshot = _restore_before_snapshot(doc, base_cur)
     payload: dict[str, Any] = {
@@ -89,6 +92,10 @@ async def _enqueue_restore_job(
             return job_id
         existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target["version_id"])
         if existing is not None:
+            prior = await audit.get_restore_request_audit(conn, existing)
+            asked = (kind, snapshot, (extra or {}).get("effective_to"))
+            if prior is None or (prior["kind"], prior["before"], prior["effective_to"]) != asked:
+                raise _conflict("RESTORE_IN_PROGRESS", "내용이 다른 복원 작업이 진행 중입니다.", job_id=str(existing))
             return existing
     raise _conflict("RESTORE_RACE", "진행 중인 복원 작업 상태를 확인하지 못했습니다.")
 
@@ -112,8 +119,9 @@ async def approve_version(
         if target is None:
             raise not_found()
 
-        if doc["security_level"] == "A" and ctx.role == "DEPT_MANAGER" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+        access = _review_access(ctx, doc, target)
+        if access.blocked:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
             raise not_found()
 
         if target["version_status"] != "pending_review":
