@@ -196,14 +196,21 @@ class KnowledgeEngine:
         try:
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    self.keyword.search(flt, orig_query, cfg.keyword_top_k) if orig_query else asyncio.sleep(0, []),
-                    self.keyword.search(flt, exp_only_query, cfg.keyword_top_k) if exp_only_query else asyncio.sleep(0, []),
-                    (self.keyword.representative(flt, related, orig_query)
+                    self._keyword(flt, orig_query, []),
+                    (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
+                                        self.keyword.search, flt, exp_only_query, cfg.keyword_top_k)
+                     if exp_only_query else asyncio.sleep(0, [])),
+                    (self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
+                                        self.keyword.representative, flt, related, orig_query)
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
                     self._vector(vec, flt, cfg.vector_top_k),
                     self._laws(orig_query, vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
+                # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
+                if keyword_hits is None:
+                    exp_hits = related_hits = None
+                exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
                     self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
@@ -260,25 +267,28 @@ class KnowledgeEngine:
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
     async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
+        """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
         if not query:
             return []
-        try:
-            hits = list(await self.keyword.search(flt, query, self.cfg.keyword_top_k))
-        except IndexUnavailable as e:
-            code = type(e.__cause__ or e).__name__
-            log.warning("키워드 검색 실패, 벡터 채널만 씀: %s", code,
-                        extra={"event": "search.keyword_fallback", "code": code})
+        hits = await self._keyword_lane("키워드 검색 실패, 벡터 채널만 씀",
+                                        self.keyword.search, flt, query, self.cfg.keyword_top_k)
+        if hits is None:
             return None
         have = {h.doc_id for h in hits}
         missing = [d for d in related if d not in have]
         if missing:  # 대표 사규는 키워드 목록 끝(doc_id 순)에 붙여 후보에 넣기만 함(가산 없음)
-            try:
-                hits += await self.keyword.representative(flt, missing, query)
-            except IndexUnavailable as e:
-                code = type(e.__cause__ or e).__name__
-                log.warning("대표 사규 조회 실패, 키워드 결과만 씀: %s", code,
-                            extra={"event": "search.keyword_fallback", "code": code})
+            hits += await self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
+                                             self.keyword.representative, flt, missing, query) or []
         return hits
+
+    async def _keyword_lane(self, what: str, call, *args) -> list[KeywordHit] | None:
+        """키워드 포트 호출 하나(원본 · 확장 검색, 대표 사규). IndexUnavailable 이면 search.keyword_fallback 로그 후 None."""
+        try:
+            return list(await call(*args))
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
+            return None
 
     async def _embed(self, text: str, *, pack: str | None = None) -> list[float] | None:
         """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
