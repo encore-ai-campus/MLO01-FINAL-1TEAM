@@ -42,6 +42,7 @@ class RetrievedChunk:
     keyword_rank: int | None = None  # 키워드 목록 순위(1부터)
     matched_tokens: int = 0          # 키워드 질의 토큰 중 lexemes 에 있는 수
     cosine: float | None = None      # 벡터 채널에 없으면 None
+    vector_rank: int | None = None   # 벡터 채널 목록 순위(1부터, 응답 비노출 · MLOps Phase 0 Feature)
     graph_rank: int | None = None    # 그래프 채널(graph_hybrid) 목록 순위
     rrf: float = 0.0
     final: float = 0.0               # 지금은 rrf 와 같음(개념 일치 가산점 자리)

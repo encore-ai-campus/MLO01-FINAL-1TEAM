@@ -143,13 +143,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
         ctx, today=today)
     laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-    lacking = term_stats.insufficient(res, tokens, stats, cfg)
+    is_multi_hop = strategy == "graph_hybrid"
+    lacking = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=is_multi_hop)
     if lacking and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
         res = await engine.retrieve(
             RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
                            exclude_grade_a=req.from_ojt),
             ctx, today=today)
-        lacking = term_stats.insufficient(res, tokens, stats, cfg)  # 코사인은 재검색 결과의 벡터 1위
+        lacking = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)

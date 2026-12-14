@@ -124,7 +124,7 @@ def test_doc_ids_cannot_widen_scope(api):
 def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
     """준비 데이터 T-PUB(COMMON) ↔ T-HR·T-PENDING 충돌(qa 계획 3.6). 근거를 T-PUB 로 좁힘. 카드는 상대의 소관 부서가
     기준 부서(질문자·지목)이고 상대를 볼 수 있는 현행 문서일 때만. T-PUB 본문이 짧아 R3 는 다른 시험이 보고 여기서는 통과로 둠."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
     card = {"source_doc_id": "T-PUB", "target_doc_id": "T-HR", "target_title": "인사 규정", "clause_pair": "제1조 ↔ 제1조",
             "priority_rule": "부서 최신 세칙 우선 적용"}  # 03B 3.2 의 다섯 필드만(엔진 안쪽 target_dept_owner 는 안 냄)
 
@@ -146,7 +146,7 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
 def test_answered_also_gets_discoverable_notice(api, monkeypatch):
     """7차 회신 2.3절: 볼 수 있는 문서로 답해도, 제목이 겹치는 볼 수 없는 존재 공개 문서(T-HR) 안내를 함께.
     T-HR 본문·청크는 근거에 섞이지 않음."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
 
     async def run(client, conn):
         body = (await ask(client, LOGIN["fin"], question="인사 규정 출장비 정산 기준")).json()
@@ -187,7 +187,7 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
     (False, lambda cfg, *, approve=None: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
 def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
     """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: insufficient)
 
     async def run(client, conn):
         if not law_tables:
@@ -333,7 +333,7 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
 
             # 2) 충돌 카드(conflict_clauses): T-PUB 근거에서 from_ojt=False 는 T-HR-A 카드가 나오고, from_ojt=True 는 0건
             with monkeypatch.context() as patch:
-                patch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+                patch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
                 for email, q in ((LOGIN["hr"], "출장비 정산 기준"), (LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준")):
                     plain_c = (await ask(client, email, question=q, doc_ids=["T-PUB"])).json()
                     assert plain_c["result"] == "answered"
