@@ -23,7 +23,7 @@
 ```powershell
 $p = @{ Server='dc01.example.internal'; ExpectedDomain='example.internal' }
 $plan = .\Update-CompanyDirectory.ps1 @p
-$plan | Select-Object Rename,ProtectRoot,DescriptionChanges,Writes
+$plan | Select-Object Rename,ProtectRoot,ParentReviewRequired,DescriptionChanges,Writes
 # 승인된 사전 기록의 GUID 및 설명과 비교한 뒤 실행
 .\Update-CompanyDirectory.ps1 @p -ExpectedRootGuid $plan.RootGuid -Apply
 .\Update-CompanyDirectory.ps1 @p -ExpectedRootGuid $plan.RootGuid -VerifyOnly
@@ -34,6 +34,19 @@ $plan | Select-Object Rename,ProtectRoot,DescriptionChanges,Writes
 `CompanyOuName`은 회사 OU 이름이며 기본값은 OfficeManLab이다. 경로는 검증한 도메인 DN과 이름으로 조립한다. 변경 모드는 루트 GUID가 일치하고 하위 인벤토리와 현재 설명이 확인된 경우에만 작동한다. 루트 이름을 바꾸고 설명을 정정한 뒤 루트 객체 자체에만 Delete·DeleteTree 거부 규칙을 추가한다. 도메인 부모의 DeleteChild 권한은 수정하지 않는다. 개체 삭제 보호 플래그와 부모에서 허용되는 별도 삭제 경로를 구분한다. 운영 기록에는 실제 DN, GUID, 구성원과 DACL이 포함되므로 공개하지 않는다. 기존 루트의 삭제 보호 해제, 알 수 없는 설명 덮어쓰기, 미기록 과거 ACL 복구는 지원하지 않는다.
 
 중간 실패 시 변경을 중단하고 같은 DC에서 현재 스냅숏과 최초 기록을 비교한다. 재개 시 같은 GUID만 허용한다. 이름을 되돌릴 경우 원래 이름의 충돌과 외부 참조를 확인한 뒤 별도 승인된 변경 창에서 동일 객체의 이름과 변경된 설명만 복원한다. 보호 해제와 DACL 복원에는 별도 검토가 필요하다. 하위 객체를 삭제하거나 재생성하지 않는다.
+
+## 2026-12-14 회사 OU 전환과 삭제 보호 예외
+
+동일 루트의 이름을 변경하고 루트, Users, HR, SLS, DepartmentGroups, RoleGroups, ServiceAccounts 설명을 정정했다. 적용 직후 전체 검증이 실패해 다시 쓰기 전에 기록을 대조했다. 24개 DN이 예상 위치와 일치하고 GUID 24개, 그룹 SID 9개, 직접 및 상위 멤버십과 24개 객체 및 부모의 DACL이 보존됐다. 두 DB의 부서명과 글로벌 보안 그룹 설명 9개가 일치했다.
+
+하위 OU 14개가 보호된다. 루트에는 기존 Delete 및 DeleteTree 거부가 있으나 부모에 해당 Delete Child 거부가 없고 루트 보호 플래그가 거짓이다. 도메인 ACL을 유지하기로 했다. 기존 거부 ACE를 다시 쓰지 않으며 이 경우 ParentReviewRequired가 참이다. 일반 적용은 중단되고 전체 -VerifyOnly는 계속 실패한다. 15개 모두 보호됐다고 판단하거나 위임 승인 근거로 사용하지 않는다.
+
+승인된 예외 재검증은 최초 기록의 루트 GUID를 고정하고 아래와 같이 수행한다. 두 번째 명령은 쓰기가 필요하면 중단한다. 설명·그룹 검증이 통과했고 재실행 두 차례 모두 생성 및 쓰기 0건, 객체 24개의 uSNChanged 차이 0건이었다. 전후 상세 자료는 관리자 전용 경로에서 보관한다.
+
+~~~powershell
+.\Initialize-UpmuTokAD.ps1 @p -ExistingOnly -DescriptionOnly -VerifyOnly
+.\Update-CompanyDirectory.ps1 @p -ExpectedRootGuid $plan.RootGuid -Apply -RequireNoChange
+~~~
 
 ## 2026-12-13 적용 기록
 

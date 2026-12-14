@@ -69,6 +69,8 @@ function Protect-DirectoryOU {
     try { & $run @params -Apply -ExpectedRootGuid ([guid]::NewGuid()); throw 'GUID guard failed' }
     catch { if ($_.Exception.Message -notlike 'Root identity differs*') {throw} }
     $params.ExpectedRootGuid=$plan.RootGuid
+    try { & $run @params -Apply -RequireNoChange -Confirm:$false; throw 'Replay guard failed' }
+    catch { if ($_.Exception.Message -notlike 'Replay would write*' -or $fixture.Writes) {throw} }
     $group=$fixture.Items.Values | Where-Object Name -eq 'AD_GRP_HR'
     $saved=$group.Description
     $group.Description='unexpected'
@@ -79,6 +81,16 @@ function Protect-DirectoryOU {
     $verified=& $run @params -VerifyOnly
     $repeat=& $run @params -Apply -Confirm:$false
     if ($updated.Writes -ne 9 -or $verified.Writes -or $repeat.Writes -or $fixture.Writes -ne 9 -or $repeat.Created) {throw 'Replay mismatch'}
+    $fixture.Items[$plan.RootGuid].ProtectedFromAccidentalDeletion=$false
+    $blocked=& $run @params
+    if (!$blocked.ParentReviewRequired -or $blocked.ProtectRoot) {throw 'Duplicate ACE planned'}
+    try { & $run @params -VerifyOnly; throw 'Strict verification failed open' }
+    catch { if ($_.Exception.Message -ne 'Directory is not converged.') {throw} }
+    try { & $run @params -Apply -Confirm:$false; throw 'Repeated ACL write permitted' }
+    catch { if ($_.Exception.Message -notlike 'Root deny already exists*') {throw} }
+    $guarded=& $run @params -Apply -RequireNoChange -Confirm:$false
+    if (!$guarded.ParentReviewRequired -or $guarded.Writes -or $guarded.Created -or $fixture.Writes -ne 9) {throw 'Exception replay failed'}
+    Write-Output 'PASS: existing root deny, strict verification blocked, parent review visible, guarded replay writes 0.'
     Write-Output 'PASS: 15 OUs, 9 groups, GUID and group conflict stops, 1 rename, 7 descriptions, 1 protected root, preserved memberships and DACL checks, VerifyOnly, replay 0.'
 } finally {
     if ((Resolve-Path $dir).Path -eq $dir -and (Split-Path $dir -Leaf) -match '^company-audit-[0-9a-f]{32}$') {

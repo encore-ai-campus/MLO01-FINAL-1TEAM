@@ -6,12 +6,14 @@ param(
     [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{0,62}$')][string]$CompanyOuName='OfficeManLab',
     [guid]$ExpectedRootGuid=[guid]::Empty,
     [switch]$Apply,
+    [switch]$RequireNoChange,
     [switch]$VerifyOnly,
     [string]$ReceiptDirectory=(Join-Path $env:LOCALAPPDATA 'OfficeManLab\DirectoryAudit')
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if ($CompanyOuName -ieq 'UpmuTok' -or ($Apply -and $VerifyOnly)) { throw 'Invalid root or mode.' }
+if ($RequireNoChange -and !$Apply) { throw 'RequireNoChange requires Apply.' }
 if ($Apply -and !$WhatIfPreference -and $ExpectedRootGuid -eq [guid]::Empty) { throw 'Pin the root GUID from the dry run.' }
 Import-Module ActiveDirectory -ErrorAction Stop
 . (Join-Path $PSScriptRoot DirectoryLayout.ps1)
@@ -106,14 +108,31 @@ function Compare-DirectorySnapshot($Left,$Right,[switch]$AllowRootProtection) {
         } elseif ($a.Dacl -cne $b.Dacl -or $a.Protected -ne $b.Protected) { throw 'Unexpected DACL or protection change.' }
     }
 }
+function Test-RootDeleteDeny([string]$Dacl) {
+    $sd=[DirectoryServices.ActiveDirectorySecurity]::new()
+    $sd.SetSecurityDescriptorSddlForm($Dacl,'Access')
+    $required=[DirectoryServices.ActiveDirectoryRights]::Delete -bor [DirectoryServices.ActiveDirectoryRights]::DeleteTree
+    $mask=0
+    foreach ($rule in $sd.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.IdentityReference.Value -eq 'S-1-1-0' -and $rule.AccessControlType -eq 'Deny' -and
+            $rule.InheritanceType -eq 'None' -and $rule.ObjectType -eq [guid]::Empty) {
+            $mask=$mask -bor [int]$rule.ActiveDirectoryRights
+        }
+    }
+    ($mask -band [int]$required) -eq [int]$required
+}
 $before=Read-DirectorySnapshot
 Save-DirectorySnapshot $before 'before'
 $guid=$before.Rows[0].Guid
 $rename=$before.Root -ine $CompanyOuName
-$protect=!$before.Rows[0].Protected
+$missingProtection=!$before.Rows[0].Protected
+$parentReview=$missingProtection -and (Test-RootDeleteDeny $before.Rows[0].Dacl)
+$protect=$missingProtection -and !$parentReview
 $changes=@(0..14 | Where-Object { $before.Rows[$_].Description -cne $desired[$_].Description })
 $writes=0
-if ($VerifyOnly -and ($rename -or $protect -or $changes.Count)) { throw 'Directory is not converged.' }
+if ($VerifyOnly -and ($rename -or $missingProtection -or $changes.Count)) { throw 'Directory is not converged.' }
+if ($RequireNoChange -and ($rename -or $protect -or $changes.Count)) { throw 'Replay would write. Review drift.' }
+if ($Apply -and $parentReview -and !$RequireNoChange) { throw 'Root deny already exists. Review parent protection separately.' }
 if ($Apply -and ($rename -or $protect -or $changes.Count) -and $PSCmdlet.ShouldProcess($CompanyOuName,'Reconcile the audited company directory in place')) {
     if ($rename) {
         if (!$protect) { throw 'Protected legacy root. Do not weaken its ACL.' }
@@ -141,4 +160,5 @@ if ($Apply -and ($rename -or $protect -or $changes.Count) -and $PSCmdlet.ShouldP
     Compare-DirectorySnapshot $before $after -AllowRootProtection
     if (!$after.Rows[0].Protected -or @(0..14 | Where-Object { $after.Rows[$_].Description -cne $desired[$_].Description }).Count) { throw 'Final state mismatch.' }
 }
-[pscustomobject]@{RootGuid=$guid;Rename=$rename;ProtectRoot=$protect;DescriptionChanges=$changes.Count;Writes=$writes;Created=0;Audit=$folder}
+[pscustomobject]@{RootGuid=$guid;Rename=$rename;ProtectRoot=$protect;ParentReviewRequired=$parentReview
+    DescriptionChanges=$changes.Count;Writes=$writes;Created=0;Audit=$folder}
