@@ -21,9 +21,9 @@ $names = @{
 }
 
 $managementOuDescriptions = @{
-    UpmuTok='업무톡 통합 사용자 및 권한 관리'; Users='업무톡 부서별 사용자 계정 관리'
-    DepartmentGroups='부서별 보안 그룹 관리'; RoleGroups='업무톡 역할별 보안 그룹 관리'
-    ServiceAccounts='업무톡 서비스 계정 관리'; Retired='퇴직자 및 비활성 사용자 계정 관리'
+    OfficeManLab='오피스만랩 조직 및 계정 통합 관리'; Users='오피스만랩 부서별 사용자 계정 관리'
+    DepartmentGroups='오피스만랩 부서별 보안 그룹 관리'; RoleGroups='사내 애플리케이션 역할별 보안 그룹 관리'
+    ServiceAccounts='오피스만랩 서비스 계정 관리'; Retired='퇴직자 및 비활성 사용자 계정 관리'
 }
 
 function Import-Module {
@@ -79,6 +79,16 @@ try {
         throw 'The empty directory should receive a 24-object plan.'
     }
 
+    $fixture.Objects["OU=UpmuTok,$($fixture.DomainDN)"] = 'legacy'
+    try {
+        $null = & $bootstrap @parameters -Apply -WarningAction SilentlyContinue
+        throw 'Incorrectly allowed a second root.'
+    } catch { if ($_.Exception.Message -notlike 'Legacy UpmuTok exists*') { throw } }
+    $fixture.Objects.Remove("OU=UpmuTok,$($fixture.DomainDN)")
+    try {
+        $null = & $bootstrap @parameters -ExistingOnly -Apply -WarningAction SilentlyContinue
+        throw 'An incomplete inventory must fail in ExistingOnly mode.'
+    } catch { if ($_.Exception.Message -notlike 'Existing-only mode requires*') { throw } }
     $entries = Get-Content -LiteralPath $dry.Receipt | ForEach-Object { ConvertFrom-Json $_ }
     foreach ($step in $entries | Where-Object status -eq 'WouldCreate') {
         $name = ($step.path -split '/')[-1]
@@ -97,27 +107,27 @@ try {
         $fixture.ByGuid[$object.ObjectGUID] = $object
     }
     $verified = & $bootstrap @parameters -VerifyOnly
-    $rerun = & $bootstrap @parameters -Apply -Confirm:$false
+    $rerun = & $bootstrap @parameters -ExistingOnly -Apply -Confirm:$false
     if ($verified.Desired -ne 24 -or $rerun.Created -ne 0 -or $rerun.WouldCreate -ne 0) {
         throw 'The verified inventory should produce a zero-write rerun.'
     }
 
-    $fixture.Objects["OU=UpmuTok,$($fixture.DomainDN)"].ProtectedFromAccidentalDeletion = $false
+    $fixture.Objects["OU=OfficeManLab,$($fixture.DomainDN)"].ProtectedFromAccidentalDeletion = $false
     $blocked = $false
     try {
         $null = & $bootstrap @parameters -Apply -Confirm:$false -WarningAction SilentlyContinue
     } catch {
-        if ($_.Exception.Message -notlike 'OU path or deletion protection differs at UpmuTok.*') { throw }
+        if ($_.Exception.Message -notlike 'OU path or deletion protection differs at OfficeManLab.*') { throw }
         $blocked = $true
     }
     if (-not $blocked) { throw 'Apply must stop on an unprotected existing root.' }
 
-    $fixture.Objects["OU=UpmuTok,$($fixture.DomainDN)"].ProtectedFromAccidentalDeletion = $true
+    $fixture.Objects["OU=OfficeManLab,$($fixture.DomainDN)"].ProtectedFromAccidentalDeletion = $true
     foreach ($entry in $fixture.Objects.Values | Where-Object ObjectClass -eq 'organizationalUnit') {
         $entry.Description = $null
     }
-    $hr = $fixture.Objects["OU=HR,OU=Users,OU=UpmuTok,$($fixture.DomainDN)"]
-    $sls = $fixture.Objects["OU=SLS,OU=Users,OU=UpmuTok,$($fixture.DomainDN)"]
+    $hr = $fixture.Objects["OU=HR,OU=Users,OU=OfficeManLab,$($fixture.DomainDN)"]
+    $sls = $fixture.Objects["OU=SLS,OU=Users,OU=OfficeManLab,$($fixture.DomainDN)"]
     $hr.Description = '인사팀'
     $sls.Description = '영업팀'
     $plan = & $bootstrap @parameters -DescriptionOnly -Apply -WhatIf -WarningAction SilentlyContinue

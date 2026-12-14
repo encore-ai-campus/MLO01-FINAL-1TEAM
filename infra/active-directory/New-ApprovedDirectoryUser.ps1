@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Company,
     [Parameter(Mandatory)][string]$ApprovedRequestPath,
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ApprovedRequestSha256,
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{0,62}$')][string]$CompanyOuName = 'OfficeManLab',
     [switch]$Apply
 )
 
@@ -75,7 +76,8 @@ if ($domain.DNSRoot -ine $ExpectedDomain -or $controller.HostName -ine $Server -
     throw 'The selected controller is not the expected writable target.'
 }
 $domainDN = $domain.DistinguishedName
-$rootDN = "OU=UpmuTok,$domainDN"
+if ($CompanyOuName -ieq 'UpmuTok') { throw 'The legacy service OU is not an approved company root.' }
+$rootDN = "OU=$CompanyOuName,$domainDN"
 $usersDN = "OU=Users,$rootDN"
 $ouDN = "OU=$($request.department),$usersDN"
 $ou = Get-ADOrganizationalUnit -Identity $ouDN -Server $Server -Properties ProtectedFromAccidentalDeletion

@@ -24,3 +24,5 @@ Avoid broad write permissions or delegation at the domain root, default users co
 ## Mock verification
 
 Run `tests/Test-DirectoryUserProvisioning.ps1` on a management workstation. Local mocks replace directory commands. The tests exercise dry run, one disabled-account write, safe replay, collisions, an unauthorized approval, digest mismatch, invalid manager, and loss of OU protection. They do not establish production authentication, delegation or live user creation.
+
+The deployment setting `CompanyOuName` defaults to `OfficeManLab`. Resolve the protected primary department below `Users` in that company OU. Keep the application request marker and the company attribute separate from the directory path. Never synthesize a COMMON account container. Wait for verified directory convergence before enabling a user workflow.

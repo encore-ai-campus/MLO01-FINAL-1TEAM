@@ -23,3 +23,9 @@ Blackbox Exporter에 인증서 검증이 켜진 별도 TCP TLS 모듈을 두고,
 기존 `systemd-resolved`에 AD 도메인 전용 라우팅과 기존 업링크의 기본 DNS 경로를 추가했다. 적용 후 호스트에서 DC A 레코드, AD LDAP SRV 레코드와 기존 공개 DNS 응답을 확인했다. 실행 중인 애플리케이션 컨테이너에서도 기본 주소 조회로 DC와 공개 도메인 해석이 성공했다. 호스트 DNS 두 드롭인만 추가하고 리졸버 설정을 다시 불러왔다. 애플리케이션 서비스와 컨테이너는 기존 상태로 유지됐다.
 
 AD 전용 루트 인증서가 발급되면 앱 클라이언트가 실제로 읽는 신뢰 경로에 공개 루트만 넣고, 이미 정상화된 DNS 경로에서 TLS와 인증된 bind를 검증한다. MON01에서는 모니터링 컨테이너와 DC FQDN 해석을 확인했다. TLS 점검 대상의 실제 활성화는 신뢰 체인과 TLS 636·3269의 서버 응답을 확보한 뒤에 한다. [systemd-resolved DNS 라우팅](https://www.freedesktop.org/software/systemd/man/259/systemd-resolved.service.html)
+
+## 2026-12-14 모니터링 적용 범위
+
+새 AD 전용 CRL 이름만 내부 DNS로 라우팅하고 기존 AD 경로, 외부 조회와 앱 시작 시각을 대조했다. 공개 인증서와 배포된 CRL로 오프라인 파일 검증을 수행했다. 실제 서버가 제시한 인증서는 별도 검증 대상이다.
+
+렌더링을 다시 할 때는 활성화 전 `python3 configure_ldaps_probes.py <렌더링폴더> <승인된DC이름> <공개루트PEM> <공개루트DER의SHA256>`을 실행한다. 기존 WEB용 모듈은 유지한다. 추가된 AD 루트는 기존 읽기 전용 모니터링 경로에만 둔다. Blackbox 설정 검사와 promtool 검사를 거쳐 설정을 다시 읽고 636과 3269의 probe_success, 인증서 만료값과 활성 경보를 확인한다. 3분 지속 실패·누락과 30일 미만 만료를 구분한다. 수집 성공만으로 TLS 성공을 판정하지 않는다. 이 점검은 인증된 LDAP 조회 및 별도 CRL 검증을 대체하지 않는다. 복구 시 이전 Blackbox와 Prometheus 설정을 복원하고 추가한 두 파일만 철회한다.

@@ -1,6 +1,6 @@
-# 업무톡 AD 기본 인프라
+# OfficeManLab 회사 AD 인프라
 
-도메인 루트 아래 `UpmuTok`을 설치한다. 구성은 `Users`와 부서 코드 OU 9개, `DepartmentGroups`, `RoleGroups`, `ServiceAccounts`, `Retired`를 포함한 OU 15개와 글로벌 보안 그룹 9개다. 역할 그룹, 서비스 계정, 사용자, 권한 위임은 별도 승인 범위다. [GitHub PR #173 — docs: 업무톡 사용자 관리 및 AD 프로비저닝 통합 설계](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/173) · [Plane 업무 MLO01FINAL-143 — 업무톡 AD 기본 인프라 구축 — 전용 OU와 부서 보안 그룹](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-143/)
+회사 관리 OU는 도메인 루트 아래 `OfficeManLab`이다. 업무톡은 이 디렉터리를 사용하는 애플리케이션이다. 구성은 `Users`와 부서 코드 OU 9개, `DepartmentGroups`, `RoleGroups`, `ServiceAccounts`, `Retired`를 포함한 OU 15개와 글로벌 보안 그룹 9개다. 역할 그룹, 서비스 계정, 사용자, 권한 위임은 별도 승인 범위다. [GitHub PR #173 — docs: 업무톡 사용자 관리 및 AD 프로비저닝 통합 설계](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/173) · [Plane 업무 MLO01FINAL-143 — 업무톡 AD 기본 인프라 구축 — 전용 OU와 부서 보안 그룹](https://explore-york-mask-involve.trycloudflare.com/team2/browse/MLO01FINAL-143/)
 
 | Users 하위 OU | 공식 부서명 | DepartmentGroups의 글로벌 보안 그룹 |
 | --- | --- | --- |
@@ -16,6 +16,25 @@
 
 그룹 설명에는 위 공식명을 그대로 사용하고 업무톡 부서 관리 용도를 덧붙인다. `COMMON`, `PUBLIC`, `ALL_EMP`는 승인된 생성 범위에서 제외된다.
 
+## 기존 회사 트리 전환
+
+관리자 전용 디렉터리에서 아래 예시의 DC와 도메인을 실제 승인 값으로 대체한다. 먼저 기존 DN을 사용하는 외부 스크립트, 예약 작업, 그룹 정책, 서버 설정 및 애플리케이션의 검색 기준을 조사하고 사용 중이면 전환을 보류한다. 스크립트와 함께 제공된 DirectoryLayout.ps1, DirectoryProtection.ps1을 같은 폴더에 둔다. 기초 생성 스크립트는 기존 서비스 이름이 남아 있으면 쓰기 전에 중단한다.
+
+```powershell
+$p = @{ Server='dc01.example.internal'; ExpectedDomain='example.internal' }
+$plan = .\Update-CompanyDirectory.ps1 @p
+$plan | Select-Object Rename,ProtectRoot,DescriptionChanges,Writes
+# 승인된 사전 기록의 GUID 및 설명과 비교한 뒤 실행
+.\Update-CompanyDirectory.ps1 @p -ExpectedRootGuid $plan.RootGuid -Apply
+.\Update-CompanyDirectory.ps1 @p -ExpectedRootGuid $plan.RootGuid -VerifyOnly
+.\Initialize-UpmuTokAD.ps1 @p -ExistingOnly -VerifyOnly
+.\Initialize-UpmuTokAD.ps1 @p -ExistingOnly -Apply
+```
+
+`CompanyOuName`은 회사 OU 이름이며 기본값은 OfficeManLab이다. 경로는 검증한 도메인 DN과 이름으로 조립한다. 변경 모드는 루트 GUID가 일치하고 하위 인벤토리와 현재 설명이 확인된 경우에만 작동한다. 루트 이름을 바꾸고 설명을 정정한 뒤 루트 객체 자체에만 Delete·DeleteTree 거부 규칙을 추가한다. 도메인 부모의 DeleteChild 권한은 수정하지 않는다. 개체 삭제 보호 플래그와 부모에서 허용되는 별도 삭제 경로를 구분한다. 운영 기록에는 실제 DN, GUID, 구성원과 DACL이 포함되므로 공개하지 않는다. 기존 루트의 삭제 보호 해제, 알 수 없는 설명 덮어쓰기, 미기록 과거 ACL 복구는 지원하지 않는다.
+
+중간 실패 시 변경을 중단하고 같은 DC에서 현재 스냅숏과 최초 기록을 비교한다. 재개 시 같은 GUID만 허용한다. 이름을 되돌릴 경우 원래 이름의 충돌과 외부 참조를 확인한 뒤 별도 승인된 변경 창에서 동일 객체의 이름과 변경된 설명만 복원한다. 보호 해제와 DACL 복원에는 별도 검토가 필요하다. 하위 객체를 삭제하거나 재생성하지 않는다.
+
 ## 2026-12-13 적용 기록
 
 승인된 DC01 관리자 RDP에서 Active Directory 사용자 및 컴퓨터로 `UpmuTok` 하위 OU 14개와 부서별 글로벌 보안 그룹 9개를 만들었다. 신규 OU를 만들 때 삭제 방지를 선택했다. 신규 OU 14개의 개체 속성에서 삭제 방지 체크를 각각 다시 확인했다. 새로 고친 목록에서 부서 OU 9개와 그룹의 공식 설명을 확인했다. 도메인 전체의 그룹 이름과 sAMAccountName 접두어 검색은 0건에서 9건으로 바뀌었다. 직접 멤버가 들어 있는 그룹은 0개였다.
@@ -30,7 +49,7 @@
 
 스크립트는 Windows PowerShell 5.1에서 한글을 읽을 수 있도록 UTF-8 BOM을 유지한다. 운영의 변경 전후는 [DC01 OU 설명 변경 전후 비교](description-audit.md)에 있다.
 
-## 실행과 검증
+## 신규 환경 초기화와 검증
 
 ActiveDirectory 모듈을 사용할 수 있는 승인된 DC01 관리자 PowerShell에서 실행한다. 두 매개변수에 운영 인벤토리의 DC01 FQDN과 AD 도메인 DNS 이름을 넣는다. 스크립트는 지정 DC의 정확한 FQDN과 쓰기 가능 여부, 도메인 일치를 검사하고 모든 읽기와 쓰기를 같은 DC에 고정한다.
 

@@ -9,6 +9,8 @@ param(
     [ValidatePattern('^(?=.{1,253}$)[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$')]
     [string]$ExpectedDomain,
 
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9_-]{0,62}$')][string]$CompanyOuName = 'OfficeManLab',
+    [switch]$ExistingOnly,
     [switch]$Apply,
     [switch]$VerifyOnly,
     [switch]$DescriptionOnly,
@@ -19,6 +21,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($CompanyOuName -ieq 'UpmuTok') { throw 'The service name is reserved for legacy detection.' }
 if ($VerifyOnly -and ($Apply -or $ResumeRunId -ne [guid]::Empty)) {
     throw 'VerifyOnly cannot be combined with Apply or ResumeRunId.'
 }
@@ -26,17 +29,6 @@ if ($DescriptionOnly -and $ResumeRunId -ne [guid]::Empty) {
     throw 'DescriptionOnly cannot be combined with ACL recovery.'
 }
 
-$departmentNames = [ordered]@{
-    HR  = '인사·노무'
-    FIN = '재무·회계·세무'
-    LGL = '법무·컴플라이언스'
-    OPS = '경영운영·총무'
-    CX  = '고객운영·CS'
-    PLN = '기획·전략'
-    ENG = '제작·개발'
-    INF = '인프라·보안'
-    SLS = '영업·마케팅'
-}
 $mode = 'DryRun'
 if ($VerifyOnly) { $mode = 'VerifyOnly' }
 if ($Apply -and -not $WhatIfPreference) { $mode = 'Apply' }
@@ -63,19 +55,7 @@ function Write-Receipt {
     $row | ConvertTo-Json -Compress | Add-Content -LiteralPath $receipt -Encoding UTF8 -WhatIf:$false
 }
 
-function New-Target {
-    param([string]$Kind, [string]$Name, [string]$Parent, [string]$RelativePath, [string]$Description = '')
-
-    $rdnType = if ($Kind -eq 'OU') { 'OU' } else { 'CN' }
-    [pscustomobject]@{
-        Kind = $Kind
-        Name = $Name
-        Parent = $Parent
-        DN = "$rdnType=$Name,$Parent"
-        RelativePath = $RelativePath
-        Description = $Description
-    }
-}
+. (Join-Path $PSScriptRoot 'DirectoryLayout.ps1')
 
 function Find-Target {
     param($Target, [bool]$ParentExists, [guid]$PermittedUnprotectedOU = [guid]::Empty)
@@ -162,73 +142,7 @@ function Read-ResumeTarget {
     [pscustomobject]@{ Target = $matchingTarget[0]; Guid = $createdGuid }
 }
 
-function Open-ProtectionConnection {
-    Add-Type -AssemblyName System.DirectoryServices.Protocols
-    $destination = [DirectoryServices.Protocols.LdapDirectoryIdentifier]::new($Server, 389, $true, $false)
-    $connection = [DirectoryServices.Protocols.LdapConnection]::new($destination)
-    try {
-        $connection.AuthType = [DirectoryServices.Protocols.AuthType]::Negotiate
-        $connection.Timeout = [TimeSpan]::FromSeconds(15)
-        $connection.SessionOptions.ProtocolVersion = 3
-        $connection.SessionOptions.ReferralChasing = [DirectoryServices.Protocols.ReferralChasingOptions]::None
-        $connection.SessionOptions.Signing = $true
-        $connection.SessionOptions.Sealing = $true
-        $connection.Bind()
-    } catch {
-        $connection.Dispose()
-        throw
-    }
-    $connection
-}
-
-function Read-OUDacl {
-    param($Connection, [string]$GuidDN, [string]$ExpectedDN)
-
-    $scope = [DirectoryServices.Protocols.SecurityMasks]::Dacl
-    $search = [DirectoryServices.Protocols.SearchRequest]::new(
-        $GuidDN, '(objectClass=organizationalUnit)', [DirectoryServices.Protocols.SearchScope]::Base,
-        [string[]]@('nTSecurityDescriptor')
-    )
-    $null = $search.Controls.Add([DirectoryServices.Protocols.SecurityDescriptorFlagControl]::new($scope))
-    $response = $Connection.SendRequest($search)
-    if ($response.Entries.Count -ne 1 -or $response.Entries[0].DistinguishedName -ine $ExpectedDN) {
-        throw 'The recorded OU GUID does not resolve to the expected path.'
-    }
-    $descriptor = $response.Entries[0].Attributes['nTSecurityDescriptor']
-    if ($null -eq $descriptor -or $descriptor.Count -ne 1) {
-        throw 'The OU DACL is unavailable.'
-    }
-    $security = [DirectoryServices.ActiveDirectorySecurity]::new()
-    $security.SetSecurityDescriptorBinaryForm([byte[]]$descriptor.GetValues([byte[]])[0], [Security.AccessControl.AccessControlSections]::Access)
-    $security
-}
-
-function Protect-NewOU {
-    param($Connection, [guid]$ObjectGuid, [string]$ExpectedDN)
-
-    # Target the recorded GUID and replace only the DACL of the new OU.
-    $guidDN = "<GUID=$($ObjectGuid.ToString())>"
-    $security = Read-OUDacl $Connection $guidDN $ExpectedDN
-    $rights = [DirectoryServices.ActiveDirectoryRights]::Delete -bor [DirectoryServices.ActiveDirectoryRights]::DeleteTree
-    $everyone = [Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::WorldSid, $null)
-    $rule = [DirectoryServices.ActiveDirectoryAccessRule]::new(
-        $everyone, $rights, [Security.AccessControl.AccessControlType]::Deny,
-        [DirectoryServices.ActiveDirectorySecurityInheritance]::None
-    )
-    $security.AddAccessRule($rule)
-
-    $change = [DirectoryServices.Protocols.DirectoryAttributeModification]::new()
-    $change.Name = 'nTSecurityDescriptor'
-    $change.Operation = [DirectoryServices.Protocols.DirectoryAttributeOperation]::Replace
-    $null = $change.Add([byte[]]$security.GetSecurityDescriptorBinaryForm())
-    $request = [DirectoryServices.Protocols.ModifyRequest]::new()
-    $request.DistinguishedName = $guidDN
-    $null = $request.Modifications.Add($change)
-    $null = $request.Controls.Add([DirectoryServices.Protocols.SecurityDescriptorFlagControl]::new(
-        [DirectoryServices.Protocols.SecurityMasks]::Dacl
-    ))
-    $null = $Connection.SendRequest($request)
-}
+. (Join-Path $PSScriptRoot 'DirectoryProtection.ps1')
 
 $currentTarget = $null
 $ldap = $null
@@ -250,24 +164,10 @@ try {
         throw 'The selected controller is not the expected writable target.'
     }
 
-    $root = New-Target OU UpmuTok $domainDN 'UpmuTok' '업무톡 통합 사용자 및 권한 관리'
-    $users = New-Target OU Users $root.DN 'UpmuTok/Users' '업무톡 부서별 사용자 계정 관리'
-    $departmentGroups = New-Target OU DepartmentGroups $root.DN 'UpmuTok/DepartmentGroups' '부서별 보안 그룹 관리'
-    $targets = @(
-        $root
-        $users
-        foreach ($code in $departmentNames.Keys) {
-            New-Target OU $code $users.DN "UpmuTok/Users/$code" $departmentNames[$code]
-        }
-        $departmentGroups
-        New-Target OU RoleGroups $root.DN 'UpmuTok/RoleGroups' '업무톡 역할별 보안 그룹 관리'
-        New-Target OU ServiceAccounts $root.DN 'UpmuTok/ServiceAccounts' '업무톡 서비스 계정 관리'
-        New-Target OU Retired $root.DN 'UpmuTok/Retired' '퇴직자 및 비활성 사용자 계정 관리'
-        foreach ($code in $departmentNames.Keys) {
-            $name = "AD_GRP_$code"
-            New-Target Group $name $departmentGroups.DN "UpmuTok/DepartmentGroups/$name" "$($departmentNames[$code]) — 업무톡 부서 관리용 보안 그룹"
-        }
-    )
+    if ($CompanyOuName -ine 'UpmuTok' -and @(Get-ADObject -Server $Server -SearchBase $domainDN -SearchScope OneLevel -LDAPFilter '(name=UpmuTok)').Count) {
+        throw 'Legacy UpmuTok exists. Run the audited rename first. No parallel root will be created.'
+    }
+    $targets = @(Get-DirectoryLayout $CompanyOuName $domainDN)
 
     # Collect every collision before performing the first directory write.
     if ($ResumeRunId -ne [guid]::Empty) {
@@ -293,8 +193,8 @@ try {
         Write-Receipt -Status 'DescriptionConflict' -Target $step.Target -ObjectGuid $step.Existing.ObjectGUID -Detail $detail
         Write-Warning "Existing description differs at $($step.Target.RelativePath). $detail"
     }
-    if ($DescriptionOnly -and $missing.Count -gt 0) {
-        throw 'DescriptionOnly requires all planned OUs and groups to exist.'
+    if (($DescriptionOnly -or $ExistingOnly) -and $missing.Count -gt 0) {
+        throw 'Existing-only mode requires all planned OUs and groups to exist.'
     }
     if (-not $DescriptionOnly -and $descriptionConflicts.Count -gt 0) {
         throw 'Existing OU descriptions differ from the plan. Review the reported values before applying foundation changes.'
@@ -343,7 +243,7 @@ try {
                 throw "Apply stopped at $($currentTarget.RelativePath)."
             }
             Write-Receipt -Status 'RecoveringProtection' -Target $currentTarget -ObjectGuid $resume.Guid -Detail "Original run $ResumeRunId"
-            Protect-NewOU $ldap $resume.Guid $currentTarget.DN
+            Protect-DirectoryOU $ldap $resume.Guid $currentTarget.DN
             $protected = Find-Target $currentTarget $true
             if ($null -eq $protected -or $protected.ObjectGUID -ne $resume.Guid) {
                 throw 'Verification of the recovered OU failed.'
@@ -394,7 +294,7 @@ try {
             $createdCount++
             Write-Receipt -Status 'Created' -Target $currentTarget -ObjectGuid $newObject.ObjectGUID
             if ($currentTarget.Kind -eq 'OU') {
-                Protect-NewOU $ldap $newObject.ObjectGUID $currentTarget.DN
+                Protect-DirectoryOU $ldap $newObject.ObjectGUID $currentTarget.DN
             }
 
             $verified = Find-Target $currentTarget $true

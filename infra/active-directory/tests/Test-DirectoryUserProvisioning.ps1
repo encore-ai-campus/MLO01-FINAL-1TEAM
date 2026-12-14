@@ -30,7 +30,7 @@ function Global:Get-ADObject { param($SearchBase,$SearchScope,$LDAPFilter,$Serve
 }
 function Global:Get-ADUser { param($Identity,$Server,$Properties)
     if ($Identity -eq $global:directoryUserFixture.ManagerGuid) {
-        [pscustomobject]@{ Enabled=$global:directoryUserFixture.ManagerEnabled; DistinguishedName="CN=manager,OU=HR,OU=Users,OU=UpmuTok,$($global:directoryUserFixture.DomainDN)" }
+        [pscustomobject]@{ Enabled=$global:directoryUserFixture.ManagerEnabled; DistinguishedName="CN=manager,OU=HR,OU=Users,OU=OfficeManLab,$($global:directoryUserFixture.DomainDN)" }
     } elseif ($global:directoryUserFixture.Existing -and $Identity -eq $global:directoryUserFixture.Existing.ObjectGUID) {
         $global:directoryUserFixture.Existing
     } else {
@@ -40,6 +40,7 @@ function Global:Get-ADUser { param($Identity,$Server,$Properties)
 function Global:New-ADUser {
     param($Server,$Name,$SamAccountName,$UserPrincipalName,$Company,$EmployeeID,$Department,$GivenName,$Surname,
         $DisplayName,$Path,$Enabled,$OtherAttributes,[switch]$PassThru,[switch]$Confirm,$Manager)
+    if ($Path -cne "OU=ENG,OU=Users,OU=OfficeManLab,$($global:directoryUserFixture.DomainDN)") { throw 'Unexpected user path' }
     if ($Enabled) { throw 'Fixture forbids enabled users.' }
     $global:directoryUserFixture.Writes++
     $user = [pscustomobject]@{
