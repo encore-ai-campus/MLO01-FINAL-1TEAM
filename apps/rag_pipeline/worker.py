@@ -650,11 +650,10 @@ async def main() -> None:
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
-                                          archive_s3=recovery_s3,
+                                          archive_s3=recovery_s3, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          graph_sync=graph_sync).loop(cfg.database_url, stop)
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

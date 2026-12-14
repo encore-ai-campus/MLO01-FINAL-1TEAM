@@ -122,6 +122,7 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
         events.append("age_ready")
 
     async def loop(self, dsn, stop):  # 워커는 Worker 처리 루프(와 그 앞 배경 작업)가 DB 를 씀
+        synced.append(type(self.graph_sync))
         await self.pool.fetchrow("SELECT 1")
 
     async def start():
@@ -136,10 +137,12 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     env.setattr(worker, "verify_age_ready", age_ready)
     env.setenv("GRAPH_BACKEND", backend)
     for run in (start, worker.main):
-        events = []
+        events, synced = [], []
         with pytest.raises(Stop):
             asyncio.run(run())
         # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
         assert events[:2] == ["pool", "verify"] and events.count("verify") == 1 and len(events) > 2, (run.__name__, events)
         if backend == "age" and run is worker.main:
             assert events[2:4] == ["acquire", "age_ready"], events
+        if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
+            assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
