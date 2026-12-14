@@ -5,7 +5,7 @@
 ## PR을 올리기 전
 
 1. `dev`에서 작업 브랜치를 만들고 변경한 파일과 영향을 받는 서비스를 확인합니다. Pull Request(PR)에는 변경 목적, 시험 결과, 배포 대상과 이전 버전 복귀 조건을 적습니다.
-2. PR의 **Checks**에서 `RAG 시험`과 `Verify versioned DB migrations`를 확인합니다. 팀원 한 명 이상의 승인을 받고 검토 대화를 해결합니다. 추가 커밋으로 기존 승인이 무효화되면 재승인을 받습니다. 최신 기준 브랜치와의 검사도 확인합니다.
+2. PR의 **Checks**에서 활성 보호 규칙이 요구하는 `Verify versioned DB migrations`와 변경 범위의 `RAG 시험` 및 서비스별 결과를 확인합니다. 팀원 한 명 이상의 승인을 받고 검토 대화를 해결합니다. 추가 커밋으로 기존 승인이 무효화되면 재승인을 받습니다. 최신 기준 브랜치와의 검사도 확인합니다.
 3. 병합 후에는 [Actions](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions)에서 브랜치가 `dev`이고 커밋이 실제 병합 결과와 일치하는 실행을 엽니다. 커밋 식별자(SHA)는 소스를, 이미지 다이제스트(Digest)는 배포할 이미지 내용을 식별합니다. PR에서 확인한 SHA와 병합 결과 SHA를 구분합니다.
 4. 발행 작업의 결과와 서버별 적용 증빙을 따로 기록합니다. 안정화 브랜치 `main`으로 반영할 때는 [팀 운영 정책](../CONTRIBUTING.md)에 따라 별도의 PR로 검토합니다.
 
@@ -22,10 +22,16 @@
 | [Pipeline CI](../.github/workflows/pipeline-ci.yml) | `apps/rag_pipeline/`, 공유 코드, DB·PIPE 인프라, 관련 테스트 등. PR, `dev`·`main` push, 병합 대기열 | 접수·재처리·인증·패키지 경계 시험, 이미지 빌드, 접수 API·워커 구성 확인. 레지스트리 발행 단계 없음 |
 | [WEB CI](../.github/workflows/web-ci.yml) | UI, 프록시, 공유 코드, HTTP·인증 계약 등. PR, `dev`·`main` push, 병합 대기열 | 독립 실행 및 API 연동 시험, 이미지·Compose 검증. 발행은 수동 실행 조건이 있어 일반 push에서는 생략 |
 | [Database CI](../.github/workflows/database-ci.yml) | 버전 SQL, DB 인프라, 일부 파이프라인·통합 시험 등. PR, `dev` 및 `infra/**` push, 병합 대기열 | 변경 판정, 이력·설정 검사, 임시 PostgreSQL에서 백업·복원과 증분 시험, 고정된 백엔드 3개 검증. 최종 필수 작업이 결과를 종합 |
-| [Release Contract CI](../.github/workflows/release-contract-ci.yml) | `infra/release/` 또는 해당 워크플로 변경. PR·`dev` push에 경로 필터 적용 | 합성 데이터로 서명 문서 검증 규칙, 저널, 승인과 v2.3 단독 적용 조건 시험 |
+| [Release Contract CI](../.github/workflows/release-contract-ci.yml) | `infra/release/` 또는 해당 워크플로 변경. PR·`dev` push에 경로 필터 적용 | 합성 데이터로 릴리스·독립 승인·영수증 계약과 저널, v2.2/v2.3 및 DB01의 버전별 릴리스 검증 |
 | [Monitoring CI](../.github/workflows/monitoring-ci.yml) | 모니터링 경로의 PR, `infra/mon01-*` push, 수동 실행 | 구성 파일·셸 문법·Compose·선택적 SNMP 프로필과 인증서 수집기 시험. 선택한 브랜치의 정의 확인 |
 
-[APP·RAG·WEB 분류기](../.github/scripts/classify_changes.py) · [DB 분류기](../infra/database/tests/classify_database_changes.py) · [`main`의 워크플로 목록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/tree/64b8ccca1f28134c898e95d8be38f4a360652da8/.github/workflows)
+[APP·RAG·WEB 분류기](../.github/scripts/classify_changes.py) · [DB 분류기](../infra/database/tests/classify_database_changes.py) · [`main`의 워크플로 목록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/tree/c67ad03203b097f979e4f9a173d249abcec3faec/.github/workflows)
+
+## 12월 14일 기준 CI/CD 확인
+
+- 보호 `dev`에는 워크플로 14개가 있습니다. `main`에는 DB01 매니페스트·실행 승인·결과 서명과 MON 수동 배포 정의가 있습니다. WEB 수동 발행 정의는 `dev`에 있으며 기본 브랜치에는 아직 없습니다.
+- [DB01 가드 보정 병합 SHA의 Database CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434157)와 [Database CD](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434192)가 성공했습니다. 동일 SHA의 성공 작업과 매니페스트를 확인한 뒤에도 별도 실행 승인, 실제 적용과 서명 영수증이 필요합니다. [DB 적용 이력](database.md).
+- WEB·PIPE 자동 발행과 이미지 기능 계약은 열린 PR의 후보 경로입니다. 가드 증분의 적용·서명 영수증을 먼저 확보하고 팀이 정한 순서를 따릅니다. [GitHub PR #134 — ci: 보호된 dev의 WEB·PIPE 이미지 자동 발행과 증명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/134) · [GitHub PR #177 — infra(ci): v2.4 후속 증분 권한과 APP 설정 리허설](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/177).
 
 ## 성공 표시를 읽는 예시
 
@@ -42,4 +48,4 @@
 
 ## 알림과 전달
 
-[PR 알림](../.github/workflows/discord-notify.yml)은 동일 저장소에서 `dev`를 대상으로 연 PR과 리뷰의 지정 이벤트를 처리합니다. 기본 브랜치에는 [PR 일반 댓글 알림](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/64b8ccca1f28134c898e95d8be38f4a360652da8/.github/workflows/discord-comment-notify.yml)도 있습니다. 알림은 웹훅과 사용자 매핑에 따라 전달됩니다. 실제 검사와 배포의 근거는 Actions 및 대상 서버 기록에 남깁니다.
+[PR 알림](../.github/workflows/discord-notify.yml)은 동일 저장소에서 `dev`를 대상으로 연 PR과 리뷰의 지정 이벤트를 처리합니다. 기본 브랜치에는 [PR 일반 댓글 알림](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/blob/c67ad03203b097f979e4f9a173d249abcec3faec/.github/workflows/discord-comment-notify.yml)도 있습니다. 협업 요청은 PR Conversation 일반 댓글과 필요한 GitHub 멘션을 사용합니다. 기본 브랜치 Actions의 해당 댓글 ID에 대응하는 로그에서 `SENT`와 가능한 사용자 매핑 건수를 확인합니다. 알림의 전송 결과와 실제 검사·배포 증빙은 각각의 실행과 대상 서버 기록으로 확인합니다.

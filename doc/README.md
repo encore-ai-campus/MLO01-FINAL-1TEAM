@@ -1,6 +1,6 @@
 # 업무톡 팀 배포 가이드
 
-**2026년 12월 12일 한국시간 기준** · [개발 통합 브랜치 `dev` · c0652c1](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/c0652c11a8420f35dc318cf91d9636ebe9f8163d) · [기본 브랜치 `main` · 64b8ccc](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/64b8ccca1f28134c898e95d8be38f4a360652da8)
+**2026년 12월 14일 한국시간 기준** · [개발 통합 브랜치 `dev` · f3ab444](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/f3ab444d8acce0549e8b96f6143ac9be2a21428e) · [기본 브랜치 `main` · c67ad03](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/c67ad03203b097f979e4f9a173d249abcec3faec)
 
 코드를 병합하면 GitHub Actions가 변경 범위를 판정합니다. 서버에 반영됐는지 확인하려면 **해당 서버의 적용 기록과 사용자 기능 점검 결과**를 함께 확인하세요. 예를 들어 DB01의 배포 결과가 있어도 로그인 화면이나 문서 처리 워커까지 교체됐다는 뜻은 아닙니다.
 
@@ -10,6 +10,10 @@
 | APP·PIPE·WEB을 배포하거나 MON·DC·FW 설정을 바꾸기 | [서버별 적용과 복구](deployment.md) |
 | DB 증분을 제출하거나 릴리스 승인·결과를 확인하기 | [DB01 마이그레이션과 승인](database.md) |
 | 서버를 다시 켠 뒤 상태를 대조하고 배포 결과를 인계하기 | [점검 순서와 인계 양식](handoff.md) |
+| 승인 환경의 사용자 흐름과 접근 제어를 시험하기 | [전체 서비스 통합 시험](integration-tests.md) |
+| 운영에 영향을 주지 않고 장애와 복구를 재현하기 | [장애 및 복구 시험](failure-recovery.md) |
+| 지연·처리량·자원·복구 시간을 비교하기 | [성능 검증 준비](performance.md) |
+| 열린 PR의 선행 조건과 검토 우선순위를 확인하기 | [열린 PR 분류](pr-triage.md) |
 
 ## 서비스별로 어디까지 자동화돼 있나요?
 
@@ -52,8 +56,10 @@ flowchart TD
 | 11월 23일 | [MON01 배포 작업 성공](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/45115120371) | 당시 중앙 모니터링 배포와 헬스 체크 |
 | 12월 8일 | [RAG API 이미지 발행 성공](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/47972599383) | 레지스트리 발행과 출처 증명 |
 | 12월 10일 | [DB01 v2.3 서명 결과](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48505274820) | 팀 개발 DB의 `DEPLOYED` 관측. 호스트 저널 종결은 현장 확인 필요 |
-| 12월 12일 | [DB CI 개선 브랜치 검증 성공](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48943533525) | [개선안](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/compare/c0652c11a8420f35dc318cf91d9636ebe9f8163d...a30908e6cdd58e38f72d77c916142bece78f28ec)의 격리 시험. 이 문서의 `dev` 기준에는 미포함 |
+| 12월 12일부터 | [DB CI 개선 브랜치 격리 검증](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48943533525) | 당시 브랜치 간 시험 비교. 관련 변경은 [병합 커밋 `9185fb9`](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/9185fb9)로 `dev`에 들어갔습니다. |
+| 12월 14일 | [DB01 기본 v2.4 적용·서명 등록 확인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7685925528) | `20261208_00~03` 각 1회 성공, 릴리스 3 `DEPLOYED`. APP·PIPE·WEB 전환 증빙은 별도 |
+| 12월 14일 | [후속 가드 독립 실행 승인 작업](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `20261208_04`의 보호 브랜치 병합과 서명 매니페스트 확인. 조회 당시 실행 승인 대기, 적용·서명 영수증 미확인 |
 
 12월 12일 개선 브랜치는 검증 방식을 변경한 별도 작업입니다. [12월 10일 전체 DB CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48495695497)와 위 개선안의 전체 검증 실행을 비교하면 111초에서 85초로 줄었습니다. 서로 다른 러너에서 실행한 두 사례이며 현장 배포 시간과는 별개입니다.
 
-기존 [7대 서버 아키텍처 기록](../docs/cicd/README.md)은 12월 8일 기준입니다. 이후의 DB 배포 이력은 위 서명 기록과 [DB01 승인 절차](database.md)를 함께 살펴보세요. 변경을 병합할 때 이 문서의 기준 커밋, 실행 링크와 적용 상태를 같이 갱신합니다.
+기존 [7대 서버 아키텍처 기록](../docs/cicd/README.md)은 12월 8일 기준입니다. 이후의 DB 배포 이력은 위 서명 기록과 [DB01 승인 절차](database.md)를 함께 살펴보세요. 가상화·네트워크·접근의 기준은 [GitHub PR #108 — docs: 서버·네트워크·시스템 보안 인수인계 (MLO01FINAL-99~101)](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/108), Linux 관리자 권한·sudo 복구의 기준은 [GitHub PR #169 — [Docs] Linux 서버 관리 계정의 sudo 적용·복구 절차](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/169)에 있습니다. 변경을 병합할 때 이 문서의 기준 커밋, 실행 링크와 적용 상태를 같이 갱신합니다.

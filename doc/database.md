@@ -4,6 +4,16 @@
 
 **팀 개발 DB는 `rag_v21_teamdev`입니다.** 이름에 v21이 남아 있어도 버전은 이력과 실제 스키마로 판정합니다. 2026년 12월 10일 17시 30분 9초에 관측한 v2.3 결과는 [서명 기록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48505274820/job/149009600389)에 `DEPLOYED`로 남아 있습니다. 이 기록만으로 현재 접속 상태, 저널 종결, APP·PIPE 전환을 판단할 수 없습니다.
 
+## 기본 v2.4 적용과 후속 증분
+
+| 배치 | 검증·실행 증빙 | 확인 상태 |
+| --- | --- | --- |
+| 기본 v2.4 · 릴리스 3 · `20261208_00~03` | [DB CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49117712343) · [DB CD](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49117712409) · [서명 매니페스트](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49118091656) · [독립 실행 승인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49118231947) · [독립 검토 및 결과 서명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49198899434) | `d75732b`의 SQL 네 건이 DB01 팀 개발 DB에 각 1회 적용됐습니다. 기존 데이터·권한·체크섬 검증 후 DB01에 서명 영수증을 등록해 저널 `DEPLOYED`를 확인했습니다. 영수증 워크플로의 보호 ref SHA는 `994adda3`입니다. [최종 적용 기록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7685925528) |
+| 가드 보정 v2.4.1 · 릴리스 4 · `20261208_04` | [GitHub PR #176 — fix(db): v2.4 PIPE 가드 보정 증분 20261208_04](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/176) · [서명 매니페스트](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209778429) · [독립 실행 승인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `f3ab444` 병합 완료. 이 배치는 `20261208_04` 한 건만 선택합니다. 문서 기준 실행 승인 대기, 현장 적용·등록된 결과 영수증 미확인입니다. |
+| 후속 검수·복원·설정 증분과 이관 | [DBA 확정 순서](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7672704353) · [APP·PIPE 계약 리허설 GitHub PR #177 — infra(ci): v2.4 후속 증분 권한과 APP 설정 리허설](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/177) | 후보별 격리 증빙과 현장 실행을 구분합니다. 별도 승인·증분 적용 이력·서명 영수증이 필요합니다. |
+
+기본 v2.4 적용과 영수증 등록의 완료 범위는 DB01입니다. APP·PIPE의 배포 가능 여부는 이미지가 실제로 선언한 DB 버전·기능, DB의 성공 이력·역할, 승인 Digest와 준비 상태로 판정합니다. [서버 전환 절차](deployment.md).
+
 ## 개발자가 변경을 제출할 때
 
 1. [버전 디렉터리](../infra/database/migrations/v2.1/)에 마지막 버전보다 큰 `YYYYMMDD_NN_설명.sql`을 추가합니다. 설명에는 영문 소문자·숫자·밑줄을 사용하고 UTF-8과 LF 줄바꿈을 지킵니다. 이미 병합한 SQL을 수정·삭제·이름 변경하면 이력 검증이 실패합니다.
@@ -12,6 +22,8 @@
 4. [Database CI](../.github/workflows/database-ci.yml)의 계획 검사와 폐기 가능한 PostgreSQL 리허설을 확인합니다. 실제 팀 DB나 운영 DB에서 리허설 스크립트를 실행하지 않습니다.
 
 ## 일반 증분과 v2.3 전용 절차
+
+v2.3 전용 절차는 아래 역사적 실행의 근거입니다. v2.4 계열의 현재 경로는 [DB01 증분 릴리스 계약](../infra/release/README.md#db01-증분-릴리스)을 사용합니다. 실행 승인과 결과 서명은 각각 GitHub Environment의 독립 검토 단계입니다. 서명은 지정 워크플로·저장소·ref·source SHA에 묶이고, DB01 등록은 실제 마이그레이션 순서·체크섬·대상·이력과 서명 영수증이 일치할 때만 저널을 종결합니다.
 
 | 단계 | 일반 증분 | 검토된 v2.3 단독 적용 |
 | --- | --- | --- |
