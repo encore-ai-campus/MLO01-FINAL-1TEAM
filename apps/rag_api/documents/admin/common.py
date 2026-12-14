@@ -6,7 +6,7 @@ READS_DOCS 대상 SQL 은 모두 `{scope}`(ADMIN=TRUE, DEPT_MANAGER=`d.dept_owne
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, NamedTuple
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, add_months
@@ -17,7 +17,7 @@ from rag_api.contracts.documents_admin import (
     DocumentFlags,
     PendingVersionSummary,
 )
-from rag_api.documents.service import HEAD_CHARS, not_found
+from rag_api.documents.service import HEAD_CHARS, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
@@ -95,7 +95,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.raw_markdown
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
@@ -260,6 +260,31 @@ def _meta_date(value: Any) -> date | None:
 
 def _own_depts(ctx: AuthContext) -> set[str]:
     return {d for d in (ctx.dept_code, *ctx.extra_depts) if d}
+
+
+class ReviewAccess(NamedTuple):
+    blocked: bool  # 404 + acl_denied(via=review)
+    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음 → 변경점 doc_view)
+
+
+def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> ReviewAccess:
+    """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄.
+    어느 한쪽이든 소속 밖 A급이거나 머리말을 못 읽으면(닫힘 쪽) ADMIN 만 통과. 판의 등급은 `version_level`(머리말에 없으면 문서 등급),
+    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음)."""
+    own = _own_depts(ctx)
+    meta = split_header(target["head"])[0]
+    allowed = meta.get("allowed_depts")
+    if doc["security_level"] == "A" and not (own & set(doc["allowed_depts"])):
+        reason = "grade_a_denied"
+    elif not meta:
+        reason = "header_unreadable"
+    elif version_level(meta, doc["security_level"]) != "A":
+        reason = None
+    elif not (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)):
+        reason = "header_unreadable"
+    else:
+        reason = None if own & set(allowed) else "grade_a_denied"
+    return ReviewAccess(reason is not None and ctx.role != "ADMIN", reason)
 
 
 def can_view_rejection(ctx: AuthContext, allowed_depts: Sequence[str]) -> bool:
@@ -452,8 +477,8 @@ def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
     return hunks
 
 
-def _conflict(reason: str, message: str) -> ApiError:
-    return ApiError(409, "CONFLICT", message, {"detail": {"reason": reason}})
+def _conflict(reason: str, message: str, **detail: Any) -> ApiError:
+    return ApiError(409, "CONFLICT", message, {"detail": {"reason": reason, **detail}})
 
 
 def _review_version_changed(version_status: str) -> ApiError:

@@ -879,3 +879,91 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                     ) == 0
 
     asyncio.run(run())
+
+
+# --- 4. 검수 화면 권한: 문서 열람 값 + 검수 대기 판 머리말 열람 값(인프라 리뷰 반영) ----------------------------
+
+
+def test_review_access_uses_pending_header_as_real_rag_app():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _seed_users(owner)
+            now = datetime.now(KST)
+
+            async with role_pool(db, "rag_app") as app_pool:
+                pend = {}
+                # 1 · 2: 문서는 일반 등급, 대기 판은 다른 부서(HR) A급
+                # 3: 문서는 자기 부서(FIN) A급, 대기 판은 HR A급
+                # 4: 대기 판 머리말에 등급 없음 → 문서 등급(C)으로 판정, 열람 부서가 HR 이어도 통과
+                # 5: 대기 판 머리말을 읽을 수 없음(없음)
+                cases = {
+                    "RVA-GEN-001": ("C", ["ALL_EMP"], _header("RVA-GEN-001", allowed=["HR"], level="A")),
+                    "RVA-OWNA-001": ("A", ["FIN"], _header("RVA-OWNA-001", allowed=["HR"], level="A")),
+                    "RVA-NOLV-001": ("C", ["ALL_EMP"], "---\ndoc_id: RVA-NOLV-001\ndept_owner: FIN\nallowed_depts: [HR]\n---\n"),
+                    "RVA-UNR-001": ("C", ["ALL_EMP"], ""),
+                }
+                for did, (lvl, alw, head) in cases.items():
+                    await _insert_doc(owner, did, f"검수 권한 {did}", dept="FIN", level=lvl, allowed=alw,
+                                      review_needed=True, review_reason="low_confidence")
+                    await _insert_ver(owner, did, "v1.0", "active", head=_header(did, level=lvl, allowed=alw),
+                                      body="# 규정\n기존\n", created_at=now - timedelta(days=3), current=True)
+                    pend[did] = await _insert_ver(owner, did, "v1.1", "pending_review", head=head, body="# 규정\n기밀 개정\n",
+                                                  created_at=now - timedelta(hours=1))
+                    await owner.execute(
+                        "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
+                        " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending')",
+                        str(pend[did]),
+                    )
+
+                async def audits(action, did):
+                    await doc_service.drain()
+                    rows = await owner.fetch(
+                        "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = $1 AND detail_json->>'doc_id' = $2",
+                        action, did,
+                    )
+                    return [json.loads(r["d"]) for r in rows]
+
+                def diff(did):
+                    return f"{DOCS}/{did}/versions/{pend[did]}/diff"
+
+                app = _make_app(app_pool)
+                async with http(app) as client:
+                    # 1. 부서 관리자: 변경점 404 + acl_denied(grade_a_denied, review), 반려도 404 이고 아무것도 안 바뀜
+                    assert (await client.get(diff("RVA-GEN-001"), headers=_as("fin"))).status_code == 404
+                    denied = await audits("acl_denied", "RVA-GEN-001")
+                    assert [(a["via"], a["reason"]) for a in denied] == [("review", "grade_a_denied")]
+                    r_rej = await client.post(f"{DOCS}/RVA-GEN-001/versions/{pend['RVA-GEN-001']}/reject",
+                                              json={"reason": "반려"}, headers=_as("fin"))
+                    assert r_rej.status_code == 404
+                    assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id = $1",
+                                                pend["RVA-GEN-001"]) == "pending_review"
+                    assert await owner.fetchval("SELECT status FROM review_task WHERE target_id = $1",
+                                                str(pend["RVA-GEN-001"])) == "pending"
+                    assert tuple(await owner.fetchrow(
+                        "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'RVA-GEN-001'"
+                    )) == (True, "low_confidence")
+                    assert await audits("doc_reject", "RVA-GEN-001") == []
+
+                    # 2. ADMIN: 변경점 200 + doc_view 1건(대기 판 version_id)
+                    assert (await client.get(diff("RVA-GEN-001"), headers=_as("admin"))).status_code == 200
+                    views = await audits("doc_view", "RVA-GEN-001")
+                    assert [(v["version_id"], v["via"], v["security_level"]) for v in views] == [
+                        (str(pend["RVA-GEN-001"]), "review_diff", "A")
+                    ]
+
+                    # 3. 문서는 자기 부서 A급이어도 대기 판이 다른 부서 A급이면 부서 관리자 404
+                    assert (await client.get(diff("RVA-OWNA-001"), headers=_as("fin"))).status_code == 404
+
+                    # 4. 대기 판 머리말에 등급이 없으면 문서 등급(C)으로 판정(지금 결과와 같음)
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("fin"))).status_code == 200
+                    assert await audits("acl_denied", "RVA-NOLV-001") == []
+
+                    # 5. 머리말을 읽을 수 없는 대기 판: 부서 관리자 404(header_unreadable), ADMIN 200 + doc_view
+                    assert (await client.get(diff("RVA-UNR-001"), headers=_as("fin"))).status_code == 404
+                    assert [a["reason"] for a in await audits("acl_denied", "RVA-UNR-001")] == ["header_unreadable"]
+                    assert (await client.get(diff("RVA-UNR-001"), headers=_as("admin"))).status_code == 200
+                    assert [v["security_level"] for v in await audits("doc_view", "RVA-UNR-001")] == ["A"]
+
+    asyncio.run(run())

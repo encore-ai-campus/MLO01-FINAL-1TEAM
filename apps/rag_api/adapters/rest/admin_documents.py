@@ -117,7 +117,7 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_REVIEW_403,
                      404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 열람 권한 없는 A급 문서",
-                     409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE)",
+                     409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE) · 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
@@ -250,7 +250,7 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
                      404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서",
-                     409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS) 또는 퇴사자 폐기 판(PII_PURGED)",
+                     409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS), 퇴사자 폐기 판(PII_PURGED) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
@@ -268,7 +268,7 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
                      404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서",
-                     409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED) 또는 퇴사자 폐기 판(PII_PURGED)",
+                     409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED), 퇴사자 폐기 판(PII_PURGED) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
