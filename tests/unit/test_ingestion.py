@@ -20,7 +20,7 @@ from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.version_header import parse_source
 
 URL = "/admin/v1/ingestion/uploads"
-DEPTS = {"FIN": True, "HR": True, "OLD": False}
+DEPTS = {"FIN": True, "HR": True, "LGL": True, "OLD": False}
 HEADER = ('---\ndoc_id: IT-FIN-008\ntitle: "지출결의서 작성 매뉴얼"\ndoc_type: official_policy\nsource_tier: 1\n'
           'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\neffective_from: "2026-12-01"\n---\n')
 DOC = HEADER + "# 지출결의서\n\n## 제1조 (목적)\n본문.\n"
@@ -28,16 +28,16 @@ FORM = {"doc_id": "IT-FIN-009", "title": "외주 대금 정산", "doc_type": "of
         "knowledge_pack": "it_service", "dept_owner": "FIN", "allowed_depts": "FIN,HR", "effective_from": "2026-12-01"}
 
 
-def who(role="ADMIN", dept="FIN", status="ACTIVE", n=1) -> AuthContext:
+def who(role="ADMIN", dept="FIN", status="ACTIVE", n=1, extra=()) -> AuthContext:
     return AuthContext(principal_type="user", user_id=uuid.UUID(int=n), status=status, dept_code=dept, role=role,
-                       active_pack="it_service", snapshot_at=datetime.now(UTC))
+                       extra_depts=list(extra), active_pack="it_service", snapshot_at=datetime.now(UTC))
 
 
 @pytest.fixture
 def app():
     app = create_app()  # lifespan 대신 상태를 직접 둠
-    docs: dict[str, DocInfo] = {"IT-FIN-008": DocInfo("FIN", ("FIN",)), "IT-HR-001": DocInfo("HR", ("ALL_EMP",)),
-                                "IT-HR-002": DocInfo("HR", ("HR",))}
+    docs: dict[str, DocInfo] = {"IT-FIN-008": DocInfo("FIN", ("FIN",), "B"), "IT-HR-001": DocInfo("HR", ("ALL_EMP",), "C"),
+                                "IT-HR-002": DocInfo("HR", ("HR",), "B"), "IT-LGL-001": DocInfo("LGL", ("LGL",), "A")}
 
     async def lookup(doc_id):
         return docs.get(doc_id)
@@ -184,6 +184,13 @@ def test_effective_to_is_written_into_an_existing_header(app):
     assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:effective_to"]
 
 
+def test_unknown_header_key_does_not_override_required_field_validation(app):
+    text = DOC.replace('title: "지출결의서 작성 매뉴얼"', "owner_note: x")
+    res = upload(app, text)
+    assert res.status_code == 422 and issues(res) == ["DATA:MISSING_FIELD:title"]
+    assert not app.state.intake.jobs and not app.state.intake.reserved
+
+
 def test_unknown_header_key_is_a_warning(app):
     raw = DOC.replace("IT-FIN-008", "IT-FIN-010").replace(
         "---\n#", '"person@example.test": "private uploaded text"\n---\n#',
@@ -313,6 +320,9 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     act_as(app, ctx)
     res = upload(app)
     assert (res.status_code, res.json()["error"]["code"]) == (status, code)
+    # 역할 거부만 감사 acl_denied(16차 2절 #1). 로그인 · 승인 전은 권한 거부가 아님
+    denied = [{"doc_id": None, "mode": None, "code": "ROLE_REQUIRED", "trace_id": res.json()["error"]["trace_id"]}]
+    assert app.state.intake.denied == (denied if code == "ROLE_REQUIRED" else [])
 
 
 @pytest.mark.parametrize("ctx, kw, status", [
@@ -328,14 +338,87 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
                                   "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
     (who(), {"mode": "new_version", "doc_id": "IT-FIN-008",                    # 관리자도 새 판으로 소관 부서를 못 바꿈(15차 2절 3번)
              "text": DOC.replace("dept_owner: FIN", "dept_owner: HR")}, 422),
+    (who(), {"mode": "new_version", "doc_id": "IT-LGL-001",                    # 관리자도 열람 부서 밖 A급 문서의 새 판은 404(16차 4절 #2)
+             "text": DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace(
+                 "allowed_depts: [FIN]", "allowed_depts: [LGL]")}, 404),
 ])
 def test_access(app, ctx, kw, status):
     act_as(app, ctx)
     res = upload(app, **kw)
     assert res.status_code == status, res.text
-    if status == 422:
+    if status == 422:  # 문구는 입구 규칙(ACL_CHANGED) 전과 같음
         assert issues(res) == ["DATA:DEPT_OWNER_CHANGED"]
+        assert res.json()["error"]["message"] == "소관 부서를 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다."
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
+    # 올리기의 403 · 문서에 대한 404 만 감사 acl_denied(16차 2절 #1 · 4절 #2)
+    doc_id = (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0]
+    reason = "dept_forbidden" if status == 403 else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
+    expect = [{"via": "upload", "doc_id": doc_id, "mode": kw.get("mode", "new"), "http_status": status,
+               "reason": reason, "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}]
+    assert app.state.intake.denied == (expect if status in (403, 404) else [])
+
+
+def test_hidden_a_grade_and_other_missing_documents_return_the_same_404(app):
+    shapes = []
+    requests = [("ADMIN", "IT-LGL-001", "LGL", "grade_a_denied"),
+                ("DEPT_MANAGER", "IT-LGL-001", "LGL", "grade_a_denied"),
+                ("DEPT_MANAGER", "IT-HR-002", "HR", "not_found"),
+                ("DEPT_MANAGER", "IT-HR-999", "HR", "not_found")]
+    for role, doc_id, dept, reason in requests:
+        act_as(app, who(role))
+        text = DOC.replace("IT-FIN-008", doc_id).replace("dept_owner: FIN", f"dept_owner: {dept}")
+        text = text.replace("allowed_depts: [FIN]", f"allowed_depts: [{dept}]")
+        res = upload(app, text, mode="new_version", doc_id=doc_id, reason="시험용 업로드 사유")
+        trace = res.json()["error"]["trace_id"]
+        assert res.status_code == 404 and res.json()["error"]["code"] == "NOT_FOUND"
+        shapes.append((res.content.replace(trace.encode(), b"trace"), dict(res.headers)))
+        assert app.state.intake.denied[-1] == {
+            "via": "upload", "doc_id": doc_id, "mode": "new_version", "http_status": 404,
+            "reason": reason, "actor_role": role.lower(), "trace_id": trace,
+        }
+    assert shapes == [shapes[0]] * len(requests)
+    assert len(app.state.intake.denied) == len(requests)
+    assert not app.state.intake.jobs and not app.state.intake.reserved
+
+
+def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
+    act_as(app, who("DEPT_MANAGER", "HR"))
+    fields = {key: value for key, value in FORM.items() if key != "doc_id"}
+    res = upload(app, "시험 문서", **fields)
+    assert res.status_code == 403
+    assert app.state.intake.denied == [{
+        "via": "upload", "doc_id": None, "mode": "new", "http_status": 403, "reason": "dept_forbidden",
+        "actor_role": "dept_manager", "trace_id": res.json()["error"]["trace_id"],
+    }]
+    assert not app.state.intake.jobs and not app.state.intake.reserved
+
+
+def test_admin_uploads_a_grade_new_version_when_own_or_extra_dept_is_allowed(app):
+    text = DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace("allowed_depts: [FIN]", "allowed_depts: [LGL]")
+    act_as(app, who(dept="LGL"))
+    assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
+    next(iter(app.state.intake.jobs.values())).status = "published"
+    act_as(app, who(extra=["LGL"]))  # 겸직 부서도 자기 부서
+    assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
+
+
+@pytest.mark.parametrize("change, expect", [
+    (("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"), ["DATA:ACL_CHANGED"]),
+    (("allowed_depts: [FIN]", "allowed_depts: [FIN]\nsecurity_level: A"), ["DATA:ACL_CHANGED"]),
+    (("dept_owner: FIN\nallowed_depts: [FIN]", "dept_owner: HR\nallowed_depts: [HR]"), ["DATA:DEPT_OWNER_CHANGED", "DATA:ACL_CHANGED"]),
+])
+def test_new_version_cannot_change_access_values(app, change, expect):
+    """새 판의 열람 값이 문서의 지금 값과 다르면 422 DATA:ACL_CHANGED(관리자도, 16차 4절 #8). 열람 값은 관리 화면에서만 바꿈."""
+    res = upload(app, DOC.replace(*change), mode="new_version", doc_id="IT-FIN-008")
+    assert res.status_code == 422 and issues(res) == expect, res.text
+    assert res.json()["error"]["message"] == ("열람 값을" if len(expect) == 1 else "소관 부서·열람 값을") + " 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다."
+    assert app.state.intake.denied == []
+
+
+def test_new_version_with_the_same_access_values_or_no_level_is_accepted(app):
+    """같은 값(순서만 다름 · 같은 등급), 등급을 적지 않음(문서 값을 이어받음)은 받음."""
+    assert upload(app, DOC.replace("allowed_depts: [FIN]", "allowed_depts: [FIN]\nsecurity_level: B"), mode="new_version",
+                  doc_id="IT-FIN-008", stored=[]).status_code == 202
 
 
 def test_dept_manager_uploads_own_department(app):
@@ -359,10 +442,12 @@ def add_job(app, uploader=1, status="accepted") -> Job:
     return job
 
 
-def test_status_shows_only_contract_fields(app):
-    job = add_job(app)
+@pytest.mark.parametrize("status", ["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"])
+def test_status_shows_only_contract_fields(app, status):
+    """진행 상태 7가지(약속서 03E 4절)가 모두 응답 모델(JobView)을 지나 200 으로 나감(값 목록 밖이면 500)."""
+    job = add_job(app, status=status)
     body = request(app, "GET", f"{URL}/{job.job_id}").json()
-    assert body["status"] == "accepted" and body["job_id"] == job.job_id
+    assert body["status"] == status and body["job_id"] == job.job_id
     assert not {"uploader", "object_uri", "object_version", "sha256", "intake_id"} & set(body)
 
 
@@ -378,6 +463,8 @@ def test_status_of_someone_elses_job_is_404(app):
 
 def test_events_send_each_change_and_close_on_final(app, monkeypatch):
     job = add_job(app)
+    job.warnings = ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number"]
+    initial = request(app, "GET", f"{URL}/{job.job_id}").json()
     monkeypatch.setattr(ingestion, "POLL_S", 0)
     real_get, calls = app.state.intake.get, []
 
@@ -391,6 +478,8 @@ def test_events_send_each_change_and_close_on_final(app, monkeypatch):
     assert res.headers["x-accel-buffering"] == "no"  # 웹 앞단(nginx)이 모아 보내지 않게
     events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
     assert [e["status"] for e in events] == ["accepted", "processing", "published"]
+    assert events[0] == initial
+    assert all(e["warnings"] == job.warnings for e in events)
     assert res.text.count("event: status") == 3
 
 
@@ -425,6 +514,32 @@ def test_header_phone_and_salary_only_warn(app):
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text
     assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
+
+
+@pytest.mark.parametrize("reason, code", [
+    ("주민번호 900101-1234567 정정", "DATA:PII_IN_REASON:resident_registration_number"),
+    ("환급 계좌 110-123-456789", "DATA:PII_IN_REASON:account_number"),
+    ("카드 4111-1111-1111-1111 분실", "DATA:PII_IN_REASON:card_number"),
+])
+def test_reason_pii_blocks_upload_before_anything_is_stored(app, reason, code):
+    """업로드 사유의 치명 개인정보는 400(16차 2절 #7): 감사 · 저장 · 접수에 닿기 전에 막음."""
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), reason=reason)
+    assert (res.status_code, issues(res)) == (400, [code]), res.text
+    assert res.json()["error"]["message"].startswith("업로드 사유에") and app.state.intake.jobs == {}
+
+
+def test_reason_phone_and_salary_are_masked_in_the_audit_and_warned(app):
+    seen = []
+
+    class Spy(MemoryIntake):
+        async def record_intake(self, job, *, source_type, detail, ip):
+            seen.append(detail)
+            await super().record_intake(job, source_type=source_type, detail=detail, ip=ip)
+    app.state.intake = Spy()
+    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="담당 010-1234-5678 연락. 홍길동 과장 급여 3,500,000원 조정")
+    assert res.status_code == 202, res.text
+    assert {"WARN:PII_IN_REASON:phone_number", "WARN:PII_IN_REASON:salary"} <= set(res.json()["warnings"])
+    assert "010-1234-5678" not in seen[0]["reason"] and "[연락처]" in seen[0]["reason"] and "[급여]" in seen[0]["reason"]
 
 
 def test_body_pii_is_not_checked_at_the_gate(app):
