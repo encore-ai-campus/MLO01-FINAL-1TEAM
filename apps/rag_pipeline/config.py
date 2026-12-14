@@ -3,7 +3,7 @@ import math
 import os
 from dataclasses import dataclass, field
 
-from rag_shared.age import validate_age_graph_name, validate_graph_backend
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import normalize_internal_token
 
@@ -67,7 +67,7 @@ class Config:
     settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기
     pipe_settings_sync_token: str = field(default="", repr=False)  # 내부 동기화 경로 인증 토큰(비면 fail-closed 404)
     graph_backend: str = "pg"  # 쓰기 측 그래프 백엔드: 'pg' 또는 'age'
-    age_graph_name: str = "rag_graph"  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
+    age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     db_pool_min_size: int = DEFAULT_DB_POOL_MIN_SIZE
     db_pool_max_size: int = DEFAULT_DB_POOL_MAX_SIZE
     s3_connect_timeout_s: float = DEFAULT_S3_CONNECT_TIMEOUT_S

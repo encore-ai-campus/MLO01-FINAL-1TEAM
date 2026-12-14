@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
 from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
-from rag_shared.age import validate_age_graph_name, validate_graph_backend
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
@@ -60,7 +60,7 @@ class Config:
     graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
     graph_path_acl_enabled: bool = False  # 경로 단위 ACL(P0-1, 결정 2 (나): Phase 2A 기본 False)
     graph_backend: str = "pg"  # 그래프 저장소 백엔드: 'pg' 또는 'age'
-    age_graph_name: str = "rag_graph"  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
+    age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     result_top_n: int = 20
     proximity_boost_enabled: bool = False
     rerank_enabled: bool = False
