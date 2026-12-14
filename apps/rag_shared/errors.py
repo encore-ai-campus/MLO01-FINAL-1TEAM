@@ -6,6 +6,7 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException
 
 log = logging.getLogger(__name__)
@@ -15,12 +16,55 @@ log = logging.getLogger(__name__)
 DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError)
 
 
+class ErrorDetail(BaseModel):
+    """오류 본문의 `error`(약속서 00 4.2). API 에 따라 필드가 더해짐(원문 403 의 소관 부서 안내, 적재 API 의 `issues` 등)."""
+    model_config = ConfigDict(extra="allow")
+    code: str
+    message: str
+    trace_id: str
+
+
+class ErrorBody(BaseModel):
+    error: ErrorDetail
+
+
+# 공통 오류의 설명(약속서 00 4.2 · 4.3 문구를 짧게). 경로는 `error_responses` 에 자기 문구만 덮어씀
+COMMON_ERRORS = {
+    401: "UNAUTHENTICATED: 로그인이 필요한 기능에 토큰이 없음, 또는 토큰이 만료·위조됨",
+    413: "본문이 너무 큼. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
+    422: "VALIDATION_FAILED: 입력 형식이 틀림",
+    429: "RATE_LIMITED: 분당 또는 일일 호출 한도를 넘음",
+    500: "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+    503: "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
+}
+
+
+def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) -> dict[int, dict]:
+    """라우트 `responses=` 용 오류 응답 문서(Swagger). 값이 None 이면 COMMON_ERRORS 문구, 문자열이면 그 문구,
+    (문구, 모델)이면 본문 모델도 바꿈. 본문은 공통 오류 모양(ErrorBody). 413 은 Content-Length 로 미리 끊으면 서버 기본 글
+    (text/plain), 청크 전송을 받다가 끊으면 공통 오류 모양(code 는 VALIDATION_FAILED)이라 둘 다 적음."""
+    out = {}
+    for status, spec in codes.items():
+        desc, model = spec if isinstance(spec, tuple) else (spec or COMMON_ERRORS[status], ErrorBody)
+        out[status] = {"description": desc, "model": model}
+        if status == 401:  # RFC 9110 15.5.2(약속서 00 4.2)
+            out[401]["headers"] = {"WWW-Authenticate": {"description": "Bearer", "schema": {"type": "string"}}}
+        if status == 429:
+            out[429]["headers"] = {"Retry-After": {"description": "걸린 한도가 모두 풀릴 때까지 남은 초",
+                                                  "schema": {"type": "integer", "minimum": 1}}}
+        if status == 413:
+            out[413]["content"] = {"text/plain": {"schema": {"type": "string"}}}
+    return out
+
+
 class ApiError(Exception):
     """기능이 내는 4xx. 앱의 처리기가 `{"error": {...}}` 본문으로 바꿈. `extra` 는 `error` 에 더할 필드(원문 403 의 소관 부서 안내, 약속서 00 4.2)."""
 
-    def __init__(self, http_status: int, code: str, message: str, extra: dict | None = None):
+    def __init__(self, http_status: int, code: str, message: str, extra: dict | None = None,
+                 *, headers: dict[str, str] | None = None):
         super().__init__(code)
         self.http_status, self.code, self.message, self.extra = http_status, code, message, extra or {}
+        self.headers = headers
 
 
 def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> None:
@@ -35,7 +79,7 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
-        return _error(request, exc.http_status, exc.code, exc.message, extra=exc.extra)
+        return _error(request, exc.http_status, exc.code, exc.message, headers=exc.headers, extra=exc.extra)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(request: Request, exc: RequestValidationError):
