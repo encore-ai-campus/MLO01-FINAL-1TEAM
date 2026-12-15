@@ -355,6 +355,23 @@ WITH timing AS MATERIALIZED (
 INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha, duration_ms)
 SELECT version, filename, checksum, commit_sha, elapsed[ordinal::integer] FROM release CROSS JOIN timing;
 DROP FUNCTION pg_temp.run_migrations(text[]);
+-- Only the outer administrator can revoke the temporary grant made by preparation.
+DO $auth_cleanup$
+BEGIN
+    IF EXISTS (SELECT FROM pg_namespace WHERE nspname='upmutok_auth'
+               AND has_schema_privilege('rag_db_migrator',oid,'CREATE')) THEN
+        IF NOT {bool(prepare)} OR NOT EXISTS (
+            SELECT FROM pg_namespace WHERE nspname='upmutok_auth' AND nspowner='postgres'::regrole
+        ) THEN
+            RAISE EXCEPTION 'Unexpected CREATE on authentication schema';
+        END IF;
+        REVOKE CREATE ON SCHEMA upmutok_auth FROM rag_db_migrator;
+        IF has_schema_privilege('rag_db_migrator','upmutok_auth','CREATE') THEN
+            RAISE EXCEPTION 'Authentication schema CREATE privilege was not removed';
+        END IF;
+    END IF;
+END;
+$auth_cleanup$;
 SET CONSTRAINTS ALL IMMEDIATE;
 {VERIFY}
 DO $after$
