@@ -1,0 +1,151 @@
+name: Discord Main PR Approval
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.review.state == 'approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Load the router from the trusted base only
+        if: vars.DISCORD_CHANNEL_ROUTING == 'enabled'
+        id: router
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Notify the PR author of an approval
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          ROUTER_READY: ${{ steps.router.outcome == 'success' }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          def time_field(timestamp):
+              seoul = ZoneInfo("Asia/Seoul")
+              try:
+                  submitted = datetime.fromisoformat(timestamp)
+                  if submitted.tzinfo is not None:
+                      return {
+                          "name": "발생 일시",
+                          "value": f"{submitted.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST",
+                          "inline": True,
+                      }
+              except (ValueError, TypeError, OverflowError):
+                  pass
+              return {
+                  "name": "알림 전송 시각",
+                  "value": f"{datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST",
+                  "inline": True,
+              }
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+          pr = event["pull_request"]
+          review = event["review"]
+          context = f"PR #{pr['number']}, review_id={review['id']}"
+          users = {login.lower(): user for login, user in json.loads(os.environ["DISCORD_USER_MAP"]).items()}
+          author = pr["user"]["login"]
+          reviewer = review["user"]["login"]
+          recipient = users.get(author.lower(), {})
+          discord_id = recipient.get("discord_id")
+          if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
+              if os.environ.get("DISCORD_CHANNEL_ROUTING") != "enabled":
+                  print(f"SKIPPED {context}: no Discord user mapping")
+                  raise SystemExit(0)
+              print("::warning::No Discord mapping. Archiving without a mention.")
+              discord_id = None
+
+          def display_name(login):
+              name = users.get(login.lower(), {}).get("name", login)
+              return f"{name} ({login})"[:256]
+
+          author_name = display_name(author)
+          payload = {
+              "content": (f"<@{discord_id}> " if discord_id else "") + "PR 리뷰가 승인되었습니다.",
+              "allowed_mentions": {"parse": [], "users": [discord_id] if discord_id else []},
+              "embeds": [{
+                  "title": f"PR #{pr['number']} | {pr['title']}"[:256],
+                  "url": review.get("html_url") or pr["html_url"],
+                  "color": 3066993,
+                  "fields": [
+                      {"name": "이벤트", "value": "리뷰 승인", "inline": True},
+                      time_field(review.get("submitted_at")),
+                      {"name": "PR 작성자", "value": author_name, "inline": True},
+                      {"name": "알림 대상", "value": author_name, "inline": True},
+                      {"name": "이벤트 발생자", "value": display_name(reviewer), "inline": True},
+                      {"name": "소스 브랜치", "value": pr["head"]["ref"][:256], "inline": True},
+                      {"name": "대상 브랜치", "value": pr["base"]["ref"], "inline": True},
+                      {"name": "본문", "value": (review.get("body") or "별도의 리뷰 내용이 없습니다.")[:1000],
+                       "inline": False},
+                  ],
+                  "footer": {"text": "TEAM1 GitHub Notifications"},
+              }],
+          }
+
+          if os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+              if os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+                  raise SystemExit("Automatic replay of routed notifications is disabled")
+              if os.environ.get("ROUTER_READY") == "true":
+                  import sys
+                  sys.path.insert(0, os.path.abspath(".github/scripts"))
+                  try:
+                      from discord_channels import dispatch
+                  except ImportError:
+                      print("::warning::Router missing, retaining the original delivery")
+                  else:
+                      outcome = dispatch(payload, users, context)
+                      if outcome.state != "SENT":
+                          raise SystemExit("Discord delivery requires verification")
+                      raise SystemExit(0)
+
+          webhook = urllib.parse.urlsplit(os.environ["DISCORD_WEBHOOK_URL"])
+          if webhook.scheme != "https" or not webhook.hostname:
+              raise SystemExit(f"FAILED {context}: invalid webhook URL")
+          query = urllib.parse.parse_qsl(webhook.query, keep_blank_values=True)
+          query = [(key, value) for key, value in query if key != "wait"]
+          query.append(("wait", "true"))
+          request = urllib.request.Request(
+              webhook._replace(query=urllib.parse.urlencode(query)).geturl(),
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "TEAM1-GitHub-Notifications/1.0"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  message = json.load(response)
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"FAILED {context}: Discord HTTP {error.code}") from None
+          except (OSError, ValueError):
+              raise SystemExit(f"FAILED {context}: Discord delivery unconfirmed") from None
+
+          message_id = message.get("id") if isinstance(message, dict) else None
+          if not isinstance(message_id, str) or not re.fullmatch(r"[0-9]{17,20}", message_id):
+              raise SystemExit(f"FAILED {context}: invalid Discord message ID")
+          confirmed = sum(user.get("id") == discord_id for user in message.get("mentions", []))
+          print(f"SENT {context}: discord_message_id={message_id}, requested_mentions=1, confirmed_mentions={confirmed}")
+          PY
