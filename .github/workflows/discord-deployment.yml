@@ -93,6 +93,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
         run: python3 -I .github/scripts/discord_deployment.py send requested
       - name: Persist requested delivery state
         if: "!cancelled() && steps.send_requested.outputs.receipt != '' && steps.reserve_requested.outputs.artifact-id != ''"
@@ -124,6 +130,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
         run: python3 -I .github/scripts/discord_deployment.py send decision
       - name: Persist decision delivery state
         if: "!cancelled() && steps.send_decision.outputs.receipt != '' && steps.reserve_decision.outputs.artifact-id != ''"
@@ -183,6 +195,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
         run: python3 -I .github/scripts/discord_deployment.py send completed
       - name: Persist completed delivery state
         if: "!cancelled() && steps.send_completed.outputs.receipt != '' && steps.reserve_completed.outputs.artifact-id != ''"
