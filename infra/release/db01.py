@@ -7,7 +7,9 @@ import re
 
 from .contract import InvalidRelease, Migrations, read_manifest, read_receipt
 from .db_revision import protected_history
-from .publish_teamdev_v22 import MIGRATION_CD_JOB, encode, github, require_current_dev, require_migration_checks
+from .publish_teamdev_v22 import (
+    MIGRATION_CD_JOB, encode, first_dev_push, github, require_current_dev, require_migration_checks,
+)
 from migrate_v21 import MAX_SQL_BYTES, MIGRATIONS, git_plan, pending, run
 
 
@@ -37,7 +39,7 @@ def deployed_predecessor(manifest_bytes, receipt_bytes, verifier):
 def require_checks(sha, *, repository=None, signer=None):
     repository = Path.cwd() if repository is None else repository
     signer = sha if signer is None else signer
-    tip, base = protected_history(repository, github("branches/dev"), sha, signer)
+    tip, base = protected_history(repository, github("branches/dev"), sha, signer, select_push=first_dev_push)
     # A Discord-only push has a successful changes job, but no migration
     # rehearsal. Require the original rehearsal separately, never accept skipped.
     for revision in dict.fromkeys((sha, signer, tip)):

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from . import db01, db_revision, publish_db01
+from . import db01, db_revision, publish_db01, publish_teamdev_v22 as publisher
 from .contract import InvalidRelease, read_manifest
 from .publish_teamdev_v22 import ChecksPending, encode
 import migrate_v21
@@ -134,7 +134,8 @@ class DB01Tests(unittest.TestCase):
                     migrate_v21.apply("fixture", db01.DATABASE, self.repo, {**self.prefix, **self.batch},
                                       self.source, service_checks=Mock(), identity=Mock(), reviewed_release=release)
                 restore.assert_called_once()
-                history.assert_called_with(self.repo, {"protected": True, "commit": {"sha": tip}}, self.source, signer)
+                history.assert_called_with(self.repo, {"protected": True, "commit": {"sha": tip}},
+                                           self.source, signer, select_push=db01.first_dev_push)
                 release.journal.start.assert_not_called()
                 apply_sql.assert_not_called()
 
@@ -276,6 +277,110 @@ class RevisionTests(unittest.TestCase):
         for sha in ("dev", self.source[:7], "b" * 40, "--help", ""):
             with self.subTest(sha=sha), self.assertRaises(InvalidRelease):
                 db_revision.evidence_base(self.repo, self.source, sha)
+
+    def push_api(self, tip, pushes):
+        """Mock only the GitHub transport, including the latest-attempt rechecks."""
+        branch = {"protected": True, "commit": {"sha": tip}}
+        repo = {"full_name": publisher.REPO}
+        responses = {"branches/dev": branch}
+        for number, (sha, rehearsal) in enumerate(pushes.items(), 1):
+            for offset, workflow in enumerate(("database-ci.yml", "database-cd.yml")):
+                run_id = 2 * number + offset
+                fields = dict(head_sha=sha, head_branch="dev", run_attempt=1,
+                              status="completed", conclusion="success")
+                run = dict(fields, id=run_id, event="push", repository=repo, head_repository=repo,
+                           path=f".github/workflows/{workflow}")
+                jobs = [dict(fields, name=publisher.CI_JOB, run_id=run_id)]
+                if workflow == "database-cd.yml":
+                    jobs = [dict(fields, name="Check trusted dev migration changes", run_id=run_id),
+                            dict(fields, name=publisher.MIGRATION_CD_JOB, run_id=run_id)]
+                    if rehearsal == "in_progress":
+                        for item in (run, jobs[-1]):
+                            item.update(status="in_progress", conclusion=None)
+                    else:
+                        jobs[-1]["conclusion"] = rehearsal
+                responses[f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10"] = {
+                    "total_count": 1, "workflow_runs": [run],
+                }
+                responses[f"actions/runs/{run_id}/attempts/1/jobs?per_page=100"] = {
+                    "total_count": len(jobs), "jobs": jobs,
+                }
+                responses[f"actions/runs/{run_id}"] = run
+
+        def read(path, **kwargs):
+            if path.startswith("actions/workflows/") and path not in responses:
+                return {"total_count": 0, "workflow_runs": []}
+            return responses[path]
+
+        return read
+
+    def test_manifest_after_db_and_docs_in_one_push(self):
+        db = self.commit(self.sql)
+        self.commit("doc/guide.md")
+        tip = self.commit("docs/guide.md")
+        self.assertEqual(self.cd_scope(self.source, tip), "rehearsal=true")
+        self.assertEqual(db_revision.evidence_base(self.repo, tip), db)
+        output = self.repo / "manifest.json"
+        api = self.push_api(tip, {tip: "success"})
+        with (
+            patch.object(db01, "github", side_effect=api),
+            patch.object(publisher, "github", side_effect=api),
+            patch.object(Path, "cwd", return_value=self.repo),
+            patch.dict(os.environ, {"GITHUB_SHA": tip, "GITHUB_RUN_ID": "10"}),
+            patch("sys.argv", ["publish", "manifest", "rag-v2.4", "8", "previous", "9", str(output)]),
+            patch.object(publish_db01, "require_release_run", return_value={"event": "workflow_dispatch"}),
+            patch.object(publish_db01, "download_document"),
+            patch.object(publish_db01, "deployed_predecessor"),
+            patch.object(publish_db01, "reviewed_batch", return_value=({}, {}, b"")),
+            patch.object(publish_db01, "manifest_bytes", return_value=b"checked"),
+        ):
+            publish_db01.main()
+            self.assertEqual(output.read_bytes(), b"checked")
+
+    def test_rebased_push_followed_by_independent_pushes_keeps_its_rehearsal(self):
+        self.commit(self.sql)
+        pushed = self.commit("doc/guide.md")
+        manifest = self.commit(self.discord)
+        signer = self.commit("README.md")
+        tip = self.commit("docs/extra.md")
+        for status in ("success", "skipped", "failure", "in_progress"):
+            api = self.push_api(tip, {pushed: status, manifest: "skipped", signer: "skipped", tip: "skipped"})
+            with (self.subTest(status=status), patch.object(db01, "github", side_effect=api),
+                  patch.object(publisher, "github", side_effect=api)):
+                if status == "success":
+                    self.assertEqual(db01.require_checks(manifest, repository=self.repo, signer=signer), tip)
+                else:
+                    with self.assertRaises(ChecksPending if status == "in_progress" else InvalidRelease):
+                        db01.require_checks(manifest, repository=self.repo, signer=signer)
+
+    def test_later_success_cannot_mask_failed_or_partial_original_push(self):
+        db = self.commit(self.sql)
+        tip = self.commit("docs/guide.md")
+        for problem in ("failure", "in_progress", "missing_cd", "missing_ci", "truncated", "duplicate"):
+            api = self.push_api(tip, {db: problem, tip: "success"})
+
+            def read(path, **kwargs):
+                if db in path and "database-ci.yml" in path and problem == "missing_ci":
+                    return {"total_count": 0, "workflow_runs": []}
+                if db in path and "database-cd.yml" in path:
+                    if problem in ("missing_cd", "truncated"):
+                        return {"total_count": int(problem == "truncated"), "workflow_runs": []}
+                    if problem == "duplicate":
+                        return {"total_count": 2, "workflow_runs": api(path)["workflow_runs"] * 2}
+                return api(path)
+
+            with (self.subTest(problem=problem), patch.object(db01, "github", side_effect=read),
+                  patch.object(publisher, "github", side_effect=read), self.assertRaises(InvalidRelease)):
+                db01.require_checks(tip, repository=self.repo)
+
+    def test_no_rehearsal_after_manifest_or_before_changed_inputs_is_reused(self):
+        self.commit(self.sql)
+        manifest = self.commit("docs/guide.md")
+        tip = self.commit(self.discord)
+        api = self.push_api(tip, {self.source: "success", manifest: "skipped", tip: "success"})
+        with (patch.object(db01, "github", side_effect=api),
+              patch.object(publisher, "github", side_effect=api), self.assertRaisesRegex(InvalidRelease, "skipped")):
+            db01.require_checks(manifest, repository=self.repo)
 
     def test_requires_tip_checks_and_original_rehearsal(self):
         tip = self.commit(self.discord)

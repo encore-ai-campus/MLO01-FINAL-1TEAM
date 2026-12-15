@@ -117,6 +117,30 @@ def _workflow_run(run, workflow, sha):
     return run_id, attempt
 
 
+def _push_runs(workflow, sha, deadline):
+    return _items(_github_before(
+        f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10", deadline,
+    ), "workflow_runs")
+
+
+def first_dev_push(revisions):
+    """Locate a push boundary, never search for a passing conclusion."""
+    deadline = time.monotonic() + CHECK_TIMEOUT
+    for sha in revisions[:-1]:
+        # Only two complete, empty run lists can identify an intermediate
+        # commit. Even one visible run requires full checks on that SHA.
+        for workflow in ("database-cd.yml", "database-ci.yml"):
+            runs = _push_runs(workflow, sha, deadline)
+            if runs:
+                if len(runs) != 1:
+                    raise InvalidRelease(f"ambiguous {workflow} runs for dev {sha}")
+                _workflow_run(runs[0], workflow, sha)
+                return sha
+    # The manifest itself must have a push. Its CI and actual rehearsal are
+    # checked below by require_migration_checks, including the latest attempt.
+    return revisions[-1]
+
+
 def _check_migration_attempts(sha, cd_job, deadline, reruns, dev_sha):
     pending = []
     missing = False
@@ -126,9 +150,7 @@ def _check_migration_attempts(sha, cd_job, deadline, reruns, dev_sha):
         if workflow in reruns:
             run = reruns[workflow]
         else:
-            runs = _items(_github_before(
-                f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10", deadline,
-            ), "workflow_runs")
+            runs = _push_runs(workflow, sha, deadline)
             if not runs:
                 pending.append(f"{workflow} push not visible")
                 missing = True

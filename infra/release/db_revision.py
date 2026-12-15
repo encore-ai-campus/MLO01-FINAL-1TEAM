@@ -81,8 +81,8 @@ def requires_rehearsal(repository, before, tip):
     return before not in _evidence_chain(repository, tip)
 
 
-def evidence_base(repository, tip, *required):
-    """Require signed revisions in chronological order on the same evidence chain."""
+def evidence_base(repository, tip, *required, select_push=None):
+    """Validate signed revisions, then optionally resolve the actual rehearsal push."""
     commits = _evidence_chain(repository, tip)
     previous = len(commits) - 1
     for sha in required:
@@ -90,7 +90,12 @@ def evidence_base(repository, tip, *required):
         if sha not in commits[:previous + 1]:
             raise InvalidRelease("DB inputs changed or revision is outside protected dev history")
         previous = commits.index(sha)
-    return commits[-1]
+    if select_push is None or not required or commits[-1] == required[0]:
+        return commits[-1]
+    # A rebase can put the last DB edit and later independent commits in one
+    # push. Never use an older DB state or a push after the signed manifest.
+    candidates = commits[commits.index(required[0]):]
+    return select_push(tuple(reversed(candidates)))
 
 
 def _include_tip(repository, tip):
@@ -105,12 +110,12 @@ def _include_tip(repository, tip):
         _git(repository, "cat-file", "-e", tip + "^{commit}")
 
 
-def protected_history(repository, branch, *required):
+def protected_history(repository, branch, *required, select_push=None):
     if branch["protected"] is not True:
         raise InvalidRelease("expected a protected dev branch")
     tip = branch["commit"]["sha"]
     _include_tip(repository, tip)
-    return tip, evidence_base(repository, tip, *required)
+    return tip, evidence_base(repository, tip, *required, select_push=select_push)
 
 
 if __name__ == "__main__":
