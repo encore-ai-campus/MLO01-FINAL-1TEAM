@@ -45,12 +45,17 @@ def _remaining(deadline):
 
 
 def _github_before(path, deadline):
-    try:
-        response = github(path, timeout=min(API_TIMEOUT, _remaining(deadline)))
-    except subprocess.TimeoutExpired as error:
-        raise InvalidRelease(f"DB checks timed out querying {path}") from error
-    _remaining(deadline)
-    return response
+    # Only retry a timed-out read. Never replay an approval or publication.
+    for attempt in range(2):
+        budget = _remaining(deadline)
+        try:
+            response = github(path, timeout=min(API_TIMEOUT, budget))
+        except subprocess.TimeoutExpired as error:
+            if attempt or budget <= API_TIMEOUT or _remaining(deadline) < 1:
+                raise InvalidRelease(f"DB checks timed out querying {path}") from error
+            continue
+        _remaining(deadline)
+        return response
 
 
 def require_current_dev(sha, *, deadline=None):
@@ -112,7 +117,31 @@ def _workflow_run(run, workflow, sha):
     return run_id, attempt
 
 
-def _check_migration_attempts(sha, cd_job, deadline, reruns):
+def _push_runs(workflow, sha, deadline):
+    return _items(_github_before(
+        f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10", deadline,
+    ), "workflow_runs")
+
+
+def first_dev_push(revisions):
+    """Locate a push boundary, never search for a passing conclusion."""
+    deadline = time.monotonic() + CHECK_TIMEOUT
+    for sha in revisions[:-1]:
+        # Only two complete, empty run lists can identify an intermediate
+        # commit. Even one visible run requires full checks on that SHA.
+        for workflow in ("database-cd.yml", "database-ci.yml"):
+            runs = _push_runs(workflow, sha, deadline)
+            if runs:
+                if len(runs) != 1:
+                    raise InvalidRelease(f"ambiguous {workflow} runs for dev {sha}")
+                _workflow_run(runs[0], workflow, sha)
+                return sha
+    # The manifest itself must have a push. Its CI and actual rehearsal are
+    # checked below by require_migration_checks, including the latest attempt.
+    return revisions[-1]
+
+
+def _check_migration_attempts(sha, cd_job, deadline, reruns, dev_sha):
     pending = []
     missing = False
     checked = []
@@ -121,9 +150,7 @@ def _check_migration_attempts(sha, cd_job, deadline, reruns):
         if workflow in reruns:
             run = reruns[workflow]
         else:
-            runs = _items(_github_before(
-                f"actions/workflows/{workflow}/runs?branch=dev&event=push&head_sha={sha}&per_page=10", deadline,
-            ), "workflow_runs")
+            runs = _push_runs(workflow, sha, deadline)
             if not runs:
                 pending.append(f"{workflow} push not visible")
                 missing = True
@@ -160,7 +187,7 @@ def _check_migration_attempts(sha, cd_job, deadline, reruns):
     if pending:
         raise ChecksPending(pending, missing=missing)
 
-    require_current_dev(sha, deadline=deadline)
+    require_current_dev(dev_sha, deadline=deadline)
     # Attempt-specific jobs remain successful after a rerun. After reading both
     # sets of jobs, ask for each run's current attempt and never reuse stale jobs.
     reruns = {}
@@ -179,14 +206,15 @@ def _check_migration_attempts(sha, cd_job, deadline, reruns):
     return reruns
 
 
-def require_migration_checks(sha, *, cd_job=REVALIDATION_JOB, deadline=None):
+def require_migration_checks(sha, *, cd_job=REVALIDATION_JOB, deadline=None, dev_sha=None):
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise InvalidRelease("invalid migration check SHA")
     if deadline is None:
         deadline = time.monotonic() + CHECK_TIMEOUT
-    reruns = _check_migration_attempts(sha, cd_job, deadline, {})
+    dev_sha = sha if dev_sha is None else dev_sha
+    reruns = _check_migration_attempts(sha, cd_job, deadline, {}, dev_sha)
     while reruns:
-        reruns = _check_migration_attempts(sha, cd_job, deadline, reruns)
+        reruns = _check_migration_attempts(sha, cd_job, deadline, reruns, dev_sha)
     _remaining(deadline)
 
 
@@ -294,8 +322,11 @@ def main():
     parser.add_argument("--source-sha")
     args = parser.parse_args()
     if args.mode == "check-publication":
-        cd_job = MIGRATION_CD_JOB if args.migration_push else REVALIDATION_JOB
-        require_migration_checks(os.environ["GITHUB_SHA"], cd_job=cd_job)
+        if args.migration_push:
+            from .db01 import require_checks
+            require_checks(os.environ["GITHUB_SHA"])
+        else:
+            require_migration_checks(os.environ["GITHUB_SHA"])
         return
     if args.evidence is None or args.output is None:
         parser.error(f"{args.mode} requires evidence and output paths")
