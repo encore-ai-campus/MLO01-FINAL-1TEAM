@@ -59,7 +59,7 @@ def main():
         journal = Journal(journal_path)
         if journal.state(predecessor, SERVICE) != "DEPLOYED":
             raise InvalidRelease("the predecessor is not deployed in the existing DB01 journal")
-        release = ReviewedDB01Release(manifest, predecessor, repository, journal)
+        release = ReviewedDB01Release(manifest, predecessor, repository, journal, signer=signer)
         release.verify_history(json.loads(psql(container, database, "BEGIN READ ONLY;\n" + HISTORY + "ROLLBACK;\n")))
         verify_applied(container, database, predecessor, verify_catalog=False)
         fence = WriteFence(container, database, state, sha, partial(verify_applied, container, database, manifest))

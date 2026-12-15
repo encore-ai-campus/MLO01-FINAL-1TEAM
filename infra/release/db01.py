@@ -109,11 +109,12 @@ def now():
 
 
 class ReviewedDB01Release:
-    def __init__(self, manifest, previous, repository, journal):
+    def __init__(self, manifest, previous, repository, journal, *, signer):
         target = db_target(manifest)
         if len(target.provides) != 1 or (manifest.sequence, manifest.previous_hash) != (previous.sequence + 1, previous.digest):
             raise InvalidRelease("manifest must follow the deployed predecessor and provide one DB contract")
         self.repository = repository
+        self.signer = signer
         self.prefix, self.batch, self.prepare = reviewed_batch(repository, manifest.source_sha, next(iter(target.provides)), previous)
         if entries(self.batch) != target.artifact.entries:
             raise InvalidRelease("manifest differs from the reviewed SQL batch")
@@ -134,7 +135,7 @@ class ReviewedDB01Release:
 
     def reserve(self):
         # Recheck after the backup and isolated restore, just before applying.
-        require_checks(self.manifest.source_sha, repository=self.repository)
+        require_checks(self.manifest.source_sha, repository=self.repository, signer=self.signer)
         checked = now()
         if not self.journal.start(self.manifest, SERVICE, {}, observed_at=checked, now=checked):
             raise InvalidRelease("the approved DB01 release is no longer pending")

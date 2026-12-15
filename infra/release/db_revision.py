@@ -48,20 +48,19 @@ def _independent(repository, parent, commit):
         if {old, new} - {b"000000", b"100644", b"100755"}:
             return False
         path = name.decode("utf-8", "surrogateescape")
-        if path not in INDEPENDENT and not (path.startswith("docs/") and path.endswith(".md")):
+        if path not in INDEPENDENT and not (path.startswith(("doc/", "docs/")) and path.endswith(".md")):
             return False
     return True
 
 
-def evidence_base(repository, tip, *required):
-    """Find the last substantive dev push and require signed revisions in order.
+def _validate_sha(sha):
+    if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
+        raise InvalidRelease("invalid DB revision")
 
-    Walk actual first-parent edges, including merges. A DB edit followed by a
-    revert must not be mistaken for an uninterrupted series of docs changes.
-    """
-    for sha in (tip, *required):
-        if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
-            raise InvalidRelease("invalid DB revision")
+
+def _evidence_chain(repository, tip):
+    """Newest first, through the last substantive change, including that base."""
+    _validate_sha(tip)
     commits = _git(repository, "rev-list", "--first-parent", "--max-count=257", tip, "--").decode().splitlines()
     if not commits or commits[0] != tip:
         raise InvalidRelease("missing dev history")
@@ -73,13 +72,25 @@ def evidence_base(repository, tip, *required):
     else:
         if len(commits) == 257 or _git(repository, "rev-parse", "--is-shallow-repository").strip() != b"false":
             raise InvalidRelease("incomplete DB release history")
-    # required is chronological, e.g. manifest -> authorization -> dev.
-    previous = index
+    return commits[:index + 1]
+
+
+def requires_rehearsal(repository, before, tip):
+    # Compare every first-parent edge, not just the net diff of a multi-commit push.
+    _validate_sha(before)
+    return before not in _evidence_chain(repository, tip)
+
+
+def evidence_base(repository, tip, *required):
+    """Require signed revisions in chronological order on the same evidence chain."""
+    commits = _evidence_chain(repository, tip)
+    previous = len(commits) - 1
     for sha in required:
+        _validate_sha(sha)
         if sha not in commits[:previous + 1]:
             raise InvalidRelease("DB inputs changed or revision is outside protected dev history")
         previous = commits.index(sha)
-    return commits[index]
+    return commits[-1]
 
 
 def _include_tip(repository, tip):
@@ -100,3 +111,10 @@ def protected_history(repository, branch, *required):
     tip = branch["commit"]["sha"]
     _include_tip(repository, tip)
     return tip, evidence_base(repository, tip, *required)
+
+
+if __name__ == "__main__":
+    import sys
+
+    before, tip = sys.argv[1:]
+    print("rehearsal=" + str(requires_rehearsal(".", before, tip)).lower())

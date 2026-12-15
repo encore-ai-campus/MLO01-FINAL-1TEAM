@@ -19,19 +19,19 @@ jobs:
     timeout-minutes: 5
     outputs:
       migrations: ${{ steps.plan.outputs.has_migrations }}
-      db_inputs: ${{ steps.scope.outputs.database }}
+      rehearsal: ${{ steps.scope.outputs.rehearsal }}
       revalidation: ${{ steps.revalidation.outputs.requested }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Identify changes to DB inputs including the release policy
+      - name: Check whether the protected dev push can reuse DB release evidence
         id: scope
         env:
           BASE: ${{ github.event.before }}
           HEAD: ${{ github.sha }}
-        run: python3 infra/database/tests/classify_database_changes.py "$BASE" "$HEAD"
+        run: python3 -m infra.release.db_revision "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
       - name: Validate migration paths and ordering
         id: plan
         env:
@@ -62,7 +62,7 @@ jobs:
   verify:
     name: Verify development migration release
     needs: changes
-    if: needs.changes.outputs.migrations == 'true' || needs.changes.outputs.db_inputs == 'true'
+    if: needs.changes.outputs.migrations == 'true' || needs.changes.outputs.rehearsal != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
