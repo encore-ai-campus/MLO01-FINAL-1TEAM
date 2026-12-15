@@ -3,23 +3,26 @@
 import json
 
 import pytest
-from integration_common import CURRENT_LAWS, FakeEmbedder
+from integration_accounts import LOGIN
+from integration_common import CURRENT_LAWS, FakeEmbedder, fake_vec
 from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
 from rag_api.knowledge_engine import channels
 from rag_api.rules import values
+from rag_api.settings import ontology
 from rag_shared.source_check import security_level
+from rag_shared.tokenize import tokenize_ko
 
 COOPERATION_REQUEST = values.load().cooperation_request
 
 # 시험 동안만: 표준 양식 두 건(PUBLIC 하나·FIN 하나)과 SLS 문서 하나(겸직 SLS 인 pln@ 만 볼 수 있음)
 TEMP = {"T-PUB": ("standard_template", None), "T-FIN": ("standard_template", None), "T-LGL": (None, ["SLS"])}
 REQUESTERS = {  # 이름 → (시드 계정 이메일, 볼 수 있는 현행 문서)
-    "anonymous": (None, PUBLIC), "pending": ("pending@company.com", PUBLIC),
-    "hr": ("hr@company.com", ALL_EMP | {"T-HR", "T-HR-SAL"}), "fin": ("fin@company.com", ALL_EMP | {"T-FIN"}),
-    "pln_sls": ("pln@company.com", ALL_EMP | {"T-LGL"}),
-    "admin": ("admin@company.com", ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"}),
+    "anonymous": (None, PUBLIC), "pending": (LOGIN["pending"], PUBLIC),
+    "hr": (LOGIN["hr"], ALL_EMP | {"T-HR", "T-HR-SAL"}), "fin": (LOGIN["fin"], ALL_EMP | {"T-FIN"}),
+    "pln_sls": (LOGIN["pln"], ALL_EMP | {"T-LGL"}),
+    "admin": (LOGIN["admin"], ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"}),
 }
 
 
@@ -103,7 +106,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
 
 def test_embedding_failure_is_200_is_fallback(api):
     async def run(client, conn):
-        r = await search(client, "fin@company.com", query="출장비 정산 기준")
+        r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
         body = r.json()
         assert r.status_code == 200 and body["status"] == {"complete": True, "is_fallback": True,
                                                            "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
@@ -113,11 +116,51 @@ def test_embedding_failure_is_200_is_fallback(api):
 
 def test_term_card_and_concepts_from_test_dictionary(api):
     async def run(client, conn):
-        body = (await search(client, "fin@company.com", query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
+        body = (await search(client, LOGIN["fin"], query="시험약어")).json()  # 시험용 개념(tests/fixtures/retrieval_docs.json)의 동의어
         assert [(c["concept_id"], c["matched_text"], c["dept_owner"]) for c in body["term_cards"]] == [
             ("CON-XX-901", "시험약어", "FIN")]
         assert {"concept_id": "CON-XX-901", "canonical_term": "시험개념어"} in body["concepts"]
         assert body["status"]["is_fallback"] is False
+    api(run)
+
+
+def test_term_card_owners_are_grouped_by_actual_departments(api):
+    legacy = "CON-OWNER-002"
+    rows = [("CON-OWNER-001", "COMMON"), (legacy, None), ("CON-OWNER-003", "CX"),
+            ("CON-OWNER-004", "PLN"), ("CON-OWNER-005", "SLS")]
+
+    async def run(client, conn):
+        ids = [cid for cid, _ in rows]
+        admin = LOGIN["admin"]
+        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", admin)
+        try:
+            await conn.executemany(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, dept_owner, description, knowledge_pack,"
+                " security_level, allowed_depts, status, is_active)"
+                " VALUES ($1, '정렬시험어', $2, '시험', 'base', 'D', ARRAY['PUBLIC'], 'approved', TRUE)", rows)
+            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", admin)
+            fingerprint = await conn.fetchval(ontology.FINGERPRINT_SQL)
+            assert await ontology.reload_if_changed(conn)
+            assert ontology.current().fingerprint == fingerprint
+            assert not await ontology.reload_if_changed(conn)
+
+            expected = {
+                None: [0, 1, 2, 3, 4],
+                LOGIN["pln"]: [3, 4, 0, 1, 2],
+                admin: [4, 0, 1, 2, 3],
+            }
+            for login, order in expected.items():
+                response = await search(client, login, query="정렬시험어")
+                assert response.status_code == 200
+                cards = response.json()["term_cards"]
+                assert [(c["concept_id"], c["dept_owner"]) for c in cards] == [
+                    (rows[i][0], rows[i][1] or "COMMON") for i in order]
+            assert await conn.fetchval("SELECT dept_owner FROM ontology_concept WHERE concept_id = $1", legacy) is None
+        finally:
+            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", admin, previous)
+            await conn.execute("DELETE FROM ontology_concept WHERE concept_id = ANY($1::text[])", ids)
+            await ontology.reload_if_changed(conn)
+
     api(run)
 
 
@@ -128,11 +171,11 @@ def test_concepts_follow_the_requesters_visible_set(api):
         async def ids(email, query):
             body = (await search(client, email, query=query)).json()
             return {c["concept_id"] for c in body["term_cards"]}, {c["concept_id"] for c in body["concepts"]}
-        for who in (None, "pending@company.com"):
+        for who in (None, LOGIN["pending"]):
             assert await ids(who, "지결") == (set(), set()), who
             assert await ids(who, "출장여비") == ({"CON-T-001"}, {"CON-T-001"}), who
-        assert await ids("fin@company.com", "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
-        for who, sees in ((None, False), ("fin@company.com", False), ("hr@company.com", True), ("admin@company.com", True)):
+        assert await ids(LOGIN["fin"], "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
+        for who, sees in ((None, False), (LOGIN["fin"], False), (LOGIN["hr"], True), (LOGIN["admin"], True)):
             cards, chips = await ids(who, "연봉밴드")
             assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
     api(run)
@@ -162,7 +205,7 @@ def test_search_is_200_without_law_tables(api):
     async def run(client, conn):
         await conn.execute("ALTER TABLE law_chunk RENAME TO law_chunk_off")
         try:
-            r = await search(client, "fin@company.com", query="출장비 정산 기준")
+            r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
             body = r.json()
             assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
             assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
@@ -184,8 +227,48 @@ def test_search_is_200_when_the_law_query_connection_drops(api, monkeypatch):
     monkeypatch.setattr(channels, "vector", vector)
 
     async def run(client, conn):
-        r = await search(client, "fin@company.com", query="출장비 정산 기준")
+        r = await search(client, LOGIN["fin"], query="출장비 정산 기준")
         body = r.json()
         assert r.status_code == 200 and body["related_laws"] == [] and body["documents"]
         assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
+    api(run)
+
+
+def test_it_service_pack_benchmark_reference_excluded_unless_requested(api):
+    """21·22차 회신: it_service 팩 소속 benchmark_reference 는 include_benchmark=false 기본 검색에서 doc_type 으로 0건,
+    include_benchmark=true 검색에서만 reference_cases[] 로 반환되고 원문 열기(GET /documents)는 그대로 동작."""
+    text = "IT서비스 업종 벤치마크 클라우드 운영 참고사례"
+
+    async def run(client, conn):
+        await conn.execute(
+            "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+            " VALUES ('T-ITS-BENCH', 'IT서비스 외부 참고사례', 'benchmark_reference', 2, 'it_service', 'COMMON', '{PUBLIC}', 'D')"
+        )
+        try:
+            vid = await conn.fetchval(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('T-ITS-BENCH', 'v1.0', $1, $2, 'active') RETURNING version_id", text, "0" * 64
+            )
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-ITS-BENCH'", vid)
+            toks = " ".join(tokenize_ko(f"IT서비스 외부 참고사례\n{text}"))
+            await conn.execute(
+                "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                " VALUES ('T-ITS-BENCH::v1.0::c001', 'T-ITS-BENCH', $1, 1, '제1조', $2, to_tsvector('simple', $3), $4::halfvec)",
+                vid, text, toks, str(fake_vec(text))
+            )
+            ids = lambda r, key: {d["doc_id"] for d in r[key]}  # noqa: E731
+            for who in (None, LOGIN["fin"]):
+                off = (await search(client, who, query=text)).json()
+                assert off["reference_cases"] == [], who
+                assert "T-ITS-BENCH" not in ids(off, "documents") | ids(off, "reference_templates"), who
+                on = (await search(client, who, query=text, include_benchmark=True)).json()
+                assert "T-ITS-BENCH" in ids(on, "reference_cases"), who
+                assert "T-ITS-BENCH" not in ids(on, "documents") | ids(on, "reference_templates"), who
+            doc_resp = await client.get("/api/v1/documents/T-ITS-BENCH", headers=headers(LOGIN["fin"]))
+            assert doc_resp.status_code == 200
+        finally:
+            await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM chunk WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-ITS-BENCH'")
+            await conn.execute("DELETE FROM document WHERE doc_id = 'T-ITS-BENCH'")
     api(run)
