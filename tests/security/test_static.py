@@ -82,11 +82,36 @@ def test_no_generation_llm_import():
             assert not LLM_MODULES.search(m), f"{name}:{lineno} {m}"
 
 
+def uses_audit_sql(name: str, text: str) -> bool:
+    if not re.search(r"\bauth_audit_log\b", text, re.I):
+        return False
+    # 가드 검증에서 regclass 상수는 트리거 소속 테이블의 OID다.
+    # 이 참조 하나만 제거한 뒤 같은 문장에 남은 감사 테이블 접근도 검사한다.
+    if (name == "rag_shared/db_contract_v24.py"
+            and "JOIN pg_catalog.pg_trigger" in text and "JOIN pg_catalog.pg_proc" in text
+            and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|EXECUTE)\b", text, re.I)):
+        text = text.replace("'public.auth_audit_log'::regclass", "", 1)
+    return bool(re.search(r"\bauth_audit_log\b", text, re.I)
+                and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE)\b", text, re.I))
+
+
+def test_audit_trigger_oid_does_not_exempt_audit_data_access():
+    guard = "rag_shared/db_contract_v24.py"
+    catalog = ("SELECT 'public.auth_audit_log'::regclass FROM pg_catalog.pg_class c "
+               "JOIN pg_catalog.pg_trigger t ON t.tgrelid=c.oid JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid")
+    assert not uses_audit_sql(guard, catalog)
+    assert uses_audit_sql("rag_shared/other.py", catalog)
+    assert uses_audit_sql(guard, catalog + " JOIN public.auth_audit_log a ON true")
+    for query in ("SELECT * FROM public.auth_audit_log", "INSERT INTO auth_audit_log DEFAULT VALUES",
+                  "UPDATE public.auth_audit_log SET action = 'login'", 'DELETE FROM public."auth_audit_log"'):
+        assert uses_audit_sql(guard, query)
+        assert uses_audit_sql(guard, catalog + "; " + query)
+
+
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
     """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
-    audit_sql = re.compile(r"\bauth_audit_log\b", re.I)
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
@@ -94,7 +119,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                     if isinstance(node, ast.JoinedStr) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "")
             if users_write.search(text):
                 hits["users"].add(name)
-            if audit_sql.search(text) and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", text, re.I):
+            if uses_audit_sql(name, text):
                 hits["audit"].add(name)
     assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
 
