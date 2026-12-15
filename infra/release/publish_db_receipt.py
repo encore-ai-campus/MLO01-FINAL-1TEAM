@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from .contract import GitHubAttestations, InvalidRelease, MAX_SIZE, REPO, parse_receipt, read_manifest
+from .db_revision import protected_history
 from .publish_teamdev_v22 import github, require_current_dev, require_release_run, require_review
 
 
@@ -45,6 +46,13 @@ def validate_outcome(raw, manifest_raw, verifier, *, now):
     return receipt
 
 
+def require_receipt_revision(sha):
+    # Keep the attested outcome bound to its manifest. Only the interval
+    # since this receipt workflow started is relevant here.
+    tip, _ = protected_history(Path.cwd(), github("branches/dev"), sha)
+    require_current_dev(tip)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("preflight", "publish"))
@@ -55,7 +63,7 @@ def main():
     args = parser.parse_args()
     sha = os.environ["GITHUB_SHA"]
     run = require_release_run(sha, os.environ["GITHUB_RUN_ID"], ("release-receipts.yml",))
-    require_current_dev(sha)
+    require_receipt_revision(sha)
     receipt_raw = args.receipt.read_bytes()
     manifest_raw = download_document(args.manifest_run, "release.yml", args.manifest_artifact, "manifest.json")
     receipt = validate_outcome(receipt_raw, manifest_raw, GitHubAttestations(), now=datetime.now(timezone.utc))
@@ -67,7 +75,7 @@ def main():
             print(f"Exact report SHA-256: `{hashlib.sha256(receipt_raw).hexdigest()}`", file=summary)
         return
     require_review(run)
-    require_current_dev(sha)
+    require_receipt_revision(sha)
     args.output.write_bytes(receipt_raw)
 
 
