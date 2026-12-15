@@ -15,9 +15,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - name: Load the router from the trusted base only
+        if: vars.DISCORD_CHANNEL_ROUTING == 'enabled'
+        id: router
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Notify the PR author of an approval
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          ROUTER_READY: ${{ steps.router.outcome == 'success' }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
         run: |
           python3 <<'PY'
@@ -59,8 +74,11 @@ jobs:
           recipient = users.get(author.lower(), {})
           discord_id = recipient.get("discord_id")
           if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
-              print(f"SKIPPED {context}: no Discord user mapping")
-              raise SystemExit(0)
+              if os.environ.get("DISCORD_CHANNEL_ROUTING") != "enabled":
+                  print(f"SKIPPED {context}: no Discord user mapping")
+                  raise SystemExit(0)
+              print("::warning::No Discord mapping. Archiving without a mention.")
+              discord_id = None
 
           def display_name(login):
               name = users.get(login.lower(), {}).get("name", login)
@@ -68,8 +86,8 @@ jobs:
 
           author_name = display_name(author)
           payload = {
-              "content": f"<@{discord_id}> PR 리뷰가 승인되었습니다.",
-              "allowed_mentions": {"parse": [], "users": [discord_id]},
+              "content": (f"<@{discord_id}> " if discord_id else "") + "PR 리뷰가 승인되었습니다.",
+              "allowed_mentions": {"parse": [], "users": [discord_id] if discord_id else []},
               "embeds": [{
                   "title": f"PR #{pr['number']} | {pr['title']}"[:256],
                   "url": review.get("html_url") or pr["html_url"],
@@ -88,6 +106,22 @@ jobs:
                   "footer": {"text": "TEAM1 GitHub Notifications"},
               }],
           }
+
+          if os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+              if os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+                  raise SystemExit("Automatic replay of routed notifications is disabled")
+              if os.environ.get("ROUTER_READY") == "true":
+                  import sys
+                  sys.path.insert(0, os.path.abspath(".github/scripts"))
+                  try:
+                      from discord_channels import dispatch
+                  except ImportError:
+                      print("::warning::Router missing, retaining the original delivery")
+                  else:
+                      outcome = dispatch(payload, users, context)
+                      if outcome.state != "SENT":
+                          raise SystemExit("Discord delivery requires verification")
+                      raise SystemExit(0)
 
           webhook = urllib.parse.urlsplit(os.environ["DISCORD_WEBHOOK_URL"])
           if webhook.scheme != "https" or not webhook.hostname:
