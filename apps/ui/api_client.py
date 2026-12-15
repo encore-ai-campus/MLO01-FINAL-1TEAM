@@ -1,13 +1,13 @@
-"""The WEB process talks to APP exclusively through its HTTP API."""
+"""The WEB process talks to APP and PIPE exclusively through their HTTP APIs."""
 import asyncio
 import json
 import logging
 import re
 import ssl
-from time import monotonic
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from ipaddress import ip_address
+from time import monotonic
 
 import httpx
 from fastapi import Request
@@ -48,10 +48,9 @@ def invalid_response():
     return ApiFailure(502, "INVALID_UPSTREAM_RESPONSE", "서버 응답을 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
 
-async def call(request: Request, method: str, path: str, *, deadline=95, success_status=200, origin=None, **kwargs) -> dict:
+def _forward_headers(request: Request, client: httpx.AsyncClient, *, origin=None, anonymous: bool = False) -> dict[str, str]:
     headers = {"Accept": "application/json", "X-Request-ID": request.state.request_id}
-    api = request.app.state.api
-    if api.base_url.scheme == "https":
+    if client.base_url.scheme == "https":
         if origin is not None:
             headers["Origin"] = origin
             # Uvicorn resolves the peer through WEB's trusted proxy policy.
@@ -59,21 +58,41 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
                 headers["X-Forwarded-For"] = str(ip_address(request.client.host if request.client else None))
             except ValueError:
                 raise ApiFailure(400, "INVALID_CLIENT_IP", "요청한 연결을 확인할 수 없습니다.") from None
-        authorization = request.headers.get("Authorization", "")
-        if authorization.startswith("Bearer "):
-            headers["Authorization"] = authorization
-        session = request.cookies.get(SESSION_COOKIE)
-        if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
-            headers["Cookie"] = f"{SESSION_COOKIE}={session}"
+        if not anonymous:
+            authorization = request.headers.get("Authorization", "")
+            if authorization.startswith("Bearer "):
+                headers["Authorization"] = authorization
+            session = request.cookies.get(SESSION_COOKIE)
+            if session and re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", session):
+                headers["Cookie"] = f"{SESSION_COOKIE}={session}"
+    return headers
+
+
+async def _call_client(
+    request: Request,
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    *,
+    deadline=95,
+    success_status: int | tuple[int, ...] = 200,
+    origin=None,
+    anonymous: bool = False,
+    **kwargs,
+) -> dict:
+    headers = _forward_headers(request, client, origin=origin, anonymous=anonymous)
+    expected = (success_status,) if isinstance(success_status, int) else tuple(success_status)
 
     status = None
     trace = None
     started = monotonic()
     try:
-        async with asyncio.timeout(deadline), api.stream(
+        async with asyncio.timeout(deadline), client.stream(
             method, path, headers=headers, **kwargs,
         ) as response:
             status = response.status_code
+            if status == 204 and 204 in expected:
+                return {}
             if response.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
                 raise invalid_response()
             data = bytearray()
@@ -100,7 +119,7 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
 
     if not isinstance(payload, dict):
         raise invalid_response()
-    if status == success_status:
+    if status in expected:
         return payload
     error = payload.get("error")
     if not 400 <= status <= 599 or not isinstance(error, dict):
@@ -110,5 +129,21 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
         raise invalid_response()
     if status >= 500:
         message = "서버에서 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
-    extra = {key: error[key] for key in ("dept_name", "text") if isinstance(error.get(key), str)}
+    extra = {key: error[key] for key in ("dept_name", "text", "field") if isinstance(error.get(key), str)}
+    if isinstance(error.get("issues"), list):
+        extra["issues"] = [str(item) for item in error["issues"][:10]]
     raise ApiFailure(status, code, message, trace if TRACE_ID.fullmatch(trace) else "", extra)
+
+
+async def call(request: Request, method: str, path: str, *, deadline=95, success_status: int | tuple[int, ...] = 200,
+               origin=None, anonymous: bool = False, **kwargs) -> dict:
+    return await _call_client(request, request.app.state.api, method, path,
+                              deadline=deadline, success_status=success_status, origin=origin,
+                              anonymous=anonymous, **kwargs)
+
+
+async def call_pipe(request: Request, method: str, path: str, *, deadline=95, success_status: int | tuple[int, ...] = 200,
+                    origin=None, **kwargs) -> dict:
+    client = getattr(request.app.state, "pipe_api", None) or request.app.state.api
+    return await _call_client(request, client, method, path,
+                              deadline=deadline, success_status=success_status, origin=origin, **kwargs)

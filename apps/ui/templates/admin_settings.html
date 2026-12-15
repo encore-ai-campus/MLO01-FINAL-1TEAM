@@ -1,0 +1,206 @@
+{% extends "layout.html" %}
+{% block title %}시스템 설정 · 업무톡{% endblock %}
+{% block body %}
+{% set active_nav = 'admin_settings' %}
+{% set active_pack = packs.active_pack if packs else 'it_service' %}
+<div class="app-shell">
+  {% include "_sidebar.html" %}
+  <div class="app-main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>업무톡</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <span>시스템 관리</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong>시스템 설정 (고위험)</strong>
+      </div>
+      <div class="topbar-right">
+        {% if local_login_enabled and authenticated %}
+        <span class="status-dot is-success" id="settings-verified-badge" hidden>본인 확인 완료</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="settings-relock-btn" hidden>다시 잠그기</button>
+        {% endif %}
+        <span class="tag-pill">감사 로그 자동 기록</span>
+      </div>
+    </header>
+
+    <main class="workspace-body">
+      {% if local_login_enabled and authenticated %}
+      <section class="panel panel-padded stack reauth-gate-wrap" id="settings-reauth-gate" data-reauth-user-id="{{ account.user_id if (account and account.user_id) else '' }}">
+        <div class="modal-head-left">
+          <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+          <div>
+            <h1 style="margin:0 0 4px;font-size:17px;font-weight:800">시스템 설정 진입 · 비밀번호 재확인</h1>
+            <p class="small" style="margin:0">전사 검색과 활성 지식 패키지를 제어하는 고위험 영역입니다. 접근하려면 관리자 비밀번호를 한 번 더 확인해 주세요.</p>
+          </div>
+        </div>
+        <div class="kv-box" style="padding:10px 12px">
+          <div class="kv-row"><span>현재 관리자</span><strong>{{ account.name if (account and account.name) else '전사 관리자' }}</strong></div>
+          <div class="kv-row"><span>보호 정책</span><span class="status-dot is-danger">진입 시 매회 재인증</span></div>
+        </div>
+        <form id="settings-gate-form" class="stack" style="gap:12px">
+          <div class="field">
+            <label for="reauth-gate-id">관리자 아이디</label>
+            <input class="input" id="reauth-gate-id" name="identifier" type="text" maxlength="64" autocomplete="username" placeholder="관리자 아이디 입력" required>
+          </div>
+          <div class="field">
+            <label for="reauth-gate-pw">비밀번호 확인</label>
+            <input class="input" id="reauth-gate-pw" name="password" type="password" maxlength="72" autocomplete="current-password" placeholder="현재 비밀번호를 다시 입력하세요" required>
+          </div>
+          <p class="reauth-error" id="reauth-gate-error" role="alert"></p>
+          <div class="row row-between" style="gap:8px;margin-top:4px">
+            <a class="btn btn-secondary" href="{{ request.url_for('ui-admin-documents') if extended_api_enabled else request.url_for('ui-home') }}">돌아가기</a>
+            <button type="submit" class="btn btn-primary" id="reauth-gate-submit">비밀번호 확인 및 잠금 해제</button>
+          </div>
+        </form>
+      </section>
+      {% endif %}
+
+      <div id="settings-protected-content" class="stack" style="gap:16px"{% if local_login_enabled and authenticated %} hidden{% endif %}>
+      {% if packs_error %}
+      <div class="callout is-warning" role="status">
+        <strong>업무 팩 API 상태:</strong> {{ packs_error.message }} ({{ packs_error.code }}, HTTP {{ packs_error.http_status }})
+      </div>
+      {% endif %}
+
+      <div class="split-2col">
+        <div class="stack">
+          <section class="panel panel-padded stack">
+            <div class="row row-between">
+              <div>
+                <h2 style="margin:0 0 4px;font-size:16px;font-weight:800">현재 활성 지식 패키지</h2>
+                <p class="small" style="margin:0">전사 사규 검색과 부서 체계가 현재 아래 패키지를 기준으로 동작하고 있습니다.</p>
+              </div>
+              <span class="status-dot is-success">{{ active_pack }} · 운영 중</span>
+            </div>
+            <div class="kv-box">
+              <div class="kv-row"><span>활성 패키지 코드</span><strong>{{ active_pack }}</strong></div>
+              <div class="kv-row"><span>사용 가능 패키지</span><strong>{{ packs.available_packs|join(', ') if packs and packs.available_packs else '-' }}</strong></div>
+              <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status if packs else '조회 대기' }} (APP: {{ packs.sync_details.app if packs else '-' }} / PIPE: {{ packs.sync_details.pipe if packs else '-' }})</strong></div>
+            </div>
+          </section>
+
+          <section class="panel panel-padded stack" style="border-color:var(--status-danger-border)">
+            <div class="row row-between">
+              <strong style="color:var(--status-danger)">위험 영역 (Danger Zone) · 활성 지식 패키지 전환</strong>
+              <span class="tag-pill is-danger">잠금 보호 중 · 3단계 검증</span>
+            </div>
+            <div class="callout is-danger">
+              지식 패키지를 전환하면 전사 검색 대상과 부서 체계가 동시에 변경됩니다. 사전 검증 및 확인 입력 없이는 실행할 수 없습니다.
+            </div>
+
+            <div class="kv-box">
+              <strong style="font-size:13px">전환 전 필수 검증 게이트 (3단계)</strong>
+              <div class="kv-row"><span>1. 대상 패키지 문서·검색 인덱스 무결성 확인</span><span class="status-dot {{ 'is-success' if not packs_error else 'is-warning' }}">{{ '연동 정상' if not packs_error else '확인 대기' }}</span></div>
+              <div class="kv-row"><span>2. 전환 전 Golden QA 회귀 평가 기준치(90% 이상)</span><span class="badge-soon">평가 API 미연동</span></div>
+              <div class="kv-row"><span>3. 전환 확인 문구 입력 및 최종 확인 모달</span><span class="status-dot is-warning" id="sys-gate3-status">미완료</span></div>
+            </div>
+
+            <form method="post" action="{{ request.url_for('ui-admin-pack-switch') }}" class="stack" id="pack-switch-form" data-current-pack="{{ active_pack }}">
+              <div class="field">
+                <label for="target-pack">전환 대상 패키지</label>
+                <select class="select" id="target-pack" name="active_pack" style="max-width:340px"{% if packs_error %} disabled{% endif %}>
+                  {% if packs and packs.available_packs %}
+                    {% for p in packs.available_packs %}
+                    <option value="{{ p }}" {% if p == active_pack %}selected{% endif %}>{{ p }}</option>
+                    {% endfor %}
+                  {% else %}
+                    <option value="it_service">it_service</option>
+                  {% endif %}
+                </select>
+              </div>
+              <label class="row" style="gap:8px;font-size:13px">
+                <input type="checkbox" id="sys-confirm-1"{% if packs_error %} disabled{% endif %}>
+                1단계: 패키지 전환 시 전사 검색 기준과 동기화 상태가 변경됨을 확인했습니다.
+              </label>
+              <div class="field">
+                <label for="sys-confirm-2">2단계: 확인을 위해 현재 활성 패키지 코드(<code>{{ active_pack }}</code>)를 직접 입력하세요.</label>
+                <input class="input" id="sys-confirm-2" style="max-width:340px" placeholder="{{ active_pack }}" autocomplete="off"{% if packs_error %} disabled{% endif %}>
+              </div>
+              <div class="field">
+                <label for="pack-reason">전환 사유 (감사 로그 기록)</label>
+                <input class="input" id="pack-reason" name="reason" maxlength="200" placeholder="예: 신규 사업부 지식 패키지 반영"{% if packs_error %} disabled{% endif %}>
+              </div>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn btn-danger-solid" id="sys-unlock-submit" disabled data-open-pack-modal>3단계: 잠금 해제 후 패키지 전환</button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <aside class="stack">
+          <!-- 부서 활성 상태 관리 -->
+          <section class="panel" style="overflow:hidden">
+            <div class="panel-header">
+              <div class="row" style="gap:8px">
+                <h2 class="panel-title">부서 활성 상태 관리</h2>
+                <span class="badge-soon">API 미연동</span>
+              </div>
+            </div>
+            {% if departments %}
+              {% for code, name in departments.items() %}
+              <div class="guest-result-row" style="min-height:48px;padding:8px 14px;cursor:default">
+                <div>
+                  <strong style="font-size:13px">{{ name }}</strong>
+                  <span class="small"> · {{ code }}</span>
+                </div>
+                <div class="row" style="gap:6px">
+                  <span class="status-dot is-success">활성</span>
+                  <button type="button" class="btn btn-sm btn-secondary" disabled title="부서 비활성화 API 미연동">변경</button>
+                </div>
+              </div>
+              {% endfor %}
+            {% else %}
+              <div style="padding:20px;text-align:center" class="small">표시할 부서 목록이 없습니다.</div>
+            {% endif %}
+          </section>
+
+          <!-- 보안 · 감사 · 호출 한도 정책 -->
+          <section class="panel panel-padded stack" style="gap:10px">
+            <strong style="font-size:14px">보안 · 감사 · 호출 한도 정책</strong>
+            <div class="kv-box">
+              <div class="kv-row"><span>세션 만료 · 차단 반영</span><strong>8시간 · 즉시 차단</strong></div>
+              <div class="kv-row"><span>사유·신고 개인정보 검사</span><strong>자동 거부 (400)</strong></div>
+              <div class="kv-row"><span>업로드 파일 크기 상한</span><strong>전사 정책 연동</strong></div>
+              <div class="kv-row"><span>관리자 작업 감사 로그</span><strong>전수 자동 기록</strong></div>
+            </div>
+          </section>
+        </aside>
+      </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- Modal 05 · 활성 지식 패키지 전환 최종 확인 -->
+<div class="modal-backdrop" id="pack-confirm-modal" hidden>
+  <div class="modal-dialog" style="max-width:486px" role="dialog" aria-modal="true" aria-labelledby="pack-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 3.9-8.5 14.1A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="pack-modal-title">활성 지식 패키지 전환 최종 확인</h2>
+          <p class="modal-sub">고위험 작업 · 감사 로그에 실행자·사유·시각이 영구 기록됩니다</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="pack-confirm-modal" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="callout is-danger" id="pack-modal-summary">
+        전사 검색·AI 답변 코퍼스가 즉시 전환됩니다.
+      </div>
+      <div class="field">
+        <label for="pack-modal-pw">관리자 비밀번호 재인증 <span class="badge-soon">미연동</span></label>
+        <input class="input" id="pack-modal-pw" type="password" placeholder="관리자 비밀번호 재인증 API 미연동" disabled title="관리자 비밀번호 재인증 API 미연동">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" data-close-modal="pack-confirm-modal">취소</button>
+      <button type="button" class="btn btn-danger-solid" id="pack-modal-exec">패키지 전환 실행</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+{% endblock %}
