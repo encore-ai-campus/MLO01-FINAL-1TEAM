@@ -20,6 +20,8 @@ RAG(Retrieval-Augmented Generation, 검색 증강 생성) 기술을 활용하여
 
 ## CI/CD 운영 문서
 
+[팀 배포 가이드](doc/README.md)에서 변경 파일별 검사, 서버별 적용 방법, DB 승인 단계와 배포 완료 기준을 확인합니다.
+
 [7대 서버 CI/CD 아키텍처와 운영 문서](docs/cicd/README.md)에서 서버별 배포, 승인, 장애 복구와 검증 이력을 확인합니다.
 
 ## GitHub 저장소 운영
