@@ -5,6 +5,7 @@ kiwipiepy==0.24.1
 kiwipiepy_model==0.24.0
 pydantic==2.13.5
 asyncpg==0.32.0
+bcrypt==5.1.0
 openai==3.51.0
 pytest==9.2.0
 PyYAML==6.0.3

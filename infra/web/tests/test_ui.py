@@ -13,7 +13,7 @@ from ui.main import create_app
 ORIGIN = "https://testserver"
 HX = {"Origin": ORIGIN, "HX-Request": "true"}
 CONTEXT = {"departments": {"HR": "인사팀"}, "account_dept": None}
-WRITABLE_ACCOUNTS = {"account_management_available": True, "account_writes_enabled": True}
+WRITABLE_ACCOUNTS = {"password_setup_available": True, "account_management_available": True, "account_writes_enabled": True}
 
 
 def error(request, status, code, message, **extra):
@@ -223,7 +223,7 @@ class UiTests(unittest.TestCase):
             if path == "/api/v1/auth/me":
                 if not role:
                     return error(request, 401, "UNAUTHENTICATED", "No session")
-                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>", **WRITABLE_ACCOUNTS})
+                return httpx.Response(200, json={"role": role, "name": "Fixture <operator>", "can_approve_applications": role == "admin", **WRITABLE_ACCOUNTS})
             self.assertEqual(path, "/api/v1/auth/applications")
             self.assertEqual(role, "admin")
             return httpx.Response(200, json={"applications": [
@@ -249,7 +249,50 @@ class UiTests(unittest.TestCase):
                     if role == "admin":
                         self.assertIn("Pending &lt;user&gt;", result.text)
 
-    def test_account_forms_use_verified_session_and_confine_initial_password(self):
+    def test_setup_origin_privacy_and_response_filter(self):
+        token = "T" * 43
+        calls = []
+
+        def handle(request):
+            self.assertNotIn("cookie", request.headers)
+            self.assertNotIn("authorization", request.headers)
+            self.assertNotIn(token, str(request.url))
+            self.assertEqual(request.headers["Origin"], ORIGIN)
+            self.assertEqual(json.loads(request.content)["token"], token)
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"status": "completed", "token": token,
+                                             "password": "never-reflect", "login_id": "private"})
+
+        path = "/password-setup/complete"
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=fixture", "Authorization": "Bearer fixture"}
+        data = {"token": token, "password": "never-reflect", "confirmation": "never-reflect"}
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            page = client.get("/password-setup")
+            self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
+            self.assertEqual(client.post(path, json=data).status_code, 403)
+            self.assertEqual(client.post(path, json=data, headers={"Origin": "https://wrong.test"}).status_code, 403)
+            self.assertEqual(client.post(path, data=data, headers=headers).status_code, 400)
+            self.assertEqual(client.post(path, json={"token": "x" * 4097}, headers=headers).status_code, 413)
+            result = client.post(path, json=data, headers=headers)
+            self.assertEqual(result.json(), {"status": "completed"})
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            self.assertNotIn("Set-Cookie", result.headers)
+        self.assertEqual(calls, ["/api/v1/auth/applications/password-setup/complete"])
+
+    def test_legacy_app_cannot_issue_credentials_through_new_web(self):
+        def handle(request):
+            self.assertEqual(request.url.path, "/api/v1/auth/me")
+            return httpx.Response(200, json={"role": "dept_manager", "account_management_available": True,
+                                             "account_writes_enabled": True})
+
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true"}), self.open_ui(handle) as client:
+            r = client.post("/account-registration/team", data={"identifier": "new", "name": "Test"},
+                            headers={"Origin": ORIGIN})
+            self.assertEqual(r.status_code, 409)
+            self.assertEqual(client.get("/account-registration/password-setup").status_code, 409)
+
+    def test_account_forms_use_verified_session_without_an_initial_password(self):
         team = "/account-registration/team"
         approval = "/account-registration/admin/00000000-0000-0000-0000-000000000021/approve"
         secret = "fixture-initial-only"
@@ -258,7 +301,7 @@ class UiTests(unittest.TestCase):
         def handle(request):
             role = request.headers.get("Cookie", "").partition("=")[2]
             if request.url.path == "/api/v1/auth/me":
-                return httpx.Response(200, json={"role": role, **WRITABLE_ACCOUNTS}) if role else error(
+                return httpx.Response(200, json={"role": role, "can_approve_applications": role == "admin", **WRITABLE_ACCOUNTS}) if role else error(
                     request, 401, "UNAUTHENTICATED", "No session",
                 )
             self.assertEqual(request.headers["Origin"], ORIGIN)
@@ -267,9 +310,9 @@ class UiTests(unittest.TestCase):
             calls.append((role, data, request.headers["X-Forwarded-For"]))
             if request.url.path.endswith("/approve"):
                 self.assertEqual(role, "admin")
-                return httpx.Response(200, json={"status": "active"})
+                return httpx.Response(200, json={"status": "password_setup_pending"})
             self.assertEqual(role, "dept_manager")
-            return httpx.Response(201, json={"login_id": data["identifier"], "initial_password": secret})
+            return httpx.Response(201, json={"login_id": data["identifier"], "status": "pending"})
 
         signup = {"identifier": "fixture", "name": "Fixture"}
         grant = {"dept_code": "HR", "role": "employee"}
@@ -283,7 +326,8 @@ class UiTests(unittest.TestCase):
             self.assertEqual(client.post(approval, data=grant, headers=headers("dept_manager")).status_code, 403)
             result = client.post(team, data=signup, headers={**headers("dept_manager"), **forged})
             self.assertEqual(result.status_code, 201)
-            self.assertIn(secret, result.text)
+            self.assertNotIn(secret, result.text)
+            self.assertIn("승인 대기", result.text)
             self.assertEqual(result.headers["Cache-Control"], "private, no-store")
             self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
             self.assertIn("default-src 'none'", result.headers["Content-Security-Policy"])
@@ -295,7 +339,7 @@ class UiTests(unittest.TestCase):
             approved = client.post(approval, data=grant, follow_redirects=False, headers={
                 **headers("admin"), "X-Forwarded-For": "198.51.100.60", "Forwarded": forged["Forwarded"],
             })
-            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/admin"))
+            self.assertEqual((approved.status_code, approved.headers["Location"]), (303, "/account-registration/password-setup"))
             self.assertNotIn(secret, approved.text)
         self.assertEqual(calls, [("dept_manager", signup, "198.51.100.44"), ("admin", grant, "198.51.100.60")])
 
@@ -317,7 +361,7 @@ class UiTests(unittest.TestCase):
                 return httpx.Response(200, json={**CONTEXT, "authenticated": True})
             if path == "/api/v1/auth/me":
                 return httpx.Response(200, json={"role": role, "name": "Fixture",
-                                                 "account_management_available": available,
+                                                 "can_approve_applications": role == "admin", "account_management_available": available,
                                                  "account_writes_enabled": False})
             self.assertTrue(available)
             self.assertEqual((request.method, path, role), ("GET", "/api/v1/auth/applications", "admin"))

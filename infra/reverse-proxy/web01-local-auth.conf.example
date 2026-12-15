@@ -18,7 +18,14 @@ location = /login {
     include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
 }
 
-location ~ ^/account-registration/(team|admin(/[0-9a-f-]+/approve)?)$ {
+location ~ ^/account-registration/(team|admin(/[0-9a-f-]+/approve)?|password-setup(/[0-9a-f-]+/(issue|reissue))?)$ {
     include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}
+
+# Send only these page and form paths to WEB. No public APP token or issue route.
+location ~ ^/password-setup(/(verify|complete))?$ {
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    client_max_body_size 4k;
     access_log off;
 }

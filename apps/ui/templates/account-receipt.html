@@ -1,20 +1,12 @@
-<!doctype html>
-<html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>팀원 등록 신청 완료 · 업무톡</title>
-</head>
-<body>
-  <main>
-    <h1>팀원 등록 신청이 완료되었습니다</h1>
-    <p>전사 관리자 승인이 완료되면 아래 계정으로 로그인할 수 있습니다. 초기 비밀번호는 이 응답에서만 표시됩니다.</p>
-    <dl>
-      <dt>처리 상태</dt><dd>전사 관리자 승인 대기</dd>
-      <dt>사내 계정 아이디</dt><dd><code id="login-id">{{ login_id }}</code></dd>
-      <dt>초기 비밀번호</dt><dd><code id="initial-password">{{ initial_password }}</code></dd>
-    </dl>
-    <p><a href="/account-registration/team">팀원 등록 화면으로 돌아가기</a></p>
-  </main>
-</body>
-</html>
+{% extends "layout.html" %}
+{% block head %}<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/password-setup.css').path }}">{% endblock %}
+{% block body %}
+<main class="setup-page">
+  <section class="panel panel-padded stack">
+    <h1>계정 등록 완료</h1>
+    <p>관리자 승인 대기 중입니다. 승인 후 설정 링크를 발급할 수 있습니다.</p>
+    <p>아이디 <strong>{{ login_id }}</strong></p>
+    <a class="source-link" href="/account-registration/team">등록 화면으로 돌아가기</a>
+  </section>
+</main>
+{% endblock %}
