@@ -108,17 +108,30 @@ class MigrationCheckTests(TestCase):
             self.assertFalse(output.exists())
 
     def test_post_upload_guard_selects_the_cd_gate_for_the_workflow(self):
-        for args, cd_job in (([], publisher.REVALIDATION_JOB), (["--migration-push"], publisher.MIGRATION_CD_JOB)):
+        for args, target in (([], "publish_teamdev_v22.require_migration_checks"),
+                             (["--migration-push"], "db01.require_checks")):
             with (
-                self.subTest(cd_job=cd_job),
+                self.subTest(target=target),
                 patch.dict("os.environ", {"GITHUB_SHA": self.sha}),
                 patch("sys.argv", ["publish", "check-publication", *args]),
-                patch.object(publisher, "require_migration_checks",
-                             side_effect=InvalidRelease("latest attempt failed")) as check,
+                patch("infra.release." + target, side_effect=InvalidRelease("latest attempt failed")) as check,
             ):
                 with self.assertRaisesRegex(InvalidRelease, "latest attempt failed"):
                     publisher.main()
-                check.assert_called_once_with(self.sha, cd_job=cd_job)
+                check.assert_called_once_with(self.sha)
+
+    def test_timeout_retries_only_the_failed_read(self):
+        replies = self.successful_attempts()
+        self.api.side_effect = [replies[0], TimeoutExpired("gh", 30), *replies[1:]]
+        publisher.require_migration_checks(self.sha)
+        self.assertEqual(self.api.call_count, 8)
+        self.assertEqual(self.api.call_args_list[1], self.api.call_args_list[2])
+
+    def test_second_timeout_is_terminal(self):
+        self.api.side_effect = TimeoutExpired("gh", 30)
+        with self.assertRaisesRegex(InvalidRelease, "timed out querying"):
+            publisher.require_migration_checks(self.sha)
+        self.assertEqual(self.api.call_count, 2)
 
     def test_checks_reject_late_api_success_at_deadline_or_919_seconds(self):
         for arrival in (899, 900, 919):
