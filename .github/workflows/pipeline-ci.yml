@@ -47,7 +47,8 @@ jobs:
           export PIPE_AUTH_PUBLIC_ORIGIN=https://web-ci.example.invalid
           export PIPE_AUTH_CA_HOST_FILE="$RUNNER_TEMP/pipe-root-ca.crt"
           touch "$PIPE_RUNTIME_ENV" "$PIPE_TOKENIZER_FILE" "$PIPE_AUTH_CA_HOST_FILE"
-          docker build -f infra/pipeline/Dockerfile -t "$PIPE_IMAGE" .
+          features=$(python3 -I apps/rag_shared/image_db.py PIPE)
+          docker build --build-arg "DB_FEATURES=$features" -f infra/pipeline/Dockerfile -t "$PIPE_IMAGE" .
           docker compose -f infra/pipeline/compose.yml --profile worker config --quiet
           docker run --rm --network none "$PIPE_IMAGE" python -c 'from importlib.util import find_spec; from rag_pipeline.main import app; from rag_pipeline.worker import Worker; assert find_spec("rag_api") is None; print(app.title, Worker.__name__)'
 
