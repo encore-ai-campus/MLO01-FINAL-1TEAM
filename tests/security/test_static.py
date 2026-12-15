@@ -30,30 +30,55 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
+    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
+    "ADMIN_DENIED_SQL": "{current}",
+    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
+    "LINEAGE_SQL": None,
+    # ADMIN 전용 팩 목록: 팩 이름만 읽음
+    "AVAILABLE_PACKS_SQL": None,
 }
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, exempted = 0, set()
+    checked, lineage, exempted, violations = 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
     for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
+        fparts = {id(p) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for p in n.values}  # f-string 조각은 f-string 으로 한 번만 셈
         for node in ast.walk(tree):
             if isinstance(node, ast.JoinedStr):  # f-string SQL 은 조각 자리를 감출 수 있어 막음
                 text = "".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
-                assert not READS_DOCS.search(text), f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음"
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and READS_DOCS.search(node.value):
+                if READS_DOCS.search(text):
+                    violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts:
+                # 문서 조인이 `{lineage}` 자리로 들어가 READS_DOCS 에 안 잡힘: 그 SQL 의 열람 판정 열 · 현행 판 조건을 여기서 지킴
+                if "{lineage}" in node.value:
+                    lineage += 1
+                    if not ("{visible}" in node.value and "{current}" in node.value):
+                        violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
+                if not READS_DOCS.search(node.value):
+                    continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
-                    assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
-                        "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
-                    exempted.add(var)
+                    if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
+                        violations.append(f"{name}:{node.lineno} {var}")
+                    if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
+                        violations.append(f"{name}:{node.lineno} {var} 본문을 읽음 — 본문을 읽지 않는 예외(설계 §3 K3)")
+                    exempted.setdefault(var, []).append(f"{name}:{node.lineno}")
                     continue
-                assert "{where}" in node.value, f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음"
-                checked += 1
+                if "{where}" in node.value:
+                    checked += 1
+                else:
+                    violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    if not lineage:  # 자리 이름이 바뀌면 위 `{lineage}` 검사가 아무것도 보지 않고 통과하므로 적어도 한 곳
+        violations.append("{lineage} 를 쓰는 SQL 이 없음 — LINEAGE_SQL 조각을 쓰는 질의의 열람 · 현행 판 자리를 검사하지 못함")
+    # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
+    violations += [f"{var} 예외가 {len(at)}곳에 적용됨(한 곳이어야 함): {', '.join(at)}"
+                   for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
+    assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
-    assert exempted == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+    assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
 
 
 def imported(tree) -> list[tuple[int, str]]:

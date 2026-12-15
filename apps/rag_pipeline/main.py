@@ -1,6 +1,7 @@
 """파이프라인 앱 시작점(`uvicorn rag_pipeline.main:app`). 지금은 통합 적재 API 만.
 
 시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 활성 팩, 부서 표(입력 검사), DB 풀(기존 문서 조회 · 적재 큐), 원천 버킷 클라이언트, 접수 기록.
+로그인 판정은 인증 모듈(보안 담당)이 공용 인증 의존성에 연결합니다. 제공자가 없으면 늘 비로그인이라 401.
 접수 서비스는 APP01에서 LOCAL 세션을 검증합니다. APP 연결 없이 실행한 개발 인스턴스는 익명 요청만 처리합니다.
 실행 단위(서버와 같은 이미지의 다른 명령 / 별도 이미지)와 웹 앞단 경로는 인프라가 정합니다(인프라 요청서 2절 3번).
 """
@@ -9,13 +10,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
 import boto3
+from botocore.config import Config as S3Config
 from fastapi import FastAPI
 
 from rag_pipeline import ingestion
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_shared import logs
-from rag_shared.auth_context import get_auth_context
+from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
@@ -43,7 +45,10 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.active_pack = cfg, pack
         app.state.departments = {r["dept_code"]: r["is_active"] for r in rows}
         app.state.lookup_doc = ingestion.pg_lookup(pool)
-        app.state.s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
+        app.state.s3 = boto3.client(
+            "s3", endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(connect_timeout=5, read_timeout=15),
+        )
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
         versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
         if versioning != "Enabled":
@@ -65,17 +70,20 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app() -> FastAPI:
+def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
-    app.dependency_overrides[get_auth_context] = pipeline_auth_context
     app.include_router(ingestion.router)
     install_error_handlers(app, ingestion.trace_id)
+    install_auth_resolver(app, auth_resolver or pipeline_auth_context)
     generate = app.openapi
 
     def openapi() -> dict:  # 조회 · SSE 는 경로 인자뿐이라 나올 수 없는 422 를 FastAPI 가 기본으로 적음 → 뺌
         schema = generate()
         for path in ingestion.JOB_PATHS:
             schema["paths"][path]["get"]["responses"].pop("422", None)
+        # FastAPI adds the OpenAPI 3.2 itemSchema for EventSourceResponse under 3.1 too.
+        stream = schema["paths"][ingestion.JOB_EVENTS_PATH]["get"]["responses"]["200"]["content"]["text/event-stream"]
+        stream.pop("itemSchema", None)
         models = schema["components"]["schemas"]
         models.pop("HTTPValidationError", None)
         models.pop("ValidationError", None)

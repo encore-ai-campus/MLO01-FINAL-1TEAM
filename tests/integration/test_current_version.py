@@ -81,12 +81,12 @@ def test_ended_current_version_drops_out_of_every_engine_path(with_pool):
 
     async def run(pool):
         base = await snapshot(pool, on)
-        assert base["rep"] == ["T-ALL"] and base["hidden"] == ["T-FIN"] and base["hints"] == ["T-FIN"] and base["visible"] == ["T-ALL", "T-HR"]
+        assert base["rep"] == ["T-ALL"] and base["hidden"] == {"T-FIN": "B"} and base["hints"] == ["T-FIN"] and base["visible"] == ["T-ALL", "T-HR"]
         assert ("T-PUB", "T-ALL", True) in base["steps"] and ("T-ALL", "T-FIN", True) not in base["steps"]  # T-FIN 은 hr 가 볼 수 없어 그래프에서 빠짐
         async with pool.acquire() as conn, ends(conn, "T-ALL", end), ends(conn, "T-FIN", end):
             assert await snapshot(pool, on) == base  # 종료일 당일은 그대로
             gone = await snapshot(pool, after)
-        assert gone["rep"] == [] and gone["hidden"] == [] and gone["hints"] == [] and gone["visible"] == ["T-HR"]
+        assert gone["rep"] == [] and gone["hidden"] == {} and gone["hints"] == [] and gone["visible"] == ["T-HR"]
         assert ("T-PUB", "T-ALL", False) in gone["steps"] and not [s for s in gone["steps"] if s[0] == "T-ALL"]  # 종료된 대상은 폐기로 보임, 출처는 빠짐
         assert gone["n"] == base["n"] - len(CURRENT_CHUNKS["T-ALL"]) - len(CURRENT_CHUNKS["T-FIN"])  # 통계 N 에서도 빠짐
         assert await snapshot(pool, on) == base  # 되돌리면 그대로
