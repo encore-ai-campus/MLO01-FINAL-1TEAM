@@ -34,6 +34,7 @@ BEGIN
     THEN RAISE EXCEPTION 'Unexpected direct or inherited account privileges'; END IF;
 
     FOREACH signature IN ARRAY ARRAY['register(uuid,text,text,text)', 'setup_list(uuid)',
+        'approve(uuid,uuid,text,text,text)', 'review_application(uuid,uuid,text,text,text)',
         'setup_issue(uuid,uuid,bytea,boolean)', 'setup_token(bytea,text)', 'setup_limit(inet)']
     LOOP
         fn := to_regprocedure('upmutok_accounts.' || signature);

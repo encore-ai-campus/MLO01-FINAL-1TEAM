@@ -275,7 +275,25 @@ BEGIN
 END;
 $identity$;
 """
+    # Only a reviewed preparation that explicitly creates a new auth namespace
+    # can opt in. The outer role issues and revokes the grant as a pair.
+    local_auth = prepare.splitlines()[:1] == [b"-- db-release: new-local-auth-schema"]
     preparation = ""
+    grant = revoke = ""
+    if local_auth:
+        grant = """
+DO $auth_grant$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='upmutok_auth'
+                   AND nspowner='postgres'::regrole
+                   AND NOT has_schema_privilege('rag_db_migrator',oid,'CREATE')) THEN
+        RAISE EXCEPTION 'Expected a new authentication schema without CREATE';
+    END IF;
+    GRANT CREATE ON SCHEMA upmutok_auth TO rag_db_migrator;
+END;
+$auth_grant$;
+"""
+        revoke = "REVOKE CREATE ON SCHEMA upmutok_auth FROM rag_db_migrator;"
     if prepare:
         payload = sql_literal(base64.b64encode(prepare).decode("ascii"))
         preparation = f"DO $prepare$ BEGIN EXECUTE convert_from(decode({payload}, 'base64'), 'UTF8'); END; $prepare$;"
@@ -326,9 +344,14 @@ BEGIN
         FROM db_release.migration_history) IS DISTINCT FROM {expected_history} THEN
         RAISE EXCEPTION 'Migration history changed concurrently';
     END IF;
+    IF EXISTS (SELECT FROM pg_namespace WHERE nspname='upmutok_auth'
+               AND ({local_auth} OR has_schema_privilege('rag_db_migrator',oid,'CREATE'))) THEN
+        RAISE EXCEPTION 'Unexpected existing authentication schema or CREATE privilege';
+    END IF;
 END;
 $history$;
 {preparation}
+{grant}
 CREATE FUNCTION pg_temp.run_migrations(payloads text[]) RETURNS bigint[]
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $migration$
 DECLARE
@@ -355,20 +378,12 @@ WITH timing AS MATERIALIZED (
 INSERT INTO db_release.migration_history(version, filename, checksum, commit_sha, duration_ms)
 SELECT version, filename, checksum, commit_sha, elapsed[ordinal::integer] FROM release CROSS JOIN timing;
 DROP FUNCTION pg_temp.run_migrations(text[]);
--- Only the outer administrator can revoke the temporary grant made by preparation.
+{revoke}
 DO $auth_cleanup$
 BEGIN
     IF EXISTS (SELECT FROM pg_namespace WHERE nspname='upmutok_auth'
                AND has_schema_privilege('rag_db_migrator',oid,'CREATE')) THEN
-        IF NOT {bool(prepare)} OR NOT EXISTS (
-            SELECT FROM pg_namespace WHERE nspname='upmutok_auth' AND nspowner='postgres'::regrole
-        ) THEN
-            RAISE EXCEPTION 'Unexpected CREATE on authentication schema';
-        END IF;
-        REVOKE CREATE ON SCHEMA upmutok_auth FROM rag_db_migrator;
-        IF has_schema_privilege('rag_db_migrator','upmutok_auth','CREATE') THEN
-            RAISE EXCEPTION 'Authentication schema CREATE privilege was not removed';
-        END IF;
+        RAISE EXCEPTION 'Unexpected remaining CREATE on authentication schema';
     END IF;
 END;
 $auth_cleanup$;

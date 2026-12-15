@@ -1,3 +1,4 @@
+-- db-release: new-local-auth-schema
 -- Unnumbered review candidate. Run only as the privileged preparation inside batch_sql.
 DO $guard$
 BEGIN
@@ -38,7 +39,7 @@ GRANT CONNECT ON DATABASE rag_v21_teamdev TO rag_auth;
 GRANT USAGE ON SCHEMA public TO rag_auth;
 CREATE SCHEMA upmutok_auth AUTHORIZATION postgres;
 REVOKE ALL ON SCHEMA upmutok_auth FROM PUBLIC;
-GRANT CREATE ON SCHEMA upmutok_auth TO rag_db_migrator;
+-- The outer runner grants CREATE after preparation and revokes it before commit.
 GRANT USAGE ON SCHEMA upmutok_auth TO rag_db_migrator;
 GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address)
   ON public.auth_audit_log TO rag_db_migrator;

@@ -30,18 +30,38 @@ def main(container, db):
                         f"SELECT pg_temp.fingerprint({runner.sql_literal(layout)}::jsonb); ROLLBACK;")
     plan = {"local-ci-only": ("local-auth.sql", hashlib.sha256(body).hexdigest(), body)}
 
-    def trial(preparation, checks=""):
+    def rollback_sql(preparation, before=move):
         sql = runner.batch_sql(plan, history, layout, fingerprint, "a" * 40, prepare=preparation)
         if not sql.rstrip().endswith("COMMIT;") or sql.count("COMMIT;") != 1:
             raise AssertionError("Unexpected transaction boundary")
-        sql = sql.rstrip().removesuffix("COMMIT;").replace("BEGIN;", "BEGIN; " + move, 1)
-        return query(sql + checks + "\nROLLBACK;")
+        return sql.rstrip().removesuffix("COMMIT;").replace("BEGIN;", "BEGIN; " + before, 1)
+
+    def trial(preparation, checks=""):
+        return query(rollback_sql(preparation) + checks + "\nROLLBACK;")
 
     if query(sentinel) != "isolated-identity":
         raise AssertionError("Missing isolated fixture")
+    unrelated = b"SELECT 1;"
+    for preparation in (b"", unrelated):
+        sql = rollback_sql(preparation)
+        if any(op + " CREATE ON SCHEMA upmutok_auth" in sql for op in ("GRANT", "REVOKE")):
+            raise AssertionError("Non-auth migration would modify authentication grants")
+        for grantee in ("rag_db_migrator", "PUBLIC"):
+            # Model a privilege that predates even an unrelated preparation.
+            prior = move + " CREATE SCHEMA upmutok_auth AUTHORIZATION postgres; "
+            prior += f"GRANT CREATE ON SCHEMA upmutok_auth TO {grantee};"
+            try:
+                query(rollback_sql(preparation, prior) + "\nROLLBACK;")
+            except subprocess.CalledProcessError as exc:
+                if "Unexpected existing authentication schema or CREATE privilege" not in exc.stderr.decode():
+                    raise RuntimeError(exc.stderr.decode()) from exc
+            else:
+                raise AssertionError("Existing authentication CREATE was not rejected")
+
     for extra, reason in [
         (b"CREATE SCHEMA upmutok_auth;\n" + prepare, "Unexpected database or authentication contract"),
-        (prepare + b"GRANT CREATE ON SCHEMA upmutok_auth TO PUBLIC;", "CREATE privilege was not removed"),
+        (prepare + b"GRANT CREATE ON SCHEMA upmutok_auth TO PUBLIC;", "without CREATE"),
+        (prepare + b"GRANT CREATE ON SCHEMA upmutok_auth TO rag_db_migrator;", "without CREATE"),
     ]:
         try:
             trial(extra)
@@ -84,7 +104,7 @@ def main(container, db):
             or query("SELECT has_database_privilege('rag_auth',current_database(),'CONNECT')") != "f"
             or query("SELECT to_regclass('upmutok_auth.session') IS NULL") != "t"):
         raise AssertionError("LOCAL rehearsal changed the original fixture")
-    print("PASS: LOCAL temporary CREATE, session revocation, role separation and rollback")
+    print("PASS: LOCAL existing CREATE blocked, temporary grant isolated, session revocation, roles and rollback")
 
 
 if __name__ == "__main__":
