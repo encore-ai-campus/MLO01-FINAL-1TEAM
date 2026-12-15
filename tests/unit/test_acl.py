@@ -42,11 +42,16 @@ def test_active_packs():
 
 def test_acl_predicate_shape():
     p = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"], TODAY)
-    assert p.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
+    assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[])"
+                      " AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]")
     assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+    with_bm = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"], TODAY)
+    assert with_bm.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
+    assert with_bm.args == (TODAY, ["base", "it_service", "benchmark"], ["PUBLIC", "ALL_EMP", "HR"])
     admin = acl_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"], TODAY, d="x", v="y")
     # ADMIN: A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만(14차 회신 2절 1번)
     assert admin.text == (CUR.replace("d.", "x.").replace("v.", "y.") + " AND x.knowledge_pack = ANY($?::text[])"
+                          " AND x.doc_type <> 'benchmark_reference'"
                           " AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])")
     assert admin.args == (TODAY, ["base"], [])  # 부서 없는 ADMIN 은 A급을 못 봄
 
@@ -70,10 +75,14 @@ def test_render_keeps_other_braces():
 
 def test_visible_predicate_has_no_current_condition():
     p = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"])
-    assert p.text == "d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
+    assert p.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                      " AND d.allowed_depts && $?::text[]")
     assert p.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+    with_bm = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"])
+    assert with_bm.text == "d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
     admin = visible_predicate(ctx(status="ACTIVE", role="ADMIN", dept="COMMON", extra=["HR"]), ["base"])
-    assert admin.text == "d.knowledge_pack = ANY($?::text[]) AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])"
+    assert admin.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                          " AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])")
     assert admin.args == (["base"], ["COMMON", "HR"])
 
 
@@ -85,7 +94,8 @@ def test_hidden_predicate_only_for_active_non_admin(c):
 
 def test_hidden_predicate_shape():
     p = hidden_predicate(ctx(status="ACTIVE", dept="HR", extra=["FIN"]), ["base", "it_service"], TODAY)
-    assert p.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND NOT (d.allowed_depts && $?::text[])"
+    assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[])"
+                      " AND d.doc_type <> 'benchmark_reference' AND NOT (d.allowed_depts && $?::text[])")
     assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR", "FIN"])
 
 
@@ -96,9 +106,12 @@ def test_hidden_predicate_shape():
 def test_denied_predicate_covers_every_non_admin_requester(c, depts):
     """원문 보기의 거부 판정은 존재 공개 안내와 달리 비로그인·승인 전·system 도 "볼 수 없는 문서"를 가림. 안내 대상(ACTIVE)만 hidden 이 같은 조각."""
     p = denied_predicate(c, ["base", "it_service"], TODAY)
-    assert p.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND NOT (d.allowed_depts && $?::text[])"
+    assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[])"
+                      " AND d.doc_type <> 'benchmark_reference' AND NOT (d.allowed_depts && $?::text[])")
     assert p.args == (TODAY, ["base", "it_service"], depts)
     assert (hidden_predicate(c, ["base", "it_service"], TODAY) == p) is (c.principal_type == "user" and c.status == "ACTIVE")
+    with_bm = denied_predicate(c, ["base", "it_service", "benchmark"], TODAY)
+    assert with_bm.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND NOT (d.allowed_depts && $?::text[])"
 
 
 def test_denied_predicate_is_none_for_admin_and_honors_aliases():
