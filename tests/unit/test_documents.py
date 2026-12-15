@@ -571,6 +571,10 @@ def lifespan_events(monkeypatch, drain):
         def __init__(self, kw):
             self.kwargs = kw
 
+        async def fetchval(self, sql):
+            assert sql == "SELECT to_regclass('api_rate.policy')"
+            return None  # 기본 비활성 배치의 DB에는 D1 마이그레이션이 없음
+
         @asynccontextmanager
         async def acquire(self):
             yield None

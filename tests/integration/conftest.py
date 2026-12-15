@@ -15,8 +15,10 @@ from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
+import openapi_check
 import pytest
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
+from integration_accounts import ACCOUNTS
 from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
@@ -24,26 +26,6 @@ from rag_api.shared.config import Config
 from rag_shared.embedding import embed_text
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
-
-# 시험 계정: 저장소 init.sql 은 시연 계정 시드를 뺐으므로(로그인 정보 노출 방지) 시험이 직접 넣음. 비밀번호 없음.
-# 로그인 ID 는 옛 이메일 모양 그대로 둠(v2.2 부터 로그인은 login_id 필수 · email 선택). 메인기획 배포본 시드(다른 ID)와 따로 들어감
-# (로그인 ID, 이름, 희망 부서, 부서, 겸직 부서, 역할, 상태)
-USERS = [
-    ("admin@company.com", "김관리", "COMMON", "COMMON", [], "admin", "active"),
-    ("hr@company.com", "이인사", "HR", "HR", [], "dept_manager", "active"),
-    ("fin@company.com", "박재무", "FIN", "FIN", [], "dept_manager", "active"),
-    ("lgl@company.com", "최법무", "LGL", "LGL", [], "employee", "active"),
-    ("ops.newhire@company.com", "정신입", "OPS", "OPS", [], "new_hire", "active"),
-    ("cx@company.com", "강고객", "CX", "CX", [], "employee", "active"),
-    ("pln@company.com", "조기획", "PLN", "PLN", ["SLS"], "employee", "active"),
-    ("eng@company.com", "윤개발", "ENG", "ENG", [], "employee", "active"),
-    ("inf@company.com", "신보안", "INF", "INF", [], "dept_manager", "active"),
-    ("sls.newhire@company.com", "한영업", "SLS", "SLS", [], "new_hire", "active"),
-    ("pending@company.com", "서대기", "HR", None, [], "new_hire", "pending"),
-    ("inactive@company.com", "오퇴사", "FIN", "FIN", [], "employee", "inactive"),
-    ("revision@company.com", "박보완", "ENG", None, [], "new_hire", "revision_requested"),
-    ("rejected@company.com", "최거절", "SLS", None, [], "employee", "rejected"),
-]
 
 
 async def _load(conn) -> None:
@@ -117,7 +99,7 @@ def test_dsn():
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
-            " ON CONFLICT (login_id) DO NOTHING", USERS)
+            " ON CONFLICT (login_id) DO NOTHING", ACCOUNTS.values())
         for c in CONCEPTS:
             await conn.execute(
                 "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner,"
@@ -177,7 +159,11 @@ def api(test_dsn, monkeypatch):
             app = main.create_app()
             async with main.lifespan(app):
                 transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
+                async def conforms(res):  # 모든 응답이 그 경로의 OpenAPI 응답 문서와 맞는지(Swagger = 실제)
+                    await res.aread()
+                    openapi_check.check(app, res)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test", event_hooks={"response": [conforms]}) as client:
                     conn = await asyncpg.connect(test_dsn)
                     try:
                         return await fn(client, conn)
