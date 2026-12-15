@@ -43,6 +43,7 @@ def render(request, name, data=None, status_code=200):
         "public_docs": [],
         "guest_mode": False,
         "local_login_enabled": request.app.state.local_login_enabled,
+        "document_revision_enabled": request.app.state.document_revision_enabled,
         "extended_api_enabled": request.app.state.extended_api_enabled,
         "workflow_capabilities": None,
         "today_iso": date.today().isoformat(),
@@ -214,6 +215,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                   openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
@@ -485,6 +487,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         denied = ApiFailure(403, "FORBIDDEN", "현재 문서의 소관 부서와 열람 범위를 확인해 주세요.")
         if not caps["can_upload"] or "new_version" not in caps["allowed_modes"]:
             raise denied
+        if not app.state.document_revision_enabled:
+            raise ApiFailure(503, "REVISION_UNAVAILABLE", "문서 개정 연동이 준비되지 않았습니다.")
         detail = await call(request, "GET", f"/admin/v1/documents/{quote(doc_id, safe='')}", deadline=10)
         owner, level, acl = detail.get("dept_owner"), detail.get("security_level"), detail.get("allowed_depts")
         if (detail.get("doc_id") != doc_id or not isinstance(owner, str) or not DEPT_CODE_RE.fullmatch(owner)

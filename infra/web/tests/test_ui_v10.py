@@ -680,6 +680,33 @@ class UiV10ProductionTests(unittest.TestCase):
             303,
         )
 
+    def test_revision_requires_enabled_and_available_document_detail(self):
+        details = []
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", "dept_code": "HR"})
+            self.assertEqual(request.url.path, "/admin/v1/documents/IT-HR-001")
+            details.append(request.url.path)
+            return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "없음", "trace_id": "t"}})
+
+        def pipe(request):
+            self.fail("No PIPE call without verified document detail")
+
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
+        data = {"mode": "new_version", "doc_id": "IT-HR-001", "title": "개정", "body": "시험",
+                "dept_owner": "HR", "security_level": "B", "allowed_depts": "HR,FIN"}
+        for enabled, expected in (("", 503), ("true", 404)):
+            with self.subTest(enabled=enabled):
+                client = self.make_client(app, pipe, extra_env={"WEB_DOCUMENT_REVISION_ENABLED": enabled})
+                page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+                self.assertEqual(page.status_code, expected)
+                self.assertNotIn('id="doc-body"', page.text)
+                self.assertEqual(client.post("/ui/documents/upload", data=data, headers=headers).status_code, expected)
+                self.assertEqual(len(details), 2 if enabled else 0)
+
     def test_revision_keeps_authoritative_multi_department_acl(self):
         calls = []
         detail = {"doc_id": "IT-HR-001", "security_level": "B", "dept_owner": "HR",
@@ -702,7 +729,7 @@ class UiV10ProductionTests(unittest.TestCase):
             calls.append(request.read())
             return httpx.Response(202, json={"job_id": "00000000-0000-0000-0000-000000000111"})
 
-        client = self.make_client(app, pipe)
+        client = self.make_client(app, pipe, extra_env={"WEB_DOCUMENT_REVISION_ENABLED": "true"})
         headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
         form = {"title": "개정", "body": "합성", "dept_owner": "HR", "mode": "new_version",
                 "security_level": "B", "doc_id": "IT-HR-001", "allowed_depts": "HR,FIN"}
