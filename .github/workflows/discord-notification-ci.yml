@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/discord-*.yml'
       - '.github/tests/test_discord_*.py'
+      - '.github/scripts/discord_channels.py'
 
 permissions:
   contents: read
