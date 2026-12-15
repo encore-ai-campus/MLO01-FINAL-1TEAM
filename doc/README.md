@@ -1,6 +1,6 @@
 # 업무톡 팀 배포 가이드
 
-**2026년 12월 14일 한국시간 기준** · [개발 통합 브랜치 `dev` · f3ab444](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/f3ab444d8acce0549e8b96f6143ac9be2a21428e) · [기본 브랜치 `main` · c67ad03](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/c67ad03203b097f979e4f9a173d249abcec3faec)
+**GitHub 조회 2026-12-15 00:19 UTC** · [개발 통합 브랜치 `dev` · f3ab444](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/f3ab444d8acce0549e8b96f6143ac9be2a21428e) · [기본 브랜치 `main` · c67ad03](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/c67ad03203b097f979e4f9a173d249abcec3faec)
 
 코드를 병합하면 GitHub Actions가 변경 범위를 판정합니다. 서버에 반영됐는지 확인하려면 **해당 서버의 적용 기록과 사용자 기능 점검 결과**를 함께 확인하세요. 예를 들어 DB01의 배포 결과가 있어도 로그인 화면이나 문서 처리 워커까지 교체됐다는 뜻은 아닙니다.
 
@@ -11,8 +11,9 @@
 | DB 증분을 제출하거나 릴리스 승인·결과를 확인하기 | [DB01 마이그레이션과 승인](database.md) |
 | 서버를 다시 켠 뒤 상태를 대조하고 배포 결과를 인계하기 | [점검 순서와 인계 양식](handoff.md) |
 | 승인 환경의 사용자 흐름과 접근 제어를 시험하기 | [전체 서비스 통합 시험](integration-tests.md) |
+| 직접 실행한 격리 시험과 대역·제약 확인 | [격리 실행 결과 및 재현 방법](isolated-checks.md) |
 | 운영에 영향을 주지 않고 장애와 복구를 재현하기 | [장애 및 복구 시험](failure-recovery.md) |
-| 지연·처리량·자원·복구 시간을 비교하기 | [성능 검증 준비](performance.md) |
+| 지연·처리량·자원·복구 시간을 비교하기 | [성능 측정과 후속 계획](performance.md) |
 | 열린 PR의 선행 조건과 검토 우선순위를 확인하기 | [열린 PR 분류](pr-triage.md) |
 
 ## 서비스별로 어디까지 자동화돼 있나요?
@@ -49,6 +50,10 @@ flowchart TD
 
 서버 PC가 꺼져 있어도 GitHub 호스팅 러너의 검사와 격리 DB 리허설은 진행할 수 있습니다. 서버에 연결되지 않으면 배포 상태는 **현장 확인 대기**로 기록합니다. 실제 시스템의 전원, 타이머, 실행 버전은 이 문서 작성 시점에 원격으로 점검하지 않았습니다.
 
+## 이번 검증에서 확인한 범위
+
+기준 소스에서 기존 시험 2,339건이 통과했고 말뭉치가 필요한 2건은 건너뛰었습니다. PostgreSQL 통합 203건을 포함합니다. [격리 실행 기록](isolated-checks.md)에서 실제 연결한 구성과 대체한 서비스를 확인하세요. 실제 7대 서버 환경의 통합·장애 시험은 미검증입니다.
+
 ## 확인된 기록과 미반영 변경
 
 | 시점 | 확인한 내용 | 확인 범위 |
@@ -58,7 +63,8 @@ flowchart TD
 | 12월 10일 | [DB01 v2.3 서명 결과](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48505274820) | 팀 개발 DB의 `DEPLOYED` 관측. 호스트 저널 종결은 현장 확인 필요 |
 | 12월 12일부터 | [DB CI 개선 브랜치 격리 검증](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48943533525) | 당시 브랜치 간 시험 비교. 관련 변경은 [병합 커밋 `9185fb9`](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/9185fb9)로 `dev`에 들어갔습니다. |
 | 12월 14일 | [DB01 기본 v2.4 적용·서명 등록 확인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7685925528) | `20261208_00~03` 각 1회 성공, 릴리스 3 `DEPLOYED`. APP·PIPE·WEB 전환 증빙은 별도 |
-| 12월 14일 | [후속 가드 독립 실행 승인 작업](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `20261208_04`의 보호 브랜치 병합과 서명 매니페스트 확인. 조회 당시 실행 승인 대기, 적용·서명 영수증 미확인 |
+| 12월 14일 | [APP 이미지 발행·출처 증명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49208131822/job/151382260282) | `dc5673b` 이미지의 레지스트리 발행 확인. 서버 적용과 사용자 검증 별도 |
+| 릴리스 4 | [후속 가드 독립 실행 승인 작업](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `20261208_04`의 보호 브랜치 병합과 서명 매니페스트 확인. Environment 승인 후 1차 승인 문서 발행 실패, 2차 생략. [DB01 현장 적용·영수증 미확인](database.md) |
 
 12월 12일 개선 브랜치는 검증 방식을 변경한 별도 작업입니다. [12월 10일 전체 DB CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/48495695497)와 위 개선안의 전체 검증 실행을 비교하면 111초에서 85초로 줄었습니다. 서로 다른 러너에서 실행한 두 사례이며 현장 배포 시간과는 별개입니다.
 

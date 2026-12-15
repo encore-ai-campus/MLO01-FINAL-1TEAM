@@ -27,10 +27,11 @@
 
 [APP·RAG·WEB 분류기](../.github/scripts/classify_changes.py) · [DB 분류기](../infra/database/tests/classify_database_changes.py) · [`main`의 워크플로 목록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/tree/c67ad03203b097f979e4f9a173d249abcec3faec/.github/workflows)
 
-## 12월 14일 기준 CI/CD 확인
+## GitHub 실행 이력 대조
 
 - 보호 `dev`에는 워크플로 14개가 있습니다. `main`에는 DB01 매니페스트·실행 승인·결과 서명과 MON 수동 배포 정의가 있습니다. WEB 수동 발행 정의는 `dev`에 있으며 기본 브랜치에는 아직 없습니다.
 - [DB01 가드 보정 병합 SHA의 Database CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434157)와 [Database CD](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434192)가 성공했습니다. 동일 SHA의 성공 작업과 매니페스트를 확인한 뒤에도 별도 실행 승인, 실제 적용과 서명 영수증이 필요합니다. [DB 적용 이력](database.md).
+- `dc5673b`에서 [APP 발행·증명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49208131822/job/151382260282)이 성공했습니다. `f3ab444`의 [RAG 이미지 발행](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434248/job/151385445038)과 [WEB 발행](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434156/job/151385435545)은 `skipped`였습니다. [Pipeline CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209434183)는 검증 작업만 실행했습니다. WEB 수동 실행 이력은 조회 시점 0건입니다.
 - WEB·PIPE 자동 발행과 이미지 기능 계약은 열린 PR의 후보 경로입니다. 가드 증분의 적용·서명 영수증을 먼저 확보하고 팀이 정한 순서를 따릅니다. [GitHub PR #134 — ci: 보호된 dev의 WEB·PIPE 이미지 자동 발행과 증명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/134) · [GitHub PR #177 — infra(ci): v2.4 후속 증분 권한과 APP 설정 리허설](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/177).
 
 ## 성공 표시를 읽는 예시

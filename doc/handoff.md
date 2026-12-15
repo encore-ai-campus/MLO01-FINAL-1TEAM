@@ -10,6 +10,10 @@ GitHub에서 PR, 변경 범위, 격리 검증과 이미지 발행 기록은 확�
 
 [GitHub PR #108 — docs: 서버·네트워크·시스템 보안 인수인계 (MLO01FINAL-99~101)](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/108)의 게스트·네트워크·PKI와 타이머 관측은 당시 기록으로 사용합니다. 이후 타이머와 실제 배포는 승인된 위치에서 읽기 전용으로 다시 확인합니다. 관리 계정 접속 실패 또는 sudo 복구는 [GitHub PR #169 — [Docs] Linux 서버 관리 계정의 sudo 적용·복구 절차](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/169)의 독립 관리 경로·백업 검증을 따릅니다. 복구 후 [종단 시험표](integration-tests.md)와 [격리 장애 절차](failure-recovery.md)로 확인 범위를 명시합니다.
 
+## 검증 결과를 인계할 때
+
+[격리 시험 기록](isolated-checks.md)의 실제 구성과 대역, [장애 기록](failure-recovery.md)의 중단·탐지·정상화 시각을 분리합니다. DB 승인은 실행 번호와 시도, 승인자, 승인 문서 유효기간, 서명 매니페스트, 적용 이력과 등록 영수증을 따로 적습니다. 실패하거나 생략된 시도를 현장 적용으로 집계하지 않습니다. 이미지 발행 기록에는 원본 SHA·Digest·증명을, 서버에는 설치 Digest·스모크·복구 가능 여부를 남깁니다.
+
 ## 운영 담당자가 연결 복구 후 확인할 순서
 
 1. **관리 경로와 관측**을 확인합니다. 가상 머신 콘솔에서 전원과 시각을 확인하고, FW01의 관리 경로와 DC01의 이름 해석을 점검합니다. MON01의 마지막 정상 수집 시각을 확인합니다.

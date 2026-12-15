@@ -9,8 +9,15 @@
 | 배치 | 검증·실행 증빙 | 확인 상태 |
 | --- | --- | --- |
 | 기본 v2.4 · 릴리스 3 · `20261208_00~03` | [DB CI](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49117712343) · [DB CD](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49117712409) · [서명 매니페스트](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49118091656) · [독립 실행 승인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49118231947) · [독립 검토 및 결과 서명](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49198899434) | `d75732b`의 SQL 네 건이 DB01 팀 개발 DB에 각 1회 적용됐습니다. 기존 데이터·권한·체크섬 검증 후 DB01에 서명 영수증을 등록해 저널 `DEPLOYED`를 확인했습니다. 영수증 워크플로의 보호 ref SHA는 `994adda3`입니다. [최종 적용 기록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7685925528) |
-| 가드 보정 v2.4.1 · 릴리스 4 · `20261208_04` | [GitHub PR #176 — fix(db): v2.4 PIPE 가드 보정 증분 20261208_04](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/176) · [서명 매니페스트](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209778429) · [독립 실행 승인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `f3ab444` 병합 완료. 이 배치는 `20261208_04` 한 건만 선택합니다. 문서 기준 실행 승인 대기, 현장 적용·등록된 결과 영수증 미확인입니다. |
+| 가드 보정 v2.4.1 · 릴리스 4 · `20261208_04` | [GitHub PR #176 — fix(db): v2.4 PIPE 가드 보정 증분 20261208_04](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/176) · [서명 매니페스트](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209778429) · [독립 실행 승인](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692) | `f3ab444` 병합 완료. 이 배치는 `20261208_04` 한 건만 선택합니다. Environment 승인 이력이 있지만 승인 문서 발행 성공·현장 적용·등록 영수증은 확인되지 않았습니다. |
 | 후속 검수·복원·설정 증분과 이관 | [DBA 확정 순서](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/139#issuecomment-7672704353) · [APP·PIPE 계약 리허설 GitHub PR #177 — infra(ci): v2.4 후속 증분 권한과 APP 설정 리허설](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/177) | 후보별 격리 증빙과 현장 실행을 구분합니다. 별도 승인·증분 적용 이력·서명 영수증이 필요합니다. |
+
+### 릴리스 4를 다시 확인할 때
+
+- [독립 검토 기록](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/176#issuecomment-7691156762)에서 대상은 `20261208_04` 1건입니다. 선행 릴리스 3과 매니페스트를 연결했습니다. 기본 4건은 다시 실행하지 않습니다.
+- 2026-12-15 00:19 UTC 조회에서 [시도 1](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692/attempts/1)의 사전 검사와 Environment 승인을 확인했습니다. [authorize](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692/job/151387166452)는 Database CI `49209434157`의 작업 목록을 조회하다 30초 시간 초과로 실패했습니다. [시도 2](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/49209944692/attempts/2)는 preflight·authorize 모두 `skipped`입니다. 실행의 아티팩트 목록은 0건이었습니다. 이 결과만으로 SQL의 실행 여부를 판단할 수 없습니다.
+- 다음 변경 창에서 담당자는 실행 번호·시도별 결과, 발행한 승인 문서의 서명과 2시간 유효기간, 대상 DB 이력과 미완료 저널부터 대조합니다. 확인 전 전환을 보류합니다. 적용 전 새 백업·격리 복원과 소유권 점검, 적용 후 실제 결과의 독립 검토·서명, DB01 등록과 `DEPLOYED` 확인이 필요합니다.
+- [04 격리 시험](isolated-checks.md)은 합성 DB에 가드까지 로드했습니다. 목표 환경의 `20261209_01` 검수, `20261209_02` 복원 결과, `20261209_03` 설정 및 `20261210_01` 지정 검수자 이력·영수증은 각각 별도 확인 대상입니다.
 
 기본 v2.4 적용과 영수증 등록의 완료 범위는 DB01입니다. APP·PIPE의 배포 가능 여부는 이미지가 실제로 선언한 DB 버전·기능, DB의 성공 이력·역할, 승인 Digest와 준비 상태로 판정합니다. [서버 전환 절차](deployment.md).
 
