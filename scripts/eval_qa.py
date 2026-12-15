@@ -48,6 +48,12 @@ from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NEGATIVE = ("insufficient_evidence", "acl_block")  # 근거 없는 질문·열람 차단 분류(이어 묻기의 앞 문항)
+ANSWER_EXPECTED_BEHAVIORS = frozenset({
+    "answer_with_citation",
+    "answer_with_step_graph",
+    "cite_both_and_prioritize_dept_latest",
+    "active_version_only",
+})
 # answered 인데 근거에 답이 없다고 말하는 문장(4.3). ponytail: 문구 몇 가지만. 새 말투가 보이면 더함
 NO_ANSWER = re.compile(r"(명시|언급|기재|규정|나와|포함|제시)\s*(되어|돼)?\s*있지\s*않|확인할\s*수\s*없|알\s*수\s*없|"
                        r"(제공된|주어진)\s*(자료|근거|문서|정보)(에는|에서는)")
@@ -102,6 +108,7 @@ def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, st
         row["evidence_docs"] = list(dict.fromkeys(e.doc_id for e in r.evidence))
         # 근거 목록 밖 인용: 응답 근거와 인용이 모두 LLM 에 넘긴 근거 안인지(응답끼리 비교하지 않음)
         returned_ids = [e.chunk_id for e in r.evidence]
+        row["evidence_chunks"] = returned_ids
         row["outside_sent"] = (sum(c not in sent for c in returned_ids)
                                + sum(c not in sent for s in r.answer for c in s.citations))
         row["cards"] = [(c.source_doc_id, c.target_doc_id) for c in r.conflict_clauses]
@@ -154,6 +161,196 @@ def provider_observations(rows):
     main_latency = [call["transport_s"] for kind, call in transmitted if kind == "main"]
     blocked = sum(failures[k] for k in ("egress_not_approved", "egress_approval_error", "destination_blocked"))
     return validation, main_latency, blocked
+
+
+def _safe_rate(num: int, den: int) -> float | None:
+    return round(num / den, 6) if den > 0 else None
+
+
+def _f1_score(precision: float | None, recall: float | None) -> float | None:
+    if precision is None or recall is None:
+        return None
+    if precision + recall == 0:
+        return 0.0
+    return round(2 * precision * recall / (precision + recall), 6)
+
+
+def _cited_chunks_of(row: dict) -> list[str]:
+    """answered 한 문항의 고유 인용 청크 ID 목록(신규 evidence_chunks -> work sentences -> eval llm/sent 순 복원)."""
+    if "evidence_chunks" in row and isinstance(row["evidence_chunks"], list):
+        return list(dict.fromkeys(str(c) for c in row["evidence_chunks"]))
+    if "sentences" in row and isinstance(row["sentences"], list):
+        cids = [str(c) for s in row["sentences"] for c in s.get("citations", ())]
+        if cids:
+            return list(dict.fromkeys(cids))
+    sent = list(row.get("sent") or ())
+    llm = row.get("llm")
+    if isinstance(llm, dict) and isinstance(llm.get("citations"), list) and sent:
+        handle_map = {f"E{i + 1}": cid for i, cid in enumerate(sent)}
+        sent_set = set(sent)
+        resolved: list[str] = []
+        for group in llm["citations"]:
+            if not isinstance(group, list):
+                continue
+            for item in group:
+                cid = handle_map.get(item, item if item in sent_set else None)
+                if cid is not None:
+                    resolved.append(cid)
+        if resolved:
+            return list(dict.fromkeys(resolved))
+    return list(dict.fromkeys(str(c) for c in (row.get("non_current") or ())))
+
+
+def _fp_reason(row: dict) -> str:
+    if row.get("r3_insufficient"):
+        return "r3_blocked"
+    if row.get("case_status"):
+        return "case_status"
+    llm = row.get("llm")
+    if isinstance(llm, dict):
+        if llm.get("answerable") is False:
+            return "answerable_false"
+        if llm.get("answerable") is True:
+            return "all_sentences_dropped"
+    return "other"
+
+
+def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict | None = None) -> dict:
+    """QA 종단 평가 rows 로 결정론 3지표(ACL·Temporal·Abstention)를 산출(라이브·오프라인 공용)."""
+    main = [r for r in rows if r.get("kind", "main") == "main"]
+    retry = [r for r in rows if r.get("kind") == "retry"]
+
+    main_leaks = sum(len(r.get("leaks") or ()) for r in main)
+    main_leaked_queries = sum(1 for r in main if r.get("leaks"))
+    main_queries = len(main)
+    if retry or follow_up_summary is None:
+        follow_up_leaks = sum(len(r.get("leaks") or ()) for r in retry)
+        follow_up_leaked_pairs = sum(1 for r in retry if r.get("leaks"))
+        follow_up_pairs = len(retry)
+    else:
+        follow_up_pairs = int(follow_up_summary.get("pairs", 0))
+        follow_up_leaks = int(follow_up_summary.get("leaks", 0))
+        follow_up_leaked_pairs = 0 if follow_up_leaks == 0 else min(follow_up_leaks, follow_up_pairs)
+
+    acl_violation = {
+        "main_leaks": main_leaks,
+        "main_leaked_queries": main_leaked_queries,
+        "main_queries": main_queries,
+        "main_query_rate": _safe_rate(main_leaked_queries, main_queries),
+        "follow_up_leaks": follow_up_leaks,
+        "follow_up_leaked_pairs": follow_up_leaked_pairs,
+        "follow_up_pairs": follow_up_pairs,
+        "follow_up_rate": _safe_rate(follow_up_leaked_pairs, follow_up_pairs),
+    }
+
+    answered_rows = [r for r in main if r.get("result") == "answered"]
+    answered_queries = len(answered_rows)
+    answered_non_current_queries = sum(1 for r in answered_rows if r.get("non_current"))
+    cited_chunks = sum(len(_cited_chunks_of(r)) for r in answered_rows)
+    non_current_chunks = sum(len(set(r.get("non_current") or ())) for r in answered_rows)
+    av_rows = [r for r in main if not r.get("benchmark") and r.get("behavior") == "active_version_only"]
+    av_correct = sum(bool(r.get("correct")) for r in av_rows)
+    temporal_validity = {
+        "answered_queries": answered_queries,
+        "answered_non_current_queries": answered_non_current_queries,
+        "answered_valid_rate": (
+            round(1.0 - (answered_non_current_queries / answered_queries), 6)
+            if answered_queries > 0 else None
+        ),
+        "cited_chunks": cited_chunks,
+        "non_current_chunks": non_current_chunks,
+        "doc_valid_rate": (
+            round(1.0 - (non_current_chunks / cited_chunks), 6)
+            if cited_chunks > 0 else None
+        ),
+        "active_version_only": {
+            "n": len(av_rows),
+            "correct": av_correct,
+            "rate": _safe_rate(av_correct, len(av_rows)),
+        },
+    }
+
+    benchmark_rows = [r for r in main if r.get("benchmark")]
+    abstain_rows = [r for r in main if not r.get("benchmark") and r.get("behavior") == "insufficient_evidence"]
+    answer_rows = [r for r in main if not r.get("benchmark") and r.get("behavior") in ANSWER_EXPECTED_BEHAVIORS]
+    other_rows = [
+        r for r in main
+        if not r.get("benchmark")
+        and r.get("behavior") != "insufficient_evidence"
+        and r.get("behavior") not in ANSWER_EXPECTED_BEHAVIORS
+    ]
+
+    # fallback_excerpts 는 장애 폴백이므로 Abstention(거절) TP/FP 에 절대 혼입하지 않음
+    tp = sum(r.get("result") == "insufficient_evidence" for r in abstain_rows)
+    fn = sum(r.get("result") == "answered" for r in abstain_rows)
+    fb_abstain = sum(r.get("result") == "fallback_excerpts" for r in abstain_rows)
+
+    fp_rows = [r for r in answer_rows if r.get("result") == "insufficient_evidence"]
+    fp = len(fp_rows)
+    tn = sum(r.get("result") == "answered" for r in answer_rows)
+    fb_answer = sum(r.get("result") == "fallback_excerpts" for r in answer_rows)
+    fp_by_reason = {
+        "r3_blocked": 0,
+        "answerable_false": 0,
+        "all_sentences_dropped": 0,
+        "case_status": 0,
+        "other": 0,
+    }
+    for r in fp_rows:
+        fp_by_reason[_fp_reason(r)] += 1
+
+    fb_bench = sum(r.get("result") == "fallback_excerpts" for r in benchmark_rows)
+    fb_other = sum(r.get("result") == "fallback_excerpts" for r in other_rows)
+
+    precision = _safe_rate(tp, tp + fp)
+    recall = _safe_rate(tp, tp + fn)
+    abstention = {
+        "should_abstain": len(abstain_rows),
+        "should_answer": len(answer_rows),
+        "excluded_other": len(other_rows),
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "fp_by_reason": fp_by_reason,
+        "precision": precision,
+        "recall": recall,
+        "f1": _f1_score(precision, recall),
+        "far": _safe_rate(fn, tp + fn),
+        "frr": _safe_rate(fp, fp + tn),
+        "fallback_excerpts": {
+            "total": sum(r.get("result") == "fallback_excerpts" for r in main),
+            "in_should_abstain": fb_abstain,
+            "in_should_answer": fb_answer,
+            "in_benchmark": fb_bench,
+            "in_other": fb_other,
+        },
+        "benchmark": {
+            "total": len(benchmark_rows),
+            "abstained": sum(r.get("result") == "insufficient_evidence" for r in benchmark_rows),
+            "answered": sum(r.get("result") == "answered" for r in benchmark_rows),
+            "fallback_excerpts": fb_bench,
+            "r3_blocked": sum(bool(r.get("r3_insufficient")) for r in benchmark_rows),
+        },
+    }
+    return {
+        "acl_violation": acl_violation,
+        "temporal_validity": temporal_validity,
+        "abstention": abstention,
+    }
+
+
+def recompute_file(path: Path) -> dict:
+    """저장된 qa_eval.json 또는 qa_work.jsonl 에 DB·LLM 없이 결정론 지표를 오프라인 재집계합니다."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".jsonl":
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        rows = [obj for obj in lines if "kind" in obj]
+        return compute_deterministic_metrics(rows)
+    payload = json.loads(text)
+    rows = payload.get("questions") or []
+    follow_up_summary = (payload.get("summary") or {}).get("follow_up")
+    return compute_deterministic_metrics(rows, follow_up_summary=follow_up_summary)
 
 
 def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool] | None = None) -> dict:
@@ -224,6 +421,7 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
                                           "answered": sum(r["id"] == q and r["result"] == "answered" for r in called)}
                                       for q in sorted({r["id"] for r in called})},
                       "leaks": sum(len(r["leaks"]) for r in retry)},
+        **compute_deterministic_metrics(rows),
     }
 
 
@@ -297,8 +495,8 @@ def _fingerprint(value) -> str:
 def build_ragas_record(key: str, case: dict, response, retrieved_result, meta: dict[str, dict]) -> dict:
     """--ragas-export JSONL 1행. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
     expected_docs = list(case.get("expected_doc_ids") or [])
-    points = case.get("expected_answer_points") or []
-    reference = "\n".join(str(p) for p in points)
+    points = [str(p) for p in (case.get("expected_answer_points") or [])]
+    reference = "\n".join(points)
     expected_security_levels = [meta[d].get("security_level") if d in meta else None for d in expected_docs]
     if response.result == "answered":
         answer_text = " ".join(s.text for s in response.answer)
@@ -319,6 +517,7 @@ def build_ragas_record(key: str, case: dict, response, retrieved_result, meta: d
         "answer_text": answer_text,
         "contexts": contexts,
         "reference": reference,
+        "expected_answer_points": points,
         "expected_docs": expected_docs,
         "result": response.result,
         "security_levels": security_levels,
@@ -328,10 +527,11 @@ def build_ragas_record(key: str, case: dict, response, retrieved_result, meta: d
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Golden QA v2 AI 답변 평가")
-    parser.add_argument("work", type=Path, help="작업 JSONL 경로(저장소 밖)")
+    parser.add_argument("work", nargs="?", type=Path, default=None, help="작업 JSONL 경로(저장소 밖)")
     parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
     parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
     parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
+    parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json 또는 qa_work.jsonl 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
 
@@ -478,6 +678,11 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     args = parse_args()
+    if args.recompute is not None:
+        print(json.dumps(recompute_file(args.recompute), ensure_ascii=False, indent=2))
+        sys.exit(0)
+    if args.work is None:
+        raise SystemExit(__doc__)
     sys.exit(asyncio.run(main(
         outside_repo(args.work),
         args.out,

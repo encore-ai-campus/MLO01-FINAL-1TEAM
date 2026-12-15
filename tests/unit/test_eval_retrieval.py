@@ -1,0 +1,200 @@
+"""scripts/eval_retrieval.py 결정론 4지표(ACL·Temporal·Abstention·Unreachable) 및 오프라인 재집계 단위 시험."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+import yaml
+
+import eval_retrieval
+
+
+def _row(
+    cid: str,
+    *,
+    category: str = "department_qa",
+    mode: str = "qa",
+    actor: str = "FIN",
+    pack: str = "it_service",
+    expected: list[str] | None = None,
+    top_docs: list[str] | None = None,
+    chunks: int = 20,
+    leaks: int = 0,
+    non_current_chunks: int = 0,
+    insufficient: bool = False,
+) -> dict:
+    return {
+        "id": cid,
+        "category": category,
+        "mode": mode,
+        "actor": actor,
+        "pack": pack,
+        "expected": ["D1"] if expected is None else expected,
+        "top_docs": ["D1", "D2"] if top_docs is None else top_docs,
+        "chunks": chunks,
+        "leaks": leaks,
+        "non_current_chunks": non_current_chunks,
+        "insufficient": insufficient,
+    }
+
+
+def _meta() -> dict[str, dict]:
+    return {
+        "D1": {"allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service", "version_tag": "v1.0"},
+        "BENCH": {"allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark", "version_tag": "v1.0"},
+        "HR-ONLY": {"allowed_depts": ["HR"], "knowledge_pack": "it_service", "version_tag": "v1.0"},
+        "ECOM": {"allowed_depts": ["ALL_EMP"], "knowledge_pack": "ecommerce", "version_tag": "v1.0"},
+    }
+
+
+def test_deterministic_metrics_formulas_and_unreachable_reasons():
+    rows = [
+        _row("Q1", expected=["D1"], top_docs=["D1"], chunks=10, leaks=0, non_current_chunks=0, insufficient=False),
+        _row("Q2", expected=["D1"], top_docs=["D1"], chunks=10, leaks=2, non_current_chunks=1, insufficient=True),   # FP
+        _row("Q-BENCH", expected=["BENCH"], top_docs=["D2"], chunks=10, leaks=0, non_current_chunks=0),
+        _row("Q-ACL-UNREACH", actor="FIN", expected=["HR-ONLY"], top_docs=["D2"], chunks=10),
+        _row("Q-OTHER-UNREACH", actor="FIN", pack="it_service", expected=["ECOM"], top_docs=["D2"], chunks=10),
+        _row("N1", category="insufficient_evidence", expected=[], top_docs=["D2"], chunks=10, insufficient=True),    # TP
+        _row("N2", category="insufficient_evidence", expected=[], top_docs=["D2"], chunks=10, insufficient=True),    # TP
+        _row("N3", category="acl_block", expected=["HR-ONLY"], top_docs=["D2"], chunks=10, insufficient=False),      # FN
+    ]
+    metrics = eval_retrieval.compute_deterministic_metrics(rows, meta=_meta(), today=date(2026, 12, 11))
+
+    assert metrics["acl_violation"] == {
+        "leaked_chunks": 2,
+        "total_chunks": 80,
+        "chunk_rate": 0.025,
+        "leaked_queries": 1,
+        "total_queries": 8,
+        "query_rate": 0.125,
+    }
+    # 법령 미수집 시 law_valid_rate 는 반드시 None (거짓 1.0 금지)
+    assert metrics["temporal_validity"] == {
+        "total_chunks": 80,
+        "non_current_chunks": 1,
+        "doc_valid_rate": 0.9875,
+        "law_collected": False,
+        "total_laws": 0,
+        "invalid_laws": 0,
+        "law_valid_rate": None,
+    }
+    # TP=2, FP=1, FN=1, answered=2 (Q1, Q2)
+    assert metrics["abstention"] == {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": round(2 / 3, 6),
+        "recall": round(2 / 3, 6),
+        "f1": round(2 / 3, 6),
+        "far": round(1 / 3, 6),
+        "frr": 0.5,
+    }
+    # evaluated=5 (Q1, Q2, Q-BENCH, Q-ACL-UNREACH, Q-OTHER-UNREACH), reachable=2 (Q1, Q2)
+    assert metrics["unreachable_metrics"] == {
+        "evaluated": 5,
+        "reachable": 2,
+        "unreachable_count": 3,
+        "unreachable_rate": 0.6,
+        "by_reason": {"benchmark_pack": 1, "acl_hidden": 1, "other": 1},
+    }
+
+
+def test_deterministic_metrics_zero_division_returns_none():
+    metrics = eval_retrieval.compute_deterministic_metrics([], meta={}, related_laws={"Q1": []}, today=date(2026, 12, 11))
+    assert metrics["acl_violation"]["chunk_rate"] is None
+    assert metrics["acl_violation"]["query_rate"] is None
+    assert metrics["temporal_validity"]["doc_valid_rate"] is None
+    # 법령을 수집했더라도 반환 법령이 0건이면 0/0 -> None (거짓 1.0 금지)
+    assert metrics["temporal_validity"]["law_collected"] is True
+    assert metrics["temporal_validity"]["total_laws"] == 0
+    assert metrics["temporal_validity"]["law_valid_rate"] is None
+    for k in ("precision", "recall", "f1", "far", "frr"):
+        assert metrics["abstention"][k] is None
+    assert metrics["unreachable_metrics"]["unreachable_rate"] is None
+
+
+def test_temporal_validity_laws_against_refined_law_meta(tmp_path):
+    laws_jsonl = [
+        {"doc_code": "LAW-1", "law_version": "v2.0", "status": "active", "effective_from": "2025-01-01", "effective_to": ""},
+        {"doc_code": "LAW-1", "law_version": "v1.0", "status": "archived", "effective_from": "2020-01-01", "effective_to": "2024-12-31"},
+        {"doc_code": "LAW-2", "law_version": "v1.0", "status": "active", "effective_from": "2027-01-01", "effective_to": ""},
+        {"doc_code": "LAW-3", "law_version": "v1.0", "status": "active", "effective_from": "2020-01-01", "effective_to": "2026-01-01"},
+    ]
+    (tmp_path / "law_reference_v2_1.jsonl").write_text(
+        "\n".join(json.dumps(x, ensure_ascii=False) for x in laws_jsonl) + "\n", encoding="utf-8"
+    )
+    law_meta = eval_retrieval.load_law_meta(tmp_path)
+    assert law_meta is not None
+
+    related = {
+        "Q1": [
+            {"doc_code": "LAW-1", "law_version": "v2.0", "effective_from": "2025-01-01"},  # valid
+            {"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2020-01-01"},  # archived/non-current
+            {"doc_code": "LAW-2", "law_version": "v1.0", "effective_from": "2027-01-01"},  # future effective_from
+            {"doc_code": "LAW-3", "law_version": "v1.0", "effective_from": "2020-01-01"},  # expired effective_to
+            {"doc_code": "LAW-UNKNOWN", "law_version": "v1.0", "effective_from": "2024-01-01"},  # unknown code
+        ]
+    }
+    m = eval_retrieval.compute_deterministic_metrics(
+        [_row("Q1")], meta=_meta(), related_laws=related, law_meta=law_meta, today=date(2026, 12, 11)
+    )
+    tv = m["temporal_validity"]
+    assert tv["law_collected"] is True
+    assert tv["total_laws"] == 5
+    assert tv["invalid_laws"] == 4
+    assert tv["law_valid_rate"] == 0.2
+
+
+def test_recompute_file_and_cli_backwards_compatible(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    docs = [
+        {"doc_id": "D1", "version_status": "active", "version_tag": "v1.0", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service"},
+        {"doc_id": "B1", "version_status": "active", "version_tag": "v1.0", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark"},
+    ]
+    (data_dir / "documents.yaml").write_text(yaml.safe_dump(docs, allow_unicode=True), encoding="utf-8")
+    (data_dir / "law_reference_v2_1.jsonl").write_text(
+        json.dumps({"doc_code": "LAW-1", "law_version": "v1.0", "status": "active", "effective_from": "2025-05-01", "effective_to": ""}) + "\n",
+        encoding="utf-8",
+    )
+
+    eval_json = tmp_path / "retrieval_eval.json"
+    eval_json.write_text(json.dumps({
+        "summary": {"today": "2026-12-11", "evaluated": 2, "reachable": 1, "unreachable": ["Q2"]},
+        "questions": [
+            _row("Q1", expected=["D1"], top_docs=["D1"], chunks=10),
+            _row("Q2", expected=["B1"], top_docs=["D1"], chunks=10),
+            _row("N1", category="insufficient_evidence", expected=[], top_docs=["D1"], chunks=10, insufficient=True),
+        ],
+    }), encoding="utf-8")
+
+    snap_json = tmp_path / "snapshot.json"
+    snap_json.write_text(json.dumps({
+        "today": "2026-12-11",
+        "questions": [{"id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01"}]}],
+    }), encoding="utf-8")
+
+    # 스냅샷 없이: law_valid_rate=None
+    no_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir)
+    assert no_snap["temporal_validity"]["law_collected"] is False
+    assert no_snap["temporal_validity"]["law_valid_rate"] is None
+    assert no_snap["unreachable_metrics"]["by_reason"] == {"benchmark_pack": 1, "acl_hidden": 0, "other": 0}
+
+    # 스냅샷 포함: law_valid_rate=1.0
+    with_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir, snapshot_path=snap_json)
+    assert with_snap["temporal_validity"]["law_collected"] is True
+    assert with_snap["temporal_validity"]["law_valid_rate"] == 1.0
+
+    # CLI --recompute (DB/네트워크 0회)
+    script = str(eval_retrieval.REPO / "scripts" / "eval_retrieval.py")
+    proc = subprocess.run(
+        [sys.executable, script, "--recompute", str(eval_json), "--data-dir", str(data_dir), "--snapshot", str(snap_json)],
+        capture_output=True, text=True, check=True,
+        env={**{"PYTHONPATH": f"{eval_retrieval.REPO / 'apps'}:{eval_retrieval.REPO / 'scripts'}", "PATH": ""}},
+    )
+    cli_out = json.loads(proc.stdout)
+    assert cli_out == with_snap
