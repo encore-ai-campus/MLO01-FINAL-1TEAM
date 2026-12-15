@@ -113,7 +113,7 @@ class Journal:
             item = self._current(db, key, token)
             if item["pending"] != step:
                 raise Stale
-            if step == "create_disabled":
+            if step in ("create_disabled", "link_disabled"):
                 if not isinstance(guid, UUID) or not guid.int:
                     raise ValueError("invalid creation receipt")
                 db.execute("INSERT INTO identity_map(owner,guid) VALUES(?,?)", (item["owner"], str(guid)))

@@ -1,4 +1,4 @@
-"""One approved decision per invocation. A real LDAP writer is intentionally not wired."""
+"""One approved decision per invocation. The isolated queue supplies a live approval guard."""
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -40,8 +40,9 @@ class Review(Exception):
 
 
 class Worker:
-    def __init__(self, policy: Company, directory: Directory, journal: Journal):
+    def __init__(self, policy: Company, directory: Directory, journal: Journal, *, guard=None):
         self.policy, self.directory, self.journal = policy, directory, journal
+        self.guard = guard
 
     def process(self, decision: Decision) -> str:
         decision.validate(self.policy)
@@ -67,7 +68,7 @@ class Worker:
         permitted = {branch for _, branch, _ in policy.routes} | {policy.retired}
 
         def check():
-            if port.current(d) is not True:
+            if (self.guard is not None and self.guard(d) is not True) or port.current(d) is not True:
                 raise Review
 
         def mutate(step, op, *args):
@@ -80,11 +81,20 @@ class Worker:
         guid, reserved, initialized = store.snapshot(d.key, token)
         if not guid:
             upn = d.login + "@" + policy.suffix
-            if d.action != "join" or port.identifiers_free(d, upn) is not True:
+            if d.action != "join":
                 raise Review
-            mutate("create_disabled", port.create_disabled, d, ou, upn)
+            if getattr(port, "verified_disabled", None) is not None:
+                receipt = port.verified_disabled(d, ou, upn)
+                check()
+                store.intent(d.key, token, "link_disabled")
+                store.complete(d.key, token, "link_disabled", receipt)
+            else:
+                if port.identifiers_free(d, upn) is not True:
+                    raise Review
+                mutate("create_disabled", port.create_disabled, d, ou, upn)
             guid, reserved, initialized = store.snapshot(d.key, token)
-        elif d.action == "join" and not store.completed(d.key, token, "create_disabled"):
+        elif d.action == "join" and not any(store.completed(d.key, token, step)
+                                           for step in ("create_disabled", "link_disabled")):
             raise Review
 
         def read():
