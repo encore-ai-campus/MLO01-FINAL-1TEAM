@@ -11,7 +11,6 @@
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -24,10 +23,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import asyncpg
-import boto3
 import openai
-from botocore.config import Config as S3Config
-from botocore.exceptions import BotoCoreError, ClientError
 
 from rag_pipeline.age_sync import AgeGraphSync
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
@@ -37,12 +33,24 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline.document_archive import archive_document, require_versioning, watch_archives
+from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.storage import (
+    ArchiveStore,
+    OriginalStore,
+    StorageAddressError,
+    StorageContentError,
+    StorageError,
+    StorageTransientError,
+    VersionRef,
+    build_archive_store,
+    build_original_store,
+    check_store,
+)
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
 from rag_shared.age import verify_age_ready
@@ -152,24 +160,16 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
             json.loads(r["e"]) for r in rows}
 
 
-def s3_order(s3, bucket: str, key: str) -> list[str]:
-    """그 키의 판 ID, 새것부터(불변식 7: 순서의 기준은 원천 버킷의 판 순서). 목록은 끝 쪽까지 읽음(한 쪽 1,000판):
-    목록에 없는 끝난 판은 새 판으로 보므로(_superseded), 옛 판이 뒤 쪽에 있으면 새 판이 건너뛰어짐."""
-    pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=key)
-    return [v["VersionId"] for v in sorted((v for page in pages for v in page.get("Versions", []) if v["Key"] == key),
-                                           key=lambda v: v["LastModified"], reverse=True)]
+_STORE_ERROR_CODES = {
+    "missing": "DATA:SOURCE_MISSING",
+    "access": "OPS:S3_ACCESS",
+    "request": "OPS:S3_REQUEST",
+    "transient": "TEMP:S3_READ",
+}
 
 
-def _s3_code(e: Exception) -> str:
-    if isinstance(e, ClientError):
-        code = e.response.get("Error", {}).get("Code", "")
-        status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-        if code in ("NoSuchKey", "NoSuchVersion", "404"):
-            return "DATA:SOURCE_MISSING"
-        if code in ("AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 403:
-            return "OPS:S3_ACCESS"
-        return "TEMP:S3_READ" if status >= 500 or not status else "OPS:S3_REQUEST"
-    return "TEMP:S3_READ"  # 연결 · 시간 초과(BotoCoreError)
+def _store_code(e: StorageError) -> str:
+    return _STORE_ERROR_CODES[e.kind]
 
 
 def _embed_code(e: Exception) -> str:
@@ -194,15 +194,14 @@ def _pg_code(e: Exception) -> str | None:
 @dataclass
 class Worker:
     pool: Any
-    s3: Any
+    original_store: OriginalStore | Any
     embedder: Any  # embed_passages(texts) -> vectors
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
     hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
     embed_max_tokens: int = EMBED_MAX_TOKENS
-    archive_bucket: str | None = None
-    archive_s3: Any = None
+    archive_store: ArchiveStore | None = None
     graph_sync: GraphSync = field(default_factory=PgGraphSync)
     poll_s: float | None = None
     plan_retries: int | None = None
@@ -267,9 +266,9 @@ class Worker:
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
-        if should_archive and self.archive_bucket:
+        if should_archive and self.archive_store is not None:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
-            await archive_document(conn, self.archive_s3, self.archive_bucket, job.lineage, **kwargs)
+            await archive_document(conn, self.archive_store, job.lineage, **kwargs)
         return True
 
     async def process(self, conn, job: Claimed) -> bool:
@@ -385,17 +384,18 @@ class Worker:
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, job: Claimed) -> tuple[str, list[str]]:
-        bucket, _, key = job.object_uri.removeprefix("s3://").partition("/")
-        if not job.object_uri.startswith("s3://") or not bucket or not key:
-            raise JobError("OPS:BAD_OBJECT_URI")
         try:
-            res = await asyncio.to_thread(self.s3.get_object, Bucket=bucket, Key=key, VersionId=job.object_version)
-            data = await asyncio.to_thread(res["Body"].read)
-            order = await asyncio.to_thread(s3_order, self.s3, bucket, key)
-        except (ClientError, BotoCoreError) as e:
-            raise JobError(_s3_code(e)) from None
-        if hashlib.sha256(data).hexdigest() != job.file_hash:
-            raise JobError("DATA:CHECKSUM_MISMATCH")
+            ref = VersionRef(job.object_uri, job.object_version)
+            data = await asyncio.to_thread(self.original_store.read_version, ref, job.file_hash)
+            order = await asyncio.to_thread(self.original_store.versions, job.lineage)
+        except StorageAddressError:
+            raise JobError("OPS:BAD_OBJECT_URI") from None
+        except StorageContentError:
+            raise JobError("DATA:CHECKSUM_MISMATCH") from None
+        except StorageError as e:
+            raise JobError(_store_code(e)) from None
+        except TimeoutError:
+            raise JobError(_store_code(StorageTransientError())) from None
         try:
             text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
@@ -633,30 +633,18 @@ async def main() -> None:
             async with pool.acquire() as conn:
                 await verify_age_ready(conn, cfg.age_graph_name)
             graph_sync = AgeGraphSync(PgGraphSync(), cfg.age_graph_name)
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
-        )
-        recovery_s3 = boto3.client(
-            "s3",
-            endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(
-                connect_timeout=cfg.s3_connect_timeout_s,
-                read_timeout=cfg.s3_read_timeout_s,
-                retries={"total_max_attempts": 1},
-            ),
-        )
+        original_store = build_original_store(cfg)
+        recovery_original_store = build_original_store(cfg, max_attempts=1)
+        archive_store = build_archive_store(cfg)
         background = []
         stop = asyncio.Event()
         try:
-            if cfg.chunk_archive_bucket:
-                await require_versioning(recovery_s3, cfg.chunk_archive_bucket, timeout_s=cfg.archive_io_timeout_s)
+            if archive_store is not None:
+                await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
                 background.append(asyncio.create_task(
                     watch_archives(
                         pool,
-                        recovery_s3,
-                        cfg.chunk_archive_bucket,
+                        archive_store,
                         period_s=cfg.reconcile_period_s,
                         timeout_s=cfg.archive_io_timeout_s,
                     )
@@ -664,18 +652,17 @@ async def main() -> None:
             background.append(asyncio.create_task(
                 watch_reservations(
                     pool,
-                    recovery_s3,
-                    cfg.raw_bucket,
+                    recovery_original_store,
                     period_s=cfg.reconcile_period_s,
                     stale_minutes=cfg.reconcile_stale_minutes,
                     s3_io_timeout_s=cfg.s3_io_timeout_s,
                 )
             ))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
-            await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
+            await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                          embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
-                                          archive_s3=recovery_s3, graph_sync=graph_sync,
+                                          embed_max_tokens=cfg.embed_max_tokens,
+                                          archive_store=archive_store, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
@@ -685,7 +672,10 @@ async def main() -> None:
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
-            recovery_s3.close()
+            original_store.close()
+            recovery_original_store.close()
+            if archive_store is not None:
+                archive_store.close()
     finally:
         await pool.close()
 

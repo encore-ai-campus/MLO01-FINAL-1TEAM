@@ -376,10 +376,14 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
     code = dedent("""
         import asyncio
         import sys
+        from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
         from rag_pipeline import worker
 
-        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"), patch.object(worker.boto3, "client"),
+        store = SimpleNamespace(check=lambda: None, close=lambda: None)
+        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"),
+              patch.object(worker, "build_original_store", return_value=store),
+              patch.object(worker, "build_archive_store", return_value=None),
               patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
               patch.object(worker, "Worker") as task):
             connect.return_value.close = AsyncMock()
@@ -528,7 +532,9 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     monkeypatch.setattr(worker.logs, "setup", Mock())
     monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
     monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
-    monkeypatch.setattr(worker.boto3, "client", Mock())
+    from storage_fakes import MemoryOriginalStore
+    monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: MemoryOriginalStore())
+    monkeypatch.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     client = Mock()
     monkeypatch.setattr(worker, "OpenAIEmbeddingClient", client)
 

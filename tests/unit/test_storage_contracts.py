@@ -1,0 +1,477 @@
+"""저장소 포트 계약 시험(Memory 가짜 · S3 어댑터 공통) 및 S3 어댑터 · 주소 함수 단위 시험."""
+import base64
+import hashlib
+import io
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from botocore.exceptions import ChecksumError, ClientError, EndpointConnectionError, FlexibleChecksumError
+from botocore.stub import ANY, Stubber
+from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
+
+from rag_pipeline.storage import (
+    S3ArchiveStore,
+    S3OriginalStore,
+    StorageAccessError,
+    StorageAddressError,
+    StorageContentError,
+    StorageNotFoundError,
+    StorageRequestError,
+    StorageTransientError,
+    UploadReservation,
+    VersionRef,
+    archive_key,
+    archive_uri,
+    original_key,
+    original_uri,
+    parse_s3_uri,
+    same_archive_uri,
+    same_original_uri,
+)
+
+BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _b64(sha256: str) -> str:
+    return base64.b64encode(bytes.fromhex(sha256)).decode()
+
+
+class _InMemoryS3Client:
+    """S3 어댑터 계약 시험용 최소 S3 호환 클라이언트(IfNoneMatch · VersionId · ChecksumSHA256 · 페이징 지원)."""
+
+    def __init__(self, *, versioning_status: str | None = "Enabled", page_size: int = 2) -> None:
+        self.versioning_status = versioning_status
+        self.page_size = page_size
+        self.closed = False
+        self.objects: dict[tuple[str, str], list[dict]] = {}
+        self.fail: dict[str, Exception] = {}
+        self._clock = BASE_TIME
+
+    def close(self) -> None:
+        self.closed = True
+
+    def get_bucket_versioning(self, *, Bucket):
+        if exc := self.fail.get("versioning"):
+            raise exc
+        return {} if self.versioning_status is None else {"Status": self.versioning_status}
+
+    def put_object(self, *, Bucket, Key, Body, Metadata=None, ChecksumSHA256=None, IfNoneMatch=None, **_kwargs):
+        if exc := self.fail.get("put"):
+            raise exc
+        existing = self.objects.get((Bucket, Key), [])
+        if IfNoneMatch == "*" and existing:
+            raise ClientError(
+                {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}},
+                "PutObject",
+            )
+        digest = _sha(Body)
+        if ChecksumSHA256 is not None and ChecksumSHA256 != _b64(digest):
+            raise ClientError(
+                {"Error": {"Code": "BadDigest"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+                "PutObject",
+            )
+        self._clock += timedelta(seconds=1)
+        vid = uuid.uuid4().hex
+        self.objects.setdefault((Bucket, Key), []).append({
+            "Key": Key,
+            "VersionId": vid,
+            "Body": Body,
+            "Metadata": dict(Metadata or {}),
+            "ChecksumSHA256": _b64(digest),
+            "ContentLength": len(Body),
+            "LastModified": self._clock,
+            "listed": True,
+        })
+        return {"VersionId": vid}
+
+    def _find(self, bucket: str, key: str, version_id: str | None):
+        entries = self.objects.get((bucket, key), [])
+        if not entries:
+            raise ClientError(
+                {"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
+                "GetObject",
+            )
+        if version_id is None:
+            return entries[-1]
+        for entry in entries:
+            if entry["VersionId"] == version_id:
+                return entry
+        raise ClientError(
+            {"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
+            "GetObject",
+        )
+
+    def head_object(self, *, Bucket, Key, VersionId=None):
+        if exc := self.fail.get("head"):
+            raise exc
+        entry = self._find(Bucket, Key, VersionId)
+        return {
+            "VersionId": entry["VersionId"],
+            "Metadata": dict(entry["Metadata"]),
+            "ContentLength": entry["ContentLength"],
+        }
+
+    def get_object(self, *, Bucket, Key, VersionId=None, **_kwargs):
+        if exc := self.fail.get("get"):
+            raise exc
+        entry = self._find(Bucket, Key, VersionId)
+        return {
+            "Body": io.BytesIO(entry["Body"]),
+            "VersionId": entry["VersionId"],
+            "Metadata": dict(entry["Metadata"]),
+            "ContentLength": entry["ContentLength"],
+            "ChecksumSHA256": entry["ChecksumSHA256"],
+        }
+
+    def get_paginator(self, operation):
+        assert operation == "list_object_versions"
+        return self
+
+    def paginate(self, *, Bucket, Prefix):
+        if exc := self.fail.get("list"):
+            raise exc
+        rows = []
+        for (bucket, key), entries in sorted(self.objects.items()):
+            if bucket != Bucket or not key.startswith(Prefix):
+                continue
+            for entry in reversed(entries):
+                if entry["listed"]:
+                    rows.append({
+                        "Key": key,
+                        "VersionId": entry["VersionId"],
+                        "LastModified": entry["LastModified"],
+                    })
+        for i in range(0, max(len(rows), 1), self.page_size):
+            yield {"Versions": rows[i : i + self.page_size], "IsTruncated": i + self.page_size < len(rows)}
+
+
+def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True):
+    if backend == "memory":
+        store = MemoryOriginalStore(bucket=bucket, versioning_enabled=versioning)
+
+        def set_modified(doc_id: str, version_id: str, ts: datetime) -> None:
+            for entry in store._versions[doc_id]:
+                if entry.version_id == version_id:
+                    entry.modified_at = ts
+
+        def hide(doc_id: str, version_id: str) -> None:
+            store.hide_from_listing(doc_id, version_id)
+
+        def inject_error(kind: str) -> None:
+            mapping = {
+                "missing": StorageNotFoundError("missing"),
+                "access": StorageAccessError("denied"),
+                "request": StorageRequestError("bad request"),
+                "transient": StorageTransientError("transient"),
+            }
+            store.fail["read"] = mapping[kind]
+
+        return store, set_modified, hide, inject_error
+
+    client = _InMemoryS3Client(versioning_status="Enabled" if versioning else "Suspended")
+    store = S3OriginalStore(client, bucket)
+
+    def set_modified(doc_id: str, version_id: str, ts: datetime) -> None:
+        for entry in client.objects[(bucket, original_key(doc_id))]:
+            if entry["VersionId"] == version_id:
+                entry["LastModified"] = ts
+
+    def hide(doc_id: str, version_id: str) -> None:
+        for entry in client.objects[(bucket, original_key(doc_id))]:
+            if entry["VersionId"] == version_id:
+                entry["listed"] = False
+
+    def inject_error(kind: str) -> None:
+        mapping = {
+            "missing": ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
+            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"),
+            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"),
+            "transient": ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "GetObject"),
+        }
+        client.fail["get"] = mapping[kind]
+
+    return store, set_modified, hide, inject_error
+
+
+def _make_archive(backend: str, *, bucket: str = "archive", versioning: bool = True):
+    if backend == "memory":
+        store = MemoryArchiveStore(bucket=bucket, versioning_enabled=versioning)
+
+        def inject_error(kind: str) -> None:
+            mapping = {
+                "missing": StorageNotFoundError("missing"),
+                "access": StorageAccessError("denied"),
+                "request": StorageRequestError("bad request"),
+                "transient": StorageTransientError("transient"),
+            }
+            store.fail["read"] = mapping[kind]
+
+        return store, inject_error
+
+    client = _InMemoryS3Client(versioning_status="Enabled" if versioning else None)
+    store = S3ArchiveStore(client, bucket)
+
+    def inject_error(kind: str) -> None:
+        mapping = {
+            "missing": ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
+            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"),
+            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"),
+            "transient": EndpointConnectionError(endpoint_url="http://127.0.0.1"),
+        }
+        client.fail["get"] = mapping[kind]
+
+    return store, inject_error
+
+
+# --- 주소 함수 계약 --------------------------------------------------------------------------------------------
+
+def test_address_helpers_build_parse_and_check_bucket():
+    vid = uuid.uuid4()
+    assert original_key("IT-FIN-001") == "IT-FIN-001.md"
+    assert archive_key(vid) == f"content/{vid}.json"
+    assert original_uri("raw-bkt", "IT-FIN-001") == "s3://raw-bkt/IT-FIN-001.md"
+    assert archive_uri("arc-bkt", vid) == f"s3://arc-bkt/content/{vid}.json"
+    assert parse_s3_uri("s3://raw-bkt/IT-FIN-001.md") == ("raw-bkt", "IT-FIN-001.md")
+    assert parse_s3_uri(f"s3://arc-bkt/content/{vid}.json") == ("arc-bkt", f"content/{vid}.json")
+    for bad in (None, "", "http://raw/a.md", "s3://only-bucket", "s3://only-bucket/", "s3:///key.md"):
+        with pytest.raises(ValueError):
+            parse_s3_uri(bad)
+    assert same_original_uri("s3://raw-bkt/IT-FIN-001.md", "raw-bkt", "IT-FIN-001")
+    assert not same_original_uri("s3://other-bkt/IT-FIN-001.md", "raw-bkt", "IT-FIN-001")
+    assert same_archive_uri(f"s3://arc-bkt/content/{vid}.json", "arc-bkt", vid)
+    assert not same_archive_uri(f"s3://raw-bkt/content/{vid}.json", "arc-bkt", vid)
+
+
+# --- OriginalStore 공통 계약(포트 가짜 · S3 어댑터) -----------------------------------------------------------
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_original_store_versions_order_same_timestamp_and_unlisted(backend):
+    store, set_modified, hide, _ = _make_original(backend)
+    res = UploadReservation("intake-1", "actor-1")
+    v1 = store.put_version("DOC-1", res, b"first", _sha(b"first"))
+    v2 = store.put_version("DOC-1", res, b"second", _sha(b"second"))
+    v3 = store.put_version("DOC-1", res, b"third", _sha(b"third"))
+    # 접두어가 같은 다른 문서 키는 섞이지 않아야 한다.
+    store.put_version("DOC-10", res, b"other", _sha(b"other"))
+
+    assert store.versions("DOC-1") == [v3.version_id, v2.version_id, v1.version_id]
+
+    # 같은 시각(초)에 올라간 두 판은 목록 순서(새것부터)를 그대로 유지한다.
+    same_ts = BASE_TIME + timedelta(seconds=10)
+    set_modified("DOC-1", v1.version_id, BASE_TIME + timedelta(seconds=1))
+    set_modified("DOC-1", v2.version_id, same_ts)
+    set_modified("DOC-1", v3.version_id, same_ts)
+    assert store.versions("DOC-1") == [v3.version_id, v2.version_id, v1.version_id]
+
+    # 목록에서 빠진 판은 versions() 에서 빠지지만, 그 자체 버전 읽기나 없는 판 조회와 구분된다.
+    hide("DOC-1", v3.version_id)
+    assert store.versions("DOC-1") == [v2.version_id, v1.version_id]
+    assert store.read_version(v2, _sha(b"second")) == b"second"
+    with pytest.raises(StorageNotFoundError):
+        store.read_version(VersionRef(v1.uri, "missing-ver"), _sha(b"first"))
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_original_store_checksum_mismatch_wrong_bucket_and_find_reserved(backend):
+    store, _, _, _ = _make_original(backend, bucket="raw")
+    data = b"# heading\nbody\n"
+    sha = _sha(data)
+    reservation = UploadReservation("in-1", "actor-1", size=len(data), sha256=sha)
+    ref = store.put_version("DOC-2", reservation, data, sha)
+    assert store.read_version(ref, sha) == data
+    assert store.find_reserved("DOC-2", reservation) == ref
+    assert store.find_reserved("DOC-2", UploadReservation("other-in", "actor-1", size=len(data), sha256=sha)) is None
+
+    with pytest.raises(StorageContentError):
+        store.read_version(ref, "0" * 64)
+    with pytest.raises(StorageAddressError):
+        store.read_version(VersionRef("s3://wrong-bucket/DOC-2.md", ref.version_id), sha)
+    with pytest.raises(StorageAddressError):
+        store.read_version(VersionRef("not-an-s3-uri", ref.version_id), sha)
+
+    # 같은 intake_id 로 다른 내용이 올라온 경우 모호하므로 StorageContentError.
+    conflict = b"# different bytes\n"
+    store.put_version("DOC-2", UploadReservation("in-1", "actor-1"), conflict, _sha(conflict))
+    with pytest.raises(StorageContentError):
+        store.find_reserved("DOC-2", reservation)
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+@pytest.mark.parametrize("kind, exc_type", [
+    ("missing", StorageNotFoundError),
+    ("access", StorageAccessError),
+    ("request", StorageRequestError),
+    ("transient", StorageTransientError),
+])
+def test_original_store_four_error_categories(backend, kind, exc_type):
+    store, _, _, inject_error = _make_original(backend)
+    ref = store.put_version("DOC-ERR", UploadReservation("in-1", "actor-1"), b"body", _sha(b"body"))
+    inject_error(kind)
+    with pytest.raises(exc_type) as caught:
+        store.read_version(ref, _sha(b"body"))
+    assert caught.value.kind == kind
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_original_store_check_enforces_versioning(backend):
+    ok_store, _, _, _ = _make_original(backend, versioning=True)
+    ok_store.check()
+    bad_store, _, _, _ = _make_original(backend, versioning=False)
+    with pytest.raises(RuntimeError, match="버전 관리"):
+        bad_store.check()
+
+
+# --- ArchiveStore 공통 계약(포트 가짜 · S3 어댑터) ------------------------------------------------------------
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_archive_store_put_once_read_pinned_and_mismatch(backend):
+    store, _ = _make_archive(backend, bucket="archive")
+    vid = uuid.uuid4()
+    payload = b'{"chunks":[{"chunk_index":1}]}'
+    sha = _sha(payload)
+
+    assert store.matches_uri(vid, archive_uri("archive", vid))
+    assert not store.matches_uri(vid, archive_uri("raw", vid))
+
+    first = store.put_once(vid, payload, sha)
+    assert first.uri == archive_uri("archive", vid) and first.version_id
+    # 같은 내용으로 다시 put_once 하면 기존 판을 그대로 돌려준다(없을 때만 쓰기).
+    second = store.put_once(vid, payload, sha)
+    assert second == first
+    # 다른 내용으로 같은 version_id 를 쓰면 내용 불일치로 거부한다.
+    other = b'{"chunks":[{"chunk_index":2}]}'
+    with pytest.raises(StorageContentError):
+        store.put_once(vid, other, _sha(other))
+
+    assert store.read_pinned(first, sha) == payload
+    with pytest.raises(StorageContentError):
+        store.read_pinned(first, "0" * 64)
+    with pytest.raises(StorageAddressError):
+        store.read_pinned(VersionRef(archive_uri("other-bucket", vid), first.version_id), sha)
+    with pytest.raises(StorageNotFoundError):
+        store.read_pinned(VersionRef(first.uri, "missing-ver"), sha)
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+@pytest.mark.parametrize("kind, exc_type", [
+    ("missing", StorageNotFoundError),
+    ("access", StorageAccessError),
+    ("request", StorageRequestError),
+    ("transient", StorageTransientError),
+])
+def test_archive_store_four_error_categories(backend, kind, exc_type):
+    store, inject_error = _make_archive(backend)
+    vid = uuid.uuid4()
+    payload = b'{"chunks":[]}'
+    ref = store.put_once(vid, payload, _sha(payload))
+    inject_error(kind)
+    with pytest.raises(exc_type) as caught:
+        store.read_pinned(ref, _sha(payload))
+    assert caught.value.kind == kind
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_archive_store_check_enforces_versioning(backend):
+    ok_store, _ = _make_archive(backend, versioning=True)
+    ok_store.check()
+    bad_store, _ = _make_archive(backend, versioning=False)
+    with pytest.raises(RuntimeError, match="must have versioning enabled"):
+        bad_store.check()
+
+
+# --- S3 어댑터 전용 wire · KMS · PUT 실패 판정 · ChecksumError 시험(botocore Stubber) --------------------------
+
+def _stub_client():
+    return boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+
+
+def test_s3_original_put_sends_kms_checksum_and_metadata():
+    client = _stub_client()
+    store = S3OriginalStore(client, "raw", kms_key_id="arn:aws:kms:key/1")
+    data = b"# doc\nbody\n"
+    sha = _sha(data)
+    captured = []
+    client.meta.events.register("before-parameter-build.s3.PutObject", lambda params, **_: captured.append(dict(params)))
+    with Stubber(client) as stub:
+        stub.add_response(
+            "put_object",
+            {"VersionId": "ver-kms-1"},
+            {
+                "Bucket": "raw",
+                "Key": "IT-FIN-010.md",
+                "Body": ANY,
+                "ContentType": "text/markdown; charset=utf-8",
+                "ChecksumSHA256": _b64(sha),
+                "Metadata": {"intake_id": "in-1", "uploaded_by": "u-1"},
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": "arn:aws:kms:key/1",
+            },
+        )
+        ref = store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), data, sha)
+        stub.assert_no_pending_responses()
+    assert ref == VersionRef("s3://raw/IT-FIN-010.md", "ver-kms-1")
+    assert captured[0]["Body"] == data
+
+
+def test_s3_original_put_without_version_id_raises_runtime_error():
+    client = _stub_client()
+    store = S3OriginalStore(client, "raw")
+    data = b"body"
+    with Stubber(client) as stub:
+        stub.add_response("put_object", {}, None)
+        with pytest.raises(RuntimeError, match="판 ID"):
+            store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), data, _sha(data))
+
+
+@pytest.mark.parametrize("code, status, retries, exc_type, definitive", [
+    ("AccessDenied", 403, 0, StorageAccessError, True),
+    ("InvalidArgument", 400, 0, StorageRequestError, True),
+    ("AccessDenied", 403, 1, StorageAccessError, False),
+    ("RequestTimeout", 400, 0, StorageRequestError, False),
+    ("SlowDown", 429, 0, StorageRequestError, False),
+    ("RequestTimeoutException", 408, 0, StorageRequestError, False),
+    ("InternalError", 500, 0, StorageTransientError, False),
+])
+def test_s3_put_definitive_vs_ambiguous_failure_classification(code, status, retries, exc_type, definitive):
+    class FailingClient:
+        def put_object(self, **_kwargs):
+            raise ClientError(
+                {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status, "RetryAttempts": retries}},
+                "PutObject",
+            )
+
+    store = S3OriginalStore(FailingClient(), "raw")
+    with pytest.raises(exc_type) as caught:
+        store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), b"x", _sha(b"x"))
+    assert caught.value.definitive_put_failure is definitive
+
+
+@pytest.mark.parametrize("err", [
+    ChecksumError(checksum_type="sha256", expected_checksum="a", actual_checksum="b"),
+    FlexibleChecksumError(error_msg="mismatch"),
+])
+def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
+    class BrokenBody:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            raise err
+
+    class BrokenClient:
+        def get_object(self, **_kwargs):
+            return {"Body": BrokenBody(), "VersionId": "v1", "ContentLength": 1, "ChecksumSHA256": _b64(_sha(b"x"))}
+
+    vid = uuid.uuid4()
+    store = S3ArchiveStore(BrokenClient(), "archive")
+    with pytest.raises(StorageContentError, match="Archive checksum differs"):
+        store.read_pinned(VersionRef(archive_uri("archive", vid), "v1"), _sha(b"x"))

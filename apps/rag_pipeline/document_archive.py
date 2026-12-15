@@ -1,17 +1,14 @@
 """Immutable old-version chunks and the version-number retention rule."""
 import asyncio
-import base64
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
-
-from botocore.exceptions import ChecksumError, ClientError, FlexibleChecksumError
 
 from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
+from rag_pipeline.storage import ArchiveStore, StorageContentError, archive_key
 
 log = logging.getLogger(__name__)
 ARCHIVE_IO_TIMEOUT_S = DEFAULT_ARCHIVE_IO_TIMEOUT_S
@@ -35,57 +32,11 @@ WHERE v.doc_id=$1 AND v.pii_purged_at IS NULL AND v.chunk_archive_uri IS NULL
 """
 
 
-@dataclass(frozen=True)
-class StoredArchive:
-    data: bytes
-    object_version: str
-    sha256: str
-
-
 def predecessor(current, versions):
     if current is None:
         return None
     return next((row for row in versions if row["version_status"] == "archived" and
                  row["version_key"] < current["version_key"]), None)
-
-
-def object_key(version_id):
-    return f"content/{version_id}.json"
-
-
-def archive_uri(bucket, version_id):
-    return f"s3://{bucket}/{object_key(version_id)}"
-
-
-def _checksum(sha256: str) -> str:
-    return base64.b64encode(bytes.fromhex(sha256)).decode()
-
-
-async def require_versioning(s3, bucket, *, timeout_s: float | None = None):
-    io_timeout = ARCHIVE_IO_TIMEOUT_S if timeout_s is None else timeout_s
-    async with asyncio.timeout(io_timeout):
-        config = await asyncio.to_thread(s3.get_bucket_versioning, Bucket=bucket)
-    if config.get("Status") != "Enabled":
-        raise RuntimeError("CHUNK_ARCHIVE_BUCKET must have versioning enabled")
-
-
-def read_archive(s3, bucket, version_id, object_version=None, expected_sha256=None):
-    params = {"Bucket": bucket, "Key": object_key(version_id), "ChecksumMode": "ENABLED"}
-    if object_version:
-        params["VersionId"] = object_version
-    result = s3.get_object(**params)
-    try:
-        with result["Body"] as body:
-            data = body.read()
-    except (ChecksumError, FlexibleChecksumError):
-        raise ValueError("Archive checksum differs") from None
-    version = result.get("VersionId")
-    sha256 = hashlib.sha256(data).hexdigest()
-    if (not version or version == "null" or (object_version and version != object_version)
-            or (expected_sha256 is not None and sha256 != expected_sha256)
-            or len(data) != result["ContentLength"] or _checksum(sha256) != result.get("ChecksumSHA256")):
-        raise ValueError("Archive object identity or checksum differs")
-    return StoredArchive(data, version, sha256)
 
 
 def _validate_chunks(chunks, doc_id, doc_version):
@@ -125,9 +76,8 @@ async def _locked_snapshot(conn, doc_id, version_id):
     return version["doc_version"], [dict(row) for row in rows]
 
 
-async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: float | None = None):
-    key = object_key(version_id)
-    put_version = None
+async def archive_version(conn, archive_store: ArchiveStore, doc_id, version_id, *, timeout_s: float | None = None):
+    key = archive_key(version_id)
     io_timeout = ARCHIVE_IO_TIMEOUT_S if timeout_s is None else timeout_s
     # The version row also serializes the PUT with the received offboarding function.
     async with conn.transaction():
@@ -141,29 +91,22 @@ async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: fl
         digest = hashlib.sha256(data).hexdigest()
         try:
             async with asyncio.timeout(io_timeout):
-                put = await asyncio.to_thread(s3.put_object, Bucket=bucket, Key=key, Body=data,
-                                              ContentType="application/json", ChecksumSHA256=_checksum(digest),
-                                              IfNoneMatch="*")
-            put_version = put.get("VersionId")
-            if not put_version or put_version == "null":
-                raise ValueError("Archive PUT did not return a VersionId")
-        except ClientError as exc:
-            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412:
-                _put_unknown(version_id, key)
-                raise
+                ref = await asyncio.to_thread(archive_store.put_once, version_id, data, digest)
+        except StorageContentError:
+            raise
         except (Exception, asyncio.CancelledError):
             _put_unknown(version_id, key)
             raise
 
     async with asyncio.timeout(io_timeout):
-        saved = await asyncio.to_thread(read_archive, s3, bucket, version_id, put_version, digest)
+        await asyncio.to_thread(archive_store.read_pinned, ref, digest)
     async with conn.transaction():
         if await _locked_snapshot(conn, doc_id, version_id) == snapshot:
             await conn.execute("""
                 UPDATE document_version
                 SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4
                 WHERE version_id=$1
-            """, version_id, archive_uri(bucket, version_id), saved.object_version, saved.sha256)
+            """, version_id, ref.uri, ref.version_id, digest)
 
 
 def _put_unknown(version_id, key):
@@ -171,7 +114,7 @@ def _put_unknown(version_id, key):
                 extra={"event": "archive.put_unknown", "raw_id": str(version_id), "code": "OPS:ARCHIVE_PUT_UNKNOWN"})
 
 
-async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None = None):
+async def archive_document(conn, archive_store: ArchiveStore, doc_id, *, timeout_s: float | None = None):
     try:
         candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC", doc_id)
     except Exception as exc:
@@ -181,7 +124,7 @@ async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None 
     for row in candidates:
         vid = row["version_id"]
         try:
-            await archive_version(conn, s3, bucket, doc_id, vid, **kwargs)
+            await archive_version(conn, archive_store, doc_id, vid, **kwargs)
         except Exception as exc:
             log.warning("청크 보관 실패", extra={"event": "archive.json_failed", "raw_id": str(vid), "code": type(exc).__name__})
             if connection_lost(conn) or conn.is_in_transaction():
@@ -189,7 +132,7 @@ async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None 
     return True
 
 
-async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None):
+async def reconcile_archives(pool, archive_store: ArchiveStore, *, timeout_s: float | None = None):
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "chunk-archive") as owns_cycle:
         if not owns_cycle:
             return
@@ -204,15 +147,15 @@ async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None
         """)
         kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
         for doc in documents:
-            if not await archive_document(conn, s3, bucket, doc["doc_id"], **kwargs):
+            if not await archive_document(conn, archive_store, doc["doc_id"], **kwargs):
                 return
 
 
-async def watch_archives(pool, s3, bucket, *, period_s: float | None = None, timeout_s: float | None = None):
+async def watch_archives(pool, archive_store: ArchiveStore, *, period_s: float | None = None, timeout_s: float | None = None):
     kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
     while True:
         await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
         try:
-            await reconcile_archives(pool, s3, bucket, **kwargs)
+            await reconcile_archives(pool, archive_store, **kwargs)
         except Exception as exc:
             log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})

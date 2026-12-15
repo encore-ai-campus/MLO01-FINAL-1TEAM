@@ -11,14 +11,13 @@ import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
-import boto3
-from botocore.config import Config as S3Config
 from fastapi import FastAPI
 
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
+from rag_pipeline.storage import build_original_store
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -62,6 +61,7 @@ async def lifespan(app: FastAPI):
         server_settings={"timezone": "Asia/Seoul"},
     )
     refreshers: list[asyncio.Task] = []
+    original_store = None
     try:
         await verify_pipeline_release(pool)
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
@@ -72,14 +72,10 @@ async def lifespan(app: FastAPI):
         if getattr(app.state, "workflow_policy", None) is None:
             app.state.workflow_policy = startup_workflow_policy()
         app.state.lookup_doc = ingestion.pg_lookup(pool)
-        app.state.s3 = boto3.client(
-            "s3", endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
-        )
+        original_store = build_original_store(cfg)
+        app.state.original_store = original_store
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
-        versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
-        if versioning != "Enabled":
-            raise RuntimeError(f"원천 버킷 {cfg.raw_bucket} 의 버전 관리가 켜져 있지 않습니다(Status={versioning})")
+        original_store.check()
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         if app.state.rate_limiter is not None:
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
@@ -95,6 +91,8 @@ async def lifespan(app: FastAPI):
         for task in refreshers:
             task.cancel()
         await asyncio.gather(*refreshers, return_exceptions=True)
+        if original_store is not None:
+            original_store.close()
         await pool.close()
 
 

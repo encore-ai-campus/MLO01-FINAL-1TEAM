@@ -12,18 +12,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 
 import asyncpg
-import boto3
-from botocore.config import Config as S3Config
 
 from rag_pipeline.chunk_history import (
     RETAINED_ARCHIVED_PREDICATE,
     demote_noncurrent_document_chunks,
 )
 from rag_pipeline.config import Config
-from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
+from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import connection_lost
+from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
@@ -130,7 +129,7 @@ async def _embed_chunks(
     return vectors
 
 
-async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, tok, embed_max_tokens: int,
+async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | None, tok, embed_max_tokens: int,
                           dry_run: bool, archive_io_timeout_s: float | None = None) -> tuple[str, dict, list[Chunk]]:
     raw = row["raw_markdown"]
     if not isinstance(raw, str) or not raw:
@@ -149,19 +148,19 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
     if row["pii_purged_at"] is None and row["chunk_archive_uri"]:
         if not (row["chunk_archive_version_id"] and row["chunk_archive_sha256"]):
             raise _SkipVersion("unpinned_archive")
-        if not archive_bucket or s3 is None:
+        if archive_store is None:
             raise _SkipVersion("archive_bucket_unconfigured")
-        if row["chunk_archive_uri"] != archive_uri(archive_bucket, vid):
+        if not archive_store.matches_uri(vid, row["chunk_archive_uri"]):
             raise _SkipVersion("invalid_archive_uri")
         if dry_run:
             return "archive", head, []
         io_timeout = ARCHIVE_IO_TIMEOUT_S if archive_io_timeout_s is None else archive_io_timeout_s
+        ref = VersionRef(row["chunk_archive_uri"], row["chunk_archive_version_id"])
         async with asyncio.timeout(io_timeout):
-            stored = await asyncio.to_thread(
-                read_archive, s3, archive_bucket, vid,
-                row["chunk_archive_version_id"], row["chunk_archive_sha256"],
+            raw_archive = await asyncio.to_thread(
+                archive_store.read_pinned, ref, row["chunk_archive_sha256"],
             )
-        archived = archive_chunks(stored.data, vid, doc_id, doc_version)
+        archived = archive_chunks(raw_archive, vid, doc_id, doc_version)
         chunks = [
             Chunk(
                 c["chunk_id"], c["section_path"], c["content"],
@@ -192,8 +191,7 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
 async def migrate_chunk_history(
     conn,
     *,
-    s3=None,
-    archive_bucket: str | None = None,
+    archive_store: ArchiveStore | None = None,
     embedder=None,
     tok=None,
     embed_slots: int = 1,
@@ -223,7 +221,7 @@ async def migrate_chunk_history(
             doc_version = row["doc_version"]
             try:
                 source_kind, head, chunks = await _prepare_chunks(
-                    doc_id, row, s3=s3, archive_bucket=archive_bucket,
+                    doc_id, row, archive_store=archive_store,
                     tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
                     archive_io_timeout_s=archive_io_timeout_s,
                 )
@@ -302,24 +300,12 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
-    s3 = (
-        boto3.client(
-            "s3",
-            endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(
-                connect_timeout=cfg.s3_connect_timeout_s,
-                read_timeout=cfg.s3_read_timeout_s,
-                retries={"total_max_attempts": 1},
-            ),
-        )
-        if cfg.chunk_archive_bucket else None
-    )
+    archive_store = build_archive_store(cfg)
     conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
     try:
         report = await migrate_chunk_history(
             conn,
-            s3=s3,
-            archive_bucket=cfg.chunk_archive_bucket,
+            archive_store=archive_store,
             embedder=embedder,
             tok=tok,
             embed_slots=cfg.embed_slots,
@@ -330,8 +316,8 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         )
     finally:
         await conn.close()
-        if s3 is not None:
-            s3.close()
+        if archive_store is not None:
+            archive_store.close()
     print(json.dumps(asdict(report), ensure_ascii=False))
     return report
 

@@ -1,0 +1,58 @@
+"""파이프라인 저장소 포트 · 주소 함수 · 어댑터 팩토리."""
+from rag_pipeline.storage.address import (
+    archive_key,
+    archive_uri,
+    original_key,
+    original_uri,
+    parse_s3_uri,
+    same_archive_uri,
+    same_original_uri,
+)
+from rag_pipeline.storage.ports import (
+    ArchiveStore,
+    OriginalStore,
+    StorageAccessError,
+    StorageAddressError,
+    StorageContentError,
+    StorageError,
+    StorageErrorKind,
+    StorageNotFoundError,
+    StorageRequestError,
+    StorageTransientError,
+    UploadReservation,
+    VersionRef,
+    check_store,
+)
+from rag_pipeline.storage.s3 import (
+    S3ArchiveStore,
+    S3OriginalStore,
+    build_archive_store,
+    build_original_store,
+)
+
+__all__ = [
+    "ArchiveStore",
+    "OriginalStore",
+    "S3ArchiveStore",
+    "S3OriginalStore",
+    "StorageAccessError",
+    "StorageAddressError",
+    "StorageContentError",
+    "StorageError",
+    "StorageErrorKind",
+    "StorageNotFoundError",
+    "StorageRequestError",
+    "StorageTransientError",
+    "UploadReservation",
+    "VersionRef",
+    "archive_key",
+    "archive_uri",
+    "build_archive_store",
+    "build_original_store",
+    "check_store",
+    "original_key",
+    "original_uri",
+    "parse_s3_uri",
+    "same_archive_uri",
+    "same_original_uri",
+]

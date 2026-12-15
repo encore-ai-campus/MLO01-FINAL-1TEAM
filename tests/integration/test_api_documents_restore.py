@@ -22,7 +22,8 @@ from test_api_documents_admin import (
 from test_api_rate_limits import FIN, http, isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, current_chunks, history_chunks, one, shift_to_middle
-from test_pipeline_worker import CountingEmbedder, FakeS3
+from storage_fakes import MemoryOriginalStore
+from test_pipeline_worker import CountingEmbedder
 
 from rag_api.documents import admin as doc_admin, service as doc_service
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
@@ -235,7 +236,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                 )
 
                 # 보관 버킷 없는 워커(archive_bucket=None)로 승인 전량 처리 검증
-                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_bucket=None, archive_s3=None)
+                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_store=None)
                 app = _make_app(app_pool)
 
                 async with http(app) as client:
@@ -520,7 +521,7 @@ def test_rollback_reactivate_duplicate_202_unpublish_cross_and_bucketless_worker
                     ingest_jid,
                 )
 
-                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_bucket=None, archive_s3=None)
+                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_store=None)
                 app = _make_app(app_pool)
 
                 async with http(app) as client:
@@ -742,7 +743,7 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                 start=today, created_at=now - timedelta(days=2),
             )
 
-            s3 = FakeS3()
+            store = MemoryOriginalStore()
 
             async def classify(job, source):
                 assert job.lineage == doc_id and not source.has_header
@@ -760,7 +761,7 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                     "effective_from": today.isoformat(),
                 }
 
-            worker = Worker(pipe_pool, s3, CountingEmbedder(), tokenizer, hooks={"classify": classify})
+            worker = Worker(pipe_pool, store, CountingEmbedder(), tokenizer, hooks={"classify": classify})
             app = _make_app(app_pool)
             async with http(app) as client:
                 before = (await client.get(f"{DOCS}/{doc_id}", headers=_as("fin"))).json()
@@ -778,7 +779,8 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                         reservation=Reservation(job.intake_id, "official_policy", job.warnings),
                     )
                     await session.prepare_put(job.job_id, job.sha256, len(data))
-                    job.object_version = s3.put(f"{doc_id}.md", data)
+                    ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=str(FIN))
+                    job.object_uri, job.object_version = ref.uri, ref.version_id
                     await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
 
                 await one(worker, pipe_pool)

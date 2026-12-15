@@ -1,0 +1,112 @@
+"""파이프라인 저장소 포트(공간 1 원본 · 공간 2 이전 판 조각)와 중립 오류 형."""
+import asyncio
+from dataclasses import dataclass
+from typing import Literal, Protocol
+from uuid import UUID
+
+StorageErrorKind = Literal["missing", "access", "request", "transient"]
+
+
+@dataclass(frozen=True)
+class VersionRef:
+    """저장소에 기록된 특정 판의 주소와 판 ID."""
+
+    uri: str
+    version_id: str
+
+
+@dataclass(frozen=True)
+class UploadReservation:
+    """원본 저장과 예약 대조에 쓰는 예약 식별 정보."""
+
+    intake_id: str
+    uploaded_by: str
+    size: int | None = None
+    sha256: str | None = None
+
+
+class StorageError(Exception):
+    """저장소 포트가 돌려주는 네 갈래 오류 기본형.
+
+    `definitive_put_failure`: PUT 호출에서 객체가 저장되지 않았음이 확실할 때만 True.
+    """
+
+    kind: StorageErrorKind
+
+    def __init__(self, message: str = "", *, definitive_put_failure: bool = False) -> None:
+        super().__init__(message)
+        self.definitive_put_failure = definitive_put_failure
+
+
+class StorageNotFoundError(StorageError):
+    """없음: 지정한 객체 또는 판이 저장소에 없음."""
+
+    kind: StorageErrorKind = "missing"
+
+
+class StorageAccessError(StorageError):
+    """권한: 인증 · 접근 권한 거부."""
+
+    kind: StorageErrorKind = "access"
+
+
+class StorageRequestError(StorageError):
+    """요청: 4xx 잘못된 요청 등 재시도해도 같은 오류."""
+
+    kind: StorageErrorKind = "request"
+
+
+class StorageTransientError(StorageError):
+    """일시: 연결 · 시간 초과 · 5xx 등 재시도할 수 있는 오류."""
+
+    kind: StorageErrorKind = "transient"
+
+
+class StorageContentError(ValueError):
+    """내용 불일치(네 갈래와 별도): 해시 · 길이 · 판 고정 불일치."""
+
+
+class StorageAddressError(ValueError):
+    """잘못된 저장소 주소 형식 또는 공간 버킷 불일치."""
+
+
+class OriginalStore(Protocol):
+    """공간 1(원본 문서) 저장소 포트."""
+
+    def put_version(self, doc_id: str, reservation: UploadReservation, data: bytes, sha256: str) -> VersionRef: ...
+
+    def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes: ...
+
+    def versions(self, doc_id: str) -> list[str]: ...
+
+    def find_reserved(
+        self,
+        doc_id: str,
+        reservation: UploadReservation,
+        *,
+        deadline: float | None = None,
+    ) -> VersionRef | None: ...
+
+    def check(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class ArchiveStore(Protocol):
+    """공간 2(이전 판 조각 보관본) 저장소 포트."""
+
+    def matches_uri(self, version_id: str | UUID, uri: str | None) -> bool: ...
+
+    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef: ...
+
+    def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes: ...
+
+    def check(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+async def check_store(store: OriginalStore | ArchiveStore, *, timeout_s: float) -> None:
+    """저장소 기동 확인을 지정한 시간 상한 안에서 실행한다."""
+    async with asyncio.timeout(timeout_s):
+        await asyncio.to_thread(store.check)

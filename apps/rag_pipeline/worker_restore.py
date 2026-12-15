@@ -2,14 +2,19 @@
 import asyncio
 from datetime import timedelta
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_chunks,
                                         retag_current_version_chunks)
-from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks,
-                                           archive_uri, read_archive)
+from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.storage import (
+    StorageAddressError,
+    StorageContentError,
+    StorageError,
+    StorageNotFoundError,
+    StorageTransientError,
+    VersionRef,
+)
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
@@ -170,35 +175,39 @@ async def run_restore(worker, conn, job) -> None:
             await finish_restore(worker, conn, job, request, doc, target, head, vid)
             return
 
-    if not worker.archive_bucket or worker.archive_s3 is None:
+    if worker.archive_store is None:
         raise _job_error("OPS:ARCHIVE_UNCONFIGURED")
 
     if not target["chunk_archive_uri"]:
         raise _job_error("DATA:ARCHIVE_MISSING")
     if not (target["chunk_archive_version_id"] and target["chunk_archive_sha256"]):
         raise _job_error("SKIP:ARCHIVE_UNPINNED")
-    if target["chunk_archive_uri"] != archive_uri(worker.archive_bucket, vid):
+    if not worker.archive_store.matches_uri(vid, target["chunk_archive_uri"]):
         raise _job_error("DATA:ARCHIVE_INVALID")
     read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
+    ref = VersionRef(target["chunk_archive_uri"], target["chunk_archive_version_id"])
     io_timeout = ARCHIVE_IO_TIMEOUT_S if getattr(worker, "archive_io_timeout_s", None) is None else worker.archive_io_timeout_s
     try:
         async with asyncio.timeout(io_timeout):
-            stored = await asyncio.to_thread(read_archive, worker.archive_s3, worker.archive_bucket, vid,
-                                             target["chunk_archive_version_id"], target["chunk_archive_sha256"])
+            raw_archive = await asyncio.to_thread(
+                worker.archive_store.read_pinned, ref, target["chunk_archive_sha256"],
+            )
         head = restore_header(target["raw_markdown"], job.doc_id)
-        archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
+        archived = archive_chunks(raw_archive, vid, job.doc_id, target["doc_version"])
         chunks = tuple(
             Chunk(c["chunk_id"], c["section_path"], c["content"],
                   embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]))
             for c in archived
         )
-    except ClientError as exc:
-        from rag_pipeline.worker import _s3_code
-        code = _s3_code(exc)
-        raise _job_error("DATA:ARCHIVE_MISSING" if code == "DATA:SOURCE_MISSING" else code) from None
-    except (BotoCoreError, TimeoutError):
-        raise _job_error("TEMP:S3_READ") from None
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except StorageNotFoundError:
+        raise _job_error("DATA:ARCHIVE_MISSING") from None
+    except StorageError as exc:
+        from rag_pipeline.worker import _store_code
+        raise _job_error(_store_code(exc)) from None
+    except TimeoutError:
+        from rag_pipeline.worker import _store_code
+        raise _job_error(_store_code(StorageTransientError())) from None
+    except (StorageContentError, StorageAddressError, ValueError, KeyError, TypeError, RecursionError):
         raise _job_error("DATA:ARCHIVE_INVALID") from None
     if any(count_embed_tokens(worker.tok, chunk.embed_text) > worker.embed_max_tokens for chunk in chunks):
         raise _job_error("DATA:EMBED_TOKEN_LIMIT")

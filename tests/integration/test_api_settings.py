@@ -275,7 +275,8 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                 pipe_app = pipe_main.create_app()
                 pipe_poller_app = pipe_main.create_app()
 
-                with patch.object(pipe_main.boto3, "client", return_value=object_store):
+                from storage_fakes import MemoryOriginalStore
+                with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)):
                     async with (
                         pipe_app.router.lifespan_context(pipe_app),
                         pipe_poller_app.router.lifespan_context(pipe_poller_app),

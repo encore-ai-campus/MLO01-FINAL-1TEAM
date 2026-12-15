@@ -5,6 +5,7 @@ from pathlib import Path
 
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
 SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
+PIPELINE = APP.parent / "rag_pipeline"
 KE = APP / "knowledge_engine"
 SEARCH = APP / "search"  # 검색도 생성 LLM 0건(search.md, 검색 API 계획 3.4)
 DOCUMENTS = APP / "documents"  # 원문 보기도 생성 LLM 0건(원문보기 구현계획 6절)
@@ -199,3 +200,52 @@ def test_tests_do_not_import_conftest():
     found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
              for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
     assert found == []
+
+
+def _is_s3_sdk_module(name: str) -> bool:
+    return name in ("boto3", "botocore") or name.startswith(("boto3.", "botocore."))
+
+
+def _is_pipeline_storage_module(name: str) -> bool:
+    return name == "rag_pipeline.storage" or name.startswith("rag_pipeline.storage.")
+
+
+def test_storage_imports_stay_behind_pipeline_s3_adapter():
+    """헥사고날 저장소 경계(§2.8): rag_api·rag_shared 는 boto3·botocore·rag_pipeline.storage 를 import 하지 않고,
+    rag_pipeline 안에서 boto3·botocore import 는 storage/s3.py 하나뿐이다."""
+    for src in (
+        "import boto3",
+        "from boto3 import client",
+        "import botocore.exceptions",
+        "from botocore.config import Config",
+    ):
+        assert any(_is_s3_sdk_module(m) for _, m in imported(ast.parse(src))), src
+    for src in (
+        "import rag_pipeline.storage",
+        "from rag_pipeline import storage",
+        "from rag_pipeline.storage import ports",
+        "from rag_pipeline.storage.s3 import S3OriginalStore",
+    ):
+        assert any(_is_pipeline_storage_module(m) for _, m in imported(ast.parse(src))), src
+    for src in ("from rag_pipeline.config import Config", "from rag_shared.errors import ApiError"):
+        assert not any(_is_s3_sdk_module(m) or _is_pipeline_storage_module(m) for _, m in imported(ast.parse(src))), src
+
+    for name, tree in trees(APP, SHARED):
+        for lineno, m in imported(tree):
+            assert not _is_s3_sdk_module(m), f"{name}:{lineno} {m}"
+            assert not _is_pipeline_storage_module(m), f"{name}:{lineno} {m}"
+
+    pipeline_files = list(trees(PIPELINE))
+    pipeline_names = {name for name, _ in pipeline_files}
+    assert {
+        "rag_pipeline/storage/ports.py",
+        "rag_pipeline/storage/address.py",
+        "rag_pipeline/storage/s3.py",
+    } <= pipeline_names
+    s3_importers = {
+        name
+        for name, tree in pipeline_files
+        for _, m in imported(tree)
+        if _is_s3_sdk_module(m)
+    }
+    assert s3_importers == {"rag_pipeline/storage/s3.py"}

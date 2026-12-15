@@ -4,7 +4,6 @@ from uuid import UUID
 import httpx
 import pytest
 from asgi_client import request
-from botocore.stub import ANY, Stubber
 from test_ingestion import DOC, URL, make_app
 
 from rag_pipeline.auth import https_origin
@@ -43,14 +42,10 @@ def test_manager_uses_app_session_for_upload_and_status(connect_app):
         return httpx.Response(200, json=account)
 
     app = connect_app(verify)
-    with Stubber(app.state.s3) as bucket:
-        bucket.add_response("put_object", {"VersionId": "test-version"}, {
-            key: ANY for key in ("Bucket", "Key", "Body", "ContentType", "ChecksumSHA256", "Metadata")
-        })
-        accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN"},
-                           files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
-        assert accepted.status_code == 202, accepted.text
-        bucket.assert_no_pending_responses()
+    accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN"},
+                       files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
+    assert accepted.status_code == 202, accepted.text
+    assert len(app.state.original_store.stored) == 1
     path = accepted.json()["status_url"]
     assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 200
     account["user_id"] = str(UUID(int=2))

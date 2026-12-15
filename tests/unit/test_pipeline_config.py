@@ -1,10 +1,10 @@
 """파이프라인 설정(rag_pipeline.config.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
 워커 수 0 이면 워커 없이 바로 끝나고, 슬롯 0 이면 임베딩 슬롯을 끝없이 기다리며, 시간 제한 0 · 음수 · nan · inf 는 묶음 시간 상한이 아님."""
 import asyncio
-from unittest.mock import Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
+from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import main as pipeline_main
 from rag_pipeline import worker
@@ -77,7 +77,7 @@ def test_worker_does_not_start_with_zero_embedding_slots(env):
         started.append("pool")
         raise ConnectionError("pool")
     env.setattr(worker.asyncpg, "create_pool", create_pool)
-    env.setattr(worker.boto3, "client", lambda *args, **kwargs: started.append("s3"))
+    env.setattr(worker, "build_original_store", lambda *args, **kwargs: started.append("store"))
     env.setenv("EMBED_SLOTS", "0")
     with pytest.raises(ValueError, match="EMBED_SLOTS"):
         asyncio.run(worker.main())
@@ -132,7 +132,8 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     pool = Pool()
     env.setattr(db_contract_v24, "verify_pipeline_release", verify)
     env.setattr(worker.asyncpg, "create_pool", create_pool)
-    env.setattr(worker.boto3, "client", lambda *args, **kwargs: Mock())
+    env.setattr(worker, "build_original_store", lambda *args, **kwargs: MemoryOriginalStore())
+    env.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     env.setattr(worker.Worker, "loop", loop)
     env.setattr(worker, "verify_age_ready", age_ready)
     env.setenv("GRAPH_BACKEND", backend)
