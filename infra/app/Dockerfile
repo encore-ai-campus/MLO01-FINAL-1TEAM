@@ -1,7 +1,5 @@
 FROM python:3.14-slim
 
-ENV APP_IMAGE_DB_CONTRACT=v2.2
-
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/apps \
@@ -20,6 +18,10 @@ ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc
 ADD --checksum=sha256:5ae76a0d16eef67e28c81bfdb0b3c8687d14e9b57094090151e7541aac457ae9 https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/LICENSE-OpenMDW-1.1 /app/model/LICENSE-OpenMDW-1.1
 ADD --checksum=sha256:95a30beb40874a37b4b4ca76fb55a9ae5ce58c83f81be027899f6cf72e078925 https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/NOTICE /app/model/NOTICE
 ADD --checksum=sha256:31aa40574e995ae5741c61970e35bc2104dde1a6fc2b29bf2fb645511667ee81 https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/THIRD_PARTY_NOTICES.md /app/model/THIRD_PARTY_NOTICES.md
+
+ARG DB_FEATURES=""
+ENV APP_IMAGE_DB_CONTRACT=v2.4 APP_IMAGE_DB_FEATURES="${DB_FEATURES}"
+RUN python -m rag_shared.image_db APP --check
 
 RUN chmod 0444 /app/model/* && useradd --create-home --uid 10001 appuser
 

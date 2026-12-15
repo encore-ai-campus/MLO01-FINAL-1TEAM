@@ -236,6 +236,11 @@ SQL
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
+        20261209_03_settings.sql)
+            if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
+            ;;
     esac
     apply
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
@@ -278,12 +283,26 @@ SQL
                 exit 1
             fi
             echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
             ;;
+        20261209_03_settings.sql)
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" settings
+            ;;
+        20261210_01_document_workflow_review.sql)
+            check_acl_rejection 'REVOKE UPDATE (reservation_requires_review) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
+            check_acl_rejection 'GRANT UPDATE (reservation_requires_review) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION;' 'pipeline_job ACLs'
+            check_acl_rejection 'GRANT SELECT (reservation_requires_review) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version = '20261210_01';" 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" document-review
+            ;;
     esac
 done
+if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+    bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
+fi
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
 base_count=0
 if [[ $applied_before == t ]]; then
