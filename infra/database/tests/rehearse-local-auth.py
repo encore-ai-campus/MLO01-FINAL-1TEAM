@@ -25,8 +25,8 @@ def main(container, db):
     # The normal upgrade fixture contains a sentinel. Move it only inside rollback-only
     # transactions so the candidate sees the expected absent namespace.
     move = "ALTER SCHEMA upmutok_auth RENAME TO local_ci_sentinel;"
-    layout = query(f"BEGIN; {move} {runner.LAYOUT}; ROLLBACK;")
-    fingerprint = query(f"BEGIN; {move} {runner.FINGERPRINT} "
+    layout = query(runner.SESSION + f"BEGIN; {move} {runner.LAYOUT}; ROLLBACK;")
+    fingerprint = query(runner.SESSION + f"BEGIN; {move} {runner.FINGERPRINT} "
                         f"SELECT pg_temp.fingerprint({runner.sql_literal(layout)}::jsonb); ROLLBACK;")
     plan = {"local-ci-only": ("local-auth.sql", hashlib.sha256(body).hexdigest(), body)}
 
