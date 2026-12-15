@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 image=${1:?image reference required}
+docker run --rm --network none "$image" python -m rag_shared.image_db APP --check
 fixture=$(mktemp -d)
 trap 'rm -f -- "$fixture/compose.yml" "$fixture/.env"; rmdir -- "$fixture"' EXIT
 cp infra/app/compose.yml "$fixture/compose.yml"

@@ -1,0 +1,325 @@
+
+name: Discord PR Comment Notification
+
+on:
+  issue_comment:
+    types:
+      - created
+
+permissions:
+  pull-requests: read
+
+jobs:
+  discord-comment:
+    if: github.event.issue.pull_request != null
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Load the router from the trusted base only
+        if: vars.DISCORD_CHANNEL_ROUTING == 'enabled'
+        id: router
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Send PR comment notification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          ROUTER_READY: ${{ steps.router.outcome == 'success' }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+
+        run: |
+          python3 <<'PY'
+          import os
+          import re
+          import json
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          def notification_time_field(timestamp):
+              seoul = ZoneInfo("Asia/Seoul")
+              if isinstance(timestamp, str):
+                  try:
+                      occurred_at = datetime.fromisoformat(timestamp)
+                      if occurred_at.tzinfo is not None:
+                          return {
+                              "name": "발생 일시",
+                              "value": f"{occurred_at.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST",
+                              "inline": True
+                          }
+                  except (ValueError, OverflowError):
+                      pass
+              return {
+                  "name": "알림 전송 시각",
+                  "value": f"{datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST",
+                  "inline": True
+              }
+
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+
+          issue = event["issue"]
+          comment = event["comment"]
+          number = int(issue["number"])
+          comment_id = comment["id"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          log_context = f"PR #{number}, comment_id={comment_id}"
+
+          def skip(reason):
+              print(f"SKIPPED {log_context}: {reason}")
+              raise SystemExit(0)
+
+          def fail(reason):
+              raise SystemExit(f"FAILED {log_context}: {reason}") from None
+
+          if comment["user"]["type"] != "User":
+              skip("sender is a bot or application")
+
+          if comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+              skip("sender is outside the repository team")
+
+          try:
+              user_map = json.loads(os.environ["DISCORD_USER_MAP"])
+          except ValueError:
+              fail("DISCORD_USER_MAP is not valid JSON")
+          if not isinstance(user_map, dict):
+              fail("DISCORD_USER_MAP must be a JSON object")
+
+          login_map = {login.lower(): login for login in user_map}
+          sender = login_map.get(comment["user"]["login"].lower())
+          if sender is None:
+              skip("sender has no Discord user mapping")
+
+          manager_login = os.environ["PR_MANAGER"]
+          manager = login_map.get(manager_login.lower(), manager_login)
+
+          api = os.environ["GITHUB_API_URL"]
+          pr_endpoint = f"{api}/repos/{repository}/pulls/{number}"
+
+          def github_get(url):
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "TEAM1-GitHub-Notifications"
+                  }
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  fail(f"GitHub returned HTTP {error.code}")
+              except (urllib.error.URLError, TimeoutError):
+                  fail("GitHub connection failed")
+              except ValueError:
+                  fail("GitHub returned an invalid JSON response")
+
+          pr = github_get(pr_endpoint)
+
+          if (pr["head"].get("repo") or {}).get("full_name") != repository:
+              skip("PR is from a fork or its source repository was deleted")
+
+          author_login = pr["user"]["login"]
+          author = login_map.get(author_login.lower(), author_login)
+          body = comment.get("body") or "댓글 내용이 없습니다."
+
+          # Detect explicit GitHub mentions
+          mentions = re.findall(
+              r"(?<![\w@.-])@([A-Za-z0-9-]+)(?![\w/-])",
+              body
+          )
+
+          targets = []
+          if mentions:
+              for mention in mentions:
+                  login = mention.lower()
+                  if login in {"everyone", "here"}:
+                      continue
+                  target = login_map.get(login)
+                  if target and target != sender and target not in targets:
+                      targets.append(target)
+          elif sender == author:
+              targets = [manager]
+          elif sender == manager:
+              targets = [author]
+          else:
+              reviewers = {
+                  reviewer["login"].lower()
+                  for reviewer in pr.get("requested_reviewers", [])
+              }
+              page = 1
+              while sender.lower() not in reviewers:
+                  reviews = github_get(
+                      f"{pr_endpoint}/reviews?per_page=100&page={page}"
+                  )
+                  reviewers.update(
+                      review["user"]["login"].lower()
+                      for review in reviews
+                      if review.get("user")
+                  )
+                  if len(reviews) < 100:
+                      break
+                  page += 1
+
+              if sender.lower() in reviewers:
+                  targets = [author]
+
+          # Validate Discord recipients
+          discord_ids = []
+          target_names = []
+          sender_discord_id = user_map[sender].get("discord_id")
+
+          for target in targets:
+              if target == sender:
+                  continue
+
+              recipient = user_map.get(target, {})
+              discord_id = recipient.get("discord_id")
+
+              if not isinstance(discord_id, str) or not re.fullmatch(
+                  r"[0-9]{17,20}", discord_id
+              ):
+                  continue
+
+              if discord_id != sender_discord_id and discord_id not in discord_ids:
+                  discord_ids.append(discord_id)
+                  target_names.append(
+                      f"{recipient.get('name', target)} ({target})"
+                  )
+
+          sender_name = user_map[sender].get("name", sender)
+          target_name = ", ".join(target_names) or "채널 알림"
+          discord_mentions = " ".join(
+              f"<@{discord_id}>" for discord_id in discord_ids
+          )
+
+          if len(body) > 3500:
+              body = body[:3500] + "\n\n... (GitHub에서 확인)"
+
+          message = f"{discord_mentions} PR에 새로운 댓글이 등록되었습니다.".strip()
+          payload = {
+              "content": message,
+              "embeds": [
+                  {
+                      "title": f"PR #{number} | {pr['title']}"[:256],
+                      "url": comment["html_url"],
+                      "color": 10181046,
+                      "fields": [
+                          {
+                              "name": "이벤트",
+                              "value": "PR 일반 댓글",
+                              "inline": True
+                          },
+                          notification_time_field(comment.get("created_at")),
+                          {
+                              "name": "댓글 작성자",
+                              "value": f"{sender_name} ({sender})"[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "알림 대상",
+                              "value": target_name[:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "소스 브랜치",
+                              "value": pr["head"]["ref"][:256],
+                              "inline": True
+                          },
+                          {
+                              "name": "대상 브랜치",
+                              "value": pr["base"]["ref"][:256],
+                              "inline": True
+                          }
+                      ],
+                      "footer": {
+                          "text": "TEAM1 GitHub Notifications"
+                      }
+                  },
+                  {
+                      "title": "본문",
+                      "description": body,
+                      "color": 10181046
+                  }
+              ],
+              "allowed_mentions": {
+                "parse": [],
+                "users": discord_ids
+            }
+          }
+
+          if os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+              if os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+                  raise SystemExit("Automatic replay of routed notifications is disabled")
+              if os.environ.get("ROUTER_READY") == "true":
+                  import sys
+                  sys.path.insert(0, os.path.abspath(".github/scripts"))
+                  try:
+                      from discord_channels import dispatch
+                  except ImportError:
+                      print("::warning::Router missing, retaining the original delivery")
+                  else:
+                      outcome = dispatch(payload, user_map, log_context)
+                      if outcome.state != "SENT":
+                          raise SystemExit("Discord delivery requires verification")
+                      raise SystemExit(0)
+
+          try:
+              webhook = urllib.parse.urlsplit(os.environ["DISCORD_WEBHOOK_URL"])
+          except ValueError:
+              fail("DISCORD_WEBHOOK_URL is invalid")
+          if webhook.scheme != "https" or not webhook.hostname:
+              fail("DISCORD_WEBHOOK_URL must be an HTTPS URL")
+          query = [
+              (key, value)
+              for key, value in urllib.parse.parse_qsl(webhook.query, keep_blank_values=True)
+              if key != "wait"
+          ]
+          query.append(("wait", "true"))
+          webhook_url = webhook._replace(query=urllib.parse.urlencode(query)).geturl()
+          request = urllib.request.Request(
+              webhook_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "TEAM1-GitHub-Notifications/1.0"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  message = json.load(response)
+          except urllib.error.HTTPError as error:
+              fail(f"Discord returned HTTP {error.code}")
+          except (urllib.error.URLError, TimeoutError):
+              fail("Discord connection failed before confirming a message")
+          except ValueError:
+              fail("Discord did not return a valid message response")
+
+          message_id = message.get("id") if isinstance(message, dict) else None
+          if not isinstance(message_id, str) or not re.fullmatch(r"[0-9]{17,20}", message_id):
+              fail("Discord response did not contain a valid message ID")
+
+          confirmed_mentions = len(message.get("mentions", []))
+          print(
+              f"SENT {log_context}: discord_message_id={message_id}, "
+              f"requested_mentions={len(discord_ids)}, confirmed_mentions={confirmed_mentions}"
+          )
+          PY

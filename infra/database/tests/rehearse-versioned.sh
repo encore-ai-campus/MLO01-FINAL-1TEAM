@@ -228,10 +228,18 @@ REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;
 GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;
 SQL
             ;;
+        20261208_04_pipeline_intake_audit.sql)
+            pipeline_guard_catalog=$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)
+            ;;
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
+            ;;
+        20261209_03_settings.sql)
+            if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
             ;;
     esac
     apply
@@ -240,13 +248,9 @@ SQL
         {
             printf '%s\n' 'BEGIN;' "SET LOCAL upmutok.pipeline_guard_proposal = 'off';"
             cat infra/database/tests/contracts/pipeline-intake-audit.sql
-            printf '%s\n' 'ROLLBACK;' 'BEGIN;'
-            cat infra/database/proposals/v2.4/pipeline-intake-audit.sql
-            printf '%s\n' "SET LOCAL upmutok.pipeline_guard_proposal = 'on';"
-            cat infra/database/tests/contracts/pipeline-intake-audit.sql
             printf '%s\n' 'ROLLBACK;'
         } | psql_fixture -d "$db"
-        echo 'PASS: pipeline audit and reconcile proposal preserves denied actions and mismatched reservations'
+        echo 'PASS: base v2.4 guards keep the pre-correction audit and intake contract'
     fi
     bash "infra/database/tests/contracts/${name:0:11}.sh" "$container" "$db"
     case "$name" in
@@ -273,11 +277,31 @@ SQL
         20261208_03_api_rate_limits.sql)
             check_acl_rejection 'GRANT UPDATE (settings) ON api_rate.policy TO rag_pipeline;' 'api_rate table or purge grants'
             ;;
+        20261208_04_pipeline_intake_audit.sql)
+            if [[ $pipeline_guard_catalog != "$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)" ]]; then
+                echo 'PIPE guard migration changed function identity, ownership, ACL or invoker behavior'
+                exit 1
+            fi
+            echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
+            ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
             ;;
+        20261209_03_settings.sql)
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" settings
+            ;;
+        20261210_01_document_workflow_review.sql)
+            check_acl_rejection 'REVOKE UPDATE (reservation_requires_review) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
+            check_acl_rejection 'GRANT UPDATE (reservation_requires_review) ON public.pipeline_job TO rag_pipeline WITH GRANT OPTION;' 'pipeline_job ACLs'
+            check_acl_rejection 'GRANT SELECT (reservation_requires_review) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version = '20261210_01';" 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" document-review
+            ;;
     esac
 done
+if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+    bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
+fi
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")
 base_count=0
 if [[ $applied_before == t ]]; then

@@ -51,6 +51,25 @@ PIPE_ACCESS = """
        AND has_column_privilege('public.document_version', 'chunk_archive_sha256', 'UPDATE')
 """
 FEATURES = {
+    # The two invoker bodies reviewed together for 20261208_04. A function
+    # name alone also matches the incompatible v2.2 guards.
+    "pipe-guards": {"rag_pipeline": """
+        WITH expected(relation, trigger_name, proc, digest) AS (VALUES
+            ('public.auth_audit_log'::regclass, 'trg_v21_guard_audit_action',
+             'public.v21_guard_audit_action()'::regprocedure,
+             '597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36'),
+            ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
+             'public.fn_guard_pipeline_intake_link()'::regprocedure,
+             '2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf')
+        )
+        SELECT count(*) = 2
+        FROM expected e
+        JOIN pg_catalog.pg_trigger t ON t.tgrelid = e.relation AND t.tgname = e.trigger_name
+        JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid AND p.oid = e.proc
+        WHERE t.tgenabled IN ('O', 'A') AND NOT p.prosecdef
+          AND p.proowner = 'rag_db_migrator'::regrole
+          AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = e.digest
+    """},
     "review-tasks": {"rag_app": """
         SELECT bool_and(has_column_privilege('public.review_task', name, 'UPDATE'))
            AND NOT has_table_privilege('public.review_task', 'UPDATE')
@@ -105,6 +124,10 @@ async def verify_v24(conn, role, feature_list=""):
 
 
 async def verify_pipeline_release(pool):
+    if os.path.isfile("/app/apps/rag_shared/image_db.py"):
+        from rag_shared.image_db import check_image
+
+        check_image("PIPE")
     expected = os.getenv("RAG_DB_CONTRACT")
     declared = os.getenv("PIPE_IMAGE_DB_CONTRACT")
     features = os.getenv("PIPE_IMAGE_DB_FEATURES", "")
