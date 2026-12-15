@@ -21,6 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("manifest", "authorization", "predecessor_manifest", "predecessor_receipt"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--authorization-sha", help="Exact protected dev SHA of the approval run if different")
     args = parser.parse_args()
     require_db01()
     require_timer_hold()
@@ -39,12 +40,17 @@ def main():
         raw = args.manifest.read_bytes()
         manifest = read_manifest(raw, verifier)
         predecessor = deployed_predecessor(args.predecessor_manifest.read_bytes(), args.predecessor_receipt.read_bytes(), verifier)
-        approval = read_authorization(args.authorization.read_bytes(), verifier, source_sha=manifest.source_sha)
+        sha = manifest.source_sha
+        signer = sha if args.authorization_sha is None else args.authorization_sha
         repository = root / "repo.git"
-        sha = pull["fetch_dev"](repository)
-        if sha != manifest.source_sha or not pull["protected_dev"]() or not pull["approved_merge"](sha):
-            raise InvalidRelease("expected an independently reviewed current protected dev commit")
-        require_checks(sha)
+        pull["fetch_dev"](repository)
+        if not pull["protected_dev"]():
+            raise InvalidRelease("expected protected dev rules")
+        tip = require_checks(sha, repository=repository, signer=signer)
+        for revision in dict.fromkeys((sha, signer, tip)):
+            if not pull["approved_merge"](revision):
+                raise InvalidRelease("expected independently reviewed protected dev merges")
+        approval = read_authorization(args.authorization.read_bytes(), verifier, source_sha=signer)
         for name in ("migration-verify.sql", "v23-cutover-readiness.sql"):
             reviewed = run(["git", "-C", str(repository), "show", f"{sha}:infra/database/{name}"])
             if (HERE / name).read_bytes() != reviewed:

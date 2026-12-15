@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 
 from .contract import InvalidRelease, Migrations, read_manifest, read_receipt
-from .publish_teamdev_v22 import MIGRATION_CD_JOB, encode, require_migration_checks
+from .db_revision import protected_history
+from .publish_teamdev_v22 import MIGRATION_CD_JOB, encode, github, require_current_dev, require_migration_checks
 from migrate_v21 import MAX_SQL_BYTES, MIGRATIONS, git_plan, pending, run
 
 
@@ -33,8 +34,18 @@ def deployed_predecessor(manifest_bytes, receipt_bytes, verifier):
     return manifest
 
 
-def require_checks(sha):
-    require_migration_checks(sha, cd_job=MIGRATION_CD_JOB)
+def require_checks(sha, *, repository=None, signer=None):
+    repository = Path.cwd() if repository is None else repository
+    signer = sha if signer is None else signer
+    tip, base = protected_history(repository, github("branches/dev"), sha, signer)
+    # A Discord-only push has a successful changes job, but no migration
+    # rehearsal. Require the original rehearsal separately, never accept skipped.
+    for revision in dict.fromkeys((sha, signer, tip)):
+        if revision != base:
+            require_migration_checks(revision, cd_job="Check trusted dev migration changes", dev_sha=tip)
+    require_migration_checks(base, cd_job=MIGRATION_CD_JOB, dev_sha=tip)
+    require_current_dev(tip)
+    return tip
 
 
 def entries(plan):
@@ -102,6 +113,7 @@ class ReviewedDB01Release:
         target = db_target(manifest)
         if len(target.provides) != 1 or (manifest.sequence, manifest.previous_hash) != (previous.sequence + 1, previous.digest):
             raise InvalidRelease("manifest must follow the deployed predecessor and provide one DB contract")
+        self.repository = repository
         self.prefix, self.batch, self.prepare = reviewed_batch(repository, manifest.source_sha, next(iter(target.provides)), previous)
         if entries(self.batch) != target.artifact.entries:
             raise InvalidRelease("manifest differs from the reviewed SQL batch")
@@ -122,7 +134,7 @@ class ReviewedDB01Release:
 
     def reserve(self):
         # Recheck after the backup and isolated restore, just before applying.
-        require_checks(self.manifest.source_sha)
+        require_checks(self.manifest.source_sha, repository=self.repository)
         checked = now()
         if not self.journal.start(self.manifest, SERVICE, {}, observed_at=checked, now=checked):
             raise InvalidRelease("the approved DB01 release is no longer pending")
