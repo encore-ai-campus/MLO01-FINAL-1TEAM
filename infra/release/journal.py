@@ -138,6 +138,24 @@ class Journal:
             raise InvalidRelease("release target has not been registered")
         return row[0]
 
+    def check_authorization(self, manifest, service, receipts, *, observed_at, now):
+        """Reject an ineligible target before any host preflight or pause."""
+        with self._transaction() as db:
+            if self._deployment_state(db, manifest, service) != "PENDING":
+                raise InvalidRelease("release target is no longer pending")
+            self._require_authorization(db, manifest, service, receipts, observed_at, now)
+
+    @staticmethod
+    def _require_authorization(db, manifest, service, receipts, observed_at, now):
+        row = db.execute("""
+            SELECT * FROM authorizations WHERE manifest_hash = ? AND service = ?
+            ORDER BY sequence DESC LIMIT 1
+        """, (manifest.digest, service)).fetchone()
+        if row is None:
+            raise InvalidRelease("target is awaiting approval")
+        auth = Authorization(*row[:5], *(datetime.fromisoformat(date) for date in row[5:]))
+        require_eligible(manifest, service, auth, receipts, observed_at=observed_at, now=now)
+
     def start(self, manifest, service, receipts, *, observed_at, now):
         """Reserve the target before doing service work. Reconcile any unfinished attempt first."""
         target = manifest.target(service)
@@ -163,14 +181,7 @@ class Journal:
                 """, (service, manifest.sequence)).fetchone()
                 if pending:
                     raise InvalidRelease("an earlier database release needs resolution")
-            row = db.execute("""
-                SELECT * FROM authorizations WHERE manifest_hash = ? AND service = ?
-                ORDER BY sequence DESC LIMIT 1
-            """, (manifest.digest, service)).fetchone()
-            if row is None:
-                raise InvalidRelease("target is awaiting approval")
-            auth = Authorization(*row[:5], *(datetime.fromisoformat(date) for date in row[5:]))
-            require_eligible(manifest, service, auth, receipts, observed_at=observed_at, now=now)
+            self._require_authorization(db, manifest, service, receipts, observed_at, now)
 
             if service != "DB01":
                 db.execute("""

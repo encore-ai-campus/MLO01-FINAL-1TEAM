@@ -5,7 +5,9 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from rag_api.contracts.common import DocTypeOut, SourceTier
 from rag_api.contracts.qa import ConflictClause
+from rag_shared.errors import ErrorDetail
 
 
 class VersionItem(BaseModel):
@@ -47,8 +49,8 @@ class Workflow(BaseModel):
 class DocumentResponse(BaseModel):
     doc_id: str
     title: str
-    doc_type: str
-    source_tier: int
+    doc_type: DocTypeOut
+    source_tier: SourceTier
     dept_owner: str
     dept_name: str
     version_id: UUID
@@ -62,3 +64,14 @@ class DocumentResponse(BaseModel):
     versions: list[VersionItem]
     workflow: Workflow | None
     trace_id: str
+
+
+class AclDeniedDetail(ErrorDetail):
+    """원문 403 ACL_DENIED 의 `error`: 공통 필드 + 소관 부서 · 협조전 문구(documents_view.md 4절, 약속서 00 4.2)."""
+    dept_owner: str
+    dept_name: str
+    text: str
+
+
+class AclDenied(BaseModel):
+    error: AclDeniedDetail
