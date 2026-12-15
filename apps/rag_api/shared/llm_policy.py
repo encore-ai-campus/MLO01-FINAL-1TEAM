@@ -12,13 +12,15 @@ from rag_api.shared.llm_options import OFFICIAL_URLS, origin
 
 GRADES = frozenset({"A", "B", "C", "D"})
 BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})
-FIELDS = BASE_FIELDS | {"conflicts"}
+REWRITE_FIELDS = frozenset({"question", "history"})
+FIELDS = BASE_FIELDS | {"conflicts", "history"}
+PURPOSES = frozenset({"qa", "evaluation", "embedding", "qa_rewrite"})
 log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class InputScope:
-    purpose: Literal["qa", "evaluation", "embedding"]
+    purpose: Literal["qa", "evaluation", "embedding", "qa_rewrite"]
     trace_id: str
     pack: str
     grades: tuple[str | None, ...]
@@ -98,7 +100,7 @@ def _rule(obj) -> Rule:
         raise ValueError("expected an origin without a path, query or fragment")
     if provider in OFFICIAL_URLS and destination != origin(OFFICIAL_URLS[provider]):
         raise ValueError("invalid official provider origin")
-    return Rule(provider, destination, _strings(obj["purposes"], {"qa", "evaluation", "embedding"}),
+    return Rule(provider, destination, _strings(obj["purposes"], PURPOSES),
                 _strings(obj["packs"]), _strings(obj["grades"], GRADES), _strings(obj["fields"], FIELDS))
 
 

@@ -68,6 +68,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
         s.listen()
         monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{s.getsockname()[1]}/v1")
         monkeypatch.setenv("LLM_TIMEOUT_S", "0.3")
+        monkeypatch.setenv("QA_REWRITE_TIMEOUT_S", "0.3")
 
         async def run(client, conn):
             r = await ask(client, LOGIN["fin"])
@@ -370,3 +371,38 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
             await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-HR-A'")
             await conn.execute("DELETE FROM document WHERE doc_id = 'T-HR-A'")
     api(run)
+
+
+def test_multiturn_history_rest_acl_and_validation(api):
+    """REST /api/v1/qa/answers 멀티턴 history[] 지원 · 요청자 ACL 격리 · R3 오염 차단 · 입력 한도 422 검증."""
+    fake = FakeLLM(rewrite_reply=lambda msgs: (
+        {"standalone_query": "출장비 정산 기준", "is_followup": True}
+        if "기준" in msgs[1]["content"]
+        else {"standalone_query": "출장비 정산 제주도 워크숍 숙박비 특별지원금", "is_followup": True}
+    ))
+
+    async def run(client, conn):
+        # 1) 후속 질문 멀티턴 정상 답변 + 요청자 ACL 준수 + <CONVERSATION_HISTORY> 포함
+        hist = [
+            {"role": "user", "content": "출장비 정산 알려줘"},
+            {"role": "assistant", "content": "출장비 정산 규정은 제1조를 참고하세요."},
+        ]
+        r_ok = await ask(client, LOGIN["fin"], question="그럼 기준은?", history=hist)
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["result"] == "answered"
+        assert {e["doc_id"] for e in body["evidence"]} <= REQUESTERS["fin"][1]
+        assert len(fake.rewrite_calls) == 1 and len(fake.calls) == 1
+        assert "<CONVERSATION_HISTORY>" in fake.calls[0][1]["content"]
+
+        # 2) 미존재 신규 주제 후속 질문: R3 novel AND 게이트 차단
+        r_block = await ask(client, LOGIN["fin"], question="그럼 제주도 워크숍 숙박비 특별지원금은?", history=hist)
+        assert r_block.status_code == 200 and r_block.json()["result"] == "insufficient_evidence"
+        assert len(fake.calls) == 1  # 답변 LLM 미호출
+
+        # 3) 계약 검증: 7턴 초과 · system 역할 · 빈 content -> 422
+        too_many = [{"role": "user", "content": f"질문 {i}"} for i in range(7)]
+        for bad_hist in (too_many, [{"role": "system", "content": "지시"}], [{"role": "user", "content": "   "}]):
+            r_bad = await ask(client, LOGIN["fin"], question="정산", history=bad_hist)
+            assert r_bad.status_code == 422 and r_bad.json()["error"]["code"] == "VALIDATION_FAILED"
+    api(run, llm=lambda _cfg, **_kw: fake)
