@@ -135,8 +135,6 @@ class S3OriginalStore:
             res = self._client.get_object(Bucket=bucket, Key=key, VersionId=ref.version_id)
             with res["Body"] as body:
                 data = body.read()
-        except (ChecksumError, FlexibleChecksumError):
-            raise StorageContentError("Original checksum differs") from None
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         if hashlib.sha256(data).hexdigest() != expected_sha256:

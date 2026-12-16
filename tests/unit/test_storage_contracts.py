@@ -475,3 +475,30 @@ def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
     store = S3ArchiveStore(BrokenClient(), "archive")
     with pytest.raises(StorageContentError, match="Archive checksum differs"):
         store.read_pinned(VersionRef(archive_uri("archive", vid), "v1"), _sha(b"x"))
+
+
+@pytest.mark.parametrize("err", [
+    ChecksumError(checksum_type="sha256", expected_checksum="a", actual_checksum="b"),
+    FlexibleChecksumError(error_msg="mismatch"),
+])
+def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
+    from rag_pipeline.worker import _store_code
+
+    class BrokenBody:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            raise err
+
+    class BrokenClient:
+        def get_object(self, **_kwargs):
+            return {"Body": BrokenBody()}
+
+    store = S3OriginalStore(BrokenClient(), "raw")
+    with pytest.raises(StorageTransientError) as caught:
+        store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
+    assert _store_code(caught.value) == "TEMP:STORE_READ"
