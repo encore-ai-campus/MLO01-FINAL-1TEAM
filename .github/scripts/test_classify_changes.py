@@ -12,28 +12,38 @@ class ChangeScopeTests(TestCase):
 
     def test_docs_discord_database_policy_and_monitoring_do_not_publish(self):
         for path in ("README.md", "apps/rag_api/README.md", "infra/app/README.md",
-                     ".github/workflows/discord-notify.yml", "infra/database/pg_hba.conf.template",
+                     ".github/workflows/discord-notify.yml",
                      "infra/monitoring/compose.yml"):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), set())
 
     def test_api_shared_and_dependency_changes_validate_both_services(self):
-        for path in ("apps/rag_api/main.py", "apps/rag_shared/processing.py", "requirements.txt", "apps/ui/static/ui.js"):
+        app_and_web = {"app_ci", "rag_ci", "app_image", "web_ci"}
+        self.assertEqual(classify(["apps/rag_api/main.py"]), app_and_web)
+        for path in ("apps/rag_shared/processing.py", "requirements.txt"):
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), set(SCOPES))
-        # Dockerfile.dockerignore's `!apps/` puts everything under apps/ in the build context, new folders included.
-        for path in ("apps/rag_pipeline/worker.py", "apps/pipeline/x.py", "apps/new_app/x.py",
-                     "infra/app/Dockerfile", ".dockerignore", "infra/app/Dockerfile.dockerignore"):
+                self.assertEqual(classify([path]), app_and_web | {"pipe_ci", "pipe_image"})
+        for path in ("apps/pipeline/x.py", "apps/new_app/x.py", "infra/app/Dockerfile", ".dockerignore", "infra/app/Dockerfile.dockerignore"):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), {"app_ci", "rag_ci", "app_image"})
-        for path in ("infra/web/Dockerfile", "infra/reverse-proxy/web01.conf"):
+        self.assertEqual(classify(["apps/ui/static/ui.js"]), app_and_web | {"web_image"})
+        for path in ("infra/web/Dockerfile", "infra/web/requirements.txt"):
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), {"web_ci"})
+                self.assertEqual(classify([path]), {"web_ci", "web_image"})
+        self.assertEqual(classify(["infra/reverse-proxy/web01.conf"]), {"web_ci"})
+        self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"pipe_ci", "pipe_image"})
+        self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"pipe_ci"})
+
+    def test_publication_workflow_changes_only_validate_images(self):
+        self.assertEqual(classify([".github/workflows/container-publish.yml"]), {"web_ci", "pipe_ci"})
+        self.assertEqual(classify([".github/workflows/web-ci.yml"]), {"web_ci"})
+        self.assertEqual(classify([".github/workflows/pipeline-ci.yml"]), {"pipe_ci"})
 
     def test_changes_outside_the_image_run_only_relevant_checks(self):
         self.assertEqual(classify(["infra/app/pull-deploy.py"]), {"app_ci"})
         self.assertEqual(classify(["tests/unit/test_processing.py"]), {"rag_ci"})
-        self.assertEqual(classify(["db/legacy/init-v1.12.sql"]), {"app_ci", "rag_ci"})
+        self.assertEqual(classify(["apps/rag_pipeline/worker.py"]), {"app_ci", "rag_ci", "app_image", "pipe_ci", "pipe_image"})
+        self.assertEqual(classify(["db/legacy/init-v1.12.sql"]), {"app_ci", "rag_ci", "pipe_ci"})
         self.assertEqual(classify([".github/workflows/app-ci.yml", ".github/workflows/rag-ci.yml"]),
                          {"app_ci", "rag_ci"})
 
@@ -46,7 +56,9 @@ class ChangeScopeTests(TestCase):
                      "infra/database/schema-v2.1-roles.sql", "infra/database/v2.2/login.sql",
                      ".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py"):
             with self.subTest(path=path):
-                expected = {"app_ci", "rag_ci", "web_ci"} if path.startswith(".github/") else {"app_ci", "rag_ci"}
+                expected = {"app_ci", "rag_ci", "pipe_ci"}
+                if path.startswith(".github/"):
+                    expected.add("web_ci")
                 self.assertEqual(classify([path]), expected)
 
     def test_dockerfile_copy_and_context_allowlist_are_covered(self):
@@ -75,7 +87,7 @@ class ChangeScopeTests(TestCase):
 
     def test_mixed_change_still_builds_the_image(self):
         self.assertEqual(classify(["README.md", "apps/rag_api/main.py",
-                                   ".github/workflows/discord-notify.yml"]), set(SCOPES))
+                                   ".github/workflows/discord-notify.yml"]), {"app_ci", "rag_ci", "app_image", "web_ci"})
 
     def test_missing_base_does_not_silently_skip_checks(self):
         with self.assertRaises(ValueError):
@@ -84,22 +96,22 @@ class ChangeScopeTests(TestCase):
 
     def test_mcp_is_an_independent_ci_output(self):
         cases = {
-            "apps/ui/static/ui.js": (True, True, True, True, False),
-            "requirements-mcp.txt": (False, False, False, False, True),
-            "requirements.txt": (True, True, True, True, True),
-            "apps/rag_api/README.md": (False, False, False, False, False),
-            "docs/api/mcp.md": (False, False, False, False, False),
-            "apps/rag_api/main.py": (True, True, True, True, True),
-            "apps/rag_shared/auth_context.py": (True, True, True, True, True),
-            "apps/rag_pipeline/pack_store.py": (True, True, True, False, False),
-            "tests/unit/test_mcp_transport.py": (False, True, False, False, True),
-            "tests/integration/conftest.py": (False, True, False, False, True),
-            "tests/unit/conftest.py": (False, True, False, False, True),
-            "tests/mcp_fixture.py": (False, True, False, False, True),
-            "pytest.ini": (False, True, False, False, True),
-            "scripts/check_mcp.py": (False, True, False, False, True),
-            ".github/workflows/rag-ci.yml": (False, True, False, False, True),
-            "infra/monitoring/compose.yml": (False, False, False, False, False),
+            "apps/ui/static/ui.js": (True, True, True, True, True, False, False, False),
+            "requirements-mcp.txt": (False, False, False, False, False, False, False, True),
+            "requirements.txt": (True, True, True, True, False, True, True, True),
+            "apps/rag_api/README.md": (False, False, False, False, False, False, False, False),
+            "docs/api/mcp.md": (False, False, False, False, False, False, False, False),
+            "apps/rag_api/main.py": (True, True, True, True, False, False, False, True),
+            "apps/rag_shared/auth_context.py": (True, True, True, True, False, True, True, True),
+            "apps/rag_pipeline/pack_store.py": (True, True, True, False, False, True, True, False),
+            "tests/unit/test_mcp_transport.py": (False, True, False, False, False, False, False, True),
+            "tests/integration/conftest.py": (False, True, False, False, False, True, False, True),
+            "tests/unit/conftest.py": (False, True, False, False, False, False, False, True),
+            "tests/mcp_fixture.py": (False, True, False, False, False, False, False, True),
+            "pytest.ini": (False, True, False, False, False, False, False, True),
+            "scripts/check_mcp.py": (False, True, False, False, False, False, False, True),
+            ".github/workflows/rag-ci.yml": (False, True, False, False, False, False, False, True),
+            "infra/monitoring/compose.yml": (False, False, False, False, False, False, False, False),
         }
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "scope"

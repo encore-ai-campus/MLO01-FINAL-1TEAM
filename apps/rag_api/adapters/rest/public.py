@@ -1,5 +1,5 @@
 """사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 7라우트 / OpenAPI 6경로)."""
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
@@ -11,6 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE_HEADERS,
     require_archive_user,
     require_feedback_user,
+    workflow_policy,
 )
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
@@ -29,17 +30,22 @@ from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
 from rag_shared.limit_settings import request_limit
+from rag_shared.workflow_policy import capabilities_for
 
 router = APIRouter()
 
 
 @router.get("/ui/context", include_in_schema=False)
-async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, dict[str, str] | str | bool | None]:
-    """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
+async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
+    """WEB 화면의 부서 선택 메뉴와 워크플로우 권한 요약 정보를 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return {"departments": dict(request_departments(request) or {}), "account_dept": ctx.dept_code if active else None,
-            "authenticated": active}
+    return {
+        "departments": dict(request_departments(request) or {}),
+        "account_dept": ctx.dept_code if active else None,
+        "authenticated": active,
+        "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
+    }
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
