@@ -8,7 +8,7 @@ from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_pipeline.storage import ArchiveStore, archive_key
+from rag_pipeline.storage import ArchiveStore, archive_key, storage_error_name
 
 log = logging.getLogger(__name__)
 ARCHIVE_IO_TIMEOUT_S = DEFAULT_ARCHIVE_IO_TIMEOUT_S
@@ -118,7 +118,7 @@ async def archive_document(conn, archive_store: ArchiveStore, doc_id, *, timeout
     try:
         candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC", doc_id)
     except Exception as exc:
-        log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})
+        log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": storage_error_name(exc)})
         return False
     kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
     for row in candidates:
@@ -126,7 +126,7 @@ async def archive_document(conn, archive_store: ArchiveStore, doc_id, *, timeout
         try:
             await archive_version(conn, archive_store, doc_id, vid, **kwargs)
         except Exception as exc:
-            log.warning("청크 보관 실패", extra={"event": "archive.json_failed", "raw_id": str(vid), "code": type(exc).__name__})
+            log.warning("청크 보관 실패", extra={"event": "archive.json_failed", "raw_id": str(vid), "code": storage_error_name(exc)})
             if connection_lost(conn) or conn.is_in_transaction():
                 return False
     return True
@@ -158,4 +158,4 @@ async def watch_archives(pool, archive_store: ArchiveStore, *, period_s: float |
         try:
             await reconcile_archives(pool, archive_store, **kwargs)
         except Exception as exc:
-            log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})
+            log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": storage_error_name(exc)})

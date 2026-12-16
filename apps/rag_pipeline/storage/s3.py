@@ -37,6 +37,7 @@ def _checksum_b64(sha256: str) -> str:
 
 
 def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError:
+    cause_name = type(exc).__name__
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")
         meta = exc.response.get("ResponseMetadata", {})
@@ -50,13 +51,13 @@ def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError
             and code not in ("RequestTimeout", "RequestTimeoutException")
         )
         if code in ("NoSuchKey", "NoSuchVersion", "404"):
-            return StorageNotFoundError(str(exc), definitive_put_failure=definitive)
+            return StorageNotFoundError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
         if code in ("AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 403:
-            return StorageAccessError(str(exc), definitive_put_failure=definitive)
+            return StorageAccessError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
         if status >= 500 or not status:
-            return StorageTransientError(str(exc), definitive_put_failure=False)
-        return StorageRequestError(str(exc), definitive_put_failure=definitive)
-    return StorageTransientError(str(exc), definitive_put_failure=False)
+            return StorageTransientError(str(exc), definitive_put_failure=False, cause_name=cause_name)
+        return StorageRequestError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
+    return StorageTransientError(str(exc), definitive_put_failure=False, cause_name=cause_name)
 
 
 def _require_bucket_versioning(client: Any, bucket: str, message_for: Callable[[Any], str]) -> None:
@@ -128,9 +129,9 @@ class S3OriginalStore:
         try:
             bucket, key = parse_s3_uri(ref.uri)
         except ValueError as exc:
-            raise StorageAddressError(str(exc)) from None
+            raise StorageAddressError(str(exc), cause_name="ValueError") from None
         if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Original URI bucket or version differs")
+            raise StorageAddressError("Original URI bucket or version differs", cause_name="ValueError")
         try:
             res = self._client.get_object(Bucket=bucket, Key=key, VersionId=ref.version_id)
             with res["Body"] as body:
@@ -138,7 +139,7 @@ class S3OriginalStore:
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         if hashlib.sha256(data).hexdigest() != expected_sha256:
-            raise StorageContentError("Original checksum differs")
+            raise StorageContentError("Original checksum differs", cause_name="ValueError")
         return data
 
     def versions(self, doc_id: str) -> list[str]:
@@ -173,11 +174,11 @@ class S3OriginalStore:
                         continue
                     version = item["VersionId"]
                     if not version or version == "null":
-                        raise StorageContentError("Unverifiable object version")
+                        raise StorageContentError("Unverifiable object version", cause_name="ValueError")
                     request = {"Bucket": self.bucket, "Key": key, "VersionId": version}
                     head = self._client.head_object(**request)
                     if head.get("VersionId") != version:
-                        raise StorageContentError("S3 returned a different version")
+                        raise StorageContentError("S3 returned a different version", cause_name="ValueError")
                     metadata = head.get("Metadata", {})
                     if metadata.get("intake_id") != reservation.intake_id:
                         continue
@@ -201,7 +202,7 @@ class S3OriginalStore:
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         if ambiguous:
-            raise StorageContentError("Reserved object identity, size or checksum differs")
+            raise StorageContentError("Reserved object identity, size or checksum differs", cause_name="ValueError")
         return VersionRef(original_uri(self.bucket, doc_id), newest) if newest is not None else None
 
 
@@ -241,7 +242,7 @@ class S3ArchiveStore:
             with result["Body"] as body:
                 data = body.read()
         except (ChecksumError, FlexibleChecksumError):
-            raise StorageContentError("Archive checksum differs") from None
+            raise StorageContentError("Archive checksum differs", cause_name="ValueError") from None
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         version = result.get("VersionId")
@@ -254,7 +255,7 @@ class S3ArchiveStore:
             or len(data) != result["ContentLength"]
             or _checksum_b64(sha256) != result.get("ChecksumSHA256")
         ):
-            raise StorageContentError("Archive object identity or checksum differs")
+            raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return data, version
 
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
@@ -288,16 +289,16 @@ class S3ArchiveStore:
             raise _translate_s3_error(exc) from None
         version = head.get("VersionId")
         if not version or version == "null":
-            raise StorageContentError("Archive object identity or checksum differs")
+            raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return VersionRef(archive_uri(self.bucket, version_id), version)
 
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
         try:
             bucket, key = parse_s3_uri(ref.uri)
         except ValueError as exc:
-            raise StorageAddressError(str(exc)) from None
+            raise StorageAddressError(str(exc), cause_name="ValueError") from None
         if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Archive URI bucket or version differs")
+            raise StorageAddressError("Archive URI bucket or version differs", cause_name="ValueError")
         data, _ = self._read_object(
             bucket,
             key,

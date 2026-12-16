@@ -33,9 +33,16 @@ class StorageError(Exception):
 
     kind: StorageErrorKind
 
-    def __init__(self, message: str = "", *, definitive_put_failure: bool = False) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        definitive_put_failure: bool = False,
+        cause_name: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.definitive_put_failure = definitive_put_failure
+        self.cause_name = cause_name
 
 
 class StorageNotFoundError(StorageError):
@@ -65,9 +72,23 @@ class StorageTransientError(StorageError):
 class StorageContentError(ValueError):
     """내용 불일치(네 갈래와 별도): 해시 · 길이 · 판 고정 불일치."""
 
+    def __init__(self, message: str = "", *, cause_name: str | None = None) -> None:
+        super().__init__(message)
+        self.cause_name = cause_name
+
 
 class StorageAddressError(ValueError):
     """잘못된 저장소 주소 형식 또는 공간 버킷 불일치."""
+
+    def __init__(self, message: str = "", *, cause_name: str | None = None) -> None:
+        super().__init__(message)
+        self.cause_name = cause_name
+
+
+def storage_error_name(exc: BaseException) -> str:
+    """운영 로그 `code` 에 남길 원래 예외 이름. 저장소 포트가 감싼 예외는 원래 원인 이름을 돌려준다."""
+    cause_name = getattr(exc, "cause_name", None)
+    return cause_name if isinstance(cause_name, str) and cause_name else type(exc).__name__
 
 
 class OriginalStore(Protocol):

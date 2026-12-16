@@ -22,7 +22,7 @@ from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import connection_lost
-from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store
+from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
@@ -229,9 +229,10 @@ async def migrate_chunk_history(
                 report.add_skip(doc_id, vid, doc_version, skip.reason)
                 continue
             except Exception as exc:
+                code = storage_error_name(exc)
                 log.warning("이관 소급 준비 실패",
-                            extra={"event": "chunk_history.migrate_prepare_failed", "raw_id": str(vid), "code": type(exc).__name__})
-                report.add_failure(doc_id, vid, doc_version, type(exc).__name__)
+                            extra={"event": "chunk_history.migrate_prepare_failed", "raw_id": str(vid), "code": code})
+                report.add_failure(doc_id, vid, doc_version, code)
                 continue
 
             if dry_run:

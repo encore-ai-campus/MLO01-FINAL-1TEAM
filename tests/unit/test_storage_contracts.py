@@ -608,3 +608,186 @@ def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog)
         asyncio.run(archives.archive_version(conn3, store, doc_id, vid))
     assert conn3.updates == []
     assert not any(getattr(r, "event", None) == "archive.put_unknown" for r in caplog.records)
+
+
+def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog, monkeypatch):
+    """P3-1(다): S3 어댑터가 감싼 예외는 원래 예외 이름(ClientError·EndpointConnectionError·ReadTimeoutError·ValueError)을 로그 code 로 유지."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from botocore.exceptions import EndpointConnectionError, ReadTimeoutError
+
+    from rag_pipeline import chunk_history_migrate, document_archive as archives, reconcile
+    from rag_pipeline.storage import storage_error_name
+
+    assert storage_error_name(TimeoutError("t")) == "TimeoutError"
+    assert storage_error_name(StorageTransientError("plain")) == "StorageTransientError"
+
+    # 1) S3 어댑터 원인 이름 보존 확인
+    for raw_exc, expected_type, expected_name in (
+        (
+            ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
+            StorageNotFoundError,
+            "ClientError",
+        ),
+        (
+            EndpointConnectionError(endpoint_url="http://127.0.0.1:9000"),
+            StorageTransientError,
+            "EndpointConnectionError",
+        ),
+        (
+            ReadTimeoutError(endpoint_url="http://127.0.0.1:9000"),
+            StorageTransientError,
+            "ReadTimeoutError",
+        ),
+    ):
+        client = _InMemoryS3Client()
+        client.fail["get"] = raw_exc
+        store = S3OriginalStore(client, "raw")
+        with pytest.raises(expected_type) as caught:
+            store.read_version(VersionRef(original_uri("raw", "IT-FIN-001"), "v1"), _sha(b"x"))
+        assert caught.value.cause_name == expected_name
+        assert storage_error_name(caught.value) == expected_name
+
+    # 내용 불일치(ValueError 하위)도 S3 어댑터는 원래 ValueError 이름을 유지한다.
+    client_v = _InMemoryS3Client()
+    orig_store = S3OriginalStore(client_v, "raw")
+    ref = orig_store.put_version("IT-FIN-001", UploadReservation("in-1", "u-1"), b"abc", _sha(b"abc"))
+    with pytest.raises(StorageContentError) as content_err:
+        orig_store.read_version(ref, "0" * 64)
+    assert storage_error_name(content_err.value) == "ValueError"
+
+    # 2) reconcile · document_archive · chunk_history_migrate 로그 code 에 원래 예외 이름이 남는다.
+    class FakeReconcileConn:
+        async def fetchval(self, sql, *args):
+            return True
+
+        async def execute(self, sql, *args):
+            return None
+
+        async def fetch(self, sql, *args):
+            return [{"job_id": uuid.uuid4()}]
+
+        async def fetchrow(self, sql, *args):
+            return {
+                "job_id": args[0],
+                "doc_lineage_key": "IT-FIN-001",
+                "trace_id": "t-1",
+                "reservation_intake_id": uuid.uuid4(),
+                "reservation_uploaded_by": uuid.uuid4(),
+                "reservation_bytes": 3,
+                "reservation_sha256": _sha(b"abc"),
+                "reservation_put_started_at": None,
+                "reservation_warnings": [],
+                "reservation_requires_review": False,
+                "reservation_source_type": "official_policy",
+            }
+
+        def is_closed(self):
+            return False
+
+    class FakePool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield FakeReconcileConn()
+
+    failing_orig_client = _InMemoryS3Client()
+    failing_orig_client.fail["list"] = EndpointConnectionError(endpoint_url="http://127.0.0.1:9000")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        asyncio.run(reconcile.reconcile_reservations(FakePool(), S3OriginalStore(failing_orig_client, "raw")))
+    assert any(
+        getattr(r, "event", None) == "ingest.reconcile_unverified" and getattr(r, "code", None) == "EndpointConnectionError"
+        for r in caplog.records
+    )
+
+    vid = uuid.uuid4()
+
+    class FakeArchiveConn:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+        async def fetchrow(self, sql, *args):
+            return {"version_id": vid, "doc_version": "v1.0"}
+
+        async def fetch(self, sql, *args):
+            if "ARCHIVE_CANDIDATES" in sql or "document_version v" in sql:
+                return [{"version_id": vid, "doc_version": "v1.0"}]
+            return [{"chunk_id": "IT-FIN-001::v1.0::c001", "chunk_index": 1, "section_path": "제1조", "content": "본문"}]
+
+        def is_closed(self):
+            return False
+
+        def is_in_transaction(self):
+            return False
+
+    failing_arch_client = _InMemoryS3Client()
+    failing_arch_client.fail["put"] = ReadTimeoutError(endpoint_url="http://127.0.0.1:9000")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        asyncio.run(archives.archive_document(FakeArchiveConn(), S3ArchiveStore(failing_arch_client, "archive"), "IT-FIN-001"))
+    assert any(
+        getattr(r, "event", None) == "archive.json_failed" and getattr(r, "code", None) == "ReadTimeoutError"
+        for r in caplog.records
+    )
+
+    # chunk_history_migrate 의 보관본 읽기 실패도 원래 예외 이름을 기록한다(같은 결함 점검).
+    class FakeMigrateConn:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetch(self, sql, *args):
+            if "FROM document ORDER BY" in sql:
+                return [{"doc_id": "IT-FIN-001"}]
+            if "FROM document_version v" in sql:
+                return [{
+                    "version_id": vid,
+                    "doc_version": "v1.0",
+                    "raw_markdown": "---\ndoc_id: IT-FIN-001\ntitle: 시험\n---\n본문\n",
+                    "pii_purged_at": None,
+                    "chunk_archive_uri": archive_uri("archive", vid),
+                    "chunk_archive_version_id": "ver-1",
+                    "chunk_archive_sha256": _sha(b"{}"),
+                }]
+            return []
+
+        async def fetchval(self, sql, *args):
+            return 0
+
+        async def execute(self, sql, *args):
+            return None
+
+        def is_closed(self):
+            return False
+
+        def is_in_transaction(self):
+            return False
+
+    async def no_demote(_conn, _doc_id, *, dry_run=False):
+        return 0, 0
+
+    monkeypatch.setattr(chunk_history_migrate, "demote_noncurrent_document_chunks", no_demote)
+    failing_mig_client = _InMemoryS3Client()
+    failing_mig_client.fail["get"] = ClientError(
+        {"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 500}},
+        "GetObject",
+    )
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        report = asyncio.run(
+            chunk_history_migrate.migrate_chunk_history(
+                FakeMigrateConn(),
+                archive_store=S3ArchiveStore(failing_mig_client, "archive"),
+                dry_run=False,
+            )
+        )
+    assert report.failed == 1 and report.failures[0]["error"] == "ClientError"
+    assert any(
+        getattr(r, "event", None) == "chunk_history.migrate_prepare_failed" and getattr(r, "code", None) == "ClientError"
+        for r in caplog.records
+    )

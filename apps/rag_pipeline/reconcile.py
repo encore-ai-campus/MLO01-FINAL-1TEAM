@@ -9,7 +9,7 @@ from typing import NamedTuple
 from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_pipeline.storage import OriginalStore, UploadReservation, original_key
+from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
 
 log = logging.getLogger(__name__)
 RECONCILE_PERIOD_S = DEFAULT_RECONCILE_PERIOD_S
@@ -54,7 +54,7 @@ async def reconcile_reservations(
                         await _reconcile_one(intake, original_store, row, cycle, **kwargs)
             except Exception as exc:
                 log.warning("예약 대조를 완료하지 못했습니다",
-                            extra={"event": "ingest.reconcile_unverified", "trace_id": cycle, "code": type(exc).__name__})
+                            extra={"event": "ingest.reconcile_unverified", "trace_id": cycle, "code": storage_error_name(exc)})
                 if connection_lost(conn):
                     return
 
@@ -116,7 +116,7 @@ async def watch_reservations(
             await reconcile_reservations(pool, original_store, **kwargs)
         except Exception as exc:
             log.warning("예약 대조 주기를 완료하지 못했습니다",
-                        extra={"event": "ingest.reconcile_cycle_failed", "code": type(exc).__name__})
+                        extra={"event": "ingest.reconcile_cycle_failed", "code": storage_error_name(exc)})
 
 
 class RawObject(NamedTuple):

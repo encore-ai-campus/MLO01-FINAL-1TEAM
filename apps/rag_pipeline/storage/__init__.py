@@ -22,6 +22,7 @@ from rag_pipeline.storage.ports import (
     UploadReservation,
     VersionRef,
     check_store,
+    storage_error_name,
 )
 from rag_pipeline.storage.s3 import (
     S3ArchiveStore,
@@ -55,4 +56,5 @@ __all__ = [
     "parse_s3_uri",
     "same_archive_uri",
     "same_original_uri",
+    "storage_error_name",
 ]
