@@ -158,6 +158,7 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
     ("openai", "unconfigured"), ("anthropic", "bad-file"), ("compatible", "wrong-origin"),
 ])
 def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from starlette.datastructures import State
     from rag_api import main
     from rag_api.auth.context import get_auth_context
@@ -168,7 +169,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     evidence = chunk("A")
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     engine = FakeEngine(result([evidence]))
-    monkeypatch.setattr(main, "KnowledgeEngine", lambda *args: engine)
+    monkeypatch.setattr(main, "build_pg_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)

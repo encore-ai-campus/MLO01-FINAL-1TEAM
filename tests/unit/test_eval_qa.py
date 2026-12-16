@@ -1,12 +1,15 @@
 """AI 답변 평가 스크립트의 판정·집계(qa 계획 4.3 3단계). DB·LLM 없이 작업 파일 줄 모양으로."""
 import asyncio
 import inspect as pyinspect
+import json
+import threading
 from types import SimpleNamespace as NS
 
 import pytest
 import yaml
+import eval_retrieval
 from eval_qa import REPO, ask, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import load_meta, visible
+from eval_retrieval import CachedEmbedder, load_meta, visible
 
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
@@ -137,7 +140,10 @@ def test_inspect_records_hidden_cited_and_notice_docs():
 
 
 def test_work_file_must_be_outside_repo(tmp_path):
+    assert eval_retrieval.outside_repo is outside_repo
     assert outside_repo(tmp_path / "w.jsonl") == tmp_path / "w.jsonl"
+    with pytest.raises(SystemExit, match="저장소 안"):
+        outside_repo(REPO)
     with pytest.raises(SystemExit, match="저장소 안"):
         outside_repo(REPO / "eval" / "results" / "w.jsonl")
     swapped = REPO.parent / REPO.name.swapcase()  # 대소문자만 바꾼 저장소 경로(macOS 기본 디스크는 같은 디렉터리)
@@ -145,6 +151,122 @@ def test_work_file_must_be_outside_repo(tmp_path):
         pytest.skip("대소문자를 가리는 디스크")
     with pytest.raises(SystemExit, match="저장소 안"):
         outside_repo(swapped / "eval" / "w.jsonl")
+
+
+def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
+    """P2-1: 캐시 읽기 모드에서 없는 문항 ID 는 엔진 폴백으로 넘어가지 않고 즉시 SystemExit 로 멈춤."""
+    cache_file = tmp_path / "embed-cache.json"
+    cache_file.write_text(json.dumps({"model": "test-model", "vectors": {"Q1": [1.0, 0.0]}}), encoding="utf-8")
+    cached = CachedEmbedder(cache_file, "test-model", None)
+    assert cached.readonly
+    cached.require_cases(["Q1"])
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        cached.require_cases(["Q1", "Q-MISS"])
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        cached.set_case("Q-MISS", "없는 질문")
+
+    # 엔진 _embed 의 except Exception 이 RuntimeError 를 삼켜도 check_error 가 즉시 중단으로 되살림
+    cached.set_case("Q1", "원래 질문")
+    with pytest.raises(RuntimeError):
+        cached.embed_query("다른 질문")
+    with pytest.raises(SystemExit, match="예상하지 않은 질의 임베딩 호출"):
+        cached.check_error()
+
+    # eval_retrieval.main 은 DB 를 열기 전에 누락 문항을 잡아 바로 멈춤
+    (tmp_path / "documents.yaml").write_text(yaml.safe_dump([]), encoding="utf-8")
+    golden = tmp_path / "golden.yaml"
+    golden.write_text(yaml.safe_dump({"cases": [{"id": "Q1", "query": "a"}, {"id": "Q-MISS", "query": "b"}]}), encoding="utf-8")
+    opened = []
+
+    async def fail_open(*args, **kwargs):
+        opened.append(args)
+        raise AssertionError("DB should not open on cache miss")
+
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
+    monkeypatch.setenv("EMBED_MODEL", "test-model")
+    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
+    monkeypatch.setattr(eval_retrieval, "open_engine", fail_open)
+    with pytest.raises(SystemExit, match="Q-MISS"):
+        asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
+    assert opened == []
+
+
+def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch(tmp_path):
+    """P2: 엔진 시간 제한 뒤 남은 Q1 스레드가 Q2 전환 후 끝나도 Q1·Q2 벡터가 서로 덮어쓰지 않고, 재시도 선저장 값도 유지."""
+    cache_file = tmp_path / "embed-cache-live.json"
+    q1_entered, release_q1 = threading.Event(), threading.Event()
+    q3_entered, release_q3 = threading.Event(), threading.Event()
+    q3_calls = 0
+    q3_lock = threading.Lock()
+
+    class LiveEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            nonlocal q3_calls
+            if text == "질의 1":
+                q1_entered.set()
+                assert release_q1.wait(5)
+                return [1, 0]
+            if text == "질의 2":
+                return [0, 1]
+            if text == "질의 3":
+                with q3_lock:
+                    q3_calls += 1
+                    call_no = q3_calls
+                if call_no == 1:
+                    q3_entered.set()
+                    assert release_q3.wait(5)
+                    return [9, 9]
+                return [3, 4]
+            raise AssertionError(f"unexpected query: {text}")
+
+    cached = CachedEmbedder(cache_file, "test-model", LiveEmbedder())
+    results: dict[str, list[float]] = {}
+    errors: list[BaseException] = []
+
+    def run_in_thread(name: str, text: str) -> None:
+        try:
+            results[name] = cached.embed_query(text)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    # 1) Q1 이 라이브 호출 중 멈춰 있는 동안 Q2 로 전환해 Q2 를 먼저 완료한 뒤 Q1 을 끝낸다.
+    cached.set_case("Q1", "질의 1")
+    t1 = threading.Thread(target=run_in_thread, args=("Q1", "질의 1"))
+    t1.start()
+    assert q1_entered.wait(5)
+
+    cached.set_case("Q2", "질의 2")
+    assert cached.embed_query("질의 2") == [0.0, 1.0]
+
+    release_q1.set()
+    t1.join(5)
+    assert not t1.is_alive() and errors == []
+    assert results["Q1"] == [1.0, 0.0]
+
+    # 2) 같은 문항(Q3)의 재시도가 먼저 저장된 뒤 늦은 첫 호출이 끝나도 먼저 저장한 값([3.0, 4.0])이 남는다.
+    cached.set_case("Q3", "질의 3")
+    t3 = threading.Thread(target=run_in_thread, args=("Q3-slow", "질의 3"))
+    t3.start()
+    assert q3_entered.wait(5)
+    assert cached.embed_query("질의 3") == [3.0, 4.0]
+    release_q3.set()
+    t3.join(5)
+    assert not t3.is_alive() and errors == []
+    assert results["Q3-slow"] == [3.0, 4.0]
+
+    cached.save()
+    saved = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert saved == {"model": "test-model", "vectors": {"Q1": [1.0, 0.0], "Q2": [0.0, 1.0], "Q3": [3.0, 4.0]}}
+
+    reloaded = CachedEmbedder(cache_file, "test-model", None)
+    assert reloaded.readonly
+    reloaded.require_cases(["Q1", "Q2", "Q3"])
+    for cid, qtext, expected in (("Q1", "질의 1", [1.0, 0.0]), ("Q2", "질의 2", [0.0, 1.0]), ("Q3", "질의 3", [3.0, 4.0])):
+        reloaded.set_case(cid, qtext)
+        assert reloaded.embed_query(qtext) == expected
 
 
 def test_code_hash_covers_app_and_eval_scripts():

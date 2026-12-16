@@ -326,8 +326,9 @@ async def text_hits(conn, req, ctx, today, depts, own, snippet_chars, limit, chu
     return [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy)) for row in ranked]
 
 
-async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: str, snippet_chars: int) -> ArchiveSearchResponse:
-    today = today_kst()
+async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: str, snippet_chars: int,
+                 *, today: date | None = None) -> ArchiveSearchResponse:
+    today = today or today_kst()
     depts = visible_set(ctx)
     own = [code for code in (ctx.dept_code, *ctx.extra_depts) if code]
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.

@@ -20,7 +20,8 @@ from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
-from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
@@ -60,13 +61,12 @@ async def _warm_up_llm(llm: LLMClient) -> None:
         log.warning("LLM 미리 부르기 실패, 그대로 시작: %s", type(e).__name__, extra={"event": "startup.warmup", "code": type(e).__name__})
 
 
-async def _refresh_term_stats(pool, every_s: float) -> None:
+async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float) -> None:
     """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패해도 다음 주기에."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
-                await term_stats.refresh(conn)
+            await term_stats.refresh(keyword_index)
         except Exception as e:
             log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
@@ -124,17 +124,18 @@ async def lifespan(app: FastAPI):
         async with pool.acquire() as conn:
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             dept_names, app.state.qa_departments = await departments.load(conn, pack)
-            await term_stats.refresh(conn)
         if cfg.vector_channel_enabled:
             await asyncio.to_thread(_warm_up, cfg)
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        search = build_pg_search(pool, embedder, cfg)
+        await term_stats.refresh(search.keyword)
         app.state.cfg, app.state.pool, app.state.active_pack, app.state.departments = cfg, pool, pack, dept_names
-        app.state.engine = KnowledgeEngine(pool, embedder, cfg)
+        app.state.engine, app.state.archive = search.engine, search.archive
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         _warn_llm_egress(cfg, policy, app.state.llm_approval, pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
-        refreshers.extend((asyncio.create_task(_refresh_term_stats(pool, cfg.term_stats_refresh_s)),
+        refreshers.extend((asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s)),
                            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s))))
         async with local_auth.lifespan(app):
             yield

@@ -17,7 +17,6 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import review, service as feedback
-from rag_api.search import archive
 from rag_api.settings import packs
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
@@ -133,8 +132,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_archive_user)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await enforce(request, ctx, "archive", tid)
-    state = request.app.state
-    return await archive.search(state.pool, body, ctx, tid, state.cfg.snippet_chars)
+    return await request.app.state.archive.search(body, ctx, tid)
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",

@@ -32,7 +32,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import actor, load_meta, open_engine, visible
+from eval_retrieval import actor, load_meta, open_engine, outside_repo, visible
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
@@ -242,13 +242,6 @@ def sha256(*paths: Path) -> str:
 def code_files() -> list[Path]:
     """이어 돌리기 판단의 코드 판: 앱 전체와 평가 스크립트(이 파일·eval_retrieval)."""
     return [*sorted((REPO / "apps" / "rag_api").rglob("*.py")), Path(__file__), REPO / "scripts" / "eval_retrieval.py"]
-
-
-def outside_repo(path: Path) -> Path:
-    """민감한 진단용 작업 파일은 저장소 밖에만. 같은 디렉터리인지는 samefile(대소문자를 가리지 않는 디스크에서도)."""
-    if any(p.exists() and p.samefile(REPO) for p in path.resolve().parents):
-        raise SystemExit(f"작업 파일 {path} 이 저장소 안입니다. 민감한 진단 자료이므로 저장소 밖 경로를 주세요")
-    return path
 
 
 async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):

@@ -9,9 +9,9 @@ from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 from test_retrieve import CURRENT_CHUNKS, cfg, user
 
-from rag_api.knowledge_engine import channels, term_stats
-from rag_api.knowledge_engine.acl import acl_predicate, active_packs
-from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine.acl import access_filter, active_packs
+from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_shared.current_version import KST
 
 HR = user("ACTIVE", "HR")
@@ -63,20 +63,19 @@ def test_ended_current_version_drops_out_of_every_engine_path(with_pool):
     """같은 조건을 쓰는 곳: 대표 조각·그래프 출처·그래프 대상 is_active·존재 공개 안내·거부 판정(hidden)·고른 문서·통계 N.
     오늘을 직접 넘겨(종료일 2026-12-01) 날짜가 지나는 경계를 본다: 12-01 까지 현행, 12-02 부터 아님."""
     end, on, after = date(2026, 12, 1), date(2026, 12, 1), date(2026, 12, 2)
-    engine = lambda pool: KnowledgeEngine(pool, FakeEmbedder(), cfg())
+    bundle = lambda pool: build_pg_search(pool, FakeEmbedder(), cfg())
 
     async def snapshot(pool, today):
-        e = engine(pool)
-        where = acl_predicate(HR, active_packs(HR, False), today)
-        rep = await channels.representative(pool, where, ["T-ALL", "T-FIN"], "출장비")
-        graph = await e.procedure_graph(["T-PUB", "T-ALL"], HR, today=today)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
-        async with pool.acquire() as conn:
-            await term_stats.refresh(conn, today)
-        return {"rep": sorted(r["doc_id"] for r in rep),
-                "steps": [(i.source_doc_id, s["doc_id"], s["is_active"]) for i in graph for s in i.meta["next_steps"] if s["doc_id"] in ("T-ALL", "T-FIN")],
-                "hints": [h.doc_id for h in await e.discoverable_hints("재무 규정", HR, today=today)],
-                "hidden": await e.hidden_doc_ids(["T-FIN", "T-ALL"], HR, today=today),
-                "visible": await e.visible_doc_ids(["T-ALL", "T-HR"], HR, today=today),
+        s = bundle(pool)
+        flt = access_filter(HR, active_packs(HR, False), today)
+        rep = await s.keyword.representative(flt, ["T-ALL", "T-FIN"], "출장비")
+        graph = await s.engine.procedure_graph(["T-PUB", "T-ALL"], HR, today=today)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
+        await term_stats.refresh(s.keyword, today)
+        return {"rep": sorted(r.doc_id for r in rep),
+                "steps": [(i.source_doc_id, st["doc_id"], st["is_active"]) for i in graph for st in i.meta["next_steps"] if st["doc_id"] in ("T-ALL", "T-FIN")],
+                "hints": [h.doc_id for h in await s.engine.discoverable_hints("재무 규정", HR, today=today)],
+                "hidden": await s.engine.hidden_doc_ids(["T-FIN", "T-ALL"], HR, today=today),
+                "visible": await s.engine.visible_doc_ids(["T-ALL", "T-HR"], HR, today=today),
                 "n": term_stats.current().n}
 
     async def run(pool):
@@ -99,7 +98,7 @@ def test_ended_current_version_drops_out_of_every_engine_path(with_pool):
 def test_korean_today_end_day_stays_and_yesterdays_end_drops(with_pool):
     """요청이 한국 날짜를 `today` 로 넘길 때: 어제 종료된 판은 빠지고 오늘 종료되는 판은 남음."""
     async def run(pool):
-        e, kst = KnowledgeEngine(pool, FakeEmbedder(), cfg()), datetime.now(KST).date()
+        e, kst = build_pg_search(pool, FakeEmbedder(), cfg()).engine, datetime.now(KST).date()
         async with pool.acquire() as conn:
             async with ends(conn, "T-ALL", kst):
                 assert await e.visible_doc_ids(["T-ALL"], HR, today=kst) == ["T-ALL"]
