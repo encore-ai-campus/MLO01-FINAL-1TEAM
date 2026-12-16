@@ -1,0 +1,25 @@
+#work-chat{--chat-right:max(30px,env(safe-area-inset-right));--chat-bottom:max(40px,env(safe-area-inset-bottom));--chat-width:calc(100vw - var(--chat-right) - max(16px,env(safe-area-inset-left)));position:fixed;z-index:20;right:var(--chat-right);bottom:var(--chat-bottom);display:grid;justify-items:end;gap:12px;pointer-events:none}
+#work-chat>*{pointer-events:auto}
+.work-chat-launcher{display:grid;place-items:center;width:60px;height:60px;padding:0;border:1px solid #de806a;border-radius:50%;background:var(--coral);box-shadow:0 5px 16px #422a2333}
+.work-chat-launcher img{width:42px;height:42px;object-fit:contain}
+.work-chat-launcher span{font-size:29px;line-height:1}
+.work-chat-hint{width:min(306px,var(--chat-width));padding:12px 15px;border:1px solid var(--line);border-radius:15px;background:var(--paper);box-shadow:0 5px 20px #422a231f;font-size:14px}
+.work-chat-hint strong,.work-chat-head{display:flex;align-items:center;gap:7px}
+.work-chat-hint img{width:23px;height:23px;object-fit:contain}
+.work-chat-panel{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;width:min(376px,var(--chat-width));height:min(448px,calc(100dvh - 86px - var(--chat-bottom)));overflow:hidden;border:1px solid var(--line);border-radius:20px;background:var(--page);box-shadow:0 10px 32px #422a2333}
+.work-chat-head{padding:10px 16px;background:var(--blush);border-bottom:1px solid var(--line)}
+.work-chat-head img{width:34px;height:34px;object-fit:contain}
+.work-chat-log{display:flex;flex-direction:column;gap:10px;overflow:auto;padding:12px;overscroll-behavior:contain}
+.work-chat-message{align-self:flex-start;max-width:91%;padding:9px 12px;border-radius:12px;background:var(--blush);font-size:14px;overflow-wrap:anywhere}
+.work-chat-message.is-user{align-self:flex-end;background:var(--cocoa);color:var(--paper)}
+.work-chat-message p+p{margin-top:5px}
+.work-chat-message ul{margin:6px 0 0;padding-inline-start:18px}
+.work-chat-panel .ui-wait{margin:0;padding:4px 12px}
+.work-chat-compose{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px;border-top:1px solid var(--line);background:var(--paper)}
+.work-chat-compose input{min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);font-size:16px}
+.work-chat-compose button{width:43px;min-height:43px;border:0;border-radius:9px;background:var(--cocoa);color:var(--paper)}
+.erp-layout-staff .erp-content{padding-bottom:100px}
+@media(max-width:690px){
+  #work-chat{--chat-right:max(16px,env(safe-area-inset-right));--chat-bottom:max(16px,env(safe-area-inset-bottom))}
+  .work-chat-hint{display:none}
+}

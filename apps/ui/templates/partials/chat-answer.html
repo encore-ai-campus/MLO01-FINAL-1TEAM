@@ -1,0 +1,28 @@
+{% import "partials/cards.html" as cards with context %}
+<div class="work-chat-message">
+  {{ cards.answer_fallback(result) }}
+  {% if result.result == "answered" %}
+    {{ cards.answer_header(result) }}
+    {% for sentence in result.answer %}<p>{{ sentence.text }}</p>{% endfor %}
+    {% set sources = result.evidence %}
+  {% elif result.result == "fallback_excerpts" %}
+    {% for excerpt in result.excerpts %}<p>{{ excerpt.text }}</p>{% endfor %}
+    {% set sources = result.excerpts %}
+  {% else %}
+    <p>{{ result.message or "답변을 찾지 못했어요. 업무 찾기에서 관련 문서를 검색해 주세요." }}</p>
+  {% endif %}
+  {% if sources %}
+    <ul aria-label="출처">
+      {% for source in sources %}
+        {% set href = request.url_for('ui-document', doc_id=source.doc_id).include_query_params(chunk_id=source.chunk_id) %}
+        {% if source.doc_version %}{% set href = href.include_query_params(doc_version=source.doc_version) %}{% endif %}
+        <li>
+          <a href="{{ href }}">출처 · {{ source.title }}</a>
+          {% if result.result == "answered" %}{{ cards.source_badge(cards.answer_source_kind(source.doc_type)) }}{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% if result.result == "answered" %}{{ cards.conflicts(result.conflict_clauses) }}{% endif %}
+  {{ cards.notices(result.notices) }}
+</div>

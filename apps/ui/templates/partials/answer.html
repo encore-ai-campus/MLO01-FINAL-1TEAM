@@ -1,10 +1,9 @@
 {% import "partials/cards.html" as cards with context %}
 <section class="card" aria-label="AI 답변">
   <h2>AI 답변</h2>
+  {{ cards.answer_fallback(result) }}
   {% if result.result == "answered" %}
-    {% if result.header and not result.evidence|selectattr('source_tier', 'equalto', 1)|list %}
-      <p class="source-banner" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01"/></svg>{{ result.header }}</p>
-    {% endif %}
+    {{ cards.answer_header(result) }}
     {% for sentence in result.answer %}
       <p>{{ sentence.text }}
         {% for citation in sentence.citations %}
@@ -16,7 +15,7 @@
       </p>
     {% endfor %}
     {% for evidence in result.evidence %}
-      {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(evidence.doc_type, "external") %}
+      {% set kind = cards.answer_source_kind(evidence.doc_type) %}
       <article id="evidence-{{ loop.index }}" class="source-card" data-source="{{ 'template' if kind == 'external' else kind }}">
         {{ cards.source_badge(kind) }}
         <strong>[{{ loop.index }}] {{ evidence.clause_label }}</strong>
@@ -26,7 +25,6 @@
     {% endfor %}
     {{ cards.conflicts(result.conflict_clauses) }}
   {% elif result.result == "fallback_excerpts" %}
-    <p class="source-banner" role="status">AI 답변을 제공하기 어려워 확인 가능한 원문 발췌를 보여드려요.</p>
     {% for excerpt in result.excerpts %}
       <article class="source-card">
         <strong>{{ excerpt.title }}</strong><p>{{ excerpt.text }}</p>

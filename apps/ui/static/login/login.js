@@ -44,8 +44,10 @@ form.addEventListener("submit", async (event) => {
     if (statusMode) {
       notice.textContent = labels[data.status] || "신청 상태를 확인해 주세요.";
       password.value = "";
+    } else if (data.authenticated === true) {
+      location.assign("/ui/start");
     } else {
-      location.assign("/");
+      notice.textContent = "로그인 상태를 확인할 수 없습니다. 다시 시도해 주세요.";
     }
   } catch {
     notice.textContent = "연결 상태를 확인하고 다시 시도해 주세요.";
