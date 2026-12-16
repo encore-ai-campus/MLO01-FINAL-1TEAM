@@ -340,22 +340,26 @@ def test_archive_store_put_once_read_pinned_and_mismatch(backend):
     assert not store.matches_uri(vid, archive_uri("raw", vid))
 
     first = store.put_once(vid, payload, sha)
-    assert first.uri == archive_uri("archive", vid) and first.version_id
-    # 같은 내용으로 다시 put_once 하면 기존 판을 그대로 돌려준다(없을 때만 쓰기).
-    second = store.put_once(vid, payload, sha)
-    assert second == first
-    # 다른 내용으로 같은 version_id 를 쓰면 내용 불일치로 거부한다.
+    assert first is not None and first.uri == archive_uri("archive", vid) and first.version_id
+    # 이미 객체가 있으면 put_once 는 본문을 읽지 않고 None 을 돌려준다(412 / 없을 때만 쓰기).
+    assert store.put_once(vid, payload, sha) is None
     other = b'{"chunks":[{"chunk_index":2}]}'
-    with pytest.raises(StorageContentError):
-        store.put_once(vid, other, _sha(other))
+    assert store.put_once(vid, other, _sha(other)) is None
 
-    assert store.read_pinned(first, sha) == payload
+    # 기존 판 ID 조회(latest_ref) + 고정 읽기(read_pinned)로 내용 · 해시를 한 번만 대조한다.
+    resolved = store.latest_ref(vid)
+    assert resolved == first
+    assert store.read_pinned(resolved, sha) == payload
+    with pytest.raises(StorageContentError):
+        store.read_pinned(resolved, _sha(other))
     with pytest.raises(StorageContentError):
         store.read_pinned(first, "0" * 64)
     with pytest.raises(StorageAddressError):
         store.read_pinned(VersionRef(archive_uri("other-bucket", vid), first.version_id), sha)
     with pytest.raises(StorageNotFoundError):
         store.read_pinned(VersionRef(first.uri, "missing-ver"), sha)
+    with pytest.raises(StorageNotFoundError):
+        store.latest_ref(uuid.uuid4())
 
 
 @pytest.mark.parametrize("backend", ["memory", "s3"])
@@ -502,3 +506,105 @@ def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
     with pytest.raises(StorageTransientError) as caught:
         store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
     assert _store_code(caught.value) == "TEMP:STORE_READ"
+
+
+def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog):
+    """P3-1(나): 412 경로에서 FOR UPDATE 트랜잭션 안은 PUT 만 수행하고, 판 ID 조회 · 본문 1회 읽기는 트랜잭션 밖에서 실행."""
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+
+    from rag_pipeline import document_archive as archives
+
+    vid = uuid.uuid4()
+    doc_id = "IT-FIN-412"
+    doc_version = "v1.0"
+    chunks = [{"chunk_id": f"{doc_id}::{doc_version}::c001", "chunk_index": 1, "section_path": "제1조", "content": "본문"}]
+    expected_bytes = json.dumps(
+        {"version_id": str(vid), "doc_id": doc_id, "doc_version": doc_version, "chunks": chunks},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
+    expected_sha = _sha(expected_bytes)
+
+    class FakeConn:
+        def __init__(self) -> None:
+            self.in_tx = False
+            self.tx_count = 0
+            self.updates: list[tuple] = []
+
+        @asynccontextmanager
+        async def transaction(self):
+            self.in_tx = True
+            self.tx_count += 1
+            try:
+                yield
+            finally:
+                self.in_tx = False
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+        async def fetchrow(self, sql, *args):
+            return {"version_id": vid, "doc_version": doc_version}
+
+        async def fetch(self, sql, *args):
+            return list(chunks)
+
+        async def execute(self, sql, *args):
+            self.updates.append(args)
+
+    client = _InMemoryS3Client()
+    store = S3ArchiveStore(client, "archive")
+    # 이미 같은 내용의 보관 객체가 올라가 있는 412 상황 준비
+    existing = store.put_once(vid, expected_bytes, expected_sha)
+    assert existing is not None
+
+    events: list[tuple[str, bool]] = []
+    real_put, real_head, real_get = client.put_object, client.head_object, client.get_object
+    conn = FakeConn()
+
+    def spy_put(**kwargs):
+        events.append(("put", conn.in_tx))
+        return real_put(**kwargs)
+
+    def spy_head(**kwargs):
+        events.append(("head", conn.in_tx))
+        return real_head(**kwargs)
+
+    def spy_get(**kwargs):
+        events.append(("get", conn.in_tx))
+        return real_get(**kwargs)
+
+    client.put_object = spy_put
+    client.head_object = spy_head
+    client.get_object = spy_get
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(archives.archive_version(conn, store, doc_id, vid))
+
+    assert events == [("put", True), ("head", False), ("get", False)]
+    assert conn.tx_count == 2
+    assert conn.updates == [(vid, existing.uri, existing.version_id, expected_sha)]
+    assert not any(getattr(r, "event", None) == "archive.put_unknown" for r in caplog.records)
+
+    # 412 뒤 기존 객체 내용이 다르면 트랜잭션 밖 read_pinned 에서 실패하고 archive.put_unknown 을 남기지 않는다.
+    caplog.clear()
+    client.objects[("archive", archive_key(vid))][-1]["Body"] = b'{"tampered":true}'
+    conn2 = FakeConn()
+    with caplog.at_level("WARNING"), pytest.raises(StorageContentError):
+        asyncio.run(archives.archive_version(conn2, store, doc_id, vid))
+    assert conn2.updates == []
+    assert not any(getattr(r, "event", None) == "archive.put_unknown" for r in caplog.records)
+
+    # 412 뒤 readback 중 일시 오류도 이미 PUT 412 가 확정되었으므로 archive.put_unknown 을 남기지 않는다.
+    caplog.clear()
+    client.fail["get"] = ClientError(
+        {"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 500}},
+        "GetObject",
+    )
+    conn3 = FakeConn()
+    with caplog.at_level("WARNING"), pytest.raises(StorageTransientError):
+        asyncio.run(archives.archive_version(conn3, store, doc_id, vid))
+    assert conn3.updates == []
+    assert not any(getattr(r, "event", None) == "archive.put_unknown" for r in caplog.records)

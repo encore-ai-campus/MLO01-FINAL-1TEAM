@@ -257,7 +257,7 @@ class S3ArchiveStore:
             raise StorageContentError("Archive object identity or checksum differs")
         return data, version
 
-    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef:
+    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         key = archive_key(version_id)
         uri = archive_uri(self.bucket, version_id)
         try:
@@ -271,20 +271,25 @@ class S3ArchiveStore:
             )
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
-                _, existing_version = self._read_object(
-                    self.bucket,
-                    key,
-                    expected_version=None,
-                    expected_sha256=sha256,
-                )
-                return VersionRef(uri, existing_version)
+                return None
             raise _translate_s3_error(exc, is_put=True) from None
         except BotoCoreError as exc:
             raise _translate_s3_error(exc, is_put=True) from None
         put_version = put.get("VersionId")
         if not put_version or put_version == "null":
-            raise RuntimeError("Archive PUT did not return a VersionId")
+            raise ValueError("Archive PUT did not return a VersionId")
         return VersionRef(uri, put_version)
+
+    def latest_ref(self, version_id: str | UUID) -> VersionRef:
+        key = archive_key(version_id)
+        try:
+            head = self._client.head_object(Bucket=self.bucket, Key=key)
+        except (ClientError, BotoCoreError) as exc:
+            raise _translate_s3_error(exc) from None
+        version = head.get("VersionId")
+        if not version or version == "null":
+            raise StorageContentError("Archive object identity or checksum differs")
+        return VersionRef(archive_uri(self.bucket, version_id), version)
 
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
         try:

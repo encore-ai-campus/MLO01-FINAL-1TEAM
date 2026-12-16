@@ -8,7 +8,7 @@ from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_pipeline.storage import ArchiveStore, StorageContentError, archive_key
+from rag_pipeline.storage import ArchiveStore, archive_key
 
 log = logging.getLogger(__name__)
 ARCHIVE_IO_TIMEOUT_S = DEFAULT_ARCHIVE_IO_TIMEOUT_S
@@ -92,13 +92,13 @@ async def archive_version(conn, archive_store: ArchiveStore, doc_id, version_id,
         try:
             async with asyncio.timeout(io_timeout):
                 ref = await asyncio.to_thread(archive_store.put_once, version_id, data, digest)
-        except StorageContentError:
-            raise
         except (Exception, asyncio.CancelledError):
             _put_unknown(version_id, key)
             raise
 
     async with asyncio.timeout(io_timeout):
+        if ref is None:
+            ref = await asyncio.to_thread(archive_store.latest_ref, version_id)
         await asyncio.to_thread(archive_store.read_pinned, ref, digest)
     async with conn.transaction():
         if await _locked_snapshot(conn, doc_id, version_id) == snapshot:

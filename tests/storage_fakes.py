@@ -188,22 +188,28 @@ class MemoryArchiveStore:
         if not self.versioning_enabled:
             raise RuntimeError("CHUNK_ARCHIVE_BUCKET must have versioning enabled")
 
-    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef:
+    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         if exc := self.fail.get("put"):
             raise exc
         if hashlib.sha256(data).hexdigest() != sha256:
             raise StorageContentError("Archive checksum differs")
         key = archive_key(version_id)
         uri = archive_uri(self.bucket, version_id)
-        if existing_ver := self._latest.get(key):
-            existing_data = self._objects[(key, existing_ver)]
-            if hashlib.sha256(existing_data).hexdigest() != sha256 or existing_data != data:
-                raise StorageContentError("Archive object identity or checksum differs")
-            return VersionRef(uri, existing_ver)
+        if key in self._latest:
+            return None
         vid = uuid.uuid4().hex
         self._objects[(key, vid)] = data
         self._latest[key] = vid
         return VersionRef(uri, vid)
+
+    def latest_ref(self, version_id: str | UUID) -> VersionRef:
+        if exc := self.fail.get("latest_ref"):
+            raise exc
+        key = archive_key(version_id)
+        existing_ver = self._latest.get(key)
+        if not existing_ver:
+            raise StorageNotFoundError(f"Missing archive key {key}")
+        return VersionRef(archive_uri(self.bucket, version_id), existing_ver)
 
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
         if exc := self.fail.get("read"):

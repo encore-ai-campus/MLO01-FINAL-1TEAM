@@ -71,15 +71,16 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
         payload = b'{"version_id":"v","chunks":[]}'
         sha = _sha(payload)
         first = store.put_once(vid, payload, sha)
-        assert store.matches_uri(vid, first.uri)
-        # 같은 내용 재호출은 412 뒤 기존 판 검증으로 같은 VersionRef 반환
-        assert store.put_once(vid, payload, sha) == first
-        # 다른 내용 재호출은 StorageContentError
+        assert first is not None and store.matches_uri(vid, first.uri)
+        # 이미 존재하는 키는 412 로 None 을 돌려주고, 판 ID 조회(latest_ref) + 고정 읽기(read_pinned)로 검증한다.
+        assert store.put_once(vid, payload, sha) is None
         other = b'{"version_id":"v","chunks":[1]}'
-        with pytest.raises(StorageContentError):
-            store.put_once(vid, other, _sha(other))
+        assert store.put_once(vid, other, _sha(other)) is None
+        assert store.latest_ref(vid) == first
 
         assert store.read_pinned(first, sha) == payload
+        with pytest.raises(StorageContentError):
+            store.read_pinned(first, _sha(other))
         with pytest.raises(StorageContentError):
             store.read_pinned(first, "0" * 64)
 
