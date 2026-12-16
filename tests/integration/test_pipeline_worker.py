@@ -331,7 +331,7 @@ def test_no_permission_on_s3_or_pg_fails_without_retry(with_pool, tok):
         await run_all(pool, make(pool, store, tok, hooks={"before_publish": denied}))
         return await result(pool, a), await result(pool, b)
     a, b = with_pool(go)
-    assert (a["outcome"], a["result_code"], a["attempt_count"]) == ("failed", "OPS:S3_ACCESS", 0)
+    assert (a["outcome"], a["result_code"], a["attempt_count"]) == ("failed", "OPS:STORE_ACCESS", 0)
     assert (b["outcome"], b["result_code"]) == ("failed", "OPS:PG_PERMISSION")
 
 
@@ -588,9 +588,9 @@ def test_jobs_other_than_ingest_are_left_alone(with_pool, tok):
 
 @pytest.mark.parametrize("err, code", [
     (StorageNotFoundError("NoSuchKey"), "DATA:SOURCE_MISSING"),
-    (StorageAccessError("AccessDenied"), "OPS:S3_ACCESS"),
-    (StorageTransientError("InternalError"), "TEMP:S3_READ"),
-    (StorageRequestError("InvalidArgument"), "OPS:S3_REQUEST"),
+    (StorageAccessError("AccessDenied"), "OPS:STORE_ACCESS"),
+    (StorageTransientError("InternalError"), "TEMP:STORE_READ"),
+    (StorageRequestError("InvalidArgument"), "OPS:STORE_REQUEST"),
 ])
 def test_s3_errors_are_sorted_into_data_ops_and_temp(err, code):
     assert W._store_code(err) == code

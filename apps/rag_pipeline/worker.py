@@ -162,9 +162,9 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
 
 _STORE_ERROR_CODES = {
     "missing": "DATA:SOURCE_MISSING",
-    "access": "OPS:S3_ACCESS",
-    "request": "OPS:S3_REQUEST",
-    "transient": "TEMP:S3_READ",
+    "access": "OPS:STORE_ACCESS",
+    "request": "OPS:STORE_REQUEST",
+    "transient": "TEMP:STORE_READ",
 }
 
 
