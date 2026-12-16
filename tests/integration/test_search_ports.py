@@ -5,8 +5,12 @@
 DB 환경 변수(`RAG_TEST_DATABASE_URL` · `RAG_INIT_SQL`)가 없으면 다른 통합 시험처럼 건너뜁니다.
 """
 import asyncio
+from contextlib import asynccontextmanager
+import json
+import logging
 import math
 import os
+from types import SimpleNamespace
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -14,18 +18,26 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import asyncpg
+import httpx
 import pytest
 from integration_common import FakeEmbedder, fake_vec
 
+from rag_api.adapters.qa import run_qa
+from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.search import ArchiveSearchRequest
+from rag_api.contracts.qa import QARequest
+from rag_api.contracts.search import ArchiveSearchRequest, SearchRequest
 from rag_api.knowledge_engine.acl import access_filter, active_packs
+from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore, verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.pg_backend import build_pg_search, build_search
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, VectorHit
 from rag_api.knowledge_engine.types import RetrievalQuery, Status
+from rag_api.rules import values as rules_mod
 from rag_api.settings import ontology
+from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
+from rag_shared.errors import ApiError
 from rag_shared.tokenize import tokenize_ko, tsv_source
 from rag_shared.version_header import split_header
 
@@ -204,24 +216,82 @@ async def _seed_contract_corpus(conn) -> dict:
             str(fake_vec(vec_key or f"{title}\n제1조\n{content}")),
         )
 
-    # 8. 그래프 명제
-    assertions = [
-        ("precedes", "SP-PUB", "SP-ALL", "SP-PUB", versions["SP-PUB"]["v1.0"], "approved", True),
-        ("requiresForm", "SP-PUB", "SP-ALL", "SP-PUB", None, "approved", True),
-        ("precedes", "SP-ALL", "SP-HR-B", "SP-HR-B", versions["SP-HR-B"]["v1.0"], "approved", True),
-        ("precedes", "SP-PUB", "SP-HISTORY", "SP-HISTORY", versions["SP-HISTORY"]["v0.9"], "approved", True),  # 지난 근거 판
-        ("precedes", "SP-PUB", "SP-FIN-B", "SP-PUB", versions["SP-PUB"]["v1.0"], "candidate", True),  # 미승인(후보)
-        ("precedes", "SP-PUB", "SP-HR-A", "SP-PUB", versions["SP-PUB"]["v1.0"], "revoked", True),  # 철회됨
-        ("precedes", "SP-PUB", "SP-ECO", "SP-PUB", versions["SP-PUB"]["v1.0"], "approved", False),  # 비활성
-        ("precedes", "SP-EXPIRED", "SP-PUB", "SP-EXPIRED", versions["SP-EXPIRED"]["v1.0"], "approved", True),  # 종료 출처
-    ]
-    for rel, sub, obj, src, ev_id, st, active in assertions:
-        await conn.execute(
+    # 8. 그래프 명제 (assertion_id 를 이름별로 기록해 계약 #11·#14 에서 실제 DB ID 로 검증)
+    assertion_ids: dict[str, uuid.UUID] = {}
+
+    async def add_assertion(tag, rel, sub, obj, src, ev_id, st, active, cond=None):
+        aid = await conn.fetchval(
             "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name,"
             " condition_json, source_doc_id, evidence_version_id, security_level, allowed_depts, status, is_active)"
-            " VALUES ($1, $2, $2, $3, $3, '{}'::jsonb, $4, $5, 'D', '{PUBLIC}', $6, $7)",
-            rel, sub, obj, src, ev_id, st, active,
+            " VALUES ($1, $2, $2, $3, $3, $4::jsonb, $5, $6, 'D', '{PUBLIC}', $7, $8) RETURNING assertion_id",
+            rel, sub, obj, json.dumps(cond or {}), src, ev_id, st, active,
         )
+        assertion_ids[tag] = aid
+        return aid
+
+    await add_assertion("pub_all", "precedes", "SP-PUB", "SP-ALL", "SP-PUB", versions["SP-PUB"]["v1.0"], "approved", True)
+    await add_assertion("pub_form", "requiresForm", "SP-PUB", "SP-ALL", "SP-PUB", None, "approved", True)
+    await add_assertion("all_hr", "precedes", "SP-ALL", "SP-HR-B", "SP-HR-B", versions["SP-HR-B"]["v1.0"], "approved", True)
+    await add_assertion("stale_ev", "precedes", "SP-PUB", "SP-HISTORY", "SP-HISTORY", versions["SP-HISTORY"]["v0.9"], "approved", True)
+    await add_assertion("candidate", "precedes", "SP-PUB", "SP-FIN-B", "SP-PUB", versions["SP-PUB"]["v1.0"], "candidate", True)
+    await add_assertion("revoked", "precedes", "SP-PUB", "SP-HR-A", "SP-PUB", versions["SP-PUB"]["v1.0"], "revoked", True)
+    await add_assertion("inactive", "precedes", "SP-PUB", "SP-ECO", "SP-PUB", versions["SP-PUB"]["v1.0"], "approved", False)
+    await add_assertion("expired_src", "precedes", "SP-EXPIRED", "SP-PUB", "SP-EXPIRED", versions["SP-EXPIRED"]["v1.0"], "approved", True)
+
+    # 11·14. 추가 정상 명제(SP-PUB → SP-HISTORY, SP-HISTORY 서식 SP-PUB)
+    await add_assertion("pub_hist_ok", "precedes", "SP-PUB", "SP-HISTORY", "SP-PUB", versions["SP-PUB"]["v1.0"], "approved", True)
+    await add_assertion("hist_form_ok", "requiresForm", "SP-HISTORY", "SP-PUB", "SP-PUB", None, "approved", True)
+
+    # 15. 관계 분리(PRECEDES · REQUIRES_FORM · CONFLICTS_WITH) — 그래프 전용(chunk 0행으로 기존 HNSW·term_stats 불변)
+    for d, t in (
+        ("C15-A", "관계분리 시작"),
+        ("C15-B", "관계분리 중간"),
+        ("C15-C", "관계분리 끝"),
+        ("C15-F1", "관계분리 서식"),
+        ("C15-AFTER-FORM", "관계분리 서식뒤"),
+        ("C15-CONF1", "관계분리 충돌하나"),
+        ("C15-CONF2", "관계분리 충돌둘"),
+    ):
+        await add(d, title=t, level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add_assertion("c15_ab", "precedes", "C15-A", "C15-B", "C15-A", versions["C15-A"]["v1.0"], "approved", True)
+    await add_assertion("c15_bc", "precedes", "C15-B", "C15-C", "C15-B", versions["C15-B"]["v1.0"], "approved", True)
+    await add_assertion("c15_bf1", "requiresForm", "C15-B", "C15-F1", "C15-B", versions["C15-B"]["v1.0"], "approved", True)
+    await add_assertion("c15_f1_after", "precedes", "C15-F1", "C15-AFTER-FORM", "C15-F1", versions["C15-F1"]["v1.0"], "approved", True)
+    await add_assertion("c15_conf1", "conflictsWith", "C15-A", "C15-CONF1", "C15-A", None, "approved", True,
+                        cond={"clause_pair": "제1조 vs 제2조", "priority_rule": "세칙 우선"})
+    await add_assertion("c15_conf2", "conflictsWith", "C15-CONF1", "C15-CONF2", "C15-CONF1", None, "approved", True,
+                        cond={"clause_pair": "제2조 vs 제3조", "priority_rule": "연쇄금지"})
+
+    # 16. 예산 · 순환 · 배치 공정 예산 · 충돌 우선 확보 — 그래프 전용(chunk 0행)
+    for d in ("C16-CYC1", "C16-CYC2", "C16-H0", "C16-H1", "C16-H2", "C16-S1", "C16-S1-CONF", "C16-S2", "C16-S2-N1",
+              *(f"C16-S1-N{i}" for i in range(1, 7))):
+        await add(d, title=f"예산문서 {d}", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add_assertion("c16_c12", "precedes", "C16-CYC1", "C16-CYC2", "C16-CYC1", versions["C16-CYC1"]["v1.0"], "approved", True)
+    await add_assertion("c16_c21", "precedes", "C16-CYC2", "C16-CYC1", "C16-CYC2", versions["C16-CYC2"]["v1.0"], "approved", True)
+    await add_assertion("c16_h01", "precedes", "C16-H0", "C16-H1", "C16-H0", versions["C16-H0"]["v1.0"], "approved", True)
+    await add_assertion("c16_h12", "precedes", "C16-H1", "C16-H2", "C16-H1", versions["C16-H1"]["v1.0"], "approved", True)
+    for i in range(1, 7):
+        await add_assertion(f"c16_s1_{i}", "precedes", "C16-S1", f"C16-S1-N{i}", "C16-S1", versions["C16-S1"]["v1.0"], "approved", True)
+    await add_assertion("c16_s1_conf", "conflictsWith", "C16-S1", "C16-S1-CONF", "C16-S1", None, "approved", True,
+                        cond={"clause_pair": "제1조 vs 제9조", "priority_rule": "충돌 우선"})
+    await add_assertion("c16_s2_1", "precedes", "C16-S2", "C16-S2-N1", "C16-S2", versions["C16-S2"]["v1.0"], "approved", True)
+
+    # 17. 경로 단위 ACL: 비권한 중간 정점 경유 차단 + 폐기 리프 비확장 + 다중 씨앗/단일 씨앗 양방향 재연결 차단
+    await add("C17-PUB", title="경로공개 시작", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-HR", title="경로인사 중간", level="B", allowed_depts=["HR"], pack="it_service", dept_owner="HR", chunks=[])
+    await add("C17-TARGET", title="경로도착 공개", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-RETIRED", title="경로폐기 리프", level="D", allowed_depts=["PUBLIC"], effective_to=YESTERDAY, chunks=[])
+    await add("C17-AFTER-RET", title="경로폐기 뒤문서", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-A", title="양방향 시작", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-B", title="양방향 선행", level="D", allowed_depts=["PUBLIC"], chunks=[])
+    await add("C17-BI-HR", title="양방향 비권한", level="B", allowed_depts=["HR"], pack="it_service", dept_owner="HR", chunks=[])
+    await add_assertion("c17_pub_hr", "precedes", "C17-PUB", "C17-HR", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
+    await add_assertion("c17_hr_tgt", "precedes", "C17-HR", "C17-TARGET", "C17-TARGET", versions["C17-TARGET"]["v1.0"], "approved", True)
+    await add_assertion("c17_pub_ret", "precedes", "C17-PUB", "C17-RETIRED", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
+    await add_assertion("c17_ret_after", "precedes", "C17-RETIRED", "C17-AFTER-RET", "C17-PUB", versions["C17-PUB"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_a_hr", "precedes", "C17-BI-A", "C17-BI-HR", "C17-BI-A", versions["C17-BI-A"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_b_a", "precedes", "C17-BI-B", "C17-BI-A", "C17-BI-B", versions["C17-BI-B"]["v1.0"], "approved", True)
+    await add_assertion("c17_bi_hr_b", "precedes", "C17-BI-HR", "C17-BI-B", "C17-BI-B", versions["C17-BI-B"]["v1.0"], "approved", True)
 
     # 12. 이전 자료 검색(ArchiveSearch)
     async def add_arc(doc_id, *, title=None, level="C", allowed_depts=("ALL_EMP",), dept_owner="HR",
@@ -266,7 +336,8 @@ async def _seed_contract_corpus(conn) -> dict:
                   cur_chunks=["아카이브계약 종료일경계 본문"], cur_to=TODAY)
 
     expected_df = Counter(tok for txt in current_texts for tok in set(txt.split()))
-    return {"versions": versions, "expected_n": len(current_texts), "expected_df": dict(expected_df)}
+    return {"versions": versions, "assertion_ids": assertion_ids,
+            "expected_n": len(current_texts), "expected_df": dict(expected_df)}
 
 
 @pytest.fixture(scope="module", params=[pytest.param(build_pg_search, id="pg")])
@@ -438,17 +509,17 @@ def test_contract_06_narrowing_filters_only(run_ports):
             assert await bundle.keyword.search(flt, q, 100) == []
             assert await bundle.vector.search(flt, vec, 100) == []
             assert await bundle.keyword.representative(flt, ["SP-HR-B", "SP-HR-A"], q) == []
-            assert await bundle.graph.edges(flt) == []
+            assert await bundle.graph.step_edges(flt, ["SP-PUB", "SP-ALL"], relation_type="precedes", direction="out", limit=100) == []
 
         # HR 직원이 doc_types=('standard_template',) 로 좁히면 SP-ALL 만
         tmpl_flt = _flt("hr", doc_types=("standard_template",))
         assert {h.doc_id for h in await bundle.keyword.search(tmpl_flt, q, 100)} == {"SP-ALL"}
         assert {h.doc_id for h in await bundle.vector.search(tmpl_flt, vec, 100)} == {"SP-ALL"}
         assert [h.doc_id for h in await bundle.keyword.representative(tmpl_flt, ["SP-PUB", "SP-ALL", "SP-HR-B"], q)] == ["SP-ALL"]
-        assert await bundle.graph.edges(tmpl_flt) == []  # SP-ALL 이 출처인 명제 없음
+        assert await bundle.graph.step_edges(tmpl_flt, ["SP-PUB", "SP-ALL"], relation_type="precedes", direction="out", limit=100) == []  # SP-ALL 이 출처인 명제 없음
 
         # HR 직원이 dept_filter=('HR',) 로 좁히면 그래프 명제도 HR 출처 명제만
-        hr_edges = await bundle.graph.edges(_flt("hr", dept_filter=("HR",)))
+        hr_edges = await bundle.graph.step_edges(_flt("hr", dept_filter=("HR",)), ["SP-ALL"], relation_type="precedes", direction="out", limit=100)
         assert [(e.source_doc_id, e.subject_key, e.object_key) for e in hr_edges] == [("SP-HR-B", "SP-ALL", "SP-HR-B")]
 
     run_ports(go)
@@ -477,22 +548,26 @@ def test_contract_07_law_index_boundaries_ties_and_empty(run_ports):
     run_ports(go)
 
 
-# 8. 그래프: 출처 문서 현행·열람 + 승인·활성 + 근거 판 일치(또는 NULL), source_doc_id·evidence_version_id 채워짐
+# 8. 그래프 step_edges: 출처 문서 현행·열람 + 승인·활성 + 근거 판 일치(또는 NULL), assertion_id·source_doc_id·evidence_version_id 채워짐
 def test_contract_08_graph_store_sources_evidence_and_fields(run_ports, ports_env):
     v = ports_env["versions"]
+    aids = ports_env["assertion_ids"]
 
     async def go(bundle, _pool):
-        anon_edges = await bundle.graph.edges(_flt("anon"))
-        assert sorted((e.relation_type, e.subject_key, e.object_key, e.source_doc_id, e.evidence_version_id) for e in anon_edges) == [
-            ("precedes", "SP-PUB", "SP-ALL", "SP-PUB", v["SP-PUB"]["v1.0"]),
-            ("requiresForm", "SP-PUB", "SP-ALL", "SP-PUB", None),
+        anon_prec = await bundle.graph.step_edges(_flt("anon"), ["SP-PUB", "SP-ALL"], relation_type="precedes", direction="out", limit=100)
+        anon_form = await bundle.graph.step_edges(_flt("anon"), ["SP-PUB"], relation_type="requiresForm", direction="out", limit=100)
+        assert sorted((e.assertion_id, e.relation_type, e.subject_key, e.object_key, e.source_doc_id, e.evidence_version_id) for e in (*anon_prec, *anon_form)) == sorted([
+            (aids["pub_all"], "precedes", "SP-PUB", "SP-ALL", "SP-PUB", v["SP-PUB"]["v1.0"]),
+            (aids["pub_hist_ok"], "precedes", "SP-PUB", "SP-HISTORY", "SP-PUB", v["SP-PUB"]["v1.0"]),
+            (aids["pub_form"], "requiresForm", "SP-PUB", "SP-ALL", "SP-PUB", None),
+        ])
+        hr_prec = await bundle.graph.step_edges(_flt("hr"), ["SP-PUB", "SP-ALL"], relation_type="precedes", direction="out", limit=100)
+        hr_in = await bundle.graph.step_edges(_flt("hr"), ["SP-HR-B"], relation_type="precedes", direction="in", limit=100)
+        assert [(e.assertion_id, e.subject_key, e.object_key, e.source_doc_id) for e in hr_in] == [
+            (aids["all_hr"], "SP-ALL", "SP-HR-B", "SP-HR-B")
         ]
-        hr_edges = await bundle.graph.edges(_flt("hr"))
-        assert sorted((e.relation_type, e.subject_key, e.object_key, e.source_doc_id, e.evidence_version_id) for e in hr_edges) == [
-            ("precedes", "SP-ALL", "SP-HR-B", "SP-HR-B", v["SP-HR-B"]["v1.0"]),
-            ("precedes", "SP-PUB", "SP-ALL", "SP-PUB", v["SP-PUB"]["v1.0"]),
-            ("requiresForm", "SP-PUB", "SP-ALL", "SP-PUB", None),
-        ]
+        assert {e.assertion_id for e in hr_prec} == {aids["pub_all"], aids["pub_hist_ok"], aids["all_hr"]}
+        assert all(isinstance(e.assertion_id, uuid.UUID) for e in hr_prec)
 
     run_ports(go)
 
@@ -529,9 +604,10 @@ def test_contract_10_representative_chunk_and_empty_query(run_ports):
     run_ports(go)
 
 
-# 11. 채우기 재확인(엔진·저장소): 오염된 가짜 검색·그래프 어댑터가 권한 밖·지난 판·종료·없는 ID 를 섞어도 모두 차단
+# 11. 채우기 재확인(엔진·저장소): 오염된 가짜 검색·그래프 어댑터가 권한 밖·지난 판·종료·없는 ID·철회·비활성·assertion_id=None 을 섞어도 모두 차단
 def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_env):
     v = ports_env["versions"]
+    aids = ports_env["assertion_ids"]
 
     class PoisonedKeyword:
         async def search(self, flt, query, k):
@@ -563,14 +639,23 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
             ]
 
     class PoisonedGraph:
-        async def edges(self, flt):
-            return [
-                GraphEdge("precedes", "SP-PUB", "SP-HISTORY", None, "SP-PUB", v["SP-PUB"]["v1.0"]),          # 정상
-                GraphEdge("requiresForm", "SP-HISTORY", "SP-PUB", None, "SP-PUB", None),                     # 근거 판 NULL 통과
-                GraphEdge("precedes", "SP-PUB", "SP-HR-B", None, "SP-HR-B", v["SP-HR-B"]["v1.0"]),           # 출처 권한 밖
-                GraphEdge("precedes", "SP-PUB", "SP-TIE-A", None, "SP-HISTORY", v["SP-HISTORY"]["v0.9"]),    # 근거 판 불일치
-                GraphEdge("precedes", "SP-PUB", "SP-TIE-B", None, "SP-EXPIRED", v["SP-EXPIRED"]["v1.0"]),    # 출처 종료 판
+        async def step_edges(self, flt, frontier, *, relation_type, direction, limit):
+            all_edges = [
+                GraphEdge("precedes", "SP-PUB", "SP-HISTORY", None, "SP-PUB", v["SP-PUB"]["v1.0"], aids["pub_hist_ok"]),  # 정상
+                GraphEdge("requiresForm", "SP-HISTORY", "SP-PUB", None, "SP-PUB", None, aids["hist_form_ok"]),            # 근거 판 NULL 통과
+                GraphEdge("precedes", "SP-PUB", "SP-HR-B", None, "SP-HR-B", v["SP-HR-B"]["v1.0"], aids["all_hr"]),        # 출처 권한 밖
+                GraphEdge("precedes", "SP-PUB", "SP-TIE-A", None, "SP-HISTORY", v["SP-HISTORY"]["v0.9"], aids["stale_ev"]),  # 근거 판 불일치
+                GraphEdge("precedes", "SP-PUB", "SP-TIE-B", None, "SP-EXPIRED", v["SP-EXPIRED"]["v1.0"], aids["expired_src"]),  # 출처 종료 판
+                GraphEdge("precedes", "SP-PUB", "SP-HR-A", None, "SP-PUB", v["SP-PUB"]["v1.0"], aids["revoked"]),         # 철회 명제
+                GraphEdge("precedes", "SP-PUB", "SP-ECO", None, "SP-PUB", v["SP-PUB"]["v1.0"], aids["inactive"]),         # 비활성 명제
+                GraphEdge("precedes", "SP-PUB", "SP-TIE-A", None, "SP-PUB", v["SP-PUB"]["v1.0"], None),                   # assertion_id 없음
             ]
+            fset = set(frontier)
+            return [
+                e for e in all_edges
+                if e.relation_type == relation_type
+                and ((e.subject_key in fset) if direction == "out" else (e.object_key in fset))
+            ][:limit]
 
     async def go(bundle, _pool):
         eng = KnowledgeEngine(PoisonedKeyword(), PoisonedVector(), bundle.laws, PoisonedGraph(),
@@ -583,7 +668,7 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
         assert math.isclose(res.vector_top1_cosine, 0.6)  # 권한 밖 0.999 가 아닌 남은 1위 0.6
         assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.graph_hits) == (1, 1, 1)
 
-        # procedure_graph 에서도 출처 권한 밖·근거 판 불일치·출처 종료 명제가 모두 차단됨
+        # procedure_graph 에서도 철회·비활성·출처 권한 밖·근거 판 불일치·출처 종료·assertion_id=None 모두 차단됨
         items = await eng.procedure_graph(["SP-PUB"], ACTORS["anon"], today=TODAY)
         assert len(items) == 1
         next_steps = items[0].meta["next_steps"]
@@ -647,5 +732,376 @@ def test_contract_13_law_index_unavailable_isolation(run_ports):
         assert [c.chunk_id for c in degraded.chunks] == [c.chunk_id for c in normal.chunks] and degraded.chunks
         assert degraded.related_laws == []
         assert degraded.status == Status()
+
+    run_ports(go)
+
+
+# 14. P0-3: assertion_id 기반 PG 원본 직접 검증(철회·비활성·후보·A급·필드변조·assertion_id=None 차단)
+def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_and_none(run_ports, ports_env):
+    aids = ports_env["assertion_ids"]
+
+    class ForgingGraph:
+        async def step_edges(self, flt, frontier, *, relation_type, direction, limit):
+            if relation_type == "precedes" and direction == "out" and "SP-PUB" in frontier:
+                return [
+                    # 정상 ID 이지만 object_key 를 SP-TIE-A 로 위조 → PG 권위 값(SP-HISTORY)으로 복원되어야 함
+                    GraphEdge("precedes", "SP-PUB", "SP-TIE-A", None, "SP-PUB", None, aids["pub_hist_ok"]),
+                    # 철회·비활성·후보·없는 UUID·None 은 모두 즉시 차단
+                    GraphEdge("precedes", "SP-PUB", "SP-HR-A", None, "SP-PUB", None, aids["revoked"]),
+                    GraphEdge("precedes", "SP-PUB", "SP-ECO", None, "SP-PUB", None, aids["inactive"]),
+                    GraphEdge("precedes", "SP-PUB", "SP-FIN-B", None, "SP-PUB", None, aids["candidate"]),
+                    GraphEdge("precedes", "SP-PUB", "SP-TIE-B", None, "SP-PUB", None, uuid.uuid4()),
+                    GraphEdge("precedes", "SP-PUB", "SP-TIE-B", None, "SP-PUB", None, None),
+                ]
+            if relation_type == "conflictsWith" and direction == "out" and "C15-A" in frontier:
+                # 정상 충돌 ID 의 cond(priority_rule) 를 위조 → PG 원본의 "세칙 우선" 으로 채택
+                return [
+                    GraphEdge("conflictsWith", "C15-A", "C15-CONF1",
+                              json.dumps({"clause_pair": "위조", "priority_rule": "위조"}),
+                              "C15-A", None, aids["c15_conf1"]),
+                ]
+            return []
+
+    async def go(bundle, _pool):
+        # 1. verify_assertions 직접 검증: 유효 1건만 통과, 철회·비활성·후보·출처권한밖·지난판·종료·없는ID 차단
+        checked = await bundle.store.verify_assertions(
+            _flt("anon"),
+            [aids["pub_hist_ok"], aids["revoked"], aids["inactive"], aids["candidate"],
+             aids["all_hr"], aids["stale_ev"], aids["expired_src"], uuid.uuid4()],
+        )
+        assert list(checked) == [aids["pub_hist_ok"]]
+        assert checked[aids["pub_hist_ok"]].object_key == "SP-HISTORY"
+
+        # 2. 엔진 경로: 위조된 object_key · cond 를 PG 권위 필드로 대체하고 무효 간선은 모두 제거
+        eng = KnowledgeEngine(bundle.keyword, bundle.vector, bundle.laws, ForgingGraph(),
+                              bundle.store, FakeEmbedder(), _cfg())
+        pub_items = await eng.procedure_graph(["SP-PUB"], ACTORS["anon"], today=TODAY)
+        assert [s["doc_id"] for s in pub_items[0].meta["next_steps"]] == ["SP-HISTORY"]
+
+        conf_items = await eng.procedure_graph(["C15-A"], ACTORS["anon"], today=TODAY)
+        assert [(c["target_doc_id"], c["priority_rule"]) for c in conf_items[0].meta["conflicts"]] == [
+            ("C15-CONF1", "세칙 우선")
+        ]
+
+    run_ports(go)
+
+
+# 15. 계약 3: 관계별 탐색 분리(PRECEDES 다중 홉 · REQUIRES_FORM 1-hop out 전용 · CONFLICTS_WITH 1-hop 직접 조회)
+def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
+    async def go(bundle, _pool):
+        items = await bundle.engine.procedure_graph(["C15-A"], ACTORS["anon"], today=TODAY)
+        assert len(items) == 1
+        meta = items[0].meta
+        # PRECEDES 만 다중 홉(C15-B → C15-C), 서식(C15-F1)과 서식 뒤 단계(C15-AFTER-FORM)는 절차에 섞이지 않음
+        assert [(s["doc_id"], s.get("required_form_id")) for s in meta["next_steps"]] == [
+            ("C15-B", "C15-F1"),
+            ("C15-C", None),
+        ]
+        # CONFLICTS_WITH 는 씨앗 1-hop 직접 조회만(C15-CONF1 → C15-CONF2 연쇄 차단)
+        assert [c["target_doc_id"] for c in meta["conflicts"]] == ["C15-CONF1"]
+
+    run_ports(go)
+
+
+# 16. 계약 3: GraphBudget 상한(max_hops·max_visited·max_edges·frontier_limit)·순환 안전·다중 씨앗 배치 공정 예산
+def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
+    async def go(bundle, pool):
+        # 1. 순환 안전: C16-CYC1 <-> C16-CYC2 무한 루프 없이 1단계씩 종료
+        cyc = await bundle.engine.procedure_graph(["C16-CYC1"], ACTORS["anon"], today=TODAY)
+        assert [s["doc_id"] for s in cyc[0].meta["next_steps"]] == ["C16-CYC2"]
+        assert [s["doc_id"] for s in cyc[0].meta["prev_steps"]] == ["C16-CYC2"]
+
+        # 2. max_hops=1: C16-H0 → C16-H1 까지만(C16-H2 차단)
+        hop1_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_hops=1)).engine
+        hop1 = await hop1_eng.procedure_graph(["C16-H0"], ACTORS["anon"], today=TODAY)
+        assert [s["doc_id"] for s in hop1[0].meta["next_steps"]] == ["C16-H1"]
+
+        # 3. max_visited_vertices=2: 단일 씨앗 C16-S1 은 이웃 1건만 허용(seen={C16-S1, C16-S1-N1})
+        vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2)).engine
+        vis = await vis_eng.procedure_graph(["C16-S1"], ACTORS["anon"], today=TODAY)
+        assert len(vis[0].meta["next_steps"]) == 1
+
+        # 4. 다중 씨앗 배치 공정 예산 + P3-1 conflictsWith 우선 확보:
+        #    S1 이 precedes 팬아웃 6개여도 max_edges=4 에서 S1 충돌 경고(C16-S1-CONF)가 유실되지 않고 뒤 씨앗 S2 1-hop 도 유지
+        fair_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_edges=4, graph_frontier_limit=2)).engine
+        fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY)
+        by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in fair}
+        by_conf = {item.source_doc_id: [c["target_doc_id"] for c in item.meta["conflicts"]] for item in fair}
+        assert by_conf.get("C16-S1") == ["C16-S1-CONF"]
+        assert "C16-S2-N1" in by_src.get("C16-S2", [])
+        assert len(by_src.get("C16-S1", [])) >= 1
+
+        # 5. P2-2 다중 씨앗 1-hop visited_cap 엄수: 2씨앗 × max_visited_vertices=2 → 방문 상한 4(씨앗 2 + 이웃 2)
+        multi_vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2, graph_max_edges=50)).engine
+        multi_vis = await multi_vis_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY)
+        mv_by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in multi_vis}
+        assert len(mv_by_src.get("C16-S1", [])) == 1
+        assert mv_by_src.get("C16-S2", []) == ["C16-S2-N1"]
+
+    run_ports(go)
+
+
+# 17. P0-1/P1-1 경로 단위 ACL: GRAPH_PATH_ACL_ENABLED=True 시 단일·다중 씨앗 및 양방향 비권한/폐기 경유 차단
+def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports, ports_env):
+    v = ports_env["versions"]
+
+    async def go(bundle, pool):
+        # 기본(False): 기존 호환 — anon 이 비권한 C17-HR 을 경유해 C17-TARGET 도달
+        off_items = await bundle.engine.procedure_graph(["C17-PUB"], ACTORS["anon"], today=TODAY)
+        off_next = [(s["doc_id"], s["is_active"]) for s in off_items[0].meta["next_steps"]]
+        assert ("C17-TARGET", True) in off_next
+        assert ("C17-RETIRED", False) in off_next
+
+        # 경로 ACL(True): anon 은 비권한 C17-HR 경유 차단(C17-TARGET 미도달) + 폐기 리프 C17-RETIRED 는 표시하되 C17-AFTER-RET 비확장
+        on_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_path_acl_enabled=True, graph_seed_docs=1)).engine
+        on_items = await on_eng.procedure_graph(["C17-PUB"], ACTORS["anon"], today=TODAY)
+        on_next = [(s["doc_id"], s["is_active"]) for s in on_items[0].meta["next_steps"]]
+        assert on_next == [("C17-RETIRED", False)]
+
+        # P1-1 다중 씨앗 회귀: [C17-PUB, C17-TARGET, C17-AFTER-RET] 동시 조회 시 out/in 1-hop 간선이
+        # build_graph_meta 에서 비권한(C17-HR) · 폐기(C17-RETIRED) 중간 정점을 가로질러 재연결되지 않음
+        multi_items = await on_eng.procedure_graph(
+            ["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], ACTORS["anon"], today=TODAY
+        )
+        multi_by_src = {item.source_doc_id: item.meta for item in multi_items}
+        assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-PUB"]["next_steps"]] == [
+            ("C17-RETIRED", False)
+        ]
+        assert multi_by_src["C17-TARGET"]["prev_steps"] == []
+        assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-AFTER-RET"]["prev_steps"]] == [
+            ("C17-RETIRED", False)
+        ]
+
+        # P1-1 단일 씨앗 양방향 회귀: A -> X(비권한), B(가시) -> A, X -> B 구조에서
+        # in 2-hop 으로 수집된 X -> B 간선이 A.next_steps(A -> X -> B) 로 재연결되지 않음
+        bi_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["anon"], today=TODAY)
+        assert len(bi_items) == 1
+        assert bi_items[0].meta["next_steps"] == []
+        assert [(s["doc_id"], s["is_active"]) for s in bi_items[0].meta["prev_steps"]] == [("C17-BI-B", True)]
+
+        # 권한 있는 HR 직원은 C17-BI-HR 을 합법 경유해 C17-BI-B 까지 양방향 도달
+        bi_hr_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["hr"], today=TODAY)
+        assert [(s["doc_id"], s["is_active"]) for s in bi_hr_items[0].meta["next_steps"]] == [
+            ("C17-BI-HR", True), ("C17-BI-B", True)
+        ]
+
+        # graph_hybrid 검색에서도 C17-TARGET · C17-AFTER-RET 가 그래프 채널로 유입되지 않음(임시 청크 삽입 후 정리)
+        temp_ids = []
+        async with pool.acquire() as conn:
+            try:
+                for doc_id, title, body in (
+                    ("C17-PUB", "경로공개 시작", "경로표지공개 시작문서"),
+                    ("C17-TARGET", "경로도착 공개", "경로도착 공개문서"),
+                    ("C17-AFTER-RET", "경로폐기 뒤문서", "경로폐기 뒤문서"),
+                ):
+                    temp_ids.append(await _insert_chunk(conn, doc_id, "v1.0", v[doc_id]["v1.0"], 1, title, "제1조", body))
+                on_res = await on_eng.retrieve(RetrievalQuery("경로표지공개", strategy="graph_hybrid"), ACTORS["anon"], today=TODAY)
+                graph_docs = [c.doc.doc_id for c in on_res.chunks if c.graph_rank is not None]
+                assert "C17-PUB" in graph_docs
+                assert "C17-TARGET" not in graph_docs and "C17-AFTER-RET" not in graph_docs
+            finally:
+                if temp_ids:
+                    await conn.execute("DELETE FROM chunk WHERE chunk_id = ANY($1::text[])", temp_ids)
+
+        # 권한 있는 HR 직원은 C17-HR 을 합법 경유해 C17-TARGET 도달(폐기 C17-RETIRED 이후 C17-AFTER-RET 는 여전히 차단)
+        hr_items = await on_eng.procedure_graph(["C17-PUB"], ACTORS["hr"], today=TODAY)
+        hr_next = [(s["doc_id"], s["is_active"]) for s in hr_items[0].meta["next_steps"]]
+        assert ("C17-HR", True) in hr_next and ("C17-TARGET", True) in hr_next
+        assert ("C17-RETIRED", False) in hr_next and all(d != "C17-AFTER-RET" for d, _ in hr_next)
+
+    run_ports(go)
+
+
+# 18. P0-4 검색 장애 vs R3 6상태 분리: 단일 채널 폴백(graph_hybrid 키워드 장애 강등) vs 전 채널 장애 REST/MCP 503
+def test_contract_18_search_failure_vs_r3_six_states_and_503(run_ports, caplog):
+    class FailingKeyword:
+        async def search(self, flt, query, k):
+            raise IndexUnavailable("bm25 down")
+
+        async def representative(self, flt, doc_ids, query):
+            raise IndexUnavailable("bm25 rep down")
+
+        async def term_stats(self, today):
+            raise IndexUnavailable("stats down")
+
+    class FailingVector:
+        async def search(self, flt, vec, k):
+            raise IndexUnavailable("vector down")
+
+    async def go(bundle, pool):
+        # 1. 벡터 장애 → 키워드 폴백(is_fallback=True, EMBEDDING_UNAVAILABLE)
+        vec_down = KnowledgeEngine(bundle.keyword, FailingVector(), bundle.laws, bundle.graph,
+                                   bundle.store, FakeEmbedder(), _cfg())
+        r_vec = await vec_down.retrieve(RetrievalQuery("계약검증"), ACTORS["hr"], today=TODAY)
+        assert r_vec.chunks and r_vec.status == Status(True, ("EMBEDDING_UNAVAILABLE",))
+        assert r_vec.vector_top1_cosine is None
+
+        # 2. 키워드 장애 → 벡터 폴백(is_fallback=True, OpenAPI 동결로 reason_codes=(), search.keyword_fallback 로그)
+        #    + graph_hybrid 에서 representative 연쇄 503 없이 graph_rows=[] 로 안전 강등
+        kw_down = KnowledgeEngine(FailingKeyword(), bundle.vector, bundle.laws, bundle.graph,
+                                  bundle.store, FakeEmbedder(), _cfg())
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="rag_api.knowledge_engine.engine"):
+            r_kw = await kw_down.retrieve(RetrievalQuery("계약검증", strategy="graph_hybrid"), ACTORS["hr"], today=TODAY)
+        assert r_kw.chunks and r_kw.status == Status(True, ())
+        assert r_kw.trace.keyword_hits == 0 and r_kw.trace.graph_hits == 0 and r_kw.trace.vector_hits > 0
+        assert any(getattr(r, "event", None) == "search.keyword_fallback" for r in caplog.records)
+
+        # 3. 전 채널 장애 → InsufficientEvidence 가 아니라 IndexUnavailable → REST/MCP 공통 어댑터 503 SERVICE_UNAVAILABLE
+        both_down = KnowledgeEngine(FailingKeyword(), FailingVector(), bundle.laws, bundle.graph,
+                                    bundle.store, FakeEmbedder(), _cfg())
+        with pytest.raises(IndexUnavailable):
+            await both_down.retrieve(RetrievalQuery("계약검증"), ACTORS["hr"], today=TODAY)
+
+        from rag_api.knowledge_engine import term_stats
+
+        await term_stats.refresh(bundle.keyword, today=TODAY)
+        req = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    engine=both_down,
+                    llm=None,
+                    rules=rules_mod.load(),
+                    pool=pool,
+                    rate_limiter=None,
+                    settings_snapshot=SimpleNamespace(
+                        departments={"HR": "인사", "FIN": "재무", "COMMON": "공통"},
+                        qa_departments=QADepartments({}, {}),
+                    ),
+                )
+            ),
+            client=SimpleNamespace(host="127.0.0.1"),
+            headers={},
+            state=SimpleNamespace(),
+        )
+        with pytest.raises(ApiError) as search_err:
+            await run_search(req, ACTORS["hr"], SearchRequest(query="계약검증"), "tr-search-503")
+        assert (search_err.value.http_status, search_err.value.code) == (503, "SERVICE_UNAVAILABLE")
+
+        with pytest.raises(ApiError) as qa_err:
+            await run_qa(req, ACTORS["hr"], QARequest(question="계약검증"), "tr-qa-503")
+        assert (qa_err.value.http_status, qa_err.value.code) == (503, "SERVICE_UNAVAILABLE")
+
+        # 실제 FastAPI REST 엔드포인트에서도 HTTP 503 JSON 반환 확인
+        from rag_api.auth.context import get_auth_context
+        from rag_api.main import create_app
+
+        app = create_app()
+        app.state.engine = both_down
+        app.state.llm = None
+        app.state.rules = rules_mod.load()
+        app.state.pool = pool
+        app.state.rate_limiter = None
+        app.state.settings_snapshot = req.app.state.settings_snapshot
+        app.dependency_overrides[get_auth_context] = lambda: ACTORS["hr"]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            rs = await client.post("/api/v1/search/documents", json={"query": "계약검증"})
+            rq = await client.post("/api/v1/qa/answers", json={"question": "계약검증"})
+        assert rs.status_code == 503 and rs.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        assert rq.status_code == 503 and rq.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+    run_ports(go)
+
+
+# 19. Phase 2A 도입부: FallbackGraphStore SAVEPOINT/독립 트랜잭션 격리(InFailedSqlTransactionError 0), DB_UNAVAILABLE 503 전파,
+#     verify_age_ready fail-closed, PgGraphSync unnest RETURNING + AgeGraphSync 실패 단일 트랜잭션 롤백
+def test_contract_19_fallback_graph_store_savepoint_and_age_entry_invariants(run_ports, ports_env, caplog):
+    aids = ports_env["assertion_ids"]
+
+    async def go(bundle, pool):
+        flt = _flt("anon")
+        # 1. 실제 v2.4 PG17(AGE 미설치)에서 verify_age_ready 는 fail-closed RuntimeError
+        async with pool.acquire() as conn:
+            with pytest.raises(RuntimeError, match="age"):
+                await verify_age_ready(conn, "rag_graph")
+
+        # 2. build_search(graph_backend="age") → 실제 PG17 에서 AgeGraphStore 가 SQL 오류를 내도
+        #    FallbackGraphStore 가 PgGraphStore 로 안전 폴백해 동일 결과 반환
+        age_bundle = build_search(pool, FakeEmbedder(), _cfg(graph_backend="age"))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="rag_api.knowledge_engine.age_backend"):
+            edges_via_pool = await age_bundle.graph.step_edges(
+                flt, ["SP-PUB"], relation_type="precedes", direction="out", limit=10
+            )
+        assert {e.assertion_id for e in edges_via_pool} == {aids["pub_all"], aids["pub_hist_ok"]}
+        assert any(getattr(r, "event", None) == "search.graph_fallback" for r in caplog.records)
+
+        # 3. 공유 커넥션이 이미 바깥 트랜잭션 안에 있을 때도 SAVEPOINT 롤백으로 InFailedSqlTransactionError 0건
+        async with pool.acquire() as shared_conn:
+            class SharedConnPool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield shared_conn
+
+            shared_pool = SharedConnPool()
+            shared_fallback = FallbackGraphStore(
+                AgeGraphStore(shared_pool, "rag_graph", timeout_ms=2000),
+                build_pg_search(shared_pool, FakeEmbedder(), _cfg()).graph,
+            )
+            async with shared_conn.transaction():
+                edges_in_tx = await shared_fallback.step_edges(
+                    flt, ["SP-PUB"], relation_type="precedes", direction="out", limit=10
+                )
+                assert {e.assertion_id for e in edges_in_tx} == {aids["pub_all"], aids["pub_hist_ok"]}
+                assert await shared_conn.fetchval("SELECT 1") == 1  # 바깥 트랜잭션 정상 유지
+
+        # 4. DB_UNAVAILABLE 은 폴백하지 않고 즉시 재발생(503 경로)
+        class ConnDropPrimary:
+            async def step_edges(self, *args, **kwargs):
+                raise asyncpg.PostgresConnectionError("pg down")
+
+        called = []
+
+        class SpyFallback:
+            async def step_edges(self, *args, **kwargs):
+                called.append(True)
+                return []
+
+        with pytest.raises(asyncpg.PostgresConnectionError):
+            await FallbackGraphStore(ConnDropPrimary(), SpyFallback()).step_edges(
+                flt, ["SP-PUB"], relation_type="precedes", direction="out", limit=10
+            )
+        assert called == []
+
+        # 5. 실 PG17 에서 PgGraphSync unnest RETURNING assertion_id 확인 + AgeGraphSync 실패 시 단일 트랜잭션 롤백 일관성
+        from rag_pipeline.age_sync import AgeGraphSync
+        from rag_pipeline.graph_sync import PgGraphSync
+
+        head = {"doc_id": "SP-PUB", "step_next": ["SP-TIE-A"], "required_form_id": "SP-TIE-B"}
+        doc_row = {"security_level": "D", "allowed_depts": ["PUBLIC"]}
+        vid = ports_env["versions"]["SP-PUB"]["v1.0"]
+
+        async with pool.acquire() as conn:
+            before_count = await conn.fetchval(
+                "SELECT count(*) FROM knowledge_assertion WHERE source_doc_id = 'SP-PUB'"
+            )
+            # 5-a. PgGraphSync unnest RETURNING assertion_id (세이브포인트 롤백으로 DB 무변경)
+            try:
+                async with conn.transaction():
+                    synced = await PgGraphSync().sync_rule_edges(conn, head, vid, doc_row)
+                    assert len(synced) == 2
+                    assert all(isinstance(e.assertion_id, uuid.UUID) for e in synced)
+                    assert {(e.relation_type, e.subject_key, e.object_key) for e in synced} == {
+                        ("precedes", "SP-PUB", "SP-TIE-A"),
+                        ("requiresForm", "SP-PUB", "SP-TIE-B"),
+                    }
+                    found = await conn.fetchval(
+                        "SELECT count(*) FROM knowledge_assertion WHERE assertion_id = ANY($1::uuid[])",
+                        [e.assertion_id for e in synced],
+                    )
+                    assert found == 2
+                    raise RuntimeError("rollback_probe")
+            except RuntimeError as exc:
+                assert str(exc) == "rollback_probe"
+
+            # 5-b. AgeGraphSync 가 AGE 미설치 PG17 에서 실패하면 같은 트랜잭션의 PgGraphSync INSERT 도 함께 롤백됨
+            with pytest.raises(asyncpg.PostgresError):
+                async with conn.transaction():
+                    await AgeGraphSync(PgGraphSync(), "rag_graph").sync_rule_edges(conn, head, vid, doc_row)
+
+            after_count = await conn.fetchval(
+                "SELECT count(*) FROM knowledge_assertion WHERE source_doc_id = 'SP-PUB'"
+            )
+            assert after_count == before_count
 
     run_ports(go)

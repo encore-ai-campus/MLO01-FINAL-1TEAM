@@ -96,12 +96,20 @@ when switching the database together with the image.
 
 ## Rollback and history
 
-On a failed switch, the helper restores the previous local image and performs
-the same checks. The pending switch is durable, so a subsequent run recovers it
-before acting on a new approval. If rollback fails, pending state is retained
-and subsequent invocations retry recovery. Keep the tagged `rag-api:cd-rollback-*`
-images available and exclude them from cleanup. If the helper detects an
-unexpected running image, inspect the manual change before proceeding.
+On a failed switch, the helper checks the previous image against the current
+database before restoring it. It verifies the running image and API after the
+restore. An interrupted switch is recovered before any new deployment. An
+incompatible image or failed restore leaves the pending state and the
+`recovery_required` marker in place. After an operator verifies the database
+and fallback image, `--rollback` rechecks compatibility and resumes recovery.
+Keep the local `rag-api:cd-rollback-*` images available for this check. A
+rollback candidate uses the DB contract declared in its image. For a legacy
+image without that declaration, record the exact local image ID and its
+verified contract in the root-owned `/opt/app/cd/rollback-contracts.json`
+file. Use mode 0600 and exact image IDs, for example
+`{"sha256:<64 hex digits>": "v2.1"}`. Enroll the contract only after checking
+the same image against its DB in an approved rehearsal. An unknown image
+contract leaves recovery held before Compose changes any container.
 
 To roll back by hand, stop the timer to pause new updates and run:
 

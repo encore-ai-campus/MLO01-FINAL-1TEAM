@@ -14,7 +14,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import engine, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine, fuse
-from rag_api.knowledge_engine.ports import KeywordHit, VectorHit
+from rag_api.knowledge_engine.ports import IndexUnavailable, KeywordHit, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_coverage, top_coverage_chunks
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
@@ -128,8 +128,9 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
 class _MultiLanePorts(FakePorts):
     """Lane 1(원본) · Lane 2(확장 전용) · Lane 3(대표 사규) 호출 인자와 결과를 분리 기록하는 가짜 포트."""
 
-    def __init__(self, search_by_query: dict[str, list[dict]], vector_rows=(), rep_rows=(), **kw):
+    def __init__(self, search_by_query: dict[str, list[dict]], vector_rows=(), rep_rows=(), *, fail=(), **kw):
         all_kw = [r for rows in search_by_query.values() for r in rows]
+        self.fail = set(fail)  # 이 질의(또는 "rep")의 호출은 IndexUnavailable
         super().__init__(all_kw, vector_rows, rep_rows, **kw)
         self._search_by_query = {
             q: [KeywordHit(r["chunk_id"], r["doc_id"], r.get("bm25")) for r in rows]
@@ -146,11 +147,15 @@ class _MultiLanePorts(FakePorts):
             async def search(self, flt, query, k):
                 ports.keyword_queries.append((query, k))
                 ports.calls["keyword"] = (flt, (query, k))
+                if query in ports.fail:
+                    raise IndexUnavailable("keyword down")
                 return list(ports._search_by_query.get(query, []))
 
             async def representative(self, flt, doc_ids, query):
                 ports.rep_calls.append((list(doc_ids), query))
                 ports.calls["representative"] = (flt, (list(doc_ids), query))
+                if "rep" in ports.fail:
+                    raise IndexUnavailable("representative down")
                 return list(ports._rep)
 
             async def term_stats(self, today):
@@ -206,6 +211,28 @@ def test_hierarchical_expansion_separates_lanes_avoids_double_counting_and_prese
     assert res.chunks.index(by_id["ORIG-1"]) < res.chunks.index(by_id["EXP-1"]) < res.chunks.index(by_id["REL-1"])
 
 
+@pytest.mark.parametrize("fail, kept, fallback", [
+    ({"지결 기한"}, {"VEC-1"}, True),  # 원본 실패 → 키워드 채널 실패, 평면 모드처럼 벡터만(503 아님)
+    ({"rep"}, {"ORIG-1", "EXP-1", "VEC-1"}, False),  # 대표 사규만 실패 → 그 목록만 비움
+    ({"지출결의서 비용정산"}, {"ORIG-1", "REL-1", "VEC-1"}, False),  # 확장 질의만 실패 → 그 목록만 비움
+])
+def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept, fallback):
+    """계층 확장의 키워드 세 갈래도 평면 `_keyword` 와 같은 규칙: 장애는 search.keyword_fallback 로그 한 번."""
+    ports = _MultiLanePorts(
+        {"지결 기한": [row("ORIG-1", doc_id="D-ORIG", bm25=3.0)],
+         "지출결의서 비용정산": [row("EXP-1", doc_id="D-EXP", bm25=2.0)]},
+        [row("VEC-1", doc_id="D-VEC", distance=0.2)],
+        [row("REL-1", doc_id="XX-FIN-902", bm25=None)],
+        fail=fail,
+    )
+    hcfg = cfg(ontology_expansion_enabled=True, ontology_expansion_mode="hierarchical")
+    with caplog.at_level("WARNING", logger="rag_api.knowledge_engine.engine"):
+        res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한"), HR, today=D1))
+    assert {c.chunk_id for c in res.chunks} == kept
+    assert res.status.is_fallback is fallback and res.status.reason_codes == ()
+    assert [getattr(r, "event", None) for r in caplog.records] == ["search.keyword_fallback"]
+
+
 def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lanes():
     """확장 꺼짐 시 Lane 2·3 미실행, rrf_weight_related_docs=0 시 Lane 3 미실행."""
     orig_row = row("ORIG-1", doc_id="D-ORIG", bm25=3.0)
@@ -244,7 +271,7 @@ def test_hierarchical_graph_hybrid_seeds_and_hydrate_drop_filter():
         search_by_query={"지결 기한": [drop_l1], "지출결의서 비용정산": [ok_l2]},
         vector_rows=[],
         rep_rows=[ok_l2, neighbor],
-        edges=[GraphEdge("precedes", "D-SEED", "D-NEXT", None, "D-SEED", None)],
+        edges=[GraphEdge("precedes", "D-SEED", "D-NEXT", None, "D-SEED", None, UUID(int=1))],
         graph_docs={"D-SEED": "씨앗 문서"},
         edge_sources={"D-SEED": None},
         drop_chunk_ids=("DROP-L1",),

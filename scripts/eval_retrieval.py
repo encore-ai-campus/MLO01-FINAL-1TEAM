@@ -33,8 +33,9 @@ import yaml
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -64,8 +65,7 @@ class CachedEmbedder:
         self._live = live
         self._readonly = self.path.exists()
         self._vectors: dict[str, list[float]] = {}
-        self._current_id: str | None = None
-        self._current_text: str | None = None
+        self._current: tuple[str, str] | None = None
         self._fatal: BaseException | None = None
         self._ctx_case: contextvars.ContextVar[list | None] = contextvars.ContextVar("cached_embedder_case", default=None)
         if self._readonly:
@@ -89,8 +89,7 @@ class CachedEmbedder:
     def set_case(self, case_id: str, query_text: str) -> None:
         if self._readonly and case_id not in self._vectors:
             raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {case_id}")
-        self._current_id = case_id
-        self._current_text = query_text
+        self._current = (case_id, query_text)
         self._fatal = None
         self._ctx_case.set([case_id, query_text, None])
 
@@ -103,8 +102,8 @@ class CachedEmbedder:
 
     def embed_query(self, text: str) -> list[float]:
         slot = self._ctx_case.get()
-        current_id = slot[0] if slot is not None else self._current_id
-        current_text = slot[1] if slot is not None else self._current_text
+        current = self._current if slot is None else (slot[0], slot[1])
+        current_id, current_text = current if current is not None else (None, None)
         if current_id is None or text != current_text:
             err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={current_id})")
             self._fatal = err
@@ -120,14 +119,14 @@ class CachedEmbedder:
                 slot[2] = err
             raise err
         vec = [float(x) for x in self._live.embed_query(text)]
-        self._vectors[current_id] = vec
-        return vec
+        return self._vectors.setdefault(current_id, vec)
 
     def save(self) -> None:
         if self._readonly:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"model": self.model, "vectors": {k: self._vectors[k] for k in sorted(self._vectors)}}
+        vectors = dict(self._vectors)
+        payload = {"model": self.model, "vectors": {k: vectors[k] for k in sorted(vectors)}}
         self.path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -456,8 +455,10 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     need_warmup = embedder is None and warmup
     if embedder is None:
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-    search = build_pg_search(pool, embedder, cfg)
+    search = build_search(pool, embedder, cfg)
     async with pool.acquire() as conn:
+        if cfg.graph_backend == "age":
+            await verify_age_ready(conn, cfg.age_graph_name)
         await ontology.reload_if_changed(conn)
     await term_stats.refresh(search.keyword, today=today)
     if need_warmup:

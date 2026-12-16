@@ -983,3 +983,26 @@ def test_from_ojt_propagates_exclude_grade_a_to_all_engine_paths_without_false_a
     assert engine_off.visible_exclude_a == [False]
     assert [q.exclude_grade_a for q in engine_off.queries] == [False]
     assert engine_off.graph_exclude_a == [False]
+
+
+def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
+    """previous_query 완화 재검색 시 요청자 AuthorizationScope 와 사용자 명시 doc_ids 는 절대 완화되지 않음(P0-2)."""
+    from rag_api.knowledge_engine.acl import active_packs, authorization_scope
+
+    seen_scopes = []
+
+    class RecordingEngine(FakeEngine):
+        async def retrieve(self, q, ctx, *, today):
+            seen_scopes.append(
+                authorization_scope(ctx, active_packs(ctx, q.include_benchmark), today, exclude_grade_a=q.exclude_grade_a)
+            )
+            return await super().retrieve(q, ctx, today=today)
+
+    engine = RecordingEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A", "B"})
+    res = ask(engine, ctx=FIN, doc_ids=["A", "B"], previous_query="법인카드 사용", from_ojt=True)
+    assert res.result == "fallback_excerpts"
+    assert len(engine.queries) == 2 and len(seen_scopes) == 2
+    assert seen_scopes[0] == seen_scopes[1]
+    assert engine.queries[0].doc_ids == engine.queries[1].doc_ids == ("A", "B")
+    assert engine.queries[0].include_benchmark is False and engine.queries[1].include_benchmark is False
+    assert engine.queries[0].exclude_grade_a is True and engine.queries[1].exclude_grade_a is True
