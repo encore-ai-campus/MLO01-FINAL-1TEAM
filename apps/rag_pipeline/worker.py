@@ -639,6 +639,7 @@ async def main() -> None:
         background = []
         stop = asyncio.Event()
         try:
+            await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
             if archive_store is not None:
                 await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
                 background.append(asyncio.create_task(

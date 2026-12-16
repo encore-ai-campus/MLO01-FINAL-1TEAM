@@ -1,14 +1,18 @@
 """파이프라인 설정(rag_pipeline.config.Config): 워커 수 · 임베딩 슬롯 · 임베딩 시간 제한을 시작 때 검증(PR #98 팀 리뷰 1 · 2).
 워커 수 0 이면 워커 없이 바로 끝나고, 슬롯 0 이면 임베딩 슬롯을 끝없이 기다리며, 시간 제한 0 · 음수 · nan · inf 는 묶음 시간 상한이 아님."""
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
-from storage_fakes import MemoryOriginalStore
+from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
 
+from rag_pipeline import chunk_history_migrate
 from rag_pipeline import main as pipeline_main
 from rag_pipeline import worker
 from rag_pipeline.config import Config
+from rag_shared import db_contract_v24
 
 COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slots"}
 
@@ -147,3 +151,231 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
             assert events[2:4] == ["acquire", "age_ready"], events
         if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
+
+
+class _StubPool:
+    def __init__(self) -> None:
+        self.closed = False
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield object()
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _BlockingStore:
+    def __init__(self, release: threading.Event) -> None:
+        self._release = release
+        self.closed = False
+
+    def check(self) -> None:
+        self._release.wait(timeout=5.0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _setup_pipeline_lifespan(env, pool: _StubPool) -> None:
+    async def create_pool(*args, **kwargs):
+        return pool
+
+    async def verify(_pool):
+        pass
+
+    async def fake_limiter(_pool, *, publisher=False):
+        return None
+
+    async def fake_snapshot(_conn, current=None):
+        return object()
+
+    env.setattr(db_contract_v24, "verify_pipeline_release", verify)
+    env.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
+    env.setattr(pipeline_main, "create_limiter", fake_limiter)
+    env.setattr(pipeline_main, "load_pipe_snapshot", fake_snapshot)
+
+
+def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
+    async def run_lifespan():
+        app = pipeline_main.create_app()
+        async with app.router.lifespan_context(app):
+            pass
+
+    pool = _StubPool()
+    _setup_pipeline_lifespan(env, pool)
+    seen_timeouts: list[float] = []
+    real_check = pipeline_main.check_store
+    store = MemoryOriginalStore("raw")
+
+    async def spy_check(target, *, timeout_s: float) -> None:
+        seen_timeouts.append(timeout_s)
+        await real_check(target, timeout_s=timeout_s)
+
+    env.setenv("PIPE_S3_IO_TIMEOUT_S", "7.5")
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg: store)
+    env.setattr(pipeline_main, "check_store", spy_check)
+    asyncio.run(run_lifespan())
+    assert seen_timeouts == [7.5] and store.closed and pool.closed
+
+    pool = _StubPool()
+    _setup_pipeline_lifespan(env, pool)
+    bad_store = MemoryOriginalStore("raw", versioning_enabled=False)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg: bad_store)
+    env.setattr(pipeline_main, "check_store", real_check)
+    with pytest.raises(RuntimeError, match="버전 관리"):
+        asyncio.run(run_lifespan())
+    assert bad_store.closed and pool.closed
+
+    pool = _StubPool()
+    _setup_pipeline_lifespan(env, pool)
+    release = threading.Event()
+    slow_store = _BlockingStore(release)
+    env.setenv("PIPE_S3_IO_TIMEOUT_S", "0.05")
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg: slow_store)
+    try:
+        with pytest.raises(TimeoutError):
+            asyncio.run(run_lifespan())
+    finally:
+        release.set()
+    assert slow_store.closed and pool.closed
+
+
+def test_worker_startup_checks_original_and_archive_stores_with_timeouts(env):
+    async def verify(_pool):
+        pass
+
+    async def noop_loop(self, dsn, stop):
+        loops.append(self.name)
+
+    env.setattr(db_contract_v24, "verify_pipeline_release", verify)
+    env.setattr(worker.Worker, "loop", noop_loop)
+    env.setenv("WORKER_CONCURRENCY", "1")
+    env.setenv("PIPE_S3_IO_TIMEOUT_S", "12.5")
+    env.setenv("PIPE_ARCHIVE_IO_TIMEOUT_S", "4.5")
+    env.setenv("CHUNK_ARCHIVE_BUCKET", "archive")
+
+    pool = _StubPool()
+    loops: list[str] = []
+    orig = MemoryOriginalStore("raw")
+    recovery = MemoryOriginalStore("raw")
+    arch = MemoryArchiveStore("archive")
+    built = iter([orig, recovery])
+    checked: list[tuple[object, float]] = []
+    real_check = worker.check_store
+
+    async def spy_check(target, *, timeout_s: float) -> None:
+        checked.append((target, timeout_s))
+        await real_check(target, timeout_s=timeout_s)
+
+    async def create_pool(*args, **kwargs):
+        return pool
+
+    env.setattr(worker.asyncpg, "create_pool", create_pool)
+    env.setattr(worker, "build_original_store", lambda *args, **kwargs: next(built))
+    env.setattr(worker, "build_archive_store", lambda _cfg: arch)
+    env.setattr(worker, "check_store", spy_check)
+    asyncio.run(worker.main())
+    assert checked == [(orig, 12.5), (arch, 4.5)]
+    assert len(loops) == 1 and orig.closed and recovery.closed and arch.closed and pool.closed
+
+    # 보관 버킷 없이도 원천 기동 확인을 수행하고 실패 시 워커 루프를 시작하지 않는다.
+    pool = _StubPool()
+    loops = []
+    bad_orig = MemoryOriginalStore("raw", versioning_enabled=False)
+    recovery2 = MemoryOriginalStore("raw")
+    built2 = iter([bad_orig, recovery2])
+    env.delenv("CHUNK_ARCHIVE_BUCKET", raising=False)
+    env.setattr(worker, "build_original_store", lambda *args, **kwargs: next(built2))
+    env.setattr(worker, "build_archive_store", lambda _cfg: None)
+    env.setattr(worker, "check_store", real_check)
+    with pytest.raises(RuntimeError, match="버전 관리"):
+        asyncio.run(worker.main())
+    assert loops == [] and bad_orig.closed and recovery2.closed and pool.closed
+
+    pool = _StubPool()
+    loops = []
+    release = threading.Event()
+    slow_orig = _BlockingStore(release)
+    recovery3 = MemoryOriginalStore("raw")
+    built3 = iter([slow_orig, recovery3])
+    env.setenv("PIPE_S3_IO_TIMEOUT_S", "0.05")
+    env.setattr(worker, "build_original_store", lambda *args, **kwargs: next(built3))
+    try:
+        with pytest.raises(TimeoutError):
+            asyncio.run(worker.main())
+    finally:
+        release.set()
+    assert loops == [] and slow_orig.closed and recovery3.closed and pool.closed
+
+
+def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
+    class _StubConn:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    connected: list[str] = []
+    migrated: list[object] = []
+
+    async def fake_connect(dsn, **kwargs):
+        connected.append(dsn)
+        return conn
+
+    async def fake_migrate(_conn, *, archive_store=None, **kwargs):
+        migrated.append(archive_store)
+        return chunk_history_migrate.MigrationReport(dry_run=True)
+
+    env.setattr(chunk_history_migrate.asyncpg, "connect", fake_connect)
+    env.setattr(chunk_history_migrate, "migrate_chunk_history", fake_migrate)
+    env.setenv("CHUNK_ARCHIVE_BUCKET", "archive")
+    env.setenv("PIPE_ARCHIVE_IO_TIMEOUT_S", "6.25")
+    assert not hasattr(chunk_history_migrate, "build_original_store")
+
+    # 1. 정상: 보관 저장소만 archive_io_timeout_s 상한으로 확인한 뒤 연결 · 실행
+    conn = _StubConn()
+    arch = MemoryArchiveStore("archive")
+    checked: list[tuple[object, float]] = []
+    real_check = chunk_history_migrate.check_store
+
+    async def spy_check(target, *, timeout_s: float) -> None:
+        checked.append((target, timeout_s))
+        await real_check(target, timeout_s=timeout_s)
+
+    env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: arch)
+    env.setattr(chunk_history_migrate, "check_store", spy_check)
+    report = asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
+    assert report.dry_run is True
+    assert checked == [(arch, 6.25)] and migrated == [arch] and len(connected) == 1
+    assert conn.closed and arch.closed
+
+    # 2. 버전 관리 꺼짐: DB 연결 전에 실패하고 archive_store 를 닫음
+    connected.clear()
+    migrated.clear()
+    bad_arch = MemoryArchiveStore("archive", versioning_enabled=False)
+    env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: bad_arch)
+    env.setattr(chunk_history_migrate, "check_store", real_check)
+    with pytest.raises(RuntimeError, match="CHUNK_ARCHIVE_BUCKET"):
+        asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
+    assert connected == [] and migrated == [] and bad_arch.closed
+
+    # 3. 시간 초과: archive_io_timeout_s 에서 TimeoutError 로 중단하고 archive_store 를 닫음
+    release = threading.Event()
+    slow_arch = _BlockingStore(release)
+    env.setenv("PIPE_ARCHIVE_IO_TIMEOUT_S", "0.05")
+    env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: slow_arch)
+    try:
+        with pytest.raises(TimeoutError):
+            asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
+    finally:
+        release.set()
+    assert connected == [] and migrated == [] and slow_arch.closed
+
+    # 4. 보관 버킷 미설정: check_store 건너뛰고 정상 실행
+    conn = _StubConn()
+    env.delenv("CHUNK_ARCHIVE_BUCKET", raising=False)
+    env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: None)
+    report = asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
+    assert report.dry_run is True and migrated == [None] and len(connected) == 1 and conn.closed

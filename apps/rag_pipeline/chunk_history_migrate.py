@@ -22,7 +22,7 @@ from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import connection_lost
-from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store
+from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
@@ -301,8 +301,11 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
     archive_store = build_archive_store(cfg)
-    conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+    conn = None
     try:
+        if archive_store is not None:
+            await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
+        conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
         report = await migrate_chunk_history(
             conn,
             archive_store=archive_store,
@@ -315,7 +318,8 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
             dry_run=args.dry_run,
         )
     finally:
-        await conn.close()
+        if conn is not None:
+            await conn.close()
         if archive_store is not None:
             archive_store.close()
     print(json.dumps(asdict(report), ensure_ascii=False))

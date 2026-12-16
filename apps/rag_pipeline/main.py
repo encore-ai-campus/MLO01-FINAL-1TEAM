@@ -17,7 +17,7 @@ from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
-from rag_pipeline.storage import build_original_store
+from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -75,7 +75,7 @@ async def lifespan(app: FastAPI):
         original_store = build_original_store(cfg)
         app.state.original_store = original_store
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
-        original_store.check()
+        await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
         app.state.intake = ingestion.PgIntake(pool)  # 작업 · 접수 기록 · 작업 결과 + doc_upload (DB 계정 rag_pipeline)
         if app.state.rate_limiter is not None:
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
