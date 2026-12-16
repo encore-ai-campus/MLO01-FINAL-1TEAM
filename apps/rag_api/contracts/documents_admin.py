@@ -1,4 +1,4 @@
-"""문서 관리 API 요청 · 응답 모델(documents_admin.md §2~§8, 계획 §4 PR 5)."""
+"""문서 관리 API 요청 · 응답 모델(documents_admin.md §2~§8, 계획 §4 PR 5 · PR 6)."""
 import re
 import unicodedata
 from datetime import date, datetime
@@ -37,6 +37,8 @@ DocumentListView = Literal["review", "draft", "expiring", "unverified", "all"]
 DocumentState = Literal["published", "review_new", "draft", "abandoned", "unpublished"]
 SecurityLevel = Literal["A", "B", "C", "D"]
 VersionStatus = Literal["active", "pending_review", "archived", "rejected"]
+RestoreKind = Literal["approve", "rollback", "reactivate"]
+RestoreJobState = Literal["queued", "processing", "done", "skipped", "failed"]
 PendingReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept"]})]
 ReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept", "quarterly_overdue"]})]
 
@@ -89,6 +91,19 @@ class AclRollbackRequest(BaseModel):
 class DiscoverableRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     is_discoverable: StrictBool
+
+
+class RollbackVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_version_id: UUID
+    reason: OptionalReason = None
+
+
+class ReactivateVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: UUID
+    effective_to: StrictDate | None = None
+    reason: OptionalReason = None
 
 
 # --- 응답 -----------------------------------------------------------------------------------------------------
@@ -216,6 +231,25 @@ class AdminDocumentResponse(AdminDocument):
 
 class AdminDocumentAclResponse(AdminDocumentResponse):
     audit_log_id: UUID | None = None
+
+
+class RestoreJobAcceptedResponse(BaseModel):
+    job_id: UUID
+    status_url: str
+    warnings: list[str] = Field(default_factory=list)
+    trace_id: str
+
+
+class RestoreJobStatusResponse(BaseModel):
+    job_id: UUID
+    doc_id: str
+    kind: RestoreKind | None
+    target_version_id: UUID | None
+    state: RestoreJobState
+    result_code: str | None
+    requested_at: datetime | None
+    finished_at: datetime | None
+    trace_id: str
 
 
 class ReasonValidationDetail(ErrorDetail):
