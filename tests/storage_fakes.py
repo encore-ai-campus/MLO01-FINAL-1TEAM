@@ -45,7 +45,7 @@ class _StoredOriginal:
 class MemoryOriginalStore:
     """`OriginalStore` 포트의 메모리 가짜.
 
-    `fail` 사전에 `"put" | "read" | "versions" | "find_reserved" | "check"` 키로 예외를 넣어 오류 경로를 시험한다.
+    `fail` 사전에 `"put" | "read" | "has_version" | "versions" | "find_reserved" | "check"` 키로 예외를 넣어 오류 경로를 시험한다.
     """
 
     def __init__(self, bucket: str = "raw", *, versioning_enabled: bool = True) -> None:
@@ -116,6 +116,15 @@ class MemoryOriginalStore:
                 return entry.data
         raise StorageNotFoundError(f"Missing version {ref.version_id}")
 
+    def has_version(self, doc_id: str, version_id: str) -> bool:
+        if exc := self.fail.get("has_version"):
+            if isinstance(exc, StorageNotFoundError):
+                return False
+            raise exc
+        if not version_id or version_id == "null":
+            return False
+        return any(entry.version_id == version_id for entry in self._versions.get(doc_id, ()))
+
     def versions(self, doc_id: str) -> list[str]:
         if exc := self.fail.get("versions"):
             raise exc
@@ -158,6 +167,10 @@ class MemoryOriginalStore:
         for entry in self._versions.get(doc_id, ()):
             if entry.version_id == version_id:
                 entry.listed = False
+
+    def remove_version(self, doc_id: str, version_id: str) -> None:
+        if doc_id in self._versions:
+            self._versions[doc_id] = [e for e in self._versions[doc_id] if e.version_id != version_id]
 
     def clear_versions(self, doc_id: str) -> None:
         self._versions.pop(doc_id, None)

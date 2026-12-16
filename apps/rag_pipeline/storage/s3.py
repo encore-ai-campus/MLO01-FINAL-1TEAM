@@ -50,7 +50,7 @@ def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError
             and status not in (408, 429)
             and code not in ("RequestTimeout", "RequestTimeoutException")
         )
-        if code in ("NoSuchKey", "NoSuchVersion", "404"):
+        if code in ("NoSuchKey", "NoSuchVersion", "404") or status == 404:
             return StorageNotFoundError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
         if code in ("AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 403:
             return StorageAccessError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
@@ -146,6 +146,19 @@ class S3OriginalStore:
         if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise StorageContentError("Original checksum differs", cause_name="ValueError")
         return data
+
+    def has_version(self, doc_id: str, version_id: str) -> bool:
+        """지정한 원본 판 ID 가 저장소에 실존하는지 판 고정 HEAD 로 확인한다."""
+        if not version_id or version_id == "null":
+            return False
+        try:
+            head = self._client.head_object(Bucket=self.bucket, Key=original_key(doc_id), VersionId=version_id)
+        except (ClientError, BotoCoreError) as exc:
+            err = _translate_s3_error(exc)
+            if isinstance(err, StorageNotFoundError):
+                return False
+            raise err from None
+        return head.get("VersionId") == version_id
 
     def versions(self, doc_id: str) -> list[str]:
         """그 문서 키의 판 ID 를 새것부터 끝 쪽까지 돌려준다(같은 초는 S3 목록 순서 유지)."""

@@ -159,6 +159,16 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
             json.loads(r["e"]) for r in rows}
 
 
+async def _finished_versions(conn, lineage: str) -> list[str]:
+    """같은 계보에서 이미 끝난(done · skipped) 원본 판 ID 목록."""
+    rows = await conn.fetch(
+        "SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
+        " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')",
+        lineage,
+    )
+    return [r["object_version_id"] for r in rows]
+
+
 _STORE_ERROR_CODES = {
     "missing": "DATA:SOURCE_MISSING",
     "access": "OPS:STORE_ACCESS",
@@ -296,7 +306,7 @@ class Worker:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
-        text, order = await self._read(job)
+        text, order = await self._read(conn, job)
         source = read_source(text)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
@@ -382,7 +392,7 @@ class Worker:
         await run_restore(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
-    async def _read(self, job: Claimed) -> tuple[str, list[str]]:
+    async def _read(self, conn, job: Claimed) -> tuple[str, list[str]]:
         try:
             ref = VersionRef(job.object_uri, job.object_version)
             data = await asyncio.to_thread(self.original_store.read_version, ref, job.file_hash)
@@ -393,6 +403,18 @@ class Worker:
             raise JobError("DATA:CHECKSUM_MISMATCH") from None
         except (StorageError, TimeoutError) as e:
             raise JobError(_store_code(e)) from None
+        # 방금 읽은 자기 판이나 이미 끝난 판이 목록에 없는데 직접 열면 있으면 목록 늦음(§2.3, 트랜잭션 밖 확인) → 일시 재시도.
+        if job.object_version not in order:
+            raise JobError("TEMP:STORE_READ")
+        listed = set(order)
+        missing_done = list(dict.fromkeys(v for v in await _finished_versions(conn, job.lineage) if v and v not in listed))
+        for version_id in missing_done:
+            try:
+                exists = await asyncio.to_thread(self.original_store.has_version, job.lineage, version_id)
+            except (StorageError, TimeoutError) as e:
+                raise JobError(_store_code(e)) from None
+            if exists:
+                raise JobError("TEMP:STORE_READ")
         try:
             text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
@@ -531,10 +553,9 @@ class Worker:
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
-        done = await conn.fetch("SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
-                                " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')", job.lineage)
+        done = await _finished_versions(conn, job.lineage)
         mine = order.index(job.object_version) if job.object_version in order else len(order)
-        return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
+        return any(vid not in order or order.index(vid) < mine for vid in done)
 
     async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> list[SyncedEdge]:
         return await self.graph_sync.sync_rule_edges(conn, head, vid, doc)
