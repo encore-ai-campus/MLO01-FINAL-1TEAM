@@ -1,0 +1,23 @@
+name: WEB CI
+
+# Only register the dispatch form on the default branch. The selected dev
+# ref supplies the validated CI and signed publishing workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full reviewed commit SHA on protected dev (select dev as the run branch)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  require-dev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject a run on the registration branch
+        run: |
+          echo "::error::Choose protected dev as the workflow ref and enter the reviewed SHA"
+          exit 1
