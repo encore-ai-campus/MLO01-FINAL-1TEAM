@@ -45,7 +45,6 @@ from rag_pipeline.storage import (
     StorageAddressError,
     StorageContentError,
     StorageError,
-    StorageTransientError,
     VersionRef,
     build_archive_store,
     build_original_store,
@@ -168,8 +167,8 @@ _STORE_ERROR_CODES = {
 }
 
 
-def _store_code(e: StorageError) -> str:
-    return _STORE_ERROR_CODES[e.kind]
+def _store_code(e: StorageError | TimeoutError) -> str:
+    return _STORE_ERROR_CODES["transient" if isinstance(e, TimeoutError) else e.kind]
 
 
 def _embed_code(e: Exception) -> str:
@@ -392,10 +391,8 @@ class Worker:
             raise JobError("OPS:BAD_OBJECT_URI") from None
         except StorageContentError:
             raise JobError("DATA:CHECKSUM_MISMATCH") from None
-        except StorageError as e:
+        except (StorageError, TimeoutError) as e:
             raise JobError(_store_code(e)) from None
-        except TimeoutError:
-            raise JobError(_store_code(StorageTransientError())) from None
         try:
             text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:

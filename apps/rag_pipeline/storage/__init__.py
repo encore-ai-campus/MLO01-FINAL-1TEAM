@@ -6,7 +6,6 @@ from rag_pipeline.storage.address import (
     original_uri,
     parse_s3_uri,
     same_archive_uri,
-    same_original_uri,
 )
 from rag_pipeline.storage.ports import (
     ArchiveStore,
@@ -55,6 +54,5 @@ __all__ = [
     "original_uri",
     "parse_s3_uri",
     "same_archive_uri",
-    "same_original_uri",
     "storage_error_name",
 ]

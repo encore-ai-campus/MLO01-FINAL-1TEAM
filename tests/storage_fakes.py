@@ -22,6 +22,16 @@ from rag_pipeline.storage import (
 )
 
 
+def _parse_ref(ref: VersionRef, expected_bucket: str, label: str) -> str:
+    try:
+        bucket, key = parse_s3_uri(ref.uri)
+    except ValueError as exc:
+        raise StorageAddressError(str(exc)) from None
+    if bucket != expected_bucket or not ref.version_id or ref.version_id == "null":
+        raise StorageAddressError(f"{label} URI bucket or version differs")
+    return key
+
+
 @dataclass
 class _StoredOriginal:
     version_id: str
@@ -42,7 +52,6 @@ class MemoryOriginalStore:
         self.bucket = bucket
         self.versioning_enabled = versioning_enabled
         self.closed = False
-        self.check_calls = 0
         self.fail: dict[str, Exception] = {}
         self.stored: list[dict[str, Any]] = []
         self._versions: dict[str, list[_StoredOriginal]] = {}
@@ -52,7 +61,6 @@ class MemoryOriginalStore:
         self.closed = True
 
     def check(self) -> None:
-        self.check_calls += 1
         if exc := self.fail.get("check"):
             raise exc
         if not self.versioning_enabled:
@@ -99,12 +107,7 @@ class MemoryOriginalStore:
     def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
         if exc := self.fail.get("read"):
             raise exc
-        try:
-            bucket, key = parse_s3_uri(ref.uri)
-        except ValueError as exc:
-            raise StorageAddressError(str(exc)) from None
-        if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Original URI bucket or version differs")
+        key = _parse_ref(ref, self.bucket, "Original")
         doc_id = key.removesuffix(".md") if key.endswith(".md") else key
         for entry in self._versions.get(doc_id, ()):
             if entry.version_id == ref.version_id:
@@ -170,7 +173,6 @@ class MemoryArchiveStore:
         self.bucket = bucket
         self.versioning_enabled = versioning_enabled
         self.closed = False
-        self.check_calls = 0
         self.fail: dict[str, Exception] = {}
         self._objects: dict[tuple[str, str], bytes] = {}
         self._latest: dict[str, str] = {}
@@ -182,7 +184,6 @@ class MemoryArchiveStore:
         return same_archive_uri(uri, self.bucket, version_id)
 
     def check(self) -> None:
-        self.check_calls += 1
         if exc := self.fail.get("check"):
             raise exc
         if not self.versioning_enabled:
@@ -214,12 +215,7 @@ class MemoryArchiveStore:
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
         if exc := self.fail.get("read"):
             raise exc
-        try:
-            bucket, key = parse_s3_uri(ref.uri)
-        except ValueError as exc:
-            raise StorageAddressError(str(exc)) from None
-        if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Archive URI bucket or version differs")
+        key = _parse_ref(ref, self.bucket, "Archive")
         data = self._objects.get((key, ref.version_id))
         if data is None:
             raise StorageNotFoundError(f"Missing archive version {ref.version_id}")

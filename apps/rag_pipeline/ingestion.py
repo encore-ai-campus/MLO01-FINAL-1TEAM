@@ -249,10 +249,6 @@ async def put_raw(state, doc_id: str, data: bytes, *, uploaded_by: str, intake_i
         return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, sha256)
 
 
-def definitive_put_failure(exc: Exception) -> bool:
-    return isinstance(exc, StorageError) and exc.definitive_put_failure
-
-
 class _UploadDenied(ApiError):
     """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
 
@@ -461,7 +457,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             try:
                 ref = await put_raw(request.app.state, doc_id, data, uploaded_by=uploader, intake_id=intake_id, sha256=sha)
             except Exception as exc:
-                if definitive_put_failure(exc):
+                if isinstance(exc, StorageError) and exc.definitive_put_failure:
                     await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
                 if isinstance(exc, RuntimeError):
                     raise

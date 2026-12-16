@@ -60,6 +60,16 @@ def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError
     return StorageTransientError(str(exc), definitive_put_failure=False, cause_name=cause_name)
 
 
+def _parse_s3_ref(ref: VersionRef, expected_bucket: str, label: str) -> tuple[str, str]:
+    try:
+        bucket, key = parse_s3_uri(ref.uri)
+    except ValueError as exc:
+        raise StorageAddressError(str(exc), cause_name="ValueError") from None
+    if bucket != expected_bucket or not ref.version_id or ref.version_id == "null":
+        raise StorageAddressError(f"{label} URI bucket or version differs", cause_name="ValueError")
+    return bucket, key
+
+
 def _require_bucket_versioning(client: Any, bucket: str, message_for: Callable[[Any], str]) -> None:
     try:
         config = client.get_bucket_versioning(Bucket=bucket)
@@ -126,12 +136,7 @@ class S3OriginalStore:
         return VersionRef(original_uri(self.bucket, doc_id), version_id)
 
     def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
-        try:
-            bucket, key = parse_s3_uri(ref.uri)
-        except ValueError as exc:
-            raise StorageAddressError(str(exc), cause_name="ValueError") from None
-        if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Original URI bucket or version differs", cause_name="ValueError")
+        bucket, key = _parse_s3_ref(ref, self.bucket, "Original")
         try:
             res = self._client.get_object(Bucket=bucket, Key=key, VersionId=ref.version_id)
             with res["Body"] as body:
@@ -226,38 +231,6 @@ class S3ArchiveStore:
             lambda _status: "CHUNK_ARCHIVE_BUCKET must have versioning enabled",
         )
 
-    def _read_object(
-        self,
-        bucket: str,
-        key: str,
-        *,
-        expected_version: str | None,
-        expected_sha256: str,
-    ) -> tuple[bytes, str]:
-        params: dict[str, Any] = {"Bucket": bucket, "Key": key, "ChecksumMode": "ENABLED"}
-        if expected_version:
-            params["VersionId"] = expected_version
-        try:
-            result = self._client.get_object(**params)
-            with result["Body"] as body:
-                data = body.read()
-        except (ChecksumError, FlexibleChecksumError):
-            raise StorageContentError("Archive checksum differs", cause_name="ValueError") from None
-        except (ClientError, BotoCoreError) as exc:
-            raise _translate_s3_error(exc) from None
-        version = result.get("VersionId")
-        sha256 = hashlib.sha256(data).hexdigest()
-        if (
-            not version
-            or version == "null"
-            or (expected_version and version != expected_version)
-            or sha256 != expected_sha256
-            or len(data) != result["ContentLength"]
-            or _checksum_b64(sha256) != result.get("ChecksumSHA256")
-        ):
-            raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
-        return data, version
-
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         key = archive_key(version_id)
         uri = archive_uri(self.bucket, version_id)
@@ -293,18 +266,26 @@ class S3ArchiveStore:
         return VersionRef(archive_uri(self.bucket, version_id), version)
 
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
+        bucket, key = _parse_s3_ref(ref, self.bucket, "Archive")
         try:
-            bucket, key = parse_s3_uri(ref.uri)
-        except ValueError as exc:
-            raise StorageAddressError(str(exc), cause_name="ValueError") from None
-        if bucket != self.bucket or not ref.version_id or ref.version_id == "null":
-            raise StorageAddressError("Archive URI bucket or version differs", cause_name="ValueError")
-        data, _ = self._read_object(
-            bucket,
-            key,
-            expected_version=ref.version_id,
-            expected_sha256=expected_sha256,
-        )
+            result = self._client.get_object(Bucket=bucket, Key=key, VersionId=ref.version_id, ChecksumMode="ENABLED")
+            with result["Body"] as body:
+                data = body.read()
+        except (ChecksumError, FlexibleChecksumError):
+            raise StorageContentError("Archive checksum differs", cause_name="ValueError") from None
+        except (ClientError, BotoCoreError) as exc:
+            raise _translate_s3_error(exc) from None
+        version = result.get("VersionId")
+        sha256 = hashlib.sha256(data).hexdigest()
+        if (
+            not version
+            or version == "null"
+            or version != ref.version_id
+            or sha256 != expected_sha256
+            or len(data) != result["ContentLength"]
+            or _checksum_b64(sha256) != result.get("ChecksumSHA256")
+        ):
+            raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return data
 
 

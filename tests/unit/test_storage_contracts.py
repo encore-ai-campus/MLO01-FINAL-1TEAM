@@ -28,7 +28,6 @@ from rag_pipeline.storage import (
     original_uri,
     parse_s3_uri,
     same_archive_uri,
-    same_original_uri,
 )
 
 BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
@@ -151,6 +150,30 @@ class _InMemoryS3Client:
             yield {"Versions": rows[i : i + self.page_size], "IsTruncated": i + self.page_size < len(rows)}
 
 
+def _memory_error_injector(store):
+    def inject(kind: str) -> None:
+        store.fail["read"] = {
+            "missing": StorageNotFoundError("missing"),
+            "access": StorageAccessError("denied"),
+            "request": StorageRequestError("bad request"),
+            "transient": StorageTransientError("transient"),
+        }[kind]
+
+    return inject
+
+
+def _s3_error_injector(client, *, transient: Exception):
+    def inject(kind: str) -> None:
+        client.fail["get"] = {
+            "missing": ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
+            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"),
+            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"),
+            "transient": transient,
+        }[kind]
+
+    return inject
+
+
 def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True):
     if backend == "memory":
         store = MemoryOriginalStore(bucket=bucket, versioning_enabled=versioning)
@@ -160,19 +183,7 @@ def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True
                 if entry.version_id == version_id:
                     entry.modified_at = ts
 
-        def hide(doc_id: str, version_id: str) -> None:
-            store.hide_from_listing(doc_id, version_id)
-
-        def inject_error(kind: str) -> None:
-            mapping = {
-                "missing": StorageNotFoundError("missing"),
-                "access": StorageAccessError("denied"),
-                "request": StorageRequestError("bad request"),
-                "transient": StorageTransientError("transient"),
-            }
-            store.fail["read"] = mapping[kind]
-
-        return store, set_modified, hide, inject_error
+        return store, set_modified, store.hide_from_listing, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else "Suspended")
     store = S3OriginalStore(client, bucket)
@@ -187,46 +198,18 @@ def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True
             if entry["VersionId"] == version_id:
                 entry["listed"] = False
 
-    def inject_error(kind: str) -> None:
-        mapping = {
-            "missing": ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
-            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"),
-            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"),
-            "transient": ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "GetObject"),
-        }
-        client.fail["get"] = mapping[kind]
-
-    return store, set_modified, hide, inject_error
+    transient = ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "GetObject")
+    return store, set_modified, hide, _s3_error_injector(client, transient=transient)
 
 
 def _make_archive(backend: str, *, bucket: str = "archive", versioning: bool = True):
     if backend == "memory":
         store = MemoryArchiveStore(bucket=bucket, versioning_enabled=versioning)
-
-        def inject_error(kind: str) -> None:
-            mapping = {
-                "missing": StorageNotFoundError("missing"),
-                "access": StorageAccessError("denied"),
-                "request": StorageRequestError("bad request"),
-                "transient": StorageTransientError("transient"),
-            }
-            store.fail["read"] = mapping[kind]
-
-        return store, inject_error
+        return store, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else None)
     store = S3ArchiveStore(client, bucket)
-
-    def inject_error(kind: str) -> None:
-        mapping = {
-            "missing": ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"),
-            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"),
-            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"),
-            "transient": EndpointConnectionError(endpoint_url="http://127.0.0.1"),
-        }
-        client.fail["get"] = mapping[kind]
-
-    return store, inject_error
+    return store, _s3_error_injector(client, transient=EndpointConnectionError(endpoint_url="http://127.0.0.1"))
 
 
 # --- 주소 함수 계약 --------------------------------------------------------------------------------------------
@@ -242,8 +225,6 @@ def test_address_helpers_build_parse_and_check_bucket():
     for bad in (None, "", "http://raw/a.md", "s3://only-bucket", "s3://only-bucket/", "s3:///key.md"):
         with pytest.raises(ValueError):
             parse_s3_uri(bad)
-    assert same_original_uri("s3://raw-bkt/IT-FIN-001.md", "raw-bkt", "IT-FIN-001")
-    assert not same_original_uri("s3://other-bkt/IT-FIN-001.md", "raw-bkt", "IT-FIN-001")
     assert same_archive_uri(f"s3://arc-bkt/content/{vid}.json", "arc-bkt", vid)
     assert not same_archive_uri(f"s3://raw-bkt/content/{vid}.json", "arc-bkt", vid)
 
@@ -511,24 +492,28 @@ def test_s3_put_definitive_vs_ambiguous_failure_classification(code, status, ret
     assert caught.value.definitive_put_failure is definitive
 
 
+class _BrokenBody:
+    def __init__(self, err: Exception) -> None:
+        self._err = err
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def read(self):
+        raise self._err
+
+
 @pytest.mark.parametrize("err", [
     ChecksumError(checksum_type="sha256", expected_checksum="a", actual_checksum="b"),
     FlexibleChecksumError(error_msg="mismatch"),
 ])
 def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
-    class BrokenBody:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            raise err
-
     class BrokenClient:
         def get_object(self, **_kwargs):
-            return {"Body": BrokenBody(), "VersionId": "v1", "ContentLength": 1, "ChecksumSHA256": _b64(_sha(b"x"))}
+            return {"Body": _BrokenBody(err), "VersionId": "v1", "ContentLength": 1, "ChecksumSHA256": _b64(_sha(b"x"))}
 
     vid = uuid.uuid4()
     store = S3ArchiveStore(BrokenClient(), "archive")
@@ -543,24 +528,15 @@ def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
 def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
     from rag_pipeline.worker import _store_code
 
-    class BrokenBody:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            raise err
-
     class BrokenClient:
         def get_object(self, **_kwargs):
-            return {"Body": BrokenBody()}
+            return {"Body": _BrokenBody(err)}
 
     store = S3OriginalStore(BrokenClient(), "raw")
     with pytest.raises(StorageTransientError) as caught:
         store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
     assert _store_code(caught.value) == "TEMP:STORE_READ"
+    assert _store_code(TimeoutError("t")) == "TEMP:STORE_READ"
 
 
 def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog):

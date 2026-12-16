@@ -31,12 +31,6 @@ def parse_s3_uri(uri: str | None) -> tuple[str, str]:
     return bucket, key
 
 
-def same_original_uri(uri: str | None, bucket: str, doc_id: str) -> bool:
-    if not bucket or not isinstance(uri, str):
-        return False
-    return uri == original_uri(bucket, doc_id)
-
-
 def same_archive_uri(uri: str | None, bucket: str, version_id: str | UUID) -> bool:
     if not bucket or not isinstance(uri, str):
         return False
