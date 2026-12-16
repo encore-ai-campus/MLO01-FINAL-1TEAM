@@ -1,0 +1,35 @@
+name: Deployment notification contract
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - '.github/scripts/discord_deployment.py'
+      - '.github/workflows/deployment-notification-ci.yml'
+      - '.github/workflows/release-approval.yml'
+      - '.github/workflows/release-receipts.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/database-cd.yml'
+      - '.github/workflows/monitoring-cd.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Read dev workflow definitions for main notification tests
+        if: github.base_ref == 'main'
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: refs/heads/dev
+          path: dev-contract
+          sparse-checkout: .github/workflows
+          persist-credentials: false
+      - name: Verify deployment bindings and mock delivery
+        run: python3 -m unittest discover -s .github/tests -p 'test_discord_deployment.py' -v

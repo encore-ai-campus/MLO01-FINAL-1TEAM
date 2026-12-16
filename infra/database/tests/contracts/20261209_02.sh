@@ -54,6 +54,6 @@ ROLLBACK;
 SQL
 
 # 3. Migration history.
-test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00,20261208_01,20261208_02,20261208_03,20261209_01,20261209_02' FROM db_release.migration_history WHERE result='success'")" = t
+test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00,20261208_01,20261208_02,20261208_03,20261208_04,20261209_01,20261209_02' FROM db_release.migration_history WHERE result='success'")" = t
 
 printf 'PASS: 20261209_02 rag_app SELECT grant on public.pipeline_job_result\n'
