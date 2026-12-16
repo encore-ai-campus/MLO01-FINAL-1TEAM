@@ -61,8 +61,7 @@ class CachedEmbedder:
         self._live = live
         self._readonly = self.path.exists()
         self._vectors: dict[str, list[float]] = {}
-        self._current_id: str | None = None
-        self._current_text: str | None = None
+        self._current: tuple[str, str] | None = None
         self._fatal: BaseException | None = None
         if self._readonly:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -85,8 +84,7 @@ class CachedEmbedder:
     def set_case(self, case_id: str, query_text: str) -> None:
         if self._readonly and case_id not in self._vectors:
             raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {case_id}")
-        self._current_id = case_id
-        self._current_text = query_text
+        self._current = (case_id, query_text)
         self._fatal = None
 
     def check_error(self) -> None:
@@ -95,25 +93,28 @@ class CachedEmbedder:
             raise SystemExit(str(self._fatal))
 
     def embed_query(self, text: str) -> list[float]:
-        if self._current_id is None or text != self._current_text:
-            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={self._current_id})")
+        current = self._current
+        if current is None or text != current[1]:
+            case_id = None if current is None else current[0]
+            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={case_id})")
             self._fatal = err
             raise err
-        if self._current_id in self._vectors:
-            return self._vectors[self._current_id]
+        case_id = current[0]
+        if case_id in self._vectors:
+            return self._vectors[case_id]
         if self._readonly or self._live is None:
-            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {self._current_id}")
+            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {case_id}")
             self._fatal = err
             raise err
         vec = [float(x) for x in self._live.embed_query(text)]
-        self._vectors[self._current_id] = vec
-        return vec
+        return self._vectors.setdefault(case_id, vec)
 
     def save(self) -> None:
         if self._readonly:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"model": self.model, "vectors": {k: self._vectors[k] for k in sorted(self._vectors)}}
+        vectors = dict(self._vectors)
+        payload = {"model": self.model, "vectors": {k: vectors[k] for k in sorted(vectors)}}
         self.path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
 
