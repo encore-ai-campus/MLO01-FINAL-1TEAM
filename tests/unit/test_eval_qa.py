@@ -626,10 +626,13 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
     assert legacy_det["acl_violation"]["follow_up_rate"] == 0.0
 
     # CLI --recompute (DB·LLM 0회)
-    import subprocess, sys
+    import os, subprocess, sys
+    env = {"PYTHONPATH": os.pathsep.join([str(REPO / "apps"), str(REPO / "scripts")]), "PATH": ""}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     proc = subprocess.run(
         [sys.executable, str(REPO / "scripts" / "eval_qa.py"), "--recompute", str(legacy_eval)],
         capture_output=True, text=True, check=True,
-        env={"PYTHONPATH": f"{REPO / 'apps'}:{REPO / 'scripts'}", "PATH": ""},
+        env=env,
     )
     assert json.loads(proc.stdout) == legacy_det

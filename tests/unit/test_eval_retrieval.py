@@ -190,11 +190,16 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
     assert with_snap["temporal_validity"]["law_valid_rate"] == 1.0
 
     # CLI --recompute (DB/네트워크 0회)
+    import os
+    paths = (str(eval_retrieval.REPO / "apps"), str(eval_retrieval.REPO / "scripts"))
+    env = {"PYTHONPATH": os.pathsep.join(paths), "PATH": ""}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     script = str(eval_retrieval.REPO / "scripts" / "eval_retrieval.py")
     proc = subprocess.run(
         [sys.executable, script, "--recompute", str(eval_json), "--data-dir", str(data_dir), "--snapshot", str(snap_json)],
         capture_output=True, text=True, check=True,
-        env={**{"PYTHONPATH": f"{eval_retrieval.REPO / 'apps'}:{eval_retrieval.REPO / 'scripts'}", "PATH": ""}},
+        env=env,
     )
     cli_out = json.loads(proc.stdout)
     assert cli_out == with_snap
