@@ -20,6 +20,7 @@ from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment
 from openapi_check import check, sse_items
+from storage_fakes import MemoryOriginalStore
 
 from rag_api import main as api_main
 from rag_api.adapters.rest import routes
@@ -209,8 +210,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             pipe.state.departments = {"FIN": True, "HR": True}
             pipe.state.lookup_doc = ingestion.pg_lookup(pipeline_pool)
             pipe.state.intake = ingestion.PgIntake(pipeline_pool)
-            pipe.state.s3 = Mock()
-            pipe.state.s3.put_object.side_effect = lambda **_: {"VersionId": uuid.uuid4().hex}
+            pipe.state.original_store = MemoryOriginalStore("raw")
 
             async with http(app) as client, http(other_app) as other, http(pipe) as uploads:
                 assert (await client.post(SEARCH, json={"query": "x"}, headers=as_context("invalid"))).status_code == 401
@@ -253,7 +253,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
                 assert (await upload("IT-FIN-901")).status_code == 409  # reserved/pending conflict: charged
                 assert_429(await upload("IT-FIN-901"))
                 assert_429(await upload("IT-FIN-902"))
-                assert pipe.state.s3.put_object.call_count == 1
+                assert len(pipe.state.original_store.stored) == 1
                 assert await db.owner.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key LIKE 'IT-FIN-90%'") == 1
                 response = accepted.json()
                 assert (await uploads.get(response["status_url"])).status_code == 200
@@ -623,7 +623,6 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
             monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
             monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-            from storage_fakes import MemoryOriginalStore
             monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
             # Admissions are charged even when the downstream service fails.
             monkeypatch.setattr(search_service, "search_documents", AsyncMock(
@@ -824,7 +823,6 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
     monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-    from storage_fakes import MemoryOriginalStore
     monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
     search = AsyncMock(wraps=archive_search.search)
     monkeypatch.setattr(archive_search, "search", search)
