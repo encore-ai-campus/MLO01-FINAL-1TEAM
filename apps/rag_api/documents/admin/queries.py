@@ -4,6 +4,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
+from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AdminDocumentDetailResponse,
     AdminDocumentListResponse,
@@ -27,8 +28,10 @@ from rag_api.documents.admin.common import (
     VERSIONS_FOR_DOCS_SQL,
     _classify_reason,
     _escape_like,
+    _find_pending,
     _is_current_version,
     _meta_date,
+    _own_depts,
     _review_access,
     _review_version_changed,
     _to_kst,
@@ -36,6 +39,7 @@ from rag_api.documents.admin.common import (
     can_view_rejection,
     diff_markdown,
     scope_predicate,
+    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
 from rag_api.shared.config import Config
@@ -44,6 +48,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
 
 
 async def list_documents(
@@ -54,10 +59,20 @@ async def list_documents(
     trace_id: str,
     *,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentListResponse:
     """3.1 문서 관리 목록. 업무 팩으로 거르지 않음."""
+    pol = policy if policy is not None else startup_workflow_policy()
+    if ctx.role not in ("ADMIN", "DEPT_MANAGER") and query.view != "review":
+        raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=(query.view == "review"),
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=True,
+    )
     extra = Sql("")
     if ctx.role == "ADMIN" and query.dept_owner is not None:
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
@@ -77,7 +92,7 @@ async def list_documents(
         for v in await conn.fetch(v_sql, *v_args):
             by_doc[v["doc_id"]].append(v)
 
-        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg)) for r in doc_rows]
+        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg, ctx=ctx, policy=pol)) for r in doc_rows]
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
@@ -99,7 +114,9 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        docs = [d for d in docs if d.pending is not None]
+        # 대기 판이 검수 화면 권한(_review_access)에 막히는 문서는 검수 목록에서 뺌(다른 view 는 보이고 버튼만 false)
+        docs = [d for r, d in built
+                if d.pending is not None and not _review_access(ctx, r, _find_pending(by_doc[r["doc_id"]])).blocked]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]
@@ -119,29 +136,55 @@ async def get_document(
     cfg: Config,
     trace_id: str,
     *,
+    ip: str | None = None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
+    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=True,
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
             raise not_found()
 
+        outside_grade_a = doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"]))
+        is_own_dept_manager = ctx.role == "DEPT_MANAGER" and doc["dept_owner"] == ctx.dept_code
+        if outside_grade_a and ctx.role != "ADMIN" and not is_own_dept_manager:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
+            raise not_found()
+
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
         ver_rows = await conn.fetch(v_sql, *v_args)
 
-        show_rej = can_view_rejection(ctx, doc["allowed_depts"])
+        show_rej = (ctx.role == "ADMIN" or is_own_dept_manager) and can_view_rejection(ctx, doc["allowed_depts"])
         rej_map = (
             await audit.version_rejections(conn, doc_id)
             if show_rej and any(v["version_status"] == "rejected" for v in ver_rows)
             else {}
         )
         job_row = await conn.fetchrow(RESTORE_JOB_SQL, doc_id)
+        job_audit = (
+            await audit.get_restore_request_audit(conn, job_row["job_id"])
+            if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager
+            else None
+        )
 
-    summary = build_document(doc, ver_rows, day, cfg)
+    summary = build_document(doc, ver_rows, day, cfg, ctx=ctx, policy=pol)
+    if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager:
+        can_approve_doc = evaluate_review(
+            pol, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"], uploaded_by=None, action="approve"
+        ).allowed
+        if not can_approve_doc or job_audit is None or job_audit["kind"] != "approve":
+            job_row = None
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
         rej_obj: VersionRejection | SupersededRejection | None = None
@@ -189,10 +232,18 @@ async def get_version_diff(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, DEPT_MANAGER → 404 + acl_denied)."""
+    """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
+    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(
+        ctx,
+        policy=pol,
+        include_designated=True,
+        require_pending_for_designated=True,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -212,6 +263,20 @@ async def get_version_diff(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
+        target_meta, target_body = split_header(target["raw_markdown"])
+        pending_doc_type = valid_pending_doc_type(target_meta)
+        view_decision = evaluate_review(
+            pol,
+            ctx,
+            doc_dept_owner=doc["dept_owner"],
+            doc_type=doc["doc_type"],
+            pending_doc_type=pending_doc_type,
+            uploaded_by=target["uploaded_by"],
+            action="view",
+        )
+        if not view_decision.allowed:
+            raise ApiError(403, view_decision.error_code, view_decision.message)
+
         base = None
         if doc["current_version_id"] is not None:
             b_sql, b_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=doc["current_version_id"],
@@ -220,7 +285,6 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
-    target_meta, target_body = split_header(target["raw_markdown"])
     base_body = split_header(base["raw_markdown"])[1] if base is not None else None
     hunks = diff_markdown(base_body, target_body)
 

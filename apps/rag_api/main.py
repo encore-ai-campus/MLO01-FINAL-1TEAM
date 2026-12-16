@@ -38,6 +38,7 @@ from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, startup_workflow_policy
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
@@ -129,6 +130,8 @@ async def lifespan(app: FastAPI):
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
+    if getattr(app.state, "workflow_policy", None) is None:
+        app.state.workflow_policy = startup_workflow_policy()
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
@@ -187,11 +190,13 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None) -> FastAPI:
+               pipe_sync_client=None, workflow_policy: DocumentWorkflowPolicy | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
+    if workflow_policy is not None:
+        app.state.workflow_policy = workflow_policy
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
