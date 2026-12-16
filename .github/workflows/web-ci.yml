@@ -7,6 +7,11 @@ on:
     branches: [dev, main]
   merge_group:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full reviewed commit SHA on protected dev (select dev as the run branch)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -26,9 +31,17 @@ jobs:
       - name: Classify WEB and HTTP contract changes
         id: scope
         env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          PROTECTED: ${{ github.ref_protected }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/dev || "$PROTECTED" != true ||
+                  ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::Select protected dev and its exact reviewed SHA"
+              exit 1
+            fi
+            echo "web_image=true" >> "$GITHUB_OUTPUT"
             echo "web_ci=true" >> "$GITHUB_OUTPUT"
           else
             python3 .github/scripts/classify_changes.py "$BASE" "$GITHUB_SHA"
@@ -57,6 +70,17 @@ jobs:
           docker compose -f infra/web/compose.yml config --quiet
           docker run --rm --network none "$WEB_IMAGE" python -c 'from importlib.util import find_spec; from ui.main import app; assert find_spec("rag_api") is None; assert find_spec("asyncpg") is None; print(app.title)'
 
+      - name: Record WEB publication scope
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          IN_SCOPE: ${{ steps.scope.outputs.web_image }}
+        run: |
+          if [[ "$IN_SCOPE" == true ]]; then
+            echo "WEB image inputs selected. Verify publication and signed digest in the publish job." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No WEB image for this commit. Use a reviewed manual run on protected dev if required." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   publish:
     name: Publish reviewed WEB image
     needs: validate
@@ -67,7 +91,7 @@ jobs:
          needs.validate.outputs.web_image == 'true' &&
          !github.event.created && !github.event.deleted && !github.event.forced) ||
         (github.event_name == 'workflow_dispatch' &&
-         (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+         github.ref == 'refs/heads/dev' && github.ref_protected && inputs.expected_sha == github.sha)
       )
     uses: ./.github/workflows/container-publish.yml
     with:

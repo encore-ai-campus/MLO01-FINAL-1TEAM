@@ -38,3 +38,16 @@ WEB01 Nginx는 외부 전달 헤더를 제거하고 실제 연결 주소만 WEB�
 - 공식 Nginx 경로 전환 전 실패하면 이전 Digest와 환경 파일로 Compose를 복구하거나 최초 후보 인스턴스만 종료합니다.
 - 경로 전환 후 실패하면 먼저 백업한 활성 가상 호스트를 되돌려 `nginx -t` 후 reload합니다. 이전 HTTPS 응답, 8080 시연 경로와 CRL을 다시 확인한 다음 후보 Compose를 중지하거나 이전 Digest를 적용합니다. 신규 UI는 신규 APP context API를 사용하므로 APP을 되돌릴 때도 WEB 경로를 먼저 복구합니다.
 - MON01의 UI 프로브는 전환 확인 후 기존 `site.json`에 승인된 URL 두 개를 추가합니다. 복구 시 이전 사이트 설정을 복원하고 기존 MON01 배포 절차로 다시 검사합니다.
+
+## WEB 이미지 발행 확인
+
+보호된 dev에 정상 push되고 WEB 이미지 입력이 바뀐 경우에만 자동 발행한다.
+API 계약만 바뀐 경우 WEB 검증과 발행 결과를 구분한다. 워크플로 파일 변경만으로 발행하지 않는다.
+최초 이미지가 없거나 변경 없는 WEB을 특정 dev 커밋에 맞춰야 할 때는 독립 검토 후 아래 경로를 사용한다.
+
+1. dev에 SHA 검증을 먼저 반영하고 기본 브랜치 main에 같은 파일명과 입력으로 수동 실행을 등록한다.
+2. Actions에서 WEB CI의 Run workflow를 선택하고 실행 브랜치를 dev로 지정한다. 검토가 끝난 40자리 SHA를 expected_sha에 넣는다.
+   CLI를 사용하면 `gh workflow run web-ci.yml --ref dev -f expected_sha="$REVIEWED_SHA"`로 요청한다.
+   실행 시 브랜치가 이동했다면 새 SHA를 다시 검토한다. main 자체에서 실행하면 발행하지 않는다.
+3. validate와 Publish reviewed WEB image가 모두 성공하고 발행 증빙의 source_sha, image, digest가 일치하는지 확인한다.
+   검증된 digest를 별도 배포 승인에 사용한다. 이 워크플로는 서버를 전환하지 않는다.
