@@ -4,6 +4,10 @@
 
 [알림 워크플로](../../.github/workflows/discord-deployment.yml)는 기본 브랜치 `main`에 반영된 이후부터 동작한다. `dev` 병합만으로는 활성화되지 않는다. 기존의 독립 리뷰, 관리자 승인 및 `dev` → `main` 반영 절차를 따른다. 배포 워크플로에서 이 알림을 호출하지 않는다. 알림 오류는 별도 Actions 실행에 남는다.
 
+[담당자 분배](discord-channels.md)를 승인 후 활성화하면 승인 요청은 지정 검토자에게, 승인·거부와 실행 결과는 해당 시도의 요청자(`triggering_actor`, 없으면 `actor`)와 관리자에게 전달한다. 공용 기록은 한 건으로 유지한다. 비활성화하면 새 실행부터 공용 알림 정책으로 복귀하며 기존 발송 키와 영수증을 보존한다.
+
+main 대상 PR의 알림 CI는 보호 dev의 워크플로 정의를 `dev-contract/.github/workflows`에서 텍스트로만 읽는다. 로컬에서 main 시험을 재현할 때도 이 위치에 dev 정의를 준비하고 `GITHUB_BASE_REF=main`으로 실행한다. 정의가 없거나 작업 이름이나 승인 환경이 달라지면 검사가 실패한다.
+
 ## 감시 범위
 
 2026-12-14 기준으로 `release-approval.yml`, `release-receipts.yml`, `release.yml`, `monitoring-cd.yml`의 내용은 두 브랜치에서 같다. `database-cd.yml`은 `dev`에만 있다. Environment `teamdev-db-v22-execution`은 `dev` 브랜치에만 배포를 허용하며 검토자는 `rlaskaehd`이고 자체 승인을 차단한다. 다음 표의 실행 이름 또는 작업 이름이 바뀌면 알림 워크플로와 [실행 범위 설정](../../.github/scripts/discord_deployment.py)을 함께 점검한다.
@@ -23,7 +27,7 @@ DB01 작업 성공은 표에 명시한 문서 발행·서명·검증 단계까�
 GitHub의 [deployment_review 웹훅](https://docs.github.com/en/webhooks/webhook-events-and-payloads#deployment_review)은 GitHub App 구독이 필요하다. [deployment_status](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#deployment_status)만으로는 승인자나 거부 사유를 판단하기 어렵다. 새 앱이나 외부 수신 서버 없이 [workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)과 읽기 전용 REST API를 사용한다.
 
 1. `requested`에서 보호된 두 실행의 [승인 대기 목록](https://docs.github.com/en/rest/actions/workflow-runs#get-pending-deployments-for-a-workflow-run)을 확인한다. 대기가 나타나면 검토자에게 한 번 알린다. 요청 발송 직전에 이미 대기가 해소됐으면 요청 카드는 건너뛴다.
-2. [Environment 검토 이력](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)을 15초 간격으로 조회한다. 승인·거부가 관찰되면 전송 키를 저장하고 바로 발송한다. 실행자와 승인자는 다를 수 있다. 김남동(`rlaskaehd`)이 승인한 경우에만 승인 카드에서 관리자 신성민(`gururr-lab`)을 멘션한다.
+2. [Environment 검토 이력](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)을 15초 간격으로 조회한다. 승인·거부가 관찰되면 전송 키를 저장하고 바로 발송한다. 실행자와 승인자는 다를 수 있다. 기본 공용 모드에서는 김남동(`rlaskaehd`)이 승인한 경우에만 승인 카드에서 관리자 신성민(`gururr-lab`)을 멘션한다.
 3. `completed`에서 누락된 결정을 다시 조회한다. 늦게 기록되는 이력을 위해 즉시, 3초, 9초, 18초 경과 시점에 확인한다. 취소된 실행도 이력을 확인하되 명시적인 거부 기록이 없으면 거부로 간주하지 않는다.
 4. 독립된 `result` 작업에서 [해당 시도의 작업 목록](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)으로 배포 결과를 판정한다. 거부를 실패로 중복 발송하지 않는다. 승인 후 작업이 실패하면 승인과 실패를 각각 알린다. 성공·실패 카드는 채널로만 보낸다. 두 경로는 병렬이므로 짧은 작업은 수신 순서가 바뀔 수 있다.
 5. 시간은 [배포 상태](https://docs.github.com/en/rest/deployments/statuses#list-deployment-statuses)에서 같은 실행의 첫 `waiting.created_at`, 검토 이력의 `submitted_at`이 있는 경우 그 값, 작업의 `completed_at` 순으로 각 이벤트에 맞게 선택한다. 시각이 없거나 시간대가 모호하면 감지 시각으로 명시한다. 카드의 이벤트 오른쪽에 `YYYY-MM-DD HH:mm:ss KST`로 표시한다. 승인 코멘트가 팀 채널에 표시되므로 민감한 정보를 쓰지 않는다.
