@@ -24,11 +24,11 @@ WEB01 Nginx는 외부 전달 헤더를 제거하고 실제 연결 주소만 WEB�
 
 ## 승인 후 적용 순서
 
-기준 `dev`에 수동 발행 작업이 구현돼 있습니다. 기본 브랜치 `main`에는 `.github/workflows/web-ci.yml`이 없어 현재 수동 발행을 실행할 수 없으며, GitHub Actions에서 수동 이미지 발행 실행 이력도 확인되지 않았습니다. 3단계는 `main`에 워크플로가 반영되고 선택한 릴리스의 검증과 발행이 성공한 뒤 적용합니다. [WEB01 배포 현황](../../docs/cicd/servers.md#web01).
+보호된 `dev`에서 WEB 이미지 입력이 변경되면 WEB CI가 검증을 마친 뒤 GHCR 다이제스트와 발행 증명을 기록합니다. 수동 발행에는 기본 브랜치 `main`에 WEB CI 워크플로가 필요합니다. 3단계는 선택한 릴리스의 발행과 배포 승인을 확인한 뒤 적용합니다.
 
 1. APP API를 먼저 릴리스하고 기존 APP Pull 배포의 사전 검사 및 복구 절차를 적용합니다. WEB01에서 APP의 `/api/v1/ui/context`와 기존 검색 API 연결 상태를 읽기 전용으로 확인합니다. 인증을 켜는 릴리스는 APP 서버 간 인증 전송 경로와 APP의 CSRF 검증을 함께 확인합니다.
 2. WEB01의 현재 Nginx 가상 호스트 파일과 심볼릭 링크, 8080 시연 서비스, 8081 CRL 설정, 이전 릴리스의 Compose 파일과 이미지 Digest를 보호된 로컬 경로에 기록합니다. 최초 WEB 배포는 Docker가 관측되지 않은 WEB01에 런타임을 마련하는 별도 승인이 필요합니다.
-3. 보호 브랜치의 수동 WEB CI 발행 결과에서 커밋과 SHA-256 Digest를 기록합니다. 검토한 `ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-web@sha256:…`을 WEB 릴리스 환경 파일의 `WEB_IMAGE`로 지정합니다. `APP_API_ORIGIN`은 검증한 내부 origin을, `WEB_PUBLIC_ORIGIN`은 공식 HTTPS origin을 사용합니다. 배포 관리 경로의 레지스트리 읽기 자격 증명은 서버에서 관리합니다.
+3. 보호 브랜치의 WEB CI 발행 결과에서 커밋과 SHA-256 Digest를 기록합니다. 검토한 `ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-web@sha256:…`을 WEB 릴리스 환경 파일의 `WEB_IMAGE`로 지정합니다. `APP_API_ORIGIN`은 검증한 내부 origin을, `WEB_PUBLIC_ORIGIN`은 공식 HTTPS origin을 사용합니다. 배포 관리 경로의 레지스트리 읽기 자격 증명은 서버에서 관리합니다.
 4. WEB01에서 대상 호스트와 루프백 주소를 확인합니다. 승인된 릴리스 환경 파일을 명시하여 `docker compose --project-name upmutok-web --env-file RELEASE_ENV -f infra/web/compose.yml config --quiet`, `pull`, `up -d --no-build --wait`를 순서대로 실행합니다. HTTP Host를 공식 도메인으로 맞춰 `127.0.0.1:8010`의 `/healthz`, `/readyz`, `/ui`를 점검하고 설치된 이미지와 Digest를 대조합니다.
 5. `web01-ui-candidate.conf`에 `app01.ad.officemanlab.com`과 `8443`을 렌더링합니다. `APP_API_ORIGIN=https://app01.ad.officemanlab.com:8443`, `APP_API_CA_HOST_FILE=/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt`를 사용합니다. Nginx도 같은 OfficeManLab Internal Root CA를 사용하며 기존 WEB 공개 HTTPS 인증서와 CA 설정은 유지합니다. 승인 후 UI 프록시 snippet과 후보 가상 호스트를 설치하고 `nginx -t` 통과 후 reload합니다. 공개 검색 API, 인증서 SAN과 CA 신뢰, 정적 파일, MON01 전용 상태 경로 및 기존·내부 CRL을 확인합니다. 8080 시연 서비스는 기존 운용 절차를 따릅니다.
 6. 승인자, 실행 시각, 이전·신규 커밋과 Digest, Compose와 Nginx 변경 파일, 양쪽 HTTP 점검 및 MON01 결과를 기록합니다. 앱 요청 로그의 `request_id`와 `app_trace_id`를 연결해 오류를 확인합니다.
