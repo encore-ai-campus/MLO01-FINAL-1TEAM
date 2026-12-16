@@ -258,7 +258,7 @@ def test_same_content_again_is_skipped(with_pool, tok):
     assert (r["outcome"], r["result_code"], n, status) == ("skipped", "SKIP:UNCHANGED", 1, "skipped")
 
 
-def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool, tok):
+def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool, tok, caplog):
     """T1: 같은 키의 두 판에서 새 판이 먼저 처리되면, 늦게 온 옛 판은 현행이 되지 않음(SKIP:SUPERSEDED, 불변식 8)."""
     async def go(pool):
         s3 = MemoryOriginalStore()
@@ -266,11 +266,16 @@ def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool,
         new = await upload(pool, s3, doc("IT-FIN-804", title="새 판"), "IT-FIN-804")
         # 옛 판 접수가 늦게 커밋된 것처럼: 옛 작업을 뒤로 미뤄 새 판이 먼저 처리되게
         await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
-        await run_all(pool, make(pool, s3, tok))
+        with caplog.at_level("INFO"):
+            await run_all(pool, make(pool, s3, tok))
         title = await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-804'")
-        return await result(pool, new), await result(pool, old), title
-    new, old, title = with_pool(go)
-    assert new["outcome"] == "done" and (old["outcome"], old["result_code"]) == ("skipped", "SKIP:SUPERSEDED") and title == "새 판"
+        return await result(pool, new), await result(pool, old), title, old.object_version, new.object_version
+    new, old, title, old_ver, new_ver = with_pool(go)
+    assert (new["outcome"], new["result_code"]) == ("done", None)
+    assert (old["outcome"], old["result_code"]) == ("skipped", "SKIP:SUPERSEDED") and title == "새 판"
+    recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
+    assert len(recs) == 1 and getattr(recs[0], "code", None) == "SKIP:SUPERSEDED"
+    assert f"version={old_ver}" in recs[0].getMessage() and f"prior={new_ver}" in recs[0].getMessage()
 
 
 def test_document_created_by_someone_else_meanwhile_makes_the_worker_plan_again(with_pool, tok):
@@ -529,7 +534,7 @@ def test_new_version_keeps_the_documents_acl_and_grade_a_gets_no_edges(with_pool
 
 
 def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok):
-    """판 목록을 읽은 뒤 올라온 판(목록에 없음)은 더 새 판으로 봄(불변식 8). 여기서는 새 판이 목록에서 빠진 것으로 흉내."""
+    """목록 늦음(직접 열면 존재)은 TEMP:STORE_READ 재시도, 저장소에도 정말 없는 끝난 판은 SKIP:SUPERSEDED(불변식 8 · §2.3)."""
     async def go(pool):
         store = MemoryOriginalStore()
         old = await upload(pool, store, doc("IT-FIN-834", title="옛 판"), "IT-FIN-834")
@@ -537,11 +542,20 @@ def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok)
         await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
         w = make(pool, store, tok)
         async with pool.acquire() as conn:
-            await w.run_once(conn)  # 새 판
+            await w.run_once(conn)  # 새 판 게시
+        # 1) 끝난 판을 목록에서만 숨김(직접 열면 존재) → 건너뛰지 않고 TEMP:STORE_READ 재시도 대기.
         store.hide_from_listing("IT-FIN-834", new.object_version)
+        async with pool.acquire() as conn:
+            await w.run_once(conn)
+        pending = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(old.job_id))
+        # 2) 저장소에서도 정말 없어진 경우 → 지금처럼 SKIP:SUPERSEDED.
+        store.remove_version("IT-FIN-834", new.object_version)
+        await pool.execute("UPDATE pipeline_job SET next_run_at = now() - interval '1 second' WHERE job_id = $1", uuid.UUID(old.job_id))
         await run_all(pool, w)
-        return await result(pool, old)
-    assert with_pool(go)["result_code"] == "SKIP:SUPERSEDED"
+        return dict(pending), await result(pool, old)
+    pending, res = with_pool(go)
+    assert (pending["job_status"], pending["attempt_count"]) == ("pending", 1)
+    assert (res["outcome"], res["result_code"]) == ("skipped", "SKIP:SUPERSEDED")
 
 
 def test_old_version_on_a_later_listing_page_does_not_skip_the_new_version(with_pool, tok):

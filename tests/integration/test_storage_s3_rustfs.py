@@ -33,6 +33,8 @@ def test_rustfs_original_store_versions_order_distinct_and_same_second():
         r2 = store.put_version(doc_id, UploadReservation("in-2", "actor-1"), b"v2", _sha(b"v2"))
         store.put_version(doc_id + "-extra", UploadReservation("in-x", "actor-1"), b"vx", _sha(b"vx"))
         assert store.versions(doc_id) == [r2.version_id, r1.version_id]
+        assert store.has_version(doc_id, r1.version_id) is True
+        assert store.has_version(doc_id, "00000000-0000-0000-0000-000000000000") is False
         assert store.read_version(r1, _sha(b"v1")) == b"v1"
         assert store.read_version(r2, _sha(b"v2")) == b"v2"
 

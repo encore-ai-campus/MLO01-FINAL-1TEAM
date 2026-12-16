@@ -106,6 +106,10 @@ class _InMemoryS3Client:
             "GetObject",
         )
 
+    def delete_version(self, bucket: str, key: str, version_id: str) -> None:
+        if (bucket, key) in self.objects:
+            self.objects[(bucket, key)] = [e for e in self.objects[(bucket, key)] if e["VersionId"] != version_id]
+
     def head_object(self, *, Bucket, Key, VersionId=None):
         if exc := self.fail.get("head"):
             raise exc
@@ -200,6 +204,30 @@ def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True
 
     transient = ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "GetObject")
     return store, set_modified, hide, _s3_error_injector(client, transient=transient)
+
+
+def _remove_original(backend: str, store, doc_id: str, version_id: str) -> None:
+    if backend == "memory":
+        store.remove_version(doc_id, version_id)
+    else:
+        store._client.delete_version(store.bucket, original_key(doc_id), version_id)
+
+
+def _inject_has_version_error(backend: str, store, kind: str) -> None:
+    if backend == "memory":
+        store.fail["has_version"] = {
+            "missing": StorageNotFoundError("missing"),
+            "access": StorageAccessError("denied"),
+            "request": StorageRequestError("bad request"),
+            "transient": StorageTransientError("transient"),
+        }[kind]
+    else:
+        store._client.fail["head"] = {
+            "missing": ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"),
+            "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject"),
+            "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "HeadObject"),
+            "transient": ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "HeadObject"),
+        }[kind]
 
 
 def _make_archive(backend: str, *, bucket: str = "archive", versioning: bool = True):
@@ -306,6 +334,150 @@ def test_original_store_check_enforces_versioning(backend):
     bad_store, _, _, _ = _make_original(backend, versioning=False)
     with pytest.raises(RuntimeError, match="버전 관리"):
         bad_store.check()
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_original_store_has_version_and_error_categories(backend):
+    store, _, hide, _ = _make_original(backend)
+    ref = store.put_version("DOC-HAS", UploadReservation("in-1", "actor-1"), b"v1", _sha(b"v1"))
+    assert store.has_version("DOC-HAS", ref.version_id) is True
+
+    # 목록에서 숨겨도 저장소에 남아 있으면 has_version 은 True 다.
+    hide("DOC-HAS", ref.version_id)
+    assert ref.version_id not in store.versions("DOC-HAS")
+    assert store.has_version("DOC-HAS", ref.version_id) is True
+
+    # 실제로 지워졌거나 없는 판 ID · 빈/null 판 ID 는 False 다.
+    _remove_original(backend, store, "DOC-HAS", ref.version_id)
+    assert store.has_version("DOC-HAS", ref.version_id) is False
+    assert store.has_version("DOC-HAS", "missing-ver") is False
+    assert store.has_version("DOC-HAS", "") is False
+    assert store.has_version("DOC-HAS", "null") is False
+
+    # 오류 네 갈래 계약: missing 은 False, 권한 · 요청 · 일시는 예외 그대로 올린다.
+    _inject_has_version_error(backend, store, "missing")
+    assert store.has_version("DOC-HAS", "any-ver") is False
+    for kind, exc_type in (
+        ("access", StorageAccessError),
+        ("request", StorageRequestError),
+        ("transient", StorageTransientError),
+    ):
+        _inject_has_version_error(backend, store, kind)
+        with pytest.raises(exc_type) as caught:
+            store.has_version("DOC-HAS", "any-ver")
+        assert caught.value.kind == kind
+
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog):
+    """계획 v1.4 §2.3 · §4: 목록 늦음 4가지 시나리오와 SKIP:SUPERSEDED 판단 근거 로그를 메모리 · S3 양쪽에서 검증."""
+    import asyncio
+
+    from rag_pipeline.worker import Claimed, JobError, Worker
+
+    store, _, hide, _ = _make_original(backend)
+    doc_id = "IT-FIN-LAG"
+    body1 = b"# v1\nBODY_V1_DO_NOT_LOG\n"
+    body2 = b"# v2\nBODY_V2_DO_NOT_LOG\n"
+    body3 = b"# v3\nBODY_V3_DO_NOT_LOG\n"
+    v1 = store.put_version(doc_id, UploadReservation("in-1", "actor-1"), body1, _sha(body1))
+    v2 = store.put_version(doc_id, UploadReservation("in-2", "actor-1"), body2, _sha(body2))
+    v3 = store.put_version(doc_id, UploadReservation("in-3", "actor-1"), body3, _sha(body3))
+
+    class FakeConn:
+        def __init__(self, done: list[str]) -> None:
+            self.done = done
+            self.in_tx = False
+            self.fetch_in_tx: list[bool] = []
+
+        async def fetch(self, sql, *args):
+            self.fetch_in_tx.append(self.in_tx)
+            return [{"object_version_id": vid} for vid in self.done]
+
+    def job_for(ref: VersionRef, raw: bytes, trace: str) -> Claimed:
+        return Claimed(uuid.uuid4(), doc_id, 0, trace, uuid.uuid4(), ref.uri, ref.version_id, _sha(raw), uuid.uuid4())
+
+    has_calls: list[tuple[str, str, bool]] = []
+    real_has_version = store.has_version
+    conn_holder: list[FakeConn] = []
+
+    def spy_has_version(d: str, vid: str) -> bool:
+        has_calls.append((d, vid, conn_holder[-1].in_tx))
+        return real_has_version(d, vid)
+
+    store.has_version = spy_has_version
+    worker = Worker(pool=None, original_store=store, embedder=None, tok=None)
+
+    # (라) 목록 정상: 새 판 v3(목록 0번)는 통과하고 건너뛰지 않음, 옛 판 v2(목록 1번)는 v3(목록 0번)에 의해 SKIP:SUPERSEDED + 근거 로그.
+    conn_norm = FakeConn([v2.version_id])
+    conn_holder.append(conn_norm)
+    text, order = asyncio.run(worker._read(conn_norm, job_for(v3, body3, "trace-normal-new")))
+    assert text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
+    assert conn_norm.fetch_in_tx == [False] and has_calls == []
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert asyncio.run(worker._superseded(conn_norm, job_for(v3, body3, "trace-normal-new"), order)) is False
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
+
+    conn_old = FakeConn([v3.version_id])
+    conn_holder.append(conn_old)
+    text_old, order_old = asyncio.run(worker._read(conn_old, job_for(v2, body2, "trace-normal-old")))
+    assert text_old == body2.decode() and has_calls == []
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert asyncio.run(worker._superseded(conn_old, job_for(v2, body2, "trace-normal-old"), order_old)) is True
+    recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
+    assert len(recs) == 1
+    assert getattr(recs[0], "code", None) == "SKIP:SUPERSEDED"
+    assert getattr(recs[0], "trace_id", None) == "trace-normal-old"
+    msg = recs[0].getMessage()
+    assert f"version={v2.version_id}" in msg and "pos=1/3" in msg
+    assert f"prior={v3.version_id}" in msg and "prior_pos=0" in msg
+    assert "BODY_V2_DO_NOT_LOG" not in msg and "BODY_V3_DO_NOT_LOG" not in msg
+
+    # (가) 자기 판을 hide_from_listing → has_version 없이 즉시 TEMP:STORE_READ.
+    hide(doc_id, v3.version_id)
+    conn_self = FakeConn([v2.version_id])
+    conn_holder.append(conn_self)
+    with pytest.raises(JobError) as self_err:
+        asyncio.run(worker._read(conn_self, job_for(v3, body3, "trace-self-hidden")))
+    assert self_err.value.code == "TEMP:STORE_READ"
+    assert conn_self.fetch_in_tx == [] and has_calls == []
+
+    # (나) 끝난 판(v3)을 목록에서만 숨김(직접 has_version 은 True) → 트랜잭션 밖에서 확인 후 TEMP:STORE_READ.
+    conn_done_hidden = FakeConn([v3.version_id])
+    conn_holder.append(conn_done_hidden)
+    with pytest.raises(JobError) as done_err:
+        asyncio.run(worker._read(conn_done_hidden, job_for(v2, body2, "trace-done-hidden")))
+    assert done_err.value.code == "TEMP:STORE_READ"
+    assert conn_done_hidden.fetch_in_tx == [False]
+    assert has_calls == [(doc_id, v3.version_id, False)]
+
+    # (다) 끝난 판(v3)이 저장소에서도 정말 없음 → _read 통과 후 _superseded=True(SKIP:SUPERSEDED) + prior_pos=missing 로그.
+    has_calls.clear()
+    _remove_original(backend, store, doc_id, v3.version_id)
+    conn_gone = FakeConn([v3.version_id])
+    conn_holder.append(conn_gone)
+    text_gone, order_gone = asyncio.run(worker._read(conn_gone, job_for(v2, body2, "trace-done-gone")))
+    assert text_gone == body2.decode() and order_gone == [v2.version_id, v1.version_id]
+    assert conn_gone.fetch_in_tx == [False]
+    assert has_calls == [(doc_id, v3.version_id, False)]
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert asyncio.run(worker._superseded(conn_gone, job_for(v2, body2, "trace-done-gone"), order_gone)) is True
+    recs_gone = [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
+    assert len(recs_gone) == 1
+    assert getattr(recs_gone[0], "code", None) == "SKIP:SUPERSEDED"
+    msg_gone = recs_gone[0].getMessage()
+    assert f"version={v2.version_id}" in msg_gone and "pos=0/2" in msg_gone
+    assert f"prior={v3.version_id}" in msg_gone and "prior_pos=missing" in msg_gone
+
+    # has_version 권한 오류는 OPS:STORE_ACCESS 로 변환된다.
+    store.has_version = real_has_version
+    _inject_has_version_error(backend, store, "access")
+    with pytest.raises(JobError) as access_err:
+        asyncio.run(worker._read(conn_gone, job_for(v2, body2, "trace-head-access")))
+    assert access_err.value.code == "OPS:STORE_ACCESS"
 
 
 # --- ArchiveStore 공통 계약(포트 가짜 · S3 어댑터) ------------------------------------------------------------
@@ -467,6 +639,35 @@ def test_s3_original_put_without_version_id_raises_runtime_error():
         stub.add_response("put_object", {}, None)
         with pytest.raises(RuntimeError, match="판 ID"):
             store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), data, _sha(data))
+
+
+def test_s3_original_has_version_uses_pinned_head_object_and_maps_404_and_errors():
+    client = _stub_client()
+    store = S3OriginalStore(client, "raw")
+    with Stubber(client) as stub:
+        stub.add_response(
+            "head_object",
+            {"VersionId": "ver-1"},
+            {"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-1"},
+        )
+        assert store.has_version("IT-FIN-010", "ver-1") is True
+        stub.add_client_error(
+            "head_object",
+            service_error_code="NotFound",
+            http_status_code=404,
+            expected_params={"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-missing"},
+        )
+        assert store.has_version("IT-FIN-010", "ver-missing") is False
+        stub.add_client_error(
+            "head_object",
+            service_error_code="AccessDenied",
+            http_status_code=403,
+            expected_params={"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-denied"},
+        )
+        with pytest.raises(StorageAccessError) as denied:
+            store.has_version("IT-FIN-010", "ver-denied")
+        assert denied.value.kind == "access" and denied.value.cause_name in ("ClientError", "AccessDenied")
+        stub.assert_no_pending_responses()
 
 
 @pytest.mark.parametrize("code, status, retries, exc_type, definitive", [

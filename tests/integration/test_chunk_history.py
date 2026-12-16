@@ -56,7 +56,8 @@ def test_promote_retags_for_grade_a_promotion_without_s3_or_embedding(tokenizer,
                 )
                 j = await upload(pool, s3, raw, text)
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
 
             rows = await versions(owner)
             v10, v11 = rows["v1.0"]["version_id"], rows["v1.1"]["version_id"]
@@ -278,7 +279,8 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
                 j = await upload(pool, s3, raw, doc(DOC, title="출장비 정산", start=f"{2020 + idx}-01-01",
                                                     body=f"## 제1조\n보관 경합 시험 {idx}.\n"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
             rows = await versions(owner)
             low = rows["v1.0"]["version_id"]
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", low)
@@ -677,7 +679,8 @@ def test_restore_pg_path_rejects_missing_header_like_s3_path(tokenizer):
             for idx, start in enumerate(("2024-01-01", "2025-01-01")):
                 j = await upload(pool, s3, raw, doc(DOC, title="머리말 검증", start=start, body=f"## 제1조\n본문 {idx}\n"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
             rows = await versions(owner)
             v10 = rows["v1.0"]["version_id"]
             await owner.execute("UPDATE document_version SET raw_markdown='머리말 없는 옛 본문' WHERE version_id=$1", v10)

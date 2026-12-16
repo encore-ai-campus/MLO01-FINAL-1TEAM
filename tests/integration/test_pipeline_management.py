@@ -162,7 +162,7 @@ async def archived_fixture(owner, pool, s3, raw, bucket, tok):
         j = await upload(pool, s3, raw, text)
         await one(task, pool)
         saved = await outcome(owner, UUID(j.job_id))
-        assert saved["outcome"] == "done", saved
+        assert (saved["outcome"], saved["result_code"]) == ("done", None), saved
         originals[saved["version_id"]] = await current_chunks(owner, saved["version_id"])
     rows = await versions(owner)
     assert [rows[v]["chunk_archive_uri"] is not None for v in rows] == [False] * 7
@@ -414,7 +414,8 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             j8 = await upload(pool, s3, raw, doc(DOC, title="출장비 정산 기준", start="2027-01-01",
                                                  body="## 제1조 (기준)\n출장비 정산 자료 7는 영수증과 함께 제출합니다.\n"))
             await one(task, pool)
-            assert (await outcome(owner, UUID(j8.job_id)))["outcome"] == "done"
+            r8 = await outcome(owner, UUID(j8.job_id))
+            assert (r8["outcome"], r8["result_code"]) == ("done", None)
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
 
             release, wrote = Event(), Event()
@@ -459,7 +460,8 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
             if existing:
                 j = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                init = await outcome(owner, UUID(j.job_id))
+                assert (init["outcome"], init["result_code"]) == ("done", None)
                 await owner.execute("UPDATE document SET classification_method='auto_dict_rule' WHERE doc_id=$1", DOC)
             before = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
             visible_chunks = await current_chunks(owner, before["current_version_id"]) if before else []
@@ -477,7 +479,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
                 j = await upload(pool, s3, raw, f"## 제1조\n검수 중인 합성 지침 {sequence}. 연락처 010-0123-4567.\n")
                 await one(task, pool)
                 r = await outcome(owner, UUID(j.job_id))
-                assert r["outcome"] == "done" and (await PgIntake(pool).get(j.job_id)).status == "pending_review"
+                assert (r["outcome"], r["result_code"]) == ("done", None) and (await PgIntake(pool).get(j.job_id)).status == "pending_review"
                 pending.append(r["version_id"])
             current = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
             if existing:
@@ -504,7 +506,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
                                                     body="## 제1조\n수동 검토 종결"))
             await one(task, pool)
             published = await outcome(owner, UUID(manual.job_id))
-            assert published["outcome"] == "done"
+            assert (published["outcome"], published["result_code"]) == ("done", None)
             after = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
             assert (after["is_admin_review_needed"], after["review_reason"], after["current_version_id"]) == (
                 False, None, published["version_id"])
@@ -530,7 +532,8 @@ def test_archive_readback_leaves_lock_free_and_rechecks_offboarding(tokenizer, m
             j8 = await upload(pool, s3, raw, doc(DOC, title="출장비 정산 기준", start="2027-01-01",
                                                  body="## 제1조 (기준)\n출장비 정산 자료 7는 영수증과 함께 제출합니다.\n"))
             await one(task, pool)
-            assert (await outcome(owner, UUID(j8.job_id)))["outcome"] == "done"
+            r8 = await outcome(owner, UUID(j8.job_id))
+            assert (r8["outcome"], r8["result_code"]) == ("done", None)
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
 
             await_read, release = Event(), Event()
@@ -709,8 +712,10 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             owner = db.owner
             await prepare(owner)
             task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
-            await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
+            first_job = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
             await one(task, pool)
+            first_row = await outcome(owner, UUID(first_job.job_id))
+            assert (first_row["outcome"], first_row["result_code"]) == ("done", None)
             legacy = quarterly != "none"
             await owner.execute("""
                 UPDATE document SET classification_method='auto_dict_rule', is_admin_review_needed=$2,
@@ -740,7 +745,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
                 j = await upload(pool, s3, raw, "## 제1조\n검수 대기 " + next_reason)
                 await one(task, pool)
                 row = await outcome(owner, UUID(j.job_id))
-                assert row["outcome"] == "done"
+                assert (row["outcome"], row["result_code"]) == ("done", None)
                 seen.append(row["version_id"])
                 assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
                     True, next_reason, current)
@@ -770,7 +775,8 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             task._finish = reject_commit
             broken = await upload(pool, s3, raw, doc(DOC, start="2022-01-01", body="## 제1조\n실패할 게시"))
             await one(task, pool)
-            assert (await outcome(owner, UUID(broken.job_id)))["outcome"] == "failed"
+            broken_row = await outcome(owner, UUID(broken.job_id))
+            assert (broken_row["outcome"], broken_row["result_code"]) == ("failed", "OPS:PG_PERMISSION")
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
                 True, "low_confidence", current)
             assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id=$1", seen[-1]) == "pending_review"
@@ -779,7 +785,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             normal = await upload(pool, s3, raw, doc(DOC, start="2022-01-01", body="## 제1조\n정상 새 게시"))
             await one(task, pool)
             published = await outcome(owner, UUID(normal.job_id))
-            assert published["outcome"] == "done"
+            assert (published["outcome"], published["result_code"]) == ("done", None)
             open_quarterly = quarterly in ("legacy", "separate")
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
                 open_quarterly, "quarterly_overdue" if open_quarterly else None, published["version_id"])
@@ -801,7 +807,8 @@ def test_failed_archive_candidate_does_not_block_the_next_version(tokenizer):
             for i in range(8):
                 j = await upload(pool, s3, raw, doc(DOC, start=f"{2020 + i}-01-01", body=f"## 제1조\n보관 시험 {i}"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
             rows = await versions(owner)
             broken, healthy = rows["v1.1"]["version_id"], rows["v1.0"]["version_id"]
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = ANY($1)",
@@ -857,14 +864,16 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
             taking = asyncio.create_task(one(first, pool))
             try:
                 assert await asyncio.to_thread(entered.wait, 3)
-                assert (await outcome(owner, UUID(j_arch.job_id)))["outcome"] == "done"
+                arch_row = await outcome(owner, UUID(j_arch.job_id))
+                assert (arch_row["outcome"], arch_row["result_code"]) == ("done", None)
                 async with pool.acquire() as conn:
                     for namespace, key in ((JOB_LOCK, j_arch.job_id), (4, DOC)):
                         assert await try_advisory_lock(conn, namespace, key)
                         await unlock_advisory(conn, namespace, key)
                 async with asyncio.timeout(3):
                     await one(second, pool)
-                assert (await outcome(owner, UUID(j_next.job_id)))["outcome"] == "done" and not taking.done()
+                next_row = await outcome(owner, UUID(j_next.job_id))
+                assert (next_row["outcome"], next_row["result_code"]) == ("done", None) and not taking.done()
             finally:
                 release.set()
                 await taking
@@ -953,7 +962,8 @@ def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(token
             # Rollback v1.1 (standard_template, tier 2, 2025-Q4) -> v1.0 (official_policy, tier 1, 2024-Q1)
             rb = await enqueue(owner, app, v1, "rollback")
             await one(task, pool)
-            assert (await outcome(owner, rb))["outcome"] == "done"
+            rb_row = await outcome(owner, rb)
+            assert (rb_row["outcome"], rb_row["result_code"]) == ("done", None)
             d = await owner.fetchrow(
                 "SELECT title, doc_type, source_tier, sync_quarter, knowledge_pack,"
                 " allowed_depts, dept_owner, security_level, is_discoverable"
@@ -970,7 +980,8 @@ def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(token
             await owner.execute("UPDATE document SET current_version_id=NULL WHERE doc_id=$1", DOC)
             re = await enqueue(owner, app, v2, "reactivate", end=date(2035, 1, 1))
             await one(task, pool)
-            assert (await outcome(owner, re))["outcome"] == "done"
+            re_row = await outcome(owner, re)
+            assert (re_row["outcome"], re_row["result_code"]) == ("done", None)
             d2 = await owner.fetchrow(
                 "SELECT title, doc_type, source_tier, sync_quarter, knowledge_pack,"
                 " allowed_depts, dept_owner, security_level, is_discoverable"
