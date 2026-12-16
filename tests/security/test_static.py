@@ -40,9 +40,12 @@ EXEMPT = {
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
-def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, lineage, exempted, violations = 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
-    for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
+ADMIN_DOCS_MODULE = "documents/admin.py"
+
+
+def _scan_sql_acl_slots(entries):
+    checked, admin_checked, lineage, exempted, violations = 0, 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
+    for name, tree in entries:  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
         fparts = {id(p) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for p in n.values}  # f-string 조각은 f-string 으로 한 번만 셈
@@ -59,6 +62,12 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                         violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
                 if not READS_DOCS.search(node.value):
                     continue
+                if name == ADMIN_DOCS_MODULE:
+                    if "{scope}" in node.value:
+                        admin_checked += 1
+                    else:
+                        violations.append(f"{name}:{node.lineno} 관리 소관 조각 자리({{scope}})가 없음")
+                    continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
                     if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
@@ -71,6 +80,11 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                     checked += 1
                 else:
                     violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    return checked, admin_checked, lineage, exempted, violations
+
+
+def test_sql_reading_chunks_or_documents_has_acl_slot():
+    checked, admin_checked, lineage, exempted, violations = _scan_sql_acl_slots(trees())
     if not lineage:  # 자리 이름이 바뀌면 위 `{lineage}` 검사가 아무것도 보지 않고 통과하므로 적어도 한 곳
         violations.append("{lineage} 를 쓰는 SQL 이 없음 — LINEAGE_SQL 조각을 쓰는 질의의 열람 · 현행 판 자리를 검사하지 못함")
     # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
@@ -78,7 +92,27 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                    for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
     assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
+    if (DOCUMENTS / "admin.py").is_file():
+        assert admin_checked >= 1
     assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+
+
+def test_admin_sql_scope_rule_is_restricted_to_admin_module():
+    """문서 관리 SQL(`documents/admin.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
+    _, admin_ok, _, _, v_ok = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+    assert admin_ok == 1 and v_ok == []
+
+    _, _, _, _, v_missing = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
+    assert len(v_missing) == 1 and "{scope}" in v_missing[0]
+
+    _, _, _, _, v_where_in_admin = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
+    assert len(v_where_in_admin) == 1 and "{scope}" in v_where_in_admin[0]
+
+    _, _, _, _, v_fstring = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
+    assert len(v_fstring) == 1 and "f-string" in v_fstring[0]
+
+    _, _, _, _, v_other = _scan_sql_acl_slots([("documents/service.py", ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+    assert len(v_other) == 1 and "{where}" in v_other[0]
 
 
 def imported(tree) -> list[tuple[int, str]]:

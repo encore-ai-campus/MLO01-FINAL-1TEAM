@@ -13,8 +13,16 @@ from rag_pipeline.ingestion import Job, JobView
 from rag_pipeline.main import create_app as create_pipeline_app
 
 UPLOADS = "/admin/v1/ingestion/uploads"
+ADMIN_DOCS = "/admin/v1/documents"
 # 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
+ADMIN_COMMON = {
+    401: ["UNAUTHENTICATED"],
+    403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+    422: ["VALIDATION_FAILED"],
+    500: ["INTERNAL_ERROR"],
+    503: ["SERVICE_UNAVAILABLE"],
+}
 CODES = {
     ("POST", "/api/v1/search/documents"): {200: [], 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/search/archive"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
@@ -30,6 +38,28 @@ CODES = {
     ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/reject"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/abandon"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/unpublish"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/extend"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/expire"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/verify"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], **ADMIN_COMMON},
+    ("PATCH", ADMIN_DOCS + "/{doc_id}/acl"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
+    ("POST", ADMIN_DOCS + "/{doc_id}/acl/rollback"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("PUT", ADMIN_DOCS + "/{doc_id}/discoverable"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -98,6 +128,20 @@ def test_pack_list_schema_matches_the_read_only_contract():
     schema = responses["200"]["content"]["application/json"]["schema"]
     assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
     assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
+
+
+def test_documents_admin_routes_declare_private_no_store_and_warnings():
+    admin_routes = [route for route in CODES if route[1].startswith(ADMIN_DOCS)]
+    assert len(admin_routes) == 12
+    for method, path in admin_routes:
+        responses = API["paths"][path][method.lower()]["responses"]
+        assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schemas = API["components"]["schemas"]
+    for model in ("AdminDocumentResponse", "AdminDocumentAclResponse"):
+        warnings = schemas[model]["properties"]["warnings"]
+        assert (warnings["type"], warnings["items"]["type"]) == ("array", "string")
+    assert "audit_log_id" in schemas["AdminDocumentAclResponse"]["properties"]
+    assert schemas["AdminDocumentDetailResponse"]["properties"]["restore_job"]
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------

@@ -1,0 +1,227 @@
+"""문서 관리 API 요청 · 응답 모델(documents_admin.md §2~§8, 계획 §4 PR 5)."""
+import re
+import unicodedata
+from datetime import date, datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
+
+from rag_api.contracts.common import DocTypeOut, PgText
+from rag_shared.errors import ErrorDetail
+
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _normalize_reason(value):
+    if value is None or not isinstance(value, str):
+        return value
+    return unicodedata.normalize("NFC", value.strip())
+
+
+def _parse_strict_date(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
+        raise ValueError("YYYY-MM-DD 형식의 날짜여야 합니다.")
+    return date.fromisoformat(value)
+
+
+NormalizedReason = BeforeValidator(_normalize_reason)
+RequiredReason = Annotated[PgText, Field(min_length=1, max_length=200), NormalizedReason]
+OptionalReason = Annotated[PgText, Field(min_length=1, max_length=200), NormalizedReason] | None
+StrictDate = Annotated[date, BeforeValidator(_parse_strict_date)]
+DeptCode = Annotated[PgText, Field(min_length=1, max_length=32)]
+
+DocumentListView = Literal["review", "draft", "expiring", "unverified", "all"]
+DocumentState = Literal["published", "review_new", "draft", "abandoned", "unpublished"]
+SecurityLevel = Literal["A", "B", "C", "D"]
+VersionStatus = Literal["active", "pending_review", "archived", "rejected"]
+PendingReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept"]})]
+ReviewReasonOut = Annotated[str, Field(json_schema_extra={"enum": ["low_confidence", "sensitive_dept", "quarterly_overdue"]})]
+
+
+# --- 요청 -----------------------------------------------------------------------------------------------------
+
+
+class DocumentListQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: DocumentListView = "all"
+    dept_owner: DeptCode | None = None
+    q: Annotated[PgText, Field(max_length=100)] | None = None
+
+
+class RejectVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: RequiredReason
+
+
+class OptionalReasonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: OptionalReason = None
+
+
+class UnpublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: RequiredReason
+
+
+class ExtendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    effective_to: StrictDate | None
+    reason: OptionalReason = None
+
+
+class AclUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    security_level: SecurityLevel | None = None
+    allowed_depts: list[DeptCode] | None = None
+    dept_owner: DeptCode | None = None
+    reason: OptionalReason = None
+
+
+class AclRollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    log_id: UUID
+    reason: OptionalReason = None
+
+
+class DiscoverableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_discoverable: StrictBool
+
+
+# --- 응답 -----------------------------------------------------------------------------------------------------
+
+
+class CurrentVersionSummary(BaseModel):
+    version_id: UUID
+    doc_version: str
+    effective_from: date
+    effective_to: date | None
+
+
+class PendingVersionSummary(BaseModel):
+    version_id: UUID
+    doc_version: str
+    review_reason: PendingReviewReasonOut | None
+    recommended_dept_owner: str
+    effective_from: date
+    uploaded_at: datetime
+
+
+class DocumentFlags(BaseModel):
+    expiring: bool
+    unverified: bool
+
+
+class AdminDocument(BaseModel):
+    doc_id: str
+    title: str
+    doc_type: DocTypeOut
+    dept_owner: str
+    security_level: SecurityLevel
+    allowed_depts: list[str]
+    is_discoverable: bool
+    state: DocumentState
+    current: CurrentVersionSummary | None
+    pending: PendingVersionSummary | None
+    review_reason: ReviewReasonOut | None
+    last_verified_at: datetime | None
+    verify_due_on: date | None
+    flags: DocumentFlags
+    abandoned_at: datetime | None
+    updated_at: datetime
+
+
+class LastRejection(BaseModel):
+    reason: str | None
+    rejected_at: datetime
+
+
+class AdminDraftDocument(AdminDocument):
+    last_rejection: LastRejection | None
+
+
+class AdminDocumentListResponse(BaseModel):
+    documents: list[AdminDraftDocument | AdminDocument]
+    trace_id: str
+
+
+class VersionRejection(BaseModel):
+    reason: str | None
+    rejected_by: str | None
+    rejected_at: datetime
+
+
+class SupersededRejection(BaseModel):
+    reason: None = None
+    superseded: Literal[True] = True
+
+
+class AdminVersionItem(BaseModel):
+    version_id: UUID
+    doc_version: str
+    version_status: VersionStatus
+    effective_from: date
+    effective_to: date | None
+    created_at: datetime
+    has_chunks: bool
+    pii_purged: bool
+    rejection: VersionRejection | SupersededRejection | None = None
+
+
+class RestoreJobSummary(BaseModel):
+    job_id: UUID
+    state: Literal["queued", "processing"]
+
+
+class AdminDocumentDetailResponse(AdminDocument):
+    versions: list[AdminVersionItem]
+    restore_job: RestoreJobSummary | None
+    trace_id: str
+
+
+class DiffVersionRef(BaseModel):
+    version_id: UUID
+    doc_version: str
+
+
+class DiffFrontmatter(BaseModel):
+    dept_owner: str
+    allowed_depts: list[str]
+    security_level: SecurityLevel
+    effective_from: date | None
+    review_reason: str | None
+
+
+class DiffHunk(BaseModel):
+    op: Literal["equal", "delete", "insert"]
+    text: str
+
+
+class VersionDiffResponse(BaseModel):
+    doc_id: str
+    base: DiffVersionRef | None
+    target: DiffVersionRef
+    frontmatter: DiffFrontmatter
+    hunks: list[DiffHunk]
+    trace_id: str
+
+
+class AdminDocumentResponse(AdminDocument):
+    warnings: list[str] = Field(default_factory=list)
+    trace_id: str
+
+
+class AdminDocumentAclResponse(AdminDocumentResponse):
+    audit_log_id: UUID | None = None
+
+
+class ReasonValidationDetail(ErrorDetail):
+    """사유 치명 개인정보 400 VALIDATION_FAILED 의 `error`(documents_admin.md §8·§9)."""
+    issues: list[str] = Field(default_factory=list)
+
+
+class ReasonValidationError(BaseModel):
+    error: ReasonValidationDetail

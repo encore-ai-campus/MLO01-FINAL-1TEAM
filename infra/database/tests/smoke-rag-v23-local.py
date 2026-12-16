@@ -69,7 +69,8 @@ GRANT SELECT ON document,document_version,chunk,ontology_concept,knowledge_asser
     document_intake,pipeline_job,pipeline_job_result TO rag_pipeline;
 GRANT INSERT ON document,document_version,chunk,knowledge_assertion,document_intake,
     pipeline_job,pipeline_job_result TO rag_pipeline;
-GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address) ON auth_audit_log TO rag_app,rag_pipeline;
+GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address),
+    SELECT (log_id) ON auth_audit_log TO rag_app,rag_pipeline;
 GRANT UPDATE,DELETE ON pipeline_job TO rag_pipeline;
 GRANT UPDATE (current_version_id,title,doc_type,source_tier,knowledge_pack,classification_method,sync_quarter,
     is_abandoned,abandoned_at) ON document TO rag_pipeline;

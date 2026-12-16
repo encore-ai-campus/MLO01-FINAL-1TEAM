@@ -58,6 +58,7 @@ class Config:
     verify_interval_months: int = 6
     verify_long_interval_months: int = 12
     verify_long_interval_chapters: str = "ch01"  # 쉼표로 여럿
+    expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
@@ -93,6 +94,8 @@ class Config:
         for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
             if getattr(self, name) < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
+        if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
+            raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
         if self.llm_url:

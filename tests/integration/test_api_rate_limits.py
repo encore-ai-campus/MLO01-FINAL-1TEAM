@@ -90,7 +90,8 @@ async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_in
                 GRANT SELECT ON document,document_version TO rag_pipeline;
                 GRANT SELECT,INSERT ON document_intake,pipeline_job_result TO rag_pipeline;
                 GRANT SELECT,INSERT,UPDATE,DELETE ON pipeline_job TO rag_pipeline;
-                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address) ON auth_audit_log TO rag_pipeline;
+                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address),
+                      SELECT (log_id) ON auth_audit_log TO rag_pipeline;
             """)
             await owner.executemany(
                 "INSERT INTO user_account (user_id,login_id,name,requested_dept_code,dept_code,role,status,approved_at)"
