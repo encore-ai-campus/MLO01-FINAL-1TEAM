@@ -13,6 +13,7 @@ from rag_pipeline.storage import (
     StorageError,
     StorageNotFoundError,
     VersionRef,
+    store_error_code,
 )
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
@@ -201,8 +202,7 @@ async def run_restore(worker, conn, job) -> None:
     except StorageNotFoundError:
         raise _job_error("DATA:ARCHIVE_MISSING") from None
     except (StorageError, TimeoutError) as exc:
-        from rag_pipeline.worker import _store_code
-        raise _job_error(_store_code(exc)) from None
+        raise _job_error(store_error_code(exc)) from None
     except (StorageContentError, StorageAddressError, ValueError, KeyError, TypeError, RecursionError):
         raise _job_error("DATA:ARCHIVE_INVALID") from None
     if any(count_embed_tokens(worker.tok, chunk.embed_text) > worker.embed_max_tokens for chunk in chunks):

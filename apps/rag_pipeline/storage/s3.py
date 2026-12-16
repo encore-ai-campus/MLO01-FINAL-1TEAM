@@ -160,12 +160,22 @@ class S3OriginalStore:
             raise err from None
         return head.get("VersionId") == version_id
 
+    def _iter_key_versions(self, key: str, *, deadline: float | None = None):
+        pages = self._client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key)
+        for page in pages:
+            for item in page.get("Versions", ()):
+                if deadline is not None and monotonic() >= deadline:
+                    raise TimeoutError("Reservation comparison timed out")
+                if item["Key"] == key:
+                    yield item
+            if deadline is not None and monotonic() >= deadline:
+                raise TimeoutError("Reservation comparison timed out")
+
     def versions(self, doc_id: str) -> list[str]:
         """그 문서 키의 판 ID 를 새것부터 끝 쪽까지 돌려준다(같은 초는 S3 목록 순서 유지)."""
         key = original_key(doc_id)
         try:
-            pages = self._client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key)
-            items = [v for page in pages for v in page.get("Versions", []) if v["Key"] == key]
+            items = list(self._iter_key_versions(key))
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         return [v["VersionId"] for v in sorted(items, key=lambda v: v["LastModified"], reverse=True)]
@@ -183,40 +193,32 @@ class S3OriginalStore:
         ambiguous = False
         size, sha256 = reservation.size, reservation.sha256
         try:
-            pages = self._client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key)
-            for page in pages:
-                for item in page.get("Versions", ()):
-                    if deadline is not None and monotonic() >= deadline:
-                        raise TimeoutError("Reservation comparison timed out")
-                    if item["Key"] != key:
-                        continue
-                    version = item["VersionId"]
-                    if not version or version == "null":
-                        raise StorageContentError("Unverifiable object version", cause_name="ValueError")
-                    request = {"Bucket": self.bucket, "Key": key, "VersionId": version}
-                    head = self._client.head_object(**request)
-                    if head.get("VersionId") != version:
-                        raise StorageContentError("S3 returned a different version", cause_name="ValueError")
-                    metadata = head.get("Metadata", {})
-                    if metadata.get("intake_id") != reservation.intake_id:
-                        continue
-                    if metadata.get("uploaded_by") != reservation.uploaded_by or size is None or head["ContentLength"] != size:
+            for item in self._iter_key_versions(key, deadline=deadline):
+                version = item["VersionId"]
+                if not version or version == "null":
+                    raise StorageContentError("Unverifiable object version", cause_name="ValueError")
+                request = {"Bucket": self.bucket, "Key": key, "VersionId": version}
+                head = self._client.head_object(**request)
+                if head.get("VersionId") != version:
+                    raise StorageContentError("S3 returned a different version", cause_name="ValueError")
+                metadata = head.get("Metadata", {})
+                if metadata.get("intake_id") != reservation.intake_id:
+                    continue
+                if metadata.get("uploaded_by") != reservation.uploaded_by or size is None or head["ContentLength"] != size:
+                    ambiguous = True
+                    continue
+                obj = self._client.get_object(**request)
+                with obj["Body"] as body:
+                    if (
+                        obj.get("VersionId") != version
+                        or obj.get("Metadata") != metadata
+                        or obj["ContentLength"] != size
+                        or not _file_matches(body, size, sha256, deadline)
+                    ):
                         ambiguous = True
                         continue
-                    obj = self._client.get_object(**request)
-                    with obj["Body"] as body:
-                        if (
-                            obj.get("VersionId") != version
-                            or obj.get("Metadata") != metadata
-                            or obj["ContentLength"] != size
-                            or not _file_matches(body, size, sha256, deadline)
-                        ):
-                            ambiguous = True
-                            continue
-                    if newest is None:
-                        newest = version
-                if deadline is not None and monotonic() >= deadline:
-                    raise TimeoutError("Reservation comparison timed out")
+                if newest is None:
+                    newest = version
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         if ambiguous:

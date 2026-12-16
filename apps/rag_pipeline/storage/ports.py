@@ -91,6 +91,19 @@ def storage_error_name(exc: BaseException) -> str:
     return cause_name if isinstance(cause_name, str) and cause_name else type(exc).__name__
 
 
+STORE_ERROR_CODES = {
+    "missing": "DATA:SOURCE_MISSING",
+    "access": "OPS:STORE_ACCESS",
+    "request": "OPS:STORE_REQUEST",
+    "transient": "TEMP:STORE_READ",
+}
+
+
+def store_error_code(exc: StorageError | TimeoutError) -> str:
+    """저장소 오류 네 갈래와 시간 초과를 파이프라인 작업 결과 코드로 바꾼다."""
+    return STORE_ERROR_CODES["transient" if isinstance(exc, TimeoutError) else exc.kind]
+
+
 class OriginalStore(Protocol):
     """공간 1(원본 문서) 저장소 포트."""
 

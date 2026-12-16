@@ -235,7 +235,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     body="# 본문\n머리말 오류\n", start=today, chunk_table="chunk_history",
                 )
 
-                # 보관 버킷 없는 워커(archive_bucket=None)로 승인 전량 처리 검증
+                # 보관 저장소 없는 워커(archive_store=None)로 승인 전량 처리 검증
                 worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_store=None)
                 app = _make_app(app_pool)
 
@@ -296,7 +296,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     assert (st_p["state"], st_p["kind"], st_p["finished_at"]) == ("processing", "approve", None)
                     await owner.execute("UPDATE pipeline_job SET job_status = 'pending' WHERE job_id = $1", uuid.UUID(j_new["job_id"]))
 
-                    # 워커 실행 (archive_bucket=None) → done
+                    # 워커 실행 (archive_store=None) → done
                     await one(worker, pipe_pool)
                     st_done = await client.get(j_new["status_url"], headers=_as("fin"))
                     assert st_done.status_code == 200

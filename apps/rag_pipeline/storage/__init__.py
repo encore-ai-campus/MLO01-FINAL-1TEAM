@@ -8,6 +8,7 @@ from rag_pipeline.storage.address import (
     same_archive_uri,
 )
 from rag_pipeline.storage.ports import (
+    STORE_ERROR_CODES,
     ArchiveStore,
     OriginalStore,
     StorageAccessError,
@@ -22,6 +23,7 @@ from rag_pipeline.storage.ports import (
     VersionRef,
     check_store,
     storage_error_name,
+    store_error_code,
 )
 from rag_pipeline.storage.s3 import (
     S3ArchiveStore,
@@ -35,6 +37,7 @@ __all__ = [
     "OriginalStore",
     "S3ArchiveStore",
     "S3OriginalStore",
+    "STORE_ERROR_CODES",
     "StorageAccessError",
     "StorageAddressError",
     "StorageContentError",
@@ -55,4 +58,5 @@ __all__ = [
     "parse_s3_uri",
     "same_archive_uri",
     "storage_error_name",
+    "store_error_code",
 ]

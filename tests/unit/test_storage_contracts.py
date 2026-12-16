@@ -28,6 +28,7 @@ from rag_pipeline.storage import (
     original_uri,
     parse_s3_uri,
     same_archive_uri,
+    store_error_code,
 )
 
 BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
@@ -727,8 +728,6 @@ def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
     FlexibleChecksumError(error_msg="mismatch"),
 ])
 def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
-    from rag_pipeline.worker import _store_code
-
     class BrokenClient:
         def get_object(self, **_kwargs):
             return {"Body": _BrokenBody(err)}
@@ -736,8 +735,8 @@ def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
     store = S3OriginalStore(BrokenClient(), "raw")
     with pytest.raises(StorageTransientError) as caught:
         store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
-    assert _store_code(caught.value) == "TEMP:STORE_READ"
-    assert _store_code(TimeoutError("t")) == "TEMP:STORE_READ"
+    assert store_error_code(caught.value) == "TEMP:STORE_READ"
+    assert store_error_code(TimeoutError("t")) == "TEMP:STORE_READ"
 
 
 def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog):

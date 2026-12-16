@@ -49,6 +49,7 @@ from rag_pipeline.storage import (
     build_archive_store,
     build_original_store,
     check_store,
+    store_error_code as _store_code,
 )
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
@@ -167,18 +168,6 @@ async def _finished_versions(conn, lineage: str) -> list[str]:
         lineage,
     )
     return [r["object_version_id"] for r in rows]
-
-
-_STORE_ERROR_CODES = {
-    "missing": "DATA:SOURCE_MISSING",
-    "access": "OPS:STORE_ACCESS",
-    "request": "OPS:STORE_REQUEST",
-    "transient": "TEMP:STORE_READ",
-}
-
-
-def _store_code(e: StorageError | TimeoutError) -> str:
-    return _STORE_ERROR_CODES["transient" if isinstance(e, TimeoutError) else e.kind]
 
 
 def _embed_code(e: Exception) -> str:
