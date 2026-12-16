@@ -210,6 +210,10 @@ def _is_pipeline_storage_module(name: str) -> bool:
     return name == "rag_pipeline.storage" or name.startswith("rag_pipeline.storage.")
 
 
+def _is_pipeline_storage_s3_module(name: str) -> bool:
+    return name == "rag_pipeline.storage.s3" or name.startswith("rag_pipeline.storage.s3.")
+
+
 def _dynamic_imports(tree) -> list[tuple[int, str]]:
     """문자열 기반 동적 import(`importlib.import_module` · `__import__`)의 첫 문자열 인자를 추출한다."""
     out: list[tuple[int, str]] = []
@@ -267,6 +271,19 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
     ):
         assert any(_is_pipeline_storage_module(m) for _, m in _storage_imports(ast.parse(src))), src
     for src in (
+        "import rag_pipeline.storage.s3",
+        "from rag_pipeline.storage import s3",
+        "from rag_pipeline.storage.s3 import ClientError",
+        'importlib.import_module("rag_pipeline.storage.s3")',
+        'importlib.import_module(".s3", package="rag_pipeline.storage")',
+        '__import__("rag_pipeline.storage.s3")',
+    ):
+        assert any(_is_pipeline_storage_s3_module(m) for _, m in _storage_imports(ast.parse(src))), src
+    assert not any(
+        _is_pipeline_storage_s3_module(m)
+        for _, m in _storage_imports(ast.parse("from rag_pipeline.storage import build_original_store"))
+    )
+    for src in (
         "from rag_pipeline.config import Config",
         "from rag_shared.errors import ApiError",
         'importlib.import_module("json")',
@@ -293,3 +310,11 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
         if _is_s3_sdk_module(m)
     }
     assert s3_importers == {"rag_pipeline/storage/s3.py"}
+    direct_s3_adapter = [
+        f"{name}:{lineno} {m}"
+        for name, tree in pipeline_files
+        if not name.startswith("rag_pipeline/storage/")
+        for lineno, m in _storage_imports(tree)
+        if _is_pipeline_storage_s3_module(m)
+    ]
+    assert direct_s3_adapter == []
