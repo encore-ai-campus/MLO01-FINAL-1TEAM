@@ -1,0 +1,194 @@
+name: Discord deployment notifications
+
+on:
+  workflow_run:
+    workflows:
+      - Approve DB01 migration execution
+      - Sign reviewed DB01 result receipt
+      - Publish DB01 migration manifest
+      - Database CD
+      - MON01 모니터링 배포
+    branches: [main, dev]
+    types: [requested, in_progress, completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+
+jobs:
+  scan:
+    if: >-
+      github.event_name == 'schedule' &&
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ids: ${{ steps.find.outputs.ids }}
+      results: ${{ steps.find.outputs.results }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/discord_deployment.py scan
+
+  notify:
+    needs: scan
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      github.ref == 'refs/heads/main' && !cancelled() &&
+      ((github.event_name == 'schedule' && needs.scan.result == 'success' && needs.scan.outputs.ids != '[]') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1) &&
+        (github.event.workflow_run.name == 'Approve DB01 migration execution' ||
+         github.event.workflow_run.name == 'Sign reviewed DB01 result receipt')))
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(needs.scan.outputs.ids || format('[{0}]', github.event.workflow_run.id || 0)) }}
+    name: observe-${{ matrix.source }}
+    # All observers share the review key, never a deployment concurrency group.
+    concurrency:
+      group: discord-observe-${{ matrix.source }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      SOURCE_ID: ${{ matrix.source }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Watch for a pending approval
+        if: "!cancelled() && (github.event.action != 'completed')"
+        id: requested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/discord_deployment.py inspect requested
+      - name: Reserve requested delivery
+        id: reserve_requested
+        if: "!cancelled() && steps.requested.outputs.claim != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.requested.outputs.claim }}
+          path: ${{ runner.temp }}/discord-claim.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Deliver requested once
+        id: send_requested
+        if: "!cancelled() && steps.requested.outputs.claim != '' && steps.reserve_requested.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -I .github/scripts/discord_deployment.py send requested
+      - name: Persist requested delivery state
+        if: "!cancelled() && steps.send_requested.outputs.receipt != '' && steps.reserve_requested.outputs.artifact-id != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discord-receipt-${{ steps.reserve_requested.outputs.artifact-id }}-${{ steps.send_requested.outputs.receipt }}
+          path: ${{ runner.temp }}/discord-receipt.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Observe approval or rejection and reconcile on completion
+        if: "!cancelled()"
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/discord_deployment.py inspect decision
+      - name: Reserve decision delivery
+        id: reserve_decision
+        if: "!cancelled() && steps.decision.outputs.claim != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.decision.outputs.claim }}
+          path: ${{ runner.temp }}/discord-claim.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Deliver decision once
+        id: send_decision
+        if: "!cancelled() && steps.decision.outputs.claim != '' && steps.reserve_decision.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -I .github/scripts/discord_deployment.py send decision
+      - name: Persist decision delivery state
+        if: "!cancelled() && steps.send_decision.outputs.receipt != '' && steps.reserve_decision.outputs.artifact-id != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discord-receipt-${{ steps.reserve_decision.outputs.artifact-id }}-${{ steps.send_decision.outputs.receipt }}
+          path: ${{ runner.temp }}/discord-receipt.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  result:
+    needs: scan
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      !cancelled() &&
+      ((github.event_name == 'schedule' && needs.scan.result == 'success' && needs.scan.outputs.results != '[]') ||
+       (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(needs.scan.outputs.results || '[{}]') }}
+    env:
+      SOURCE_ID: ${{ matrix.source.id || github.event.workflow_run.id }}
+      SOURCE_ATTEMPT: ${{ matrix.source.attempt || github.event.workflow_run.run_attempt }}
+    concurrency:
+      group: discord-outcome-${{ matrix.source.id || github.event.workflow_run.id }}-${{ matrix.source.attempt || github.event.workflow_run.run_attempt }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check the deployment result independently
+        if: "!cancelled()"
+        id: completed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/discord_deployment.py inspect completed
+      - name: Reserve completed delivery
+        id: reserve_completed
+        if: "!cancelled() && steps.completed.outputs.claim != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.completed.outputs.claim }}
+          path: ${{ runner.temp }}/discord-claim.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Deliver completed once
+        id: send_completed
+        if: "!cancelled() && steps.completed.outputs.claim != '' && steps.reserve_completed.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -I .github/scripts/discord_deployment.py send completed
+      - name: Persist completed delivery state
+        if: "!cancelled() && steps.send_completed.outputs.receipt != '' && steps.reserve_completed.outputs.artifact-id != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discord-receipt-${{ steps.reserve_completed.outputs.artifact-id }}-${{ steps.send_completed.outputs.receipt }}
+          path: ${{ runner.temp }}/discord-receipt.txt
+          if-no-files-found: error
+          retention-days: 30
