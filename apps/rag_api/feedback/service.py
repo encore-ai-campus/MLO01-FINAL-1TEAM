@@ -9,13 +9,22 @@ from rag_shared.errors import ApiError
 
 CITATIONS_SQL = """
 SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
-       lv.version_id = v.version_id AS is_current,
-       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head}) END AS head
+       TRUE AS is_current, NULL::text AS head
 FROM chunk c
 JOIN document_version lv ON lv.version_id = c.version_id AND lv.doc_id = c.doc_id
 JOIN document d ON d.doc_id = lv.doc_id
 JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
-WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[]) AND lv.version_status IN ('active', 'archived')
+WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[])
+  AND lv.version_id = v.version_id AND lv.version_status = 'active'
+UNION ALL
+SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
+       FALSE AS is_current, left(lv.raw_markdown, {head}) AS head
+FROM chunk_history c
+JOIN document_version lv ON lv.version_id = c.version_id AND lv.doc_id = c.doc_id
+JOIN document d ON d.doc_id = lv.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
+WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[])
+  AND lv.version_id <> v.version_id AND lv.version_status = 'archived'
 """
 INSERT_SQL = """
 INSERT INTO answer_feedback

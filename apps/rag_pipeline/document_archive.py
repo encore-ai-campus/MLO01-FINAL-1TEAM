@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from botocore.exceptions import ChecksumError, ClientError, FlexibleChecksumError
 
+from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 
@@ -20,23 +21,16 @@ FROM document_version WHERE doc_id=$1
 ORDER BY version_key DESC, created_at DESC
 """
 CHUNKS_SQL = """
-SELECT chunk_id, chunk_index, section_path, content FROM chunk
+SELECT chunk_id, chunk_index, section_path, content FROM chunk_history
 WHERE version_id=$1 AND doc_id=$2 ORDER BY chunk_index, chunk_id
 """
-ARCHIVE_CANDIDATES_SQL = """
+ARCHIVE_CANDIDATES_SQL = f"""
 SELECT v.version_id, v.doc_version
 FROM document_version v
 JOIN document d ON d.doc_id=v.doc_id
-LEFT JOIN document_version curr ON curr.version_id=d.current_version_id AND curr.doc_id=d.doc_id
-WHERE v.doc_id=$1 AND v.version_status='archived' AND v.pii_purged_at IS NULL AND v.chunk_archive_uri IS NULL
-  AND (d.current_version_id IS NULL OR (curr.version_id IS NOT NULL AND v.version_id<>curr.version_id))
-  AND v.version_id NOT IN (
-      SELECT prior.version_id FROM document_version prior
-      WHERE prior.doc_id=d.doc_id AND prior.version_status='archived'
-        AND (d.current_version_id IS NULL OR fn_parse_doc_version_key(prior.doc_version)<fn_parse_doc_version_key(curr.doc_version))
-      ORDER BY fn_parse_doc_version_key(prior.doc_version) DESC, prior.created_at DESC
-      LIMIT (CASE WHEN d.current_version_id IS NULL THEN 2 ELSE 1 END)
-  )
+WHERE v.doc_id=$1 AND v.pii_purged_at IS NULL AND v.chunk_archive_uri IS NULL
+  AND ({PURGEABLE_ARCHIVED_PREDICATE})
+  AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
 """
 
 
@@ -195,10 +189,13 @@ async def reconcile_archives(pool, s3, bucket):
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "chunk-archive") as owns_cycle:
         if not owns_cycle:
             return
-        documents = await conn.fetch("""
-            SELECT DISTINCT v.doc_id FROM document_version v
-            WHERE v.version_status='archived' AND v.chunk_archive_uri IS NULL AND v.pii_purged_at IS NULL
-              AND EXISTS (SELECT 1 FROM chunk c WHERE c.version_id=v.version_id)
+        documents = await conn.fetch(f"""
+            SELECT DISTINCT v.doc_id
+            FROM document_version v
+            JOIN document d ON d.doc_id=v.doc_id
+            WHERE v.chunk_archive_uri IS NULL AND v.pii_purged_at IS NULL
+              AND ({PURGEABLE_ARCHIVED_PREDICATE})
+              AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
         """)
         for doc in documents:

@@ -84,7 +84,7 @@ async def pending_concepts(conn, pack) -> list[dict]:
 
 
 VERSION_SCAN = """
-SELECT v.version_id, v.version_status, v.raw_markdown, d.title, d.knowledge_pack, d.allowed_depts, d.security_level
+SELECT v.version_id, v.raw_markdown, d.title, d.knowledge_pack, d.allowed_depts, d.security_level
 FROM document_version v JOIN document d ON d.doc_id=v.doc_id
 WHERE EXISTS (SELECT 1 FROM chunk c WHERE c.version_id=v.version_id)
 """
@@ -122,7 +122,7 @@ async def retag_batches(conn, dictionary, changed, *, law):
     if not law:
         async for version in conn.cursor(VERSION_SCAN, prefetch=64):
             head, _ = split_header(version["raw_markdown"])
-            versions[version["version_id"]] = version_index_inputs(head, version, pending=version["version_status"] == "pending_review")
+            versions[version["version_id"]] = version_index_inputs(head, version, pending=False)
     async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=256):
         title, acl = (row["title"], None) if law else versions[row["version_id"]]
         text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))

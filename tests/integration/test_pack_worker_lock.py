@@ -24,7 +24,7 @@ def test_dictionary_commit_precedes_worker_indexing(tokenizer, operation):
                 await shift_to_middle(owner, rows)
                 job_id = await enqueue(owner, app, rows["v1.0"]["version_id"], "rollback")
             else:
-                job = await upload(pool, s3, raw, doc(DOC, title="합성 출장비", start="2023-01-01",
+                job = await upload(pool, s3, raw, doc(DOC, title="합성 출장비", start="2027-01-01",
                                                        body="## 조문\n출장비 정산 절차를 확인합니다."))
                 job_id = UUID(job.job_id)
             async with pool.acquire() as conn:

@@ -122,10 +122,11 @@ async def seed(conn):
                 "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to)"
                 " VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING version_id", doc_id, ver["tag"], raw, "0" * 64, ver["status"],
                 date.fromisoformat(ver["eff"]), date.fromisoformat(ver["to"]) if ver["to"] else None)
+            chunk_table = "chunk" if ver["current"] else "chunk_history"
             for i, c in enumerate(contents, 1):
                 section = f"제1장 > 제{i}조"
                 await conn.execute(
-                    "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                    f"INSERT INTO {chunk_table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
                     " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)", f"{doc_id}::{ver['tag']}::c{i:03d}",
                     doc_id, vid, i, section, c, tsv_source(f"제목#{doc_id}", section, c), str(fake_vec(c)))
             if ver["current"]:

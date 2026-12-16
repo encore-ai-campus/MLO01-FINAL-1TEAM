@@ -29,6 +29,8 @@ import openai
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_chunks,
+                                        retag_current_version_chunks, watch_noncurrent_chunks)
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks, archive_document,
                                            archive_uri, read_archive, require_versioning, watch_archives)
@@ -189,7 +191,7 @@ class Worker:
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
-    hooks: dict = field(default_factory=dict)  # 시험용: "before_publish" 에 async fn(conn, job, processed)
+    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
     embed_max_tokens: int = EMBED_MAX_TOKENS
     archive_bucket: str | None = None
     archive_s3: Any = None
@@ -332,7 +334,8 @@ class Worker:
 
     async def _restore_state(self, conn, job, request, *, lock=False):
         doc = await conn.fetchrow("""
-            SELECT current_version_id, security_level, allowed_depts, knowledge_pack, is_discoverable FROM document WHERE doc_id=$1
+            SELECT current_version_id, title, security_level, allowed_depts, knowledge_pack, is_discoverable
+            FROM document WHERE doc_id=$1
         """ + (" FOR UPDATE" if lock else ""), job.doc_id)
         if doc is None:
             raise JobError("SKIP:STATE_CHANGED")
@@ -347,26 +350,72 @@ class Worker:
             raise JobError("SKIP:STATE_CHANGED")
         return doc, target
 
+    @staticmethod
+    def _restore_target_key(row) -> tuple:
+        return (row["version_status"], row["pii_purged_at"], row["content_hash"], row["raw_markdown"])
+
+    @staticmethod
+    def _restore_header(raw_markdown: str | None, doc_id: str) -> dict:
+        try:
+            head, _ = split_header(raw_markdown or "")
+        except (ValueError, RecursionError):
+            raise JobError("DATA:ARCHIVE_INVALID") from None
+        if head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+            raise JobError("DATA:ARCHIVE_INVALID")
+        return head
+
+    async def _finish_restore(self, conn, job: Claimed, request: RestoreRequest, doc, head: dict, vid) -> None:
+        if request.kind == "rollback":
+            await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
+                               request.current_id, today_kst())
+            await demote_version_chunks(conn, job.doc_id, request.current_id)
+        await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
+                           vid, request.end)
+        await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", job.doc_id, vid)
+        await self._edges(conn, head, vid, doc)
+        await self._finish(conn, job, "done", None, vid)
+
     async def _restore(self, conn, job: Claimed) -> None:
         try:
             request = RestoreRequest.parse(job)
         except ValueError:
             raise JobError("DATA:RESTORE_REQUEST") from None
-        _, target = await self._restore_state(conn, job, request)
         vid = job.target_version_id
+        # 먼저 잠그고 확인: chunk_history / chunk 에 청크가 있으면 S3·임베딩 없이 한 트랜잭션에서 승격·재태깅한다.
+        async with conn.transaction():
+            await lock_dictionary(conn)
+            doc, target = await self._restore_state(conn, job, request, lock=True)
+            if hook := self.hooks.get("in_restore_lock"):
+                await hook(conn, job, target)
+            in_history = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
+            )
+            in_chunk = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM chunk WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
+            )
+            if in_history or in_chunk:
+                if in_history and in_chunk:
+                    raise JobError("SKIP:STATE_CHANGED")
+                head = self._restore_header(target["raw_markdown"], job.doc_id)
+                if in_history:
+                    await promote_version_chunks(conn, job.doc_id, vid, head, doc)
+                else:
+                    await retag_current_version_chunks(conn, job.doc_id, vid, head, doc)
+                await self._finish_restore(conn, job, request, doc, head, vid)
+                return
+
         if not target["chunk_archive_uri"]:
             raise JobError("DATA:ARCHIVE_MISSING")
         if not (target["chunk_archive_version_id"] and target["chunk_archive_sha256"]):
             raise JobError("SKIP:ARCHIVE_UNPINNED")
         if target["chunk_archive_uri"] != archive_uri(self.archive_bucket, vid):
             raise JobError("DATA:ARCHIVE_INVALID")
+        read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
         try:
             async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
                 stored = await asyncio.to_thread(read_archive, self.archive_s3, self.archive_bucket, vid,
                                                  target["chunk_archive_version_id"], target["chunk_archive_sha256"])
-            head, _ = split_header(target["raw_markdown"])
-            if head.get("doc_id") != job.doc_id or not isinstance(head.get("title"), str) or not head["title"]:
-                raise ValueError("Missing version embedding metadata")
+            head = self._restore_header(target["raw_markdown"], job.doc_id)
             archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
             chunks = tuple(
                 Chunk(c["chunk_id"], c["section_path"], c["content"],
@@ -384,20 +433,29 @@ class Worker:
             raise JobError("DATA:EMBED_TOKEN_LIMIT")
         vectors: dict[str, list[float]] = {}
         await self._embed(conn, chunks, vectors)
+        if hook := self.hooks.get("before_restore_commit"):
+            await hook(conn, job, target)
         async with conn.transaction():
             await lock_dictionary(conn)
             doc, ready = await self._restore_state(conn, job, request, lock=True)
-            if ready != target or await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chunk WHERE version_id=$1)", vid):
+            if self._restore_target_key(ready) != self._restore_target_key(target):
                 raise JobError("SKIP:STATE_CHANGED")
-            await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
-            if request.kind == "rollback":
-                await conn.execute("UPDATE document_version SET version_status='archived', effective_to=$2 WHERE version_id=$1",
-                                   request.current_id, today_kst())
-            await conn.execute("UPDATE document_version SET version_status='active', effective_to=$2 WHERE version_id=$1",
-                               vid, request.end)
-            await conn.execute("UPDATE document SET current_version_id=$2 WHERE doc_id=$1", job.doc_id, vid)
-            await self._edges(conn, head, vid, doc)
-            await self._finish(conn, job, "done", None, vid)
+            in_chunk = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM chunk WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
+            )
+            if in_chunk:
+                raise JobError("SKIP:STATE_CHANGED")
+            in_history = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
+            )
+            if in_history:
+                await promote_version_chunks(conn, job.doc_id, vid, head, doc)
+            else:
+                ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
+                if ready_pin != read_pin:
+                    raise JobError("SKIP:STATE_CHANGED")
+                await self._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
+            await self._finish_restore(conn, job, request, doc, head, vid)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, job: Claimed) -> tuple[str, list[str]]:
@@ -458,9 +516,10 @@ class Worker:
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
         start = date.fromisoformat(meta["effective_from"]) if meta.get("effective_from") else today  # 표준 양식 · 벤치마크는 적재일(4.4)
-        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived, 종료일 = 새 시행일 - 1일(4.4)
+        if not pending and state.current_version_id is not None:  # 개정: 이전 현행 archived + chunk_history 내리기, 종료일 = 새 시행일 - 1일(4.4)
             await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
                                state.current_version_id, start - timedelta(days=1))
+            await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 더 새 판이 게시됨(4.3)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
@@ -478,7 +537,8 @@ class Worker:
             vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
             sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
             date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending)
+        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending,
+                                  table="chunk_history" if pending else "chunk")
         if pending:
             if planned is not None:
                 await self._set_review_flags(conn, doc, meta["review_reason"])
@@ -520,7 +580,10 @@ class Worker:
             UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
         """, doc_id, reason is not None, reason)
 
-    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *, document=None, pending=False) -> None:
+    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *,
+                             document=None, pending=False, table: str = "chunk") -> None:
+        if table not in ("chunk", "chunk_history"):
+            raise ValueError(f"unsupported chunk table: {table}")
         dictionary = await IndexDictionary.load(conn)
         title, acl = version_index_inputs(head, head if document is None else document, pending=pending)
         rows = []
@@ -531,7 +594,7 @@ class Worker:
                          source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
                          concepts, dictionary.version))
         await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+            f"INSERT INTO {table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
             " concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
             rows)
 
@@ -632,7 +695,8 @@ async def main() -> None:
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=2, server_settings={"timezone": "Asia/Seoul"})
+    # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
+    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
     try:
         await verify_pipeline_release(pool)
         s3 = boto3.client("s3", endpoint_url=cfg.s3_endpoint_url)
@@ -645,6 +709,7 @@ async def main() -> None:
                 await require_versioning(recovery_s3, cfg.chunk_archive_bucket)
                 background.append(asyncio.create_task(watch_archives(pool, recovery_s3, cfg.chunk_archive_bucket)))
             background.append(asyncio.create_task(watch_reservations(pool, recovery_s3, cfg.raw_bucket)))
+            background.append(asyncio.create_task(watch_noncurrent_chunks(pool)))
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,

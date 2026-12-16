@@ -499,12 +499,18 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
               blank(v["snapshot_uri"]), inp.raw[v["version_id"]], v["pii_masked_count"], blank(v["chunk_archive_uri"]),
               v["content_hash"], v["version_status"], day(v["effective_from"]), day(v["effective_to"]), blank(v["source_org"]),
               blank(v["source_url"]), stamp(v["created_at"])) for v in inp.versions])
-        await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
-            " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
-              tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
-             for c, v in zip(inp.chunks, chunk_vecs)])
+        current_versions = {d["current_version_id"] for d in inp.doc_rows.values() if d["current_version_id"]}
+        current_chunk_rows, history_chunk_rows = [], []
+        for c, v in zip(inp.chunks, chunk_vecs):
+            row = (c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
+                   tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
+            (current_chunk_rows if c["version_id"] in current_versions else history_chunk_rows).append(row)
+        chunk_cols = ("(chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+                      " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)")
+        if current_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk {chunk_cols}", current_chunk_rows)
+        if history_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk_history {chunk_cols}", history_chunk_rows)
         # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
         await conn.executemany(
             "INSERT INTO ontology_concept (concept_id, dict_version, schema_version, canonical_term, synonyms, term_type, dept_owner,"
@@ -535,6 +541,7 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
 COUNT_SQL = """
 SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM document_version) AS versions,
        (SELECT count(*) FROM chunk) AS chunks,
+       (SELECT count(*) FROM chunk_history) AS history_chunks,
        (SELECT count(*) FROM chunk c JOIN document d ON d.current_version_id = c.version_id) AS current_chunks,
        (SELECT count(*) FROM ontology_concept) AS concepts,
        (SELECT count(*) FROM knowledge_assertion WHERE is_active) AS assertions,
