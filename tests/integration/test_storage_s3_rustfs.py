@@ -36,26 +36,32 @@ def test_rustfs_original_store_versions_order_distinct_and_same_second():
         assert store.read_version(r1, _sha(b"v1")) == b"v1"
         assert store.read_version(r2, _sha(b"v2")) == b"v2"
 
-        # 2) 같은 초에 연속으로 올린 판들: RustFS 목록 순서(새것부터)를 그대로 유지한다.
-        same_doc = "IT-FIN-S3-ORD-SAME"
-        refs = []
-        for idx in range(5):
-            body = f"same-second-body-{idx}".encode()
-            refs.append(store.put_version(same_doc, UploadReservation(f"in-s-{idx}", "actor-1"), body, _sha(body)))
-        assert store.versions(same_doc) == [ref.version_id for ref in reversed(refs)]
-
-        # 3) 없는 판 · 해시 불일치 · 예약 대조
+        # 2) 없는 판 · 해시 불일치 · 예약 대조 · 버전 관리 꺼진 버킷 거부
         with pytest.raises(StorageContentError):
             store.read_version(r1, "0" * 64)
         with pytest.raises(StorageNotFoundError):
             store.read_version(VersionRef(r1.uri, "00000000-0000-0000-0000-000000000000"), _sha(b"v1"))
         assert store.find_reserved(doc_id, UploadReservation("in-2", "actor-1", size=2, sha256=_sha(b"v2"))) == r2
 
-        # 4) 버전 관리가 꺼진 버킷은 check() 가 거부한다.
         unversioned = bucket + "-cold"
         s3.create_bucket(Bucket=unversioned)
         with pytest.raises(RuntimeError, match="버전 관리"):
             S3OriginalStore(s3, unversioned).check()
+
+        # 3) 같은 시각(LastModified)에 올라간 판들: list_object_versions 원문에 같은 LastModified 쌍이 실제로 있는지 확인한다.
+        same_doc = "IT-FIN-S3-ORD-SAME"
+        same_key = f"{same_doc}.md"
+        refs = []
+        for idx in range(5):
+            body = f"same-second-body-{idx}".encode()
+            refs.append(store.put_version(same_doc, UploadReservation(f"in-s-{idx}", "actor-1"), body, _sha(body)))
+        raw_pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=same_key)
+        raw_versions = [v for page in raw_pages for v in page.get("Versions", []) if v["Key"] == same_key]
+        timestamps = [v["LastModified"] for v in raw_versions]
+        if len(timestamps) <= len(set(timestamps)):
+            pytest.skip("RustFS list_object_versions 에서 같은 LastModified 시각 쌍을 만들지 못함")
+        assert store.versions(same_doc) == [v["VersionId"] for v in raw_versions]
+        assert store.versions(same_doc) == [ref.version_id for ref in reversed(refs)]
 
 
 def test_rustfs_archive_store_put_once_read_pinned_and_check():

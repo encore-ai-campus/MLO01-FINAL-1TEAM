@@ -210,28 +210,72 @@ def _is_pipeline_storage_module(name: str) -> bool:
     return name == "rag_pipeline.storage" or name.startswith("rag_pipeline.storage.")
 
 
+def _dynamic_imports(tree) -> list[tuple[int, str]]:
+    """문자열 기반 동적 import(`importlib.import_module` · `__import__`)의 첫 문자열 인자를 추출한다."""
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if callee not in ("__import__", "import_module"):
+            continue
+        name_arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+        if not (isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str)):
+            continue
+        target = name_arg.value
+        if callee == "import_module" and target.startswith("."):
+            pkg_arg = (
+                node.args[1]
+                if len(node.args) > 1
+                else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
+            )
+            if isinstance(pkg_arg, ast.Constant) and isinstance(pkg_arg.value, str):
+                suffix = target.lstrip(".")
+                target = f"{pkg_arg.value}.{suffix}" if suffix else pkg_arg.value
+        out.append((node.lineno, target))
+    return out
+
+
+def _storage_imports(tree) -> list[tuple[int, str]]:
+    return imported(tree) + _dynamic_imports(tree)
+
+
 def test_storage_imports_stay_behind_pipeline_s3_adapter():
     """헥사고날 저장소 경계(§2.8): rag_api·rag_shared 는 boto3·botocore·rag_pipeline.storage 를 import 하지 않고,
-    rag_pipeline 안에서 boto3·botocore import 는 storage/s3.py 하나뿐이다."""
+    rag_pipeline 안에서 boto3·botocore import 는 storage/s3.py 하나뿐이다(정적 import + 동적 문자열 import 포함)."""
     for src in (
         "import boto3",
         "from boto3 import client",
         "import botocore.exceptions",
         "from botocore.config import Config",
+        'importlib.import_module("boto3")',
+        'import_module("botocore.exceptions")',
+        'importlib.import_module(name="boto3.session")',
+        '__import__("boto3")',
+        'builtins.__import__("botocore.config")',
     ):
-        assert any(_is_s3_sdk_module(m) for _, m in imported(ast.parse(src))), src
+        assert any(_is_s3_sdk_module(m) for _, m in _storage_imports(ast.parse(src))), src
     for src in (
         "import rag_pipeline.storage",
         "from rag_pipeline import storage",
         "from rag_pipeline.storage import ports",
         "from rag_pipeline.storage.s3 import S3OriginalStore",
+        'importlib.import_module("rag_pipeline.storage.s3")',
+        'importlib.import_module(".s3", package="rag_pipeline.storage")',
+        '__import__("rag_pipeline.storage")',
     ):
-        assert any(_is_pipeline_storage_module(m) for _, m in imported(ast.parse(src))), src
-    for src in ("from rag_pipeline.config import Config", "from rag_shared.errors import ApiError"):
-        assert not any(_is_s3_sdk_module(m) or _is_pipeline_storage_module(m) for _, m in imported(ast.parse(src))), src
+        assert any(_is_pipeline_storage_module(m) for _, m in _storage_imports(ast.parse(src))), src
+    for src in (
+        "from rag_pipeline.config import Config",
+        "from rag_shared.errors import ApiError",
+        'importlib.import_module("json")',
+        '__import__("hashlib")',
+    ):
+        assert not any(_is_s3_sdk_module(m) or _is_pipeline_storage_module(m) for _, m in _storage_imports(ast.parse(src))), src
 
     for name, tree in trees(APP, SHARED):
-        for lineno, m in imported(tree):
+        for lineno, m in _storage_imports(tree):
             assert not _is_s3_sdk_module(m), f"{name}:{lineno} {m}"
             assert not _is_pipeline_storage_module(m), f"{name}:{lineno} {m}"
 
@@ -245,7 +289,7 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
     s3_importers = {
         name
         for name, tree in pipeline_files
-        for _, m in imported(tree)
+        for _, m in _storage_imports(tree)
         if _is_s3_sdk_module(m)
     }
     assert s3_importers == {"rag_pipeline/storage/s3.py"}

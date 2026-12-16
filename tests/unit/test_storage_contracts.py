@@ -423,6 +423,61 @@ def test_s3_original_put_sends_kms_checksum_and_metadata():
     assert captured[0]["Body"] == data
 
 
+def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatch):
+    """P3-3: Config.kms_key_id 가 build_original_store 를 거쳐 S3 PutObject 의 SSE-KMS 인자로 전달된다."""
+    from rag_pipeline.config import Config
+    from rag_pipeline.storage import build_original_store
+    from rag_pipeline.storage import s3 as s3_adapter
+
+    client = _stub_client()
+    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    cfg = Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id="arn:aws:kms:key/cfg-1")
+    store = build_original_store(cfg)
+    assert store.kms_key_id == "arn:aws:kms:key/cfg-1"
+
+    data = b"# doc\nbody\n"
+    sha = _sha(data)
+    with Stubber(client) as stub:
+        stub.add_response(
+            "put_object",
+            {"VersionId": "ver-cfg-kms"},
+            {
+                "Bucket": "raw",
+                "Key": "IT-FIN-011.md",
+                "Body": ANY,
+                "ContentType": "text/markdown; charset=utf-8",
+                "ChecksumSHA256": _b64(sha),
+                "Metadata": {"intake_id": "in-cfg", "uploaded_by": "u-cfg"},
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": "arn:aws:kms:key/cfg-1",
+            },
+        )
+        ref = store.put_version("IT-FIN-011", UploadReservation("in-cfg", "u-cfg"), data, sha)
+        stub.assert_no_pending_responses()
+    assert ref == VersionRef("s3://raw/IT-FIN-011.md", "ver-cfg-kms")
+
+    # kms_key_id 미설정 시 SSE-KMS 인자를 보내지 않는다.
+    plain_client = _stub_client()
+    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
+    plain_store = build_original_store(Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id=None))
+    assert plain_store.kms_key_id is None
+    with Stubber(plain_client) as stub:
+        stub.add_response(
+            "put_object",
+            {"VersionId": "ver-cfg-plain"},
+            {
+                "Bucket": "raw",
+                "Key": "IT-FIN-012.md",
+                "Body": ANY,
+                "ContentType": "text/markdown; charset=utf-8",
+                "ChecksumSHA256": _b64(sha),
+                "Metadata": {"intake_id": "in-plain", "uploaded_by": "u-plain"},
+            },
+        )
+        plain_store.put_version("IT-FIN-012", UploadReservation("in-plain", "u-plain"), data, sha)
+        stub.assert_no_pending_responses()
+
+
 def test_s3_original_put_without_version_id_raises_runtime_error():
     client = _stub_client()
     store = S3OriginalStore(client, "raw")
