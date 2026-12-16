@@ -555,7 +555,18 @@ class Worker:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
         done = await _finished_versions(conn, job.lineage)
         mine = order.index(job.object_version) if job.object_version in order else len(order)
-        return any(vid not in order or order.index(vid) < mine for vid in done)
+        superseding = [vid for vid in done if vid not in order or order.index(vid) < mine]
+        if not superseding:
+            return False
+        prior = min(superseding, key=lambda vid: (-1, vid) if vid not in order else (order.index(vid), vid))
+        mine_pos = mine if job.object_version in order else "missing"
+        prior_pos = order.index(prior) if prior in order else "missing"
+        log.info(
+            "더 새 판으로 건너뜀: version=%s pos=%s/%d prior=%s prior_pos=%s",
+            job.object_version, mine_pos, len(order), prior, prior_pos,
+            extra={"event": "worker.superseded", "trace_id": job.trace_id, "code": "SKIP:SUPERSEDED"},
+        )
+        return True
 
     async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> list[SyncedEdge]:
         return await self.graph_sync.sync_rule_edges(conn, head, vid, doc)
