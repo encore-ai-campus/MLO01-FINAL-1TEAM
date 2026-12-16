@@ -94,8 +94,11 @@ def test_request_limit_defaults_match_existing_contract():
         "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
         "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
+        "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
-        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128}
+        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
+        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
+        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -118,11 +121,155 @@ def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, na
 
 
 @pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
-                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"}])
+                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
+                                    {"archive_limit_default": 51}, {"archive_limit_default": None},
+                                    {"feedback_review_limit_default": 201}, {"feedback_review_limit_max": None}])
 def test_invalid_request_limit_file_stops_import(tmp_path, limits):
     result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
                             capture_output=True, text=True)
     assert result.returncode == 1 and next(iter(limits)) in result.stderr
+
+
+def test_archive_request_limits_use_the_app_startup_file(tmp_path):
+    env = limits_env(tmp_path, archive_limit_default=3, archive_limit_max=5)
+    script = ("import json; from rag_api.main import app; print(json.dumps("
+              "app.openapi()['components']['schemas']['ArchiveSearchRequest']['properties']['limit']))")
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
+
+
+def test_feedback_review_page_limits_are_read_at_startup_without_publication(tmp_path):
+    env = limits_env(tmp_path, feedback_review_limit_default=4, feedback_review_limit_max=6)
+    script = dedent("""
+        import json
+        from rag_api.main import app
+        from rag_shared.limit_settings import startup_settings
+
+        op = app.openapi()["paths"]["/admin/v1/feedback"]["get"]
+        limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        settings = startup_settings()
+        assert "feedback_review_limit_default" not in settings.publication_data()["request"]
+        assert "feedback_review_limit_max" not in settings.publication_data()["request"]
+        print(json.dumps(limit))
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
+    schema = json.loads(result.stdout)
+    assert (schema["default"], schema["minimum"], schema["maximum"]) == (4, 1, 6)
+
+
+@pytest.mark.parametrize("legacy_is_default", [True, False])
+def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
+    legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    legacy["version"] = 2
+    for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
+                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
+                "feedback_review_limit_default", "feedback_review_limit_max"):
+        del legacy["request"][key]
+    for feature in ("archive", "feedback"):
+        del legacy["rate"]["features"][feature]
+        for profile in ("employee", "manager"):
+            del legacy["rate"]["limits"][profile][feature]
+    path = tmp_path / "legacy.yaml"
+    path.write_text(yaml.safe_dump(legacy))
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps")}
+    if legacy_is_default:
+        env.pop("RAG_API_LIMITS_FILE", None)
+    else:
+        env["RAG_API_LIMITS_FILE"] = str(path)
+    script = dedent("""
+        import asyncio
+        import sys
+        from datetime import UTC, datetime
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+        from uuid import UUID
+        import httpx
+        import yaml
+        from rag_shared import limit_settings
+
+        legacy = Path(sys.argv[1])
+        unavailable = sys.argv[2] == "True"
+        if unavailable:
+            limit_settings.DEFAULT_PATH = legacy
+
+        from rag_api.adapters.rest import routes
+        from rag_api.contracts.common import Status
+        from rag_api.contracts.feedback import FeedbackAccepted
+        from rag_api.contracts.search import ArchiveSearchResponse
+        from rag_api.main import create_app
+        from rag_shared.auth_context import AuthContext, get_auth_context
+
+        assert limit_settings.startup_settings().publication_data() == yaml.safe_load(legacy.read_bytes())
+        app = create_app()
+        spec = app.openapi()
+        for name in ("search/documents", "qa/answers", "documents/{doc_id}"):
+            assert "/api/v1/" + name in spec["paths"]
+        limit = spec["components"]["schemas"]["ArchiveSearchRequest"]["properties"]["limit"]
+        assert (limit.get("default"), limit.get("maximum")) == ((None, None) if unavailable else (20, 50))
+
+        async def auth():
+            return AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE",
+                               role="ADMIN", active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+        app.dependency_overrides[get_auth_context] = auth
+        routes.enforce = AsyncMock()
+        routes.archive.search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
+        props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
+        assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
+        assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
+        assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
+        from rag_api.contracts.feedback_review import ReviewListResponse
+
+        op = spec["paths"]["/admin/v1/feedback"]["get"]
+        review_limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
+        assert (review_limit.get("default"), review_limit.get("maximum")) == ((None, None) if unavailable else (50, 200))
+        routes.review.list_feedback = AsyncMock(return_value=ReviewListResponse(
+            feedback=[], next_cursor=None, trace_id="adm-fixture"))
+        routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
+            feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
+        app.state.active_pack = "it_service"
+        app.state.pool = object()
+        app.state.cfg = type("Config", (), {"snippet_chars": 200})()
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                result = await client.post("/api/v1/search/archive", json={"query": "archive"})
+                if unavailable:
+                    assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    assert result.json()["error"]["trace_id"].startswith("arch-")
+                    routes.enforce.assert_not_awaited()
+                    routes.archive.search.assert_not_awaited()
+                else:
+                    assert result.status_code == 200
+                    assert routes.archive.search.await_args.args[1].limit == 20
+                    too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
+                    assert too_many.status_code == 422
+                routes.enforce.reset_mock()
+                feedback = await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "합성"})
+                if unavailable:
+                    assert feedback.status_code == 503
+                    routes.enforce.assert_not_awaited()
+                    routes.feedback.submit.assert_not_awaited()
+                else:
+                    assert feedback.status_code == 201
+                    assert routes.enforce.await_args.args[2] == "feedback"
+                    routes.feedback.submit.assert_awaited_once()
+                    routes.enforce.assert_awaited_once()
+                    routes.archive.search.assert_awaited_once()
+                listed = await client.get("/admin/v1/feedback")
+                if unavailable:
+                    assert listed.status_code == 503
+                    routes.review.list_feedback.assert_not_awaited()
+                else:
+                    assert listed.status_code == 200
+                    assert routes.review.list_feedback.await_args.args[1].limit == 50
+
+        asyncio.run(run())
+    """)
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(path), str(legacy_is_default)],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
@@ -199,8 +346,8 @@ _BODY_LIMIT_PROBE = dedent("""
             from fastapi.responses import JSONResponse
             return JSONResponse({"limit": body.limit})
 
-        from rag_api.adapters.rest import routes
-        routes.search.search_documents = search
+        from rag_api.search import service
+        service.search_documents = search
         swagger_default = api.openapi()["components"]["schemas"]["SearchRequest"]["properties"]["limit"]["default"]
         api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:

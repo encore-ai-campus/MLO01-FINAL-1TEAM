@@ -39,4 +39,11 @@ LOGIN = {key: account.login_id for key, account in ACCOUNTS.items()}
 ISOLATED_LOGIN = {
     "d1_fin": "d1-fin",
     "d1_hr": "d1-hr",
+    "review_deleted": "review-deleted-fixture",
+    "mcp_qa_fin": "mcp-qa-fin",
 }
+
+
+def feedback_fixture_login(index: int) -> str:
+    """격리 신고 시험의 역할별 임시 계정 로그인 ID."""
+    return f"feedback-fixture-{index}"

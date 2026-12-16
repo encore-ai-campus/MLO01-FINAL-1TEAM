@@ -10,7 +10,7 @@ from rag_shared.current_version import current_predicate
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서
 KEYWORD_SQL = """
 SELECT c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        -(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id
@@ -22,7 +22,7 @@ LIMIT {k}
 
 VECTOR_SQL = """
 SELECT c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        c.embedding <=> {vec}::halfvec AS distance
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id
@@ -64,7 +64,7 @@ def law_current(today: date) -> Sql:
 REPRESENTATIVE_SQL = """
 SELECT DISTINCT ON (d.doc_id)
        c.chunk_id, c.section_path, c.content, tsvector_to_array(c.tsv) AS lexemes,
-       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, v.effective_from,
+       d.doc_id, d.title, v.version_id, v.doc_version, d.doc_type, d.source_tier, d.dept_owner, d.security_level, v.effective_from,
        NULLIF(-(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')), 0) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
               JOIN document d ON d.doc_id = v.doc_id
@@ -83,7 +83,7 @@ WHERE {hidden} AND d.is_discoverable
 # 협업 그래프 출처 문서(요청 문서·그래프 채널의 상위 문서). `{where}` 는 acl_predicate
 # 고른 문서 중 볼 수 있는 현행 문서(qa 5-13). `{where}` 에 doc_id 조건까지 들어 있음
 VISIBLE_DOCS_SQL = """
-SELECT d.doc_id
+SELECT d.doc_id, d.security_level
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
@@ -146,8 +146,9 @@ async def discoverable(pool, hidden: Sql) -> list:
     return await _fetch(pool, DISCOVERABLE_SQL, hidden=hidden)
 
 
-async def visible_docs(pool, where: Sql) -> set[str]:
-    return {r["doc_id"] for r in await _fetch(pool, VISIBLE_DOCS_SQL, where=where)}
+async def visible_docs(pool, where: Sql) -> dict[str, str]:
+    """조건에 드는 문서 ID → 등급(거부 감사의 reason 에 씀)."""
+    return {r["doc_id"]: r["security_level"] for r in await _fetch(pool, VISIBLE_DOCS_SQL, where=where)}
 
 
 def _hops(start: str, adj: dict[str, list[str]]) -> list[tuple[int, str]]:

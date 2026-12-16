@@ -35,6 +35,11 @@ FROM contract
 
 
 async def check():
+    # New images own their declaration. Compose must not change or erase it.
+    if os.path.isfile("/app/apps/rag_shared/image_db.py"):
+        from rag_shared.image_db import check_image
+
+        check_image("APP")
     contract = os.environ.get("RAG_DB_CONTRACT", "v1.12")
     database = os.environ.get("RAG_DB_NAME", "rag_dev")
     required = os.environ.get("APP_IMAGE_DB_CONTRACT")

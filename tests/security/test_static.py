@@ -30,30 +30,55 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
+    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
+    "ADMIN_DENIED_SQL": "{current}",
+    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
+    "LINEAGE_SQL": None,
+    # ADMIN 전용 팩 목록: 팩 이름만 읽음
+    "AVAILABLE_PACKS_SQL": None,
 }
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, exempted = 0, set()
+    checked, lineage, exempted, violations = 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
     for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
+        fparts = {id(p) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for p in n.values}  # f-string 조각은 f-string 으로 한 번만 셈
         for node in ast.walk(tree):
             if isinstance(node, ast.JoinedStr):  # f-string SQL 은 조각 자리를 감출 수 있어 막음
                 text = "".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
-                assert not READS_DOCS.search(text), f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음"
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and READS_DOCS.search(node.value):
+                if READS_DOCS.search(text):
+                    violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts:
+                # 문서 조인이 `{lineage}` 자리로 들어가 READS_DOCS 에 안 잡힘: 그 SQL 의 열람 판정 열 · 현행 판 조건을 여기서 지킴
+                if "{lineage}" in node.value:
+                    lineage += 1
+                    if not ("{visible}" in node.value and "{current}" in node.value):
+                        violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
+                if not READS_DOCS.search(node.value):
+                    continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
-                    assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
-                        "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
-                    exempted.add(var)
+                    if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
+                        violations.append(f"{name}:{node.lineno} {var}")
+                    if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
+                        violations.append(f"{name}:{node.lineno} {var} 본문을 읽음 — 본문을 읽지 않는 예외(설계 §3 K3)")
+                    exempted.setdefault(var, []).append(f"{name}:{node.lineno}")
                     continue
-                assert "{where}" in node.value, f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음"
-                checked += 1
+                if "{where}" in node.value:
+                    checked += 1
+                else:
+                    violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    if not lineage:  # 자리 이름이 바뀌면 위 `{lineage}` 검사가 아무것도 보지 않고 통과하므로 적어도 한 곳
+        violations.append("{lineage} 를 쓰는 SQL 이 없음 — LINEAGE_SQL 조각을 쓰는 질의의 열람 · 현행 판 자리를 검사하지 못함")
+    # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
+    violations += [f"{var} 예외가 {len(at)}곳에 적용됨(한 곳이어야 함): {', '.join(at)}"
+                   for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
+    assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
-    assert exempted == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+    assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
 
 
 def imported(tree) -> list[tuple[int, str]]:
@@ -82,11 +107,36 @@ def test_no_generation_llm_import():
             assert not LLM_MODULES.search(m), f"{name}:{lineno} {m}"
 
 
+def uses_audit_sql(name: str, text: str) -> bool:
+    if not re.search(r"\bauth_audit_log\b", text, re.I):
+        return False
+    # 가드 검증에서 regclass 상수는 트리거 소속 테이블의 OID다.
+    # 이 참조 하나만 제거한 뒤 같은 문장에 남은 감사 테이블 접근도 검사한다.
+    if (name == "rag_shared/db_contract_v24.py"
+            and "JOIN pg_catalog.pg_trigger" in text and "JOIN pg_catalog.pg_proc" in text
+            and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|EXECUTE)\b", text, re.I)):
+        text = text.replace("'public.auth_audit_log'::regclass", "", 1)
+    return bool(re.search(r"\bauth_audit_log\b", text, re.I)
+                and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE)\b", text, re.I))
+
+
+def test_audit_trigger_oid_does_not_exempt_audit_data_access():
+    guard = "rag_shared/db_contract_v24.py"
+    catalog = ("SELECT 'public.auth_audit_log'::regclass FROM pg_catalog.pg_class c "
+               "JOIN pg_catalog.pg_trigger t ON t.tgrelid=c.oid JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid")
+    assert not uses_audit_sql(guard, catalog)
+    assert uses_audit_sql("rag_shared/other.py", catalog)
+    assert uses_audit_sql(guard, catalog + " JOIN public.auth_audit_log a ON true")
+    for query in ("SELECT * FROM public.auth_audit_log", "INSERT INTO auth_audit_log DEFAULT VALUES",
+                  "UPDATE public.auth_audit_log SET action = 'login'", 'DELETE FROM public."auth_audit_log"'):
+        assert uses_audit_sql(guard, query)
+        assert uses_audit_sql(guard, catalog + "; " + query)
+
+
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
     """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
-    audit_sql = re.compile(r"\bauth_audit_log\b", re.I)
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
@@ -94,7 +144,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                     if isinstance(node, ast.JoinedStr) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "")
             if users_write.search(text):
                 hits["users"].add(name)
-            if audit_sql.search(text) and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", text, re.I):
+            if uses_audit_sql(name, text):
                 hits["audit"].add(name)
     assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
 

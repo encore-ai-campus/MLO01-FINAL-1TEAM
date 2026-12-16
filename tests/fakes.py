@@ -57,10 +57,10 @@ class FakeLLM:
     async def warm_up(self):  # 앱 시작 때 미리 부르기(rag_api.main)
         self.warmed += 1
 
-    async def parse(self, messages, schema):
+    async def parse(self, messages, schema, *, scope=None):
         self.calls.append(messages)
         if self.error:
-            raise LLMFailed(self.error, "가짜")
+            raise LLMFailed(self.error, "LLMFailed")
         ids = SENT_CHUNK.findall(messages[1]["content"])
         return schema.model_validate(self.reply(ids) if self.reply else
                                      {"status": "answered", "answer": [{"text": "답.", "citations": ids}]})

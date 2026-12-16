@@ -17,9 +17,19 @@ UPLOADS = "/admin/v1/ingestion/uploads"
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
 CODES = {
     ("POST", "/api/v1/search/documents"): {200: [], 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/search/archive"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
+                                      413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
                                      422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
+                                 413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
+                                    403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
+                                    422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
+                                 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -32,7 +42,7 @@ API, PIPELINE = create_api_app().openapi(), create_pipeline_app().openapi()
 
 
 def spec_of(path: str) -> dict:
-    return PIPELINE if path.startswith("/admin/") else API
+    return PIPELINE if path.startswith(UPLOADS) else API
 
 
 def test_the_table_covers_every_route_in_the_api_list():
@@ -63,6 +73,8 @@ def test_error_bodies_are_the_common_error_shape(route):
     for status, doc in spec["paths"][path][method.lower()]["responses"].items():
         if int(status) >= 400:
             body = {"error": {"code": "X", "message": "m", "trace_id": "t"}}
+            if route == ("POST", "/api/v1/feedback") and status == "400":
+                body["error"] |= {"field": "question", "issues": ["DATA:PII_IN_REASON:card_number"]}
             if "ACL_DENIED" in doc["description"]:
                 body["error"] |= {"dept_owner": "HR", "dept_name": "인사", "text": "협조전"}
             assert not errors(doc["content"]["application/json"]["schema"], body, spec), (route, status)
@@ -70,9 +82,22 @@ def test_error_bodies_are_the_common_error_shape(route):
 
 
 def test_sse_route_documents_status_events_with_the_job_view_body():
-    doc = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["content"]["text/event-stream"]["itemSchema"]
+    assert PIPELINE["openapi"] == "3.1.0"
+    media = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["content"]["text/event-stream"]
+    assert media["schema"] == {"type": "string"} and "itemSchema" not in media
+    doc = media["x-sse-event-schema"]
     assert doc["properties"]["event"]["const"] == "status"
     assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
+
+
+def test_pack_list_schema_matches_the_read_only_contract():
+    assert set(API["paths"]["/admin/v1/packs"]) == {"get"}
+    responses = API["paths"]["/admin/v1/packs"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
+    assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
@@ -111,12 +136,20 @@ def test_problems_flags_undocumented_status_media_type_and_sse_data():
     assert "본문 종류 text/html" in problems(PIPELINE, "GET", path, 200, "text/html", b"")[0]
     assert problems(PIPELINE, "GET", "/not/in/spec", 418, "text/html", b"") == []
     good = f"event: status\ndata: {json.dumps(VIEW)}\n\n: ping\n\n".encode()
-    sse_headers = ("cache-control", "x-accel-buffering")
+    sse_headers = {"cache-control": "no-cache", "x-accel-buffering": "no"}
     assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream; charset=utf-8", good, sse_headers) == []
     assert "머리글 ['X-Accel-Buffering'] 가 응답에 없음" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", good,
-                                                                  ("cache-control",))[0]
+                                                                  {"cache-control": "no-cache"})[0]
+    assert "머리글 X-Accel-Buffering 값" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", good,
+                                                   sse_headers | {"x-accel-buffering": "yes"})[0]
     bad = f"event: status\ndata: {json.dumps(VIEW | {'status': 'done'})}\n\n".encode()
     assert problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream", bad, sse_headers)
+    assert "$.event" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                 good.replace(b"event: status", b"event: other"), sse_headers)[0]
+    assert "SSE data 가 JSON 이 아님" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                                 b"event: status\ndata: not-json\n\n", sse_headers)[0]
+    assert "SSE 이벤트가 없음" in problems(PIPELINE, "GET", path + "/events", 200, "text/event-stream",
+                                           b": ping\n\n", sse_headers)[0]
 
 
 def test_sse_items_join_multiline_data_and_skip_comments():
@@ -153,6 +186,10 @@ def test_headers_are_documented():
             assert documented["429"]["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 1}
     sse = PIPELINE["paths"][UPLOADS + "/{job_id}/events"]["get"]["responses"]["200"]["headers"]
     assert set(sse) == {"Cache-Control", "X-Accel-Buffering"}
+    doc = API["paths"]["/api/v1/documents/{doc_id}"]["get"]["responses"]["200"]
+    assert doc["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    assert "머리글 Cache-Control 값" in problems(API, "GET", "/api/v1/documents/T-PUB", 200, "application/json", b"{}",
+                                                 {"Cache-Control": "public"})[0]
 
 
 def test_upload_request_body_is_documented():

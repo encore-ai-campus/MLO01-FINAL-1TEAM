@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       web_ci: ${{ steps.scope.outputs.web_ci }}
+      web_image: ${{ steps.scope.outputs.web_image }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -59,31 +60,20 @@ jobs:
   publish:
     name: Publish reviewed WEB image
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.ref_protected &&
+         needs.validate.outputs.web_image == 'true' &&
+         !github.event.created && !github.event.deleted && !github.event.forced) ||
+        (github.event_name == 'workflow_dispatch' &&
+         (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+      )
+    uses: ./.github/workflows/container-publish.yml
+    with:
+      service: web
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE: ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-web
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-      - name: Publish image and report its digest for pull deployment
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="$IMAGE:sha-$GITHUB_SHA"
-          docker build \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -f infra/web/Dockerfile -t "$tag" .
-          docker run --rm --network none "$tag" python -c 'from ui.main import app; print(app.title)'
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag" | tee "$RUNNER_TEMP/web-push.log"
-          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/web-push.log")
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          printf 'Commit %s\n\nImage %s@%s\n' "$GITHUB_SHA" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      attestations: write
+      id-token: write

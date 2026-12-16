@@ -13,7 +13,7 @@ import pytest
 from asgi_client import request
 from botocore.stub import ANY, Stubber
 
-from rag_pipeline import ingestion
+from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -33,9 +33,8 @@ def who(role="ADMIN", dept="FIN", status="ACTIVE", n=1, extra=()) -> AuthContext
                        extra_depts=list(extra), active_pack="it_service", snapshot_at=datetime.now(UTC))
 
 
-@pytest.fixture
-def app():
-    app = create_app()  # lifespan 대신 상태를 직접 둠
+def make_app(*, auth_resolver=None):
+    app = create_app(auth_resolver=auth_resolver)  # lifespan 대신 상태를 직접 둠
     docs: dict[str, DocInfo] = {"IT-FIN-008": DocInfo("FIN", ("FIN",), "B"), "IT-HR-001": DocInfo("HR", ("ALL_EMP",), "C"),
                                 "IT-HR-002": DocInfo("HR", ("HR",), "B"), "IT-LGL-001": DocInfo("LGL", ("LGL",), "A")}
 
@@ -45,6 +44,12 @@ def app():
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
     app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
     app.state.intake = MemoryIntake(docs)
+    return app
+
+
+@pytest.fixture
+def app():
+    app = make_app()
     act_as(app, who())
     return app
 
@@ -166,13 +171,24 @@ def test_typed_doc_id_that_exists_is_409(app):
 def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
     """S3 저장 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
     with Stubber(app.state.s3) as stub:
-        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        stub.add_client_error("put_object", "AccessDenied", http_status_code=403)
         res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
                       data={"mode": "new"})
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert app.state.intake.jobs == {} and app.state.intake.reserved == {}
     assert list(app.state.intake.abandoned.values()) == [("IT-FIN-010", "OPS:RAW_PUT_FAILED")]
     assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202  # 다시 올릴 수 있음
+
+
+def test_ambiguous_s3_failure_leaves_reservation_for_reconcile(app):
+    with Stubber(app.state.s3) as stub:
+        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+        res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode())},
+                      data={"mode": "new"})
+    assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert list(app.state.intake.reserved.values()) == ["IT-FIN-010"]
+    assert not app.state.intake.jobs and not app.state.intake.abandoned
+
 
 
 def test_effective_to_is_written_into_an_existing_header(app):
@@ -218,25 +234,25 @@ def test_normalized_warning_codes_exclude_uploaded_key_text():
     ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number"]
 
 
-@pytest.mark.parametrize("has_warnings", [False, True])
-def test_intake_insert_retains_warning_codes_when_column_exists(monkeypatch, has_warnings):
+def test_intake_insert_retains_warning_codes(monkeypatch):
+    # 접수 확정은 2단계 예약(20261208_01)을 읽은 뒤라 경고 열이 늘 있음 → 열 없는 경우는 없음
+    job = Job(str(uuid.uuid4()), str(uuid.uuid4()), "IT-FIN-008", None, None, "0" * 64, str(uuid.uuid4()),
+              warnings=["WARN:UNKNOWN_KEY:person@example.test"])
     conn = MagicMock()
-    conn.fetchval = AsyncMock(return_value=has_warnings)
+    conn.fetchrow = AsyncMock(return_value={
+        "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": uuid.UUID(job.intake_id),
+        "reservation_uploaded_by": uuid.UUID(job.uploader), "reservation_source_type": "official_policy",
+        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_sha256": job.sha256,
+        "reservation_put_started_at": datetime.now(UTC)})
     conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
     pool = MagicMock()
     pool.acquire.return_value.__aenter__.return_value = conn
     monkeypatch.setattr(ingestion.audit, "record", AsyncMock())
-    job = Job(str(uuid.uuid4()), str(uuid.uuid4()), "IT-FIN-008", None, None, None, str(uuid.uuid4()),
-              warnings=["WARN:UNKNOWN_KEY:person@example.test"])
 
-    asyncio.run(ingestion.PgIntake(pool)._record(job, "official_policy", {}, None))
+    asyncio.run(ingestion.PgIntake(pool).finalize_intake(job, "official_policy", {}, None))
 
     query, *args = conn.execute.await_args_list[0].args
-    assert ("$10::text[]" in query) is has_warnings
-    if has_warnings:
-        assert args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
-    else:
-        assert len(args) == 9
+    assert "INSERT INTO document_intake" in query and args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
     assert "person@example.test" not in repr(conn.execute.await_args_list)
 
 
@@ -320,9 +336,10 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     act_as(app, ctx)
     res = upload(app)
     assert (res.status_code, res.json()["error"]["code"]) == (status, code)
-    # 역할 거부만 감사 acl_denied(16차 2절 #1). 로그인 · 승인 전은 권한 거부가 아님
-    denied = [{"doc_id": None, "mode": None, "code": "ROLE_REQUIRED", "trace_id": res.json()["error"]["trace_id"]}]
-    assert app.state.intake.denied == (denied if code == "ROLE_REQUIRED" else [])
+    # 역할 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
+    denied = [{"via": "upload", "doc_id": None, "mode": None, "http_status": 403, "reason": "role_required",
+               "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}] if code == "ROLE_REQUIRED" else []
+    assert app.state.intake.denied == denied
 
 
 @pytest.mark.parametrize("ctx, kw, status", [
@@ -684,9 +701,9 @@ def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeyp
     async def fail(*_):
         calls.append(1)
         raise exc
-    monkeypatch.setattr(ingestion, "RETRY_DELAYS_S", (0, 0, 0))
+    monkeypatch.setattr(intake_store, "RETRY_DELAYS_S", (0, 0, 0))
     intake = ingestion.PgIntake(None)
-    monkeypatch.setattr(intake, "_record", fail)
+    monkeypatch.setattr(intake, "finalize_intake", fail)
     job = Job(str(uuid.uuid4()), str(uuid.UUID(int=1)), "IT-FIN-010", "s3://raw/IT-FIN-010.md", "ver-1", "ab", str(uuid.uuid4()))
     with pytest.raises(ingestion.ApiError) as e:
         asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))
