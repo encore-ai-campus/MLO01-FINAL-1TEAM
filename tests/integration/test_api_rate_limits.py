@@ -68,7 +68,12 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
 
 
 @asynccontextmanager
-async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_ingest_reservation_recovery", "20261209_03_settings")):
+async def isolated_db(increments=(
+    "20261208_03_api_rate_limits",
+    "20261208_01_ingest_reservation_recovery",
+    "20261209_03_settings",
+    "20261210_01_document_workflow_review",
+)):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
     if not url or not path:
@@ -799,6 +804,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
         del original["rate"]["features"][feature]
         for profile in ("employee", "manager"):
             del original["rate"]["limits"][profile][feature]
+    del original["rate"]["limits"]["employee"]["upload"]
     original_digest = digest(original)
     if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
         fixed = json.loads(Path(evidence).read_text())

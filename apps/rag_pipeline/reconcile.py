@@ -132,10 +132,11 @@ async def _reconcile_one(intake, s3, bucket, row, cycle, *, s3_io_timeout_s: flo
                                "code": "OPS:RAW_PUT_UNKNOWN"})
         return
     job = Job(job_id, str(row["reservation_uploaded_by"]), doc_id, f"s3://{bucket}/{key}", version,
-              row["reservation_sha256"], intake_id, warnings=row["reservation_warnings"], trace_id=original_trace)
+              row["reservation_sha256"], intake_id, warnings=row["reservation_warnings"], trace_id=original_trace,
+              requires_review=bool(row["reservation_requires_review"]))
     detail = {"via": "reconcile", "trace_id": original_trace, "reconcile_trace_id": cycle, "intake_id": intake_id,
               "doc_id": doc_id, "object_key": key, "object_version": version, "sha256": job.sha256,
-              "reason": "", "warnings": len(job.warnings)}
+              "reason": "", "warnings": len(job.warnings), "requires_review": job.requires_review}
     await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
 
 

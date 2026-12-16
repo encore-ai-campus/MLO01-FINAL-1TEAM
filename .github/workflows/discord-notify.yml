@@ -29,9 +29,24 @@ jobs:
     timeout-minutes: 2
 
     steps:
+      - name: Load the router from the trusted base only
+        if: vars.DISCORD_CHANNEL_ROUTING == 'enabled'
+        id: router
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Send Discord notification
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          ROUTER_READY: ${{ steps.router.outcome == 'success' }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
           DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
           PR_MANAGER: ${{ vars.PR_MANAGER }}
 
@@ -42,6 +57,28 @@ jobs:
           import json
           import urllib.request
           import urllib.error
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          def notification_time_field(timestamp):
+              seoul = ZoneInfo("Asia/Seoul")
+              if isinstance(timestamp, str):
+                  try:
+                      occurred_at = datetime.fromisoformat(timestamp)
+                      if occurred_at.tzinfo is not None:
+                          return {
+                              "name": "발생 일시",
+                              "value": f"{occurred_at.astimezone(seoul):%Y-%m-%d %H:%M:%S} KST",
+                              "inline": True
+                          }
+                  except (ValueError, OverflowError):
+                      pass
+              return {
+                  "name": "알림 전송 시각",
+                  "value": f"{datetime.now(seoul):%Y-%m-%d %H:%M:%S} KST",
+                  "inline": True
+              }
+
 
           # Load configuration
           webhook = os.environ["DISCORD_WEBHOOK_URL"]
@@ -69,7 +106,9 @@ jobs:
           sender_name = sender.get("name", sender_login)
 
           # Classify event
+          occurred_at = None
           if action == "opened":
+              occurred_at = pr.get("created_at")
               target = {"login": os.environ["PR_MANAGER"]}
               message = "새로운 PR이 등록되었습니다."
               color = 3066993
@@ -94,6 +133,7 @@ jobs:
               event_name = "리뷰 요청"
 
           elif action == "closed":
+              occurred_at = pr.get("merged_at")
               target = pr["user"]
               message = "PR이 정상적으로 병합되었습니다."
               color = 10181046
@@ -101,6 +141,7 @@ jobs:
 
           elif action == "submitted":
               review = event["review"]
+              occurred_at = review.get("submitted_at")
               target = pr["user"]
               state = review["state"].lower()
 
@@ -134,15 +175,18 @@ jobs:
           user = user_map.get(login, {})
 
           discord_id = user.get("discord_id")
-          display_name = user.get("name", login)
+          display_name = user.get("name", login) or "채널 알림"
 
           if not isinstance(discord_id, str) or not re.fullmatch(r"[0-9]{17,20}", discord_id):
-              print("No Discord user mapping. Notification skipped.")
-              raise SystemExit(0)
+              if os.environ.get("DISCORD_CHANNEL_ROUTING") != "enabled":
+                  print("No Discord user mapping. Notification skipped.")
+                  raise SystemExit(0)
+              print("::warning::No Discord mapping. Archiving without a mention.")
+              discord_id = None
 
           # Build Discord embed
           payload = {
-              "content": f"<@{discord_id}> {message}",
+              "content": (f"<@{discord_id}> " if discord_id else "") + message,
               "embeds": [
                   {
                       "title": f"PR #{number} | {title}"[:256],
@@ -152,8 +196,9 @@ jobs:
                           {
                               "name": "이벤트",
                               "value": event_name,
-                              "inline": False
+                              "inline": True
                           },
+                          notification_time_field(occurred_at),
                           {
                               "name": "PR 작성자",
                               "value": f"{author_name} ({author_login})"[:256],
@@ -192,9 +237,25 @@ jobs:
               ],
               "allowed_mentions": {
                   "parse": [],
-                  "users": [discord_id]
+                  "users": [discord_id] if discord_id else []
               }
           }
+
+          if os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+              if os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+                  raise SystemExit("Automatic replay of routed notifications is disabled")
+              if os.environ.get("ROUTER_READY") == "true":
+                  import sys
+                  sys.path.insert(0, os.path.abspath(".github/scripts"))
+                  try:
+                      from discord_channels import dispatch
+                  except ImportError:
+                      print("::warning::Router missing, retaining the original delivery")
+                  else:
+                      outcome = dispatch(payload, user_map, f"PR #{number}, action={action}")
+                      if outcome.state != "SENT":
+                          raise SystemExit("Discord delivery requires verification")
+                      raise SystemExit(0)
 
           # Send Discord webhook
           request = urllib.request.Request(

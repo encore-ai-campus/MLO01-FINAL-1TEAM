@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
 from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
@@ -53,6 +54,14 @@ class Config:
     rrf_weight_vector: float = 1.0
     rrf_weight_graph: float = 1.0
     graph_seed_docs: int = 3  # 그래프 채널이 앞뒤 단계를 볼 상위 문서 수
+    graph_max_hops: int = 5  # 그래프 탐색 최대 홉 수(계약 3)
+    graph_max_visited: int = 64  # 그래프 탐색 누적 방문 정점 상한(단일 씨앗 기준)
+    graph_max_edges: int = 256  # 그래프 탐색 수집 간선 총량 상한
+    graph_frontier_limit: int = 32  # Hop 당 프런티어 정점 상한
+    graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
+    graph_path_acl_enabled: bool = False  # 경로 단위 ACL(P0-1, 결정 2 (나): Phase 2A 기본 False)
+    graph_backend: str = "pg"  # 그래프 저장소 백엔드: 'pg' 또는 'age'
+    age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     result_top_n: int = 20
     proximity_boost_enabled: bool = False
     rerank_enabled: bool = False
@@ -144,6 +153,8 @@ class Config:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
         if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
             raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
+        if self.vector_channel_enabled:
+            origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
         if self.llm_thinking not in VALID_LLM_THINKING:
@@ -185,10 +196,13 @@ class Config:
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
         for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
-                     "law_ef_search"):  # 동시 0 이면 모든 답변이 슬롯 초과
+                     "law_ef_search",
+                     "graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):  # 동시 0 이면 모든 답변이 슬롯 초과
             val = getattr(self, name)
             if isinstance(val, bool) or val < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
+        validate_graph_backend(self.graph_backend)
+        validate_age_graph_name(self.age_graph_name)
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음
         if self.proximity_boost_enabled:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
@@ -212,8 +226,23 @@ class Config:
         return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
 
     @property
+    def embed_is_local(self) -> bool:
+        return is_loopback(origin(self.embed_base_url, env_name="EMBED_BASE_URL"))
+
+    @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
+
+    @property
+    def graph_budget(self):
+        from rag_api.knowledge_engine.types import GraphBudget
+        return GraphBudget(
+            max_hops=self.graph_max_hops,
+            max_visited_vertices=self.graph_max_visited,
+            max_edges=self.graph_max_edges,
+            frontier_limit=self.graph_frontier_limit,
+            statement_timeout_ms=self.graph_timeout_ms,
+        )
 
     def pipe_sync_enabled(self) -> bool:
         """APP → PIPE 내부 동기화 설정 3종은 함께 채우거나 함께 비웁니다(부분 설정 시 기동 실패)."""

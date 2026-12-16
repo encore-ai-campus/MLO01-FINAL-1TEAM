@@ -556,12 +556,21 @@ def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
         PipelineConfig.from_env()
 
 
-def test_law_ef_search_reaches_pg_search_builder():
-    from rag_api.knowledge_engine.pg_backend import build_pg_search
+def test_config_graph_budget_defaults_match_graph_budget():
+    """운영은 Config 값, 직접 생성(시험 · 도구 · MAX_GRAPH_HOPS)은 GraphBudget 기본값을 씀: 한쪽만 바꾸면 여기서 걸림."""
+    from rag_api.knowledge_engine.types import GraphBudget
 
-    cfg = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "120"})
+    assert Config(database_url="x").graph_budget == GraphBudget()
+
+
+@pytest.mark.parametrize("backend", ["pg", "age"])
+def test_law_ef_search_reaches_pg_search_builder(backend):
+    from rag_api.knowledge_engine.pg_backend import build_pg_search, build_search
+
+    cfg = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "120", "GRAPH_BACKEND": backend})
     assert cfg.law_ef_search == 120
     assert build_pg_search(object(), object(), cfg).laws.ef_search == 120
+    assert build_search(object(), object(), cfg).laws.ef_search == 120  # AGE 갈래도 같은 PG 조립을 씀
 
 
 def test_pipeline_operational_constants_env_and_validation(monkeypatch):

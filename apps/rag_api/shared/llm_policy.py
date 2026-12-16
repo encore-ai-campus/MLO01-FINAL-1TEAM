@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class InputScope:
-    purpose: Literal["qa", "evaluation", "qa_rewrite"]
+    purpose: Literal["qa", "evaluation", "embedding", "qa_rewrite"]
     trace_id: str
     pack: str
     grades: tuple[str | None, ...]
@@ -99,7 +99,7 @@ def _rule(obj) -> Rule:
         raise ValueError("expected an origin without a path, query or fragment")
     if provider in OFFICIAL_URLS and destination != origin(OFFICIAL_URLS[provider]):
         raise ValueError("invalid official provider origin")
-    return Rule(provider, destination, _strings(obj["purposes"], {"qa", "evaluation", "qa_rewrite"}),
+    return Rule(provider, destination, _strings(obj["purposes"], {"qa", "evaluation", "embedding", "qa_rewrite"}),
                 _strings(obj["packs"]), _strings(obj["grades"], GRADES), _strings(obj["fields"], FIELDS))
 
 

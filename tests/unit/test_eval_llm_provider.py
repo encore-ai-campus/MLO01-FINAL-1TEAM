@@ -34,6 +34,7 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
 
     cfg = config("compatible", llm_base_url="https://a.example.test/v1",
                  database_url="postgresql://db_user:db-secret@db.example.test/db?token=db-secret",
+                 vector_channel_enabled=False,
                  embed_base_url="https://embed_user:embed-secret@embed.example.test/v1?token=embed-secret",
                  embed_api_key="embed-secret")
     current = capture(cfg)
@@ -169,7 +170,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     evidence = chunk("A")
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     engine = FakeEngine(result([evidence]))
-    monkeypatch.setattr(main, "build_pg_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
+    monkeypatch.setattr(main, "build_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)

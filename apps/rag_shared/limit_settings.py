@@ -9,9 +9,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from rag_shared.yaml_loader import UniqueKeyLoader
 
 DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
@@ -33,7 +33,7 @@ SETTINGS_REQUEST_FIELDS = {
 }
 QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
 PROFILE_FEATURES = {
-    "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
+    "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
 
@@ -144,7 +144,10 @@ class RatePolicy(SettingsModel):
     def check_policy(self):
         missing = {"archive", "feedback"} - self.features.keys()
         profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
-        if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
+        actual = {k: frozenset(v) for k, v in self.limits.items()}
+        if "employee" in actual and "upload" not in actual["employee"]:
+            profiles["employee"] = profiles["employee"] - {"upload"}
+        if set(self.features) != FEATURES - missing or actual != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
         if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.daily_reset):
             raise ValueError("daily_reset must be HH:MM")
@@ -191,25 +194,6 @@ class LimitSettings(SettingsModel):
 
 def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
-
-
-class UniqueKeyLoader(yaml.SafeLoader):
-    """An operator mapping must specify each key exactly once."""
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, MappingNode):
-            self.flatten_mapping(node)
-            keys = set()
-            for key_node, _ in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                if not isinstance(key, str):
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "mapping keys must be strings", key_node.start_mark)
-                if key in keys:
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "duplicate mapping key", key_node.start_mark)
-                keys.add(key)
-        return super().construct_mapping(node, deep=deep)
 
 
 def read_settings(path: Path) -> LimitSettings:

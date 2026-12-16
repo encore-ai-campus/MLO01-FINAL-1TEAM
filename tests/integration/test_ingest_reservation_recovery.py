@@ -127,6 +127,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
             migration_notices = []
             owner.add_log_listener(lambda _, event: migration_notices.append(event.message))
             assert await apply_increment(owner, "20261208_01_ingest_reservation_recovery")  # 증분 전 DB 에 넣는 경로를 봄
+            assert await apply_increment(owner, "20261210_01_document_workflow_review")
             after = await snapshot(owner, legacy)
             assert after == before | dict.fromkeys(after.keys() - before.keys())
             assert any("1 legacy ingest reservations" in line for line in migration_notices)

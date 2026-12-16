@@ -21,13 +21,15 @@ from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.age_backend import verify_age_ready
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
 from rag_api.shared.config import Config
+from rag_api.shared.embed_egress import PolicyCheckedEmbedder
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
@@ -38,6 +40,7 @@ from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, startup_workflow_policy
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
@@ -118,6 +121,22 @@ def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTra
                     *destination, cfg.llm_provider, policy.status, extra={"event": "startup.llm_egress", "code": policy.status})
 
 
+def _warn_embed_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTransfer | None, pack: str) -> None:
+    """비-루프백 원격 임베딩인데 전송 허용이 기동·팩 전환 시 이미 없으면 경고 1줄(계획 2.4절 계약 6)."""
+    if not cfg.vector_channel_enabled or cfg.embed_is_local:
+        return
+    destination = origin(cfg.embed_base_url, env_name="EMBED_BASE_URL")
+    if policy.status == "loaded":
+        blocked = not any(rule.provider == "compatible" and rule.origin == destination and "embedding" in rule.purposes
+                          and pack in rule.packs and "D" in rule.grades and "question" in rule.fields
+                          for rule in policy.rules)
+    else:
+        blocked = policy.status == "unconfigured" and additional is None
+    if blocked:
+        log.warning("원격 임베딩 전송 허용이 없어 검색은 키워드 대체 동작이 됨: %s://%s:%s policy=%s",
+                    *destination, policy.status, extra={"event": "startup.embed_egress", "code": policy.status})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
@@ -129,6 +148,8 @@ async def lifespan(app: FastAPI):
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
+    if getattr(app.state, "workflow_policy", None) is None:
+        app.state.workflow_policy = startup_workflow_policy()
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
@@ -141,14 +162,21 @@ async def lifespan(app: FastAPI):
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
+            if cfg.graph_backend == "age":
+                await verify_age_ready(conn, cfg.age_graph_name)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
-        if cfg.vector_channel_enabled:
+        if cfg.vector_channel_enabled and cfg.embed_is_local:
             await asyncio.to_thread(_warm_up, cfg)
-        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-        search = build_pg_search(pool, embedder, cfg)
+        embed_approval = policy.approval(app.state.llm_approval)
+        raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+        search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
-        on_pack_change = lambda new_pack: _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)  # noqa: E731
+
+        def on_pack_change(new_pack: str) -> None:
+            _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
+            _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
@@ -187,11 +215,13 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None) -> FastAPI:
+               pipe_sync_client=None, workflow_policy: DocumentWorkflowPolicy | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
+    if workflow_policy is not None:
+        app.state.workflow_policy = workflow_policy
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)

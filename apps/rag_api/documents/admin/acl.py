@@ -24,6 +24,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 
 async def _commit_acl_change(
@@ -32,6 +33,7 @@ async def _commit_acl_change(
     *, action: str, ctx: AuthContext, cfg: Config, day: date,
     warnings: list[str], masked_reason: str | None, trace_id: str, ip: str | None,
     extra_detail: Mapping[str, Any] | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentAclResponse:
     doc_id = doc["doc_id"]
     before: dict[str, Any] = {}
@@ -47,7 +49,7 @@ async def _commit_acl_change(
         before["is_discoverable"], after["is_discoverable"] = doc["is_discoverable"], new_disc
 
     if not before:
-        summary = build_document(doc, versions, day, cfg)
+        summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
         return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
 
     await conn.execute(
@@ -59,8 +61,8 @@ async def _commit_acl_change(
     if masked_reason is not None:
         detail["reason"] = masked_reason
     log_id = await audit.record(conn, action, ctx.user_id, None, detail, ip)
-    updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=trace_id)
 
 
@@ -74,6 +76,7 @@ async def update_acl(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentAclResponse:
     """7.1 열람 값 · 소관 부서 변경(ADMIN 전용). 등급이 B가 아니게 되면 is_discoverable=false."""
     if body.security_level is None and body.allowed_depts is None and body.dept_owner is None:
@@ -115,6 +118,7 @@ async def update_acl(
             conn, doc, versions, new_level, new_depts, new_owner, new_disc,
             action="doc_acl_update", ctx=ctx, cfg=cfg, day=day,
             warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
+            policy=policy,
         )
 
 
@@ -128,6 +132,7 @@ async def rollback_acl(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentAclResponse:
     """7.2 열람 값 · 소관 부서 되돌리기(ADMIN 전용). 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
     masked_reason, warnings = check_reason(body.reason)
@@ -181,6 +186,7 @@ async def rollback_acl(
             action="doc_acl_rollback", ctx=ctx, cfg=cfg, day=day,
             warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
             extra_detail={"log_id": str(body.log_id)},
+            policy=policy,
         )
 
 
@@ -194,17 +200,18 @@ async def set_discoverable(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocumentResponse:
     """7.3 존재 공개 표시. B급 검사를 먼저(409 NOT_GRADE_B), 같은 값이면 200 · 감사 0건."""
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         if doc["security_level"] != "B":
             raise _conflict("NOT_GRADE_B", "B급 문서만 존재 공개 표시를 바꿀 수 있습니다.")
 
         if doc["is_discoverable"] == body.is_discoverable:
-            summary = build_document(doc, versions, day, cfg)
+            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)
 
         await conn.execute("UPDATE document SET is_discoverable = $2 WHERE doc_id = $1", doc_id, body.is_discoverable)
@@ -221,7 +228,7 @@ async def set_discoverable(
             },
             ip,
         )
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id)
+        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)

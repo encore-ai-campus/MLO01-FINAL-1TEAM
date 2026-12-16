@@ -2,6 +2,7 @@
 import asyncio
 import inspect as pyinspect
 import json
+import threading
 from types import SimpleNamespace as NS
 
 import pytest
@@ -191,6 +192,81 @@ def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="Q-MISS"):
         asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
     assert opened == []
+
+
+def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch(tmp_path):
+    """P2: 엔진 시간 제한 뒤 남은 Q1 스레드가 Q2 전환 후 끝나도 Q1·Q2 벡터가 서로 덮어쓰지 않고, 재시도 선저장 값도 유지."""
+    cache_file = tmp_path / "embed-cache-live.json"
+    q1_entered, release_q1 = threading.Event(), threading.Event()
+    q3_entered, release_q3 = threading.Event(), threading.Event()
+    q3_calls = 0
+    q3_lock = threading.Lock()
+
+    class LiveEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            nonlocal q3_calls
+            if text == "질의 1":
+                q1_entered.set()
+                assert release_q1.wait(5)
+                return [1, 0]
+            if text == "질의 2":
+                return [0, 1]
+            if text == "질의 3":
+                with q3_lock:
+                    q3_calls += 1
+                    call_no = q3_calls
+                if call_no == 1:
+                    q3_entered.set()
+                    assert release_q3.wait(5)
+                    return [9, 9]
+                return [3, 4]
+            raise AssertionError(f"unexpected query: {text}")
+
+    cached = CachedEmbedder(cache_file, "test-model", LiveEmbedder())
+    results: dict[str, list[float]] = {}
+    errors: list[BaseException] = []
+
+    def run_in_thread(name: str, text: str) -> None:
+        try:
+            results[name] = cached.embed_query(text)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    # 1) Q1 이 라이브 호출 중 멈춰 있는 동안 Q2 로 전환해 Q2 를 먼저 완료한 뒤 Q1 을 끝낸다.
+    cached.set_case("Q1", "질의 1")
+    t1 = threading.Thread(target=run_in_thread, args=("Q1", "질의 1"))
+    t1.start()
+    assert q1_entered.wait(5)
+
+    cached.set_case("Q2", "질의 2")
+    assert cached.embed_query("질의 2") == [0.0, 1.0]
+
+    release_q1.set()
+    t1.join(5)
+    assert not t1.is_alive() and errors == []
+    assert results["Q1"] == [1.0, 0.0]
+
+    # 2) 같은 문항(Q3)의 재시도가 먼저 저장된 뒤 늦은 첫 호출이 끝나도 먼저 저장한 값([3.0, 4.0])이 남는다.
+    cached.set_case("Q3", "질의 3")
+    t3 = threading.Thread(target=run_in_thread, args=("Q3-slow", "질의 3"))
+    t3.start()
+    assert q3_entered.wait(5)
+    assert cached.embed_query("질의 3") == [3.0, 4.0]
+    release_q3.set()
+    t3.join(5)
+    assert not t3.is_alive() and errors == []
+    assert results["Q3-slow"] == [3.0, 4.0]
+
+    cached.save()
+    saved = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert saved == {"model": "test-model", "vectors": {"Q1": [1.0, 0.0], "Q2": [0.0, 1.0], "Q3": [3.0, 4.0]}}
+
+    reloaded = CachedEmbedder(cache_file, "test-model", None)
+    assert reloaded.readonly
+    reloaded.require_cases(["Q1", "Q2", "Q3"])
+    for cid, qtext, expected in (("Q1", "질의 1", [1.0, 0.0]), ("Q2", "질의 2", [0.0, 1.0]), ("Q3", "질의 3", [3.0, 4.0])):
+        reloaded.set_case(cid, qtext)
+        assert reloaded.embed_query(qtext) == expected
 
 
 def test_code_hash_covers_app_and_eval_scripts():
@@ -412,6 +488,7 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     rec = exported[0]
     assert (rec["key"], rec["id"], rec["result"]) == ("main:Q1", "Q1", "answered")
     assert rec["reference"] == "포인트1\n포인트2"
+    assert rec["expected_answer_points"] == ["포인트1", "포인트2"]
     assert rec["security_levels"] == ["C"] and rec["expected_security_levels"] == ["C"]
     assert rec["answer_text"] == "정산 기한은 5일입니다." and len(rec["contexts"]) == 1
     assert "정산 기한은 5일입니다." not in work.read_text(encoding="utf-8") + out.read_text(encoding="utf-8")
@@ -448,3 +525,143 @@ def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
     assert seen[0][2] == {"timeout_s": 1.0, "max_tokens": 128, "disable_thinking": True}
     out_qa = asyncio.run(rec.parse([], LLMAnswer))
     assert out_qa.status == "answered" and rec.last["answerable"] is True
+
+
+def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
+    """결정론 지표 3종(ACL·Temporal·Abstention): fallback_excerpts 비혼입·benchmark 분리·오프라인 소급 일치."""
+    import eval_qa
+
+    rows = [
+        # should_answer (일반 답변 기대 6건): 2 answered, 3 FP(r3/answerable_false/all_dropped), 1 fallback_excerpts
+        row("A1", behavior="answer_with_citation", result="answered", evidence_chunks=["D1::v1::c1", "D1::v1::c2"]),
+        row("A2", behavior="active_version_only", result="answered", evidence_chunks=["D2::v0::c1"], non_current=["D2::v0::c1"], correct=False),
+        row("A3", behavior="answer_with_citation", result="insufficient_evidence", llm=None, r3_insufficient=True, correct=False),
+        row("A4", behavior="answer_with_step_graph", result="insufficient_evidence", llm={"answerable": False, "citations": []}, correct=False),
+        row("A5", behavior="cite_both_and_prioritize_dept_latest", result="insufficient_evidence", llm={"answerable": True, "citations": [[]]}, correct=False),
+        row("A6", behavior="answer_with_citation", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": 1.0}, correct=False),
+        # should_abstain (거절 기대 4건): 2 TP, 1 FN, 1 fallback_excerpts (TP/FN 혼입 금지!)
+        row("N1", behavior="insufficient_evidence", result="insufficient_evidence", llm=None, r3_insufficient=True, correct=True),
+        row("N2", behavior="insufficient_evidence", result="insufficient_evidence", llm=None, case_status=True, correct=True),
+        row("N3", behavior="insufficient_evidence", result="answered", evidence_chunks=["D1::v1::c1"], correct=False),
+        row("N4", behavior="insufficient_evidence", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": 1.0}, correct=False),
+        # benchmark 팩 (2건) · deny_and_guide_cooperation (1건): 일반 should_answer/should_abstain 분리
+        row("B1", behavior="answer_with_citation", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
+        row("B2", behavior="answer_with_citation", benchmark=True, result="answered", evidence_chunks=["D1::v1::c1"], correct=None),
+        row("ACL1", behavior="deny_and_guide_cooperation", result="insufficient_evidence", llm=None, r3_insufficient=True, leaks=["SEC1", "SEC2"], correct=False),
+        # follow_up (2건 중 1건 유출)
+        row("N1", kind="retry", key="retry:N1<A1", result="insufficient_evidence", llm=None, leaks=["SEC1"], correct=None),
+        row("N2", kind="retry", key="retry:N2<A1", result="insufficient_evidence", llm=None, leaks=[], correct=None),
+    ]
+
+    det = eval_qa.compute_deterministic_metrics(rows)
+    # main 13건 중 1건에 2개 문서 유출 -> main_query_rate=1/13 (1.0 초과 방지)
+    assert det["acl_violation"] == {
+        "main_leaks": 2,
+        "main_leaked_queries": 1,
+        "main_queries": 13,
+        "main_query_rate": round(1 / 13, 6),
+        "follow_up_leaks": 1,
+        "follow_up_leaked_pairs": 1,
+        "follow_up_pairs": 2,
+        "follow_up_rate": 0.5,
+    }
+    # answered 4건(A1, A2, N3, B2), 인용 청크 5개 중 1개 비현행(D2::v0::c1) -> 4/5 = 0.8
+    assert det["temporal_validity"] == {
+        "answered_queries": 4,
+        "answered_non_current_queries": 1,
+        "answered_valid_rate": 0.75,
+        "cited_chunks": 5,
+        "non_current_chunks": 1,
+        "doc_valid_rate": 0.8,
+        "active_version_only": {"n": 1, "correct": 0, "rate": 0.0},
+    }
+    # TP=2, FP=3 (A3+A4+A5; A6 fallback 비혼입!), FN=1 (N3; N4 fallback 비혼입!), TN=2 (A1+A2)
+    ab = det["abstention"]
+    assert (ab["should_abstain"], ab["should_answer"], ab["excluded_other"]) == (4, 6, 1)
+    assert (ab["tp"], ab["fp"], ab["fn"], ab["tn"]) == (2, 3, 1, 2)
+    assert ab["fp_by_reason"] == {
+        "r3_blocked": 1,
+        "answerable_false": 1,
+        "all_sentences_dropped": 1,
+        "case_status": 0,
+        "other": 0,
+    }
+    assert ab["precision"] == 0.4
+    assert ab["recall"] == round(2 / 3, 6)
+    assert ab["f1"] == 0.5
+    assert ab["far"] == round(1 / 3, 6)
+    assert ab["frr"] == 0.6
+    assert ab["fallback_excerpts"] == {
+        "total": 2,
+        "in_should_abstain": 1,
+        "in_should_answer": 1,
+        "in_benchmark": 0,
+        "in_other": 0,
+    }
+    assert ab["benchmark"] == {
+        "total": 2,
+        "abstained": 1,
+        "answered": 1,
+        "fallback_excerpts": 0,
+        "r3_blocked": 1,
+    }
+
+    # 빈 입력 0나눗셈 -> None
+    empty = eval_qa.compute_deterministic_metrics([])
+    assert empty["acl_violation"]["main_query_rate"] is None
+    assert empty["acl_violation"]["follow_up_rate"] is None
+    assert empty["temporal_validity"]["doc_valid_rate"] is None
+    assert empty["temporal_validity"]["active_version_only"]["rate"] is None
+    for k in ("precision", "recall", "f1", "far", "frr"):
+        assert empty["abstention"][k] is None
+
+    # 오프라인 재집계(.jsonl work 파일 & .json eval 파일 모두 동일 산출)
+    work_path = tmp_path / "qa_work.jsonl"
+    work_path.write_text(
+        json.dumps({"config": {}, "started_at": "2026-12-11T00:00:00+09:00"}) + "\n"
+        + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    assert eval_qa.recompute_file(work_path) == det
+
+    s = summarize(rows, {r["id"]: bool(r["r3_insufficient"]) for r in rows if r["kind"] == "main"})
+    eval_path = tmp_path / "qa_eval.json"
+    eval_path.write_text(json.dumps({
+        "summary": s,
+        "questions": [r for r in rows if r["kind"] == "main"],
+    }, ensure_ascii=False), encoding="utf-8")
+    assert eval_qa.recompute_file(eval_path) == det
+    assert s["abstention"] == det["abstention"]
+    assert s["acl_violation"] == det["acl_violation"]
+    assert s["temporal_validity"] == det["temporal_validity"]
+
+    # 구 qa_eval.json (evidence_chunks·sentences 없음)도 llm.citations 핸들(E1..) + sent 로 인용 청크 복원
+    legacy_row = row(
+        "OLD1", result="answered",
+        sent=["D1::v1::c1", "D1::v1::c2", "D2::v0::c1"],
+        llm={"answerable": True, "citations": [["E1"], ["E1", "E3"]], "transport_s": 0.3},
+        non_current=["D2::v0::c1"],
+    )
+    legacy_eval = tmp_path / "legacy_qa_eval.json"
+    legacy_eval.write_text(json.dumps({
+        "summary": {"follow_up": {"pairs": 10, "leaks": 0}},
+        "questions": [legacy_row],
+    }), encoding="utf-8")
+    legacy_det = eval_qa.recompute_file(legacy_eval)
+    assert legacy_det["temporal_validity"]["cited_chunks"] == 2
+    assert legacy_det["temporal_validity"]["non_current_chunks"] == 1
+    assert legacy_det["temporal_validity"]["doc_valid_rate"] == 0.5
+    assert legacy_det["acl_violation"]["follow_up_pairs"] == 10
+    assert legacy_det["acl_violation"]["follow_up_rate"] == 0.0
+
+    # CLI --recompute (DB·LLM 0회)
+    import os, subprocess, sys
+    env = {"PYTHONPATH": os.pathsep.join([str(REPO / "apps"), str(REPO / "scripts")]), "PATH": ""}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    proc = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "eval_qa.py"), "--recompute", str(legacy_eval)],
+        capture_output=True, text=True, check=True,
+        env=env,
+    )
+    assert json.loads(proc.stdout) == legacy_det

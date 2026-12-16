@@ -1,5 +1,6 @@
 """찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6, 검색 포트·어댑터 계획 3~4절)."""
 import asyncio
+import inspect
 import logging
 import re
 from collections.abc import Sequence
@@ -7,9 +8,10 @@ from datetime import date
 from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine.acl import (AccessFilter, access_filter, active_packs, hidden_predicate, usable_concepts)
+from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
+                                          authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
-                                            filter_graph)
+                                            collect_graph_edges, filter_graph)
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
@@ -141,6 +143,18 @@ def fuse_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | No
             for r in list(best.values())[:RELATED_LAWS_MAX]]
 
 
+def _accepts_pack_kwarg(embedder: Embedder) -> bool:
+    """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
+    embed_fn = getattr(embedder, "embed_query", None)
+    if embed_fn is None:
+        return False
+    try:
+        params = inspect.signature(embed_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 class KnowledgeEngine:
     def __init__(self, keyword: KeywordIndex, vector: VectorIndex, laws: LawIndex, graph: GraphStore,
                  store, embedder: Embedder, cfg: Config):
@@ -151,6 +165,7 @@ class KnowledgeEngine:
         self.store = store
         self.embedder = embedder
         self.cfg = cfg
+        self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
@@ -176,22 +191,33 @@ class KnowledgeEngine:
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
-        vec = asyncio.ensure_future(self._embed(q.text))
+        vec = asyncio.ensure_future(self._embed(q.text, pack=ctx.active_pack))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
-        law_vec = vec if (not q.with_laws or q.law_text is None) else asyncio.ensure_future(self._embed(q.law_text))
+        law_vec = (
+            vec
+            if (not q.with_laws or q.law_text is None)
+            else asyncio.ensure_future(self._embed(q.law_text, pack=ctx.active_pack))
+        )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    self.keyword.search(flt, orig_query, cfg.keyword_top_k) if orig_query else asyncio.sleep(0, []),
-                    self.keyword.search(flt, exp_only_query, cfg.keyword_top_k) if exp_only_query else asyncio.sleep(0, []),
-                    (self.keyword.representative(flt, related, orig_query)
+                    self._keyword(flt, orig_query, []),
+                    (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
+                                        self.keyword.search, flt, exp_only_query, cfg.keyword_top_k)
+                     if exp_only_query else asyncio.sleep(0, [])),
+                    (self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
+                                        self.keyword.representative, flt, related, orig_query)
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
                     self._vector(vec, flt, cfg.vector_top_k),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
+                # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
+                if keyword_hits is None:
+                    exp_hits = related_hits = None
+                exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
                     self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
@@ -200,7 +226,13 @@ class KnowledgeEngine:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
             if law_vec is not vec:
                 law_vec.cancel()
-        status = Status() if vector_hits is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
+        keyword_failed = keyword_hits is None
+        vector_failed = vector_hits is None
+        if keyword_failed and vector_failed:
+            raise IndexUnavailable("모든 검색 채널을 사용할 수 없습니다")
+        # 결정 3 (가): OpenAPI ReasonCode enum 동결 유지. 키워드 폴백은 is_fallback=True + 구조화 로그(search.keyword_fallback)로만 기록
+        status = Status(keyword_failed or vector_failed, ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
+        keyword_hits = keyword_hits or []
         vector_hits = vector_hits or []
 
         # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
@@ -221,7 +253,8 @@ class KnowledgeEngine:
 
         kw_set = {t.token for t in kw_tokens}
         graph_rows: list[dict] = []
-        if q.strategy == "graph_hybrid":  # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로
+        # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로. 키워드 장애 시 representative 연쇄 503 방지 강등
+        if q.strategy == "graph_hybrid" and not keyword_failed:
             first_stage = (
                 fuse(keyword_rows, vector_rows, kw_set, cfg, expansion_rows=exp_rows, related_rows=related_rows)
                 if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg)
@@ -242,23 +275,42 @@ class KnowledgeEngine:
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
-    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit]:
+    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
+        """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
         if not query:
             return []
-        hits = list(await self.keyword.search(flt, query, self.cfg.keyword_top_k))
+        hits = await self._keyword_lane("키워드 검색 실패, 벡터 채널만 씀",
+                                        self.keyword.search, flt, query, self.cfg.keyword_top_k)
+        if hits is None:
+            return None
         have = {h.doc_id for h in hits}
         missing = [d for d in related if d not in have]
         if missing:  # 대표 사규는 키워드 목록 끝(doc_id 순)에 붙여 후보에 넣기만 함(가산 없음)
-            hits += await self.keyword.representative(flt, missing, query)
+            hits += await self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
+                                             self.keyword.representative, flt, missing, query) or []
         return hits
 
-    async def _embed(self, text: str) -> list[float] | None:
-        """질의 임베딩. 못 쓰면(꺼짐·장애·시간 초과) None: 사내·법령 모두 키워드만."""
+    async def _keyword_lane(self, what: str, call, *args) -> list[KeywordHit] | None:
+        """키워드 포트 호출 하나(원본 · 확장 검색, 대표 사규). IndexUnavailable 이면 search.keyword_fallback 로그 후 None."""
+        try:
+            return list(await call(*args))
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
+            return None
+
+    async def _embed(self, text: str, *, pack: str | None = None) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            return await asyncio.wait_for(asyncio.to_thread(self.embedder.embed_query, text), self.cfg.embed_timeout_s)
+            coro = (
+                asyncio.to_thread(self.embedder.embed_query, text, pack=pack)
+                if self._embedder_accepts_pack
+                else asyncio.to_thread(self.embedder.embed_query, text)
+            )
+            return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
@@ -266,9 +318,17 @@ class KnowledgeEngine:
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
-        """사내 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
+        """사내 벡터 채널. 임베딩·벡터 색인을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
         v = await asyncio.shield(vec)
-        return None if v is None else await self.vector.search(flt, v, k)
+        if v is None:
+            return None
+        try:
+            return await self.vector.search(flt, v, k)
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("벡터 검색 실패, 키워드 채널만 씀: %s", code,
+                        extra={"event": "search.fallback", "code": code})
+            return None
 
     async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
         """법령 벡터 채널. 임베딩을 못 쓰면 None(키워드만). 법령 쪽이 취소돼도 사내 쪽 임베딩은 남김(shield)."""
@@ -292,24 +352,25 @@ class KnowledgeEngine:
 
     async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
         """문서 ID → 협업 그래프 메타(볼 수 있는 현행 문서만, 그래프가 있는 것만).
-        외부 그래프 어댑터가 준 명제도 출처 문서·근거 판을 PG 원본 저장소(`edge_sources`)에서 다시 확인합니다(경계 계약 4.9)."""
+        외부 그래프 어댑터가 준 명제도 `assertion_id` 로 PG 원본(`verify_assertions`)에서 직접 검증합니다(P0-3)."""
         if not doc_ids:
             return {}
         docs = await self.store.graph_docs(flt, doc_ids)
         if not docs:
             return {}
-        raw_edges = await self.graph.edges(flt)
-        if not raw_edges:
-            return {}
-        source_ids = list(dict.fromkeys(e.source_doc_id for e in raw_edges))
-        sources = await self.store.edge_sources(flt, source_ids)
-        edges = [
-            e for e in raw_edges
-            if e.source_doc_id in sources and (e.evidence_version_id is None or e.evidence_version_id == sources[e.source_doc_id])
-        ]
+        seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
+        edges, blocked = await collect_graph_edges(
+            self.graph, self.store, flt, seeds, self.cfg.graph_budget,
+            path_acl=self.cfg.graph_path_acl_enabled,
+        )
         if not edges:
             return {}
-        metas = {doc_id: build_graph_meta(doc_id, title, edges) for doc_id, title in docs.items()}
+        metas = {
+            doc_id: build_graph_meta(
+                doc_id, title, edges, max_hops=self.cfg.graph_max_hops, blocked_intermediates=blocked
+            )
+            for doc_id, title in docs.items()
+        }
         return {d: m for d, m in metas.items() if m}
 
     async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict]) -> list[dict]:
@@ -319,7 +380,10 @@ class KnowledgeEngine:
         docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
         if not docs:
             return []
-        hits = await self.keyword.representative(flt, docs, query)
+        hits = await self._keyword_lane("그래프 대표 청크 조회 실패, 그래프 채널 생략",
+                                        self.keyword.representative, flt, docs, query)
+        if hits is None:
+            return []
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
         if missing_ids:
             hydrated = {**hydrated, **(await self.store.hydrate_chunks(flt, missing_ids))}
@@ -375,7 +439,8 @@ class KnowledgeEngine:
                               exclude_grade_a: bool = False) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        metas = await self._graph_meta(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), doc_ids)
+        scope = authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a)
+        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
             await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)

@@ -177,7 +177,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
 
         w = make(pool, s3, tok, embed_max_tokens=app.state.cfg.embed_max_tokens, hooks={"before_publish": before_publish})
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["fin"])) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["admin"])) as client:
             response = await client.post("/admin/v1/ingestion/uploads", data={"mode": "new", "doc_id": doc_id},
                                          files={"file": ("test.md", source, "text/markdown")})
             check(app, response)
