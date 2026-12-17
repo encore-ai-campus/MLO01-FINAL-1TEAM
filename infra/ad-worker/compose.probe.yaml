@@ -1,0 +1,51 @@
+# Standalone disposable clients. No application entrypoint, published port, or writable data.
+name: ad-scope-review
+x-common-env: &env
+  AD_SERVER_NAME: ${AD_SERVER_NAME:?approved FQDN required}
+  AD_TLS_TRUST_FILE: /run/ad-trust/bundle.pem
+  AD_BUNDLE_SHA256: ${AD_BUNDLE_SHA256:?approved public bundle digest required}
+  AD_LEAF_SHA256: ${AD_LEAF_SHA256:?approved server digest required}
+x-probe: &probe
+  image: ${AD_PROBE_IMAGE:?use an existing local Python image}
+  pull_policy: never
+  entrypoint: ["/usr/local/bin/python", "-B", "-m", "ad_worker.probe"]
+  working_dir: /opt/probe
+  network_mode: bridge
+  user: ${AD_TEST_USER:?non-root uid and gid required}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 32
+  mem_limit: 96m
+  cpus: 0.25
+  volumes:
+    - type: bind
+      source: ${AD_TRUST_DIR:?public files only}
+      target: /run/ad-trust
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${AD_CODE_DIR:?isolated client folder}
+      target: /opt/probe/ad_worker
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  auth-probe:
+    <<: *probe
+    environment:
+      <<: *env
+      PROBE_ROLE: auth
+    secrets: [ad_auth]
+  worker-probe:
+    <<: *probe
+    environment:
+      <<: *env
+      PROBE_ROLE: worker
+    secrets: [ad_prov]
+secrets:
+  ad_auth:
+    file: ${AUTH_TEST_MARKER:?test marker file}
+  ad_prov:
+    file: ${PROV_TEST_MARKER:?separate test marker file}
