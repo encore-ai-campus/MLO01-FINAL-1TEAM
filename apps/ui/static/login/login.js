@@ -8,6 +8,10 @@ const submit = form.querySelector("button[type=submit]");
 const statusButton = document.getElementById("application-status-mode");
 const statusLabels = {pending: "승인 대기", revision_requested: "수정 요청", rejected: "반려", active: "승인 완료"};
 let statusMode = false;
+if (new URLSearchParams(window.location.search).get("setup") === "complete") {
+  notice.textContent = "비밀번호 설정 절차를 마쳤다면 새 비밀번호로 로그인하세요.";
+  history.replaceState(null, "", window.location.pathname);
+}
 
 statusButton?.addEventListener("click", () => {
   statusMode = !statusMode;

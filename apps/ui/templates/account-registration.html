@@ -45,10 +45,19 @@
           {% endif %}
         {% endif %}
       </div>
-      <span class="subtab-meta">{{ "부서장 전용" if is_manager else "전사 관리자 전용" }}</span>
+      <span class="subtab-meta">{{ "부서장 전용" if is_manager else "승인 담당자 전용" }}</span>
     </div>
 
     <main class="workspace-body">
+      {% if cross_department_approved %}<p role="status">승인이 완료됐습니다. 배정된 부서에서 설정 링크를 발급해 주세요.</p>{% endif %}
+      {% if account_writes_enabled %}
+      <div class="row">
+        <a class="btn btn-secondary" href="/account-registration/password-setup">비밀번호 설정 링크 관리</a>
+        {% if is_manager and account.can_approve_applications is sameas true %}
+        <a class="btn btn-secondary" href="/account-registration/admin">가입 승인</a>
+        {% endif %}
+      </div>
+      {% endif %}
       {% if not account_writes_enabled %}
       <div class="callout is-warning" role="status">
         계정 등록·승인은 최초 자격증명 전달 및 활성화 정책 승인 후 사용할 수 있습니다.
@@ -61,7 +70,7 @@
         <section class="panel panel-padded stack">
           <div>
             <h1 style="margin:0 0 4px;font-size:17px;font-weight:800">신규 팀원 등록</h1>
-            <p class="small" style="margin:0">이름을 입력하면 사내 계정 아이디가 자동 제안되며, 등록 즉시 발급된 아이디와 초기 비밀번호가 표시됩니다.</p>
+            <p class="small" style="margin:0">이름을 입력하면 사내 계정 아이디가 자동 제안되며, 승인 후 본인이 일회용 링크에서 비밀번호를 설정합니다.</p>
           </div>
           <form method="post" action="/account-registration/team" class="stack">
             <div class="field">
@@ -92,8 +101,8 @@
           <strong style="font-size:14.5px">팀원 등록 · 계정 발급 절차</strong>
           <div class="kv-box">
             <div><strong style="font-size:13px">1. 기본 정보 입력 · 승인 요청</strong><div class="small" style="margin-top:2px">이름과 계정 아이디를 확인한 뒤 승인 요청을 제출합니다.</div></div>
-            <div><strong style="font-size:13px">2. 초기 자격증명 즉시 발급</strong><div class="small" style="margin-top:2px">신청 완료 화면에서 발급된 아이디와 초기 비밀번호를 확인해 전달합니다.</div></div>
-            <div><strong style="font-size:13px">3. 전사 관리자 승인 후 활성화</strong><div class="small" style="margin-top:2px">승인 완료 시 부서 문서 열람, 검색, AI 질문 기능이 즉시 활성화됩니다.</div></div>
+            <div><strong style="font-size:13px">2. 승인 후 설정 링크 발급</strong><div class="small" style="margin-top:2px">설정 링크 관리에서 승인된 직원에게 전달할 일회용 링크를 발급합니다.</div></div>
+            <div><strong style="font-size:13px">3. 직원 본인 설정 후 활성화</strong><div class="small" style="margin-top:2px">본인이 비밀번호를 설정한 후 로그인하면 권한에 따라 업무를 시작할 수 있습니다.</div></div>
           </div>
         </aside>
       </div>

@@ -56,7 +56,7 @@
         <div id="auth-login-panel" class="stack" style="gap:14px">
           <div>
             <h1 id="title" style="margin:0 0 4px;font-size:22px;font-weight:800;letter-spacing:-0.02em">사내 계정 로그인</h1>
-            <p class="small" style="margin:0">등록된 사내 계정 아이디와 비밀번호로 로그인하세요.</p>
+            <p class="small" style="margin:0">처음 이용할 때는 부서장이 전달한 링크로 비밀번호를 먼저 설정하세요.</p>
           </div>
           <form class="stack" id="credentials" method="post" autocomplete="on">
             <div class="field">
@@ -87,7 +87,7 @@
             <p class="small" style="margin:0">사내 이메일은 신청 시 자동 생성되며 관리자 승인 후 이용할 수 있습니다.</p>
           </div>
           <div class="callout is-warning" role="status">
-            <strong>자가 가입 API 미연동:</strong> 현재는 부서장의 팀원 등록 및 관리자 승인 절차로 계정이 발급됩니다.
+            <strong>자가 가입 API 미연동:</strong> 부서장이 등록하고 승인 담당자가 승인한 후 본인이 일회용 링크로 비밀번호를 설정합니다.
           </div>
           <form class="stack" id="signup-form">
             <div class="field-grid-2">
@@ -140,7 +140,7 @@
           <span class="modal-icon is-success"><svg class="ico" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></svg></span>
           <div>
             <h2 class="modal-title" id="signup-receipt-title">가입 신청이 접수되었습니다</h2>
-            <p class="modal-sub">사내 이메일이 자동 생성되었으며 관리자 승인 후 이용할 수 있습니다.</p>
+            <p class="modal-sub">승인 후 설정 링크로 비밀번호를 지정한 뒤 로그인하세요.</p>
           </div>
         </div>
         <button type="button" class="modal-close" data-close-modal="signup-receipt-modal" aria-label="닫기">✕</button>

@@ -25,6 +25,19 @@ class SearchProxyConfigTest(TestCase):
             with self.subTest(directive=expected):
                 self.assertIn(expected, directives)
 
+    def test_setup_links_use_only_web_pages_and_allowlisted_actions(self):
+        edge = (PROXY / "web01-local-auth.conf.example").read_text()
+        routes = re.findall(r"location ~ (\S+) \{([^{}]*)\}", edge)
+        for path in ("/password-setup", "/password-setup/verify", "/password-setup/complete",
+                     "/account-registration/password-setup", "/account-registration/password-setup/abc/reissue"):
+            blocks = [block for regex, block in routes if re.fullmatch(regex, path)]
+            self.assertEqual(len(blocks), 1)
+            self.assertIn("upmutok-web-ui-proxy.conf", blocks[0])
+            self.assertIn("access_log off;", blocks[0])
+        for path in ("/api/v1/auth/applications/password-setup/complete",
+                     "/api/v1/auth/applications/abc/password-setup", "/password-setup/unknown"):
+            self.assertFalse(any(re.fullmatch(regex, path) for regex, _ in routes))
+
     def test_auth_chain_replaces_external_forwarding_headers(self):
         edge = (PROXY / "web01-local-auth.conf.example").read_text()
         app = (PROXY / "app01-internal-tls.conf.example").read_text()

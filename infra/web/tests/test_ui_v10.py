@@ -373,6 +373,7 @@ class UiV10ProductionTests(unittest.TestCase):
                 return httpx.Response(200, json={
                     "role": role, "name": f"{role}-user",
                     "account_management_available": True, "account_writes_enabled": True,
+                    "can_approve_applications": role == "admin", "password_setup_available": True,
                 })
             if p == "/api/v1/auth/applications":
                 return httpx.Response(200, json={"applications": [{
@@ -436,6 +437,7 @@ class UiV10ProductionTests(unittest.TestCase):
                 return httpx.Response(200, json={
                     "role": role, "name": f"{role}-user",
                     "account_management_available": True, "account_writes_enabled": True,
+                    "can_approve_applications": role == "admin", "password_setup_available": True,
                 })
             if p == "/api/v1/documents/IT-HR-001":
                 return httpx.Response(200, json={
