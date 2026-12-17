@@ -241,6 +241,9 @@ SQL
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
             ;;
+        20261217_01_local_auth.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
+            ;;
     esac
     apply
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
@@ -283,7 +286,6 @@ SQL
                 exit 1
             fi
             echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
-            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
