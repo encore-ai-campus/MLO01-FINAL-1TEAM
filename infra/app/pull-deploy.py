@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply an explicitly approved image to APP01 using the installed Compose project."""
+"""Apply an explicitly approved image to an approved APP host using the installed Compose project."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -125,8 +125,13 @@ def successful_ci(sha):
     raise RuntimeError("No successful dev push RAG CI and image publication for the approved SHA")
 
 
+# Never accept a caller-supplied hostname or Compose project.
+PROJECTS = {"app01": "app", "app02": "app02"}
+
+
 class Runtime:
-    def __init__(self, app):
+    def __init__(self, app, host="app01"):
+        self.project = PROJECTS[host]
         self.app = app
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root",
                     "DOCKER_HOST": "unix:///var/run/docker.sock", "LC_ALL": "C",
@@ -173,10 +178,38 @@ class Runtime:
                           '{{index .Config.Labels "com.docker.compose.project"}} {{.Image}} '
                           '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}} '
                           '{{.RestartCount}}', "rag-api"], capture=True).split()
-        if (len(found) not in (4, 5) or found[0] != "app" or found[2] != "true"
+        if (len(found) not in (4, 5) or found[0] != self.project or found[2] != "true"
                 or not DIGEST.fullmatch(found[1]) or (len(found) == 5 and found[3] != "healthy")):
             raise SmokeCheckError("RAG container is not running as the expected Compose service")
         return found[1], int(found[-1])
+
+    def require_empty(self):
+        if self.project != "app02":
+            raise RuntimeError("Bootstrap is restricted to APP02")
+        for selector in ("name=^/rag-api$", "label=com.docker.compose.project=app02"):
+            if self.run(["docker", "ps", "-aq", "--filter", selector], capture=True):
+                raise RuntimeError("Existing container blocks bootstrap")
+
+    def undo_initial(self, target):
+        # Absence is only valid after a successful daemon query. Bind cleanup
+        # to the exact container ID, project, service and verified image.
+        if self.project != "app02":
+            raise RuntimeError("Unexpected bootstrap recovery host")
+        ids = self.run(["docker", "ps", "-aq", "--no-trunc", "--filter", "name=^/rag-api$"],
+                       capture=True)
+        if not ids:
+            return
+        if not re.fullmatch(r"[0-9a-f]{64}", ids):
+            raise RuntimeError("Ambiguous bootstrap container")
+        identity = self.run(["docker", "inspect", "--type", "container", "--format",
+                             '{{index .Config.Labels "com.docker.compose.project"}} '
+                             '{{index .Config.Labels "com.docker.compose.service"}} '
+                             '{{index .Config.Labels "com.docker.compose.project.working_dir"}} '
+                             '{{.Image}}', ids], capture=True)
+        if identity != f"app02 rag-api {self.app} {target['image_id']}":
+            raise RuntimeError("Refusing to remove an unrelated container")
+        self.run(["docker", "stop", ids])
+        self.run(["docker", "rm", ids])
 
     def preserve(self):
         image, _ = self.live()
@@ -186,7 +219,7 @@ class Runtime:
         return {"ref": tag, "image_id": image}
 
     def compose(self, target, args, **kwargs):
-        cmd = ["docker", "compose", "--project-name", "app", "--project-directory", str(self.app),
+        cmd = ["docker", "compose", "--project-name", self.project, "--project-directory", str(self.app),
                "--env-file", str(self.app / ".env"), "-f", str(self.app / "compose.yml")]
         return command(cmd + args, env={**self.env, "RAG_IMAGE": target["ref"]}, **kwargs)
 
@@ -274,16 +307,23 @@ class Deployment:
         pending = self.state["pending"]
         previous, target = pending["previous"], pending["target"]
         try:
-            self.runtime.preflight(previous, rollback=True)
-            self.runtime.activate(previous)
-            self.runtime.verify(previous)
+            if previous is None and pending.get("bootstrap"):
+                self.runtime.undo_initial(target)
+            else:
+                self.runtime.preflight(previous, rollback=True)
+                self.runtime.activate(previous)
+                self.runtime.verify(previous)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             self.state["recovery_required"] = True
             self.save()
             self.audit("recovery-required", target)
             raise
         self.state.pop("recovery_required", None)
-        self.state["current"] = previous
+        if previous is None:
+            self.state.pop("current", None)
+            self.state.pop("previous", None)
+        else:
+            self.state["current"] = previous
         if target.get("digest"):
             self.state.setdefault("failed", {})[target["digest"]] = target["sha"]
         del self.state["pending"]
@@ -292,6 +332,8 @@ class Deployment:
 
     def switch(self, target, current):
         self.state["pending"] = {"previous": current, "target": target}
+        if current is None:
+            self.state["pending"]["bootstrap"] = True
         self.save()  # Persist the recovery point before touching Compose.
         self.audit("switch-started", target)
         try:
@@ -313,6 +355,11 @@ class Deployment:
             return
         if mode == "rollback":
             current, previous = self.state.get("current"), self.state.get("previous")
+            if current and "previous" in self.state and previous is None:
+                self.state["pending"] = {"bootstrap": True, "target": current, "previous": None}
+                self.save()
+                self.recover(operator_retry=True)
+                return
             if not current or not previous:
                 raise RuntimeError("No recorded previous deployment")
             preserved = self.runtime.preserve()
@@ -323,6 +370,10 @@ class Deployment:
                 self.state.setdefault("failed", {})[current["digest"]] = current["sha"]
             self.switch(previous, {**current, **preserved})
             return
+        if mode == "bootstrap":
+            if not approved or self.state.get("current"):
+                raise RuntimeError("Bootstrap requires approval and no deployment")
+            self.runtime.require_empty()
         if not approved:
             print("No locally approved release")
             return
@@ -344,6 +395,12 @@ class Deployment:
         if mode == "check":
             self.audit("candidate-verified", target)
             return
+        if mode == "bootstrap":
+            self.runtime.require_empty()
+            self.switch(target, None)
+            return
+        if getattr(self.runtime, "project", None) == "app02" and not self.state.get("current"):
+            raise RuntimeError("APP02 requires explicit --bootstrap")
         preserved = self.runtime.preserve()
         current = self.state.get("current", {})
         if current and current["image_id"] != preserved["image_id"]:
@@ -358,19 +415,25 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_const", dest="mode", const="check")
     modes.add_argument("--rollback", action="store_const", dest="mode", const="rollback")
+    modes.add_argument("--bootstrap", action="store_const", dest="mode", const="bootstrap")
     parser.set_defaults(mode="deploy")
     options = parser.parse_args()
-    if os.geteuid() != 0 or socket.gethostname().split(".")[0] != "app01":
-        raise RuntimeError("Run the installed deployment helper as root on APP01")
+    host = socket.gethostname().split(".")[0].lower()
+    if os.geteuid() != 0 or host not in PROJECTS:
+        raise RuntimeError("Requires root on an approved APP host")
+    if options.mode == "bootstrap" and host != "app02":
+        raise RuntimeError("Bootstrap is restricted to APP02")
+    directory = STATE_DIR if host == "app01" else STATE_DIR / host
+    path = APPROVAL if host == "app01" else APP / "cd" / "approved-app02.json"
     os.umask(0o077)
-    STATE_DIR.mkdir(mode=0o700, exist_ok=True)
-    with locked(STATE_DIR / "deploy.lock") as acquired:
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with locked(directory / "deploy.lock") as acquired:
         if not acquired:
             print("Deployment lock held; skipping")
             return
-        deployment = Deployment(Runtime(APP), STATE_DIR)
-        # Recover even if approval was removed or became invalid after an interruption.
-        approved = None if options.mode == "rollback" or "pending" in deployment.state else approval(APPROVAL)
+        deployment = Deployment(Runtime(APP, host), directory)
+        # Interrupted deployments take precedence over any new approval.
+        approved = None if options.mode == "rollback" or "pending" in deployment.state else approval(path)
         deployment.run(options.mode, approved)
 
 
