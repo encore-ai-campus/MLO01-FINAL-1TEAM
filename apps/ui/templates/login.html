@@ -6,7 +6,7 @@
   <title>사내 계정 로그인 · 업무톡</title>
   <link rel="icon" type="image/png" sizes="32x32" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
   <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/ui.css') }}?v=20261214a">
-  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261214a" defer></script>
+  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261217b" defer></script>
 </head>
 <body>
   <div class="auth-split">
@@ -58,7 +58,7 @@
             <h1 id="title" style="margin:0 0 4px;font-size:22px;font-weight:800;letter-spacing:-0.02em">사내 계정 로그인</h1>
             <p class="small" style="margin:0">등록된 사내 계정 아이디와 비밀번호로 로그인하세요.</p>
           </div>
-          <form class="stack" id="credentials" method="post" autocomplete="on">
+          <form class="stack" id="credentials" method="post" autocomplete="on" data-success-url="{{ request.url_for('ui-groupware').path }}">
             <div class="field">
               <label for="identifier">사내 계정 아이디</label>
               <input class="input" id="identifier" name="identifier" type="text" value="" placeholder="예: staff_fin" autocapitalize="none" spellcheck="false" autocomplete="username" maxlength="64" pattern="[^@]+" required>

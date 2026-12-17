@@ -61,3 +61,23 @@ Client -> WEB01:443 -> APP01:8001 -> RAG API:8000
 
 - ../dns/README.md
 - ../pki/README.md
+
+
+## WEB02 LOCAL 로그인
+
+공식 HTTPS vhost의 기존 `/login`, `/ui/` 설정과 정적 자산 경로를 사용한다.
+`web02-local-auth.conf.example`은 공개 인증 API를 로그인·로그아웃·세션 조회로 제한한다.
+`app01-web02-local-auth.conf.example`은 WEB02 전용 TLS 리스너에서만 이 API와 화면용 조회를
+APP 컨테이너에 전달한다. 리스너 포트와 인증서 SAN, WEB02 피어와 컨테이너 프록시 주소는
+반영 전에 해당 호스트에서 확인한다.
+
+`infra/app/compose.web02-local.yml`은 APP 기본 Compose와 함께 별도 프로젝트로 렌더링한다.
+검토된 APP 이미지와 별도 자격증명을 사용하고 `rag_v21_teamdev`의 DB 권한·LOCAL 증분·
+APP 이미지가 선언한 DB 기능을 기존 사전 검사로 확인한다. 승인된 LOCAL 시험 계정은
+가입·승인 기능을 열지 않고 기존 계정 관리 절차로 제공받는다.
+
+WEB02의 `APP_API_ORIGIN`을 검증한 APP01 리스너로 지정하고 `WEB_PUBLIC_ORIGIN`을
+`https://officemanlab.com`으로 유지한다. 대상 호스트의 기존 환경 파일과 이미지 다이제스트를
+백업한 뒤 새 APP과 프록시의 상태를 확인하고, 공식 vhost에서만
+`WEB_LOCAL_LOGIN_ENABLED=true`를 적용한다. 전환 확인에 실패하면 공식 WEB02의 환경 파일,
+이미지 다이제스트, 프록시 설정을 복구한 후 기존 그룹웨어 응답을 확인한다.

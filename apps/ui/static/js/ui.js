@@ -867,15 +867,16 @@ document.addEventListener("keydown", event => {
 /* Logout Form */
 document.querySelector("#ui-logout")?.addEventListener("submit", async event => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
+  const form = event.currentTarget;
+  const button = form.querySelector("button");
   button.disabled = true;
   try {
-    const response = await fetch(event.currentTarget.action, {method: "POST"});
+    const response = await fetch(form.action, {method: "POST"});
     if (response.ok || response.status === 401) {
       clearRecentView();
       clearHandoffStorage();
       sessionChanges?.postMessage("changed");
-      location.assign("/login");
+      location.assign(form.dataset.returnUrl || "/login");
     }
     else showRequestError({detail: {}});
   } catch {

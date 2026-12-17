@@ -111,7 +111,7 @@ form.addEventListener("submit", async (event) => {
       channel.postMessage("changed");
       channel.close();
     }
-    location.assign("/");
+    location.assign(form.dataset.successUrl);
   } catch {
     notice.textContent = "연결 상태를 확인하고 다시 시도해 주세요.";
   } finally {

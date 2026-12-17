@@ -36,6 +36,37 @@ class UiV10ProductionTests(unittest.TestCase):
         self.addCleanup(client.__exit__, None, None, None)
         return client
 
+    def test_groupware_local_sessions_and_role_menus(self):
+        roles = {"emp": "employee", "manager": "dept_manager", "root": "admin"}
+
+        def handle(request):
+            session = next((key for key in roles if request.headers.get("Cookie") == f"{SESSION_COOKIE}={key}"), None)
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(session)})
+            self.assertEqual(request.url.path, "/api/v1/auth/me")
+            return httpx.Response(200, json={"name": "테스트 사용자", "role": roles[session]})
+
+        client = self.make_client(handle)
+        login = client.get("/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn('data-success-url="/ui/groupware"', login.text)
+        for asset in ("login/ui.css", "login/login.js"):
+            self.assertEqual(client.get("/ui/static/" + asset).status_code, 200)
+
+        for session, menu in ((None, None), ("emp", None), ("manager", "부서 관리"),
+                              ("root", "전사 문서 검수"), ("expired", None)):
+            with self.subTest(session=session):
+                headers = {"Cookie": f"{SESSION_COOKIE}={session}"} if session else {}
+                page = client.get("/ui/groupware", headers=headers)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("no-store", page.headers["Cache-Control"])
+                signed_in = session in roles
+                self.assertEqual("테스트 사용자" in page.text, signed_in)
+                self.assertEqual('id="ui-logout"' in page.text, signed_in)
+                self.assertEqual("임직원 로그인" in page.text, not signed_in)
+                for label in ("부서 관리", "전사 문서 검수"):
+                    self.assertEqual(f">{label}</a>" in page.text, menu == label)
+
     def test_guest_portal_and_empty_login(self):
         seen_cookies = []
 
