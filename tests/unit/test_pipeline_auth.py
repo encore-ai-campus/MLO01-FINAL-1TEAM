@@ -5,10 +5,10 @@ import httpx
 import pytest
 from asgi_client import request
 from botocore.stub import ANY, Stubber
-from test_ingestion import DOC, URL, app
+from test_ingestion import DOC, URL, make_app
 
-from rag_pipeline.auth import https_origin, pipeline_auth_context
-from rag_shared.auth_context import LOCAL_SESSION_COOKIE, get_auth_context
+from rag_pipeline.auth import https_origin
+from rag_shared.auth_context import LOCAL_SESSION_COOKIE
 
 ORIGIN = "https://web.example.test"
 COOKIE = f"{LOCAL_SESSION_COOKIE}={'a' * 43}"
@@ -16,8 +16,8 @@ ACCOUNT = {"user_id": str(UUID(int=1)), "dept_code": "FIN", "extra_depts": [], "
 
 
 @pytest.fixture
-def connect_app(app):
-    app.dependency_overrides[get_auth_context] = pipeline_auth_context
+def connect_app():
+    app = make_app()
     app.state.auth_public_origin = ORIGIN
 
     def connect(handler):

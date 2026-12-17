@@ -1,0 +1,26 @@
+services:
+  pack-import:
+    image: ${RAG_IMAGE:?RAG_IMAGE required}
+    user: "10001:10001"
+    entrypoint: ["python", "-m", "rag_pipeline.install_pack"]
+    command: ["--check"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - type: bind
+        source: ${RAG_PACK_DIR:?RAG_PACK_DIR required}
+        target: /packs
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      RAG_PACK_DIR: /packs
+      RAG_PACK_DATABASE_URL: ${RAG_PACK_DATABASE_URL:-}
+      RAG_PACK_TARGET_DATABASE: ${RAG_PACK_TARGET_DATABASE:-}
+      RAG_PACK_TOKENIZER_PATH: ${RAG_PACK_TOKENIZER_PATH:-}
+      RAG_PACK_EMBED_BASE_URL: ${RAG_PACK_EMBED_BASE_URL:-}
+      RAG_PACK_EMBED_MODEL: ${RAG_PACK_EMBED_MODEL:-nlpai-lab/KURE-v3}
+      RAG_PACK_EMBED_API_KEY: ${RAG_PACK_EMBED_API_KEY:-}
+      RAG_PACK_EMBED_SLOTS: ${RAG_PACK_EMBED_SLOTS:-1}

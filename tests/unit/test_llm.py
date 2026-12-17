@@ -3,7 +3,6 @@ import asyncio
 import json
 
 import httpx
-import openai
 import pytest
 from pydantic import BaseModel
 
@@ -30,12 +29,8 @@ def mock_llm(monkeypatch, handler, **cfg) -> tuple[LLMClient, list]:
     async def record(request):
         requests.append(request)
         return await handler(request)
-    real = openai.AsyncOpenAI
-    # openai 3 은 안에서 httpx2 를 쓰지만 httpx 클라이언트도 받아 같은 예외로 바꿈(시험은 requirements 의 httpx 로)
-    monkeypatch.setattr(llm, "AsyncOpenAI", lambda **kw: real(
-        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(record))))  # type: ignore[arg-type]
-    c = Config(database_url="x", llm_base_url="http://unused.invalid/v1", llm_model="m", **cfg)
-    return LLMClient(c), requests
+    c = Config(database_url="x", llm_base_url="http://127.0.0.1:1/v1", llm_model="m", **cfg)
+    return LLMClient(c, transport=httpx.MockTransport(record)), requests
 
 
 @pytest.fixture

@@ -1,0 +1,126 @@
+"""The installed dictionary and its writer/readers' shared lock."""
+import hashlib
+import json
+from dataclasses import dataclass
+
+from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE, is_nonempty_title
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
+
+# Scope is this database. Take this before any document/chunk row locks.
+DICTIONARY_LOCK = "pack-index-dictionary"
+INDEX_COLUMNS = ("concept_id", "dict_version", "canonical_term", "synonyms", "knowledge_pack",
+                 "allowed_depts", "status", "is_active")
+INDEX_CONCEPTS = """
+SELECT concept_id, dict_version, canonical_term, synonyms, knowledge_pack, allowed_depts
+FROM ontology_concept WHERE status = 'approved' AND is_active
+"""
+# Use the same PostgreSQL ordering before and after insertion. Concept arrays are compared in order.
+PROSPECTIVE_CONCEPTS = INDEX_CONCEPTS + """
+UNION ALL
+SELECT * FROM jsonb_to_recordset($1::jsonb) AS pending(
+    concept_id varchar, dict_version varchar, canonical_term varchar, synonyms text[],
+    knowledge_pack varchar, allowed_depts text[]
+)
+"""
+
+
+async def lock_dictionary(conn, *, shared=True):
+    if shared:
+        await conn.execute("SELECT pg_advisory_xact_lock_shared(1, hashtext($1))", DICTIONARY_LOCK)
+    else:
+        await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", DICTIONARY_LOCK)
+
+
+APPLIED_DICT_VERSION_MAX = 32
+
+
+def combined_version(rows) -> str:
+    """활성 사전의 distinct dict_version 집합을 applied_dict_version VARCHAR(32) 안에 맞게 표기.
+
+    전체 쉼표 연결 문자열이 32자 이하면 그대로 반환하고, 32자를 넘으면
+    '+<생략수>,<뒤쪽판들>#<전체정렬문자열 SHA-256 앞8자리>' 꼴로 줄여 32자 안에서
+    글자 순 뒤쪽 판과 전체 판 조합의 변경 여부를 모두 추적할 수 있게 유지한다.
+    """
+    versions = sorted({r["dict_version"] for r in rows})
+    if not versions:
+        return ""
+    if any(len(v) > APPLIED_DICT_VERSION_MAX for v in versions):
+        raise ValueError("dictionary version exceeds applied_dict_version")
+    full = ",".join(versions)
+    if len(full) <= APPLIED_DICT_VERSION_MAX:
+        return full
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
+    tail: list[str] = []
+    for idx in range(len(versions) - 1, -1, -1):
+        candidate = [versions[idx], *tail]
+        omitted = idx
+        prefix = f"+{omitted}," if omitted else ""
+        rendered = f"{prefix}{','.join(candidate)}#{digest}"
+        if len(rendered) <= APPLIED_DICT_VERSION_MAX:
+            tail = candidate
+        else:
+            break
+    if tail:
+        omitted = len(versions) - len(tail)
+        return f"+{omitted},{','.join(tail)}#{digest}"
+    omitted = len(versions) - 1
+    prefix = f"+{omitted},"
+    budget = APPLIED_DICT_VERSION_MAX - len(prefix) - 1 - len(digest)
+    return f"{prefix}{versions[-1][:budget]}#{digest}"
+
+
+@dataclass(frozen=True)
+class IndexDictionary:
+    version: str
+    patterns: tuple
+
+    @classmethod
+    async def load(cls, conn, *, pending=()):
+        if pending:
+            rows = await conn.fetch(PROSPECTIVE_CONCEPTS + " ORDER BY concept_id", json.dumps(pending))
+        else:
+            rows = await conn.fetch(INDEX_CONCEPTS + " ORDER BY concept_id")
+        version = combined_version(rows)
+        load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
+        patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])
+                                   if (tokens := tokenize_ko(term)))) for r in rows)
+        return cls(version, patterns)
+
+    def concepts(self, source: str, pack: str, readers, grade: str) -> list[str]:
+        if grade == "A" or not readers:
+            return []
+        words = source.split()
+        return [
+            row["concept_id"] for row, patterns in self.patterns
+            if row["knowledge_pack"] in ("base", pack) and acl_subset(readers, row["allowed_depts"])
+            and any(pattern == words[i:i + len(pattern)] for pattern in patterns for i in range(len(words)))
+        ]
+
+
+def acl_subset(readers, allowed) -> bool:
+    readers, allowed = set(readers), set(allowed)
+    if "PUBLIC" in allowed:
+        return True
+    if "PUBLIC" in readers:
+        return False
+    return "ALL_EMP" in allowed or readers <= allowed
+
+
+def index_acl(meta):
+    """Use explicit index metadata, without inferring a broader ACL for old or incomplete rows."""
+    pack, readers, grade = (meta.get(key) for key in ("knowledge_pack", "allowed_depts", "security_level"))
+    if (not isinstance(pack, str) or pack not in KNOWLEDGE_PACKS or grade not in SECURITY_LEVELS
+            or not isinstance(readers, list) or not readers
+            or any(not isinstance(reader, str) or not reader.strip() for reader in readers)):
+        return "", (), "A"
+    whole = {reader for reader in readers if reader in WHOLE}
+    if whole and (len(readers) != 1 or WHOLE[readers[0]] != grade) or not whole and grade in ("C", "D"):
+        return "", (), "A"
+    return pack, readers, grade
+
+
+def version_index_inputs(head, document, *, pending=False):
+    title = head.get("title")
+    if not is_nonempty_title(title):
+        title = document["title"]
+    return title, index_acl(head if pending else document)

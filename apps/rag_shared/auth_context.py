@@ -1,13 +1,16 @@
 """요청자 판정 결과와 의존성(인증 컨텍스트, 보안 담당 접점). 서버와 파이프라인 앱이 같이 씁니다(auth.md §1, 인증 경계 1~2절).
-앱은 `app.state.active_pack` 을 둡니다. 인증 모듈은 각 앱에 `dependency_overrides[get_auth_context]` 로 판정을 끼움."""
+앱은 `app.state.active_pack` 을 둡니다. 인증 모듈은 `install_auth_resolver` 로 판정을 연결합니다."""
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from inspect import isawaitable
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Request
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Request
+from pydantic import AwareDatetime, BaseModel, TypeAdapter
+from starlette.exceptions import HTTPException
 
-from rag_shared.errors import ApiError
+from rag_shared.errors import ApiError, CheckFailed
 
 
 LOCAL_SESSION_COOKIE = "__Host-upmutok_session"
@@ -24,6 +27,10 @@ class AuthContext(BaseModel):
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
 
 
+AuthResolver = Callable[[Request], Awaitable[AuthContext]]
+_snapshot_time = TypeAdapter(AwareDatetime)
+
+
 def unauthenticated() -> ApiError:
     return ApiError(401, "UNAUTHENTICATED", "로그인이 필요하거나 토큰이 만료·위조됐습니다.")
 
@@ -32,6 +39,52 @@ async def get_auth_context(request: Request) -> AuthContext:
     """FastAPI 의존성. 요청한 사람의 정보. 기본은 늘 비로그인(공개 문서만 보임). 정보가 없을 때 더 많이 보이는 일은 없음.
     ponytail: 인증 모듈이 dependency_overrides 로 바꿔 끼움(인증 경계 2절)."""
     return AuthContext(principal_type="anonymous", active_pack=request.app.state.active_pack, snapshot_at=datetime.now(UTC))
+
+
+async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
+    """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다. 503 은 늘 원인(from)과 함께 올려
+    api_error 처리기가 응답과 같은 trace_id 로 로그 한 줄을 남기게 합니다(검사에 막히면 값 없는 고정 문구)."""
+    def unavailable() -> ApiError:
+        return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
+
+    pack = getattr(request.app.state, "active_pack", None)
+    if not isinstance(pack, str) or not pack.strip():
+        raise unavailable() from CheckFailed("활성 팩이 정해지지 않음")
+
+    try:
+        pending = resolver(request)
+        result = await pending if isawaitable(pending) else None
+        if not isinstance(result, AuthContext) or result.model_extra:
+            raise unavailable() from CheckFailed("인증 제공자 응답이 AuthContext 가 아니거나 모르는 키가 있음")
+        # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
+        ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
+        _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
+    except Exception as exc:
+        # 인증 모듈의 판정(ApiError, HTTPException 4xx)과 위 검사의 503 은 그대로. 그 밖(모양이 틀린 응답, 바깥 의존 장애,
+        # detail 글이 응답에 나가면 안 되는 HTTPException 5xx)은 지금 확인하지 못함: 503, 원인은 api_error 처리기가 로그로
+        if isinstance(exc, ApiError) or isinstance(exc, HTTPException) and exc.status_code < 500:
+            raise
+        raise unavailable() from exc
+
+    if ctx.active_pack != pack:
+        raise unavailable() from CheckFailed("인증 제공자 응답의 팩이 활성 팩과 다름")
+    if ctx.principal_type == "user":
+        if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
+            raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
+    elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
+        raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
+    return ctx
+
+
+def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:
+    """구성 단계에서 공용 의존성에 인증 제공자를 한 번 연결합니다."""
+    if get_auth_context in app.dependency_overrides:
+        raise RuntimeError("get_auth_context already has an authentication override")
+
+    async def resolve(request: Request) -> AuthContext:
+        return await resolve_auth_context(request, resolver)
+
+    app.dependency_overrides[get_auth_context] = resolve
 
 
 async def require_active(ctx: Annotated[AuthContext, Depends(get_auth_context)]) -> AuthContext:

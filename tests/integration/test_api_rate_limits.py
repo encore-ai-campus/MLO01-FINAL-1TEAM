@@ -1,5 +1,6 @@
 """D1 tests with two API instances, pipeline and the v2.3 service roles."""
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -25,17 +26,20 @@ from rag_api.adapters.rest import routes
 from rag_api.contracts.common import Status
 from rag_api.contracts.qa import InsufficientEvidence
 from rag_api.contracts.search import SearchResponse
+from rag_api.qa import service as qa_service
+from rag_api.search import archive as archive_search, service as search_service
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings
+from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings, request_limit, startup_settings
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
 
 KEY = bytes(range(32))
 SEARCH = "/api/v1/search/documents"
+ARCHIVE = "/api/v1/search/archive"
 QA = "/api/v1/qa/answers"
 DOCUMENT = "/api/v1/documents/"
 UPLOAD = "/admin/v1/ingestion/uploads"
@@ -61,7 +65,8 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
 
 
 @asynccontextmanager
-async def isolated_db():
+async def isolated_db(increments=("20261208_03_api_rate_limits", "20261208_01_ingest_reservation_recovery")):
+    """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
     if not url or not path:
         pytest.skip("D1 integration requires the isolated v2.3 PostgreSQL test environment")
@@ -78,13 +83,15 @@ async def isolated_db():
             await owner.execute(Path(path).read_text())
             assert await owner.fetchval(
                 "SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_name='document_intake' AND column_name='warnings')")
-            await apply_increment(owner, "20261208_03_api_rate_limits")
+            for increment in increments:
+                await apply_increment(owner, increment)
             await owner.execute("""
                 GRANT SELECT (dept_code,is_active) ON department TO rag_pipeline;
                 GRANT SELECT ON document,document_version TO rag_pipeline;
                 GRANT SELECT,INSERT ON document_intake,pipeline_job_result TO rag_pipeline;
                 GRANT SELECT,INSERT,UPDATE,DELETE ON pipeline_job TO rag_pipeline;
-                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address) ON auth_audit_log TO rag_pipeline;
+                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address),
+                      SELECT (log_id) ON auth_audit_log TO rag_pipeline;
             """)
             await owner.executemany(
                 "INSERT INTO user_account (user_id,login_id,name,requested_dept_code,dept_code,role,status,approved_at)"
@@ -177,8 +184,8 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             qa = AsyncMock(return_value=InsufficientEvidence(message="시험 응답", notices=[], suggested_questions=[],
                                                               related_laws=[], status=status, trace_id="qa-fixture"))
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
-            monkeypatch.setattr(routes.search, "search_documents", search)
-            monkeypatch.setattr(routes.qa, "answer", qa)
+            monkeypatch.setattr(search_service, "search_documents", search)
+            monkeypatch.setattr(qa_service, "answer", qa)
             monkeypatch.setattr(routes.documents, "view", document)
 
             def api(limiter):
@@ -250,7 +257,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
 
             assert not await db.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='doc_view'")
             blocked = [r for r in caplog.records if getattr(r, "event", None) == "rate_limit.blocked"]
-            assert {r.api_path for r in blocked} == set(rate.ROUTES.values())
+            assert {r.api_path for r in blocked} == {SEARCH, QA, DOCUMENT + "{doc_id}", UPLOAD}
             assert all(r.subject_kind == "user" and r.reset_at.endswith("+09:00") for r in blocked)
             assert any(getattr(r, "event", None) == "rate_limit.repeated" for r in caplog.records)
             daily = [r for r in caplog.records if getattr(r, "event", None) == "rate_limit.document_daily"]
@@ -471,7 +478,7 @@ def test_lock_deadline_and_lost_commit_return_503_without_retry(monkeypatch):
             app = app_state(api_main.create_app(), real)
             app.state.engine = app.state.rules = app.state.departments = None
             search = AsyncMock()
-            monkeypatch.setattr(routes.search, "search_documents", search)
+            monkeypatch.setattr(search_service, "search_documents", search)
 
             await real.consume("search", user(), None)
             async with http(app) as client:
@@ -611,7 +618,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
             monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
             # Admissions are charged even when the downstream service fails.
-            monkeypatch.setattr(routes.search, "search_documents", AsyncMock(
+            monkeypatch.setattr(search_service, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
             api_tasks, pipeline_tasks = [], []
 
@@ -639,7 +646,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
                         assert_429(forged)
                         distinct = await second.post(SEARCH, json={"query": "test"}, headers=anon)
                         assert distinct.status_code == 503 and distinct.json()["error"]["message"] == "downstream fixture"
-                        assert routes.search.search_documents.await_count == 2
+                        assert search_service.search_documents.await_count == 2
                     changed = sample(3, timeout_ms=700, burst=1, day=1)
                     temporary = path.with_suffix(".tmp")
                     temporary.write_text(yaml.safe_dump(changed.model_dump(mode="json")))
@@ -770,3 +777,143 @@ def test_publish_replaces_legacy_policy_without_rewriting_existing_window_pairs(
             assert persisted["usage"]["document"] == before["usage"]["document"]
 
     asyncio.run(run())
+
+
+def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_path, caplog):
+    def digest(data):
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    current = sample(version=4).publication_data()
+    current["rate"]["limits"]["manager"]["archive"] = {"minute": 1, "day": 10}
+    original = yaml.safe_load(DEFAULT_PATH.read_text())
+    original["version"] = 2
+    for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
+                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
+                "feedback_review_limit_default", "feedback_review_limit_max"):
+        del original["request"][name]
+    for feature in ("archive", "feedback"):
+        del original["rate"]["features"][feature]
+        for profile in ("employee", "manager"):
+            del original["rate"]["limits"][profile][feature]
+    original_digest = digest(original)
+    if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
+        fixed = json.loads(Path(evidence).read_text())
+        assert fixed == {"version": 2, "digest": original_digest, "settings": original["rate"], "digest_input": original}
+    assert LimitSettings.model_validate(original).publication_data() == original
+
+    path = tmp_path / "limits.yaml"
+    monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
+    monkeypatch.setenv("RAG_RATE_LIMIT_KEY", KEY.hex())
+    monkeypatch.setenv("ACTIVE_PACKS", "base,it_service")
+    monkeypatch.setenv("VECTOR_CHANNEL_ENABLED", "false")
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    monkeypatch.setenv("RAW_BUCKET", "archive-fixture")
+    for app in (api_main, pipeline_main):
+        monkeypatch.setattr(app, "load_verified_tokenizer", Mock())
+    monkeypatch.setattr(api_main.ontology, "reload_if_changed", AsyncMock())
+    monkeypatch.setattr(api_main.departments, "load", AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
+    monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
+    fake_s3 = Mock()
+    fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
+    monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
+    search = AsyncMock(wraps=archive_search.search)
+    monkeypatch.setattr(archive_search, "search", search)
+    fetchval = asyncpg.pool.PoolConnectionProxy.fetchval
+
+    async def fixed_time(conn, sql, *args, **kwargs):
+        if sql == "SELECT clock_timestamp()":
+            return NOW
+        return await fetchval(conn, sql, *args, **kwargs)
+
+    monkeypatch.setattr(asyncpg.pool.PoolConnectionProxy, "fetchval", fixed_time)
+
+    @asynccontextmanager
+    async def apps(db, settings):
+        path.write_text(yaml.safe_dump(settings))
+        startup_settings.cache_clear()
+        web, pipe = app_state(api_main.create_app(), None), app_state(pipeline_main.create_app(), None)
+        monkeypatch.setenv("DATABASE_URL", db.dsn("rag_app"))
+        async with web.router.lifespan_context(web):
+            monkeypatch.setenv("DATABASE_URL", db.dsn("rag_pipeline"))
+            async with pipe.router.lifespan_context(pipe), http(web) as client:
+                writer, reader = web.state.rate_limiter, pipe.state.rate_limiter
+                roles = [tuple(await limiter.pool.fetchrow(
+                    "SELECT session_user, current_user, current_database(), inet_server_port()")) for limiter in (writer, reader)]
+                assert roles == [("rag_app", "rag_app", db.name, db.root.port), ("rag_pipeline", "rag_pipeline", db.name, db.root.port)]
+                yield writer, reader, client, roles
+
+    async def run():
+        async with isolated_db() as db:
+            await db.owner.execute("""
+                GRANT SELECT ON document, document_version, chunk TO rag_app;
+                INSERT INTO document(doc_id,title,doc_type,source_tier,knowledge_pack,dept_owner,allowed_depts,security_level)
+                VALUES ('AR-CURRENT','fixture archive','official_policy',1,'base','FIN',ARRAY['ALL_EMP'],'C');
+                INSERT INTO document_version(doc_id,doc_version,raw_markdown,content_hash,effective_from)
+                VALUES ('AR-CURRENT','v1.0','accepted archive fixture',repeat('1',64),'2020-01-01');
+                UPDATE document SET current_version_id=(SELECT version_id FROM document_version WHERE doc_id='AR-CURRENT')
+                WHERE doc_id='AR-CURRENT';
+            """)
+            await db.owner.execute("INSERT INTO api_rate.policy(singleton,version,digest,settings) VALUES (true,2,$1,$2)",
+                                   original_digest, json.dumps(original["rate"]))
+            async with apps(db, original) as (writer, reader, client, roles):
+                assert startup_settings().request.archive_limit_default is None
+                assert (request_limit("archive_limit_default"), request_limit("archive_limit_max")) == (20, 50)
+                await writer.publish(startup_settings())
+                stored = await db.owner.fetchrow("SELECT version,digest,settings FROM api_rate.policy")
+                assert (stored["version"], stored["digest"], json.loads(stored["settings"])) == (2, original_digest, original["rate"])
+                assert "archive" not in (await reader.verify()).features
+                response = await client.post(ARCHIVE, json={"query": "archive"})
+                assert response.status_code == 200 and response.json()["results"][0]["doc_id"] == "AR-CURRENT"
+                assert not await db.owner.fetchval("SELECT count(*) FROM api_rate.counter")
+
+                active_legacy = json.loads(json.dumps(original))
+                active_legacy["version"] = 3
+                active_legacy["rate"]["enabled"] = True
+                await writer.publish(LimitSettings.model_validate(active_legacy))
+                assert "archive" not in (await reader.verify()).features
+                await writer.consume("search", user(), None)
+                before = await db.owner.fetchval("SELECT state FROM api_rate.counter")
+                calls = search.await_count
+                missing = await client.post(ARCHIVE, json={"query": "archive"})
+                assert (missing.status_code, missing.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+                assert search.await_count == calls
+                assert await db.owner.fetchval("SELECT state FROM api_rate.counter") == before
+
+            async with apps(db, current) as (writer, reader, client, _):
+                policy = await reader.verify()
+                assert policy.features["archive"] and policy.limits["manager"]["archive"].minute == 1
+                assert await db.owner.fetchval("SELECT version FROM api_rate.policy") == 4
+                assert await db.owner.fetchval("SELECT state FROM api_rate.counter") == before
+                calls = search.await_count
+                invalid = await client.post(ARCHIVE, json={"query": "archive"}, headers=as_context("bad"))
+                assert invalid.status_code == 503 and search.await_count == calls
+                assert await db.owner.fetchval("SELECT state FROM api_rate.counter") == before
+                allowed = await client.post(ARCHIVE, json={"query": "archive"})
+                blocked = await client.post(ARCHIVE, json={"query": "archive"})
+                assert allowed.status_code == 200 and allowed.json()["trace_id"].startswith("arch-")
+                assert_429(blocked)
+                assert blocked.headers["retry-after"] == "60" and search.await_count == calls + 1
+                assert [(entry.api_path, entry.trace_id) for entry in caplog.records
+                        if getattr(entry, "event", None) == "rate_limit.blocked"] == [(ARCHIVE, blocked.json()["error"]["trace_id"])]
+                used = json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"]
+                assert used["search"] == json.loads(before)["usage"]["search"]
+                assert (used["archive"]["minute"][1], used["archive"]["day"][1]) == (1, 1)
+
+                disabled = json.loads(json.dumps(current))
+                disabled["version"] = 5
+                disabled["rate"]["features"]["archive"] = False
+                await writer.publish(LimitSettings.model_validate(disabled))
+                assert not (await reader.verify()).features["archive"]
+                assert (await client.post(ARCHIVE, json={"query": "archive"})).status_code == 200
+                assert json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"] == used
+                if evidence_out := os.getenv("RAG_ARCHIVE_POLICY_OUT"):
+                    Path(evidence_out).write_text(json.dumps(
+                        {"legacy_version": 2, "legacy_digest": original_digest, "service_sessions": roles,
+                         "policy_versions": [2, 3, 4, 5], "retry_after": blocked.headers["retry-after"], "counters": used},
+                        indent=2))
+
+    try:
+        asyncio.run(run())
+    finally:
+        startup_settings.cache_clear()

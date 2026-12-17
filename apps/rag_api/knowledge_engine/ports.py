@@ -1,0 +1,87 @@
+"""검색 포트(Protocol)와 어댑터 결과·예외 형(검색 포트·어댑터 구현 계획 3.1절).
+
+저장소를 바꿀 때 이 인터페이스 뒤의 어댑터만 갈아 끼웁니다.
+열람 판정은 `acl.py` 가 계산해 `AccessFilter` 로 넘기고 어댑터는 번역만 합니다.
+"""
+from dataclasses import dataclass
+from datetime import date
+from typing import Protocol
+from uuid import UUID
+
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
+from rag_api.knowledge_engine.acl import AccessFilter
+from rag_api.knowledge_engine.term_stats import TermStats
+
+
+class IndexUnavailable(Exception):
+    """검색 색인 어댑터의 일시 장애(연결 끊김 · 표/색인 부재 · 네트워크 오류 등)."""
+
+
+@dataclass(frozen=True)
+class KeywordHit:
+    """키워드 채널 후보. `representative` 는 토큰이 하나도 안 맞으면 `bm25=None`."""
+    chunk_id: str
+    doc_id: str
+    bm25: float | None
+
+
+@dataclass(frozen=True)
+class VectorHit:
+    """벡터 채널 후보. `distance` 는 코사인 거리 원값(작을수록 가까움)."""
+    chunk_id: str
+    doc_id: str
+    distance: float
+
+
+@dataclass(frozen=True)
+class LawRow:
+    """법령 채널 결과(공개 자료라 채운 행 그대로). 키워드는 `bm25`, 벡터는 `distance` 를 채움."""
+    chunk_id: str
+    doc_code: str
+    title: str
+    law_version: str
+    section_path: str
+    content: str
+    effective_from: date
+    bm25: float | None = None
+    distance: float | None = None
+
+
+@dataclass(frozen=True)
+class GraphEdge:
+    """승인·활성 절차/서식/충돌 명제. 출처 문서·근거 판은 PG 원본 저장소에서 다시 확인합니다."""
+    relation_type: str
+    subject_key: str
+    object_key: str
+    cond: str | None
+    source_doc_id: str
+    evidence_version_id: UUID | None
+
+
+class KeywordIndex(Protocol):
+    async def search(self, flt: AccessFilter, query: str, k: int) -> list[KeywordHit]: ...
+    async def representative(self, flt: AccessFilter, doc_ids: list[str], query: str) -> list[KeywordHit]: ...
+    async def term_stats(self, today: date) -> TermStats: ...
+
+
+class VectorIndex(Protocol):
+    async def search(self, flt: AccessFilter, vector: list[float], k: int) -> list[VectorHit]: ...
+
+
+class LawIndex(Protocol):
+    async def keyword(self, today: date, query: str, k: int) -> list[LawRow]: ...
+    async def vector(self, today: date, vector: list[float], k: int) -> list[LawRow]: ...
+
+
+class GraphStore(Protocol):
+    async def edges(self, flt: AccessFilter) -> list[GraphEdge]: ...
+
+
+class ArchiveSearch(Protocol):
+    async def search(self, body: ArchiveSearchRequest, ctx: AuthContext, trace_id: str,
+                     *, today: date | None = None) -> ArchiveSearchResponse: ...
+
+
+class Embedder(Protocol):
+    def embed_query(self, text: str) -> list[float]: ...

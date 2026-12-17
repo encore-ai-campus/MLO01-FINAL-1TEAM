@@ -1,0 +1,324 @@
+"""v2.4 chunk_history 1회 이관·소급 CLI(`python -m rag_pipeline.chunk_history_migrate [--dry-run]`).
+
+문서마다 ① `chunk` 에 남은 `archived`·`pending_review` 판 청크를 `chunk_history` 로 내리고,
+② 보존 범위(현행 제외 최근 5판 또는 3년 이내 `archived`)인데 두 표 어디에도 청크가 없는 판을
+고정 S3 보관본(퇴사자 폐기 판 제외) → 판 원문(`raw_markdown`) 순으로 소급한다.
+"""
+import argparse
+import asyncio
+import json
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+
+import asyncpg
+import boto3
+from botocore.config import Config as S3Config
+
+from rag_pipeline.chunk_history import (
+    RETAINED_ARCHIVED_PREDICATE,
+    demote_noncurrent_document_chunks,
+)
+from rag_pipeline.config import Config
+from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.reservation_locks import connection_lost
+from rag_shared import logs
+from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
+from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.source_check import is_nonempty_title
+from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import split_header
+
+log = logging.getLogger(__name__)
+
+BACKFILL_CANDIDATES_SQL = f"""
+SELECT v.version_id, v.doc_version, v.raw_markdown, v.pii_purged_at,
+       v.chunk_archive_uri, v.chunk_archive_version_id, v.chunk_archive_sha256
+FROM document_version v
+JOIN document d ON d.doc_id = v.doc_id
+WHERE v.doc_id = $1
+  AND ({RETAINED_ARCHIVED_PREDICATE})
+  AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
+  AND NOT EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = v.doc_id)
+ORDER BY fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
+"""
+
+STILL_BACKFILL_CANDIDATE_SQL = f"""
+SELECT EXISTS (
+    SELECT 1
+    FROM document_version v
+    JOIN document d ON d.doc_id = v.doc_id
+    WHERE v.doc_id = $1 AND v.version_id = $2
+      AND ({RETAINED_ARCHIVED_PREDICATE})
+      AND v.raw_markdown IS NOT DISTINCT FROM $3
+      AND ($4::boolean OR v.pii_purged_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
+      AND NOT EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = v.doc_id)
+)
+"""
+
+INSERT_HISTORY_SQL = """
+INSERT INTO chunk_history (
+    chunk_id, doc_id, version_id, chunk_index, section_path, content,
+    tsv, embedding, concept_ids, applied_dict_version
+)
+VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)
+"""
+
+
+@dataclass
+class MigrationReport:
+    dry_run: bool = False
+    demoted: int = 0
+    demoted_chunks: int = 0
+    backfilled_archive: int = 0
+    backfilled_raw: int = 0
+    skipped: int = 0
+    failed: int = 0
+    skip_details: list[dict[str, str]] = field(default_factory=list)
+    failures: list[dict[str, str]] = field(default_factory=list)
+
+    def add_skip(self, doc_id: str, version_id, doc_version: str, reason: str) -> None:
+        self.skipped += 1
+        self.skip_details.append({
+            "doc_id": doc_id,
+            "version_id": str(version_id),
+            "doc_version": doc_version,
+            "reason": reason,
+        })
+
+    def add_failure(self, doc_id: str, version_id, doc_version: str, error: str) -> None:
+        self.failed += 1
+        self.failures.append({
+            "doc_id": doc_id,
+            "version_id": str(version_id),
+            "doc_version": doc_version,
+            "error": error,
+        })
+
+
+class _SkipVersion(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _backfill_index_inputs(head: Mapping, document: Mapping):
+    """소급 청크의 제목과 열람 값. 지금 문서나 판 머리말 중 하나라도 A급이면 개념을 붙이지 않는다."""
+    title, acl = version_index_inputs(head, document, pending=False)
+    if head.get("security_level") == "A" or acl[2] == "A":
+        return title, (acl[0], acl[1], "A")
+    return title, acl
+
+
+async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk]) -> dict[str, list[float]]:
+    vectors: dict[str, list[float]] = {}
+    todo = list(dict.fromkeys(c.embed_text for c in chunks))
+    for i in range(0, len(todo), EMBED_BATCH):
+        batch = todo[i:i + EMBED_BATCH]
+        async with embedding_slot(conn, embed_slots):
+            got = await asyncio.to_thread(embedder.embed_passages, batch)
+        if len(got) != len(batch):
+            raise ValueError("embedder returned mismatched vector count")
+        vectors.update(zip(batch, got))
+    return vectors
+
+
+async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, tok, embed_max_tokens: int,
+                          dry_run: bool) -> tuple[str, dict, list[Chunk]]:
+    raw = row["raw_markdown"]
+    if not isinstance(raw, str) or not raw:
+        raise _SkipVersion("missing_header")
+    try:
+        head, body = split_header(raw)
+    except (ValueError, RecursionError):
+        raise _SkipVersion("invalid_header") from None
+    if raw.startswith(("---\n", "---\r")) and not head:
+        raise _SkipVersion("invalid_header")
+    if not head or head.get("doc_id") != doc_id or not is_nonempty_title(head.get("title")):
+        raise _SkipVersion("missing_header")
+
+    vid = row["version_id"]
+    doc_version = row["doc_version"]
+    if row["pii_purged_at"] is None and row["chunk_archive_uri"]:
+        if not (row["chunk_archive_version_id"] and row["chunk_archive_sha256"]):
+            raise _SkipVersion("unpinned_archive")
+        if not archive_bucket or s3 is None:
+            raise _SkipVersion("archive_bucket_unconfigured")
+        if row["chunk_archive_uri"] != archive_uri(archive_bucket, vid):
+            raise _SkipVersion("invalid_archive_uri")
+        if dry_run:
+            return "archive", head, []
+        async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+            stored = await asyncio.to_thread(
+                read_archive, s3, archive_bucket, vid,
+                row["chunk_archive_version_id"], row["chunk_archive_sha256"],
+            )
+        archived = archive_chunks(stored.data, vid, doc_id, doc_version)
+        chunks = [
+            Chunk(
+                c["chunk_id"], c["section_path"], c["content"],
+                embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]),
+            )
+            for c in archived
+        ]
+        if any(count_embed_tokens(tok, c.embed_text) > embed_max_tokens for c in chunks):
+            raise _SkipVersion("embed_token_limit")
+        return "archive", head, chunks
+
+    if not body.strip():
+        raise _SkipVersion("empty_body")
+    try:
+        chunks = chunk_markdown(
+            {**head, "doc_id": doc_id, "doc_version": doc_version},
+            body, tok, max_tokens=embed_max_tokens,
+        )
+    except ChunkTokenLimitExceeded:
+        raise _SkipVersion("token_limit_exceeded") from None
+    except TooManyChunks:
+        raise _SkipVersion("too_many_chunks") from None
+    if not chunks:
+        raise _SkipVersion("empty_body")
+    return "raw", head, chunks
+
+
+async def migrate_chunk_history(
+    conn,
+    *,
+    s3=None,
+    archive_bucket: str | None = None,
+    embedder=None,
+    tok=None,
+    embed_slots: int = 1,
+    embed_max_tokens: int = EMBED_MAX_TOKENS,
+    dry_run: bool = False,
+) -> MigrationReport:
+    report = MigrationReport(dry_run=dry_run)
+    docs = await conn.fetch("SELECT doc_id FROM document ORDER BY doc_id")
+    for doc_row in docs:
+        doc_id = doc_row["doc_id"]
+        try:
+            moved_versions, moved_chunks = await demote_noncurrent_document_chunks(conn, doc_id, dry_run=dry_run)
+            report.demoted += moved_versions
+            report.demoted_chunks += moved_chunks
+        except Exception as exc:
+            log.warning("이관 내리기 실패", extra={"event": "chunk_history.migrate_demote_failed", "code": type(exc).__name__})
+            report.add_failure(doc_id, "", "", type(exc).__name__)
+            if connection_lost(conn) or conn.is_in_transaction():
+                return report
+            continue
+
+        candidates = await conn.fetch(BACKFILL_CANDIDATES_SQL, doc_id)
+        for row in candidates:
+            vid = row["version_id"]
+            doc_version = row["doc_version"]
+            try:
+                source_kind, head, chunks = await _prepare_chunks(
+                    doc_id, row, s3=s3, archive_bucket=archive_bucket,
+                    tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
+                )
+            except _SkipVersion as skip:
+                report.add_skip(doc_id, vid, doc_version, skip.reason)
+                continue
+            except Exception as exc:
+                log.warning("이관 소급 준비 실패",
+                            extra={"event": "chunk_history.migrate_prepare_failed", "raw_id": str(vid), "code": type(exc).__name__})
+                report.add_failure(doc_id, vid, doc_version, type(exc).__name__)
+                continue
+
+            if dry_run:
+                if source_kind == "archive":
+                    report.backfilled_archive += 1
+                else:
+                    report.backfilled_raw += 1
+                continue
+
+            try:
+                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
+                async with conn.transaction():
+                    await lock_dictionary(conn)
+                    doc = await conn.fetchrow(
+                        "SELECT doc_id, title, knowledge_pack, allowed_depts, security_level, current_version_id "
+                        "FROM document WHERE doc_id = $1 FOR UPDATE",
+                        doc_id,
+                    )
+                    if doc is None:
+                        report.add_skip(doc_id, vid, doc_version, "state_changed")
+                        continue
+                    still_candidate = await conn.fetchval(
+                        STILL_BACKFILL_CANDIDATE_SQL,
+                        doc_id, vid, row["raw_markdown"], source_kind == "raw",
+                    )
+                    if not still_candidate:
+                        report.add_skip(doc_id, vid, doc_version, "state_changed")
+                        continue
+                    dictionary = await IndexDictionary.load(conn)
+                    title, acl = _backfill_index_inputs(head, doc)
+                    rows_to_insert = []
+                    for c in chunks:
+                        source = tsv_source(title, c.section_path, c.content)
+                        concepts = dictionary.concepts(source, *acl)
+                        rows_to_insert.append((
+                            c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]),
+                            c.section_path, c.content, source, str(list(vectors[c.embed_text])),
+                            concepts, dictionary.version,
+                        ))
+                    await conn.executemany(INSERT_HISTORY_SQL, rows_to_insert)
+                if source_kind == "archive":
+                    report.backfilled_archive += 1
+                else:
+                    report.backfilled_raw += 1
+            except Exception as exc:
+                log.warning("이관 소급 저장 실패",
+                            extra={"event": "chunk_history.migrate_write_failed", "raw_id": str(vid), "code": type(exc).__name__})
+                report.add_failure(doc_id, vid, doc_version, type(exc).__name__)
+                if connection_lost(conn) or conn.is_in_transaction():
+                    return report
+    return report
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Migrate and backfill v2.4 chunk_history rows.")
+    parser.add_argument("--dry-run", action="store_true", help="Count candidates without modifying DB or calling embedder.")
+    return parser.parse_args(argv)
+
+
+async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
+    args = parse_args(argv)
+    logs.setup("rag_pipeline_chunk_history_migrate")
+    cfg = Config.from_env()
+    tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
+    embedder = None if args.dry_run else OpenAIEmbeddingClient(
+        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
+        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
+    )
+    s3 = (
+        boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
+                     config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
+        if cfg.chunk_archive_bucket else None
+    )
+    conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+    try:
+        report = await migrate_chunk_history(
+            conn,
+            s3=s3,
+            archive_bucket=cfg.chunk_archive_bucket,
+            embedder=embedder,
+            tok=tok,
+            embed_slots=cfg.embed_slots,
+            embed_max_tokens=cfg.embed_max_tokens,
+            dry_run=args.dry_run,
+        )
+    finally:
+        await conn.close()
+        if s3 is not None:
+            s3.close()
+    print(json.dumps(asdict(report), ensure_ascii=False))
+    return report
+
+
+if __name__ == "__main__":
+    raise SystemExit(1 if asyncio.run(run_cli()).failed else 0)
