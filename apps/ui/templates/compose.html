@@ -161,8 +161,8 @@
                 <label for="doc-type">문서 유형</label>
                 <select class="select" id="doc-type" name="doc_type"{% if not can_upload %} disabled{% endif %}>
                   {% for dt in ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
-                    {% if dt in allowed_doc_types %}
-                    <option value="{{ dt }}" {% if dt == 'ojt_guide' or (loop.first and 'ojt_guide' not in allowed_doc_types) %}selected{% endif %}>{{ doc_type_labels[dt] }}</option>
+                    {% if dt in allowed_doc_types and (not revision or dt == revision.doc_type) %}
+                    <option value="{{ dt }}" {% if revision or dt == 'ojt_guide' %}selected{% endif %}>{{ doc_type_labels[dt] }}</option>
                     {% endif %}
                   {% endfor %}
                 </select>

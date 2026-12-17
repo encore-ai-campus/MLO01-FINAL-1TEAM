@@ -3,6 +3,7 @@
 {% block body %}
 {% set active_nav = 'admin_settings' %}
 {% set active_pack = packs.active_pack if packs else '확인 대기' %}
+{% set sync_details = packs.sync_details if packs and packs.sync_details is mapping else {} %}
 <div class="app-shell">
   {% include "_sidebar.html" %}
   <div class="app-main">
@@ -41,7 +42,7 @@
             <div class="kv-box">
               <div class="kv-row"><span>활성 패키지 코드</span><strong>{{ active_pack }}</strong></div>
               <div class="kv-row"><span>사용 가능 패키지</span><strong>{{ packs.available_packs|join(', ') if packs and packs.available_packs else '-' }}</strong></div>
-              <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status if packs else '조회 대기' }} (APP: {{ packs.sync_details.app if packs else '-' }} / PIPE: {{ packs.sync_details.pipe if packs else '-' }})</strong></div>
+              <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status|default('조회 대기', true) if packs else '조회 대기' }} (APP: {{ sync_details.app|default('-', true) }} / PIPE: {{ sync_details.pipe|default('-', true) }})</strong></div>
             </div>
           </section>
 

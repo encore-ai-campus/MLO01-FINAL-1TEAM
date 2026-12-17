@@ -482,16 +482,18 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         return render(request, "partials/feedback_ack.html", {"feedback": res})
 
     async def revision_acl(request: Request, ctx: dict, account: dict, doc_id: str) -> dict:
-        """Use the same account's current document, never the browser's saved ACL."""
+        """Read the authoritative document type and ACL on both display and submission."""
         caps = ctx["workflow_capabilities"]
-        denied = ApiFailure(403, "FORBIDDEN", "현재 문서의 소관 부서와 열람 범위를 확인해 주세요.")
+        denied = ApiFailure(403, "FORBIDDEN", "현재 문서의 유형, 소관 부서와 열람 범위를 확인해 주세요.")
         if not caps["can_upload"] or "new_version" not in caps["allowed_modes"]:
             raise denied
         if not app.state.document_revision_enabled:
             raise ApiFailure(503, "REVISION_UNAVAILABLE", "문서 개정 연동이 준비되지 않았습니다.")
         detail = await call(request, "GET", f"/admin/v1/documents/{quote(doc_id, safe='')}", deadline=10)
         owner, level, acl = detail.get("dept_owner"), detail.get("security_level"), detail.get("allowed_depts")
+        doc_type = detail.get("doc_type")
         if (detail.get("doc_id") != doc_id or not isinstance(owner, str) or not DEPT_CODE_RE.fullmatch(owner)
+                or not isinstance(doc_type, str) or doc_type not in caps["allowed_doc_types"]
                 or owner not in ctx["departments"] or owner in ("PUBLIC", "ALL_EMP", "ALL")
                 or (caps["own_dept_only"] and owner != (account.get("dept_code") or ctx.get("account_dept")))
                 or level not in caps["allowed_security_levels"] or not isinstance(acl, list) or not acl
@@ -503,7 +505,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             scope = set(ctx["departments"]) - {"ALL", "ALL_EMP", "PUBLIC"}
         if not set(acl) <= scope:
             raise denied
-        return {"owner": owner, "level": level, "departments": acl}
+        return {"owner": owner, "level": level, "departments": acl, "doc_type": doc_type}
 
     @app.get("/ui/documents/new", name="ui-doc-compose")
     async def doc_compose_page(
@@ -578,6 +580,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                 allowed_scope = ({dept_owner} if caps["own_dept_only"] else set(ctx["departments"])) - {"ALL_EMP", "PUBLIC"}
             if mode == "new_version":
                 current = await revision_acl(request, ctx, account, doc_id)
+                if form.getlist("doc_type") != [current["doc_type"]]:
+                    raise ApiFailure(403, "FORBIDDEN", "개정 시 기존 문서 유형을 유지해 주세요.")
                 expected = current["departments"]
                 if (dept_owner != current["owner"] or security_level != current["level"]
                         or len(requested) != len(expected) or set(requested) != set(expected)):

@@ -680,6 +680,31 @@ class UiV10ProductionTests(unittest.TestCase):
             303,
         )
 
+    def test_settings_tolerates_missing_or_partial_sync_details(self):
+        packs = {"active_pack": "it_service"}
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "admin", "dept_code": "OPS"})
+            self.assertEqual(request.url.path, "/admin/v1/packs")
+            return httpx.Response(200, json=packs)
+
+        client = self.make_client(app)
+        for fields, expected in (
+            ({}, "조회 대기 (APP: - / PIPE: -)"),
+            ({"status": "pending", "sync_details": None}, "pending (APP: - / PIPE: -)"),
+            ({"sync_details": {"app": "synced"}}, "조회 대기 (APP: synced / PIPE: -)"),
+            ({"status": "pending", "sync_details": {"app": "synced", "pipe": "stale"}},
+             "pending (APP: synced / PIPE: stale)"),
+        ):
+            with self.subTest(fields=fields), patch.dict(packs, fields):
+                page = client.get("/ui/admin/settings", headers={"Cookie": f"{SESSION_COOKIE}=admin"})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("it_service", page.text)
+                self.assertIn(expected, page.text)
+
     def test_revision_requires_enabled_and_available_document_detail(self):
         details = []
 
@@ -707,10 +732,10 @@ class UiV10ProductionTests(unittest.TestCase):
                 self.assertEqual(client.post("/ui/documents/upload", data=data, headers=headers).status_code, expected)
                 self.assertEqual(len(details), 2 if enabled else 0)
 
-    def test_revision_keeps_authoritative_multi_department_acl(self):
+    def _revision_case(self):
         calls = []
         detail = {"doc_id": "IT-HR-001", "security_level": "B", "dept_owner": "HR",
-                  "allowed_depts": ["HR", "FIN"]}
+                  "allowed_depts": ["HR", "FIN"], "doc_type": "official_policy"}
 
         def app(request):
             if request.url.path == "/api/v1/ui/context":
@@ -732,12 +757,49 @@ class UiV10ProductionTests(unittest.TestCase):
         client = self.make_client(app, pipe, extra_env={"WEB_DOCUMENT_REVISION_ENABLED": "true"})
         headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
         form = {"title": "개정", "body": "합성", "dept_owner": "HR", "mode": "new_version",
-                "security_level": "B", "doc_id": "IT-HR-001", "allowed_depts": "HR,FIN"}
+                "security_level": "B", "doc_id": "IT-HR-001", "allowed_depts": "HR,FIN",
+                "doc_type": "official_policy"}
 
         def upload(**changes):
             return client.post("/ui/documents/upload", data={**form, **changes},
                                headers=headers, follow_redirects=False).status_code
 
+        return client, headers, detail, upload, calls
+
+    def test_revision_locks_document_type_and_preserves_source_tier(self):
+        client, headers, detail, upload, calls = self._revision_case()
+        for doc_type, tier in (("official_policy", "1"), ("ojt_guide", "1"),
+                               ("standard_template", "2"), ("benchmark_reference", "2")):
+            with self.subTest(doc_type=doc_type), patch.dict(detail, doc_type=doc_type):
+                page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+                self.assertEqual(page.status_code, 200)
+                select = re.search(r'<select[^>]*id="doc-type"[^>]*>(.*?)</select>', page.text, re.S)
+                self.assertIsNotNone(select)
+                self.assertEqual(select[1].count("<option"), 1)
+                self.assertIn(f'value="{doc_type}" selected', select[1])
+                self.assertEqual(upload(doc_type=doc_type), 303)
+                for key, value in (("doc_type", doc_type), ("source_tier", tier)):
+                    self.assertIn(f'name="{key}"\r\n\r\n{value}\r\n'.encode(), calls[-1])
+        self.assertEqual(len(calls), 4)
+
+    def test_revision_rejects_invalid_or_changed_types_before_pipe(self):
+        client, headers, detail, upload, calls = self._revision_case()
+        url = "/ui/documents/new?mode=new_version&doc_id=IT-HR-001"
+        self.assertEqual(client.get(url, headers=headers).status_code, 200)
+        for value in ("ojt_guide", "", ["ojt_guide", "official_policy"]):
+            with self.subTest(value=value):
+                self.assertEqual(upload(doc_type=value), 403)
+        with patch.dict(detail, doc_type="ojt_guide"):
+            self.assertEqual(upload(), 403)
+            self.assertEqual(upload(doc_type=[]), 403)  # No field, even for the new-document default.
+        for value in (None, "unknown", ["official_policy"]):
+            with self.subTest(detail_type=value), patch.dict(detail, doc_type=value):
+                self.assertEqual(client.get(url, headers=headers).status_code, 403)
+                self.assertEqual(upload(doc_type="official_policy"), 403)
+        self.assertEqual(calls, [])
+
+    def test_revision_keeps_authoritative_multi_department_acl(self):
+        client, headers, detail, upload, calls = self._revision_case()
         for acl in ("HR,FIN", [" FIN ", "HR"]):
             self.assertEqual(upload(allowed_depts=acl), 303)
             self.assertIn(b'name="allowed_depts"\r\n\r\nHR,FIN\r\n', calls[-1])
