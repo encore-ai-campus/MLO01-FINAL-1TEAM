@@ -1,0 +1,16 @@
+services:
+  rag-api:
+    container_name: rag-api-web02
+    ports: !override
+      - "127.0.0.1:18000:8000"
+    env_file: !override
+      - ${WEB02_APP_ENV_FILE:?set the dedicated WEB02 APP credentials file}
+    environment:
+      RAG_DB_NAME: rag_v21_teamdev
+      RAG_DB_CONTRACT: v2.4
+      AUTH_MODE: local
+      AUTH_REQUIRED: "true"
+      AUTH_PUBLIC_ORIGIN: https://officemanlab.com
+      AUTH_ACCOUNT_WRITES_ENABLED: "false"
+      AUTH_ACCOUNT_DATABASE_URL: ""
+      FORWARDED_ALLOW_IPS: ${WEB02_APP_TRUSTED_PROXY:?set the verified APP container proxy peer}
