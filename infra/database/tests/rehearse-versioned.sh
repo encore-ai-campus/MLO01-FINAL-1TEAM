@@ -234,6 +234,7 @@ SQL
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-app-grants.py "$container" "$db"
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
         20261209_03_settings.sql)
