@@ -1,10 +1,10 @@
-"""Exercise the unnumbered LOCAL proposal inside the disposable v2.4 CI fixture."""
+"""Verify the LOCAL release inside the disposable DB upgrade fixture."""
 
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import migrate_v21 as runner
 
@@ -17,18 +17,23 @@ def main(container, db):
     def query(sql):
         return runner.psql(container, db, sql, stderr=subprocess.PIPE)
 
-    directory = Path(__file__).resolve().parents[1] / "proposals/local-auth"
-    prepare = (directory / "local-auth.prepare.sql").read_bytes()
-    body = (directory / "local-auth.sql").read_bytes()
+    root = Path(__file__).resolve().parents[1]
+    versions = json.loads((root / "releases/rag-v2.4.3.json").read_bytes())
+    prepare = (root / "releases/rag-v2.4.3.prepare.sql").read_bytes()
+    if prepare.splitlines()[:1] != [b"-- db-release: new-local-auth-schema"]:
+        raise AssertionError("Missing temporary CREATE contract")
     history = json.loads(query(runner.HISTORY))
+    migrations = runner.read_plan({p.name: p.read_bytes() for p in (root / "migrations/v2.1").glob("*.sql")})
+    remaining = runner.pending(migrations, history)
+    if versions != ["20261217_01"] or list(remaining)[:1] != versions:
+        raise AssertionError("Expected the isolated LOCAL batch immediately after the applied prefix")
+    plan = {v: remaining[v] for v in versions}
     sentinel = "SELECT handle FROM upmutok_auth.db_cicd_identity"
-    # The normal upgrade fixture contains a sentinel. Move it only inside rollback-only
-    # transactions so the candidate sees the expected absent namespace.
+    # Move only the test sentinel. An existing auth schema on any real target is a stop condition.
     move = "ALTER SCHEMA upmutok_auth RENAME TO local_ci_sentinel;"
     layout = query(runner.SESSION + f"BEGIN; {move} {runner.LAYOUT}; ROLLBACK;")
     fingerprint = query(runner.SESSION + f"BEGIN; {move} {runner.FINGERPRINT} "
                         f"SELECT pg_temp.fingerprint({runner.sql_literal(layout)}::jsonb); ROLLBACK;")
-    plan = {"local-ci-only": ("local-auth.sql", hashlib.sha256(body).hexdigest(), body)}
 
     def rollback_sql(preparation, before=move):
         sql = runner.batch_sql(plan, history, layout, fingerprint, "a" * 40, prepare=preparation)
@@ -104,6 +109,34 @@ def main(container, db):
             or query("SELECT has_database_privilege('rag_auth',current_database(),'CONNECT')") != "f"
             or query("SELECT to_regclass('upmutok_auth.session') IS NULL") != "t"):
         raise AssertionError("LOCAL rehearsal changed the original fixture")
+    # Rehearse the exact bytes on a restored copy before installing in this disposable
+    # fixture. Restore the sentinel for the later backup and migration-role tests.
+    query(move)
+    with tempfile.TemporaryDirectory() as tmp:
+        backup = Path(tmp)
+        with (backup / "deploy.log").open("wb") as log:
+            try:
+                layout, fingerprint = runner.offline_restore(
+                    container, db, backup, log, plan, history, "a" * 40, prepare=prepare)
+            except Exception:
+                log.flush()
+                for line in (backup / "deploy.log").read_text(errors="replace").splitlines():
+                    if line.startswith(("ERROR:", "FATAL:", "DETAIL:", "HINT:")):
+                        print(line, file=sys.stderr)
+                raise
+    try:
+        query(runner.batch_sql(plan, history, layout, fingerprint, "a" * 40, prepare=prepare))
+        query("""
+            BEGIN;
+            ALTER TABLE local_ci_sentinel.db_cicd_identity SET SCHEMA upmutok_auth;
+            DROP SCHEMA local_ci_sentinel;
+            COMMIT;
+        """)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(exc.stderr.decode()) from exc
+    expected = history | {v: list(row[:2]) for v, row in plan.items()}
+    if query(sentinel) != "isolated-identity" or json.loads(query(runner.HISTORY)) != expected:
+        raise AssertionError("LOCAL fixture identity or migration history mismatch")
     print("PASS: LOCAL existing CREATE blocked, temporary grant isolated, session revocation, roles and rollback")
 
 
