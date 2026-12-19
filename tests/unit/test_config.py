@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import DEFAULT_PATH, RequestLimits, request_limit, startup_settings
+from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings
 
 
 def test_defaults_and_env():
@@ -103,7 +103,9 @@ def test_request_limit_defaults_match_existing_contract():
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
         "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
-        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200}
+        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
+        "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
+        "ojt_question_max_chars": 500, "reason_max_chars": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -169,7 +171,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max"):
+                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
@@ -191,7 +193,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
         from uuid import UUID
         import httpx
         import yaml
-        from rag_shared import limit_settings
+        from rag_shared import limit_settings, rate_limits
 
         legacy = Path(sys.argv[1])
         unavailable = sys.argv[2] == "True"
@@ -218,7 +220,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                                role="ADMIN", active_pack="it_service", snapshot_at=datetime.now(UTC))
 
         app.dependency_overrides[get_auth_context] = auth
-        routes.enforce = AsyncMock()
+        rate_limits.enforce = AsyncMock()
         archive_search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
         app.state.archive = type("Archive", (), {"search": archive_search})()
         props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
@@ -244,24 +246,24 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                 if unavailable:
                     assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
                     assert result.json()["error"]["trace_id"].startswith("arch-")
-                    routes.enforce.assert_not_awaited()
+                    rate_limits.enforce.assert_not_awaited()
                     archive_search.assert_not_awaited()
                 else:
                     assert result.status_code == 200
                     assert archive_search.await_args.args[0].limit == 20
                     too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
                     assert too_many.status_code == 422
-                routes.enforce.reset_mock()
+                rate_limits.enforce.reset_mock()
                 feedback = await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "합성"})
                 if unavailable:
                     assert feedback.status_code == 503
-                    routes.enforce.assert_not_awaited()
+                    rate_limits.enforce.assert_not_awaited()
                     routes.feedback.submit.assert_not_awaited()
                 else:
                     assert feedback.status_code == 201
-                    assert routes.enforce.await_args.args[2] == "feedback"
+                    assert rate_limits.enforce.await_args.args[2] == "feedback"
                     routes.feedback.submit.assert_awaited_once()
-                    routes.enforce.assert_awaited_once()
+                    rate_limits.enforce.assert_awaited_once()
                     archive_search.assert_awaited_once()
                 listed = await client.get("/admin/v1/feedback")
                 if unavailable:
