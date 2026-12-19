@@ -153,7 +153,8 @@ class FeedbackUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_any(self):
-        if self.review_status is None and self.is_golden_candidate is None and "resolution_note" not in self.model_fields_set:
+        values = (self.review_status, self.is_golden_candidate)
+        if all(value is None for value in values) and "resolution_note" not in self.model_fields_set:
             raise ValueError("review_status, resolution_note, is_golden_candidate 중 하나 이상을 보내세요.")
         return self
 

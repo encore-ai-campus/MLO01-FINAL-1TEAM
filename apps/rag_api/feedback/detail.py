@@ -58,9 +58,11 @@ class Loaded:
     row: dict
     cited: list  # (chunk_id, 인용 행 또는 None, Judgment), 저장 순서
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
+    at: datetime | None = None  # 읽은 시각(검수 범위 · 현행 판 판정 · 처리 시각이 같은 값을 씀)
 
 
-async def load(conn, feedback_id: UUID, ctx: AuthContext, at: datetime, *, lock: bool = False) -> Loaded:
+async def load(conn, feedback_id: UUID, ctx: AuthContext, *, lock: bool = False) -> Loaded:
+    at = review.now()
     sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
@@ -74,7 +76,7 @@ async def load(conn, feedback_id: UUID, ctx: AuthContext, at: datetime, *, lock:
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
-    return Loaded(dict(row), cited, bodies)
+    return Loaded(dict(row), cited, bodies, at)
 
 
 def _evidence(cite: tuple, body, departments: Mapping[str, str]):
@@ -109,8 +111,7 @@ def audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
 
 
 async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetailResponse:
-    at = review.now()
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        loaded = await load(conn, feedback_id, caller.ctx, at)
+        loaded = await load(conn, feedback_id, caller.ctx)
     audit_denials(pool, loaded, caller)
     return FeedbackDetailResponse(**detail_fields(loaded, caller.departments), trace_id=caller.trace_id)

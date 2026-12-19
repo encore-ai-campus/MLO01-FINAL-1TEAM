@@ -105,7 +105,8 @@ def _archived_grade(head: str, depts, own, document_level: str) -> tuple[str, bo
     try:
         meta, _ = split_header(head)
         allowed_depts = meta.get("allowed_depts")
-        if not isinstance(allowed_depts, list) or not allowed_depts or not all(isinstance(dept, str) for dept in allowed_depts):
+        texts = isinstance(allowed_depts, list) and all(isinstance(dept, str) for dept in allowed_depts)
+        if not (texts and allowed_depts):
             return None
         return version_level(meta, document_level), header_allows(head, depts, own, document_level, meta)
     except (ValueError, RecursionError):

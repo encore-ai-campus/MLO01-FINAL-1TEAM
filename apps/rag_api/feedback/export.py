@@ -38,7 +38,7 @@ def golden_case(row, cited: list) -> GoldenCase:
 
 
 def _window(ctx: AuthContext, at, start: date | None, end: date | None) -> Sql:
-    if start and end and start > end:
+    if (start or date.min) > (end or date.max):
         raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
     where = review.review_scope(ctx, at)
     if start:
