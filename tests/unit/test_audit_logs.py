@@ -108,6 +108,10 @@ def query(**kw):
 def test_window_is_kst_inclusive_and_bounded_by_to():
     assert query().window() == (datetime(2026, 11, 30, 15, tzinfo=UTC), datetime(2026, 12, 2, 15, tzinfo=UTC))
     assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window()[1] == datetime(2027, 1, 1, 15, tzinfo=UTC)
+    assert query(reason="role_required").window() == query(action="doc_reject,acl_denied", reason="not_found").window()
+    with pytest.raises(ApiError) as exc:
+        query(action="doc_reject", reason="role_required").window()
+    assert exc.value.extra == {"field": "reason"}
     for bad in ({"from": "2026-01-01", "to": "2027-01-02"}, {"from": "2026-12-03"}):
         with pytest.raises(ApiError) as exc:
             query(**bad).window()
@@ -174,6 +178,7 @@ def test_logs_sql_binds_every_value():
     q = audit.LogQuery(*Q4, {"action": ["doc_view"], "reason": ["not_found"], "actor_user_id": ADMIN,
                              "target_user_id": UUID(int=3), "doc_id": "IT-1"}, OWN, 101, after)
     sql, args = audit._logs_sql(q)
+    assert "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($5::text[])" in sql
     assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($9, $10)" in sql and sql.rstrip().endswith("LIMIT $11")
     assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", *after, 101]
     assert "IT-1" not in sql
@@ -203,6 +208,7 @@ def test_query_errors_carry_field_and_skip_db():
                           ({"from": "2026-12-01", "to": "2026-12-02", "action": "x"}, "action"),
                           ({"from": "2026-12-01", "to": "2026-12-02", "limit": 501}, "limit"),
                           ({"from": "2026-12-01", "to": "2026-12-02", "cursor": "x|y"}, "cursor"),
+                          ({"from": "2026-12-01", "to": "2026-12-02", "action": "doc_reject", "reason": "role_required"}, "reason"),
                           ({"from": "2025-12-01", "to": "2026-12-02"}, "to"),
                           ({"from": "2026-10-01", "to": "2026-12-02"}, "from")):
         res = request(app_with(conn), "GET", LIST, params=params)

@@ -145,7 +145,7 @@ LIMIT {size}
 """
 _LOG_FILTERS = {
     "action": "a.action = ANY($?::text[])",
-    "reason": "a.detail_json->>'reason' = ANY($?::text[])",
+    "reason": "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($?::text[])",
     "actor_user_id": "a.actor_user_id = $?",
     "target_user_id": "a.target_user_id = $?",
     "doc_id": "a.detail_json->>'doc_id' = $?",

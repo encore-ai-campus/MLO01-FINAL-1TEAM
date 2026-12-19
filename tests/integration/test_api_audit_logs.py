@@ -30,6 +30,7 @@ ROWS = [  # (번호, 액션, UTC 시각, 행위자, 대상, detail)
     (8, "doc_view", datetime(2026, 12, 2, 14, 59, 59, 999999, tzinfo=UTC), FIN, None, {}),  # KST 12-02 마지막 순간
     (9, "doc_view", datetime(2026, 12, 2, 15, tzinfo=UTC), FIN, None, {}),  # KST 12-03 00:00
     (10, "doc_view", datetime(2027, 1, 5, tzinfo=UTC), FIN, None, {}),  # 2027_q1 파티션
+    (11, "doc_reject", datetime(2026, 12, 5, tzinfo=UTC), None, None, {"doc_id": "IT-HR-001", "reason": "role_required"}),  # 같은 reason 글, 다른 액션
 ]
 ACCOUNT_ACL = """
 SELECT has_column_privilege('rag_app', 'user_account', 'name', 'SELECT') AND has_column_privilege('rag_app', 'user_account', 'dept_code', 'SELECT')
@@ -157,6 +158,8 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                                       ({"actor_user_id": "x"}, "actor_user_id"), ({"to": "2026-12-1"}, "to"),
                                       ({"cursor": "2026-12-11T00:00:00.000000Z|" + log_id(1)}, "cursor"), ({"limit": 501}, "limit")):
                     await refused(422, field, **params)
+                await refused(422, "reason", action="doc_reject", reason="role_required")
+                await refused(422, "reason", path=EXPORT, action="doc_reject", reason="role_required")
                 response, _ = await ok(to="2026-12-02")
                 ids = [item["log_id"] for item in response.json()["logs"]]
                 assert ids == [log_id(8), log_id(3), log_id(2), log_id(1), log_id(5), log_id(6), log_id(4), log_id(7)]

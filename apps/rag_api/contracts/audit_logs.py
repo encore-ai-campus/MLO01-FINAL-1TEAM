@@ -53,7 +53,7 @@ class AuditExportQuery(BaseModel):
     action: Annotated[PgText, _choices(ACTIONS)] | None = Field(
         default=None, description="감사 액션 28종 중 쉼표로 구분한 목록: " + ", ".join(ACTIONS))
     reason: Annotated[PgText, _choices(DENIAL_REASONS)] | None = Field(
-        default=None, description="detail.reason 이 이 값인 기록(acl_denied 사유 5종 중 쉼표로 구분한 목록): "
+        default=None, description="acl_denied 중 detail.reason 이 이 값인 기록(사유 5종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
                                   + ", ".join(DENIAL_REASONS))
     actor_user_id: UUID | None = None
     target_user_id: UUID | None = None
@@ -61,7 +61,9 @@ class AuditExportQuery(BaseModel):
         default=None, description="detail.doc_id 가 이 문서인 기록")
 
     def window(self) -> tuple[datetime, datetime]:
-        """KST 양끝 포함 → UTC `[시작, 끝)`. 순서 · 기간 상한은 `to` 의 422."""
+        """KST 양끝 포함 → UTC `[시작, 끝)`. 순서 · 기간 상한은 `to` 의 422. DB 전에 부르는 검사라 `reason` 짝도 여기서."""
+        if self.reason and self.action and "acl_denied" not in self.action.split(","):
+            raise _invalid("reason", "action 에 acl_denied 가 있어야 합니다.")
         if self.to < self.from_:
             raise _invalid("to", "from 보다 앞설 수 없습니다.")
         if self.to - self.from_ >= timedelta(days=AUDIT_RANGE_MAX_DAYS):
