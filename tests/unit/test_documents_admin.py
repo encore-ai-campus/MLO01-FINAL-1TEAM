@@ -286,7 +286,8 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
-        "head": '---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\nreview_reason: manual_review\n---\n',
+        "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
+                 'allowed_depts: [HR]\nsecurity_level: B\nreview_reason: manual_review\n---\n'),
     }
     mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
     admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
