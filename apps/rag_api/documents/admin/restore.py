@@ -34,6 +34,7 @@ from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
@@ -148,6 +149,8 @@ async def approve_version(
         )
         if not decision.allowed:
             raise ApiError(403, decision.error_code, decision.message)
+        if not approval_scope_fits(doc, target_meta):
+            raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
 
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(conn, "approve", doc, db_cur, target, ctx, masked_reason, trace_id, ip)

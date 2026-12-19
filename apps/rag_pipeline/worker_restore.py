@@ -13,7 +13,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
-from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, is_valid_title, validate_header_fields
+from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
 from rag_shared.version_header import split_header
 
 
@@ -157,6 +157,8 @@ async def run_restore(worker, conn, job) -> None:
             if not in_history:
                 raise _job_error("DATA:CHUNKS_MISSING")
             head = approve_header(target["raw_markdown"], job.doc_id)
+            if not approval_scope_fits(doc, head):  # 접수 판정 전에 들어온 작업 · 접수(앞 4,096자)와 머리말 읽기 차이
+                raise _job_error("SKIP:STATE_CHANGED")
             await finish_approve(worker, conn, job, request, doc, target, head, vid)
             return
         if in_history or in_chunk:
