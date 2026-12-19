@@ -3,11 +3,10 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from rag_shared.dictionary_lock import DICTIONARY_LOCK, lock_dictionary  # noqa: F401 (re-exported for pipeline callers)
 from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, WHOLE, is_nonempty_title
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
 
-# Scope is this database. Take this before any document/chunk row locks.
-DICTIONARY_LOCK = "pack-index-dictionary"
 INDEX_COLUMNS = ("concept_id", "dict_version", "canonical_term", "synonyms", "knowledge_pack",
                  "allowed_depts", "status", "is_active")
 INDEX_CONCEPTS = """
@@ -22,13 +21,6 @@ SELECT * FROM jsonb_to_recordset($1::jsonb) AS pending(
     knowledge_pack varchar, allowed_depts text[]
 )
 """
-
-
-async def lock_dictionary(conn, *, shared=True):
-    if shared:
-        await conn.execute("SELECT pg_advisory_xact_lock_shared(1, hashtext($1))", DICTIONARY_LOCK)
-    else:
-        await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", DICTIONARY_LOCK)
 
 
 APPLIED_DICT_VERSION_MAX = 32
