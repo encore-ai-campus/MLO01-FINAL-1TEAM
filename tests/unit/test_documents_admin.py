@@ -361,6 +361,62 @@ def test_admin_only_routes_reject_dept_manager_and_missing_dept_code_returns_503
     asyncio.run(go())
 
 
+# --- 승인 접수: 열람 범위 확대면 409 APPROVAL_ACL_CONFLICT --------------------------------------------------
+
+
+class _Pool:
+    def __init__(self):
+        self.conn = self
+
+    def acquire(self):
+        return self
+
+    def transaction(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    "head, accepted",
+    [
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", True),
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [HR]\nsecurity_level: A\n---\n", False),  # 문서(C 전 직원)가 넓음
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\n---\n", False),  # 대기 판 등급 없음 → 닫힘
+    ],
+)
+def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeypatch, head, accepted):
+    from rag_api.contracts.documents_admin import OptionalReasonRequest
+    from rag_api.documents.admin import restore
+
+    enqueued = []
+
+    async def fetch(conn, ctx, doc_id, *, lock=False):
+        assert lock
+        return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head)]
+
+    async def enqueue(*args, **kwargs):
+        enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
+        return UUID(int=9)
+
+    monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
+    monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None)
+    if accepted:
+        assert asyncio.run(call).job_id == UUID(int=9)
+        assert enqueued == ["approve"]
+        return
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(call)
+    assert (exc.value.http_status, exc.value.code) == (409, "CONFLICT")
+    assert exc.value.extra["detail"]["reason"] == "APPROVAL_ACL_CONFLICT"
+    assert enqueued == []
+
+
 # --- 파이프라인 RestoreRequest(approve) · _approve_header 단위 검증 -------------------------------------------
 
 
