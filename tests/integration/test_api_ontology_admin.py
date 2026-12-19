@@ -16,12 +16,15 @@ from rag_api import main as api_main
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.dictionary_lock import lock_dictionary
 
 ADMIN_UID = uuid.UUID(int=3099)
 CONCEPTS = "/admin/v1/ontology/concepts"
 CONTENT_GRANT = ("GRANT UPDATE (canonical_term, synonyms, description, term_type, dept_owner, related_doc_ids,"
                  " knowledge_pack, security_level) ON ontology_concept TO rag_app")
 AUDITS = "SELECT detail_json::text FROM auth_audit_log WHERE action = 'dict_update' AND detail_json->>'concept_id' = $1 ORDER BY created_at"
+WAITERS = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+           " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
 
 
 def _ctx(role, dept, *, principal="user"):
@@ -91,6 +94,15 @@ async def _audits(owner, concept_id):
     return [json.loads(r[0]) for r in await owner.fetch(AUDITS, concept_id)]
 
 
+async def _wait_lock_waiters(owner, n):
+    """이 DB 에서 권고 잠금(사전 잠금)을 기다리는 요청이 n 개가 될 때까지(5초)."""
+    for _ in range(100):
+        if await owner.fetchval(WAITERS) == n:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"사전 잠금을 기다리는 요청이 {n}개가 아님: {await owner.fetchval(WAITERS)}")
+
+
 def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
     async def run():
         async with isolated_db() as db:
@@ -154,9 +166,14 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                                                               "description": "d", "security_level": "B", "allowed_depts": ["HR"]})
                 assert other_acl.status_code == 201, other_acl.text
 
-                # 같은 표기 동시 추가: 사전 잠금으로 줄 서서 하나만
+                # 같은 표기 동시 추가: owner 가 사전 잠금을 쥔 동안 두 요청 모두 잠금에서 기다려야 하고(잠금을 빼면 여기서 실패),
+                # 놓으면 줄 서서 하나만
                 racers = [{"concept_id": f"CON-T-RACE{i}", "canonical_term": "동시표기", "description": "d"} for i in (1, 2)]
-                results = await asyncio.gather(*(client.post(CONCEPTS, json=r) for r in racers))
+                async with owner.transaction():
+                    await lock_dictionary(owner, shared=False)
+                    tasks = [asyncio.create_task(client.post(CONCEPTS, json=r)) for r in racers]
+                    await _wait_lock_waiters(owner, len(tasks))
+                results = await asyncio.gather(*tasks)
                 assert sorted(r.status_code for r in results) == [201, 409]
                 assert await owner.fetchval("SELECT count(*) FROM ontology_concept WHERE canonical_term = '동시표기'") == 1
 
