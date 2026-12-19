@@ -1029,8 +1029,8 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                     # 다른 view: 부서 관리자에게 문서는 보이고 버튼만 false
                     all_docs = await client.get(DOCS, headers=_as("fin"))
                     assert buttons(all_docs.json()["documents"]) == {"RVL-BLK-001": (False, False), "RVL-OK-001": (True, True)}
-                    # ADMIN: 둘 다 검수 목록에 있고 버튼 true
+                    # ADMIN: 둘 다 검수 목록에 있음. RVL-BLK 는 문서(C 전 직원)가 대기 판(A HR)보다 넓어 승인 버튼만 false
                     rev_admin = await client.get(DOCS, params={"view": "review"}, headers=_as("admin"))
-                    assert buttons(rev_admin.json()["documents"]) == {"RVL-BLK-001": (True, True), "RVL-OK-001": (True, True)}
+                    assert buttons(rev_admin.json()["documents"]) == {"RVL-BLK-001": (False, True), "RVL-OK-001": (True, True)}
 
     asyncio.run(run())
