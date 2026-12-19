@@ -189,6 +189,7 @@ def test_list_audits_first_excludes_own_row_and_pages():
     res = request(app_with(conn), "GET", LIST, params={"from": "2026-12-01", "to": "2026-12-02", "limit": 2,
                                                        "action": "doc_view"})
     assert res.status_code == 200, res.text
+    assert res.headers["cache-control"] == "private, no-store"
     body = res.json()
     assert [item["log_id"] for item in body["logs"]] == [str(UUID(int=3)), str(UUID(int=2))]
     assert body["logs"][0]["created_at"] == "2026-12-02T16:20:11+09:00"
@@ -234,6 +235,7 @@ def test_export_csv_bom_columns_formula_and_audit():
     assert res.status_code == 200, res.text
     assert res.headers["content-type"] == "text/csv; charset=utf-8"
     assert res.headers["content-disposition"] == 'attachment; filename="audit_2026-12-01_2026-12-02.csv"'
+    assert res.headers["cache-control"] == "private, no-store"
     assert res.content.startswith(b"\xef\xbb\xbf")
     lines = res.content.decode("utf-8-sig").splitlines()
     assert lines[0] == "created_at,action,actor_user_id,actor_name,actor_dept,target_user_id,ip_address,detail"

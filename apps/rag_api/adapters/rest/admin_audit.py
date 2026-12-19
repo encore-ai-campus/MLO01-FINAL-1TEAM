@@ -6,7 +6,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
 
-from rag_api.adapters.rest.deps import _DOC_ADMIN_ONLY_403, require_doc_admin
+from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS,
+                                        require_doc_admin)
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.audit_logs import AUDIT_LIMIT_DEFAULT, AuditExportQuery, AuditLogListResponse, AuditLogQuery
@@ -48,9 +49,13 @@ async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depe
 AuditAdmin = Annotated[view.Viewer, Depends(require_audit_admin)]
 
 
-@router.get("/audit-logs", summary="감사 로그 조회", responses=_ERRORS)
-async def get_audit_logs(request: Request, query: Annotated[AuditLogQuery, Query()], viewer: AuditAdmin) -> AuditLogListResponse:
-    return await view.list_logs(request.app.state.pool, query, viewer)
+@router.get("/audit-logs", summary="감사 로그 조회",
+            responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **_ERRORS})
+async def get_audit_logs(request: Request, response: Response, query: Annotated[AuditLogQuery, Query()],
+                         viewer: AuditAdmin) -> AuditLogListResponse:
+    result = await view.list_logs(request.app.state.pool, query, viewer)
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @router.get("/audit-logs/export", summary="감사 로그 CSV 내려받기", response_class=Response, responses={
@@ -58,8 +63,11 @@ async def get_audit_logs(request: Request, query: Annotated[AuditLogQuery, Query
                          "ip_address, detail(JSON 글)",
           "content": {"text/csv": {"schema": {"type": "string"}}},
           "headers": {"Content-Disposition": {"description": 'attachment; filename="audit_<from>_<to>.csv"',
-                                              "schema": {"type": "string"}}}},
+                                              "schema": {"type": "string"}},
+                      **_PRIVATE_NO_STORE_HEADERS}},
     **_ERRORS})
 async def export_audit_logs(request: Request, query: Annotated[AuditExportQuery, Query()],
                             viewer: AuditAdmin) -> CsvResponse:
-    return await view.export_logs(request.app.state.pool, query, viewer)
+    result = await view.export_logs(request.app.state.pool, query, viewer)
+    result.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
