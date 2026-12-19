@@ -168,6 +168,7 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
             unverified = await add_feedback(owner, 405, [off[0]], [off[1]])
             empty = await add_feedback(owner, 406)
             grade_a = await add_feedback(owner, 407, [a_hr[0], c_cur[0]], [a_hr[1], c_cur[1]])
+            closed_a = await add_feedback(owner, 408, [a_hr[0]], [a_hr[1]], status="resolved", resolved=True)
             others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'acl_denied'"
             other_audits = await owner.fetchval(others)
             api = Api(pool)
@@ -209,6 +210,11 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
                 assert await reason(like, review_status="resolved") == "LIKE_NOT_REVIEWABLE"
                 assert await reason(unverified, is_golden_candidate=True) == "GOLDEN_EVIDENCE_UNVERIFIED"
                 assert await reason(empty, is_golden_candidate=True) == "GOLDEN_EVIDENCE_UNVERIFIED"
+                # 못 보는 A급을 인용한 신고도 503 · 409 로 끝난 PATCH 에는 거부 감사가 없음(9경로 계획 0.2)
+                await patch(grade_a, 503, review_status="in_review")
+                assert await reason(closed_a, review_status="open") == "FEEDBACK_CLOSED"
+                await documents.drain()
+                assert await owner.fetch(DENIALS) == []
                 assert (await patch(like, is_golden_candidate=True))["is_golden_candidate"]  # 좋아요도 후보 표시
                 assert (await patch(closed, is_golden_candidate=True))["is_golden_candidate"]  # 처리 상태와 관계없음
                 # 못 보는 A급 인용: 후보 표시는 받고(수동 평가셋), 응답은 상세와 같은 필터 · 같은 거부 감사
