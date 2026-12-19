@@ -7,7 +7,7 @@ from rag_api.contracts.feedback_review import (
 )
 from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
-from rag_shared.current_version import KST, current_predicate
+from rag_shared.current_version import KST, current_predicate, quarter_start
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
@@ -45,15 +45,10 @@ WHERE {current} AND d.knowledge_pack = ANY({packs}::text[])
 """
 
 
-def _quarter_start(index: int) -> datetime:
-    year, quarter = divmod(index, 4)
-    return datetime(year, quarter * 3 + 1, 1, tzinfo=UTC)
-
-
 def _page_query(filters: ReviewListQuery, ctx: AuthContext, now: datetime):
     quarter = now.year * 4 + (now.month - 1) // 3
     where = Sql("f.created_at >= $? AND f.created_at < $? AND f.review_status = ANY($?::text[])",
-                (_quarter_start(quarter - 3), _quarter_start(quarter + 1), filters.status.split(",")))
+                (quarter_start(quarter - 3), quarter_start(quarter + 1), filters.status.split(",")))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
