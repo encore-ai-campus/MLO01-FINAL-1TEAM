@@ -480,6 +480,12 @@ def test_restore_request_approve_parsing_and_allows_conditions():
     assert req.allows(doc_row, [v2_row, v1_row], v2_row | {"version_status": "rejected"}, TODAY) is False
     assert req.allows(doc_row, [v2_row, v1_row | {"version_status": "archived"}], v2_row, TODAY) is False
 
+    # 부서 순서만 바뀐 것은 같은 열람 값(리뷰: 부서 순서 무시), 부서가 늘면 거절
+    multi = RestoreRequest.parse(_restore_job(base_payload | {"security_level": "B", "allowed_depts": ["IT", "HR"]}))
+    b_doc = doc_row | {"security_level": "B"}
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT"]}, [v2_row, v1_row], v2_row, TODAY) is True
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT", "FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
+
     # approve 에 dept_owner 누락 / 빈 문자열 / 잘못된 requested_by 는 거부
     for bad in (
         {k: v for k, v in base_payload.items() if k != "dept_owner"},
