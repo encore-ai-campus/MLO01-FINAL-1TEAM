@@ -72,6 +72,12 @@ INCREMENTS = {
                                                "'public.pipeline_job') AND attname = 'reservation_intake_id' AND NOT attisdropped)",
     "20261208_02_document_archive_pin": "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass("
                                         "'public.document_version') AND conname = 'chk_document_version_archive_pin')",
+    "20261208_04_pipeline_intake_audit": (
+        "SELECT to_regprocedure('public.fn_guard_pipeline_intake_link()') IS NOT NULL"
+        " AND pg_get_functiondef('public.fn_guard_pipeline_intake_link()'::regprocedure) LIKE '%reconcile%'"
+        " AND to_regprocedure('public.v21_guard_audit_action()') IS NOT NULL"
+        " AND pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure) LIKE '%''doc_upload'', ''acl_denied''%'"
+    ),
     "20261209_01_review_task_update_grant": (
         "SELECT has_column_privilege('rag_app', 'public.review_task', 'status', 'UPDATE')"
         " AND has_column_privilege('rag_app', 'public.review_task', 'decided_by', 'UPDATE')"
@@ -100,5 +106,17 @@ async def apply_increment(conn, name: str) -> bool:
             " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
+    if name == "20261208_04_pipeline_intake_audit":
+        owner_role = await conn.fetchval(
+            "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc"
+            " WHERE oid = 'public.fn_guard_pipeline_intake_link()'::regprocedure"
+        )
+        sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
+        async with conn.transaction():
+            if owner_role:
+                quoted = owner_role.replace('"', '""')
+                await conn.execute(f'SET LOCAL ROLE "{quoted}"')
+            await conn.execute(sql)
+        return True
     await conn.execute((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
     return True
