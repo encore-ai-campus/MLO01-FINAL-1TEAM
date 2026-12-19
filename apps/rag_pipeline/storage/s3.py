@@ -65,9 +65,25 @@ def _parse_s3_ref(ref: VersionRef, expected_bucket: str, label: str) -> tuple[st
         bucket, key = parse_s3_uri(ref.uri)
     except ValueError as exc:
         raise StorageAddressError(str(exc), cause_name="ValueError") from None
-    if bucket != expected_bucket or not ref.version_id or ref.version_id == "null":
+    if bucket != expected_bucket or _is_unpinned(ref.version_id):
         raise StorageAddressError(f"{label} URI bucket or version differs", cause_name="ValueError")
     return bucket, key
+
+
+def _is_unpinned(version: str | None) -> bool:
+    return not version or version == "null"
+
+
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and monotonic() >= deadline:
+        raise TimeoutError("Reservation comparison timed out")
+
+
+def _matching_versions(items, key: str, deadline: float | None):
+    for item in items:
+        _check_deadline(deadline)
+        if item["Key"] == key:
+            yield item
 
 
 def _require_bucket_versioning(client: Any, bucket: str, message_for: Callable[[Any], str]) -> None:
@@ -86,8 +102,7 @@ def _file_matches(body, size: int, sha256: str | None, deadline: float | None) -
     digest = hashlib.sha256()
     seen = 0
     while seen <= size:
-        if deadline is not None and monotonic() >= deadline:
-            raise TimeoutError("Reservation comparison timed out")
+        _check_deadline(deadline)
         data = body.read(min(64 * 1024, size + 1 - seen))
         if not data:
             return seen == size and digest.hexdigest() == sha256
@@ -163,13 +178,8 @@ class S3OriginalStore:
     def _iter_key_versions(self, key: str, *, deadline: float | None = None):
         pages = self._client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key)
         for page in pages:
-            for item in page.get("Versions", ()):
-                if deadline is not None and monotonic() >= deadline:
-                    raise TimeoutError("Reservation comparison timed out")
-                if item["Key"] == key:
-                    yield item
-            if deadline is not None and monotonic() >= deadline:
-                raise TimeoutError("Reservation comparison timed out")
+            yield from _matching_versions(page.get("Versions", ()), key, deadline)
+            _check_deadline(deadline)
 
     def versions(self, doc_id: str) -> list[str]:
         """그 문서 키의 판 ID 를 새것부터 끝 쪽까지 돌려준다(같은 초는 S3 목록 순서 유지)."""
@@ -189,41 +199,52 @@ class S3OriginalStore:
     ) -> VersionRef | None:
         """정확한 키의 모든 판 목록을 끝까지 확인한 뒤 가장 새 완전 일치 판을 돌려준다."""
         key = original_key(doc_id)
-        newest: str | None = None
-        ambiguous = False
-        size, sha256 = reservation.size, reservation.sha256
         try:
-            for item in self._iter_key_versions(key, deadline=deadline):
-                version = item["VersionId"]
-                if not version or version == "null":
-                    raise StorageContentError("Unverifiable object version", cause_name="ValueError")
-                request = {"Bucket": self.bucket, "Key": key, "VersionId": version}
-                head = self._client.head_object(**request)
-                if head.get("VersionId") != version:
-                    raise StorageContentError("S3 returned a different version", cause_name="ValueError")
-                metadata = head.get("Metadata", {})
-                if metadata.get("intake_id") != reservation.intake_id:
-                    continue
-                if metadata.get("uploaded_by") != reservation.uploaded_by or size is None or head["ContentLength"] != size:
-                    ambiguous = True
-                    continue
-                obj = self._client.get_object(**request)
-                with obj["Body"] as body:
-                    if (
-                        obj.get("VersionId") != version
-                        or obj.get("Metadata") != metadata
-                        or obj["ContentLength"] != size
-                        or not _file_matches(body, size, sha256, deadline)
-                    ):
-                        ambiguous = True
-                        continue
-                if newest is None:
-                    newest = version
+            newest, ambiguous = self._scan_reserved(key, reservation, deadline)
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
         if ambiguous:
             raise StorageContentError("Reserved object identity, size or checksum differs", cause_name="ValueError")
         return VersionRef(original_uri(self.bucket, doc_id), newest) if newest is not None else None
+
+    def _scan_reserved(self, key: str, reservation: UploadReservation, deadline: float | None) -> tuple[str | None, bool]:
+        """(가장 새 완전 일치 판, 같은 접수인데 다른 판이 있었는지). 목록은 끝까지 읽는다."""
+        newest: str | None = None
+        ambiguous = False
+        for item in self._iter_key_versions(key, deadline=deadline):
+            version = item["VersionId"]
+            if _is_unpinned(version):
+                raise StorageContentError("Unverifiable object version", cause_name="ValueError")
+            same = self._compare_reserved(key, version, reservation, deadline)
+            if same is None:
+                continue
+            if not same:
+                ambiguous = True
+            elif newest is None:
+                newest = version
+        return newest, ambiguous
+
+    def _compare_reserved(self, key: str, version: str, reservation: UploadReservation,
+                          deadline: float | None) -> bool | None:
+        """None: 다른 접수의 판. False: 같은 접수인데 올린 이 · 크기 · 본문이 다름. True: 완전 일치."""
+        request = {"Bucket": self.bucket, "Key": key, "VersionId": version}
+        head = self._client.head_object(**request)
+        if head.get("VersionId") != version:
+            raise StorageContentError("S3 returned a different version", cause_name="ValueError")
+        metadata = head.get("Metadata", {})
+        if metadata.get("intake_id") != reservation.intake_id:
+            return None
+        if metadata.get("uploaded_by") != reservation.uploaded_by:
+            return False
+        if reservation.size is None or head["ContentLength"] != reservation.size:
+            return False
+        obj = self._client.get_object(**request)
+        with obj["Body"] as body:
+            if obj.get("VersionId") != version or obj.get("Metadata") != metadata:
+                return False
+            if obj["ContentLength"] != reservation.size:
+                return False
+            return _file_matches(body, reservation.size, reservation.sha256, deadline)
 
 
 class S3ArchiveStore:
@@ -290,18 +311,19 @@ class S3ArchiveStore:
             raise StorageContentError("Archive checksum differs", cause_name="ValueError") from None
         except (ClientError, BotoCoreError) as exc:
             raise _translate_s3_error(exc) from None
-        version = result.get("VersionId")
-        sha256 = hashlib.sha256(data).hexdigest()
-        if (
-            not version
-            or version == "null"
-            or version != ref.version_id
-            or sha256 != expected_sha256
-            or len(data) != result["ContentLength"]
-            or _checksum_b64(sha256) != result.get("ChecksumSHA256")
-        ):
+        if not _is_intact_archive(result, ref.version_id, data, expected_sha256):
             raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return data
+
+
+def _is_intact_archive(result: dict, version_id: str, data: bytes, expected_sha256: str) -> bool:
+    version = result.get("VersionId")
+    sha256 = hashlib.sha256(data).hexdigest()
+    if _is_unpinned(version) or version != version_id:
+        return False
+    if sha256 != expected_sha256 or len(data) != result["ContentLength"]:
+        return False
+    return _checksum_b64(sha256) == result.get("ChecksumSHA256")
 
 
 def _make_s3_client(cfg: Config, *, max_attempts: int | None = None):
