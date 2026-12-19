@@ -33,6 +33,8 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("POST", "/admin/v1/documents/{doc_id}/acl/rollback"),
         ("PUT", "/admin/v1/documents/{doc_id}/discoverable"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/admin/v1/audit-logs"),
+        ("GET", "/admin/v1/audit-logs/export"),
     },
     "rag_pipeline": {
         ("POST", "/admin/v1/ingestion/uploads"),
