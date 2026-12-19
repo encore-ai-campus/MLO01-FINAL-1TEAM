@@ -920,6 +920,12 @@ def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
                     assert in_progress(await reactivate("REA-KIND-001", None), synth["REA-KIND-001"])
                     # 6. 요청 감사가 없는 작업이면 같은 요청이라고 단정하지 않고 409
                     assert in_progress(await reactivate("REA-NOAU-001", None), synth["REA-NOAU-001"])
+                    #    결과 조회: 종류는 null, 진행 중이라 요청 시각은 작업을 넣은 시각
+                    noau = await client.get(f"{DOCS}/restore-jobs/{synth['REA-NOAU-001']}", headers=_as("admin"))
+                    assert noau.status_code == 200
+                    noau_body = noau.json()
+                    assert (noau_body["kind"], noau_body["state"]) == (None, "queued")
+                    assert noau_body["requested_at"] is not None
                     for did in synth:
                         assert (await jobs(did), await audits("doc_reactivate", did)) == (1, 0), did
 
