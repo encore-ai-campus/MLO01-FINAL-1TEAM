@@ -15,7 +15,7 @@ def _chunk(**kw):
 
 def test_matching_embed_text_is_returned():
     chunk = _chunk()
-    assert checked_embed_text(chunk, "제목", "ch01", "총칙", "chunk_id") == chunk["embed_text"]
+    assert checked_embed_text(chunk, "제목", ("ch01", "총칙"), "chunk_id") == chunk["embed_text"]
 
 
 @pytest.mark.parametrize("title, kw", [
@@ -26,9 +26,9 @@ def test_matching_embed_text_is_returned():
 def test_non_text_title_section_or_blank_content_is_rejected(title, kw):
     chunk = {**CHUNK, "embed_text": "", **kw}
     with pytest.raises(ValueError, match="D-1::v1.0::c001: 청크 제목·절 경로는 문자열이고 본문 문자열은 비어 있으면 안 됩니다"):
-        checked_embed_text(chunk, title, "ch01", "총칙", "chunk_id")
+        checked_embed_text(chunk, title, ("ch01", "총칙"), "chunk_id")
 
 
 def test_other_chapter_differs_from_file_embed_text():
     with pytest.raises(ValueError, match="만든 입력이 파일 embed_text 와 다름"):
-        checked_embed_text(_chunk(), "제목", "ch02", "총칙", "chunk_id")
+        checked_embed_text(_chunk(), "제목", ("ch02", "총칙"), "chunk_id")

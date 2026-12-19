@@ -15,7 +15,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from rag_shared.embed_tokens import count_embed_tokens
-from rag_shared.pack_validation import checked_embed_text, group_chunks, law_header, unique_index
+from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 
 Nonempty = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
 Id = Annotated[Nonempty, Field(max_length=64)]
@@ -255,15 +255,14 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
     versions = unique_index(laws, itemgetter("law_version_id"), "law UUID")
     for c in chunks:
         c["law_version_id"] = UUID(c["law_version_id"])
-    grouped = group_chunks(chunks, versions, id_key="law_chunk_id", version_key="law_version_id",
-                           owner_key="doc_code", version_label="law_version")
+    grouped = group_chunks(chunks, versions, LAW_CHUNK_KEYS)
     if grouped.keys() != versions.keys():
         raise ValueError("law version missing chunks")
     for c in chunks:
         title = versions[c["law_version_id"]]["title"]
         if c["law_chunk_id"] != f"{c['doc_code']}::{c['law_version']}::c{c['chunk_index']:03d}":
             raise ValueError("invalid law chunk identifier")
-        text = checked_embed_text(c, title, *law_header(c, title), "law_chunk_id")
+        text = checked_embed_text(c, title, law_header(c, title), "law_chunk_id")
         if count_embed_tokens(tokenizer, text) > max_tokens:
             raise ValueError("law chunk exceeds embedding token limit")
     return Pack(manifest, digest, laws=tuple(laws), chunks=grouped)
