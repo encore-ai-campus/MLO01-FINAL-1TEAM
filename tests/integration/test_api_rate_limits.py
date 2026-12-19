@@ -72,6 +72,7 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
 async def isolated_db(increments=(
     "20261208_03_api_rate_limits",
     "20261208_01_ingest_reservation_recovery",
+    "20261208_04_pipeline_intake_audit",
     "20261209_03_settings",
     "20261210_01_document_workflow_review",
 )):
