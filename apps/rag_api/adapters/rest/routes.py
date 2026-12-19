@@ -1,4 +1,4 @@
-"""REST 라우터 조합 파사드(`/api/v1/*` · `/admin/v1/*`, 총 28라우트 / OpenAPI 27경로).
+"""REST 라우터 조합 파사드(`/api/v1/*` · `/admin/v1/*`, 총 31라우트 / OpenAPI 29경로).
 
 원본 등록 순서(`admin_settings` → `admin_documents`, `public`)를 유지해 OpenAPI JSON 바이트 동일성을 보존하고,
 기존 테스트 패치용 모듈 참조(`review` · `feedback` · `documents`)를 재수출합니다.

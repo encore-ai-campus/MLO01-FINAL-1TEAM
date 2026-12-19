@@ -100,6 +100,12 @@ async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_
     return ctx
 
 
+async def require_feedback_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_doc_admin)]) -> AuthContext:
+    """Golden QA 후보 내보내기: ADMIN + 활성 팩(인용 계보를 활성 팩으로 봄)."""
+    _check_feedback_pack(request, ctx)
+    return ctx
+
+
 DocReviewer = Annotated[AuthContext, Depends(require_doc_reviewer)]
 DocManager = Annotated[AuthContext, Depends(require_doc_manager)]
 DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]

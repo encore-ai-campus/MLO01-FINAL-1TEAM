@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from rag_api.contracts.common import ApiError, PgText
+from rag_api.contracts.documents_admin import StrictDate
 from rag_api.contracts.feedback import COMMENT_MAX, Normalized
 from rag_shared.limit_settings import request_limit
 
@@ -174,3 +175,9 @@ class GoldenCase(BaseModel):
 class GoldenExportResponse(BaseModel):
     cases: list[GoldenCase]
     trace_id: str
+
+
+class GoldenExportQuery(BaseModel):
+    format: ExportFormat = "json"
+    start: StrictDate | None = Field(default=None, alias="from", description="후보 표시일(한국 날짜) 범위 시작, 없으면 처음부터")
+    end: StrictDate | None = Field(default=None, alias="to", description="후보 표시일(한국 날짜) 범위 끝(그날 포함), 없으면 끝까지")
