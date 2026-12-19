@@ -1,0 +1,239 @@
+"""용어 사전 관리: 목록 · 추가 · 수정 · 회수(ontology_concepts.md 3 · 4절, 9경로 계획 C절).
+
+- 숨김(22차 회신): 요청자가 못 보는 A급 문서(`security_level = 'A'` 이고 허용 부서에 요청자 소속 · 겸직이 없음)만 봄.
+  출처가 그런 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 그런 문서는 뺌. 팩 · 문서 종류로는 거르지 않음.
+- 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE → 같은 트랜잭션에서 `dict_update` 감사.
+  감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
+- 사전 반영은 서버의 5초 지문 재적재(`settings/ontology.py`)가 함. 청크 재태깅은 하지 않음(명세 1절 대체 경로).
+"""
+from dataclasses import dataclass
+from uuid import UUID
+
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.ontology import (
+    Concept,
+    ConceptCreateRequest,
+    ConceptListQuery,
+    ConceptListResponse,
+    ConceptResponse,
+    ConceptRevokeRequest,
+    ConceptUpdateRequest,
+    cleaned,
+    invalid,
+    term_key,
+)
+from rag_api.documents.admin.common import _conflict, _escape_like, _validate_grade_depts
+from rag_api.documents.service import not_found
+from rag_api.settings import departments as dept_store
+from rag_api.shared.column_update import RowUpdate, update_changed
+from rag_api.shared.reasons import check_reason, normalize_reason
+from rag_shared import audit
+from rag_shared.dictionary_lock import lock_dictionary
+from rag_shared.errors import ApiError
+from rag_shared.sql import Sql, render
+
+# 못 보는 A급 문서(= knowledge_engine.acl.visible_predicate 의 ADMIN 갈래의 반대). 문서는 ID · 등급 · 허용 부서만 읽음
+GRADE_A_HIDDEN = "d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[])"
+ADMIN_CONCEPTS_SQL = """
+SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
+       coalesce(c.dept_owner, 'COMMON') AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
+       ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
+             WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND {grade_a}) ORDER BY r.n) AS related_doc_ids,
+       c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version
+FROM ontology_concept c
+WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND {grade_a}){filters}
+ORDER BY c.concept_id{lock}
+"""
+RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_ids}::text[]) AND NOT ({grade_a})"
+# 표기 충돌 후보: 승인 · 활성인 다른 개념 중 등급 · 열람 값(집합)이 같은 것
+SAME_ACL_SQL = """
+SELECT concept_id, canonical_term, synonyms FROM ontology_concept
+WHERE status = 'approved' AND is_active AND concept_id <> $1 AND security_level = $2
+  AND allowed_depts @> $3::text[] AND allowed_depts <@ $3::text[]
+ORDER BY concept_id
+"""
+# 추가할 개념의 사전 판: 승인 · 활성 개념에 가장 많이 쓰인 값, 같으면 사전 순 뒤(명세 4절)
+DICT_VERSION_SQL = """
+SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active
+GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
+"""
+WHOLE_DEPTS = {"C": ["ALL_EMP"], "D": ["PUBLIC"]}  # 서버가 채우는 열람 값(명세 3.2 3번)
+ACL_FIELDS = ("security_level", "allowed_depts")
+TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
+EDITABLE = ("canonical_term", "synonyms", "description", "term_type", "dept_owner", "related_doc_ids", "knowledge_pack",
+            *ACL_FIELDS)
+NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_depts": None}  # 추가의 "지금 값"
+
+
+@dataclass(frozen=True)
+class Edit:
+    """쓰기 요청 묶음."""
+    pool: object
+    ctx: AuthContext
+    trace_id: str
+    ip: str | None
+
+
+def grade_a_hidden(ctx: AuthContext) -> Sql:
+    return Sql(GRADE_A_HIDDEN, ([x for x in (ctx.dept_code, *ctx.extra_depts) if x],))
+
+
+async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
+    sql, args = render(ADMIN_CONCEPTS_SQL, grade_a=grade_a_hidden(ctx), filters=filters, lock=Sql(" FOR UPDATE OF c" if lock else ""))
+    return [dict(r) for r in await conn.fetch(sql, *args)]
+
+
+async def _concept(conn, ctx: AuthContext, concept_id: str, *, lock: bool = False) -> dict:
+    rows = await _concepts(conn, ctx, Sql(" AND c.concept_id = $?", (concept_id,)), lock=lock)
+    if not rows:
+        raise not_found()
+    return rows[0]
+
+
+async def list_concepts(pool, query: ConceptListQuery, ctx: AuthContext, trace_id: str) -> ConceptListResponse:
+    filters = Sql("")
+    if query.status is not None:
+        filters += Sql(" AND c.status = $?", (query.status,))
+    if query.knowledge_pack is not None:
+        filters += Sql(" AND c.knowledge_pack = $?", (query.knowledge_pack,))
+    if query.q is not None:
+        pattern = f"%{_escape_like(normalize_reason(query.q))}%"
+        filters += Sql(" AND (c.canonical_term ILIKE $? OR EXISTS (SELECT 1 FROM unnest(c.synonyms) s WHERE s ILIKE $?))",
+                       (pattern, pattern))
+    async with pool.acquire() as conn:
+        rows = await _concepts(conn, ctx, filters)
+    return ConceptListResponse(concepts=[Concept(**r) for r in rows], trace_id=trace_id)
+
+
+def _pii(field: str, text: str | None) -> tuple[str | None, list[str]]:
+    """관리자 사유와 같은 개인정보 두 단계(치명 400, 연락처 등은 가림 + 경고). 감사 `before` · `after` 에 남기 때문."""
+    try:
+        return check_reason(text)
+    except ApiError as e:
+        e.extra["field"] = field
+        raise
+
+
+def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
+    """등급과 열람 값의 짝(명세 3.2 3번). 열람 값을 보내지 않으면 C · D 는 서버가 채우고 B 는 지금 값(없으면 422)."""
+    if "allowed_depts" not in sent and level in WHOLE_DEPTS:
+        depts = WHOLE_DEPTS[level]
+    bad, deduped = _validate_grade_depts(level, depts)
+    if bad is not None:
+        raise invalid(bad, "보안 등급과 열람 부서 짝이 맞지 않습니다.")
+    return deduped
+
+
+async def _check_depts(conn, row: dict, sent: set[str]) -> None:
+    owner = [row["dept_owner"]] if "dept_owner" in sent else []
+    depts = row["allowed_depts"] if row["security_level"] == "B" and sent & set(ACL_FIELDS) else []
+    active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
+    if any(d not in active for d in owner):
+        raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
+    if any(d not in active for d in depts):
+        raise invalid("allowed_depts", "있는 부서 코드만 넣을 수 있습니다.")
+
+
+async def _related(conn, ctx: AuthContext, requested: list[str], kept: list[str]) -> list[str]:
+    """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, grade_a=grade_a_hidden(ctx))
+    visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
+    if any(doc_id not in visible for doc_id in requested):
+        raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")
+    return [*kept, *requested]
+
+
+async def _check_terms(conn, concept_id: str, row: dict) -> None:
+    mine = {term_key(t): t for t in (row["canonical_term"], *row["synonyms"])}
+    for other in await conn.fetch(SAME_ACL_SQL, concept_id, row["security_level"], row["allowed_depts"]):
+        term = next((mine[k] for k in map(term_key, (other["canonical_term"], *other["synonyms"])) if k in mine), None)
+        if term is not None:
+            raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=term, concept_id=other["concept_id"])
+
+
+async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
+    """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌)."""
+    names = set(sent)
+    row = {**current, "related_doc_ids": current["stored_related_doc_ids"], **sent}
+    if names & set(ACL_FIELDS):
+        row["allowed_depts"] = _acl(row["security_level"], row["allowed_depts"], names)
+    if names & {"canonical_term", "synonyms"}:
+        row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
+    await _check_depts(conn, row, names)
+    if "related_doc_ids" in names:
+        hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
+        row["related_doc_ids"] = await _related(conn, ctx, row["related_doc_ids"], hidden)
+    if names & TERM_FIELDS:
+        await _check_terms(conn, row["concept_id"], row)
+    return row
+
+
+def _audit_detail(concept_id: str, op: str, trace_id: str, before: dict | None, after: dict) -> dict:
+    return {"concept_id": concept_id, "op": op, "before": before, "after": after, "trace_id": trace_id}
+
+
+async def _record(conn, edit: Edit, detail: dict) -> UUID:
+    return await audit.record(conn, "dict_update", edit.ctx.user_id, None, detail, edit.ip)
+
+
+async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
+    sent = cleaned(body.model_dump(exclude_none=True))  # 보내지 않은 allowed_depts 만 빠짐(C · D 는 서버가 채움)
+    sent["description"], warnings = _pii("description", sent["description"])
+    async with edit.pool.acquire() as conn, conn.transaction():
+        await lock_dictionary(conn, shared=False)
+        if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
+            raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
+        row = await _resolve(conn, edit.ctx, NEW_CONCEPT, sent)
+        stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
+        stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
+        if version := await conn.fetchval(DICT_VERSION_SQL):  # 사전이 비었으면 DB 기본값
+            stored["dict_version"] = version
+        columns = ", ".join(stored)  # 이름은 코드가 정한 열 이름뿐
+        await conn.execute(f"INSERT INTO ontology_concept ({columns}) VALUES ({', '.join(f'${i}' for i in range(1, len(stored) + 1))})",
+                           *stored.values())
+        await _record(conn, edit, _audit_detail(stored["concept_id"], "create", edit.trace_id, None, stored))
+        concept = await _concept(conn, edit.ctx, stored["concept_id"])
+    return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
+
+
+def _row_update(concept_id: str, trace_id: str) -> RowUpdate:
+    return RowUpdate("ontology_concept", Sql("concept_id = $?", (concept_id,)), "용어 사전", trace_id)
+
+
+async def _locked_live(conn, edit: Edit, concept_id: str) -> dict:
+    await lock_dictionary(conn, shared=False)
+    current = await _concept(conn, edit.ctx, concept_id, lock=True)
+    if current["status"] == "revoked":
+        raise _conflict("CONCEPT_REVOKED", "회수한 개념입니다.")
+    return current
+
+
+async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest) -> ConceptResponse:
+    sent = cleaned(body.model_dump(exclude_unset=True))
+    warnings = []
+    if "description" in sent:
+        sent["description"], warnings = _pii("description", sent["description"])
+    async with edit.pool.acquire() as conn, conn.transaction():
+        current = await _locked_live(conn, edit, concept_id)
+        if current["source_doc_id"] is not None and (acl_sent := [f for f in ACL_FIELDS if f in sent]):
+            raise invalid(acl_sent[0], "출처 문서가 있는 개념의 열람 값은 출처 문서를 따릅니다.")
+        stored = {**current, "related_doc_ids": current["stored_related_doc_ids"]}
+        row = await _resolve(conn, edit.ctx, current, sent)
+        changes = await update_changed(conn, _row_update(concept_id, edit.trace_id), stored, {n: row[n] for n in EDITABLE})
+        if changes:
+            await _record(conn, edit, _audit_detail(concept_id, "update", edit.trace_id,
+                                                    {name: stored[name] for name in changes}, changes))
+        concept = await _concept(conn, edit.ctx, concept_id)
+    return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
+
+
+async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest) -> ConceptResponse:
+    reason, warnings = _pii("reason", body.reason)
+    async with edit.pool.acquire() as conn, conn.transaction():
+        current = await _locked_live(conn, edit, concept_id)
+        # is_active 는 DB 트리거 몫(계획 C-a): 쓰는 곳 셋 모두 status = 'approved' 를 보므로 회수 즉시 빠짐
+        await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
+        detail = _audit_detail(concept_id, "revoke", edit.trace_id, {"status": current["status"]}, {"status": "revoked"})
+        await _record(conn, edit, detail | {"reason": reason})
+        concept = await _concept(conn, edit.ctx, concept_id)
+    return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
