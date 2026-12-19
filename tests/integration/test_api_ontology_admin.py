@@ -184,7 +184,7 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 _err(await client.post(f"{CONCEPTS}/CON-T-001/revoke"), 409, "CONFLICT", "CONCEPT_REVOKED")
                 _err(await client.patch(f"{CONCEPTS}/CON-T-001", json={"allowed_depts": ["ALL_EMP"]}), 409, "CONFLICT",
                      "CONCEPT_REVOKED")
-                _err(await client.post(f"{CONCEPTS}/CON-NOPE/revoke"), 404, "NOT_FOUND")
+                assert _err(await client.post(f"{CONCEPTS}/CON-NOPE/revoke"), 404, "NOT_FOUND")["message"] == "개념을 찾을 수 없습니다."
                 assert len(await _audits(owner, "CON-T-001")) == 2
 
     asyncio.run(run())

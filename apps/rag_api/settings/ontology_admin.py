@@ -23,7 +23,6 @@ from rag_api.contracts.ontology import (
     term_key,
 )
 from rag_api.documents.admin.common import _conflict, _escape_like, _validate_grade_depts
-from rag_api.documents.service import not_found
 from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
@@ -86,7 +85,7 @@ async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False)
 async def _concept(conn, ctx: AuthContext, concept_id: str, *, lock: bool = False) -> dict:
     rows = await _concepts(conn, ctx, Sql(" AND c.concept_id = $?", (concept_id,)), lock=lock)
     if not rows:
-        raise not_found()
+        raise ApiError(404, "NOT_FOUND", "개념을 찾을 수 없습니다.")
     return rows[0]
 
 
