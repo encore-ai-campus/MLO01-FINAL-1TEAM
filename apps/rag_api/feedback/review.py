@@ -1,5 +1,7 @@
-"""신고 검수 큐와 그 페이지에 표시할 인용 메타데이터를 읽음."""
+"""신고 검수 큐와 그 페이지에 표시할 인용 메타데이터를 읽음. 인용 판정(`judge`)은 상세 · 처리 · 후보 내보내기도 같이 씀."""
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import (
@@ -31,8 +33,10 @@ ORDER BY {ordering}
 LIMIT {fetch_size}
 """
 
+# 행이 나오지 않는 인용(모양 · 판 불일치, 활성 팩 · 현행 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`)
 CITATIONS_SQL = """
 SELECT f.feedback_id, f.created_at, ids.chunk_id, d.doc_id, d.title, d.dept_owner, d.security_level,
+       lv.version_id AS cited_version_id, lv.doc_version,
        lv.version_id = v.version_id AS is_current, ({visible}) AS document_allowed,
        CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head_chars}) END AS head
 FROM answer_feedback f
@@ -45,17 +49,48 @@ WHERE {current} AND d.knowledge_pack = ANY({packs}::text[])
 """
 
 
-def _page_query(filters: ReviewListQuery, ctx: AuthContext, now: datetime):
-    quarter = now.year * 4 + (now.month - 1) // 3
-    where = Sql("f.created_at >= $? AND f.created_at < $? AND f.review_status = ANY($?::text[])",
-                (quarter_start(quarter - 3), quarter_start(quarter + 1), filters.status.split(",")))
+@dataclass(frozen=True)
+class Judgment:
+    """인용 하나의 판정(9경로 계획 B.1). `levels` = (현행 문서 등급, 인용 판 등급), 머리말 손상 · 계보 미확인은 빈 값.
+    `reason` 은 `denied` 의 `acl_denied` 사유(`grade_a_denied` · `dept_forbidden` · `header_unreadable`)."""
+    state: Literal["visible", "denied", "unverified"]
+    levels: tuple[str, ...] = ()
+    reason: str | None = None
+
+    @property
+    def hides_answer(self) -> bool:
+        """저장 답변을 가리는 인용: 못 보는 A급 · 머리말 손상 · 계보 미확인(22차 1-2, 계획 B.2 `answer`)."""
+        return self.state == "unverified" or self.reason in ("grade_a_denied", "header_unreadable")
+
+    @property
+    def shows_dept(self) -> bool:
+        """못 보는 B급(A급 없음)만 소관 부서를 보임(19차 2절 2)."""
+        return self.reason == "dept_forbidden" and "B" in self.levels
+
+
+UNVERIFIED = Judgment("unverified")
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def review_scope(ctx: AuthContext, at: datetime) -> Sql:
+    """검수 범위: UTC 기준 현재 분기와 이전 3개 분기, 부서 관리자는 소관 문서를 인용한 신고만."""
+    quarter = at.year * 4 + (at.month - 1) // 3
+    where = Sql("f.created_at >= $? AND f.created_at < $?", (quarter_start(quarter - 3), quarter_start(quarter + 1)))
+    if ctx.role == "DEPT_MANAGER":
+        where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
+    return where
+
+
+def _page_query(filters: ReviewListQuery, ctx: AuthContext, at: datetime):
+    where = review_scope(ctx, at) + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
     if filters.golden:
         where += Sql(" AND f.is_golden_candidate")
-    if ctx.role == "DEPT_MANAGER":
-        where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
     if filters.sort == "newest":
         compare, ordering = "<", "f.created_at DESC, f.feedback_id DESC"
     else:
@@ -65,56 +100,85 @@ def _page_query(filters: ReviewListQuery, ctx: AuthContext, now: datetime):
     return render(PAGE_SQL, where=where, ordering=Sql(ordering), fetch_size=filters.limit + 1)
 
 
-def _citation(row, depts, own) -> ReviewCitation:
-    hidden = ReviewCitation(chunk_id=row["chunk_id"])
+def _archived_grade(head: str, depts, own, document_level: str) -> tuple[str, bool] | None:
+    """지난 판 머리말의 (등급, 열람 가능). 머리말이 없거나 읽을 수 없거나 `allowed_depts` 가 글 목록이 아니면 None."""
+    try:
+        meta, _ = split_header(head)
+        allowed_depts = meta.get("allowed_depts")
+        if not isinstance(allowed_depts, list) or not allowed_depts or not all(isinstance(dept, str) for dept in allowed_depts):
+            return None
+        return version_level(meta, document_level), header_allows(head, depts, own, document_level, meta)
+    except (ValueError, RecursionError):
+        return None
+
+
+def judge(row, depts, own) -> Judgment:
+    """`CITATIONS_SQL` 한 행(계보 확인된 인용)을 요청자 기준으로 판정."""
     document_level = target_level = row["security_level"]
     target_allowed = True
     if not row["is_current"]:
-        head = row["head"]
-        try:
-            meta, _ = split_header(head)
-            allowed_depts = meta.get("allowed_depts")
-            if not isinstance(allowed_depts, list) or not allowed_depts or not all(isinstance(dept, str) for dept in allowed_depts):
-                return hidden
-            target_level = version_level(meta, document_level)
-            target_allowed = header_allows(head, depts, own, document_level)
-        except (ValueError, RecursionError):
-            return hidden
+        grade = _archived_grade(row["head"], depts, own, document_level)
+        if grade is None:
+            return Judgment("denied", reason="header_unreadable")
+        target_level, target_allowed = grade
+    levels = (document_level, target_level)
     if row["document_allowed"] and target_allowed:
-        return ReviewCitation(chunk_id=row["chunk_id"], doc_id=row["doc_id"], title=row["title"], dept_owner=row["dept_owner"])
-    if "A" not in (document_level, target_level) and "B" in (document_level, target_level):
-        hidden.dept_owner = row["dept_owner"]
-    return hidden
+        return Judgment("visible", levels)
+    return Judgment("denied", levels, "grade_a_denied" if "A" in levels else "dept_forbidden")
 
 
-async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str) -> ReviewListResponse:
-    now = datetime.now(UTC)
-    sql, args = _page_query(filters, ctx, now)
-    cited = {}
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        rows = await conn.fetch(sql, *args)
-        page = rows[:filters.limit]
-        if any(row["cited_chunk_ids"] for row in page):
-            packs = active_packs(ctx, False)
-            sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs),
-                               current=current_predicate(now.astimezone(KST).date()), head_chars=HEAD_CHARS,
-                               feedback_ids=[row["feedback_id"] for row in page],
-                               created_ats=[row["created_at"] for row in page])
-            depts = visible_set(ctx)
-            own = [dept for dept in (ctx.dept_code, *ctx.extra_depts) if dept]
-            cited = {(row["created_at"], row["feedback_id"], row["chunk_id"]): _citation(row, depts, own)
-                     for row in await conn.fetch(sql, *args)}
+def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
+    if judgment.state == "visible":
+        return ReviewCitation(chunk_id=chunk_id, doc_id=row["doc_id"], title=row["title"], dept_owner=row["dept_owner"])
+    return ReviewCitation(chunk_id=chunk_id, dept_owner=row["dept_owner"] if judgment.shows_dept else None)
 
-    feedback = [ReviewListItem(
+
+async def judge_citations(conn, ctx: AuthContext, rows, at: datetime) -> dict:
+    """신고 행들의 인용을 판정: (created_at, feedback_id, chunk_id) → (인용 행, Judgment). 계보를 확인 못 한 인용은 빠짐."""
+    if not any(row["cited_chunk_ids"] for row in rows):
+        return {}
+    packs = active_packs(ctx, False)
+    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs),
+                       current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
+                       feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
+    depts = visible_set(ctx)
+    own = [dept for dept in (ctx.dept_code, *ctx.extra_depts) if dept]
+    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, depts, own))
+            for row in await conn.fetch(sql, *args)}
+
+
+def cited_of(row, judged: dict) -> list[tuple[str, object, Judgment]]:
+    """신고 한 건의 인용을 저장 순서대로 (chunk_id, 인용 행 또는 None, Judgment)."""
+    return [(chunk_id, *judged.get((row["created_at"], row["feedback_id"], chunk_id), (None, UNVERIFIED)))
+            for chunk_id in row["cited_chunk_ids"] if chunk_id is not None]
+
+
+def _kst(value: datetime | None) -> datetime | None:
+    return value.astimezone(KST) if value else None
+
+
+def item_fields(row, cited: list) -> dict:
+    """목록 한 건(`ReviewListItem`)의 필드. 상세 · 처리 응답도 같은 필드에서 시작."""
+    return dict(
         feedback_id=row["feedback_id"], created_at=row["created_at"].astimezone(KST),
         feedback_type=row["feedback_type"], review_status=row["review_status"],
         reporter=ReviewReporter(user_id=row["reporter_id"], name=row["reporter_name"], dept_code=row["dept_code"]),
         question=row["query_text"], comment=row["comment"],
-        cited=[cited.get((row["created_at"], row["feedback_id"], chunk_id)) or ReviewCitation(chunk_id=chunk_id)
-               for chunk_id in row["cited_chunk_ids"] if chunk_id is not None],
-        resolved_by=row["resolved_by"], resolved_at=row["resolved_at"].astimezone(KST) if row["resolved_at"] else None,
+        cited=[citation(chunk_id, cited_row, judgment) for chunk_id, cited_row, judgment in cited],
+        resolved_by=row["resolved_by"], resolved_at=_kst(row["resolved_at"]),
         resolution_note=row["resolution_note"], is_golden_candidate=row["is_golden_candidate"],
-        golden_candidate_at=row["golden_candidate_at"].astimezone(KST) if row["golden_candidate_at"] else None,
-    ) for row in page]
+        golden_candidate_at=_kst(row["golden_candidate_at"]),
+    )
+
+
+async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str) -> ReviewListResponse:
+    at = now()
+    sql, args = _page_query(filters, ctx, at)
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        rows = await conn.fetch(sql, *args)
+        page = rows[:filters.limit]
+        judged = await judge_citations(conn, ctx, page, at)
+
+    feedback = [ReviewListItem(**item_fields(row, cited_of(row, judged))) for row in page]
     next_cursor = review_cursor(filters.sort, page[-1]["created_at"], page[-1]["feedback_id"]) if len(rows) > len(page) else None
     return ReviewListResponse(feedback=feedback, next_cursor=next_cursor, trace_id=trace_id)
