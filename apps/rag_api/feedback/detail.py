@@ -1,0 +1,109 @@
+"""신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
+
+없는 신고 · 최근 4분기 밖 · 부서 관리자의 소관 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
+응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
+"""
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
+from rag_api.documents.service import audit_later, denial_detail, locate
+from rag_api.feedback import review
+from rag_shared.errors import ApiError
+from rag_shared.sql import Sql, render
+from rag_shared.version_header import split_header
+
+# 같은 UUID 가 다른 분기에 또 있으면 최근 것(전역 유일은 발급 쪽이 보장, 22차 2-2)
+DETAIL_SQL = """
+SELECT f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
+       f.answer_snapshot, f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note,
+       f.is_golden_candidate, f.golden_candidate_at, u.user_id AS reporter_id, u.name AS reporter_name
+FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
+WHERE {where} AND f.feedback_id = {feedback_id}
+ORDER BY f.created_at DESC
+LIMIT 1{lock}
+"""
+
+# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL
+BODIES_SQL = """
+SELECT cited.chunk_id, lv.raw_markdown,
+       coalesce(c.section_path, ch.section_path) AS section_path, coalesce(c.content, ch.content) AS content
+FROM unnest({chunk_ids}::text[], {version_ids}::uuid[]) AS cited(chunk_id, version_id)
+JOIN document_version lv ON lv.version_id = cited.version_id
+LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = cited.chunk_id
+LEFT JOIN chunk_history ch ON ch.version_id = lv.version_id AND ch.chunk_id = cited.chunk_id
+"""
+
+
+@dataclass(frozen=True)
+class Caller:
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP."""
+    ctx: AuthContext
+    departments: Mapping[str, str]
+    trace_id: str
+    ip: str | None
+
+
+@dataclass
+class Loaded:
+    row: dict
+    cited: list  # (chunk_id, 인용 행 또는 None, Judgment), 저장 순서
+    bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
+
+
+async def load(conn, feedback_id: UUID, ctx: AuthContext, at: datetime, *, lock: bool = False) -> Loaded:
+    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at), feedback_id=feedback_id,
+                       lock=Sql(" FOR UPDATE OF f" if lock else ""))
+    row = await conn.fetchrow(sql, *args)
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "신고를 찾을 수 없습니다.")
+    cited = review.cited_of(row, await review.judge_citations(conn, ctx, [row], at))
+    visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
+    bodies = {}
+    if visible:
+        sql, args = render(BODIES_SQL, chunk_ids=[chunk_id for chunk_id, _ in visible],
+                           version_ids=[version_id for _, version_id in visible])
+        bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
+    return Loaded(dict(row), cited, bodies)
+
+
+def _evidence(cite: tuple, body, departments: Mapping[str, str]):
+    chunk_id, row, judgment = cite
+    if judgment.state == "visible":
+        found = body is not None and body["content"] is not None
+        return VisibleEvidence(chunk_id=chunk_id, doc_id=row["doc_id"], doc_version=row["doc_version"],
+                               is_current=row["is_current"], section_path=body["section_path"] if found else None,
+                               text=locate(split_header(body["raw_markdown"])[1], body["content"]) if found else None)
+    if judgment.shows_dept:
+        owner = row["dept_owner"]
+        return DeptHiddenEvidence(chunk_id=chunk_id, dept_owner=owner, dept_name=departments.get(owner, owner))
+    return HiddenEvidence(chunk_id=chunk_id)
+
+
+def detail_fields(loaded: Loaded, departments: Mapping[str, str]) -> dict:
+    fields = review.item_fields(loaded.row, loaded.cited)
+    fields["answer"] = None if any(judgment.hides_answer for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited]
+    return fields
+
+
+def audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
+    """못 보는 인용의 문서마다 `acl_denied` 한 줄(그 문서의 첫 인용 기준, 지난 판이면 그 판)."""
+    first = {}
+    for _, row, judgment in loaded.cited:
+        if judgment.state == "denied":
+            first.setdefault(row["doc_id"], (judgment.reason, None if row["is_current"] else row["doc_version"]))
+    for doc_id, (reason, doc_version) in first.items():
+        detail = denial_detail(caller.ctx, doc_id, "feedback", reason, caller.trace_id, doc_version)
+        audit_later(pool, caller.trace_id, caller.ctx.user_id, detail, caller.ip)
+
+
+async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetailResponse:
+    at = review.now()
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        loaded = await load(conn, feedback_id, caller.ctx, at)
+    audit_denials(pool, loaded, caller)
+    return FeedbackDetailResponse(**detail_fields(loaded, caller.departments), trace_id=caller.trace_id)
