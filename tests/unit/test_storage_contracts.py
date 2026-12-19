@@ -654,7 +654,7 @@ def test_s3_original_has_version_uses_pinned_head_object_and_maps_404_and_errors
         assert store.has_version("IT-FIN-010", "ver-1") is True
         stub.add_client_error(
             "head_object",
-            service_error_code="NotFound",
+            service_error_code="404",
             http_status_code=404,
             expected_params={"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-missing"},
         )

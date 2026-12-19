@@ -50,7 +50,7 @@ def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError
             and status not in (408, 429)
             and code not in ("RequestTimeout", "RequestTimeoutException")
         )
-        if code in ("NoSuchKey", "NoSuchVersion", "404") or status == 404:
+        if code in ("NoSuchKey", "NoSuchVersion", "404"):
             return StorageNotFoundError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
         if code in ("AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 403:
             return StorageAccessError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
