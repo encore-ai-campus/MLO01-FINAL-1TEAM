@@ -230,7 +230,9 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                 )
                 v_badhd = await _insert_ver(
                     owner, "APR-BADHD-001", "v1.0", "pending_review",
-                    head="---\ndoc_id: APR-BADHD-001\ntitle: 깨진머리말\ndoc_type: invalid_type\n---\n",
+                    # 열람 값은 문서와 같게 둬 접수 범위 판정(409)을 지나 워커 머리말 검사까지 감
+                    head="---\ndoc_id: APR-BADHD-001\ntitle: 깨진머리말\ndoc_type: invalid_type\n"
+                         "allowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n",
                     body="# 본문\n머리말 오류\n", start=today, chunk_table="chunk_history",
                 )
 
@@ -889,11 +891,17 @@ def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
                             "SELECT detail_json->>'reason' FROM auth_audit_log"
                             " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = $1", did) == reason, did
 
-                    # 5. ADMIN 은 통과(202). 작업이 걸린 채 열람 값을 바꾸고 같은 승인을 다시 보내면 409, 작업 · 감사 1건씩
+                    # 5. ADMIN 도 문서(C 전 직원)가 대기 판(A HR)보다 넓으면 409 APPROVAL_ACL_CONFLICT, 작업 · 감사 0건.
+                    #    열람 값을 대기 판에 맞추면 202. 작업이 걸린 채 소관 부서만 바꾸고 같은 승인을 다시 보내면 409, 작업 · 감사 1건씩
+                    wide = await approve("APV-GEN-001", "admin")
+                    assert (wide.status_code, wide.json()["error"]["detail"]) == (409, {"reason": "APPROVAL_ACL_CONFLICT"})
+                    assert (await jobs("APV-GEN-001"), await audits("doc_approve", "APV-GEN-001")) == (0, 0)
+                    r_fit = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"),
+                                               json={"security_level": "A", "allowed_depts": ["HR"]})
+                    assert r_fit.status_code == 200
                     ap1 = await approve("APV-GEN-001", "admin")
                     assert ap1.status_code == 202
-                    r_acl = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"),
-                                               json={"security_level": "B", "allowed_depts": ["FIN"]})
+                    r_acl = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"), json={"dept_owner": "HR"})
                     assert r_acl.status_code == 200
                     assert in_progress(await approve("APV-GEN-001", "admin"), ap1.json()["job_id"])
                     assert (await jobs("APV-GEN-001"), await audits("doc_approve", "APV-GEN-001")) == (1, 1)

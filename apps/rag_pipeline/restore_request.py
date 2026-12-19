@@ -61,9 +61,9 @@ class RestoreRequest:
         current = next((row for row in versions if row["version_id"] == doc["current_version_id"]), None)
         if doc["current_version_id"] is not None and current is None:
             return False
-        if (doc["current_version_id"], doc["security_level"], doc["allowed_depts"], doc["is_discoverable"],
+        if (doc["current_version_id"], doc["security_level"], sorted(doc["allowed_depts"]), doc["is_discoverable"],
                 current["effective_to"] if current else None) != (
-                self.current_id, self.security_level, self.allowed_depts, self.is_discoverable, self.current_end):
+                self.current_id, self.security_level, sorted(self.allowed_depts), self.is_discoverable, self.current_end):
             return False
         if self.dept_owner is not None and doc["dept_owner"] != self.dept_owner:
             return False
