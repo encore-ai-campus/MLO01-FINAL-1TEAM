@@ -63,7 +63,7 @@ async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) 
             own = await record(conn, "audit_log_view", viewer.user_id, None, detail, viewer.ip)
             yield conn, LogQuery(start, end, query.filters(), own, 0)
     except asyncpg.PostgresError as exc:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "감사 조회 기록을 남기지 못해 결과를 내지 않았습니다. 잠시 뒤 다시 시도해 주세요.") from exc
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "감사 조회를 처리하지 못해 결과를 내지 않았습니다. 잠시 뒤 다시 시도해 주세요.") from exc
 
 
 def _item(row) -> AuditLogItem:
