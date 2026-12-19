@@ -197,7 +197,7 @@ ORDER BY inputs.n
 
 
 def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> Sql:
-    where = acl_predicate(ctx, active_packs(ctx, False), today) + Sql(" AND d.security_level <> 'A'")
+    where = acl_predicate(ctx, active_packs(ctx, False), today, exclude_grade_a=True)
     if req.doc_id is not None:
         where += Sql(" AND d.doc_id = $?", (req.doc_id,))
     if req.as_of_date is not None:

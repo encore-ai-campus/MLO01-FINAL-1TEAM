@@ -81,6 +81,11 @@ INCREMENTS = {
     "20261209_02_pipeline_job_result_select_grant": (
         "SELECT has_table_privilege('rag_app', 'public.pipeline_job_result', 'SELECT')"
     ),
+    "20261209_03_settings": (
+        "SELECT to_regclass('public.system_setting') IS NOT NULL"
+        " AND to_regclass('public.pack_eval_run') IS NOT NULL"
+        " AND has_column_privilege('rag_app', 'public.department', 'ojt_questions_json', 'UPDATE')"
+    ),
 }
 
 

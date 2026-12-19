@@ -1,16 +1,15 @@
 """Resolve a browser session through APP01 over verified TLS."""
-from datetime import UTC, datetime
 import re
-import ssl
-from urllib.parse import urlsplit
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import Request
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, unauthenticated
+from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
+from rag_shared.internal_http import https_origin, internal_https_client
 
 
 class AppAccount(BaseModel):
@@ -20,25 +19,8 @@ class AppAccount(BaseModel):
     extra_depts: list[str]
 
 
-def https_origin(value: str, setting: str) -> str:
-    try:
-        url = urlsplit(value)
-        url.port
-        valid = (url.scheme == "https" and url.hostname and url.username is None
-                 and url.path in ("", "/") and not url.query and not url.fragment
-                 and value.rstrip("/") == f"https://{url.netloc}"
-                 and not any(char.isspace() or char == "\\" for char in value))
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ValueError(f"{setting} must be an HTTPS origin")
-    return f"https://{url.netloc}"
-
-
 def app_session_client(app_origin: str, ca_file: str) -> httpx.AsyncClient:
-    origin = https_origin(app_origin, "PIPE_AUTH_APP_ORIGIN")
-    return httpx.AsyncClient(base_url=origin, verify=ssl.create_default_context(cafile=ca_file),
-                             timeout=3.0, follow_redirects=False, trust_env=False)
+    return internal_https_client(app_origin, ca_file, setting="PIPE_AUTH_APP_ORIGIN", timeout=3.0)
 
 
 def unavailable() -> ApiError:
@@ -67,7 +49,7 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
         account = AppAccount.model_validate_json(response.content)
         return AuthContext(principal_type="user", user_id=account.user_id, status="ACTIVE",
                            role=account.role.upper(), dept_code=account.dept_code,
-                           extra_depts=account.extra_depts, active_pack=request.app.state.active_pack,
+                           extra_depts=account.extra_depts, active_pack=pinned_active_pack(request),
                            snapshot_at=datetime.now(UTC))
     except ValidationError:
         raise unavailable() from None
