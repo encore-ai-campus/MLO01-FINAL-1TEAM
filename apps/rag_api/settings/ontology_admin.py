@@ -168,12 +168,9 @@ async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
     return row
 
 
-def _audit_detail(concept_id: str, op: str, trace_id: str, before: dict | None, after: dict) -> dict:
-    return {"concept_id": concept_id, "op": op, "before": before, "after": after, "trace_id": trace_id}
-
-
 async def _record(conn, edit: Edit, detail: dict) -> UUID:
-    return await audit.record(conn, "dict_update", edit.ctx.user_id, None, detail, edit.ip)
+    """`dict_update` 한 줄: concept_id · op · before · after(바뀐 필드만, 추가는 before null) · 회수 reason + trace_id(명세 4절)."""
+    return await audit.record(conn, "dict_update", edit.ctx.user_id, None, detail | {"trace_id": edit.trace_id}, edit.ip)
 
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
@@ -191,7 +188,7 @@ async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptRespo
         columns = ", ".join(stored)  # 이름은 코드가 정한 열 이름뿐
         await conn.execute(f"INSERT INTO ontology_concept ({columns}) VALUES ({', '.join(f'${i}' for i in range(1, len(stored) + 1))})",
                            *stored.values())
-        await _record(conn, edit, _audit_detail(stored["concept_id"], "create", edit.trace_id, None, stored))
+        await _record(conn, edit, {"concept_id": stored["concept_id"], "op": "create", "before": None, "after": stored})
         concept = await _concept(conn, edit.ctx, stored["concept_id"])
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
 
@@ -221,8 +218,8 @@ async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest
         row = await _resolve(conn, edit.ctx, current, sent)
         changes = await update_changed(conn, _row_update(concept_id, edit.trace_id), stored, {n: row[n] for n in EDITABLE})
         if changes:
-            await _record(conn, edit, _audit_detail(concept_id, "update", edit.trace_id,
-                                                    {name: stored[name] for name in changes}, changes))
+            before = {name: stored[name] for name in changes}
+            await _record(conn, edit, {"concept_id": concept_id, "op": "update", "before": before, "after": changes})
         concept = await _concept(conn, edit.ctx, concept_id)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
 
@@ -233,7 +230,7 @@ async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest
         current = await _locked_live(conn, edit, concept_id)
         # is_active 는 DB 트리거 몫(계획 C-a): 쓰는 곳 셋 모두 status = 'approved' 를 보므로 회수 즉시 빠짐
         await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
-        detail = _audit_detail(concept_id, "revoke", edit.trace_id, {"status": current["status"]}, {"status": "revoked"})
-        await _record(conn, edit, detail | {"reason": reason})
+        await _record(conn, edit, {"concept_id": concept_id, "op": "revoke", "before": {"status": current["status"]},
+                                   "after": {"status": "revoked"}, "reason": reason})
         concept = await _concept(conn, edit.ctx, concept_id)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)

@@ -36,7 +36,7 @@ def invalid(field: str, message: str) -> ApiError:
 
 def clean_text(field: str, value: str, max_chars: int) -> str:
     text = unicodedata.normalize("NFC", value.strip())
-    if not text or len(text) > max_chars or any(unicodedata.category(ch) == "Cc" for ch in text):
+    if not 0 < len(text) <= max_chars or any(unicodedata.category(ch) == "Cc" for ch in text):
         raise invalid(field, f"앞뒤 공백을 뺀 1~{max_chars}자, 제어 문자 없이 보내세요.")
     return text
 
