@@ -62,7 +62,7 @@ class AuditExportQuery(BaseModel):
 
     def window(self) -> tuple[datetime, datetime]:
         """KST 양끝 포함 → UTC `[시작, 끝)`. 순서 · 기간 상한은 `to` 의 422. DB 전에 부르는 검사라 `reason` 짝도 여기서."""
-        if self.reason and self.action and "acl_denied" not in self.action.split(","):
+        if self.reason and "acl_denied" not in (self.action or "acl_denied").split(","):
             raise _invalid("reason", "action 에 acl_denied 가 있어야 합니다.")
         if self.to < self.from_:
             raise _invalid("to", "from 보다 앞설 수 없습니다.")
