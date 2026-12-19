@@ -152,7 +152,7 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                 await refused(422, "from", path=EXPORT, **{"from": "2026-10-01"})
                 await refused(422, "to", **{"from": "2025-12-19", "to": "2026-12-20"})  # 367일
                 await refused(422, "from", **{"from": "2025-12-20", "to": "2026-12-20"})  # 366일은 기간 검사를 지나 분기 밖
-                await refused(422, "to", **{"to": "2027-01-01"})  # 정책 범위(지금 분기) 끝을 넘음
+                await refused(422, "to", **{"to": "2026-12-21"})  # 미래 날짜(KST 오늘 뒤)
                 for params, field in (({"action": "doc_view,unknown"}, "action"), ({"reason": "other"}, "reason"),
                                       ({"actor_user_id": "x"}, "actor_user_id"), ({"to": "2026-12-1"}, "to"),
                                       ({"cursor": "2026-12-11T00:00:00.000000Z|" + log_id(1)}, "cursor"), ({"limit": 501}, "limit")):

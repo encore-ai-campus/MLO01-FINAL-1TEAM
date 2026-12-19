@@ -19,7 +19,7 @@ from rag_api.contracts.audit_logs import (
 from rag_api.contracts.common import ApiError
 from rag_api.shared.csv_export import CsvResponse, RowLimitExceeded, write_csv
 from rag_shared.audit import LogQuery, fetch_logs, iter_logs, partition_ranges, record
-from rag_shared.current_version import KST, quarter_start
+from rag_shared.current_version import KST, kst_date_range, quarter_start
 
 
 @dataclass(frozen=True)
@@ -30,9 +30,11 @@ class Viewer:
 
 
 def outside_field(ranges: list[tuple[datetime, datetime]], start: datetime, end: datetime, now: datetime) -> str | None:
-    """`[start, end)` 가 정책 범위(지금 UTC 분기와 앞 3분기)이면서 붙은 정규 파티션에 모두 덮이는지.
-    아니면 422 의 `error.field`(시작이 밖이면 `from`, 그 밖은 `to`). DEFAULT 파티션으로 보관 분기를 추정하지 않음."""
+    """`[start, end)` 가 정책 범위(지금 UTC 분기 포함 앞 3분기 시작 ~ 한국 날짜 오늘의 끝)이면서 붙은 정규 파티션에
+    모두 덮이는지. 아니면 422 의 `error.field`(시작이 밖이면 `from`, 그 밖은 `to`). DEFAULT 파티션으로 보관 분기를 추정하지 않음."""
+    now = now.astimezone(UTC)
     index = now.year * 4 + (now.month - 1) // 3
+    today = now.astimezone(KST).date()
     reach = start
     for lo, hi in sorted(ranges):
         if lo > reach:
@@ -40,7 +42,7 @@ def outside_field(ranges: list[tuple[datetime, datetime]], start: datetime, end:
         reach = max(reach, hi)
     if start < quarter_start(index - 3) or reach == start:
         return "from"
-    if end > quarter_start(index + 1) or reach < end:
+    if end > kst_date_range(today, today)[1] or reach < end:
         return "to"
     return None
 

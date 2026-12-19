@@ -32,8 +32,8 @@ def row(n, *, actor=ADMIN, name="관리자", action="doc_view"):
 
 
 class FakeConn:
-    def __init__(self, rows=(), fail=None, commit_error=None):
-        self.rows, self.fail, self.commit_error = list(rows), fail, commit_error
+    def __init__(self, rows=(), fail=None, commit_error=None, ranges=(Q4, Q1)):
+        self.rows, self.fail, self.commit_error, self.ranges = list(rows), fail, commit_error, ranges
         self.audits, self.queries, self.outcome = [], [], None
 
     @asynccontextmanager
@@ -50,7 +50,7 @@ class FakeConn:
 
     async def fetch(self, sql, *args):
         if "pg_inherits" in sql:
-            return [{"lo": lo, "hi": hi} for lo, hi in (Q4, Q1)]
+            return [{"lo": lo, "hi": hi} for lo, hi in self.ranges]
         self.queries.append((sql, args))
         return self.rows
 
@@ -80,12 +80,15 @@ class FakePool:
 
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
+    state = {"now": NOW}
+
     class Fixed(datetime):
         @classmethod
         def now(cls, tz=None):
-            return NOW.astimezone(tz)
+            return state["now"].astimezone(tz)
 
     monkeypatch.setattr(view, "datetime", Fixed)
+    return state
 
 
 def app_with(conn, role="ADMIN"):
@@ -138,17 +141,32 @@ def test_outside_field_uses_attached_utc_quarters_only():
     def field(start, end, ranges=(Q4, Q1), now=NOW):
         return view.outside_field(list(ranges), start, end, now)
 
+    end_of_today = datetime(2026, 12, 20, 15, tzinfo=UTC)  # NOW 의 KST 내일 00:00
     kst_oct_first = datetime(2026, 9, 30, 15, tzinfo=UTC)
-    assert field(kst_oct_first, Q4[1]) == "from"  # 앞 9시간이 PG 밖
-    assert field(Q4[0], datetime(2026, 12, 21, tzinfo=UTC)) is None
-    assert field(Q4[0], datetime(2027, 1, 2, tzinfo=UTC)) == "to"  # 정책 범위 끝(지금 분기)을 넘음
+    assert field(kst_oct_first, end_of_today) == "from"  # 앞 9시간이 PG 밖
+    assert field(Q4[0], end_of_today) is None
+    assert field(Q4[0], datetime(2026, 12, 21, 15, tzinfo=UTC)) == "to"  # 미래 날짜(KST 내일)
     jan = datetime(2027, 2, 1, tzinfo=UTC)
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), now=jan) is None  # 분기 걸침
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "to"
     assert field(datetime(2027, 1, 5, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "from"
     year_ago = quarter_start(2026 * 4)  # 정책 범위 시작(지금 분기와 앞 3분기)
-    assert field(year_ago, Q4[1], ranges=((year_ago, Q4[0]), Q4)) is None
-    assert field(year_ago, Q4[1], ranges=((year_ago, datetime(2026, 4, 1, tzinfo=UTC)), Q4)) == "to"  # 가운데 빈 분기
+    assert field(year_ago, end_of_today, ranges=((year_ago, Q4[0]), Q4)) is None
+    assert field(year_ago, end_of_today, ranges=((year_ago, datetime(2026, 4, 1, tzinfo=UTC)), Q4)) == "to"  # 가운데 빈 분기
+
+
+@pytest.mark.parametrize("to, ranges, status", [
+    ("2027-01-01", (Q4, Q1), 200),  # KST 오늘: 다음 분기 파티션이 붙어 있으면 받음
+    ("2027-01-02", (Q4, Q1), 422),  # KST 내일
+    ("2027-01-01", (Q4,), 422),  # 다음 분기 파티션이 없음
+])
+def test_new_kst_quarter_morning_accepts_today_only_when_partition_attached(clock, to, ranges, status):
+    clock["now"] = datetime(2026, 12, 31, 20, tzinfo=UTC)  # KST 2027-01-01 05:00, UTC 는 아직 Q4
+    conn = FakeConn(ranges=ranges)
+    res = request(app_with(conn), "GET", LIST, params={"from": "2026-12-31", "to": to})
+    assert res.status_code == status, res.text
+    if status == 422:
+        assert res.json()["error"]["field"] == "to" and conn.audits == []
 
 
 def test_logs_sql_binds_every_value():
