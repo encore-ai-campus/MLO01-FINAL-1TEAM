@@ -45,6 +45,11 @@ def outside_field(ranges: list[tuple[datetime, datetime]], start: datetime, end:
     return None
 
 
+async def _check_period(conn, start: datetime, end: datetime) -> None:
+    if field := outside_field(await partition_ranges(conn), start, end, datetime.now(UTC)):
+        raise ApiError(422, "VALIDATION_FAILED", f"{field}: PG 에 있는 최근 4분기 밖의 날짜입니다.", {"field": field})
+
+
 @asynccontextmanager
 async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) -> AsyncIterator[tuple]:
     """기간 확인 → `audit_log_view` → 본문(호출자)을 한 트랜잭션에서. 연결과 조회 조건(이번 감사 행 제외, `size` 는 호출자)을 넘김."""
@@ -52,9 +57,7 @@ async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) 
     detail = {**query.conditions(), "trace_id": viewer.trace_id, **({"export": True} if export else {})}
     try:
         async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
-            if field := outside_field(await partition_ranges(conn), start, end, datetime.now(UTC)):
-                raise ApiError(422, "VALIDATION_FAILED", f"{field}: PG 에 있는 최근 4분기 밖의 날짜입니다.",
-                               {"field": field})
+            await _check_period(conn, start, end)
             own = await record(conn, "audit_log_view", viewer.user_id, None, detail, viewer.ip)
             yield conn, LogQuery(start, end, query.filters(), own, 0)
     except asyncpg.PostgresError as exc:
