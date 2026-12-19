@@ -49,7 +49,7 @@ from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
-from rag_shared.source_check import security_level
+from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
 from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
@@ -74,7 +74,7 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
        coalesce(i.requires_review, FALSE) AS requires_review,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 
@@ -108,6 +108,7 @@ class Claimed:
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
     requires_review: bool = False
+    accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,15 @@ def _pg_code(e: Exception) -> str | None:
     return None
 
 
+def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any] | None) -> bool:
+    """잠근 문서의 현행 열람 값이 접수 때 확정한 범위를 넘는지(승인과 같은 판정: 부서 순서 무시, 축소는 통과).
+    문서가 없거나 접수 범위가 없으면 거짓."""
+    # shortcut: 배포 전에 예약된 작업은 접수 범위가 없어 확인 없이 지남, 그런 작업이 다 처리되면 없앰
+    if doc is None or scope is None:
+        return False
+    return not approval_scope_fits(doc, scope)
+
+
 @dataclass
 class Worker:
     pool: Any
@@ -238,7 +248,10 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]))
+                                       requires_review=bool(r["requires_review"]),
+                                       accepted_scope=None if r["accepted_security_level"] is None else {
+                                           "security_level": r["accepted_security_level"],
+                                           "allowed_depts": list(r["accepted_allowed_depts"])})
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -440,6 +453,8 @@ class Worker:
             raise PlanChanged
         if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
+        if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
+            return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
