@@ -431,9 +431,9 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     enqueued = []
 
-    async def fetch(conn, ctx, doc_id, *, lock=False):
+    async def fetch(conn, ctx, doc_id, *, lock=False, **_):  # #161 은 정책 · 지정 검수자 인자를 더 넘김
         assert lock
-        return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head)]
+        return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head) | {"uploaded_by": None}]
 
     async def enqueue(*args, **kwargs):
         enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
