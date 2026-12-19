@@ -12,6 +12,8 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -27,14 +29,18 @@ ORDER BY f.created_at DESC
 LIMIT 1{lock}
 """
 
-# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL
+# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL.
+# `{where}` 는 acl_predicate(판정과 같은 문서 문: 현행 + 활성 팩 + 열람), 지난 판 머리말은 판정에서 이미 봄
 BODIES_SQL = """
 SELECT cited.chunk_id, lv.raw_markdown,
        coalesce(c.section_path, ch.section_path) AS section_path, coalesce(c.content, ch.content) AS content
 FROM unnest({chunk_ids}::text[], {version_ids}::uuid[]) AS cited(chunk_id, version_id)
 JOIN document_version lv ON lv.version_id = cited.version_id
+JOIN document d ON d.doc_id = lv.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id
 LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = cited.chunk_id
 LEFT JOIN chunk_history ch ON ch.version_id = lv.version_id AND ch.chunk_id = cited.chunk_id
+WHERE {where}
 """
 
 
@@ -64,7 +70,8 @@ async def load(conn, feedback_id: UUID, ctx: AuthContext, at: datetime, *, lock:
     visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
     bodies = {}
     if visible:
-        sql, args = render(BODIES_SQL, chunk_ids=[chunk_id for chunk_id, _ in visible],
+        where = acl_predicate(ctx, active_packs(ctx, False), at.astimezone(KST).date())
+        sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
     return Loaded(dict(row), cited, bodies)
