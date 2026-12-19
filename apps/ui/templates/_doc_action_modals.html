@@ -1,0 +1,118 @@
+<!-- Modal 02 · 문서 열람 권한 설정 (라디오 카드 3종 + 지정 부서 다중 칩) -->
+<div class="modal-backdrop" id="acl-modal" hidden>
+  <div class="modal-dialog" style="max-width:504px" role="dialog" aria-modal="true" aria-labelledby="acl-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-accent"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="acl-modal-title">문서 열람 권한 설정</h2>
+          <p class="modal-sub" id="acl-modal-sub"></p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="acl-modal" aria-label="닫기">✕</button>
+    </div>
+    <form method="post" id="acl-modal-form">
+      <input type="hidden" name="next" id="acl-modal-next" value="/ui/admin/documents">
+      <div id="acl-hidden-depts"></div>
+      <div class="modal-body">
+        <div class="stack" style="gap:8px" id="acl-scope-radios">
+          <label class="radio-card">
+            <input type="radio" name="acl_scope_mode" value="all" checked>
+            <div>
+              <strong>전사 임직원 공개</strong>
+              <div class="small">로그인한 모든 임직원이 검색 및 원문 열람 가능</div>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="acl_scope_mode" value="dept">
+            <div>
+              <strong>소관 부서 전용 <span class="small" id="acl-owner-label"></span></strong>
+              <div class="small">소관 부서 구성원만 검색 및 원문 열람 가능</div>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="acl_scope_mode" value="custom">
+            <div>
+              <strong>지정 부서 공유 (복수 선택)</strong>
+              <div class="small">선택한 협업 부서에만 제한적으로 검색·열람 허용</div>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="acl_scope_mode" value="public">
+            <div>
+              <strong>대외 공개 (비회원 포털 포함)</strong>
+              <div class="small">로그인 없이 공개 문서 포털에서도 열람 가능</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="kv-box" id="acl-custom-box" hidden>
+          <div class="row row-between">
+            <strong style="font-size:12.5px">허용 부서 선택</strong>
+            <div class="row" style="gap:6px">
+              <select class="select" id="acl-dept-picker" style="height:30px;font-size:12px;width:160px">
+                {% for code, name in departments.items() %}
+                <option value="{{ code }}">{{ name }} ({{ code }})</option>
+                {% endfor %}
+              </select>
+              <button type="button" class="btn btn-sm btn-secondary" id="acl-add-dept">+ 부서 추가</button>
+            </div>
+          </div>
+          <div class="row" style="gap:6px" id="acl-dept-chips"></div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="acl-sec">보안 수준</label>
+            <select class="select" id="acl-sec" name="security_level">
+              <option value="C">일반 사내 (C)</option>
+              <option value="B">부서 제한 (B)</option>
+              <option value="A">핵심 규정 (A)</option>
+              <option value="D">대외 공개 (D)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="acl-reason">변경 사유 (선택)</label>
+            <input class="input" id="acl-reason" name="reason" maxlength="200" placeholder="예: 협업 부서 열람 허용">
+          </div>
+        </div>
+
+        <p class="small" style="margin:0">열람 권한이 없는 부서의 검색 결과 및 AI 답변 근거에서는 이 문서가 자동으로 제외됩니다.</p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="acl-modal">취소</button>
+        <button type="submit" class="btn btn-primary">권한 저장</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal 06 · 문서 내리기 확인 -->
+<div class="modal-backdrop" id="unpublish-modal" hidden>
+  <div class="modal-dialog" style="max-width:454px" role="dialog" aria-modal="true" aria-labelledby="unpublish-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 3.9-8.5 14.1A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="unpublish-modal-title">이 문서를 사내 검색에서 내릴까요?</h2>
+          <p class="modal-sub" id="unpublish-modal-sub"></p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="unpublish-modal" aria-label="닫기">✕</button>
+    </div>
+    <form method="post" id="unpublish-modal-form">
+      <input type="hidden" name="next" id="unpublish-modal-next" value="/ui/admin/documents">
+      <div class="modal-body">
+        <p class="small" style="margin:0">문서를 내리면 사내 검색 결과와 AI 답변 근거에서 즉시 제외되며 보관함으로 이동합니다. 필요 시 언제든 다시 게시할 수 있습니다.</p>
+        <div class="field">
+          <label for="unpublish-reason">내리기 사유 (필수)</label>
+          <textarea class="textarea" id="unpublish-reason" name="reason" style="min-height:80px" required placeholder="예: 개정안 반영 전 임시 비공개 처리"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="unpublish-modal">취소</button>
+        <button type="submit" class="btn btn-danger-solid">문서 내리기</button>
+      </div>
+    </form>
+  </div>
+</div>
