@@ -569,3 +569,49 @@ def test_worker_restore_header_rejects_whitespace_title_and_keeps_legacy_compat(
         with pytest.raises(JobError) as exc:
             Worker._restore_header(raw, "IT-FIN-001")
         assert exc.value.code == "DATA:ARCHIVE_INVALID"
+
+
+class _RestoreConn(_Pool):
+    async def fetchval(self, sql, *args):
+        return "chunk_history" in sql  # 청크는 chunk_history 에만 있음 → 승인 승격 갈래
+
+
+@pytest.mark.parametrize("doc_scope, promoted", [({}, True), ({"security_level": "D", "allowed_depts": ["PUBLIC"]}, False)])
+def test_worker_approve_skips_before_promotion_when_document_scope_is_wider(monkeypatch, doc_scope, promoted):
+    from types import SimpleNamespace
+
+    from rag_pipeline import worker_restore
+
+    raw = (
+        "---\ndoc_id: IT-FIN-001\ntitle: 지출결의서 기준\ndoc_type: official_policy\nsource_tier: 1\n"
+        "knowledge_pack: it_service\neffective_from: 2026-12-01\nclassification_method: manual_frontmatter\n"
+        "allowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n# 본문\n"
+    )
+    finished = []
+
+    async def state(conn, job, request):
+        return _doc(**doc_scope), {"raw_markdown": raw}
+
+    async def no_lock(conn):
+        return None
+
+    async def finish(*args):
+        finished.append(args[2].doc_id)
+
+    monkeypatch.setattr(worker_restore, "lock_dictionary", no_lock)
+    monkeypatch.setattr(worker_restore, "restore_state", state)
+    monkeypatch.setattr(worker_restore, "finish_approve", finish)
+    job = _restore_job({
+        "kind": "approve", "doc_id": "IT-FIN-001", "version_id": str(V2), "current_version_id": str(V1),
+        "current_effective_to": None, "security_level": "C", "allowed_depts": ["ALL_EMP"],
+        "is_discoverable": False, "dept_owner": "FIN",
+    })
+    run = worker_restore.run_restore(SimpleNamespace(hooks={}), _RestoreConn(), job)
+    if promoted:
+        asyncio.run(run)
+        assert finished == ["IT-FIN-001"]
+        return
+    with pytest.raises(JobError) as exc:
+        asyncio.run(run)
+    assert exc.value.code == "SKIP:STATE_CHANGED"
+    assert finished == []
