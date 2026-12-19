@@ -14,6 +14,8 @@ class RetrievalQuery:
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
     with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
+    exclude_grade_a: bool = False  # OJT 추천 질문 클릭 시 A급 제외(설정 계획 v0.2 4절 D)
+    law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class RetrievedChunk:
     keyword_rank: int | None = None  # 키워드 목록 순위(1부터)
     matched_tokens: int = 0          # 키워드 질의 토큰 중 lexemes 에 있는 수
     cosine: float | None = None      # 벡터 채널에 없으면 None
+    vector_rank: int | None = None   # 벡터 채널 목록 순위(1부터, 응답 비노출 · MLOps Phase 0 Feature)
     graph_rank: int | None = None    # 그래프 채널(graph_hybrid) 목록 순위
     rrf: float = 0.0
     final: float = 0.0               # 지금은 rrf 와 같음(개념 일치 가산점 자리)
@@ -108,6 +111,16 @@ class DiscoverHint:
     title: str
     dept_name: str  # departments.default_name. 응답의 표시 이름은 부르는 쪽이 활성 팩 라벨로(약속서 00 5절)
     dept_owner: str
+
+
+@dataclass(frozen=True)
+class GraphBudget:
+    """그래프 탐색량 예산(P0-1 · 계약 3). 홉 수뿐 아니라 방문 정점·간선·프런티어·시간을 함께 제한합니다."""
+    max_hops: int = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
+    max_visited_vertices: int = 64
+    max_edges: int = 256
+    frontier_limit: int = 32
+    statement_timeout_ms: int = 2000
 
 
 @dataclass(frozen=True)

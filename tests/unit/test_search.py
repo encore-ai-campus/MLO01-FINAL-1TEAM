@@ -268,7 +268,8 @@ def test_status_concepts_and_no_scores():
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     assert [c.model_dump() for c in r.concepts] == [{"concept_id": "CON-XX-901", "canonical_term": "지출결의서"}]
     text = r.model_dump_json()
-    assert not any(k in text for k in ("bm25", "cosine", "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
+    assert not any(k in text for k in ("bm25", "cosine", "vector_rank", "keyword_rank", "graph_rank",
+                                       "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
 
 
 @pytest.fixture

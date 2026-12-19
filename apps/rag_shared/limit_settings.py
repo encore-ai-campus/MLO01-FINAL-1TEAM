@@ -9,22 +9,31 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from rag_shared.yaml_loader import UniqueKeyLoader
 
 DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
 KEY_ENV = "RAG_RATE_LIMIT_KEY"
 Positive = Annotated[StrictInt, Field(gt=0)]
+NonNegative = Annotated[StrictInt, Field(ge=0)]
 Feature = Literal["search", "qa", "document", "upload", "archive", "feedback"]
 FEATURES = frozenset(("search", "qa", "document", "upload", "archive", "feedback"))
 PUBLIC_FEATURES = frozenset(("search", "document"))
 ARCHIVE_REQUEST_FIELDS = {"archive_limit_default", "archive_limit_max"}
 FEEDBACK_REQUEST_FIELDS = {"feedback_answer_max_chars", "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"}
 REVIEW_PAGE_FIELDS = {"feedback_review_limit_default", "feedback_review_limit_max"}
+SETTINGS_REQUEST_FIELDS = {
+    "ojt_dept_questions_max",
+    "ojt_public_questions_min",
+    "ojt_public_questions_max",
+    "ojt_question_max_chars",
+    "reason_max_chars",
+}
+QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
 PROFILE_FEATURES = {
-    "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
+    "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
 
@@ -46,6 +55,8 @@ class RequestLimits(SettingsModel):
     archive_limit_max: Positive | None = None
     qa_question_max_chars: Positive
     qa_previous_query_max_chars: Positive
+    qa_history_max_turns: Positive | None = None
+    qa_history_item_max_chars: Positive | None = None
     qa_doc_ids_max_items: Positive
     doc_id_max_chars: Positive
     doc_version_max_chars: Positive
@@ -56,6 +67,11 @@ class RequestLimits(SettingsModel):
     feedback_cited_chunk_ids_max_items: Positive | None = None
     feedback_review_limit_default: Positive | None = None
     feedback_review_limit_max: Positive | None = None
+    ojt_dept_questions_max: Positive | None = None
+    ojt_public_questions_min: NonNegative | None = None
+    ojt_public_questions_max: NonNegative | None = None
+    ojt_question_max_chars: Positive | None = None
+    reason_max_chars: Positive | None = None
 
     @model_validator(mode="after")
     def check_default(self):
@@ -75,6 +91,18 @@ class RequestLimits(SettingsModel):
             or self.feedback_review_limit_default > self.feedback_review_limit_max
         ):
             raise ValueError("feedback_review_limit_default and feedback_review_limit_max must be supplied together in order")
+        if self.model_fields_set & SETTINGS_REQUEST_FIELDS and (
+            any(getattr(self, name) is None for name in SETTINGS_REQUEST_FIELDS)
+            or self.ojt_public_questions_min > self.ojt_public_questions_max
+        ):
+            raise ValueError(
+                "settings request limits must be supplied together with"
+                " 0 <= ojt_public_questions_min <= ojt_public_questions_max"
+            )
+        if self.model_fields_set & QA_HISTORY_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
+        ):
+            raise ValueError("qa history request limits must be supplied together")
         return self
 
 
@@ -116,7 +144,10 @@ class RatePolicy(SettingsModel):
     def check_policy(self):
         missing = {"archive", "feedback"} - self.features.keys()
         profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
-        if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
+        actual = {k: frozenset(v) for k, v in self.limits.items()}
+        if "employee" in actual and "upload" not in actual["employee"]:
+            profiles["employee"] = profiles["employee"] - {"upload"}
+        if set(self.features) != FEATURES - missing or actual != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
         if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.daily_reset):
             raise ValueError("daily_reset must be HH:MM")
@@ -151,32 +182,18 @@ class LimitSettings(SettingsModel):
         return self
 
     def publication_data(self) -> dict:
-        # List page size is local to API startup. It does not require a new shared policy version.
-        omitted = REVIEW_PAGE_FIELDS | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
+        # List page size and settings request bounds are local to API startup. They do not require a new policy version.
+        omitted = (
+            REVIEW_PAGE_FIELDS
+            | SETTINGS_REQUEST_FIELDS
+            | QA_HISTORY_REQUEST_FIELDS
+            | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
+        )
         return self.model_dump(mode="json", exclude={"request": omitted})
 
 
 def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
-
-
-class UniqueKeyLoader(yaml.SafeLoader):
-    """An operator mapping must specify each key exactly once."""
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, MappingNode):
-            self.flatten_mapping(node)
-            keys = set()
-            for key_node, _ in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                if not isinstance(key, str):
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "mapping keys must be strings", key_node.start_mark)
-                if key in keys:
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "duplicate mapping key", key_node.start_mark)
-                keys.add(key)
-        return super().construct_mapping(node, deep=deep)
 
 
 def read_settings(path: Path) -> LimitSettings:

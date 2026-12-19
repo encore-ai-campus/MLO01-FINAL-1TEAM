@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
-from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings, read_settings
+from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings, read_settings
 from rag_shared.logs import JsonFormatter
 from rag_shared.rate_accounting import account, daily_end, retention_deadline
 from rag_shared.rate_limits import PolicyUnavailable, identify
@@ -26,7 +26,7 @@ def test_default_yaml_matches_reply_20_and_operates_disabled():
     assert (POLICY.alert_count, POLICY.alert_window_seconds, POLICY.alert_cooldown_seconds) == (5, 300, 300)
     assert (POLICY.timeout_ms, POLICY.reload_seconds, POLICY.idle_retention_seconds) == (500, 1, 172800)
     assert {profile: {route: (q.minute, q.day) for route, q in quotas.items()} for profile, quotas in POLICY.limits.items()} == {
-        "employee": {"search": (60, 1000), "archive": (30, 300), "feedback": (10, 50), "qa": (10, 150), "document": (30, 200)},
+        "employee": {"search": (60, 1000), "archive": (30, 300), "feedback": (10, 50), "qa": (10, 150), "document": (30, 200), "upload": (5, 30)},
         "manager": {"search": (120, 2000), "archive": (60, 600), "feedback": (10, 50), "qa": (10, 150), "document": (60, 400), "upload": (10, 100)},
         "pending": {"search": (60, 300), "document": (20, 100)},
         "rejected": {"search": (60, 300), "document": (20, 100)},
@@ -45,6 +45,32 @@ def test_feedback_settings_reject_partial_groups(partial):
         del data["rate"]["limits"]["manager"]["feedback"]
     with pytest.raises(ValueError):
         LimitSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("drop_key", sorted(QA_HISTORY_REQUEST_FIELDS))
+def test_qa_history_request_limits_reject_partial_group_and_keep_publication_digest(drop_key):
+    pub = SETTINGS.publication_data()
+    for key in QA_HISTORY_REQUEST_FIELDS:
+        assert key not in pub["request"]
+
+    omitted_all = SETTINGS.model_dump(mode="json")
+    for key in QA_HISTORY_REQUEST_FIELDS:
+        del omitted_all["request"][key]
+    assert LimitSettings.model_validate(omitted_all).publication_data() == pub
+
+    partial = SETTINGS.model_dump(mode="json")
+    del partial["request"][drop_key]
+    with pytest.raises(ValidationError, match="qa history"):
+        LimitSettings.model_validate(partial)
+
+
+def test_legacy_v4_policy_without_employee_upload_still_validates():
+    data = SETTINGS.publication_data()
+    data["version"] = 4
+    del data["rate"]["limits"]["employee"]["upload"]
+    validated = LimitSettings.model_validate(data)
+    assert "upload" not in validated.rate.limits["employee"]
+    assert "upload" in validated.rate.limits["manager"]
 
 
 
