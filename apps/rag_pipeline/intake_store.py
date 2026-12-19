@@ -58,6 +58,7 @@ class Reservation:
     source_type: str
     warnings: list[str]
     requires_review: bool = False
+    accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
 
 
 @dataclass
@@ -181,12 +182,14 @@ class PgIntake:
                 raise reservation_conflict()
             ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
                    reservation.warnings, bool(reservation.requires_review)) if reservation else (None, None, None, None, None)
+            scope = reservation.accepted_scope if reservation else None
+            accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids)
+                    reservation_requires_review, accepted_security_level, accepted_allowed_depts)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:

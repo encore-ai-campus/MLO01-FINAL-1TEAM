@@ -101,6 +101,10 @@ INCREMENTS = {
         " AND attname = 'reservation_requires_review' AND NOT attisdropped)"
         " AND has_column_privilege('rag_pipeline', 'public.pipeline_job', 'reservation_requires_review', 'UPDATE')"
     ),
+    "20261220_01_ingest_accepted_scope": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.pipeline_job')"
+        " AND conname = 'chk_pipeline_job_accepted_scope')"
+    ),
 }
 
 
