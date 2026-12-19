@@ -23,6 +23,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.main import create_app
 from rag_api.settings import departments
+from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_api.shared.config import Config
 from rag_shared.logs import JsonFormatter
 
@@ -216,8 +217,20 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
     async def no_op(*args):
         return {}
 
-    async def no_depts(conn, pack):
-        return {}, departments.QADepartments({}, {})
+    async def no_snapshot(conn, *, current=None):
+        if current is not None:
+            return current
+        return AppSettingsSnapshot(
+            active_pack="it_service",
+            active_packs_version=1,
+            public_ojt_questions=(),
+            public_ojt_version=1,
+            pack_gate_enforce=False,
+            pack_gate_version=1,
+            departments={},
+            qa_departments=departments.QADepartments({}, {}),
+            fingerprint="unit-fp",
+        )
 
     class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2). warm_up_error 를 주면 미리 부르기가 그 예외를 냄
         warm_up_error: Exception | None = None
@@ -236,14 +249,15 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
 
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
-    monkeypatch.setattr(main.departments, "load", no_depts)
+    monkeypatch.setattr(main, "load_app_snapshot", no_snapshot)
     monkeypatch.setattr(main.term_stats, "refresh", no_op)
     monkeypatch.setattr(main, "LLMClient", llm_client or FakeLLM)
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
+    monkeypatch.delenv("ACTIVE_PACKS", raising=False)
 
     def run(**env):
-        base = {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service",
+        base = {"DATABASE_URL": "postgresql://unused/x",
                 "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
                 "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
@@ -270,12 +284,21 @@ def startup(monkeypatch):
 
 
 @pytest.mark.parametrize("env, error", [
-    ({"ACTIVE_PACKS": "it_service"}, ValueError), ({"ACTIVE_PACKS": "base,benchmark,it_service"}, ValueError),
+    ({"APP_PIPE_SYNC_ORIGIN": "https://pipe.internal"}, ValueError),  # 내부 동기화 3종 중 일부만 설정
+    ({"APP_PIPE_SYNC_ORIGIN": "http://pipe.internal", "APP_PIPE_SYNC_CA_FILE": "/ca.pem", "APP_PIPE_SYNC_TOKEN": "tok"}, ValueError),
     ({"LLM_MODEL": None}, ValueError)])  # LLM 주소가 있는데 모델이 없음
 def test_app_does_not_start_with_invalid_packs_or_llm_settings(startup, env, error):
     with pytest.raises(error):
         startup(**env)
     assert startup.pool_calls == []  # DB 에 붙기 전에 멈춤: 가짜 풀을 한 번도 만들지 않음
+
+
+def test_deprecated_active_packs_env_is_ignored_with_one_warning(startup, caplog):
+    with caplog.at_level(logging.WARNING, logger="rag_api.main"):
+        app = startup(ACTIVE_PACKS="base,benchmark")
+    assert app.state.settings_snapshot.active_pack == "it_service"
+    events = [r.event for r in caplog.records if getattr(r, "event", "") == "startup.deprecated_env"]
+    assert events == ["startup.deprecated_env"]
 
 
 def test_app_does_not_start_without_the_tokenizer(startup, tmp_path):
@@ -298,7 +321,9 @@ def test_app_does_not_start_with_another_tokenizer_file(startup):
 
 def test_app_starts_with_defaults(startup):
     app = startup()
-    assert app.state.engine is not None and app.state.archive is not None and app.state.active_pack == "it_service"
+    assert app.state.engine is not None and app.state.archive is not None
+    assert app.state.settings_snapshot.active_pack == "it_service"
+    assert not hasattr(app.state, "active_pack") and not hasattr(app.state, "departments") and not hasattr(app.state, "qa_departments")
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
     assert app.state.rules.cooperation_request.startswith("본 문서는 {dept_name}")  # 패키지 안 rules.yaml
@@ -389,7 +414,7 @@ def test_app_starts_when_llm_warm_up_fails(startup, caplog):
 
 def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
     app = startup()
-    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_term_stats"]  # 앱이 도는 동안 갱신 작업 둘(검색 통계·사전 지문)
+    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_settings", "_refresh_term_stats"]
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
     assert app.state.stop_s < 2  # 작업을 취소해 두면 바로 끝남(취소를 빼면 아래 시간 상한이 대신 취소할 때까지 걸림)
 
