@@ -187,12 +187,12 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 assert all(x["knowledge_pack"] == "it_service" for x in packs)
                 _err(await client.get(CONCEPTS, params={"status": "deleted"}), 422, "VALIDATION_FAILED")
 
-                # 회수: status 만(is_active 는 DB 트리거 몫), 감사 reason 은 가림, 다시 회수 · 수정 409, 없는 개념 404
+                # 회수: status 만(is_active 는 true 그대로, v2.4 에 끄는 트리거 없음), 감사 reason 은 가림, 다시 회수 · 수정 409, 없는 개념 404
                 revoked = await client.post(f"{CONCEPTS}/CON-T-001/revoke", json={"reason": "담당 010-1234-5678 요청"})
                 assert revoked.status_code == 200, revoked.text
                 assert (revoked.json()["status"], revoked.json()["warnings"]) == ("revoked", ["WARN:PII_IN_REASON"])
-                assert revoked.json()["is_active"] is await owner.fetchval(
-                    "SELECT is_active FROM ontology_concept WHERE concept_id = 'CON-T-001'")
+                assert revoked.json()["is_active"] is True and await owner.fetchval(
+                    "SELECT is_active FROM ontology_concept WHERE concept_id = 'CON-T-001'") is True
                 last = (await _audits(owner, "CON-T-001"))[-1]
                 assert (last["op"], last["before"], last["after"]) == ("revoke", {"status": "approved"}, {"status": "revoked"})
                 assert "010-1234-5678" not in last["reason"]

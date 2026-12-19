@@ -223,7 +223,7 @@ async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest
     reason, warnings = _pii("reason", body.reason)
     async with edit.pool.acquire() as conn, conn.transaction():
         current = await _locked_live(conn, edit, concept_id)
-        # is_active 는 DB 트리거 몫(계획 C-a): 쓰는 곳 셋 모두 status = 'approved' 를 보므로 회수 즉시 빠짐
+        # 회수해도 is_active 는 true 그대로(v2.4 에 끄는 트리거 · rag_app 열 권한 없음, 계획 C-a). 쓰는 곳은 status 로 걸러 즉시 빠짐
         await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
         await _record(conn, edit, {"concept_id": concept_id, "op": "revoke", "before": {"status": current["status"]},
                                    "after": {"status": "revoked"}, "reason": reason})
