@@ -22,7 +22,7 @@ from rag_api.contracts.ontology import (
     invalid,
     term_key,
 )
-from rag_api.documents.admin.common import _conflict, _escape_like, _validate_grade_depts
+from rag_api.documents.admin.common import _conflict, _escape_like, _non_outside_grade_a_sql, _validate_grade_depts
 from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
@@ -31,19 +31,18 @@ from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
 
-# 못 보는 A급 문서(= knowledge_engine.acl.visible_predicate 의 ADMIN 갈래의 반대). 문서는 ID · 등급 · 허용 부서만 읽음
-GRADE_A_HIDDEN = "d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[])"
+# {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        coalesce(c.dept_owner, 'COMMON') AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
-             WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND {grade_a}) ORDER BY r.n) AS related_doc_ids,
+             WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
        c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version
 FROM ontology_concept c
-WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND {grade_a}){filters}
+WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND NOT {visible}){filters}
 ORDER BY c.concept_id{lock}
 """
-RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_ids}::text[]) AND NOT ({grade_a})"
+RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_ids}::text[]) AND {visible}"
 # 표기 충돌 후보: 승인 · 활성인 다른 개념 중 등급 · 열람 값(집합)이 같은 것
 SAME_ACL_SQL = """
 SELECT concept_id, canonical_term, synonyms FROM ontology_concept
@@ -73,12 +72,9 @@ class Edit:
     ip: str | None
 
 
-def grade_a_hidden(ctx: AuthContext) -> Sql:
-    return Sql(GRADE_A_HIDDEN, ([x for x in (ctx.dept_code, *ctx.extra_depts) if x],))
-
-
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, grade_a=grade_a_hidden(ctx), filters=filters, lock=Sql(" FOR UPDATE OF c" if lock else ""))
+    sql, args = render(ADMIN_CONCEPTS_SQL, visible=_non_outside_grade_a_sql(ctx, "d"), filters=filters,
+                       lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
 
@@ -135,7 +131,7 @@ async def _check_depts(conn, row: dict, sent: set[str]) -> None:
 
 async def _related(conn, ctx: AuthContext, requested: list[str], kept: list[str]) -> list[str]:
     """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
-    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, grade_a=grade_a_hidden(ctx))
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=_non_outside_grade_a_sql(ctx, "d"))
     visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
     if any(doc_id not in visible for doc_id in requested):
         raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")

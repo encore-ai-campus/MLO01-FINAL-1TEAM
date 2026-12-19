@@ -36,9 +36,9 @@ EXEMPT = {
     "LINEAGE_SQL": None,
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
     "AVAILABLE_PACKS_SQL": None,
-    # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 못 보는 A급(`{grade_a}`)을 숨기거나 관련 문서 입력을 거름(22차 회신)
-    "ADMIN_CONCEPTS_SQL": "{grade_a}",
-    "RELATED_DOCS_SQL": "{grade_a}",
+    # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
+    "ADMIN_CONCEPTS_SQL": "{visible}",
+    "RELATED_DOCS_SQL": "{visible}",
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL")
