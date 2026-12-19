@@ -28,17 +28,22 @@ def cell(value):
     return "" if value is None else value
 
 
+async def _limited(rows: AsyncIterable[Sequence], max_rows: int):
+    count = 0
+    async for row in rows:
+        count += 1
+        if count > max_rows:
+            raise RowLimitExceeded(max_rows)
+        yield row
+
+
 async def write_csv(header: Sequence[str], rows: AsyncIterable[Sequence], max_rows: int) -> BinaryIO:
     """Write a BOM-prefixed CSV and return it rewound; stop at the first row beyond ``max_rows``."""
     text = io.TextIOWrapper(tempfile.TemporaryFile(), encoding="utf-8-sig", newline="")
     try:
         writer = csv.writer(text)
         writer.writerow(header)
-        count = 0
-        async for row in rows:
-            count += 1
-            if count > max_rows:
-                raise RowLimitExceeded(max_rows)
+        async for row in _limited(rows, max_rows):
             writer.writerow([cell(value) for value in row])
         text.flush()
         file = text.detach()

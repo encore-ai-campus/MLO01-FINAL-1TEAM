@@ -119,11 +119,14 @@ class RequestLimits(SettingsModel):
             getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
         ):
             raise ValueError("qa history request limits must be supplied together")
-        if self.model_fields_set & AUDIT_REQUEST_FIELDS and (
-            any(getattr(self, name) is None for name in AUDIT_REQUEST_FIELDS)
-            or self.audit_limit_default > self.audit_limit_max
+        audit_error = "audit request limits must be supplied together with audit_limit_default <= audit_limit_max"
+        if self.model_fields_set & AUDIT_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in AUDIT_REQUEST_FIELDS
         ):
-            raise ValueError("audit request limits must be supplied together with audit_limit_default <= audit_limit_max")
+            raise ValueError(audit_error)
+        # The group is complete here whenever audit_limit_default is set.
+        if self.audit_limit_default is not None and self.audit_limit_default > self.audit_limit_max:
+            raise ValueError(audit_error)
         if self.model_fields_set & CONCEPT_REQUEST_FIELDS and any(
             getattr(self, name) is None for name in CONCEPT_REQUEST_FIELDS
         ):
