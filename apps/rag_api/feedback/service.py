@@ -55,19 +55,22 @@ async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
     return allowed
 
 
-async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str) -> FeedbackAccepted:
+def protect_texts(fields: dict[str, str | None]) -> tuple[dict[str, str | None], list[str]]:
+    """신고 입력 개인정보 두 단계(접수 · 처리 메모 공용): 막을 것은 그 필드로 400, 가린 것이 있으면 경고 하나."""
     texts = {}
     warnings = []
-    for field in ("question", "answer", "comment"):
-        text = getattr(body, field)
-        if text is not None:
-            text, blocked, masked = protect_pii(text)
-            if blocked:
-                raise ApiError(400, "VALIDATION_FAILED", "신고 입력에 저장할 수 없는 개인정보가 있습니다.",
-                               {"field": field, "issues": [f"DATA:PII_IN_REASON:{kind}" for kind in blocked]})
-            if masked:
-                warnings = ["WARN:PII_IN_REASON"]
-        texts[field] = text
+    for field, text in fields.items():
+        texts[field], blocked, masked = protect_pii(text) if text is not None else (None, (), False)
+        if blocked:
+            raise ApiError(400, "VALIDATION_FAILED", "신고 입력에 저장할 수 없는 개인정보가 있습니다.",
+                           {"field": field, "issues": [f"DATA:PII_IN_REASON:{kind}" for kind in blocked]})
+        if masked:
+            warnings = ["WARN:PII_IN_REASON"]
+    return texts, warnings
+
+
+async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str) -> FeedbackAccepted:
+    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")})
 
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
