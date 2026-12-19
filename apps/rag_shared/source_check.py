@@ -87,6 +87,39 @@ def security_level(meta: Mapping[str, Any]) -> str:
     return WHOLE.get(depts[0], "B") if len(depts) == 1 else "B"
 
 
+def _dept_list(v: Any) -> bool:
+    """비어 있지 않은 부서 이름 목록인지(빈 이름 없음)."""
+    if not v:
+        return False
+    return _str_list(v) and all(d.strip() for d in v)
+
+
+def _grade_fits_depts(grade: str, depts: list[str]) -> bool:
+    """등급 · 허용 부서 짝: C · D 는 `WHOLE` 값 하나, A · B 는 `WHOLE` 값 없음."""
+    if grade in ("C", "D"):
+        return len(depts) == 1 and WHOLE.get(depts[0]) == grade
+    return not any(d in WHOLE for d in depts)
+
+
+def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:
+    """승인하면 게시될 문서 현행 열람 값이 대기 판 머리말이 허용한 범위 안인지. 값이 없거나 읽을 수 없으면 거짓(닫힘).
+
+    등급은 D > C > B > A(B 는 모든 ADMIN, A 는 허용 부서 ADMIN 만), 부서는 집합으로 견줌(순서 무시)."""
+    pending, published = head.get("allowed_depts"), doc.get("allowed_depts")
+    if not (_dept_list(pending) and _dept_list(published)):
+        return False
+    level, current = head.get("security_level"), doc.get("security_level")
+    if not (_one_of(level, SECURITY_LEVELS) and _one_of(current, SECURITY_LEVELS)):
+        return False
+    if not (_grade_fits_depts(level, pending) and _grade_fits_depts(current, published)):
+        return False
+    if level == "D":
+        return True
+    if level == "C":
+        return current != "D"
+    return current in ("A", level) and set(published).issubset(pending)
+
+
 def _check_header_core(meta: Mapping[str, Any]) -> list[str]:
     """부서·ACL 없이 검사하는 핵심 머리말 값(`doc_id`·`title`·`doc_type`·`knowledge_pack`·`source_tier`)."""
     errors: list[str] = []

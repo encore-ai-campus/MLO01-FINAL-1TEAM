@@ -396,6 +396,62 @@ def test_admin_only_routes_reject_dept_manager_and_missing_dept_code_returns_503
     asyncio.run(go())
 
 
+# --- 승인 접수: 열람 범위 확대면 409 APPROVAL_ACL_CONFLICT --------------------------------------------------
+
+
+class _Pool:
+    def __init__(self):
+        self.conn = self
+
+    def acquire(self):
+        return self
+
+    def transaction(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    "head, accepted",
+    [
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", True),
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [HR]\nsecurity_level: A\n---\n", False),  # 문서(C 전 직원)가 넓음
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\n---\n", False),  # 대기 판 등급 없음 → 닫힘
+    ],
+)
+def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeypatch, head, accepted):
+    from rag_api.contracts.documents_admin import OptionalReasonRequest
+    from rag_api.documents.admin import restore
+
+    enqueued = []
+
+    async def fetch(conn, ctx, doc_id, *, lock=False):
+        assert lock
+        return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head)]
+
+    async def enqueue(*args, **kwargs):
+        enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
+        return UUID(int=9)
+
+    monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
+    monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None)
+    if accepted:
+        assert asyncio.run(call).job_id == UUID(int=9)
+        assert enqueued == ["approve"]
+        return
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(call)
+    assert (exc.value.http_status, exc.value.code) == (409, "CONFLICT")
+    assert exc.value.extra["detail"]["reason"] == "APPROVAL_ACL_CONFLICT"
+    assert enqueued == []
+
+
 # --- 파이프라인 RestoreRequest(approve) · _approve_header 단위 검증 -------------------------------------------
 
 
@@ -458,6 +514,12 @@ def test_restore_request_approve_parsing_and_allows_conditions():
     assert req.allows(doc_row | {"security_level": "B", "allowed_depts": ["FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
     assert req.allows(doc_row, [v2_row, v1_row], v2_row | {"version_status": "rejected"}, TODAY) is False
     assert req.allows(doc_row, [v2_row, v1_row | {"version_status": "archived"}], v2_row, TODAY) is False
+
+    # 부서 순서만 바뀐 것은 같은 열람 값(리뷰: 부서 순서 무시), 부서가 늘면 거절
+    multi = RestoreRequest.parse(_restore_job(base_payload | {"security_level": "B", "allowed_depts": ["IT", "HR"]}))
+    b_doc = doc_row | {"security_level": "B"}
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT"]}, [v2_row, v1_row], v2_row, TODAY) is True
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT", "FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
 
     # approve 에 dept_owner 누락 / 빈 문자열 / 잘못된 requested_by 는 거부
     for bad in (
@@ -548,3 +610,49 @@ def test_worker_restore_header_rejects_whitespace_title_and_keeps_legacy_compat(
         with pytest.raises(JobError) as exc:
             Worker._restore_header(raw, "IT-FIN-001")
         assert exc.value.code == "DATA:ARCHIVE_INVALID"
+
+
+class _RestoreConn(_Pool):
+    async def fetchval(self, sql, *args):
+        return "chunk_history" in sql  # 청크는 chunk_history 에만 있음 → 승인 승격 갈래
+
+
+@pytest.mark.parametrize("doc_scope, promoted", [({}, True), ({"security_level": "D", "allowed_depts": ["PUBLIC"]}, False)])
+def test_worker_approve_skips_before_promotion_when_document_scope_is_wider(monkeypatch, doc_scope, promoted):
+    from types import SimpleNamespace
+
+    from rag_pipeline import worker_restore
+
+    raw = (
+        "---\ndoc_id: IT-FIN-001\ntitle: 지출결의서 기준\ndoc_type: official_policy\nsource_tier: 1\n"
+        "knowledge_pack: it_service\neffective_from: 2026-12-01\nclassification_method: manual_frontmatter\n"
+        "allowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n# 본문\n"
+    )
+    finished = []
+
+    async def state(conn, job, request):
+        return _doc(**doc_scope), {"raw_markdown": raw}
+
+    async def no_lock(conn):
+        return None
+
+    async def finish(*args):
+        finished.append(args[2].doc_id)
+
+    monkeypatch.setattr(worker_restore, "lock_dictionary", no_lock)
+    monkeypatch.setattr(worker_restore, "restore_state", state)
+    monkeypatch.setattr(worker_restore, "finish_approve", finish)
+    job = _restore_job({
+        "kind": "approve", "doc_id": "IT-FIN-001", "version_id": str(V2), "current_version_id": str(V1),
+        "current_effective_to": None, "security_level": "C", "allowed_depts": ["ALL_EMP"],
+        "is_discoverable": False, "dept_owner": "FIN",
+    })
+    run = worker_restore.run_restore(SimpleNamespace(hooks={}), _RestoreConn(), job)
+    if promoted:
+        asyncio.run(run)
+        assert finished == ["IT-FIN-001"]
+        return
+    with pytest.raises(JobError) as exc:
+        asyncio.run(run)
+    assert exc.value.code == "SKIP:STATE_CHANGED"
+    assert finished == []
