@@ -279,15 +279,27 @@ def test_patch_content_without_privilege_is_503_and_rolls_back(caplog):
                 assert last["before"] == {"synonyms": [], "description": "설명"}
                 assert last["after"] == {"synonyms": ["새말"], "description": "새 설명"}
 
-                # 감사를 못 쓰면 바꾼 것도 되돌림(500, 503 아님)
+                # 설명 개인정보 두 단계(추가와 같음): 치명 400 + error.field, 연락처는 가려 저장 + 경고, 감사에도 원문 없음
+                card = await client.patch(url, json={"description": "카드 4111-1111-1111-1111"})
+                assert _err(card, 400, "VALIDATION_FAILED")["field"] == "description"
+                assert len(await _audits(owner, "CON-T-B")) == 2
+                warn = await client.patch(url, json={"description": "담당 010-1234-5678"})
+                assert warn.status_code == 200 and warn.json()["warnings"] == ["WARN:PII_IN_REASON"], warn.text
+                masked = warn.json()["description"]
+                assert "010-1234-5678" not in masked
+                assert "010-1234-5678" not in json.dumps(await _audits(owner, "CON-T-B"), ensure_ascii=False)
+
+                # 감사를 못 쓰면 바꾼 것도 되돌림(500, 503 아님): 수정 · 추가 · 회수
                 await owner.execute("REVOKE INSERT (action) ON auth_audit_log FROM rag_app")
                 try:
                     _err(await client.patch(url, json={"description": "감사 실패"}), 500, "INTERNAL_ERROR")
                     _err(await client.post(CONCEPTS, json={"concept_id": "CON-T-NOAUDIT", "canonical_term": "감사없음",
                                                            "description": "d"}), 500, "INTERNAL_ERROR")
+                    _err(await client.post(f"{url}/revoke", json={"reason": "감사 실패"}), 500, "INTERNAL_ERROR")
                 finally:
                     await owner.execute("GRANT INSERT (action) ON auth_audit_log TO rag_app")
-                assert await owner.fetchval("SELECT description FROM ontology_concept WHERE concept_id = 'CON-T-B'") == "새 설명"
+                row = await owner.fetchrow("SELECT description, status FROM ontology_concept WHERE concept_id = 'CON-T-B'")
+                assert (row["description"], row["status"]) == (masked, "approved")
                 assert not await owner.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = 'CON-T-NOAUDIT')")
 
     asyncio.run(run())
