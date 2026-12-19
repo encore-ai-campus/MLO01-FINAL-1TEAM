@@ -21,16 +21,21 @@ def render(template: str, **params) -> tuple[str, list]:
     slots: dict[str, str] = {}
     for name, value in params.items():
         if isinstance(value, Sql):
-            parts = value.text.split("$?")
-            if len(parts) - 1 != len(value.args):
-                raise ValueError("값 자리 수와 값 수가 다릅니다")
-            text = parts[0]
-            for arg, part in zip(value.args, parts[1:]):
-                args.append(arg)
-                text += f"${len(args)}{part}"
-            slots[name] = text
+            slots[name] = _number_fragment(value, args)
         else:
             args.append(value)
             slots[name] = f"${len(args)}"
     pattern = re.compile(r"\{(" + "|".join(map(re.escape, slots)) + r")\}")
     return pattern.sub(lambda m: slots[m.group(1)], template), args
+
+
+def _number_fragment(fragment: Sql, args: list) -> str:
+    """조각 안의 `$?` 에 `args` 뒤로 이어지는 번호를 매기고 값을 `args` 에 더함."""
+    parts = fragment.text.split("$?")
+    if len(parts) - 1 != len(fragment.args):
+        raise ValueError("값 자리 수와 값 수가 다릅니다")
+    text = parts[0]
+    for arg, part in zip(fragment.args, parts[1:]):
+        args.append(arg)
+        text += f"${len(args)}{part}"
+    return text

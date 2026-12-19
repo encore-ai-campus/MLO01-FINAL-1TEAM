@@ -112,11 +112,20 @@ def _salary_spans(text: str) -> Iterable[tuple[int, int]]:
     offset = 0
     for line in text.split("\n"):
         units = [line] if line.lstrip().startswith("|") else _SENTENCE_END.split(line)
-        for i, unit in enumerate(units):
-            if i % 2 == 0 and _SALARY_WORDS.search(unit) and _has_person(unit):
-                yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit))
-            offset += len(unit)
-        offset += 1
+        yield from _unit_salary_spans(units, offset)
+        offset += sum(map(len, units)) + 1
+
+
+def _unit_salary_spans(units: list[str], offset: int) -> Iterable[tuple[int, int]]:
+    """한 줄을 나눈 조각(짝수 자리가 문장, 홀수 자리가 문장 사이 공백) 중 급여 문장의 금액 위치."""
+    for i, unit in enumerate(units):
+        if i % 2 == 0 and _is_salary_sentence(unit):
+            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit))
+        offset += len(unit)
+
+
+def _is_salary_sentence(unit: str) -> bool:
+    return _SALARY_WORDS.search(unit) and _has_person(unit)
 
 
 def _matches(text: str, kind: str) -> Iterable[tuple[int, int]]:
@@ -140,12 +149,13 @@ def _mask(body: str, wanted: set[str], offsets: list[int] | None = None,
     body = _rewrite(body, ((i, i + 1) for i, ch in enumerate(body) if unicodedata.category(ch) == "Cf"), "", offsets)
     counts: dict[str, int] = {}
     for kind, label in LABELS.items():
-        if kind in wanted:
-            spans = list(_matches(body, kind))
-            if offsets is not None and edits is not None:
-                edits.extend((offsets[start], offsets[end - 1] + 1, label) for start, end in spans)
-            body = _rewrite(body, spans, label, offsets)
-            counts[kind] = len(spans)
+        if kind not in wanted:
+            continue
+        spans = list(_matches(body, kind))
+        if offsets is not None and edits is not None:
+            edits.extend((offsets[start], offsets[end - 1] + 1, label) for start, end in spans)
+        body = _rewrite(body, spans, label, offsets)
+        counts[kind] = len(spans)
     return body, counts
 
 
@@ -162,6 +172,18 @@ def reason_pii(text: str) -> tuple[str, list[str], list[str]]:
     masked, counts = mask_pii(cleanse(text))
     found = [kind for kind, n in counts.items() if n]
     return masked, [kind for kind in found if kind in PII_BLOCK], [kind for kind in found if kind not in PII_BLOCK]
+
+
+def _merge_edits(edits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    """정제본에서 이어진 값은 중간 주석까지 가림. 두 탐지 결과가 겹치면 한 번만 치환."""
+    merged: list[tuple[int, int, str]] = []
+    for start, end, label in sorted(edits, key=lambda span: (span[0], -span[1])):
+        if merged and start < merged[-1][1]:
+            left, right, first = merged[-1]
+            merged[-1] = (left, max(end, right), first)
+        else:
+            merged.append((start, end, label))
+    return merged
 
 
 def protect_pii(text: str) -> tuple[str, list[str], bool]:
@@ -185,15 +207,7 @@ def protect_pii(text: str) -> tuple[str, list[str], bool]:
         if blocked or not edits:
             return text, blocked, masked
 
-        # 정제본에서 이어진 값은 중간 주석까지 가림. 두 탐지 결과가 겹치면 한 번만 치환.
-        merged: list[tuple[int, int, str]] = []
-        for start, end, label in sorted(edits, key=lambda span: (span[0], -span[1])):
-            if merged and start < merged[-1][1]:
-                left, right, first = merged[-1]
-                merged[-1] = (left, max(end, right), first)
-            else:
-                merged.append((start, end, label))
-        for start, end, label in reversed(merged):
+        for start, end, label in reversed(_merge_edits(edits)):
             text = text[:start] + label + text[end:]
         # 치환으로 문맥 거리가 줄어든 경우까지 확인. 매 회차 탐지된 숫자는 제거됨.
         masked = True

@@ -15,25 +15,32 @@ def features(service, apps=APPS):
     pipe = apps / "rag_pipeline"
     if not ((api if service == "APP" else pipe) / "main.py").is_file():
         raise ValueError(f"Missing {service} source")
-    selected = []
-    if service == "APP":
-        documents = api / "contracts/documents_admin.py"
-        if documents.is_file():
-            selected.append("review-tasks")
-            if "class RestoreJobAcceptedResponse(" in documents.read_text(encoding="utf-8"):
-                selected.append("restore-results")
-    else:
-        intake = pipe / "ingestion.py"
-        if (pipe / "intake_store.py").is_file() or (
-            intake.is_file() and "def acl_denied(" in intake.read_text(encoding="utf-8")
-        ):
-            selected.append("pipe-guards")
+    selected = _app_features(api) if service == "APP" else _pipe_features(pipe)
     snapshot = api / "settings/snapshot.py" if service == "APP" else pipe / "settings_snapshot.py"
     if snapshot.is_file():
         selected.append("settings")
     if (apps / "rag_shared/workflow_policy.py").is_file():
         selected.append("document-review")
     return ",".join(selected)
+
+
+def _app_features(api):
+    documents = api / "contracts/documents_admin.py"
+    if not documents.is_file():
+        return []
+    if "class RestoreJobAcceptedResponse(" in documents.read_text(encoding="utf-8"):
+        return ["review-tasks", "restore-results"]
+    return ["review-tasks"]
+
+
+def _has_acl_denied(intake):
+    return intake.is_file() and "def acl_denied(" in intake.read_text(encoding="utf-8")
+
+
+def _pipe_features(pipe):
+    if (pipe / "intake_store.py").is_file() or _has_acl_denied(pipe / "ingestion.py"):
+        return ["pipe-guards"]
+    return []
 
 
 def check_image(service):
