@@ -20,5 +20,14 @@ def usable_concept(c: ConceptAccess, visible: Collection[str] | None) -> bool:
 
     `visible` 은 문서와 같은 열람 집합이고 None 은 전체(ADMIN)입니다. 비로그인·승인 전은 `{PUBLIC}` 이라 D급 개념만 씁니다.
     """
-    return (c.status == "approved" and c.is_active and c.security_level in EXPANDABLE_LEVELS
-            and (visible is None or not set(c.allowed_depts).isdisjoint(visible)))
+    if not _is_open(c):
+        return False
+    return c.security_level in EXPANDABLE_LEVELS and _is_visible_to(c, visible)
+
+
+def _is_open(c: ConceptAccess) -> bool:
+    return c.status == "approved" and c.is_active
+
+
+def _is_visible_to(c: ConceptAccess, visible: Collection[str] | None) -> bool:
+    return visible is None or not set(c.allowed_depts).isdisjoint(visible)

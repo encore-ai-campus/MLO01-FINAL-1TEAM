@@ -41,7 +41,9 @@ def daily_end(now: datetime, policy: RatePolicy) -> datetime:
 
 def repeated_denial_alert(state: dict, policy: RatePolicy, now: float, history: list[float]) -> bool:
     window_start = now - policy.alert_window_seconds
-    if len(history) < policy.alert_count or history[-policy.alert_count] < window_start or now < state.get("alert_after", 0):
+    if len(history) < policy.alert_count:
+        return False
+    if history[-policy.alert_count] < window_start or now < state.get("alert_after", 0):
         return False
     state["alert_after"] = now + policy.alert_cooldown_seconds
     return True
@@ -69,7 +71,8 @@ def account(state: dict, feature: Feature, profile: str, policy: RatePolicy, now
         history = [value for value in history if value >= keep_since][-policy.alert_history_max_events:]
         state["denials"] = history
 
-    daily_alert = feature == "document" and day.count >= quota.day and usage.get("day_alert_end") != day.end
+    document_day_full = feature == "document" and day.count >= quota.day
+    daily_alert = document_day_full and usage.get("day_alert_end") != day.end
     if daily_alert:
         usage["day_alert_end"] = day.end
     if not blocked_until:
