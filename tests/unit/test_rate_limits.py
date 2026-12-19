@@ -47,15 +47,6 @@ def test_feedback_settings_reject_partial_groups(partial):
         LimitSettings.model_validate(data)
 
 
-def test_legacy_v4_policy_without_employee_upload_still_validates():
-    data = SETTINGS.publication_data()
-    data["version"] = 4
-    del data["rate"]["limits"]["employee"]["upload"]
-    validated = LimitSettings.model_validate(data)
-    assert "upload" not in validated.rate.limits["employee"]
-    assert "upload" in validated.rate.limits["manager"]
-
-
 @pytest.mark.parametrize("drop_key", sorted(QA_HISTORY_REQUEST_FIELDS))
 def test_qa_history_request_limits_reject_partial_group_and_keep_publication_digest(drop_key):
     pub = SETTINGS.publication_data()
@@ -71,6 +62,15 @@ def test_qa_history_request_limits_reject_partial_group_and_keep_publication_dig
     del partial["request"][drop_key]
     with pytest.raises(ValidationError, match="qa history"):
         LimitSettings.model_validate(partial)
+
+
+def test_legacy_v4_policy_without_employee_upload_still_validates():
+    data = SETTINGS.publication_data()
+    data["version"] = 4
+    del data["rate"]["limits"]["employee"]["upload"]
+    validated = LimitSettings.model_validate(data)
+    assert "upload" not in validated.rate.limits["employee"]
+    assert "upload" in validated.rate.limits["manager"]
 
 
 

@@ -2998,6 +2998,26 @@ button.kpi-cell.is-clickable.is-selected {
 }
 @media (max-width: 720px) {
   .portal-grid { grid-template-columns: 1fr; }
-  .guest-header, .guest-footer { padding: 0 16px; }
+  .guest-header, .guest-footer { padding: 8px 16px; height: auto; flex-wrap: wrap; gap: 8px; }
+  .guest-nav-left, .guest-nav-right { flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .app-shell { position: relative; }
+  .sidebar:not(.is-collapsed) { position: absolute; inset: 0 auto auto 0; }
+  .sidebar:not(.is-collapsed) + .app-main { margin-left: var(--sidebar-collapsed); }
+  .topbar, .subtab-bar { height: auto; min-height: 44px; padding: 8px 12px; flex-wrap: wrap; gap: 8px; }
+  .topbar-right, .breadcrumbs, .subtab-list, .panel-header { flex-wrap: wrap; gap: 6px; }
+  .topbar-right, .subtab-list, .panel-header > * { min-width: 0; max-width: 100%; }
+  .topbar-right { flex-shrink: 1; }
+  .omnibar { flex-wrap: wrap; gap: 6px; padding: 7px 10px; }
+  .omnibar-input { flex: 1 1 70%; width: 0; }
+  .omnibar-tab-hint { display: none; }
+  .mode-switch { flex-wrap: wrap; max-width: 100%; }
+  .mode-btn { min-width: 0; }
+  .split-2col, .split-left-narrow, .guest-article-grid, .answer-split-grid, .doc-viewer-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-body :is(input, select, textarea, .filter-chip) { max-width: 100%; }
+  .quick-list-left, .quick-list-row, .field-grid-2 > * { min-width: 0; overflow-wrap: anywhere; }
   .workspace-body { padding: 16px; }
 }
+
+.handoff-summary { white-space: pre-wrap; overflow-wrap: anywhere; }

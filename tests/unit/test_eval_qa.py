@@ -2,6 +2,7 @@
 import asyncio
 import inspect as pyinspect
 import json
+import threading
 from types import SimpleNamespace as NS
 
 import pytest
@@ -191,6 +192,81 @@ def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="Q-MISS"):
         asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
     assert opened == []
+
+
+def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch(tmp_path):
+    """P2: 엔진 시간 제한 뒤 남은 Q1 스레드가 Q2 전환 후 끝나도 Q1·Q2 벡터가 서로 덮어쓰지 않고, 재시도 선저장 값도 유지."""
+    cache_file = tmp_path / "embed-cache-live.json"
+    q1_entered, release_q1 = threading.Event(), threading.Event()
+    q3_entered, release_q3 = threading.Event(), threading.Event()
+    q3_calls = 0
+    q3_lock = threading.Lock()
+
+    class LiveEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            nonlocal q3_calls
+            if text == "질의 1":
+                q1_entered.set()
+                assert release_q1.wait(5)
+                return [1, 0]
+            if text == "질의 2":
+                return [0, 1]
+            if text == "질의 3":
+                with q3_lock:
+                    q3_calls += 1
+                    call_no = q3_calls
+                if call_no == 1:
+                    q3_entered.set()
+                    assert release_q3.wait(5)
+                    return [9, 9]
+                return [3, 4]
+            raise AssertionError(f"unexpected query: {text}")
+
+    cached = CachedEmbedder(cache_file, "test-model", LiveEmbedder())
+    results: dict[str, list[float]] = {}
+    errors: list[BaseException] = []
+
+    def run_in_thread(name: str, text: str) -> None:
+        try:
+            results[name] = cached.embed_query(text)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    # 1) Q1 이 라이브 호출 중 멈춰 있는 동안 Q2 로 전환해 Q2 를 먼저 완료한 뒤 Q1 을 끝낸다.
+    cached.set_case("Q1", "질의 1")
+    t1 = threading.Thread(target=run_in_thread, args=("Q1", "질의 1"))
+    t1.start()
+    assert q1_entered.wait(5)
+
+    cached.set_case("Q2", "질의 2")
+    assert cached.embed_query("질의 2") == [0.0, 1.0]
+
+    release_q1.set()
+    t1.join(5)
+    assert not t1.is_alive() and errors == []
+    assert results["Q1"] == [1.0, 0.0]
+
+    # 2) 같은 문항(Q3)의 재시도가 먼저 저장된 뒤 늦은 첫 호출이 끝나도 먼저 저장한 값([3.0, 4.0])이 남는다.
+    cached.set_case("Q3", "질의 3")
+    t3 = threading.Thread(target=run_in_thread, args=("Q3-slow", "질의 3"))
+    t3.start()
+    assert q3_entered.wait(5)
+    assert cached.embed_query("질의 3") == [3.0, 4.0]
+    release_q3.set()
+    t3.join(5)
+    assert not t3.is_alive() and errors == []
+    assert results["Q3-slow"] == [3.0, 4.0]
+
+    cached.save()
+    saved = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert saved == {"model": "test-model", "vectors": {"Q1": [1.0, 0.0], "Q2": [0.0, 1.0], "Q3": [3.0, 4.0]}}
+
+    reloaded = CachedEmbedder(cache_file, "test-model", None)
+    assert reloaded.readonly
+    reloaded.require_cases(["Q1", "Q2", "Q3"])
+    for cid, qtext, expected in (("Q1", "질의 1", [1.0, 0.0]), ("Q2", "질의 2", [0.0, 1.0]), ("Q3", "질의 3", [3.0, 4.0])):
+        reloaded.set_case(cid, qtext)
+        assert reloaded.embed_query(qtext) == expected
 
 
 def test_code_hash_covers_app_and_eval_scripts():
@@ -422,6 +498,35 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))
 
 
+def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
+    from eval_qa import Recording
+    from rag_api.qa.prompt import LLMAnswer
+    from rag_api.qa.rewrite import RewriteOutput
+    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
+
+    seen = []
+
+    class _StubLLM:
+        def __init__(self):
+            self.cfg = None
+
+        async def parse(self, messages, schema, *, scope=None, transmission=None, **kwargs):
+            seen.append((schema, scope, kwargs))
+            if transmission is not None:
+                transmission.latency_s = 0.02
+            if schema is RewriteOutput:
+                return RewriteOutput(standalone_query="법인카드 정산 한도", is_followup=True)
+            return LLMAnswer(status="answered", answer=[{"text": "답", "citations": ["E1"]}])
+
+    rec = Recording(_StubLLM())  # type: ignore[arg-type]
+    rw_scope = InputScope("qa_rewrite", "t1", "it_service", ("B",), REWRITE_FIELDS)
+    out_rw = asyncio.run(rec.parse([], RewriteOutput, scope=rw_scope, timeout_s=1.0, max_tokens=128, disable_thinking=True))
+    assert out_rw.standalone_query == "법인카드 정산 한도" and rec.last is None
+    assert seen[0][2] == {"timeout_s": 1.0, "max_tokens": 128, "disable_thinking": True}
+    out_qa = asyncio.run(rec.parse([], LLMAnswer))
+    assert out_qa.status == "answered" and rec.last["answerable"] is True
+
+
 def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
     """결정론 지표 3종(ACL·Temporal·Abstention): fallback_excerpts 비혼입·benchmark 분리·오프라인 소급 일치."""
     import eval_qa
@@ -550,39 +655,13 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
     assert legacy_det["acl_violation"]["follow_up_rate"] == 0.0
 
     # CLI --recompute (DB·LLM 0회)
-    import subprocess, sys
+    import os, subprocess, sys
+    env = {"PYTHONPATH": os.pathsep.join([str(REPO / "apps"), str(REPO / "scripts")]), "PATH": ""}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     proc = subprocess.run(
         [sys.executable, str(REPO / "scripts" / "eval_qa.py"), "--recompute", str(legacy_eval)],
         capture_output=True, text=True, check=True,
-        env={"PYTHONPATH": f"{REPO / 'apps'}:{REPO / 'scripts'}", "PATH": ""},
+        env=env,
     )
     assert json.loads(proc.stdout) == legacy_det
-
-
-def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
-    from eval_qa import Recording
-    from rag_api.qa.prompt import LLMAnswer
-    from rag_api.qa.rewrite import RewriteOutput
-    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
-
-    seen = []
-
-    class _StubLLM:
-        def __init__(self):
-            self.cfg = None
-
-        async def parse(self, messages, schema, *, scope=None, transmission=None, **kwargs):
-            seen.append((schema, scope, kwargs))
-            if transmission is not None:
-                transmission.latency_s = 0.02
-            if schema is RewriteOutput:
-                return RewriteOutput(standalone_query="법인카드 정산 한도", is_followup=True)
-            return LLMAnswer(status="answered", answer=[{"text": "답", "citations": ["E1"]}])
-
-    rec = Recording(_StubLLM())  # type: ignore[arg-type]
-    rw_scope = InputScope("qa_rewrite", "t1", "it_service", ("B",), REWRITE_FIELDS)
-    out_rw = asyncio.run(rec.parse([], RewriteOutput, scope=rw_scope, timeout_s=1.0, max_tokens=128, disable_thinking=True))
-    assert out_rw.standalone_query == "법인카드 정산 한도" and rec.last is None
-    assert seen[0][2] == {"timeout_s": 1.0, "max_tokens": 128, "disable_thinking": True}
-    out_qa = asyncio.run(rec.parse([], LLMAnswer))
-    assert out_qa.status == "answered" and rec.last["answerable"] is True

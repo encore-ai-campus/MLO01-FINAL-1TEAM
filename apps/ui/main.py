@@ -43,6 +43,7 @@ def render(request, name, data=None, status_code=200):
         "public_docs": [],
         "guest_mode": False,
         "local_login_enabled": request.app.state.local_login_enabled,
+        "document_revision_enabled": request.app.state.document_revision_enabled,
         "extended_api_enabled": request.app.state.extended_api_enabled,
         "workflow_capabilities": None,
         "today_iso": date.today().isoformat(),
@@ -50,34 +51,44 @@ def render(request, name, data=None, status_code=200):
     }
     if context.get("workflow_capabilities") is None:
         context["workflow_capabilities"] = _effective_workflow_caps(
-            context, local_login=request.app.state.local_login_enabled
+            context, local_login=request.app.state.local_login_enabled, extended=request.app.state.extended_api_enabled
         )
     if not partial and name.startswith("partials/"):
         name = "live.html"
     return templates.TemplateResponse(request, name, context, status_code=status_code, headers=headers)
 
 
-def _effective_workflow_caps(ctx: dict, *, local_login: bool) -> dict:
-    """Resolve workflow capabilities from /api/v1/ui/context, falling back cleanly for older backends."""
+def _effective_workflow_caps(ctx: dict, *, local_login: bool, extended: bool) -> dict:
     raw = ctx.get("workflow_capabilities")
-    if isinstance(raw, dict):
+    authenticated = local_login and ctx.get("authenticated") is True
+    if authenticated and isinstance(raw, dict):
+        def choices(name, permitted):
+            values = raw.get(name)
+            if not isinstance(values, list) or any(not isinstance(v, str) or v not in permitted for v in values):
+                return []
+            return values
+
+        types = choices("allowed_doc_types", SAFE_DOC_TYPES)
+        levels = choices("allowed_security_levels", SAFE_SECURITY_LEVELS)
+        modes = choices("allowed_modes", {"new", "new_version"})
         return {
-            "can_upload": bool(raw.get("can_upload")),
-            "can_review": bool(raw.get("can_review")),
-            "allowed_doc_types": list(raw.get("allowed_doc_types") or []),
-            "allowed_security_levels": list(raw.get("allowed_security_levels") or []),
-            "allowed_modes": list(raw.get("allowed_modes") or []),
-            "own_dept_only": bool(raw.get("own_dept_only", True)),
-            "always_requires_review": bool(raw.get("always_requires_review", True)),
-            "auto_publish_doc_types": list(raw.get("auto_publish_doc_types") or []),
-            "auto_publish_security_levels": list(raw.get("auto_publish_security_levels") or []),
-            "auto_publish_modes": list(raw.get("auto_publish_modes") or []),
+            "can_upload": raw.get("can_upload") is True and bool(types and levels and modes),
+            "can_review": raw.get("can_review") is True,
+            "allowed_doc_types": types,
+            "allowed_security_levels": levels,
+            "allowed_modes": modes,
+            "own_dept_only": raw.get("own_dept_only") is not False,
+            "always_requires_review": raw.get("always_requires_review") is not False,
+            "auto_publish_doc_types": choices("auto_publish_doc_types", types),
+            "auto_publish_security_levels": choices("auto_publish_security_levels", levels),
+            "auto_publish_modes": choices("auto_publish_modes", modes),
         }
     account = ctx.get("account") if isinstance(ctx.get("account"), dict) else None
     role = str((account or {}).get("role") or "").lower()
-    authenticated = bool(ctx.get("authenticated"))
-    privileged = (not local_login) or (authenticated and role in ("admin", "dept_manager"))
-    is_admin = (not local_login) or (authenticated and role == "admin")
+    # The deployed pre-capability contract derives these two roles from APP /auth/me.
+    legacy = authenticated and not extended and "workflow_capabilities" not in ctx
+    privileged = legacy and role in ("admin", "dept_manager")
+    is_admin = legacy and role == "admin"
     return {
         "can_upload": privileged,
         "can_review": privileged,
@@ -96,10 +107,14 @@ async def page_context(request: Request) -> dict:
     data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
     if not isinstance(data.get("departments"), dict):
         raise invalid_response()
-    if request.app.state.local_login_enabled and data.get("authenticated"):
+    data["account"] = None
+    if request.app.state.local_login_enabled and data.get("authenticated") is True:
         data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+    questions = data.get("ojt_questions")
+    data["ojt_questions"] = ([question for question in questions if isinstance(question, str) and question.strip()][:3]
+                             if isinstance(questions, list) else [])
     data["workflow_capabilities"] = _effective_workflow_caps(
-        data, local_login=request.app.state.local_login_enabled
+        data, local_login=request.app.state.local_login_enabled, extended=request.app.state.extended_api_enabled
     )
     return data
 
@@ -142,6 +157,22 @@ def check_origin(request: Request, *, allow_multipart: bool = False) -> None:
         raise ApiFailure(415, "UNSUPPORTED_FORM", "이 페이지에서 양식을 다시 제출해 주세요.")
 
 
+def valid_doc_id(value) -> bool:
+    return isinstance(value, str) and value not in (".", "..") and DOC_ID_RE.fullmatch(value) is not None
+
+
+def require_doc_id(value):
+    if not valid_doc_id(value):
+        raise ApiFailure(422, "VALIDATION_FAILED", "문서 식별자를 확인해 주세요.")
+
+
+def document_return_url(value: str, default: str) -> str:
+    parsed = urlsplit(value) if value.startswith("/ui/") else None
+    if parsed and parsed.path in ("/ui/admin/documents", "/ui/manager/docs"):
+        return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    return default
+
+
 def configured_origin(value):
     url = urlsplit(value)
     if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
@@ -168,6 +199,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         pipe_ca_file = os.environ.get("PIPE_API_CA_FILE") or ca_file
         if (app.state.local_login_enabled or ca_file) and urlsplit(upstream).scheme != "https":
             raise ValueError("LOCAL login and private CA settings require an HTTPS APP origin")
+        if pipe_upstream and urlsplit(pipe_upstream).scheme != "https":
+            raise ValueError("PIPE requires an HTTPS origin")
         async with make_client(upstream, transport, ca_file) as client:
             app.state.api = client
             if pipe_upstream:
@@ -175,13 +208,14 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                     app.state.pipe_api = pipe_client
                     yield
             else:
-                app.state.pipe_api = client
+                app.state.pipe_api = None
                 yield
 
     app = FastAPI(title="Upmutok UI", lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
@@ -194,6 +228,9 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         request.state.request_id = f"web-{uuid4().hex}"
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
+        if not request.url.path.startswith("/ui/static/"):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Frame-Options"] = "DENY"
         return response
 
     @app.exception_handler(ApiFailure)
@@ -206,26 +243,41 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         return render(request, "partials/error.html",
                       {"error": error, "trace_id": error.trace_id or request.state.request_id}, error.http_status)
 
-    async def require_staff(request: Request, allowed_roles: tuple[str, ...]) -> tuple[dict, dict | None]:
+    async def require_account(request: Request) -> tuple[dict, dict]:
+        if not app.state.local_login_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
         ctx = await page_context(request)
         account = ctx.get("account")
-        if app.state.local_login_enabled:
-            if not ctx.get("authenticated") or not isinstance(account, dict):
-                raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
-            if str(account.get("role") or "").lower() not in allowed_roles:
-                raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
+        if ctx.get("authenticated") is not True or not isinstance(account, dict):
+            raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
         return ctx, account
 
-    async def require_reviewer(request: Request) -> tuple[dict, dict | None]:
-        ctx = await page_context(request)
-        account = ctx.get("account")
-        if app.state.local_login_enabled:
-            if not ctx.get("authenticated") or not isinstance(account, dict):
-                raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
-            caps = _effective_workflow_caps(ctx, local_login=True)
-            if not caps.get("can_review"):
-                raise ApiFailure(403, "FORBIDDEN", "문서 검수 권한이 없습니다.")
+    async def require_staff(request: Request, allowed_roles: tuple[str, ...]) -> tuple[dict, dict]:
+        ctx, account = await require_account(request)
+        if str(account.get("role") or "").lower() not in allowed_roles:
+            raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         return ctx, account
+
+    async def require_reviewer(request: Request) -> tuple[dict, dict]:
+        ctx, account = await require_account(request)
+        if not ctx["workflow_capabilities"]["can_review"]:
+            raise ApiFailure(403, "FORBIDDEN", "문서 검수 권한이 없습니다.")
+        return ctx, account
+
+    async def require_upload(request: Request) -> tuple[dict, dict]:
+        ctx, account = await require_account(request)
+        if not ctx["workflow_capabilities"]["can_upload"]:
+            raise ApiFailure(403, "FORBIDDEN", "문서 등록 권한이 없습니다.")
+        return ctx, account
+
+    async def require_pending_review_action(request: Request, doc_id: str, version_id: UUID, permission: str):
+        require_doc_id(doc_id)
+        detail = await call(request, "GET", f"/admin/v1/documents/{quote(doc_id, safe='')}", deadline=10)
+        pending = detail.get("pending")
+        if detail.get("doc_id") != doc_id or not isinstance(pending, dict) or pending.get("version_id") != str(version_id):
+            raise ApiFailure(409, "REVIEW_VERSION_CHANGED", "검수 대상이 변경되었습니다. 목록을 새로고침해 주세요.")
+        if pending.get(permission) is not True:
+            raise ApiFailure(403, "FORBIDDEN", "이 검수판의 작업 권한을 확인할 수 없습니다.")
 
     # -----------------------------------------------------------------------
     # Health & Entry
@@ -403,6 +455,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             payload = {"question": question}
             doc_ids = [value for value in fields.getlist("doc_ids") if value]
             if doc_ids:
+                for doc_id in doc_ids:
+                    require_doc_id(doc_id)
                 payload["doc_ids"] = doc_ids
         result = await call(request, "POST", "/api/v1/qa/answers", json=payload)
         if "status" not in result or "trace_id" not in result:
@@ -427,49 +481,114 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                          origin=app.state.public_origin, json=body)
         return render(request, "partials/feedback_ack.html", {"feedback": res})
 
+    async def revision_acl(request: Request, ctx: dict, account: dict, doc_id: str) -> dict:
+        """Read the authoritative document type and ACL on both display and submission."""
+        caps = ctx["workflow_capabilities"]
+        denied = ApiFailure(403, "FORBIDDEN", "현재 문서의 유형, 소관 부서와 열람 범위를 확인해 주세요.")
+        if not caps["can_upload"] or "new_version" not in caps["allowed_modes"]:
+            raise denied
+        if not app.state.document_revision_enabled:
+            raise ApiFailure(503, "REVISION_UNAVAILABLE", "문서 개정 연동이 준비되지 않았습니다.")
+        detail = await call(request, "GET", f"/admin/v1/documents/{quote(doc_id, safe='')}", deadline=10)
+        owner, level, acl = detail.get("dept_owner"), detail.get("security_level"), detail.get("allowed_depts")
+        doc_type = detail.get("doc_type")
+        if (detail.get("doc_id") != doc_id or not isinstance(owner, str) or not DEPT_CODE_RE.fullmatch(owner)
+                or not isinstance(doc_type, str) or doc_type not in caps["allowed_doc_types"]
+                or owner not in ctx["departments"] or owner in ("PUBLIC", "ALL_EMP", "ALL")
+                or (caps["own_dept_only"] and owner != (account.get("dept_code") or ctx.get("account_dept")))
+                or level not in caps["allowed_security_levels"] or not isinstance(acl, list) or not acl
+                or any(not isinstance(d, str) or not DEPT_CODE_RE.fullmatch(d) for d in acl)
+                or len(set(acl)) != len(acl)):
+            raise denied
+        scope = {"C": {"ALL_EMP"}, "D": {"PUBLIC"}}.get(level)
+        if scope is None:
+            scope = set(ctx["departments"]) - {"ALL", "ALL_EMP", "PUBLIC"}
+        if not set(acl) <= scope:
+            raise denied
+        return {"owner": owner, "level": level, "departments": acl, "doc_type": doc_type}
+
     @app.get("/ui/documents/new", name="ui-doc-compose")
     async def doc_compose_page(
         request: Request,
         mode: str = "new",
         doc_id: str | None = None,
-        job_id: str | None = None,
+        job_id: UUID | None = None,
     ):
-        ctx = await page_context(request)
-        if app.state.local_login_enabled and not ctx.get("authenticated"):
-            return RedirectResponse("/login", status_code=303)
+        ctx, account = await require_account(request)
+        if doc_id is not None:
+            require_doc_id(doc_id)
+        if mode not in ("new", "new_version") or (mode == "new_version" and not doc_id):
+            raise ApiFailure(422, "VALIDATION_FAILED", "문서 작성 방식을 확인해 주세요.")
+        can_upload = ctx["workflow_capabilities"]["can_upload"]
+        revision = await revision_acl(request, ctx, account, doc_id) if mode == "new_version" else None
+        pipe_ready = False
+        if can_upload and app.state.pipe_api is not None:
+            health, _ = await optional_api(
+                call_pipe(request, "GET", "/healthz", deadline=3, anonymous=True)
+            )
+            pipe_ready = health is not None and health.get("status") == "ok"
         job_status = None
         job_error = None
         if job_id:
+            if not can_upload:
+                raise ApiFailure(403, "FORBIDDEN", "문서 등록 권한이 없습니다.")
             job_status, job_error = await optional_api(
-                call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{quote(job_id, safe='')}", deadline=10)
+                call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{job_id}", deadline=10)
             )
+            if job_error and job_error.http_status == 401:
+                raise job_error
         return render(request, "compose.html", {
             **ctx,
+            "pipe_ready": pipe_ready,
             "compose_mode": "new_version" if mode == "new_version" else "new",
             "target_doc_id": doc_id or "",
+            "revision": revision,
             "job_status": job_status,
             "job_error": job_error,
+            "forget_job": job_id if job_error and job_error.http_status in (403, 404) else None,
         })
 
     @app.post("/ui/documents/upload", name="ui-doc-upload")
     async def doc_upload(request: Request):
         check_origin(request, allow_multipart=True)
+        ctx, account = await require_upload(request)
+        caps = ctx["workflow_capabilities"]
         async with request.form(max_fields=32) as form:
             submit_kind = str(form.get("submit_kind") or "compose")
-            mode = "new_version" if str(form.get("mode") or "new") == "new_version" else "new"
+            mode = str(form.get("mode") or "new")
             doc_id = str(form.get("doc_id") or "").strip()
             title = str(form.get("title") or "").strip()
             body_text = str(form.get("body") or "").strip()
             doc_type = str(form.get("doc_type") or "ojt_guide").strip()
-            if doc_type not in SAFE_DOC_TYPES:
-                doc_type = "ojt_guide"
             dept_owner = str(form.get("dept_owner") or "").strip()
-            allowed_depts = str(form.get("allowed_depts") or "ALL_EMP").strip()
-            if allowed_depts == "ALL":
-                allowed_depts = "ALL_EMP"
+            requested = [code.strip() for field in form.getlist("allowed_depts") for code in str(field).split(",")]
+            if requested == ["ALL"]:
+                requested = ["ALL_EMP"]
+            allowed_depts = ",".join(requested)
             security_level = str(form.get("security_level") or "C").strip().upper()
-            if security_level not in SAFE_SECURITY_LEVELS:
-                security_level = "C"
+            if doc_id or mode == "new_version":
+                require_doc_id(doc_id)
+            if (mode not in caps["allowed_modes"] or doc_type not in caps["allowed_doc_types"]
+                    or security_level not in caps["allowed_security_levels"]):
+                raise ApiFailure(403, "FORBIDDEN", "현재 계정에서 허용된 문서 등록 범위를 확인해 주세요.")
+            if not DEPT_CODE_RE.fullmatch(dept_owner) or not allowed_depts:
+                raise ApiFailure(422, "VALIDATION_FAILED", "문서 소관 부서와 열람 범위를 선택해 주세요.")
+            if caps["own_dept_only"] and dept_owner != (account.get("dept_code") or ctx.get("account_dept")):
+                raise ApiFailure(403, "FORBIDDEN", "소관 부서 문서만 등록할 수 있습니다.")
+            allowed_scope = {"C": {"ALL_EMP"}, "D": {"PUBLIC"}}.get(security_level)
+            if allowed_scope is None:
+                allowed_scope = ({dept_owner} if caps["own_dept_only"] else set(ctx["departments"])) - {"ALL_EMP", "PUBLIC"}
+            if mode == "new_version":
+                current = await revision_acl(request, ctx, account, doc_id)
+                if form.getlist("doc_type") != [current["doc_type"]]:
+                    raise ApiFailure(403, "FORBIDDEN", "개정 시 기존 문서 유형을 유지해 주세요.")
+                expected = current["departments"]
+                if (dept_owner != current["owner"] or security_level != current["level"]
+                        or len(requested) != len(expected) or set(requested) != set(expected)):
+                    raise ApiFailure(403, "FORBIDDEN", "개정 시 기존 소관 부서와 보안 수준, 열람 범위를 유지해 주세요.")
+                allowed_depts = ",".join(expected)
+            elif allowed_depts not in allowed_scope:
+                raise ApiFailure(403, "FORBIDDEN", "보안 수준에 허용된 열람 범위를 선택해 주세요.")
             effective_from = str(form.get("effective_from") or date.today().isoformat()).strip()
             effective_to = str(form.get("effective_to") or "").strip()
             chapter_id = str(form.get("chapter_id") or "CH-01").strip()
@@ -523,6 +642,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.get("/ui/documents/jobs/{job_id}", name="ui-doc-job-status")
     async def doc_job_status(request: Request, job_id: UUID):
+        await require_upload(request)
         result = await call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{job_id}", deadline=10)
         if request.headers.get("HX-Request") == "true":
             return render(request, "partials/upload_job.html", {"job": result})
@@ -534,7 +654,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                        doc_version: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
                        chunk_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
         guest_mode = request.scope["route"].name == "ui-guest-document"
-        if doc_id in (".", "..") or "version_tag" in request.query_params:
+        require_doc_id(doc_id)
+        if "version_tag" in request.query_params:
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 주소를 확인해 주세요.")
         params = {key: value for key, value in (("doc_version", doc_version), ("chunk_id", chunk_id)) if value is not None}
         result = await call(request, "GET", f"/api/v1/documents/{quote(doc_id, safe='')}", anonymous=guest_mode, params=params)
@@ -621,7 +742,10 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             params["q"] = q.strip()[:100]
         docs_res, docs_err = await optional_api(call(request, "GET", "/admin/v1/documents", params=params, deadline=10))
         docs = docs_res.get("documents", []) if isinstance(docs_res, dict) else []
-        target_id = selected if (selected and DOC_ID_RE.fullmatch(selected)) else (docs[0]["doc_id"] if docs else "")
+        docs = [row for row in docs if isinstance(row, dict) and valid_doc_id(row.get("doc_id"))] if isinstance(docs, list) else []
+        if selected:
+            require_doc_id(selected)
+        target_id = selected or (docs[0]["doc_id"] if docs else "")
         detail = None
         diff_data = None
         detail_err = None
@@ -630,9 +754,13 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                 call(request, "GET", f"/admin/v1/documents/{quote(target_id, safe='')}", deadline=10)
             )
             pending = detail.get("pending") if isinstance(detail, dict) else None
-            if isinstance(pending, dict) and pending.get("version_id"):
+            if pending is not None:
+                try:
+                    version_id = UUID(str(pending["version_id"]))
+                except (KeyError, TypeError, ValueError):
+                    raise invalid_response() from None
                 diff_data, _ = await optional_api(
-                    call(request, "GET", f"/admin/v1/documents/{quote(target_id, safe='')}/versions/{quote(str(pending['version_id']), safe='')}/diff", deadline=10)
+                    call(request, "GET", f"/admin/v1/documents/{quote(target_id, safe='')}/versions/{version_id}/diff", deadline=10)
                 )
         return render(request, "admin_documents.html", {
             **ctx,
@@ -650,6 +778,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def admin_doc_approve(request: Request, doc_id: str, version_id: UUID):
         check_origin(request)
         await require_reviewer(request)
+        await require_pending_review_action(request, doc_id, version_id, "can_approve")
         async with request.form(max_fields=4) as fields:
             reason = (fields.get("reason") or "").strip() or None
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/versions/{version_id}/approve",
@@ -661,6 +790,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def admin_doc_reject(request: Request, doc_id: str, version_id: UUID):
         check_origin(request)
         await require_reviewer(request)
+        await require_pending_review_action(request, doc_id, version_id, "can_reject")
         async with request.form(max_fields=4) as fields:
             reason = (fields.get("reason") or "").strip()
         if not reason:
@@ -673,6 +803,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def admin_doc_acl(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
+        require_doc_id(doc_id)
         async with request.form(max_fields=12) as fields:
             sec = (fields.get("security_level") or "").strip().upper() or None
             allowed = [d.strip() for d in fields.getlist("allowed_depts") if d and d.strip()]
@@ -680,6 +811,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             reason = (fields.get("reason") or "").strip() or None
             next_url = str(fields.get("next") or "/ui/admin/documents")
         payload = {}
+        if (sec and sec not in SAFE_SECURITY_LEVELS) or any(not DEPT_CODE_RE.fullmatch(d) for d in allowed):
+            raise ApiFailure(422, "VALIDATION_FAILED", "문서 권한 값을 확인해 주세요.")
         if sec in SAFE_SECURITY_LEVELS:
             payload["security_level"] = sec
         if allowed:
@@ -688,15 +821,17 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             payload["dept_owner"] = dept_owner
         if reason:
             payload["reason"] = reason
+        if not any(key in payload for key in ("security_level", "allowed_depts", "dept_owner")):
+            raise ApiFailure(422, "VALIDATION_FAILED", "변경할 문서 권한을 입력해 주세요.")
         await call(request, "PATCH", f"/admin/v1/documents/{quote(doc_id, safe='')}/acl",
                    origin=app.state.public_origin, json=payload)
-        safe_next = next_url if next_url.startswith("/ui/") else "/ui/admin/documents"
-        return RedirectResponse(safe_next, status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
 
     @app.post("/ui/admin/documents/{doc_id}/unpublish", name="ui-admin-doc-unpublish")
     async def admin_doc_unpublish(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
+        require_doc_id(doc_id)
         async with request.form(max_fields=4) as fields:
             reason = (fields.get("reason") or "").strip()
             next_url = str(fields.get("next") or "/ui/admin/documents")
@@ -704,20 +839,19 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 내리기 사유를 입력해 주세요.")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/unpublish",
                    origin=app.state.public_origin, json={"reason": reason})
-        safe_next = next_url if next_url.startswith("/ui/") else "/ui/admin/documents"
-        return RedirectResponse(safe_next, status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
 
     @app.post("/ui/admin/documents/{doc_id}/verify", name="ui-admin-doc-verify")
     async def admin_doc_verify(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
+        require_doc_id(doc_id)
         async with request.form(max_fields=4) as fields:
             reason = (fields.get("reason") or "").strip() or None
             next_url = str(fields.get("next") or "/ui/manager/docs")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/verify",
                    origin=app.state.public_origin, json={"reason": reason} if reason else {})
-        safe_next = next_url if next_url.startswith("/ui/") else "/ui/manager/docs"
-        return RedirectResponse(safe_next, status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/manager/docs"), status_code=303)
 
     @app.get("/ui/admin/feedback", name="ui-admin-feedback")
     async def admin_feedback_page(request: Request, status: str = "open,in_review", golden: bool = False):
@@ -782,15 +916,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def admin_pack_switch(request: Request):
         check_origin(request)
         await require_staff(request, ("admin",))
-        async with request.form(max_fields=6) as fields:
-            target_pack = (fields.get("active_pack") or "").strip()
-            reason = (fields.get("reason") or "").strip() or None
-        if not target_pack:
-            raise ApiFailure(422, "VALIDATION_FAILED", "전환할 지식 패키지를 선택해 주세요.")
-        await call(request, "PUT", "/admin/v1/packs/active",
-                   origin=app.state.public_origin,
-                   json={"active_pack": target_pack, **({"reason": reason} if reason else {})})
-        return RedirectResponse("/ui/admin/settings?switched=1", status_code=303)
+        raise ApiFailure(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
 
     # -----------------------------------------------------------------------
     # External Groupware Embed (Live rag_api-connected floating widget!)

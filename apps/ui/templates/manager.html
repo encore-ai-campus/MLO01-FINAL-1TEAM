@@ -178,7 +178,11 @@
               <td><span class="status-dot {{ 'is-success' if d.state == 'published' else ('is-warning' if d.state == 'review_new' else 'is-danger') }}">{{ d.state }}</span></td>
               <td style="text-align:right">
                 <div class="row" style="justify-content:flex-end;gap:5px">
+                  {% if document_revision_enabled and workflow_capabilities.can_upload and 'new_version' in workflow_capabilities.allowed_modes %}
                   <a class="btn btn-sm btn-secondary" href="{{ request.url_for('ui-doc-compose') }}?mode=new_version&doc_id={{ d.doc_id }}">편집</a>
+                  {% else %}
+                  <button type="button" class="btn btn-sm btn-secondary" disabled title="문서 개정 연동 또는 개정 권한이 필요합니다">편집</button>
+                  {% endif %}
                   <form method="post" action="{{ request.url_for('ui-admin-doc-verify', doc_id=d.doc_id) }}" style="display:inline">
                     <input type="hidden" name="next" value="/ui/manager/docs?view={{ docs_view }}">
                     <button type="submit" class="btn btn-sm btn-secondary">확인</button>
@@ -212,5 +216,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}

@@ -22,7 +22,7 @@ from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import (
@@ -367,7 +367,7 @@ def build_document(
         rec_owner = p_meta.get("dept_owner")
         if not isinstance(rec_owner, str) or not rec_owner.strip():
             rec_owner = doc_row["dept_owner"]
-        can_approve = True
+        can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
         can_reject = True
         if ctx is not None:
             pol = policy if policy is not None else startup_workflow_policy()
@@ -375,7 +375,8 @@ def build_document(
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
             reviewable = not _review_access(ctx, doc_row, pending_row).blocked
-            can_approve = reviewable and evaluate_review(
+            approvable = reviewable and can_approve
+            can_approve = approvable and evaluate_review(
                 pol,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],

@@ -93,7 +93,7 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn('id="password" name="password" type="password" value=""', login.text)
         self.assertIn('data-auth-tab="signup"', login.text)
         self.assertIn('id="signup-receipt-modal"', login.text)
-        self.assertNotIn("신청 상태 확인", login.text)
+        self.assertIn('id="application-status-mode"', login.text)
 
     def test_archive_search_and_feedback_submission(self):
         seen = []
@@ -138,6 +138,58 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertEqual(fb.status_code, 200)
         self.assertIn("피드백이 접수되었습니다", fb.text)
 
+    def test_protected_workflows_close_when_local_login_is_disabled(self):
+        def no_upstream(request):
+            self.fail(f"Protected route reached an upstream: {request.url.path}")
+
+        client = self.make_client(no_upstream, local_login=False)
+        job = "00000000-0000-0000-0000-000000000111"
+        for path in ("/ui/manager", "/ui/admin/documents", "/ui/documents/new", f"/ui/documents/jobs/{job}"):
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path, follow_redirects=False).status_code, 404)
+
+    def test_pipe_never_falls_back_to_app_origin(self):
+        def app_handle(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager"})
+            self.fail(f"PIPE request reached the APP origin: {request.url.path}")
+
+        client = self.make_client(app_handle)
+        job = "00000000-0000-0000-0000-000000000111"
+        page = client.get("/ui/documents/new")
+        self.assertIn('class="btn btn-primary btn-lg" disabled', page.text)
+        self.assertIn("문서 등록 서비스에 연결할 수 없습니다", page.text)
+        self.assertEqual(client.get(f"/ui/documents/jobs/{job}").status_code, 503)
+
+    def test_unreachable_pipe_disables_compose_without_bypassing_permissions(self):
+        pipe_calls = []
+
+        def app_handle(request):
+            role = request.headers.get("Cookie", "").partition("=")[2]
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role)})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": role})
+            self.fail(f"Unexpected APP request: {request.url.path}")
+
+        def unreachable(request):
+            pipe_calls.append((request.method, request.url.path))
+            raise httpx.ConnectError("fixture connection refused", request=request)
+
+        client = self.make_client(app_handle, unreachable)
+        form = {"title": "격리 문서", "body": "합성 본문", "dept_owner": "OPS", "allowed_depts": "ALL_EMP"}
+        for role, expected in (("dept_manager", 503), ("employee", 403), ("", 303)):
+            headers = {"Origin": ORIGIN}
+            if role:
+                headers["Cookie"] = f"{SESSION_COOKIE}={role}"
+                page = client.get("/ui/documents/new", headers=headers)
+                self.assertIn('class="btn btn-primary btn-lg" disabled', page.text)
+            result = client.post("/ui/documents/upload", data=form, headers=headers, follow_redirects=False)
+            self.assertEqual(result.status_code, expected)
+        self.assertEqual(pipe_calls, [("GET", "/healthz"), ("POST", "/admin/v1/ingestion/uploads")])
+
     def test_live_document_compose_upload_and_job_polling(self):
         pipe_calls = []
 
@@ -150,6 +202,10 @@ class UiV10ProductionTests(unittest.TestCase):
 
         def pipe_handle(request):
             pipe_calls.append((request.method, request.url.path))
+            if request.method == "GET" and request.url.path == "/healthz":
+                self.assertNotIn("cookie", request.headers)
+                self.assertNotIn("authorization", request.headers)
+                return httpx.Response(200, json={"status": "ok"})
             if request.method == "POST" and request.url.path == "/admin/v1/ingestion/uploads":
                 self.assertIn("multipart/form-data", request.headers["content-type"])
                 return httpx.Response(202, json={
@@ -174,6 +230,7 @@ class UiV10ProductionTests(unittest.TestCase):
         page = client.get("/ui/documents/new", headers={"Cookie": f"{SESSION_COOKIE}=mgr"})
         self.assertEqual(page.status_code, 200)
         self.assertIn("문서 등록 요청", page.text)
+        self.assertNotIn('class="btn btn-primary btn-lg" disabled', page.text)
         self.assertIn('id="obsidian-editor"', page.text)
         self.assertIn('data-compose-preview="live"', page.text)
         self.assertIn('data-compose-preview="split"', page.text)
@@ -192,6 +249,7 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertEqual(st.status_code, 200)
         self.assertIn("게시 완료", st.text)
         self.assertEqual(pipe_calls, [
+            ("GET", "/healthz"),
             ("POST", "/admin/v1/ingestion/uploads"),
             ("GET", "/admin/v1/ingestion/uploads/00000000-0000-0000-0000-000000000111"),
         ])
@@ -203,7 +261,7 @@ class UiV10ProductionTests(unittest.TestCase):
             "dept_owner": "OPS", "security_level": "A", "allowed_depts": ["ALL"],
             "is_discoverable": True, "state": "review_new",
             "current": {"version_id": vid, "doc_version": "v2.1", "effective_from": "2026-07-01", "effective_to": None},
-            "pending": {"version_id": vid, "doc_version": "v2.2", "review_reason": "low_confidence", "recommended_dept_owner": "OPS", "effective_from": "2026-12-28", "uploaded_at": "2026-12-10T09:00:00+09:00"},
+            "pending": {"version_id": vid, "doc_version": "v2.2", "review_reason": "low_confidence", "recommended_dept_owner": "OPS", "effective_from": "2026-12-28", "uploaded_at": "2026-12-10T09:00:00+09:00", "can_approve": True},
             "review_reason": "low_confidence", "last_verified_at": None, "verify_due_on": None,
             "flags": {"expiring": False, "unverified": False}, "abandoned_at": None, "updated_at": "2026-12-10T09:00:00+09:00",
         }
@@ -261,7 +319,7 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn("IT-OPS-001", client.get("/ui/manager/docs", headers=mgr).text)
         self.assertEqual(client.post("/ui/manager/ojt-questions", data={"dept_code": "OPS", "questions": "출장비 서류?"}, headers=mgr, follow_redirects=False).status_code, 303)
 
-        # Admin Review Diff + Approve + Feedback + Settings Pack Switch
+        # Admin review and feedback work; settings mutations require server-side reauthentication.
         rev = client.get("/ui/admin/documents", headers=adm)
         self.assertEqual(rev.status_code, 200)
         self.assertIn("기존 구두 확인", rev.text)
@@ -270,7 +328,10 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn("법인카드 기한?", client.get("/ui/admin/feedback", headers=adm).text)
         self.assertIn('disabled title="Golden QA 승격 API 미구현"', client.get("/ui/admin/feedback", headers=adm).text)
         self.assertIn("it_service", client.get("/ui/admin/settings", headers=adm).text)
-        self.assertEqual(client.post("/ui/admin/settings/pack", data={"active_pack": "retail", "reason": "전환"}, headers=adm, follow_redirects=False).status_code, 303)
+        change_pack = client.post("/ui/admin/settings/pack", data={"active_pack": "retail", "reason": "전환"}, headers=adm, follow_redirects=False)
+        self.assertEqual(change_pack.status_code, 403)
+        self.assertIn("REAUTH_REQUIRED", change_pack.text)
+        self.assertEqual(change_pack.headers["Cache-Control"], "private, no-store")
 
         # Groupware + embed script + loading feedback attributes + expand handoff (no duplicate 전체 화면 links)
         gw = client.get("/ui/groupware", headers=emp)
@@ -300,7 +361,7 @@ class UiV10ProductionTests(unittest.TestCase):
         paths = [m[1] for m in mutations]
         self.assertIn("/admin/v1/departments/OPS/ojt-questions", paths)
         self.assertIn(f"/admin/v1/documents/IT-OPS-001/versions/{vid}/approve", paths)
-        self.assertIn("/admin/v1/packs/active", paths)
+        self.assertNotIn("/admin/v1/packs/active", paths)
 
     def test_unimplemented_controls_are_disabled_by_default(self):
         def handle(request):
@@ -352,19 +413,16 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn('class="subtab-btn is-disabled"', mgr_reg.text)
         self.assertIn("소속 부서 구성원 목록", mgr_reg.text)
 
-        # 4. Admin: Modal 07 reject confirm disabled, 전사 계정 현황 rendered, pack switch + Modal 05 + dept status rendered
+        # 4. Admin: account review and read-only settings remain visible.
         adm = {"Cookie": f"{SESSION_COOKIE}=admin"}
         adm_reg = client.get("/account-registration/admin", headers=adm)
         self.assertIn('id="account-reject-modal"', adm_reg.text)
         self.assertIn('disabled title="계정 거절·차단 API 미구현"', adm_reg.text)
         self.assertIn("전사 임직원 계정 현황", adm_reg.text)
         adm_set = client.get("/ui/admin/settings", headers=adm)
-        self.assertIn('id="settings-reauth-modal"', adm_set.text)
-        self.assertIn('id="settings-reauth-gate"', adm_set.text)
-        self.assertIn('id="settings-protected-content" class="stack" style="gap:16px" hidden', adm_set.text)
-        self.assertIn('id="sys-confirm-1" disabled', adm_set.text)
-        self.assertIn('id="sys-confirm-2" style="max-width:340px" placeholder="it_service" autocomplete="off" disabled', adm_set.text)
-        self.assertIn('id="pack-confirm-modal"', adm_set.text)
+        self.assertIn("서버 재인증 연동 후 변경할 수 있습니다", adm_set.text)
+        self.assertNotIn('id="settings-gate-form"', adm_set.text)
+        self.assertNotIn('id="pack-switch-form"', adm_set.text)
         self.assertIn("부서 활성 상태 관리", adm_set.text)
 
     def test_markdown_markers_and_nested_sidebar_subtabs(self):
@@ -372,7 +430,8 @@ class UiV10ProductionTests(unittest.TestCase):
             role = request.headers.get("Cookie", "").partition("=")[2]
             p = request.url.path
             if p == "/api/v1/ui/context":
-                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role)})
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(role),
+                    "workflow_capabilities": {"can_review": role in ("admin", "dept_manager")}})
             if p == "/api/v1/auth/me":
                 return httpx.Response(200, json={
                     "role": role, "name": f"{role}-user",
@@ -559,6 +618,8 @@ class UiV10ProductionTests(unittest.TestCase):
             return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "not found", "trace_id": "x"}})
 
         def pipe_handle(request):
+            if request.method == "GET" and request.url.path == "/healthz":
+                return httpx.Response(200, json={"status": "ok"})
             pipe_bodies.append(request.content.decode("utf-8", errors="replace"))
             return httpx.Response(202, json={
                 "job_id": "00000000-0000-0000-0000-000000000777", "status": "accepted",
@@ -618,6 +679,219 @@ class UiV10ProductionTests(unittest.TestCase):
                         headers=des, follow_redirects=False).status_code,
             303,
         )
+
+    def test_settings_tolerates_missing_or_partial_sync_details(self):
+        packs = {"active_pack": "it_service"}
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "admin", "dept_code": "OPS"})
+            self.assertEqual(request.url.path, "/admin/v1/packs")
+            return httpx.Response(200, json=packs)
+
+        client = self.make_client(app)
+        for fields, expected in (
+            ({}, "조회 대기 (APP: - / PIPE: -)"),
+            ({"status": "pending", "sync_details": None}, "pending (APP: - / PIPE: -)"),
+            ({"sync_details": {"app": "synced"}}, "조회 대기 (APP: synced / PIPE: -)"),
+            ({"status": "pending", "sync_details": {"app": "synced", "pipe": "stale"}},
+             "pending (APP: synced / PIPE: stale)"),
+        ):
+            with self.subTest(fields=fields), patch.dict(packs, fields):
+                page = client.get("/ui/admin/settings", headers={"Cookie": f"{SESSION_COOKIE}=admin"})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("it_service", page.text)
+                self.assertIn(expected, page.text)
+
+    def test_revision_requires_enabled_and_available_document_detail(self):
+        details = []
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", "dept_code": "HR"})
+            self.assertEqual(request.url.path, "/admin/v1/documents/IT-HR-001")
+            details.append(request.url.path)
+            return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "없음", "trace_id": "t"}})
+
+        def pipe(request):
+            self.fail("No PIPE call without verified document detail")
+
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
+        data = {"mode": "new_version", "doc_id": "IT-HR-001", "title": "개정", "body": "시험",
+                "dept_owner": "HR", "security_level": "B", "allowed_depts": "HR,FIN"}
+        for enabled, expected in (("", 503), ("true", 404)):
+            with self.subTest(enabled=enabled):
+                client = self.make_client(app, pipe, extra_env={"WEB_DOCUMENT_REVISION_ENABLED": enabled})
+                page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+                self.assertEqual(page.status_code, expected)
+                self.assertNotIn('id="doc-body"', page.text)
+                self.assertEqual(client.post("/ui/documents/upload", data=data, headers=headers).status_code, expected)
+                self.assertEqual(len(details), 2 if enabled else 0)
+
+    def _revision_case(self):
+        calls = []
+        detail = {"doc_id": "IT-HR-001", "security_level": "B", "dept_owner": "HR",
+                  "allowed_depts": ["HR", "FIN"], "doc_type": "official_policy"}
+
+        def app(request):
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={"authenticated": True, "account_dept": "HR",
+                    "departments": {"HR": "인사", "FIN": "재무", "OPS": "지원"}})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "dept_manager", "dept_code": "HR"})
+            if request.url.path == "/admin/v1/documents/IT-HR-001":
+                return httpx.Response(200, json=detail)
+            self.fail(request.url.path)
+
+        def pipe(request):
+            if request.url.path == "/healthz":
+                return httpx.Response(200, json={"status": "ok"})
+            self.assertEqual(request.url.path, "/admin/v1/ingestion/uploads")
+            calls.append(request.read())
+            return httpx.Response(202, json={"job_id": "00000000-0000-0000-0000-000000000111"})
+
+        client = self.make_client(app, pipe, extra_env={"WEB_DOCUMENT_REVISION_ENABLED": "true"})
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=manager"}
+        form = {"title": "개정", "body": "합성", "dept_owner": "HR", "mode": "new_version",
+                "security_level": "B", "doc_id": "IT-HR-001", "allowed_depts": "HR,FIN",
+                "doc_type": "official_policy"}
+
+        def upload(**changes):
+            return client.post("/ui/documents/upload", data={**form, **changes},
+                               headers=headers, follow_redirects=False).status_code
+
+        return client, headers, detail, upload, calls
+
+    def test_revision_locks_document_type_and_preserves_source_tier(self):
+        client, headers, detail, upload, calls = self._revision_case()
+        for doc_type, tier in (("official_policy", "1"), ("ojt_guide", "1"),
+                               ("standard_template", "2"), ("benchmark_reference", "2")):
+            with self.subTest(doc_type=doc_type), patch.dict(detail, doc_type=doc_type):
+                page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+                self.assertEqual(page.status_code, 200)
+                select = re.search(r'<select[^>]*id="doc-type"[^>]*>(.*?)</select>', page.text, re.S)
+                self.assertIsNotNone(select)
+                self.assertEqual(select[1].count("<option"), 1)
+                self.assertIn(f'value="{doc_type}" selected', select[1])
+                self.assertEqual(upload(doc_type=doc_type), 303)
+                for key, value in (("doc_type", doc_type), ("source_tier", tier)):
+                    self.assertIn(f'name="{key}"\r\n\r\n{value}\r\n'.encode(), calls[-1])
+        self.assertEqual(len(calls), 4)
+
+    def test_revision_rejects_invalid_or_changed_types_before_pipe(self):
+        client, headers, detail, upload, calls = self._revision_case()
+        url = "/ui/documents/new?mode=new_version&doc_id=IT-HR-001"
+        self.assertEqual(client.get(url, headers=headers).status_code, 200)
+        for value in ("ojt_guide", "", ["ojt_guide", "official_policy"]):
+            with self.subTest(value=value):
+                self.assertEqual(upload(doc_type=value), 403)
+        with patch.dict(detail, doc_type="ojt_guide"):
+            self.assertEqual(upload(), 403)
+            self.assertEqual(upload(doc_type=[]), 403)  # No field, even for the new-document default.
+        for value in (None, "unknown", ["official_policy"]):
+            with self.subTest(detail_type=value), patch.dict(detail, doc_type=value):
+                self.assertEqual(client.get(url, headers=headers).status_code, 403)
+                self.assertEqual(upload(doc_type="official_policy"), 403)
+        self.assertEqual(calls, [])
+
+    def test_revision_keeps_authoritative_multi_department_acl(self):
+        client, headers, detail, upload, calls = self._revision_case()
+        for acl in ("HR,FIN", [" FIN ", "HR"]):
+            self.assertEqual(upload(allowed_depts=acl), 303)
+            self.assertIn(b'name="allowed_depts"\r\n\r\nHR,FIN\r\n', calls[-1])
+        page = client.get("/ui/documents/new?mode=new_version&doc_id=IT-HR-001", headers=headers)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('value="HR,FIN" selected', page.text)
+        for changes in ({"mode": "new"}, {"dept_owner": "FIN"}, {"security_level": "A"},
+                        {"security_level": "C", "allowed_depts": "ALL_EMP"},
+                        *({"allowed_depts": acl} for acl in ("HR", "HR,OPS", "HR,FIN,PUBLIC",
+                            "HR,FIN,FIN", "HR,,FIN", ["HR,FIN", "OPS"]))):
+            with self.subTest(changes=changes):
+                self.assertEqual(upload(**changes), 403)
+        for changed in ({"allowed_depts": ["HR", "OPS"]}, {"allowed_depts": "HR,FIN"},
+                        {"dept_owner": "FIN"}, {"doc_id": "IT-HR-002"}, {"security_level": None}):
+            with self.subTest(changed=changed), patch.dict(detail, changed):
+                self.assertEqual(upload(), 403)
+        self.assertEqual(len(calls), 2)
+
+    def test_missing_or_empty_capabilities_do_not_enable_document_actions(self):
+        calls = []
+        caps = {"can_upload": True, "can_review": True, "allowed_doc_types": ["ojt_guide"],
+                "allowed_security_levels": ["C"], "allowed_modes": ["new"], "own_dept_only": True}
+        cases = {
+            "missing": {}, "null": {"workflow_capabilities": None},
+            "empty": {"workflow_capabilities": {**caps, "allowed_doc_types": []}},
+            "wrong_type": {"workflow_capabilities": {**caps, "can_upload": "true", "allowed_modes": "new"}},
+            "limited": {"workflow_capabilities": caps},
+        }
+
+        def app(request):
+            case = request.headers["cookie"].partition("=")[2]
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True, **cases[case]})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "admin", "dept_code": "OPS"})
+            self.fail(f"Unexpected APP request: {request.url.path}")
+
+        def pipe(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"status": "ok"})
+
+        client = self.make_client(app, pipe, extra_env={"WEB_EXTENDED_API_ENABLED": "true"})
+        form = {"title": "격리 문서", "body": "합성 본문", "dept_owner": "OPS", "allowed_depts": "ALL_EMP"}
+        for case in ("missing", "null", "empty", "wrong_type"):
+            headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}={case}"}
+            with self.subTest(case=case):
+                page = client.get("/ui/documents/new", headers=headers)
+                self.assertIn('class="btn btn-primary btn-lg" disabled', page.text)
+                self.assertEqual(client.post("/ui/documents/upload", data=form, headers=headers).status_code, 403)
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=limited"}
+        for changes in ({"doc_type": "official_policy"}, {"security_level": "D"},
+                        {"mode": "new_version", "doc_id": "IT-OPS-001"}, {"dept_owner": "HR"},
+                        {"allowed_depts": "PUBLIC"}):
+            with self.subTest(changes=changes):
+                result = client.post("/ui/documents/upload", data={**form, **changes}, headers=headers)
+                self.assertEqual(result.status_code, 403)
+        self.assertEqual(client.post("/ui/documents/upload", data={**form, "allowed_depts": ""}, headers=headers).status_code, 422)
+        self.assertEqual(calls, [])
+
+    def test_invalid_identifiers_or_unverified_pending_version_never_reach_review_write(self):
+        pending_id = "00000000-0000-0000-0000-000000000111"
+        other_id = "00000000-0000-0000-0000-000000000222"
+        heads = {"missing": {}, "false": {"can_approve": False, "can_reject": False},
+                 "wrong_type": {"can_approve": "true", "can_reject": "true"}}
+
+        def app(request):
+            tag = request.headers.get("cookie", "").partition("=")[2]
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": True})
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "admin"})
+            if request.method == "GET" and request.url.path == "/admin/v1/documents/IT-OPS-001":
+                return httpx.Response(200, json={"doc_id": "IT-OPS-001",
+                    "pending": {"version_id": pending_id, **heads[tag]}})
+            self.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
+
+        client = self.make_client(app)
+        headers = {"Origin": ORIGIN, "Cookie": f"{SESSION_COOKIE}=missing"}
+        for invalid in ("bad%21id", "space%20id"):
+            self.assertEqual(client.get(f"/ui/documents/{invalid}", headers=headers).status_code, 422)
+            self.assertEqual(client.post(f"/ui/admin/documents/{invalid}/versions/{pending_id}/approve",
+                                         data={"reason": "test"}, headers=headers).status_code, 422)
+        url = "/ui/admin/documents/IT-OPS-001/versions/"
+        self.assertEqual(client.post(url + "wrong-id/approve", data={"reason": "test"}, headers=headers).status_code, 422)
+        self.assertEqual(client.post(url + other_id + "/approve", data={"reason": "test"}, headers=headers).status_code, 409)
+        for case in heads:
+            for action in ("approve", "reject"):
+                with self.subTest(case=case, action=action):
+                    response = client.post(url + pending_id + "/" + action, data={"reason": "test"},
+                                           headers={**headers, "Cookie": f"{SESSION_COOKIE}={case}"})
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.headers["Cache-Control"], "private, no-store")
 
 
 if __name__ == "__main__":

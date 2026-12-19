@@ -5,9 +5,12 @@ services:
       - "127.0.0.1:8010:8010"
     environment:
       APP_API_ORIGIN: ${APP_API_ORIGIN:?set the reviewed APP API origin}
+      PIPE_API_ORIGIN: ${PIPE_API_ORIGIN:-}
       WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:?set the public HTTPS origin}
       FORWARDED_ALLOW_IPS: ${WEB_FORWARDED_ALLOW_IPS:-127.0.0.1}
       WEB_LOCAL_LOGIN_ENABLED: ${WEB_LOCAL_LOGIN_ENABLED:-false}
+      WEB_DOCUMENT_REVISION_ENABLED: ${WEB_DOCUMENT_REVISION_ENABLED:-false}
+      WEB_EXTENDED_API_ENABLED: ${WEB_EXTENDED_API_ENABLED:-false}
     read_only: true
     cap_drop:
       - ALL

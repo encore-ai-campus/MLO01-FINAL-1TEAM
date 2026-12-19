@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}업무톡{% endblock %}</title>
   <link rel="icon" type="image/png" sizes="32x32" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
-  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/upmutok.css') }}?v=20261211g">
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/upmutok.css') }}?v=20261214a">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
   {% block head %}{% endblock %}
 </head>
-<body>
+<body{% if authenticated is sameas true and account and account.user_id %} data-session-account-id="{{ account.user_id }}"{% endif %}>
   {% block body %}{% endblock %}
   {% block scripts %}{% endblock %}
 </body>

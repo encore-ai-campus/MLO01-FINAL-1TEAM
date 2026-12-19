@@ -7,12 +7,14 @@
 {% set is_my_tab = (request.query_params.get('tab') == 'my') %}
 {% set active_nav = 'my_docs' if is_my_tab else 'compose' %}
 {% set wf = workflow_capabilities or {} %}
-{% set can_upload = wf.can_upload if (wf and 'can_upload' in wf) else ((not local_login_enabled) or (account and account.role|lower in ('admin', 'dept_manager'))) %}
-{% set allowed_doc_types = wf.allowed_doc_types if (wf and wf.allowed_doc_types) else ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
-{% set allowed_sec_levels = wf.allowed_security_levels if (wf and wf.allowed_security_levels) else ['C', 'B', 'A', 'D'] %}
-{% set own_dept_only = wf.own_dept_only if (wf and 'own_dept_only' in wf) else (local_login_enabled and not (account and account.role|lower == 'admin')) %}
+{% set owner_dept = (account.dept_code if account and account.dept_code is defined else account_dept) %}
+{% set own_dept_only = wf.own_dept_only is not sameas false %}
+{% set can_upload = wf.can_upload is sameas true and compose_mode in (wf.allowed_modes or []) and (not own_dept_only or owner_dept in departments) %}
+{% set can_submit = can_upload and pipe_ready %}
+{% set allowed_doc_types = wf.allowed_doc_types or [] %}
+{% set allowed_sec_levels = wf.allowed_security_levels or [] %}
 {% set always_review = wf.always_requires_review if (wf and 'always_requires_review' in wf) else false %}
-{% set default_sec = 'C' if 'C' in allowed_sec_levels else allowed_sec_levels[0] %}
+{% set default_sec = revision.level if revision else 'C' if 'C' in allowed_sec_levels else (allowed_sec_levels | first | default('')) %}
 {% set doc_type_labels = {'ojt_guide': '업무 가이드 · OJT 매뉴얼', 'official_policy': '사내 공식 사규', 'standard_template': '표준 양식 · 서식', 'benchmark_reference': '외부 참고 사례'} %}
 {% set sec_labels = {'C': '일반 사내 (C)', 'B': '부서 제한 (B)', 'A': '핵심 규정 (A)', 'D': '대외 공개 (D)'} %}
 <div class="app-shell">
@@ -50,6 +52,10 @@
         <div class="callout is-warning" role="status">
           <strong>권한 안내:</strong> 현재 문서 작성 정책상 등록 권한이 없는 계정입니다. 초안 임시 저장과 미리보기는 가능하지만 최종 등록 버튼은 비활성화됩니다.
         </div>
+        {% elif not pipe_ready %}
+        <div class="callout is-warning" role="status">
+          문서 등록 서비스에 연결할 수 없습니다. 초안을 저장한 뒤 페이지를 새로고침해 다시 확인해 주세요.
+        </div>
         {% elif always_review %}
         <div class="callout is-accent" role="status">
           <strong>검수 절차 안내:</strong> 작성한 문서는 등록 후 검수 대기 상태로 접수되며, 부서장 또는 전사 관리자 승인 후 사내 검색에 게시됩니다.
@@ -58,7 +64,8 @@
         {% if job_error %}
         <div class="callout is-warning">진행 상태 조회 안내: {{ job_error.message }} ({{ job_error.code }})</div>
         {% endif %}
-        <div id="upload-job-area">
+        <div id="upload-job-area" data-account-id="{{ account.user_id|default('') }}"
+             {% if forget_job %}data-forget-job="{{ forget_job }}"{% endif %}>
           {% if job_status %}{% with job = job_status %}{% include "partials/upload_job.html" %}{% endwith %}{% endif %}
         </div>
 
@@ -127,7 +134,7 @@
                 <input class="input" name="reason" maxlength="200" style="max-width:420px;height:36px" placeholder="등록 또는 개정 사유 (선택, 감사 기록 저장)"{% if not can_upload %} disabled{% endif %}>
                 <div class="row" style="gap:8px">
                   <button type="button" class="btn btn-secondary" data-doc-screen="my">내 문서함</button>
-                  <button type="submit" class="btn btn-primary btn-lg"{% if not can_upload %} disabled title="현재 계정 권한으로 문서 등록 불가"{% endif %}>문서 등록 요청</button>
+                  <button type="submit" class="btn btn-primary btn-lg"{% if not can_submit %} disabled{% endif %}>문서 등록 요청</button>
                 </div>
               </div>
             </div>
@@ -142,7 +149,7 @@
               {% if compose_mode == "new_version" or target_doc_id %}
               <div class="field">
                 <label for="doc-id">대상 문서 ID</label>
-                <input class="input" id="doc-id" name="doc_id" value="{{ target_doc_id }}" placeholder="예: IT-HR-001" {% if compose_mode == "new_version" %}required{% endif %}>
+                <input class="input" id="doc-id" name="doc_id" value="{{ target_doc_id }}"{% if revision %} readonly{% endif %} placeholder="예: IT-HR-001" {% if compose_mode == "new_version" %}required{% endif %}>
               </div>
               {% else %}
               <div class="field">
@@ -154,8 +161,8 @@
                 <label for="doc-type">문서 유형</label>
                 <select class="select" id="doc-type" name="doc_type"{% if not can_upload %} disabled{% endif %}>
                   {% for dt in ['ojt_guide', 'official_policy', 'standard_template', 'benchmark_reference'] %}
-                    {% if dt in allowed_doc_types %}
-                    <option value="{{ dt }}" {% if dt == 'ojt_guide' or (loop.first and 'ojt_guide' not in allowed_doc_types) %}selected{% endif %}>{{ doc_type_labels[dt] }}</option>
+                    {% if dt in allowed_doc_types and (not revision or dt == revision.doc_type) %}
+                    <option value="{{ dt }}" {% if revision or dt == 'ojt_guide' %}selected{% endif %}>{{ doc_type_labels[dt] }}</option>
                     {% endif %}
                   {% endfor %}
                 </select>
@@ -164,27 +171,31 @@
                 <label for="doc-dept-owner">소관 부서</label>
                 <select class="select" id="doc-dept-owner" name="dept_owner" required{% if not can_upload %} disabled{% endif %}>
                   {% for code, name in departments.items() %}
-                    {% if not own_dept_only or not account_dept or code == account_dept %}
-                    <option value="{{ code }}" {% if code == account_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
+                    {% if (not own_dept_only or code == owner_dept) and (not revision or code == revision.owner) %}
+                    <option value="{{ code }}" {% if code == owner_dept %}selected{% endif %}>{{ name }} ({{ code }})</option>
                     {% endif %}
                   {% endfor %}
                 </select>
               </div>
               <div class="field">
                 <label for="doc-allowed">열람 허용 범위</label>
-                <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ account_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
+                <select class="select" id="doc-allowed" name="allowed_depts" data-own-dept="{{ owner_dept or '' }}"{% if not can_upload %} disabled{% endif %}>
+                  {% if revision %}
+                  <option value="{{ revision.departments|join(',') }}" selected>기존 열람 범위 유지 ({{ revision.departments|join(', ') }})</option>
+                  {% else %}
                   {% if 'C' in allowed_sec_levels %}
                   <option value="ALL_EMP" {% if default_sec == 'C' %}selected{% endif %}>전사 임직원 공개</option>
                   {% endif %}
                   {% if 'B' in allowed_sec_levels or 'A' in allowed_sec_levels %}
                     {% for code, name in departments.items() %}
-                      {% if not own_dept_only or not account_dept or code == account_dept %}
-                      <option value="{{ code }}" {% if default_sec in ('B', 'A') and code == account_dept %}selected{% endif %}>소속 부서 전용 ({{ name }})</option>
+                      {% if not own_dept_only or code == owner_dept %}
+                      <option value="{{ code }}" {% if default_sec in ('B', 'A') and code == owner_dept %}selected{% endif %}>소속 부서 전용 ({{ name }})</option>
                       {% endif %}
                     {% endfor %}
                   {% endif %}
                   {% if 'D' in allowed_sec_levels %}
                   <option value="PUBLIC" {% if default_sec == 'D' %}selected{% endif %}>대외 공개 (비회원 포털 포함)</option>
+                  {% endif %}
                   {% endif %}
                 </select>
               </div>
@@ -193,7 +204,7 @@
                   <label for="doc-sec">보안 수준</label>
                   <select class="select" id="doc-sec" name="security_level"{% if not can_upload %} disabled{% endif %}>
                     {% for sec in ['C', 'B', 'A', 'D'] %}
-                      {% if sec in allowed_sec_levels %}
+                      {% if sec in allowed_sec_levels and (not revision or sec == revision.level) %}
                       <option value="{{ sec }}" {% if sec == default_sec %}selected{% endif %}>{{ sec_labels[sec] }}</option>
                       {% endif %}
                     {% endfor %}
@@ -262,5 +273,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}

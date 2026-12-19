@@ -144,6 +144,8 @@ async def call(request: Request, method: str, path: str, *, deadline=95, success
 
 async def call_pipe(request: Request, method: str, path: str, *, deadline=95, success_status: int | tuple[int, ...] = 200,
                     origin=None, **kwargs) -> dict:
-    client = getattr(request.app.state, "pipe_api", None) or request.app.state.api
+    client = request.app.state.pipe_api
+    if client is None:
+        raise ApiFailure(503, "PIPE_UNAVAILABLE", "문서 등록 연결이 준비되지 않았습니다.")
     return await _call_client(request, client, method, path,
                               deadline=deadline, success_status=success_status, origin=origin, **kwargs)

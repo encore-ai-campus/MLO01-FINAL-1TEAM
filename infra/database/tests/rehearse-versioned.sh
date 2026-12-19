@@ -283,6 +283,7 @@ SQL
                 exit 1
             fi
             echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
