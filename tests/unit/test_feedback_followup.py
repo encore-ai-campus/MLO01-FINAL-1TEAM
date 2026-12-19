@@ -10,6 +10,7 @@ import pytest
 from asgi_client import request
 
 from rag_api.auth.context import AuthContext
+from rag_api.contracts.feedback import COMMENT_MAX
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest
 from rag_api.feedback import detail, export, process
 from rag_api.feedback.review import UNVERIFIED, Judgment
@@ -85,6 +86,9 @@ def test_requested_fields():
         FeedbackUpdateRequest.model_validate({"review_status": None, "is_golden_candidate": None})
     with pytest.raises(ValueError):
         FeedbackUpdateRequest.model_validate({"is_golden_candidate": True, "extra": 1})
+    assert len(body(resolution_note="가" * COMMENT_MAX).resolution_note) == COMMENT_MAX  # 처리 메모는 상한까지 받음
+    with pytest.raises(ValueError):
+        body(resolution_note="가" * (COMMENT_MAX + 1))
     assert process.requested_process(body(is_golden_candidate=True), None) == {}
     assert process.requested_process(body(resolution_note="  "), "") == {"resolution_note": None}
     assert process.requested_process(body(review_status="resolved", resolution_note="m"), "m") == {
