@@ -18,10 +18,12 @@ from rag_shared.limit_settings import request_limit
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)
-TERM_MAX = request_limit("concept_term_max_chars")
-SYNONYMS_MAX = request_limit("concept_synonyms_max_items")
-DESCRIPTION_MAX = request_limit("concept_description_max_chars")
-QUERY_MAX = request_limit("concept_query_max_chars")
+# 옛 배포 YAML 에 없으면 None: 기동은 하고 사전 경로만 503(admin_ontology.require_concept_admin)
+TERM_MAX = request_limit("concept_term_max_chars", required=False)
+SYNONYMS_MAX = request_limit("concept_synonyms_max_items", required=False)
+DESCRIPTION_MAX = request_limit("concept_description_max_chars", required=False)
+QUERY_MAX = request_limit("concept_query_max_chars", required=False)
+LIMITS_READY = None not in (TERM_MAX, SYNONYMS_MAX, DESCRIPTION_MAX, QUERY_MAX)
 DOC_ID_MAX = request_limit("doc_id_max_chars")
 
 TermType = Literal["policy", "form", "process", "jargon"]
