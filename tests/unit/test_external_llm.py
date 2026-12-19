@@ -83,14 +83,14 @@ def test_official_provider_formats_and_explicit_credentials(provider, monkeypatc
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
         assert request.headers["authorization"] == f"Bearer {MOCK_KEY}"
         assert "openai-organization" not in request.headers and "openai-project" not in request.headers
-        assert body["messages"] == PROMPT and body["store"] is False and body["max_completion_tokens"] == 1024
+        assert body["messages"] == PROMPT and body["store"] is False and body["max_completion_tokens"] == 4096
         assert "max_tokens" not in body and body["response_format"]["json_schema"]["strict"]
     else:
         assert str(request.url) == "https://api.anthropic.com/v1/messages"
         assert request.headers["x-api-key"] == MOCK_KEY and "authorization" not in request.headers
         assert body["system"] == PROMPT[0]["content"] and body["messages"] == PROMPT[1:]
-        assert body["max_tokens"] == 1024 and body["output_config"]["format"]["type"] == "json_schema"
-        assert "top_p" not in body
+        assert body["max_tokens"] == 4096 and body["output_config"]["format"]["type"] == "json_schema"
+        assert "top_p" not in body and "thinking" not in body
     assert not client._client._client.trust_env and not client._client._client.follow_redirects
 
 
@@ -239,6 +239,10 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
     ("openai", {"llm_model": ""}, "LLM_MODEL"),
     ("anthropic", {"llm_options_profile": "reasoning"}, "unsupported"),
     ("anthropic", {"llm_options_profile": "sampling", "llm_top_p": .8}, "top_p"),
+    ("anthropic", {"llm_options_profile": "sampling", "llm_thinking": "adaptive"}, "LLM_THINKING=adaptive"),
+    ("anthropic", {"llm_thinking": "enabled"}, "LLM_THINKING"),
+    ("openai", {"llm_thinking": "disabled"}, "LLM_THINKING"),
+    ("compatible", {"llm_base_url": "http://127.0.0.1:8000/v1", "llm_thinking": "disabled"}, "LLM_THINKING"),
     ("compatible", {"llm_base_url": "https://secret@direct.test/v1"}, "without credentials"),
 ])
 def test_startup_rejects_invalid_configuration(provider, change, match):
@@ -250,7 +254,75 @@ def test_openai_reasoning_profile_omits_sampling_options():
     from rag_api.shared.llm_options import request_options
 
     cfg = config("openai", llm_model="gpt-5.1", llm_options_profile="reasoning", llm_reasoning_effort="low")
-    assert request_options(cfg) == {"max_completion_tokens": 1024, "store": False, "reasoning_effort": "low"}
+    assert request_options(cfg) == {"max_completion_tokens": 4096, "store": False, "reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize("mode", ["disabled", "adaptive"])
+def test_anthropic_thinking_option_is_config_driven(mode):
+    from rag_api.shared.llm_options import request_options
+
+    cfg = config("anthropic", llm_thinking=mode)
+    opts = request_options(cfg)
+    assert opts == {"max_tokens": 4096, "thinking": {"type": mode}}
+    assert "temperature" not in opts
+
+    if mode == "disabled":
+        sampling_cfg = config("anthropic", llm_options_profile="sampling", llm_temperature=0.3, llm_thinking=mode)
+        assert request_options(sampling_cfg) == {
+            "max_tokens": 4096,
+            "thinking": {"type": mode},
+            "temperature": 0.3,
+        }
+    else:
+        with pytest.raises(ValueError, match="LLM_THINKING=adaptive"):
+            config("anthropic", llm_options_profile="sampling", llm_temperature=0.3, llm_thinking=mode)
+
+    async def ok(_request):
+        return response("anthropic")
+
+    client, seen = with_transport(cfg, ok)
+
+    async def go():
+        assert await client.parse(PROMPT, Out, scope=SCOPE) == Out(answerable=True)
+        await client.close()
+
+    asyncio.run(go())
+    body = json.loads(seen[0].content)
+    assert body["thinking"] == {"type": mode} and "temperature" not in body
+
+
+def test_anthropic_non_end_turn_preserves_tokens_and_block_types_in_transport_log(caplog):
+    cfg = config("anthropic", llm_thinking="adaptive")
+
+    async def truncated_thinking(_request):
+        return httpx.Response(200, json={
+            "id": "msg_trunc",
+            "type": "message",
+            "role": "assistant",
+            "model": MODELS["anthropic"],
+            "content": [{"type": "thinking", "thinking": SENSITIVE, "signature": "sig-fixture"}],
+            "stop_reason": "max_tokens",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 123, "output_tokens": 4096},
+        })
+
+    client, seen = with_transport(cfg, truncated_thinking)
+
+    async def go():
+        with pytest.raises(LLMFailed) as exc_info:
+            await client.parse(PROMPT, Out, scope=SCOPE)
+        assert (exc_info.value.code, exc_info.value.detail) == ("LLM_UNAVAILABLE", "response_not_completed")
+        await client.close()
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(go())
+    assert len(seen) == 1
+    assert SENSITIVE not in caplog.text
+    safe = [r for r in caplog.records if getattr(r, "event", None) == "qa.llm_transport"]
+    assert len(safe) == 1
+    msg = safe[0].getMessage()
+    assert "status=200" in msg and "input_tokens=123" in msg and "output_tokens=4096" in msg
+    assert "block_types=['thinking']" in msg
 
 
 def test_generation_scoped_wire_logs_are_sanitized(caplog):

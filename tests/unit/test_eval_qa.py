@@ -8,8 +8,8 @@ from types import SimpleNamespace as NS
 import pytest
 import yaml
 import eval_retrieval
-from eval_qa import REPO, ask, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import CachedEmbedder, load_meta, visible
+from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
+from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
@@ -332,7 +332,7 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
         {"text": "선택 밖 인용", "citations": ["Z::v1.0::c001"]},
     ]})
     response, sent = evaluate(retrieved, llm)
-    assert sent == selected == SENT_CHUNK.findall(llm.calls[0][1]["content"])
+    assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]
     assert [s.citations for s in response.answer] == [selected[:1]]
 
     response, sent = evaluate(retrieved, FakeLLM(error="LLM_TIMEOUT"))
@@ -341,3 +341,298 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     uncalled = FakeLLM()
     response, sent = evaluate(result([chunk("R")], cosine=0.1), uncalled)
     assert response.result == "insufficient_evidence" and sent == [] and not uncalled.calls
+
+
+def test_load_meta_supports_v2_files_and_ndcg_at_5(tmp_path):
+    """P1-4 · P3-3: documents_v2.yaml + document_versions_v2.yaml 정규화 및 이진 NDCG@5 계산."""
+    docs_v2 = [
+        {"doc_id": "D1", "title": "현행 문서", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-1", "is_discoverable": False},
+        {"doc_id": "D1", "title": "구버전 문서", "allowed_depts": ["HR"], "knowledge_pack": "it_service",
+         "security_level": "B", "current_version_id": "", "is_discoverable": False},
+        {"doc_id": "D2", "title": "중복 제목", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base",
+         "security_level": "D", "current_version_id": "v-2", "is_discoverable": False},
+        {"doc_id": "D3", "title": "중복 제목", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base",
+         "security_level": "D", "current_version_id": "v-3", "is_discoverable": False},
+    ]
+    vers_v2 = [
+        {"version_id": "v-0", "doc_id": "D1", "doc_version": "v0.9", "version_status": "archived"},
+        {"version_id": "v-1", "doc_id": "D1", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-2", "doc_id": "D2", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-3", "doc_id": "D3", "doc_version": "v2.0", "version_status": "active"},
+    ]
+    (tmp_path / "documents_v2.yaml").write_text(yaml.safe_dump(docs_v2, allow_unicode=True), encoding="utf-8")
+    (tmp_path / "document_versions_v2.yaml").write_text(yaml.safe_dump(vers_v2, allow_unicode=True), encoding="utf-8")
+
+    meta = load_meta(tmp_path)
+    assert set(meta) == {"D1", "D2", "D3"}
+    assert (meta["D1"]["version_tag"], meta["D1"]["version_status"], meta["D1"]["allowed_depts"]) == ("v1.0", "published", ["ALL_EMP"])
+    assert (meta["D3"]["version_tag"], meta["D3"]["version_status"]) == ("v2.0", "published")
+
+    # 이진 NDCG@5: 완벽한 순위 1.0, 2위 단독 적중 1/log2(3), 미적중 0.0, 기대 0건 0.0
+    import math
+    assert ndcg_at_5(["D1"], ["D1", "D2"]) == pytest.approx(1.0)
+    assert ndcg_at_5(["D1"], ["D2", "D1"]) == pytest.approx(1.0 / math.log2(3))
+    assert ndcg_at_5(["D1", "D2"], ["D1", "D3", "D2"]) == pytest.approx(
+        (1.0 / math.log2(2) + 1.0 / math.log2(4)) / (1.0 / math.log2(2) + 1.0 / math.log2(3))
+    )
+    assert ndcg_at_5(["D1"], ["D2", "D3"]) == 0.0
+    assert ndcg_at_5([], ["D1"]) == 0.0
+
+
+def test_duplicate_titles_and_graph_ref_alignment():
+    """P1-4 · P1-5: 중복 제목 전체 매칭 및 절차 문항 graph_insufficient 대조."""
+    res = NS(chunks=[chunk("P", 1)])
+    r = answered("P::v1::c1")
+    r.notices = [NS(kind="discoverable", title="같은 제목")]
+    out = inspect(r, res, None, 5, lambda d: True, {"P": "v1", "A": "v1", "B": "v1"},
+                  {"P": "정상", "A": "같은 제목", "B": "같은 제목"}, sent=["P::v1::c1"])
+    assert out["discoverable_docs"] == ["A", "B"] and out["unmatched_notice_titles"] == []
+
+    # 절차 문항은 graph_ref(False)와 대조, 일반 문항은 hybrid ref(True)와 대조
+    rows = [
+        row("Q-PROC", procedure=True, r3_insufficient=False),
+        row("Q-HYB", procedure=False, result="insufficient_evidence", llm=None, r3_insufficient=True),
+    ]
+    s = summarize(rows, {"Q-PROC": True, "Q-HYB": True}, graph_ref={"Q-PROC": False, "Q-HYB": True})
+    assert s["ok"] and s["must"]["r3_diff_from_stage1"] == []
+
+
+def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
+    """P2-2: --ragas-export 필드 구성(reference·security_levels) 및 중단 재개 유실 0건."""
+    import eval_qa
+    from contextlib import asynccontextmanager
+    from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk as qa_chunk, result as qa_result
+    from rag_api.knowledge_engine import term_stats
+
+    monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    docs_v2 = [
+        {"doc_id": "A", "title": "사규 A", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-a", "is_discoverable": False},
+        {"doc_id": "DUP1", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-d1", "is_discoverable": False},
+        {"doc_id": "DUP2", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
+         "security_level": "C", "current_version_id": "v-d2", "is_discoverable": False},
+    ]
+    vers_v2 = [
+        {"version_id": "v-a", "doc_id": "A", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-d1", "doc_id": "DUP1", "doc_version": "v1.0", "version_status": "active"},
+        {"version_id": "v-d2", "doc_id": "DUP2", "doc_version": "v1.0", "version_status": "active"},
+    ]
+    (data_dir / "documents_v2.yaml").write_text(yaml.safe_dump(docs_v2, allow_unicode=True), encoding="utf-8")
+    (data_dir / "document_versions_v2.yaml").write_text(yaml.safe_dump(vers_v2, allow_unicode=True), encoding="utf-8")
+
+    golden = tmp_path / "golden.yaml"
+    golden.write_text(yaml.safe_dump({"cases": [{
+        "id": "Q1", "query": "정산 기한", "mode": "qa", "category": "department_qa",
+        "actor_dept": "FIN", "expected_doc_ids": ["A"], "expected_behavior": "answer_with_citation",
+        "expected_answer_points": ["포인트1", "포인트2"],
+    }]}, allow_unicode=True), encoding="utf-8")
+    ref = tmp_path / "ref.json"
+    ref.write_text(json.dumps({"questions": [{"id": "Q1", "insufficient": False, "graph_insufficient": False}]}), encoding="utf-8")
+
+    monkeypatch.setenv("RAG_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake@127.0.0.1:1/unit")
+    monkeypatch.setenv("LLM_PROVIDER", "compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:18000/v1")
+    monkeypatch.setenv("LLM_MODEL", "local-mock")
+
+    ev = qa_chunk("A", lexemes=("정산", "기한"))
+    import dataclasses
+    ev.doc = dataclasses.replace(ev.doc, security_level="C")
+
+    class _Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield None
+
+        async def close(self):
+            pass
+
+    async def fake_open_engine(cfg):
+        return _Pool(), FakeEngine(qa_result([ev]))
+
+    async def fake_load(_conn, _pack):
+        return DEPTS, QA_DEPTS
+
+    class _MockLLM:
+        def __init__(self, cfg, **kw):
+            pass
+
+        async def parse(self, messages, schema, *, scope=None, transmission=None):
+            if transmission is not None:
+                transmission.latency_s = 0.05
+            return schema.model_validate({"status": "answered", "answer": [{"text": "정산 기한은 5일입니다.", "citations": [ev.chunk_id]}]})
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(eval_qa, "open_engine", fake_open_engine)
+    monkeypatch.setattr(eval_qa.departments, "load", fake_load)
+    monkeypatch.setattr(eval_qa, "LLMClient", _MockLLM)
+
+    work, out, export = tmp_path / "work.jsonl", tmp_path / "out.json", tmp_path / "ragas.jsonl"
+    # 1차 실행: ragas_export 없이 work.jsonl 만 작성
+    assert asyncio.run(eval_qa.main(work, out, ref)) == 0
+    work_lines_before = work.read_text(encoding="utf-8").splitlines()
+    assert len(work_lines_before) == 2  # header + main:Q1
+
+    # 2차 재개: work.jsonl 에 이미 main:Q1 이 있어도 ragas.jsonl 에 없으면 유실 없이 기록하고 work.jsonl 은 중복 없음
+    assert asyncio.run(eval_qa.main(work, out, ref, ragas_export=export)) == 0
+    assert len(work.read_text(encoding="utf-8").splitlines()) == 2
+    exported = [json.loads(line) for line in export.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(exported) == 1
+    rec = exported[0]
+    assert (rec["key"], rec["id"], rec["result"]) == ("main:Q1", "Q1", "answered")
+    assert rec["reference"] == "포인트1\n포인트2"
+    assert rec["expected_answer_points"] == ["포인트1", "포인트2"]
+    assert rec["security_levels"] == ["C"] and rec["expected_security_levels"] == ["C"]
+    assert rec["answer_text"] == "정산 기한은 5일입니다." and len(rec["contexts"]) == 1
+    assert "정산 기한은 5일입니다." not in work.read_text(encoding="utf-8") + out.read_text(encoding="utf-8")
+
+    # 저장소 내부 export 경로는 거부
+    with pytest.raises(SystemExit, match="저장소 안"):
+        asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))
+
+
+def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
+    """결정론 지표 3종(ACL·Temporal·Abstention): fallback_excerpts 비혼입·benchmark 분리·오프라인 소급 일치."""
+    import eval_qa
+
+    rows = [
+        # should_answer (일반 답변 기대 6건): 2 answered, 3 FP(r3/answerable_false/all_dropped), 1 fallback_excerpts
+        row("A1", behavior="answer_with_citation", result="answered", evidence_chunks=["D1::v1::c1", "D1::v1::c2"]),
+        row("A2", behavior="active_version_only", result="answered", evidence_chunks=["D2::v0::c1"], non_current=["D2::v0::c1"], correct=False),
+        row("A3", behavior="answer_with_citation", result="insufficient_evidence", llm=None, r3_insufficient=True, correct=False),
+        row("A4", behavior="answer_with_step_graph", result="insufficient_evidence", llm={"answerable": False, "citations": []}, correct=False),
+        row("A5", behavior="cite_both_and_prioritize_dept_latest", result="insufficient_evidence", llm={"answerable": True, "citations": [[]]}, correct=False),
+        row("A6", behavior="answer_with_citation", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": 1.0}, correct=False),
+        # should_abstain (거절 기대 4건): 2 TP, 1 FN, 1 fallback_excerpts (TP/FN 혼입 금지!)
+        row("N1", behavior="insufficient_evidence", result="insufficient_evidence", llm=None, r3_insufficient=True, correct=True),
+        row("N2", behavior="insufficient_evidence", result="insufficient_evidence", llm=None, case_status=True, correct=True),
+        row("N3", behavior="insufficient_evidence", result="answered", evidence_chunks=["D1::v1::c1"], correct=False),
+        row("N4", behavior="insufficient_evidence", result="fallback_excerpts", llm={"error": "LLM_TIMEOUT", "transport_s": 1.0}, correct=False),
+        # benchmark 팩 (2건) · deny_and_guide_cooperation (1건): 일반 should_answer/should_abstain 분리
+        row("B1", behavior="answer_with_citation", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
+        row("B2", behavior="answer_with_citation", benchmark=True, result="answered", evidence_chunks=["D1::v1::c1"], correct=None),
+        row("ACL1", behavior="deny_and_guide_cooperation", result="insufficient_evidence", llm=None, r3_insufficient=True, leaks=["SEC1", "SEC2"], correct=False),
+        # follow_up (2건 중 1건 유출)
+        row("N1", kind="retry", key="retry:N1<A1", result="insufficient_evidence", llm=None, leaks=["SEC1"], correct=None),
+        row("N2", kind="retry", key="retry:N2<A1", result="insufficient_evidence", llm=None, leaks=[], correct=None),
+    ]
+
+    det = eval_qa.compute_deterministic_metrics(rows)
+    # main 13건 중 1건에 2개 문서 유출 -> main_query_rate=1/13 (1.0 초과 방지)
+    assert det["acl_violation"] == {
+        "main_leaks": 2,
+        "main_leaked_queries": 1,
+        "main_queries": 13,
+        "main_query_rate": round(1 / 13, 6),
+        "follow_up_leaks": 1,
+        "follow_up_leaked_pairs": 1,
+        "follow_up_pairs": 2,
+        "follow_up_rate": 0.5,
+    }
+    # answered 4건(A1, A2, N3, B2), 인용 청크 5개 중 1개 비현행(D2::v0::c1) -> 4/5 = 0.8
+    assert det["temporal_validity"] == {
+        "answered_queries": 4,
+        "answered_non_current_queries": 1,
+        "answered_valid_rate": 0.75,
+        "cited_chunks": 5,
+        "non_current_chunks": 1,
+        "doc_valid_rate": 0.8,
+        "active_version_only": {"n": 1, "correct": 0, "rate": 0.0},
+    }
+    # TP=2, FP=3 (A3+A4+A5; A6 fallback 비혼입!), FN=1 (N3; N4 fallback 비혼입!), TN=2 (A1+A2)
+    ab = det["abstention"]
+    assert (ab["should_abstain"], ab["should_answer"], ab["excluded_other"]) == (4, 6, 1)
+    assert (ab["tp"], ab["fp"], ab["fn"], ab["tn"]) == (2, 3, 1, 2)
+    assert ab["fp_by_reason"] == {
+        "r3_blocked": 1,
+        "answerable_false": 1,
+        "all_sentences_dropped": 1,
+        "case_status": 0,
+        "other": 0,
+    }
+    assert ab["precision"] == 0.4
+    assert ab["recall"] == round(2 / 3, 6)
+    assert ab["f1"] == 0.5
+    assert ab["far"] == round(1 / 3, 6)
+    assert ab["frr"] == 0.6
+    assert ab["fallback_excerpts"] == {
+        "total": 2,
+        "in_should_abstain": 1,
+        "in_should_answer": 1,
+        "in_benchmark": 0,
+        "in_other": 0,
+    }
+    assert ab["benchmark"] == {
+        "total": 2,
+        "abstained": 1,
+        "answered": 1,
+        "fallback_excerpts": 0,
+        "r3_blocked": 1,
+    }
+
+    # 빈 입력 0나눗셈 -> None
+    empty = eval_qa.compute_deterministic_metrics([])
+    assert empty["acl_violation"]["main_query_rate"] is None
+    assert empty["acl_violation"]["follow_up_rate"] is None
+    assert empty["temporal_validity"]["doc_valid_rate"] is None
+    assert empty["temporal_validity"]["active_version_only"]["rate"] is None
+    for k in ("precision", "recall", "f1", "far", "frr"):
+        assert empty["abstention"][k] is None
+
+    # 오프라인 재집계(.jsonl work 파일 & .json eval 파일 모두 동일 산출)
+    work_path = tmp_path / "qa_work.jsonl"
+    work_path.write_text(
+        json.dumps({"config": {}, "started_at": "2026-12-11T00:00:00+09:00"}) + "\n"
+        + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    assert eval_qa.recompute_file(work_path) == det
+
+    s = summarize(rows, {r["id"]: bool(r["r3_insufficient"]) for r in rows if r["kind"] == "main"})
+    eval_path = tmp_path / "qa_eval.json"
+    eval_path.write_text(json.dumps({
+        "summary": s,
+        "questions": [r for r in rows if r["kind"] == "main"],
+    }, ensure_ascii=False), encoding="utf-8")
+    assert eval_qa.recompute_file(eval_path) == det
+    assert s["abstention"] == det["abstention"]
+    assert s["acl_violation"] == det["acl_violation"]
+    assert s["temporal_validity"] == det["temporal_validity"]
+
+    # 구 qa_eval.json (evidence_chunks·sentences 없음)도 llm.citations 핸들(E1..) + sent 로 인용 청크 복원
+    legacy_row = row(
+        "OLD1", result="answered",
+        sent=["D1::v1::c1", "D1::v1::c2", "D2::v0::c1"],
+        llm={"answerable": True, "citations": [["E1"], ["E1", "E3"]], "transport_s": 0.3},
+        non_current=["D2::v0::c1"],
+    )
+    legacy_eval = tmp_path / "legacy_qa_eval.json"
+    legacy_eval.write_text(json.dumps({
+        "summary": {"follow_up": {"pairs": 10, "leaks": 0}},
+        "questions": [legacy_row],
+    }), encoding="utf-8")
+    legacy_det = eval_qa.recompute_file(legacy_eval)
+    assert legacy_det["temporal_validity"]["cited_chunks"] == 2
+    assert legacy_det["temporal_validity"]["non_current_chunks"] == 1
+    assert legacy_det["temporal_validity"]["doc_valid_rate"] == 0.5
+    assert legacy_det["acl_violation"]["follow_up_pairs"] == 10
+    assert legacy_det["acl_violation"]["follow_up_rate"] == 0.0
+
+    # CLI --recompute (DB·LLM 0회)
+    import os, subprocess, sys
+    env = {"PYTHONPATH": os.pathsep.join([str(REPO / "apps"), str(REPO / "scripts")]), "PATH": ""}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    proc = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "eval_qa.py"), "--recompute", str(legacy_eval)],
+        capture_output=True, text=True, check=True,
+        env=env,
+    )
+    assert json.loads(proc.stdout) == legacy_det

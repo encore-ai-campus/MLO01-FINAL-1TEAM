@@ -114,11 +114,14 @@ def _backfill_index_inputs(head: Mapping, document: Mapping):
     return title, acl
 
 
-async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk]) -> dict[str, list[float]]:
+async def _embed_chunks(
+    conn, embedder, embed_slots: int, chunks: Sequence[Chunk], *, embed_batch_size: int | None = None
+) -> dict[str, list[float]]:
     vectors: dict[str, list[float]] = {}
     todo = list(dict.fromkeys(c.embed_text for c in chunks))
-    for i in range(0, len(todo), EMBED_BATCH):
-        batch = todo[i:i + EMBED_BATCH]
+    batch_size = EMBED_BATCH if embed_batch_size is None else embed_batch_size
+    for i in range(0, len(todo), batch_size):
+        batch = todo[i:i + batch_size]
         async with embedding_slot(conn, embed_slots):
             got = await asyncio.to_thread(embedder.embed_passages, batch)
         if len(got) != len(batch):
@@ -128,7 +131,7 @@ async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk
 
 
 async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, tok, embed_max_tokens: int,
-                          dry_run: bool) -> tuple[str, dict, list[Chunk]]:
+                          dry_run: bool, archive_io_timeout_s: float | None = None) -> tuple[str, dict, list[Chunk]]:
     raw = row["raw_markdown"]
     if not isinstance(raw, str) or not raw:
         raise _SkipVersion("missing_header")
@@ -152,7 +155,8 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
             raise _SkipVersion("invalid_archive_uri")
         if dry_run:
             return "archive", head, []
-        async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+        io_timeout = ARCHIVE_IO_TIMEOUT_S if archive_io_timeout_s is None else archive_io_timeout_s
+        async with asyncio.timeout(io_timeout):
             stored = await asyncio.to_thread(
                 read_archive, s3, archive_bucket, vid,
                 row["chunk_archive_version_id"], row["chunk_archive_sha256"],
@@ -194,6 +198,8 @@ async def migrate_chunk_history(
     tok=None,
     embed_slots: int = 1,
     embed_max_tokens: int = EMBED_MAX_TOKENS,
+    embed_batch_size: int | None = None,
+    archive_io_timeout_s: float | None = None,
     dry_run: bool = False,
 ) -> MigrationReport:
     report = MigrationReport(dry_run=dry_run)
@@ -219,6 +225,7 @@ async def migrate_chunk_history(
                 source_kind, head, chunks = await _prepare_chunks(
                     doc_id, row, s3=s3, archive_bucket=archive_bucket,
                     tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
+                    archive_io_timeout_s=archive_io_timeout_s,
                 )
             except _SkipVersion as skip:
                 report.add_skip(doc_id, vid, doc_version, skip.reason)
@@ -237,7 +244,7 @@ async def migrate_chunk_history(
                 continue
 
             try:
-                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
+                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks, embed_batch_size=embed_batch_size)
                 async with conn.transaction():
                     await lock_dictionary(conn)
                     doc = await conn.fetchrow(
@@ -296,8 +303,15 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
     s3 = (
-        boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
-                     config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
+        boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(
+                connect_timeout=cfg.s3_connect_timeout_s,
+                read_timeout=cfg.s3_read_timeout_s,
+                retries={"total_max_attempts": 1},
+            ),
+        )
         if cfg.chunk_archive_bucket else None
     )
     conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
@@ -310,6 +324,8 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
             tok=tok,
             embed_slots=cfg.embed_slots,
             embed_max_tokens=cfg.embed_max_tokens,
+            embed_batch_size=cfg.embed_batch_size,
+            archive_io_timeout_s=cfg.archive_io_timeout_s,
             dry_run=args.dry_run,
         )
     finally:
