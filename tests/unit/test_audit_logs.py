@@ -8,6 +8,7 @@ import asyncpg
 import pytest
 from asgi_client import request
 
+from rag_api.adapters.rest import admin_audit
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
@@ -91,8 +92,10 @@ def clock(monkeypatch):
     return state
 
 
-def app_with(conn, role="ADMIN"):
+def app_with(conn, role="ADMIN", principal="user"):
     async def resolver(_request):
+        if principal == "anonymous":
+            return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=NOW)
         return AuthContext(principal_type="user", user_id=ADMIN, status="ACTIVE", role=role, dept_code="FIN",
                            active_pack="it_service", snapshot_at=NOW)
 
@@ -220,9 +223,17 @@ def test_query_errors_carry_field_and_skip_db():
 
 
 @pytest.mark.parametrize("path", [LIST, EXPORT])
-def test_admin_only_and_audit_refusal_is_503(path):
+def test_admin_only_and_audit_refusal_is_503(path, monkeypatch):
+    res = request(app_with(None, principal="anonymous"), "GET", path, params={"from": "x"})
+    assert (res.status_code, res.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
     res = request(app_with(None, role="DEPT_MANAGER"), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    with monkeypatch.context() as patch:  # 감사 한도 키가 없는 구판 기본 YAML: 조회 전 503
+        patch.setattr(admin_audit, "AUDIT_LIMIT_DEFAULT", None)
+        conn = FakeConn([row(1)])
+        res = request(app_with(conn), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+        assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+        assert conn.audits == [] and conn.queries == []
     conn = FakeConn([row(1)], fail=asyncpg.InsufficientPrivilegeError("denied"))
     res = request(app_with(conn), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
