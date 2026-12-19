@@ -40,7 +40,7 @@ EXEMPT = {
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
-ADMIN_DOCS_MODULE = "documents/admin.py"
+ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
 
 
 def _scan_sql_acl_slots(entries):
@@ -62,7 +62,7 @@ def _scan_sql_acl_slots(entries):
                         violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
                 if not READS_DOCS.search(node.value):
                     continue
-                if name == ADMIN_DOCS_MODULE:
+                if name in ADMIN_DOCS_MODULES:
                     if "{scope}" in node.value:
                         admin_checked += 1
                     else:
@@ -92,27 +92,29 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
                    for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
     assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
-    if (DOCUMENTS / "admin.py").is_file():
+    if (DOCUMENTS / "admin" / "common.py").is_file():
         assert admin_checked >= 1
     assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
 
 
 def test_admin_sql_scope_rule_is_restricted_to_admin_module():
-    """문서 관리 SQL(`documents/admin.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
-    _, admin_ok, _, _, v_ok = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+    """문서 관리 SQL(`documents/admin/common.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
+    admin_mod = "documents/admin/common.py"
+    _, admin_ok, _, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
     assert admin_ok == 1 and v_ok == []
 
-    _, _, _, _, v_missing = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
+    _, _, _, _, v_missing = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
     assert len(v_missing) == 1 and "{scope}" in v_missing[0]
 
-    _, _, _, _, v_where_in_admin = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
+    _, _, _, _, v_where_in_admin = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
     assert len(v_where_in_admin) == 1 and "{scope}" in v_where_in_admin[0]
 
-    _, _, _, _, v_fstring = _scan_sql_acl_slots([(ADMIN_DOCS_MODULE, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
+    _, _, _, _, v_fstring = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
     assert len(v_fstring) == 1 and "f-string" in v_fstring[0]
 
-    _, _, _, _, v_other = _scan_sql_acl_slots([("documents/service.py", ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
-    assert len(v_other) == 1 and "{where}" in v_other[0]
+    for other_mod in ("documents/service.py", "documents/admin/queries.py"):
+        _, _, _, _, v_other = _scan_sql_acl_slots([(other_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+        assert len(v_other) == 1 and "{where}" in v_other[0]
 
 
 def imported(tree) -> list[tuple[int, str]]:

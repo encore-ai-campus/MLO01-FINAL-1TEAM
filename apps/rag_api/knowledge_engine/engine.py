@@ -1,6 +1,5 @@
 """찾기 `retrieve`·존재 공개 안내·협업 그래프(설계 §3·§4·§5, 계획 3.4~3.6, 검색 포트·어댑터 계획 3~4절)."""
 import asyncio
-import json
 import logging
 import re
 from collections.abc import Sequence
@@ -9,7 +8,9 @@ from functools import lru_cache
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import (AccessFilter, access_filter, active_packs, hidden_predicate, usable_concepts)
-from rag_api.knowledge_engine.ports import (Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
+from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
+                                            filter_graph)
+from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
                                             RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
@@ -20,7 +21,6 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
 LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
-MAX_GRAPH_HOPS = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
 # 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
 LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
@@ -54,86 +54,6 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
                         kw.append(KeywordToken(t, "canonical" if i == 0 else "synonym", c.concept_id))
             related += [d for d in c.related_doc_ids if d not in related]
     return matched, kw, related
-
-
-def _hops(start: str, adj: dict[str, list[str]]) -> list[tuple[int, str]]:
-    """넓이 우선, MAX_GRAPH_HOPS 까지, 이미 본 문서는 다시 가지 않음(순환 안전)."""
-    seen, frontier, out = {start}, [(0, start)], []
-    for dist, node in frontier:
-        if dist < MAX_GRAPH_HOPS:
-            for nxt in adj.get(node, []):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    out.append((dist + 1, nxt))
-                    frontier.append((dist + 1, nxt))
-    return out
-
-
-def build_graph_meta(doc_id: str, title: str, edges: Sequence[GraphEdge]) -> dict | None:
-    """명제 → 협업 그래프 메타(옛 ontology_graph_meta 모양). 메인기획 정제 스크립트의 precompile_ontology_graph_meta 와 같은
-    규칙: precedes 를 양방향으로 MAX_GRAPH_HOPS 까지, 앞 단계 번호는 가장 먼 앞 거리 기준, 흐름 이름은 "제목 연계 절차".
-    단계의 제목·소관 부서·현행 여부는 filter_graph 가 볼 수 있는 문서에서 채움. 단계도 충돌도 없으면 None(그래프 없음)."""
-    prev_adj: dict[str, list[str]] = {}
-    next_adj: dict[str, list[str]] = {}
-    forms: dict[str, str] = {}
-    conflicts = []
-    for e in sorted(edges, key=lambda e: (e.relation_type, e.subject_key, e.object_key)):
-        s, o = e.subject_key, e.object_key
-        if e.relation_type == "precedes":
-            next_adj.setdefault(s, []).append(o)
-            prev_adj.setdefault(o, []).append(s)
-        elif e.relation_type == "requiresForm":
-            forms.setdefault(s, o)
-        elif e.relation_type == "conflictsWith" and s == doc_id:
-            cond = json.loads(e.cond or "{}")
-            conflicts.append({"target_doc_id": o, "clause_pair": cond.get("clause_pair", ""),
-                              "priority_rule": cond.get("priority_rule", "")})
-    prev, nxt = _hops(doc_id, prev_adj), _hops(doc_id, next_adj)
-    if not prev and not nxt and not conflicts:
-        return None
-    far = max((d for d, _ in prev), default=0)
-    step = lambda n, d: {"step": n, "doc_id": d, **({"required_form_id": forms[d]} if d in forms else {})}  # noqa: E731
-    return {"workflow_name": f"{title} 연계 절차" if prev or nxt else "", "current_step": far + 1,
-            "prev_steps": [step(far - d + 1, x) for d, x in sorted(prev, key=lambda h: (-h[0], h[1]))],
-            "next_steps": [step(far + 1 + d, x) for d, x in sorted(nxt, key=lambda h: (h[0], h[1]))],
-            "conflicts": conflicts}
-
-
-def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
-                 titles: dict[str, str]) -> dict:
-    """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
-    단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
-    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
-    - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
-    - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
-      둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
-    out = dict(meta)
-    for key in ("prev_steps", "next_steps"):
-        if key in meta:
-            out[key] = [{**{k: v for k, v in s.items() if k != "required_form_id" or visible.get(v) is True},
-                         "title": titles[s["doc_id"]], "dept_code": owners[s["doc_id"]],
-                         "is_active": visible[s["doc_id"]], "source_doc_id": source_doc_id}
-                        for s in meta[key] if s.get("doc_id") in visible]
-    if "conflicts" in meta:
-        out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
-                             "target_dept_owner": owners[c["target_doc_id"]]}
-                            for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
-    return out
-
-
-def _steps(meta: dict) -> list[dict]:
-    return [s for key in ("prev_steps", "next_steps") for s in meta.get(key, [])]
-
-
-def _step_doc_ids(meta: dict) -> list[str]:
-    return [s["doc_id"] for s in _steps(meta) if s.get("doc_id")]
-
-
-def _referenced_ids(meta: dict) -> set[str]:
-    """그래프가 가리키는 모든 문서: 단계·서식·충돌 상대."""
-    ids = [*(s.get("doc_id") for s in _steps(meta)), *(s.get("required_form_id") for s in _steps(meta)),
-           *(c.get("target_doc_id") for c in meta.get("conflicts", []))]
-    return {i for i in ids if i}
 
 
 def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config, graph_rows: list | None = None
@@ -224,7 +144,8 @@ class KnowledgeEngine:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
-        flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types, doc_ids=q.doc_ids)
+        flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
+                            doc_ids=q.doc_ids, exclude_grade_a=q.exclude_grade_a)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()
@@ -348,12 +269,13 @@ class KnowledgeEngine:
         rows = [hydrated[h.chunk_id] for h in hits if h.chunk_id in hydrated and hydrated[h.chunk_id]["doc_id"] in order]
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
-    async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[str]:
+    async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                              exclude_grade_a: bool = False) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids)
+        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, exclude_grade_a=exclude_grade_a)
         visible = await self.store.visible_docs(flt)
         return [d for d in ids if d in visible]
 
@@ -391,11 +313,13 @@ class KnowledgeEngine:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
-    async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> list[GraphItem]:
+    async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                              exclude_grade_a: bool = False) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        metas = await self._graph_meta(access_filter(ctx, packs, today), doc_ids)
+        metas = await self._graph_meta(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
-        visible, owners, titles = (await self.store.graph_targets(ctx, packs, sorted(targets), today)
-                                   if targets else ({}, {}, {}))
+        visible, owners, titles = (
+            await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)
+            if targets else ({}, {}, {}))
         return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

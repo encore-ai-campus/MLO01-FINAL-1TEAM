@@ -1,11 +1,28 @@
 """Add an ontology snapshot and change affected index fields in the same transaction."""
 import json
+import os
 
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, version_index_inputs
 from rag_pipeline.pack_database import InstallError, check_permissions, column_list, insert_rows
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
 from rag_shared.version_header import split_header
+
+DEFAULT_ONTOLOGY_BATCH_SIZE = 256
+DEFAULT_VERSION_PREFETCH = 64
+
+
+def _ontology_batch_size() -> int:
+    raw = os.environ.get("RAG_PACK_ONTOLOGY_BATCH_SIZE")
+    if raw is None or raw == "":
+        return DEFAULT_ONTOLOGY_BATCH_SIZE
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError
+    except ValueError:
+        raise InstallError("RAG_PACK_ONTOLOGY_BATCH_SIZE must be a positive integer") from None
+    return value
 
 CONCEPT = ("concept_id", "dict_version", "schema_version", "canonical_term", "synonyms", "term_type", "dept_owner",
            "parent_concept_id", "related_doc_ids", "description", "knowledge_pack", "source_type", "source_doc_id",
@@ -116,14 +133,17 @@ RETURNING c.law_chunk_id
 """
 
 
-async def retag_batches(conn, dictionary, changed, *, law):
+async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | None = None):
+    size = _ontology_batch_size() if batch_size is None else batch_size
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise InstallError("RAG_PACK_ONTOLOGY_BATCH_SIZE must be a positive integer")
     updates = []
     versions = {}
     if not law:
-        async for version in conn.cursor(VERSION_SCAN, prefetch=64):
+        async for version in conn.cursor(VERSION_SCAN, prefetch=DEFAULT_VERSION_PREFETCH):
             head, _ = split_header(version["raw_markdown"])
             versions[version["version_id"]] = version_index_inputs(head, version, pending=False)
-    async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=256):
+    async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=size):
         title, acl = (row["title"], None) if law else versions[row["version_id"]]
         text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))
         if not any(term in text for term in changed):
@@ -133,7 +153,7 @@ async def retag_batches(conn, dictionary, changed, *, law):
         if not law:
             item["concepts"] = dictionary.concepts(source, *acl)
         updates.append(item)
-        if len(updates) >= 256:
+        if len(updates) >= size:
             yield json.dumps(updates)
             updates.clear()
     if updates:

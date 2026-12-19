@@ -19,12 +19,12 @@ from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, hidd
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.ports import Embedder, GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.shared.config import Config
+from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
-LAW_EF_SEARCH = 200
+LAW_EF_SEARCH = DEFAULT_LAW_EF_SEARCH
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
@@ -327,14 +327,15 @@ class DocumentStore:
         rows = await _fetch(self.pool, GRAPH_DOCS_SQL, where=predicate(flt), doc_ids=ids)
         return {r["doc_id"]: r["title"] for r in rows}
 
-    async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date
+    async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
+                            exclude_grade_a: bool = False
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
         ids = list(dict.fromkeys(target_ids))
         if not ids:
             return {}, {}, {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
-                            where=visible_predicate(ctx, packs), target_ids=ids)
+                            where=visible_predicate(ctx, packs, exclude_grade_a=exclude_grade_a), target_ids=ids)
         return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
                 {r["doc_id"]: r["title"] for r in rows})
 
@@ -384,7 +385,7 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
     """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
     keyword = PgKeywordIndex(pool)
     vector = PgVectorIndex(pool)
-    laws = PgLawIndex(pool)
+    laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool)
     store = DocumentStore(pool)
     archive_search = PgArchiveSearch(pool, cfg.snippet_chars)

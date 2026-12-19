@@ -79,7 +79,26 @@ def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
 ])
 def test_expired_denied_or_invalid_app_session(connect_app, reply, status):
     app = connect_app(lambda upstream: reply)
-    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == status
+    assert request(
+        app,
+        "POST",
+        URL,
+        headers={"Cookie": COOKIE, "Origin": ORIGIN},
+        files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))},
+        data={"mode": "new"},
+    ).status_code == status
+    assert app.state.intake.jobs == {}
+
+
+def test_disabled_employee_upload_policy_is_denied_before_form_parsing(connect_app):
+    import yaml
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+
+    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw["upload"]["roles"]["EMPLOYEE"]["enabled"] = False
+    app = connect_app(lambda upstream: httpx.Response(200, json={**ACCOUNT, "role": "employee"}))
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == 403
     assert app.state.intake.jobs == {}
 
 
