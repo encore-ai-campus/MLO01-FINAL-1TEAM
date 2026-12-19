@@ -799,3 +799,42 @@ def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audi
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     assert app.state.intake.denied[-1]["reason"] == "role_required"
     assert app.state.intake.denied[-1]["doc_id"] == "IT-FIN-098"
+
+
+# --- 접수 범위(#161 리뷰) ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("actor, text, mode, doc_id, scope", [
+    # 새 문서: 등급을 적지 않으면 허용 부서로 추론한 등급
+    (("ADMIN", "FIN"), DOC.replace("IT-FIN-008", "IT-FIN-010").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"),
+     "new", None, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}),
+    # 새 판 · 등급 생략: 머리말로는 알 수 없는 그때 문서 등급(A)
+    (("ADMIN", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
+     {"security_level": "A", "allowed_depts": ["LGL"]}),
+    # 새 판 · 등급을 적음
+    (("ADMIN", "HR"), DOC.replace("IT-FIN-008", "IT-HR-001").replace("dept_owner: FIN\nallowed_depts: [FIN]",
+                                                                      "dept_owner: HR\nallowed_depts: [ALL_EMP]\nsecurity_level: C"),
+     "new_version", "IT-HR-001", {"security_level": "C", "allowed_depts": ["ALL_EMP"]}),
+])
+def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, doc_id, scope):
+    act_as(app, who(*actor))
+    res = upload(app, text, mode=mode, stored=[], **({"doc_id": doc_id} if doc_id else {}))
+    assert res.status_code == 202, res.text
+    accepted = app.state.intake.reservations[res.json()["job_id"]].accepted_scope
+    assert accepted == scope and type(accepted["allowed_depts"]) is list  # 튜플이면 승인 판정이 늘 거짓
+
+
+@pytest.mark.parametrize("doc, scope, widened", [
+    (None, {"security_level": "B", "allowed_depts": ["FIN"]}, False),  # 문서 없음
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, None, False),  # 배포 전 작업(범위 없음)
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, {"security_level": "B", "allowed_depts": ["HR", "FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}, False),
+    ({"security_level": "A", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, True),
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "A", "allowed_depts": ["FIN"]}, True),
+    ({"security_level": "C", "allowed_depts": ["ALL_EMP"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, True),
+])
+def test_worker_stops_only_when_document_scope_is_wider_than_intake(doc, scope, widened):
+    from rag_pipeline.worker import _widened_since_intake
+
+    assert _widened_since_intake(doc, scope) is widened
