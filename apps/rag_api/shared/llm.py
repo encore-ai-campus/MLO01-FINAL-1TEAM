@@ -69,21 +69,29 @@ class LLMClient:
                 raise LLMFailed("LLM_UNAVAILABLE", "egress_approval_error") from None
         raise LLMFailed("LLM_UNAVAILABLE", "egress_not_approved")
 
-    async def _parse(self, messages: list[dict], schema: type[T]):
+    async def _parse(self, messages: list[dict], schema: type[T], meta: dict[str, object] | None = None):
         if self.cfg.llm_provider == "anthropic":
             system, turns = anthropic_messages(messages)
             response = await self._client.messages.parse(
                 model=self.cfg.llm_model, system=system, messages=turns, output_format=schema, **self._options)
+            tokens_in = getattr(response.usage, "input_tokens", None)
+            tokens_out = getattr(response.usage, "output_tokens", None)
+            block_types = [getattr(b, "type", None) for b in (getattr(response, "content", None) or ())]
+            if meta is not None:
+                meta.update(in_tokens=tokens_in, out_tokens=tokens_out, block_types=block_types)
             if response.stop_reason != "end_turn":
                 raise LLMFailed("LLM_UNAVAILABLE", "response_not_completed")
-            return response.parsed_output, response.usage.input_tokens, response.usage.output_tokens
+            return response.parsed_output, tokens_in, tokens_out, block_types
         response = await self._client.chat.completions.parse(
             model=self.cfg.llm_model, messages=messages, response_format=schema, **self._options)
+        tokens_in = getattr(response.usage, "prompt_tokens", None)
+        tokens_out = getattr(response.usage, "completion_tokens", None)
+        if meta is not None:
+            meta.update(in_tokens=tokens_in, out_tokens=tokens_out, block_types=None)
         choice = response.choices[0]
         if self.cfg.llm_provider == "openai" and (choice.finish_reason != "stop" or choice.message.refusal):
             raise LLMFailed("LLM_UNAVAILABLE", "response_not_completed")
-        return (choice.message.parsed, getattr(response.usage, "prompt_tokens", None),
-                getattr(response.usage, "completion_tokens", None))
+        return choice.message.parsed, tokens_in, tokens_out, None
 
     async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None,
                     transmission: Transmission | None = None) -> T:
@@ -94,11 +102,11 @@ class LLMClient:
         except TimeoutError:
             raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
         attempt = transmission if transmission is not None else Transmission()
-        tokens_in = tokens_out = None
+        meta: dict[str, object] = {"in_tokens": None, "out_tokens": None, "block_types": None}
         try:
             with observe_transmission(attempt):
                 async with asyncio.timeout(self.cfg.llm_timeout_s):
-                    parsed, tokens_in, tokens_out = await self._parse(messages, schema)
+                    parsed, _, _, _ = await self._parse(messages, schema, meta)
         except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
             raise LLMFailed("LLM_TIMEOUT", type(exc).__name__) from None
         except (openai.APIStatusError, anthropic.APIStatusError) as exc:
@@ -111,9 +119,9 @@ class LLMClient:
         finally:
             self._slot.release()
             if attempt.latency_s is not None:
-                log.info("LLM provider=%s model=%s status=%s elapsed_ms=%.1f input_tokens=%s output_tokens=%s",
+                log.info("LLM provider=%s model=%s status=%s elapsed_ms=%.1f input_tokens=%s output_tokens=%s block_types=%s",
                          self.cfg.llm_provider, self.cfg.llm_model, attempt.status_code,
-                         attempt.latency_s * 1000, tokens_in, tokens_out,
+                         attempt.latency_s * 1000, meta["in_tokens"], meta["out_tokens"], meta["block_types"],
                          extra={"event": "qa.llm_transport", "trace_id": scope.trace_id if scope else None})
         if parsed is None:
             raise LLMFailed("LLM_UNAVAILABLE", "structured_output_missing")
