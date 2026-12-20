@@ -30,6 +30,7 @@ from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.reconcile import reconcile_reservations
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 UPLOAD = "/admin/v1/ingestion/uploads"
@@ -71,6 +72,7 @@ def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: DocumentWo
         active_pack="it_service",
         departments={"FIN": True, "HR": True, "ENG": True, "LGL": True, "COMMON": True},
         document_workflow_policy=DEFAULT_WORKFLOW_POLICY,  # 손으로 만든 스냅샷: 정책 키는 기본값
+        input_pii_policy=DEFAULTS["input_pii_policy"],
     )
 
     async def auth(request: Request):
