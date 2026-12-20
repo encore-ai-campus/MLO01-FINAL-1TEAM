@@ -6,6 +6,7 @@
 """
 import json
 import logging
+from datetime import datetime
 from uuid import UUID
 
 import asyncpg
@@ -160,3 +161,25 @@ async def try_record(pool, trace_id: str, action: str, actor: UUID | None, targe
 def client_ip(request: Request) -> str | None:
     """감사 로그의 접속 IP. 지금은 직접 붙은 주소(웹 앞단 뒤의 실제 IP 는 R4-1 회신 뒤)."""
     return request.client.host if request.client else None
+
+
+# 보관 분기 범위를 읽는 표(허용 목록, 정책 설정화 계획 1.1 C2 · C6 · C7 · D1). 표 이름은 SQL 에 잇지 않고 값으로 넘김
+RETENTION_TABLES = ("auth_audit_log", "answer_feedback")
+# 지금 붙어 있는 정규 파티션(기본 파티션 제외)의 범위 경계. 앱은 "최근 몇 분기" 숫자를 갖지 않고 실제 PG 보관을 읽음
+# shortcut: FROM MINVALUE · TO MAXVALUE 경계는 범위에서 빠짐(지금 DDL 에 없음), 그런 파티션을 만들면 함께 고침
+_PARTITION_RANGE_SQL = r"""
+SELECT min(substring(b FROM 'FROM \(''([^'']+)''\)')::timestamptz) AS lower,
+       max(substring(b FROM 'TO \(''([^'']+)''\)')::timestamptz) AS upper
+FROM (SELECT pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS b
+      FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+      WHERE i.inhparent = pg_catalog.to_regclass($1)) p
+WHERE b <> 'DEFAULT'
+"""
+
+
+async def partition_range(conn, table: str) -> tuple[datetime, datetime] | None:
+    """허용 목록 표의 정규 파티션 범위(가장 이른 하한, 가장 늦은 상한 — 상한은 열린 끝). 정규 파티션이 없으면 None."""
+    if table not in RETENTION_TABLES:
+        raise ValueError(f"보관 범위를 읽지 않는 표: {table}")
+    row = await conn.fetchrow(_PARTITION_RANGE_SQL, f"public.{table}")
+    return None if row["lower"] is None else (row["lower"], row["upper"])
