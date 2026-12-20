@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, _fit_cut, chunk_markdown
-from rag_shared.chunking import _sections, _split_block, _split_paragraph, _split_table, _split_tokens
+from rag_shared.chunk_split import _sections, _split_paragraph, _split_table, split_block as _split_block, split_tokens as _split_tokens
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 
