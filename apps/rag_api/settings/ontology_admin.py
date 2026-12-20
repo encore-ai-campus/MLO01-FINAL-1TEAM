@@ -6,6 +6,7 @@
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
 - 사전 반영은 서버의 5초 지문 재적재(`settings/ontology.py`)가 함. 청크 재태깅은 하지 않음(명세 1절 대체 경로).
 """
+from collections.abc import Collection
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -27,7 +28,6 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
-from rag_shared.cleanse import PII_BLOCK
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.source_check import COMMON_DEPT, WHOLE
@@ -68,12 +68,13 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 
 @dataclass(frozen=True)
 class Edit:
-    """쓰기 요청 묶음. `policy` 는 요청에 고정한 스냅샷의 `ontology_policy`."""
+    """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`."""
     pool: object
     ctx: AuthContext
     trace_id: str
     ip: str | None
     policy: OntologyPolicy
+    pii_block: tuple[str, ...]
 
 
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
@@ -104,10 +105,11 @@ async def list_concepts(pool, query: ConceptListQuery, ctx: AuthContext, trace_i
     return ConceptListResponse(concepts=[Concept(**r) for r in rows], trace_id=trace_id)
 
 
-def _pii(field: str, text: str | None) -> tuple[str | None, list[str]]:
-    """관리자 사유와 같은 개인정보 두 단계(치명 400, 연락처 등은 가림 + 경고). 감사 `before` · `after` 에 남기 때문."""
+def _pii(field: str, text: str | None, block: Collection[str]) -> tuple[str | None, list[str]]:
+    """관리자 사유와 같은 개인정보 두 단계(치명 400, 연락처 등은 가림 + 경고). 감사 `before` · `after` 에 남기 때문.
+    `block` 은 요청에 고정한 스냅샷의 `input_pii_policy.block_types`."""
     try:
-        return check_reason(text, PII_BLOCK)
+        return check_reason(text, block)
     except ApiError as e:
         e.extra["field"] = field
         raise
@@ -176,7 +178,7 @@ async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptRespo
     sent = cleaned(body.model_dump(exclude_none=True))  # 보내지 않은 allowed_depts 만 빠짐(C · D 는 서버가 채움)
     # 보내지 않은 용어 종류 · 등급은 모델 기본값(기동 때 굳음) 대신 요청 때 설정 ontology_policy.create_defaults(C11)
     sent |= {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
-    sent["description"], warnings = _pii("description", sent["description"])
+    sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
         await lock_dictionary(conn, shared=False)
         if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
@@ -210,7 +212,7 @@ async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest
     sent = cleaned(body.model_dump(exclude_unset=True))
     warnings = []
     if "description" in sent:
-        sent["description"], warnings = _pii("description", sent["description"])
+        sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
         current = await _locked_live(conn, edit, concept_id)
         if current["source_doc_id"] is not None and (acl_sent := [f for f in ACL_FIELDS if f in sent]):
@@ -226,7 +228,7 @@ async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest
 
 
 async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest) -> ConceptResponse:
-    reason, warnings = _pii("reason", body.reason)
+    reason, warnings = _pii("reason", body.reason, edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
         current = await _locked_live(conn, edit, concept_id)
         # 회수해도 is_active 는 true 그대로(v2.4 에 끄는 트리거 · rag_app 열 권한 없음, 계획 C-a). 쓰는 곳은 status 로 걸러 즉시 빠짐

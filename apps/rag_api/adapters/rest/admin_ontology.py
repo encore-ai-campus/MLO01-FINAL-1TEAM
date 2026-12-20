@@ -3,7 +3,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
-from rag_api.adapters.rest.deps import _DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, require_feature
+from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, pii_block,
+                                        require_feature)
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
@@ -19,7 +20,8 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_shared.audit import client_ip
 from rag_shared.errors import ApiError, error_responses
-from rag_shared.policy_settings import request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 
 async def _no_store(response: Response) -> None:
@@ -39,7 +41,7 @@ ConceptAdmin = Annotated[AuthContext, Depends(require_concept_admin)]
 router = APIRouter(dependencies=[Depends(_no_store)])
 CONCEPTS = "/ontology/concepts"
 ConceptIdPath = Annotated[PgText, Path(min_length=1, max_length=64)]
-_PII_400 = ("VALIDATION_FAILED: 설명 · 회수 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있음(error.field)",
+_PII_400 = (f"VALIDATION_FAILED: 설명 · 회수 사유에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음(error.field)",
             ReasonValidationError)
 _WRITE_503 = "SERVICE_UNAVAILABLE: DB 장애, 또는 용어 사전 내용 열의 수정 권한이 아직 서버 DB 에 없음"
 
@@ -58,7 +60,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
     return ontology_admin.Edit(request.app.state.pool, ctx, trace_id(request), client_ip(request),
-                               request_policy(request, "ontology_policy"))  # 요청 고정 스냅샷
+                               request_policy(request, "ontology_policy"), pii_block(request))  # 요청 고정 스냅샷
 
 
 @router.get(CONCEPTS, summary="용어 사전 목록",
