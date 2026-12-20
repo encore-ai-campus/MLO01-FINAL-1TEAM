@@ -13,7 +13,7 @@ from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import user_profile
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from rag_shared.workflow_policy import request_workflow_policy as workflow_policy  # 요청에 고정한 스냅샷의 값
 
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
@@ -68,10 +68,6 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
     if REVIEW_LIMIT_DEFAULT is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 검수 목록의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
-
-
-def workflow_policy(request: Request) -> DocumentWorkflowPolicy:
-    return getattr(request.app.state, "workflow_policy", None) or DEFAULT_WORKFLOW_POLICY
 
 
 async def require_doc_reviewer(

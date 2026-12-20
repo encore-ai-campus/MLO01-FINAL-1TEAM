@@ -231,7 +231,8 @@ def test_normalized_warning_codes_exclude_uploaded_key_text():
         "WARN:PII_IN_HEADER:title:private_text",
         "WARN:PII_IN_HEADER:title:resident_registration_number",
         "raw uploaded text",
-    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number"]
+    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number",
+           "WARN:PII_IN_HEADER:title:resident_registration_number"]  # 종류 이름은 고정 목록으로만 거름(설정 안 봄)
 
 
 def test_intake_insert_retains_warning_codes(monkeypatch):

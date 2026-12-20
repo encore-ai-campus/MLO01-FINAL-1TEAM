@@ -213,6 +213,8 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
     from types import SimpleNamespace
+
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -232,7 +234,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"})
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
+                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text

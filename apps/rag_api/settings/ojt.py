@@ -95,7 +95,7 @@ async def _refresh_local_snapshot(app, conn) -> None:
     if app is None:
         return
     try:
-        snap = await load_app_snapshot(conn, current=None)
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
         apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     except Exception as e:
         log.warning(

@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
@@ -200,6 +200,17 @@ DEFAULT_WORKFLOW_POLICY = DocumentWorkflowPolicy.model_validate({
         "designated_reviewers": [],
     },
 })
+
+
+def request_workflow_policy(request) -> DocumentWorkflowPolicy:
+    """요청에 고정한 설정 스냅샷의 값(APP · PIPE 공용, 계획 0.2: 한 요청 안에서는 한 판).
+    `app.state.workflow_policy` 는 시험 통로(`create_app(workflow_policy=)`)라 있으면 스냅샷의 값을 덮음."""
+    override = getattr(request.app.state, "workflow_policy", None)
+    if override is not None:
+        return override
+    snap = pin_settings_snapshot(request)
+    # 스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음) — 부서 맵의 app.state 대체와 같은 꼴
+    return snap.document_workflow_policy if snap is not None else DEFAULT_WORKFLOW_POLICY
 
 
 def can_start_upload(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> bool:

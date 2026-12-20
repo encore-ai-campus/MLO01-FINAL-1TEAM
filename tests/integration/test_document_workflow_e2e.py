@@ -70,6 +70,7 @@ def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: DocumentWo
     app.state.settings_snapshot = SimpleNamespace(
         active_pack="it_service",
         departments={"FIN": True, "HR": True, "ENG": True, "LGL": True, "COMMON": True},
+        document_workflow_policy=DEFAULT_WORKFLOW_POLICY,  # 손으로 만든 스냅샷: 정책 키는 기본값
     )
 
     async def auth(request: Request):

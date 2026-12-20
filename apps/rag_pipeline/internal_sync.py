@@ -50,7 +50,7 @@ async def sync_settings(
                 "PIPE DB 풀이 없음"
             )
         async with pool.acquire() as conn:
-            snap = await load_pipe_snapshot(conn, current=None)
+            snap = await load_pipe_snapshot(conn, current=getattr(request.app.state, "settings_snapshot", None))
         request.app.state.settings_snapshot = snap
     else:
         snap = getattr(request.app.state, "settings_snapshot", None)

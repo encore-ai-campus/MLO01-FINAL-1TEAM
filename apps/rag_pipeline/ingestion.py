@@ -43,7 +43,7 @@ from rag_shared.workflow_policy import (
     can_start_upload,
     can_use_upload_mode,
     evaluate_upload,
-    DEFAULT_WORKFLOW_POLICY,
+    request_workflow_policy as _workflow_policy,  # 요청에 고정한 스냅샷의 값
 )
 
 # 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
@@ -275,10 +275,6 @@ class _UploadDenied(ApiError):
                  reason: Literal["dept_forbidden", "grade_a_denied", "not_found", "role_required"]):
         super().__init__(status, code, message)
         self.reason = reason
-
-
-def _workflow_policy(request: Request) -> DocumentWorkflowPolicy:
-    return getattr(request.app.state, "workflow_policy", None) or DEFAULT_WORKFLOW_POLICY
 
 
 def _check_access(

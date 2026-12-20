@@ -138,7 +138,7 @@ async def get_packs(app, pool, trace_id: str) -> PackListResponse:
     """DB `system_setting('active_packs')` 정본과 PIPE `probe` 결과로 업무 팩 · 동기 상태를 반환합니다."""
     async with pool.acquire() as conn:
         available = await list_available(conn)
-        snap = await load_app_snapshot(conn, current=None)
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
     apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "probe", snap.active_packs_version)
     return PackListResponse(
@@ -240,7 +240,7 @@ async def switch_active_pack(
                 )
                 changed = True
 
-        snap = await load_app_snapshot(conn, current=None)
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
     apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     pipe_state = await sync_pipe(
         getattr(app.state, "pipe_sync_client", None),
