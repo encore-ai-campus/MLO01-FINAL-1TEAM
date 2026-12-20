@@ -7,6 +7,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from rag_api.contracts.common import ApiError, PgText
 from rag_api.contracts.documents_admin import StrictDate
+from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 30종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range
 from rag_shared.limit_settings import request_limit
 
@@ -14,14 +15,6 @@ AUDIT_LIMIT_DEFAULT = request_limit("audit_limit_default", required=False)
 AUDIT_LIMIT_MAX = request_limit("audit_limit_max", required=False)
 AUDIT_RANGE_MAX_DAYS = request_limit("audit_range_max_days", required=False)
 AUDIT_EXPORT_MAX_ROWS = request_limit("audit_export_max_rows", required=False)
-# init_v2.4.sql `auth_audit_log.action` 주석의 28종(= 감사 가드의 rag_app 27종 + doc_upload). DB 에 CHECK 가 없어 앱이 거름
-ACTIONS = (
-    "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
-    "signup_revision_requested", "signup_reject", "doc_approve", "doc_reject", "doc_abandon", "doc_unpublish",
-    "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
-    "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
-    "audit_log_view",
-)
 # 22차 회신 1-3: acl_denied 의 detail_json.reason 5종
 DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")
 FILTER_FIELDS = {"action", "reason", "actor_user_id", "target_user_id", "doc_id"}
@@ -50,8 +43,8 @@ def audit_cursor(created_at: datetime, log_id: UUID) -> str:
 class AuditExportQuery(BaseModel):
     from_: StrictDate = Field(alias="from", description="한국 날짜 YYYY-MM-DD, 그날 포함")
     to: StrictDate = Field(description="한국 날짜 YYYY-MM-DD, 그날 포함. 기간은 설정한 일수(기본 366일)까지")
-    action: Annotated[PgText, _choices(ACTIONS)] | None = Field(
-        default=None, description="감사 액션 28종 중 쉼표로 구분한 목록: " + ", ".join(ACTIONS))
+    action: Annotated[PgText, _choices(AUDIT_ACTIONS)] | None = Field(
+        default=None, description=f"감사 액션 {len(AUDIT_ACTIONS)}종 중 쉼표로 구분한 목록: " + ", ".join(AUDIT_ACTIONS))
     reason: Annotated[PgText, _choices(DENIAL_REASONS)] | None = Field(
         default=None, description="acl_denied 중 detail.reason 이 이 값인 기록(사유 5종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
                                   + ", ".join(DENIAL_REASONS))
@@ -108,7 +101,7 @@ class AuditActor(BaseModel):
 class AuditLogItem(BaseModel):
     log_id: UUID
     created_at: datetime
-    action: Annotated[str, Field(json_schema_extra={"enum": list(ACTIONS)})]
+    action: Annotated[str, Field(json_schema_extra={"enum": list(AUDIT_ACTIONS)})]
     actor: AuditActor | None
     target_user_id: UUID | None
     ip_address: str | None

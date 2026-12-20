@@ -133,6 +133,7 @@ def test_filters_conditions_and_unknown_values():
     assert q.conditions() == {"from": "2026-12-01", "to": "2026-12-02", "action": "doc_view,acl_denied",
                               "reason": "role_required", "actor_user_id": str(ADMIN), "doc_id": "IT-1"}
     assert q.filters()["actor_user_id"] == ADMIN
+    assert query(action="policy_update,ojt_update").filters()["action"] == ["policy_update", "ojt_update"]  # D8 30종
     for bad in ({"action": "doc_view,nope"}, {"reason": "other"}, {"from": "2026-12-1"}, {"limit": 0},
                 {"actor_user_id": "x"}):
         with pytest.raises(ValueError):
