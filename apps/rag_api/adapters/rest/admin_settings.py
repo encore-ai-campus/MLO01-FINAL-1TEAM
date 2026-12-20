@@ -11,6 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
+    feedback_review_scope,
     pii_block,
     require_review_manager,
     require_trusted_active,
@@ -37,7 +38,8 @@ router = APIRouter()
             })
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
-    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
+    scope = feedback_review_scope(request, ctx.role)  # 의존성과 같은 요청 고정 스냅샷
+    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request), scope)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

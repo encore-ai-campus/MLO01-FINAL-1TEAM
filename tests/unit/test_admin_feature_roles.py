@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from rag_api.adapters.rest.deps import feedback_review_scope, require_feature, require_review_manager
+from rag_api.contracts.feedback_review import ReviewListQuery
+from rag_api.feedback.review import _page_query
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.auth_context import AuthContext
@@ -43,6 +45,20 @@ def test_review_manager_follows_the_setting_not_role_names():
     assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 200]
     assert status(require_review_manager(req, ctx("EMPLOYEE", " "))) == 503
     assert feedback_review_scope(req, "EMPLOYEE") == "own_dept"
+
+
+def test_review_list_narrows_by_the_setting_scope_not_role_names():
+    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"},
+                                                                                  "EMPLOYEE": {"scope": "own_dept"}}}}))
+    now = datetime(2026, 12, 21, 3, tzinfo=UTC)
+
+    def narrowed(role, scope):
+        sql, args = _page_query(ReviewListQuery(), ctx(role), now, scope)
+        return "d.dept_owner = $" in sql and "FIN" in args
+
+    assert [narrowed(r, feedback_review_scope(req, r)) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
+    assert narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False  # 기본값 ADMIN all
+    assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
 
 
 @pytest.mark.parametrize("feature", ["audit_logs", "ontology", "golden_export"])

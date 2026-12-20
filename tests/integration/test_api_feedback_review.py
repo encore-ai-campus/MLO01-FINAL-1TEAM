@@ -4,6 +4,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import asyncpg
@@ -16,6 +17,7 @@ from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import parse_setting
 from rag_shared.rate_limits import RateLimiter
 
 LIST = "/admin/v1/feedback"
@@ -235,6 +237,13 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                     assert next(c for c in all_rows[mixed]["cited"] if c["chunk_id"] == chunk_id) == {
                         "chunk_id": chunk_id, "doc_id": None, "title": None, "dept_owner": None,
                     }
+                # 설정으로 EMPLOYEE 를 own_dept 로 열면 역할 이름과 상관없이 자기 부서 신고만(P1-1)
+                app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=parse_setting(
+                    "admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "own_dept"}}}}))
+                ctx = manager.model_copy(update={"role": "EMPLOYEE"})
+                employee_rows, _ = await fetch()
+                assert set(employee_rows) == {mixed, old_only, off_only}
+                del app.state.settings_snapshot
                 ctx = manager
                 real_fetch = asyncpg.pool.PoolConnectionProxy.fetch
                 snapshots = []
