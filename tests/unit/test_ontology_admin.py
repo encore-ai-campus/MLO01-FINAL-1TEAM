@@ -2,19 +2,24 @@
 import asyncio
 import unicodedata
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
+from asgi_client import request
 
 from rag_api.contracts.ontology import (
     ConceptCreateRequest,
+    ConceptListResponse,
     ConceptUpdateRequest,
     cleaned,
     term_key,
 )
 from rag_api.settings import ontology_admin
-from rag_shared.auth_context import AuthContext
+from rag_api.main import create_app
+from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.policy_settings import parse_setting
 from rag_shared.errors import ApiError
 
 ADMIN = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="HR",
@@ -160,3 +165,35 @@ def test_description_pii_is_400_with_field_or_masked_with_warning():
     masked, warnings = ontology_admin._pii("reason", "담당 010-1234-5678 확인")
     assert "010-1234-5678" not in masked and warnings == ["WARN:PII_IN_REASON"]
     assert ontology_admin._pii("reason", None) == (None, [])
+
+
+@pytest.mark.parametrize("roles, role, status", [
+    (None, "ADMIN", 200), (None, "DEPT_MANAGER", 403), ([], "ADMIN", 403),  # 기본값 [ADMIN], 비우면 끈 기능
+])
+def test_concept_routes_follow_the_setting_roles(roles, role, status):
+    """사전 경로 권한은 요청에 고정한 스냅샷의 admin_features.ontology.roles(검증기가 ADMIN 부분집합만 받음)."""
+    app = create_app()
+    app.state.pool = None
+    if roles is not None:
+        app.state.settings_snapshot = SimpleNamespace(
+            active_pack="it_service", admin_features=parse_setting("admin_features", {"ontology": {"roles": roles}}))
+
+    async def auth():
+        return ADMIN.model_copy(update={"role": role})
+
+    app.dependency_overrides[get_auth_context] = auth
+    calls = []
+
+    async def list_concepts(*args):
+        calls.append(args)
+        return ConceptListResponse(concepts=[], trace_id="t")
+
+    ontology_admin_list, ontology_admin.list_concepts = ontology_admin.list_concepts, list_concepts
+    try:
+        res = request(app, "GET", "/admin/v1/ontology/concepts")
+    finally:
+        ontology_admin.list_concepts = ontology_admin_list
+    assert res.status_code == status, res.text
+    assert len(calls) == (status == 200)
+    if status == 403:
+        assert res.json()["error"]["code"] == "ROLE_REQUIRED"

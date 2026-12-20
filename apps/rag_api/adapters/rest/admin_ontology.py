@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
-from rag_api.adapters.rest.deps import DocAdmin, _DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS
+from rag_api.adapters.rest.deps import _DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, require_feature
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
@@ -25,7 +25,8 @@ async def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE  # 성공 응답만(오류 응답은 처리기가 no-store)
 
 
-async def require_concept_admin(ctx: DocAdmin) -> AuthContext:
+async def require_concept_admin(ctx: Annotated[AuthContext, Depends(require_feature("ontology"))]) -> AuthContext:
+    """설정 `admin_features.ontology.roles`(기본 ADMIN, 검증기가 ADMIN 부분집합만 받음, 비우면 끈 기능 403)."""
     if not LIMITS_READY:  # 옛 배포 YAML(사전 상한 키 없음): 기동은 하고 이 경로만 503
         raise ApiError(503, "SERVICE_UNAVAILABLE", "용어 사전 관리의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
