@@ -201,10 +201,8 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
     if present("security_level"):
         if level not in SECURITY_LEVELS:
             bad("security_level")
-        elif depts_ok:  # 짝: C ↔ ALL_EMP, D ↔ PUBLIC, A·B 는 부서 목록
-            whole = WHOLE.get(depts[0]) if len(depts) == 1 else None
-            if (level in ("C", "D")) != (whole is not None) or (whole is not None and whole != level):
-                bad("security_level")
+        elif depts_ok and not _grade_fits_depts(level, depts):  # 짝: C ↔ ALL_EMP, D ↔ PUBLIC, A·B 는 부서 목록
+            bad("security_level")
 
     errors.extend(_check_header_optional(meta, require_effective_from=True))
 

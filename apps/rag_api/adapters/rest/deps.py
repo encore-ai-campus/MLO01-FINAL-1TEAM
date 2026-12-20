@@ -12,6 +12,7 @@ from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.limit_settings import request_limit
+from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
@@ -120,7 +121,7 @@ async def require_doc_manager(ctx: Annotated[AuthContext, Depends(require_truste
 
 
 async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    if ctx.role != "ADMIN":
+    if ctx.role != ADMIN:
         raise ApiError(403, "ROLE_REQUIRED", "전사 관리자 권한이 필요합니다.")
     return ctx
 
