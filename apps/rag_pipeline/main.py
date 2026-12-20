@@ -25,7 +25,8 @@ from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import create_limiter, watch_policy
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, startup_workflow_policy
+from rag_shared.policy_settings import reject_retired_env
+from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI):
     from rag_shared.db_contract_v24 import verify_pipeline_release
 
     logs.setup("rag_pipeline")
+    reject_retired_env()
     if os.environ.get("ACTIVE_PACKS"):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
@@ -69,8 +71,6 @@ async def lifespan(app: FastAPI):
             snap = await load_pipe_snapshot(conn)
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
-        if getattr(app.state, "workflow_policy", None) is None:
-            app.state.workflow_policy = startup_workflow_policy()
         app.state.lookup_doc = ingestion.pg_lookup(pool)
         app.state.s3 = boto3.client(
             "s3", endpoint_url=cfg.s3_endpoint_url,
@@ -104,7 +104,7 @@ def create_app(
     workflow_policy: DocumentWorkflowPolicy | None = None,
 ) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
-    if workflow_policy is not None:
+    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(ingestion._workflow_policy)
         app.state.workflow_policy = workflow_policy
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)

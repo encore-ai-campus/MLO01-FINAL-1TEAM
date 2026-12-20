@@ -63,7 +63,7 @@ class Loaded:
 
 async def load(conn, feedback_id: UUID, ctx: AuthContext, *, lock: bool = False) -> Loaded:
     at = review.now()
-    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at), feedback_id=feedback_id,
+    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at, "own_dept" if ctx.role == "DEPT_MANAGER" else "all"), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
     if row is None:

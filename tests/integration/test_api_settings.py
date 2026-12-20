@@ -1,7 +1,7 @@
 """설정 API 2부 실권한 통합 시험(계획 v0.5 4절 A·C·E · 5절).
 
 실제 PostgreSQL + 실제 `rag_app` · `rag_pipeline` 권한으로 검증:
-- 부서 · 공개 OJT 추천 질문 수정, 권한/폐지 부서 404, 감사 0건, 운영 로그 질문 원문 미기록, 다중 워커 반영(OJT 보기 · QA suggested_questions)
+- 부서 · 공개 OJT 추천 질문 수정, 권한/폐지 부서 404, 이벤트 로그 `ojt_update` 한 줄씩(정책 설정화 계획 1.5), 운영 로그 질문 원문 · 사용자 ID 미기록, 다중 워커 반영(OJT 보기 · QA suggested_questions)
 - 업무 팩 전환: 유효성 422, 무변경 200(감사 0건), 평가 게이트(없음 · DB NOW() 14일 초과 · NULL/qa · 미달 · retrieval 단독 · 보안 위반 절대 차단 · enforce=true),
   강제 전환 사유 공용 `check_reason`(치명 PII 400 · 연락처 마스킹 `WARN:PII_IN_REASON`), 감사 실패 롤백, `FOR UPDATE` 동시 직렬화
 - APP ↔ PIPE 실제 `rag_pipeline` (`department(dept_code, is_active)` 열 제한) 내부 HTTP 동기화(`reload`/`probe`, `synced`/`stale`/`unreachable`, DB 비롤백),
@@ -192,7 +192,7 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
                     )
                 ).status_code == 422
 
-                # 2. DEPT_MANAGER 자기 부서 수정 → 200, 중복 제거, 감사 0건, 운영 로그 원문 미기록
+                # 2. DEPT_MANAGER 자기 부서 수정 → 200, 중복 제거, 이벤트 로그 한 줄, 운영 로그 원문 미기록
                 with caplog.at_level(logging.INFO):
                     r_dept = await c1.put(
                         DEPT_OJT_URL.format(dept="FIN"),
@@ -220,12 +220,20 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
                 assert pub_body["questions"] == [secret_pub_q, "공개 질문 둘", "공개 질문 셋"]
                 assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'public_ojt_questions'") == 2
 
-                # 감사 로그 0건 + 운영 로그에 질문 원문 없음
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+                # 이벤트 로그 ojt_update 두 줄(같은 트랜잭션) + 운영 로그에 질문 원문 · 사용자 ID 없음(같은 일을 다시 쓰지 않음)
+                rows = await owner.fetch(
+                    "SELECT action, actor_user_id, detail_json::text AS d FROM auth_audit_log ORDER BY created_at, log_id")
+                assert [(r["action"], r["actor_user_id"]) for r in rows] == [("ojt_update", MGR_ID), ("ojt_update", ADMIN_ID)]
+                dept_detail, pub_detail = (json.loads(r["d"]) for r in rows)
+                assert dept_detail == {"scope": "dept", "dept_code": "FIN", "before": dept_detail["before"],
+                                       "after": [secret_dept_q, "두 번째 재무 질문"], "trace_id": body["trace_id"]}
+                assert pub_detail == {"scope": "public", "before_version": 1, "after_version": 2,
+                                      "before": pub_detail["before"], "after": pub_body["questions"], "trace_id": pub_body["trace_id"]}
                 assert secret_dept_q not in caplog.text
                 assert secret_pub_q not in caplog.text
+                assert str(MGR_ID) not in caplog.text and str(ADMIN_ID) not in caplog.text
                 events = {getattr(rec, "event", None) for rec in caplog.records}
-                assert {"ojt.department_updated", "ojt.public_updated"} <= events
+                assert not {"ojt.department_updated", "ojt.public_updated"} & events
 
                 # 4. app1 즉시 반영 + app2 폴링(0.1s) 수렴: OJT 보기 & QA suggested_questions 모두 반영
                 r_view1 = await c1.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})
@@ -455,11 +463,11 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                             # PIPE 미응답 / stale 상태 → partial_sync 반환 + DB 비롤백
                             class StaleClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "stale"
 
                             class DownClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "unreachable"
 
                             app.state.pipe_sync_client = DownClient()

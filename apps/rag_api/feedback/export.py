@@ -40,7 +40,7 @@ def golden_case(row, cited: list) -> GoldenCase:
 def _window(ctx: AuthContext, at, start: date | None, end: date | None) -> Sql:
     if (start or date.min) > (end or date.max):
         raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
-    where = review.review_scope(ctx, at)
+    where = review.review_scope(ctx, at, "own_dept" if ctx.role == "DEPT_MANAGER" else "all")  # 다음 커밋에서 설정 scope 로
     if start:
         where += Sql(" AND f.golden_candidate_at >= $?", (kst_date_range(start, start)[0],))
     if end:

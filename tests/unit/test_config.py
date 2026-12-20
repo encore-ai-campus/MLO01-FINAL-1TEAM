@@ -172,7 +172,7 @@ def test_qa_multiturn_config_defaults_env_and_validation():
 def test_request_limit_defaults_match_existing_contract():
     assert startup_settings().request.model_dump() == {
         "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
-        "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
+        "search_dept_filter_max_items": 10, "dept_code_max_chars": 32, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
         "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500,

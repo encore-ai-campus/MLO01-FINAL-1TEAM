@@ -971,9 +971,8 @@ def test_review_access_uses_pending_header_as_real_rag_app():
 
 def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
     """대기 판이 검수 화면 권한에 막히면 검수 목록(view=review)에서 빠지고, 다른 view · 상세에서는 승인 · 반려 버튼이 false."""
-    import yaml
 
-    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
     designated_uid = uuid.UUID(int=2097)
 
@@ -982,7 +981,7 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
             owner = db.owner
             await apply_increment(owner, "20261209_01_review_task_update_grant")
             await _seed_users(owner)
-            raw_policy = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+            raw_policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             raw_policy["review"]["designated_reviewers"] = [{
                 "user_id": str(designated_uid), "dept_codes": ["FIN"], "doc_types": ["official_policy"],
                 "can_approve": True, "can_reject": True,

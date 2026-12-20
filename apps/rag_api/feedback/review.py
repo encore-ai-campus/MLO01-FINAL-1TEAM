@@ -75,17 +75,18 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-def review_scope(ctx: AuthContext, at: datetime) -> Sql:
-    """검수 범위: UTC 기준 현재 분기와 이전 3개 분기, 부서 관리자는 소관 문서를 인용한 신고만."""
+def review_scope(ctx: AuthContext, at: datetime, scope: str | None) -> Sql:
+    """검수 범위: UTC 기준 현재 분기와 이전 3개 분기. `scope` 는 설정 `admin_features.feedback_review` 의 그 역할 범위,
+    `all` 이 아니면 모두 주 부서의 소관 문서를 인용한 신고로 좁힘(닫힘)."""
     quarter = at.year * 4 + (at.month - 1) // 3
     where = Sql("f.created_at >= $? AND f.created_at < $?", (quarter_start(quarter - 3), quarter_start(quarter + 1)))
-    if ctx.role == "DEPT_MANAGER":
+    if scope != "all":
         where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
     return where
 
 
-def _page_query(filters: ReviewListQuery, ctx: AuthContext, at: datetime):
-    where = review_scope(ctx, at) + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
+def _page_query(filters: ReviewListQuery, ctx: AuthContext, at: datetime, scope: str | None):
+    where = review_scope(ctx, at, scope) + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
@@ -172,9 +173,9 @@ def item_fields(row, cited: list) -> dict:
     )
 
 
-async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str) -> ReviewListResponse:
+async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str, scope: str | None) -> ReviewListResponse:
     at = now()
-    sql, args = _page_query(filters, ctx, at)
+    sql, args = _page_query(filters, ctx, at, scope)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
