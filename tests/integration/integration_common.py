@@ -105,6 +105,9 @@ INCREMENTS = {
         "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.pipeline_job')"
         " AND conname = 'chk_pipeline_job_accepted_scope')"
     ),
+    "20261220_02_audit_policy_ojt_actions": (
+        "SELECT pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure) LIKE '%''policy_update'',''ojt_update''%'"
+    ),
 }
 
 
@@ -119,7 +122,7 @@ async def apply_increment(conn, name: str) -> bool:
             " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
-    if name == "20261208_04_pipeline_intake_audit":
+    if name in ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions"):  # 두 가드 소유자로 넣음
         owner_role = await conn.fetchval(
             "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc"
             " WHERE oid = 'public.fn_guard_pipeline_intake_link()'::regprocedure"
