@@ -17,6 +17,7 @@ from rag_api.feedback.review import UNVERIFIED, Judgment
 from rag_api.main import create_app
 from rag_shared.auth_context import get_auth_context
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 AT = datetime(2026, 12, 20, 3, tzinfo=UTC)
 ADMIN = UUID(int=1)
@@ -44,6 +45,10 @@ def admin() -> AuthContext:
                        active_pack="it_service", snapshot_at=AT)
 
 
+POLICY = DEFAULTS["feedback_policy"]
+CALLER = detail.Caller(admin(), {}, "adm-t", None, "all", POLICY)
+
+
 def conflict(call) -> str:
     with pytest.raises(ApiError) as caught:
         call()
@@ -59,24 +64,33 @@ def body(**fields) -> FeedbackUpdateRequest:
     ("open", "in_review"), ("open", "resolved"), ("open", "dismissed"), ("in_review", "resolved"), ("in_review", "dismissed"),
 ])
 def test_allowed_transitions(current, wanted):
-    changes = process.process_changes(feedback(status=current), {"review_status": wanted}, AT, ADMIN)
-    closing = {"resolved_by": ADMIN, "resolved_at": AT} if wanted in process.FINAL else {}
+    changes = process.process_changes(feedback(status=current), {"review_status": wanted}, AT, CALLER)
+    closing = {"resolved_by": ADMIN, "resolved_at": AT} if wanted in POLICY.final_states else {}
     assert changes == {"review_status": wanted, **closing}
 
 
 def test_rejected_transitions_and_unchanged_requests():
-    assert conflict(lambda: process.process_changes(feedback(status="in_review"), {"review_status": "open"}, AT, ADMIN)) \
+    assert conflict(lambda: process.process_changes(feedback(status="in_review"), {"review_status": "open"}, AT, CALLER)) \
         == "FEEDBACK_TRANSITION_INVALID"
-    for status in process.FINAL:
+    for status in POLICY.final_states:
         for requested in ({"review_status": "open"}, {"review_status": "in_review"}, {"resolution_note": "new"}):
-            assert conflict(lambda: process.process_changes(feedback(status=status), requested, AT, ADMIN)) == "FEEDBACK_CLOSED"
+            assert conflict(lambda: process.process_changes(feedback(status=status), requested, AT, CALLER)) == "FEEDBACK_CLOSED"
         # 같은 값은 바뀐 것이 없어 200(끝 상태도)
         assert process.process_changes(feedback(status=status, note="n"), {"review_status": status, "resolution_note": "n"},
-                                       AT, ADMIN) == {}
+                                       AT, CALLER) == {}
     for requested in ({"review_status": "resolved"}, {"resolution_note": "memo"}):
-        assert conflict(lambda: process.process_changes(feedback(kind="like"), requested, AT, ADMIN)) == "LIKE_NOT_REVIEWABLE"
-    assert process.process_changes(feedback(kind="like"), {"review_status": "open"}, AT, ADMIN) == {}
-    assert process.process_changes(feedback(note="old"), {"resolution_note": None}, AT, ADMIN) == {"resolution_note": None}
+        assert conflict(lambda: process.process_changes(feedback(kind="like"), requested, AT, CALLER)) == "LIKE_NOT_REVIEWABLE"
+    assert process.process_changes(feedback(kind="like"), {"review_status": "open"}, AT, CALLER) == {}
+    assert process.process_changes(feedback(note="old"), {"resolution_note": None}, AT, CALLER) == {"resolution_note": None}
+
+
+def test_transition_table_follows_the_setting():
+    """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
+    narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
+    caller = detail.Caller(admin(), {}, "adm-t", None, "all", narrow)
+    assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
+        == "FEEDBACK_TRANSITION_INVALID"
+    assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
 
 
 def test_requested_fields():
@@ -139,7 +153,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(ctx, {}, "adm-t", None, "all"))
+                         detail.Caller(ctx, {}, "adm-t", None, "all", POLICY))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},

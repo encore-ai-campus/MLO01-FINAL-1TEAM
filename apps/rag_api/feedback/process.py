@@ -14,9 +14,6 @@ from rag_api.shared.column_update import RowUpdate, changed, update_changed
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.sql import Sql
 
-FINAL = ("resolved", "dismissed")
-NEXT = {"open": ("in_review", "resolved", "dismissed"), "in_review": ("resolved", "dismissed")}  # 끝 상태는 FEEDBACK_CLOSED
-
 
 def requested_process(body: FeedbackUpdateRequest, note: str | None) -> dict:
     """보낸 처리 필드(상태 null 은 보내지 않은 것, 메모 null · 빈 글은 지움)."""
@@ -26,20 +23,22 @@ def requested_process(body: FeedbackUpdateRequest, note: str | None) -> dict:
     return requested
 
 
-def process_changes(row, requested: dict, at: datetime, user_id: UUID) -> dict:
-    """처리 상태 · 메모 중 바뀌는 열. 바뀌는 것이 있을 때만 좋아요 · 끝 상태 · 전이를 검사."""
+def process_changes(row, requested: dict, at: datetime, caller: detail.Caller) -> dict:
+    """처리 상태 · 메모 중 바뀌는 열. 바뀌는 것이 있을 때만 좋아요 · 끝 상태 · 전이를 검사.
+    전이 표 · 끝 상태는 요청에 고정한 설정 `feedback_policy`(표에 없는 지금 상태에서는 어디로도 못 감)."""
     changes = changed(row, requested)
     if not changes:
         return changes
     if row["feedback_type"] == "like":
         raise _conflict("LIKE_NOT_REVIEWABLE", "좋아요는 처리 대상이 아닙니다.")
-    if row["review_status"] in FINAL:
+    final = caller.policy.final_states
+    if row["review_status"] in final:
         raise _conflict("FEEDBACK_CLOSED", "끝난 신고의 처리 상태와 메모는 바꿀 수 없습니다.")
     status = changes.get("review_status")
-    if status is not None and status not in NEXT[row["review_status"]]:
+    if status is not None and status not in caller.policy.transitions.get(row["review_status"], ()):
         raise _conflict("FEEDBACK_TRANSITION_INVALID", "이 처리 상태로 바꿀 수 없습니다.")
-    if status in FINAL:
-        changes |= {"resolved_by": user_id, "resolved_at": at}
+    if status in final:
+        changes |= {"resolved_by": caller.ctx.user_id, "resolved_at": at}
     return changes
 
 
@@ -57,7 +56,7 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
     async with pool.acquire() as conn, conn.transaction():
         loaded = await detail.load(conn, feedback_id, caller, lock=True)
         row, at = loaded.row, loaded.at
-        changes = (process_changes(row, requested_process(body, texts["resolution_note"]), at, caller.ctx.user_id)
+        changes = (process_changes(row, requested_process(body, texts["resolution_note"]), at, caller)
                    | golden_changes(row, body.is_golden_candidate, loaded.cited, at))
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)

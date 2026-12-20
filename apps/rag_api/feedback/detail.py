@@ -15,6 +15,7 @@ from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
@@ -46,12 +47,13 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 검수 범위(요청에 고정한 설정 `admin_features.feedback_review` 의 그 역할 값)."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책."""
     ctx: AuthContext
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
     scope: str | None
+    policy: FeedbackPolicy
 
 
 @dataclass
