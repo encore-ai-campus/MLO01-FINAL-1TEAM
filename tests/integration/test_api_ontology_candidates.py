@@ -183,3 +183,50 @@ def test_update_approval_is_503_without_the_content_privilege_and_200_with_it():
                 assert await _status(owner, task) == "approved"
 
     asyncio.run(run())
+
+
+def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
+    """검토 재현 [5] · [11] · [12] · 2.1 쪽 [6] · [7]: 소속 밖 A급 문서 ID 는 목록 · 상세 · 결정 응답 어디에도 없음(보는 관리자는 봄),
+    작업 종류 · op 짝이 어긋난 행 · 빈 before · 표기 · 동의어 · 설명 밖 수정 값은 승인하지 않음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            await owner.execute(CONTENT_GRANT)
+            new = _new("CON-CAND-REL", "관련후보")
+            new["values"]["related_doc_ids"] = ["ONT-A-HR", "ONT-C-001"]
+            t_new = await _task(owner, "ontology_candidate", candidate_key("관련후보"), new)
+            t_upd = await _task(owner, "dict_candidate", "CON-T-REL", {
+                "op": "update", "origin": "llm", "values": {"description": "새 설명"},
+                "before": {"description": "설명", "related_doc_ids": ["ONT-A-HR", "ONT-C-001"]}})
+            t_mis = await _task(owner, "ontology_candidate", "CON-T-SRCA", {
+                "op": "update", "origin": "llm", "values": {"description": "x"}, "before": {"description": "설명"}})
+            t_empty = await _task(owner, "dict_candidate", "CON-T-B", {
+                "op": "update", "origin": "llm", "values": {"description": "x"}, "before": {}})
+            t_rel = await _task(owner, "dict_candidate", "CON-T-B", {
+                "op": "update", "origin": "dept_manager", "values": {"related_doc_ids": ["ONT-C-001"]}, "before": {"related_doc_ids": []}},
+                target_type="concept_request")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                listed = await client.get(TASKS)
+                ids = [x["task_id"] for x in listed.json()["candidates"]]
+                assert t_new in ids and t_upd in ids and t_mis not in ids, listed.text  # 어긋난 행도 개념 출처 숨김에 걸림
+                details = [await client.get(f"{TASKS}/{t}") for t in (t_new, t_upd)]
+                for text in (listed.text, *(d.text for d in details)):
+                    assert "ONT-A-HR" not in text
+                assert details[0].json()["payload"]["values"]["related_doc_ids"] == ["ONT-C-001"]
+                hr = await client.get(f"{TASKS}/{t_upd}", headers=_as("admin_hr"))
+                assert hr.json()["payload"]["before"]["related_doc_ids"] == ["ONT-A-HR", "ONT-C-001"]
+
+                # 승인은 저장값(before 의 숨긴 ID 포함)으로 낡은 요청을 보고, 응답에도 숨긴 ID 없음
+                ok = await client.post(f"{TASKS}/{t_upd}/approve")
+                assert ok.status_code == 200 and "ONT-A-HR" not in ok.text, ok.text
+                assert await owner.fetchval("SELECT related_doc_ids FROM ontology_concept WHERE concept_id = 'CON-T-REL'") == [
+                    "ONT-A-HR", "ONT-C-001"]
+
+                _err(await client.post(f"{TASKS}/{t_mis}/approve"), 404, "NOT_FOUND")
+                _err(await client.post(f"{TASKS}/{t_mis}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "CANDIDATE_INVALID")
+                for t in (t_empty, t_rel):
+                    _err(await client.post(f"{TASKS}/{t}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "CANDIDATE_INVALID")
+                assert await _audits(owner, "CON-T-B") == []
+
+    asyncio.run(run())
