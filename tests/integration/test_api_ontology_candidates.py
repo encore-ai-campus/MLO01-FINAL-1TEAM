@@ -1,0 +1,185 @@
+"""사전 후보 검수 4경로 실제 `rag_app` 통합 시험(정책 설정화 계획 2.1 "시험").
+
+후보는 야간 LLM 작업 · 부서 관리자 요청이 넣는 `review_task` 행이라 여기서는 소유자 연결로 직접 넣는다. `rag_app` 의
+`review_task` 결정 열 UPDATE 는 우리 증분 `20261209_01_review_task_update_grant`, 개념 내용 열 UPDATE 는 DBA 요청 전이라
+시험 DB 에만 흉내(`CONTENT_GRANT`).
+"""
+import asyncio
+import json
+from types import SimpleNamespace
+
+from integration_common import apply_increment
+from test_api_ontology_admin import ADMIN_UID, CONTENT_GRANT, WAITERS, _as, _audits, _err, _make_app, _seed
+from test_api_rate_limits import http, isolated_db, role_pool
+
+from rag_api.contracts.ontology_candidates import candidate_key
+from rag_shared.dictionary_lock import lock_dictionary
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+
+TASKS = "/admin/v1/ontology/candidates"
+
+
+async def _doc(owner, doc_id, level, depts):
+    """현행 판이 있는 출처 문서."""
+    await owner.execute("INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level, allowed_depts)"
+                        " VALUES ($1, '후보 출처', 'official_policy', 'base', 'FIN', $2, $3)", doc_id, level, depts)
+    vid = await owner.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                               " VALUES ($1, 'v1', '-', $2, 'active') RETURNING version_id", doc_id, "0" * 64)
+    await owner.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = $2", vid, doc_id)
+
+
+async def _task(owner, task_type, target_id, payload, *, target_type="concept", reason=None):
+    return str(await owner.fetchval(
+        "INSERT INTO review_task (task_type, target_type, target_id, reason, payload_json) VALUES ($1, $2, $3, $4, $5::jsonb)"
+        " RETURNING task_id", task_type, target_type, target_id, reason, json.dumps(payload, ensure_ascii=False)))
+
+
+def _new(concept_id, term, source=None, origin="llm"):
+    values = {"concept_id": concept_id, "canonical_term": term, "description": "후보 설명", "security_level": "C"}
+    return {"op": "create", "origin": origin, "values": values} | ({"source_doc_id": source} if source else {})
+
+
+async def _status(owner, task_id):
+    return await owner.fetchval("SELECT status FROM review_task WHERE task_id = $1::uuid", task_id)
+
+
+async def _task_audits(owner, task_id):
+    return await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE detail_json->>'task_id' = $1", task_id)
+
+
+async def _setup(db):
+    await _seed(db.owner)
+    await apply_increment(db.owner, "20261209_01_review_task_update_grant")
+
+
+def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            for doc_id in ("CAND-SRC", "CAND-SRC-A"):
+                await _doc(owner, doc_id, "C", ["ALL_EMP"])
+            t1 = await _task(owner, "ontology_candidate", candidate_key(" 후보용어 "), _new("CON-CAND-001", "후보용어", "CAND-SRC"))
+            t2 = await _task(owner, "ontology_candidate", candidate_key("기밀후보"), _new("CON-CAND-002", "기밀후보", "CAND-SRC-A"))
+            t3 = await _task(owner, "ontology_candidate", candidate_key("옛후보"), _new("CON-CAND-003", "옛후보", "ONT-GONE"))
+            # 후보를 만든 뒤 출처가 C → B(FIN), 다른 출처는 A(HR)로 바뀜
+            await owner.execute("UPDATE document SET security_level = 'B', allowed_depts = ARRAY['FIN'] WHERE doc_id = 'CAND-SRC'")
+            await owner.execute("UPDATE document SET security_level = 'A', allowed_depts = ARRAY['HR'] WHERE doc_id = 'CAND-SRC-A'")
+            async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
+                listed = await client.get(TASKS)
+                assert listed.status_code == 200 and listed.headers["cache-control"] == "private, no-store", listed.text
+                ids = [x["task_id"] for x in listed.json()["candidates"]]
+                assert t1 in ids and t3 in ids and t2 not in ids  # 소속 밖 A급 출처는 목록에 없음
+                assert t2 in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
+                assert [x["task_id"] for x in (await client.get(TASKS, params={"limit": 1})).json()["candidates"]] == [ids[0]]
+                _err(await client.get(TASKS, params={"limit": 0}), 422, "VALIDATION_FAILED")
+                detail = (await client.get(f"{TASKS}/{t1}")).json()
+                assert (detail["payload"]["op"], detail["status"], detail["created_at"][-6:]) == ("create", "pending", "+09:00")
+
+                # 승인: 출처의 지금 등급 · 부서(후보에 적힌 C 가 아님), LLM 후보 = llm_approved, 감사에 task_id · origin
+                ok = await client.post(f"{TASKS}/{t1}/approve", json={"note": "확인함"})
+                assert ok.status_code == 200, ok.text
+                body = ok.json()
+                assert (body["status"], body["decided_by"], body["decision_note"]) == ("approved", str(ADMIN_UID), "확인함")
+                c = body["concept"]
+                assert (c["security_level"], c["allowed_depts"], c["source_type"], c["source_doc_id"]) == (
+                    "B", ["FIN"], "llm_approved", "CAND-SRC")
+                [audit] = await _audits(owner, "CON-CAND-001")
+                assert (audit["op"], audit["task_id"], audit["origin"]) == ("create", t1, "llm")
+                _err(await client.post(f"{TASKS}/{t1}/approve"), 409, "CONFLICT", "CANDIDATE_DECIDED")
+                _err(await client.post(f"{TASKS}/{t1}/reject", json={"reason": "늦음"}), 409, "CONFLICT", "CANDIDATE_DECIDED")
+
+                # 출처가 A급: 못 보는 관리자 404, 보는 관리자 409 — 둘 다 개념 · 결정 없음
+                _err(await client.post(f"{TASKS}/{t2}/approve"), 404, "NOT_FOUND")
+                _err(await client.get(f"{TASKS}/{t2}"), 404, "NOT_FOUND")
+                _err(await client.post(f"{TASKS}/{t2}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "SOURCE_UNAVAILABLE")
+                _err(await client.post(f"{TASKS}/{t3}/approve"), 409, "CONFLICT", "SOURCE_UNAVAILABLE")  # 현행 판 없음
+                assert (await _status(owner, t2), await _status(owner, t3)) == ("pending", "pending")
+                assert not await owner.fetchval("SELECT count(*) FROM ontology_concept WHERE concept_id IN ('CON-CAND-002', 'CON-CAND-003')")
+
+                # 반려: 사유 개인정보 두 단계, 결정 열에만(감사 없음)
+                card = await client.post(f"{TASKS}/{t3}/reject", json={"reason": "카드 4111-1111-1111-1111"})
+                _err(card, 400, "VALIDATION_FAILED")
+                rej = await client.post(f"{TASKS}/{t3}/reject", json={"reason": "출처 없음 010-1234-5678"})
+                assert rej.status_code == 200 and rej.json()["warnings"] == ["WARN:PII_IN_REASON"], rej.text
+                assert rej.json()["status"] == "rejected" and "010-1234-5678" not in rej.json()["decision_note"]
+                assert await _task_audits(owner, t3) == 0
+                assert [x["task_id"] for x in (await client.get(TASKS, params={"status": "rejected"})).json()["candidates"]] == [t3]
+
+                # 끈 기능(admin_features.ontology.roles = [])과 역할 밖은 403
+                _err(await client.get(TASKS, headers=_as("fin")), 403, "ROLE_REQUIRED")
+                app.state.settings_snapshot = SimpleNamespace(
+                    active_pack="it_service", input_pii_policy=DEFAULTS["input_pii_policy"],
+                    ontology_policy=DEFAULTS["ontology_policy"],
+                    admin_features=parse_setting("admin_features", {"ontology": {"roles": []}}))
+                _err(await client.get(TASKS), 403, "ROLE_REQUIRED")
+                _err(await client.post(f"{TASKS}/{t2}/reject", json={"reason": "x"}), 403, "ROLE_REQUIRED")
+
+    asyncio.run(run())
+
+
+def test_two_admins_approving_at_once_only_one_wins_and_stale_requests_are_409():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            race = await _task(owner, "ontology_candidate", candidate_key("경합용어"),
+                               _new("CON-CAND-RACE", "경합용어", origin="dept_manager"), target_type="concept_request")
+            stale = await _task(owner, "dict_candidate", "CON-T-B", {
+                "op": "update", "origin": "llm", "values": {"description": "새 설명"}, "before": {"description": "다른 값"}})
+            revoke = await _task(owner, "dict_candidate", "CON-T-REL", {
+                "op": "revoke", "origin": "llm", "before": {"status": "approved"}}, reason="쓰지 않는 말")
+            bad = await _task(owner, "dict_candidate", "CON-T-B", {"op": "update", "origin": "llm", "values": {"status": "x"},
+                                                                   "before": {}}, target_type="concept_request")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                # 첫 요청이 작업 행을 쥐고 사전 잠금에서 기다리는 동안 둘째는 작업 행에서 기다림 → 하나만 200, 나머지 409
+                async with owner.transaction():
+                    await lock_dictionary(owner, shared=False)
+                    tasks = [asyncio.create_task(client.post(f"{TASKS}/{race}/approve")) for _ in range(2)]
+                    for _ in range(100):
+                        if await owner.fetchval(WAITERS) == 1:
+                            break
+                        await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.3)
+                results = await asyncio.gather(*tasks)
+                assert sorted(r.status_code for r in results) == [200, 409]
+                assert next(r for r in results if r.status_code == 409).json()["error"]["detail"]["reason"] == "CANDIDATE_DECIDED"
+                won = next(r for r in results if r.status_code == 200).json()["concept"]
+                assert (won["source_type"], won["security_level"]) == ("manual", "C")  # 사람 요청 = manual, 요청 값
+                assert [(a["task_id"], a["origin"]) for a in await _audits(owner, "CON-CAND-RACE")] == [(race, "dept_manager")]
+
+                # 요청 때 값(before)과 지금 값이 다르면 409, 아무것도 안 바뀜
+                _err(await client.post(f"{TASKS}/{stale}/approve"), 409, "CONFLICT", "CONCEPT_CHANGED")
+                assert await _status(owner, stale) == "pending" and await _audits(owner, "CON-T-B") == []
+                _err(await client.post(f"{TASKS}/{bad}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
+
+                # 회수 후보: status 권한만으로 승인, 감사 reason 은 작업 행 사유
+                ok = await client.post(f"{TASKS}/{revoke}/approve")
+                assert ok.status_code == 200 and ok.json()["concept"]["status"] == "revoked", ok.text
+                last = (await _audits(owner, "CON-T-REL"))[-1]
+                assert (last["op"], last["task_id"], last["reason"]) == ("revoke", revoke, "쓰지 않는 말")
+
+    asyncio.run(run())
+
+
+def test_update_approval_is_503_without_the_content_privilege_and_200_with_it():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            task = await _task(owner, "dict_candidate", "CON-T-B", {
+                "op": "update", "origin": "llm", "values": {"synonyms": ["새말"]}, "before": {"synonyms": []}})
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                r = await client.post(f"{TASKS}/{task}/approve")
+                assert "용어 사전 수정 권한" in _err(r, 503, "SERVICE_UNAVAILABLE")["message"]
+                assert await _status(owner, task) == "pending" and await _audits(owner, "CON-T-B") == []
+                assert await owner.fetchval("SELECT synonyms FROM ontology_concept WHERE concept_id = 'CON-T-B'") == []
+
+                await owner.execute(CONTENT_GRANT)
+                ok = await client.post(f"{TASKS}/{task}/approve")
+                assert ok.status_code == 200 and ok.json()["concept"]["synonyms"] == ["새말"], ok.text
+                [audit] = await _audits(owner, "CON-T-B")
+                assert (audit["op"], audit["after"], audit["task_id"], audit["origin"]) == ("update", {"synonyms": ["새말"]}, task, "llm")
+                assert await _status(owner, task) == "approved"
+
+    asyncio.run(run())
