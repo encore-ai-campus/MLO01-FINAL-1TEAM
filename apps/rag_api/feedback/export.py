@@ -40,9 +40,7 @@ def golden_case(row, cited: list) -> GoldenCase:
 
 
 def _window(where: Sql, start: date | None, end: date | None) -> Sql:
-    """검수 범위 `where` 에 후보 표시일 조건을 더함."""
-    if (start or date.min) > (end or date.max):
-        raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
+    """검수 범위 `where` 에 후보 표시일 조건을 더함(기간 순서는 `golden_cases` 가 연결 전에 봄)."""
     if start:
         where += Sql(" AND f.golden_candidate_at >= $?", (kst_date_range(start, start)[0],))
     if end:
@@ -51,12 +49,15 @@ def _window(where: Sql, start: date | None, end: date | None) -> Sql:
 
 
 async def golden_cases(pool, caller: Caller, period: tuple[date | None, date | None]) -> list[GoldenCase]:
-    """`caller` 의 검수 범위 · 내보내기 등급(요청에 고정한 설정), `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
+    """`caller` 의 내보내기 등급(요청에 고정한 설정), `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택).
+    범위는 역할 · 부서와 상관없이 전사(PG 보관 분기 전체, 계획 1.2 — 신고 검수 설정을 따르지 않음)."""
+    if (period[0] or date.min) > (period[1] or date.max):
+        raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
     ctx = caller.ctx
     at = review.now()
     # shortcut: 보관 분기의 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, at, caller.scope), *period))
+        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, at, "all"), *period))
         rows = await conn.fetch(sql, *args)
         judged = await review.judge_citations(conn, ctx, rows, at)
     cases = []

@@ -81,8 +81,9 @@ ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
             })
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
                                    ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
-    caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), feedback_review_scope(request, ctx.role),
-                           request_policy(request, "feedback_policy"), pii_block(request))  # 요청 고정 스냅샷
+    # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
+    caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), "all",
+                           request_policy(request, "feedback_policy"), pii_block(request))
     cases = await export.golden_cases(request.app.state.pool, caller, (query.start, query.end))
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE

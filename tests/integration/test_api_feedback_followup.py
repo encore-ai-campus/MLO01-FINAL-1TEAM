@@ -4,6 +4,7 @@ import csv
 import io
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -16,6 +17,7 @@ from rag_api.documents import service as documents
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -314,6 +316,20 @@ def test_golden_candidate_export(clock):
                 assert [c["id"] for c in await cases()] == [
                     f"GQA-FB-{feedback_of(508)}", f"GQA-FB-{liked}", f"GQA-FB-{first}"]
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == audits  # 내보내기 · 후보 표시는 감사 없음
+
+                # 범위는 신고 검수 설정 · 역할 · 부서와 상관없이 전사(계획 1.2): 검수를 끄거나 ADMIN 을 own_dept 로 둬도,
+                # golden_export 를 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
+                baseline = await cases()
+                for review_roles, role, dept in (({}, "ADMIN", "HR"), ({"ADMIN": {"scope": "own_dept"}}, "ADMIN", "HR"),
+                                                 ({}, "ADMIN", None), ({}, "EMPLOYEE", "HR"), ({}, "EMPLOYEE", None)):
+                    api.app.state.settings_snapshot = SimpleNamespace(
+                        active_pack="it_service", feedback_policy=DEFAULTS["feedback_policy"],
+                        input_pii_policy=DEFAULTS["input_pii_policy"], admin_features=parse_setting("admin_features", {
+                            "feedback_review": {"roles": review_roles}, "golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
+                    api.ctx = user(role=role, dept=dept)
+                    assert await cases() == baseline, (review_roles, role, dept)
+                del api.app.state.settings_snapshot
+                api.ctx = user(role="ADMIN")
 
                 bad = await client.get(EXPORT, params={"from": "2026-12-02", "to": "2026-12-01"})
                 assert (bad.status_code, bad.json()["error"]["field"]) == (422, "to")
