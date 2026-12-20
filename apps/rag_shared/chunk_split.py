@@ -69,14 +69,7 @@ def _split_paragraph(p: str) -> list[str]:
             units.append(ln)
             continue
         for s in filter(None, (s.strip() for s in SENTENCE_END.split(ln))):
-            while len(s) > TARGET_MAX:
-                cut = s[:TARGET_MAX].rsplit(" ", 1)[0]
-                if len(cut) < TARGET_MAX // 2:
-                    cut = s[:TARGET_MAX]
-                units.append(cut.strip())
-                s = s[len(cut):].strip()
-            if s:
-                units.append(s)
+            units += _cut_long(s)
     out: list[str] = []
     cur: list[str] = []
     size = 0
@@ -92,6 +85,20 @@ def _split_paragraph(p: str) -> list[str]:
     return out or [p]
 
 
+def _cut_long(s: str) -> list[str]:
+    """문장 하나를 TARGET_MAX 안으로: 마지막 공백(그 앞이 절반 미만이면 글자) 경계로 자름."""
+    units: list[str] = []
+    while len(s) > TARGET_MAX:
+        cut = s[:TARGET_MAX].rsplit(" ", 1)[0]
+        if len(cut) < TARGET_MAX // 2:
+            cut = s[:TARGET_MAX]
+        units.append(cut.strip())
+        s = s[len(cut):].strip()
+    if s:
+        units.append(s)
+    return units
+
+
 def split_block(text: str) -> list[str]:
     """TARGET_MAX 를 넘는 단위를 문단 경계에서 나누고, 150자 미만이거나 제목 줄만 있는 조각을 이웃에 붙임."""
     if len(text) <= TARGET_MAX:
@@ -105,9 +112,8 @@ def split_block(text: str) -> list[str]:
     for p in paragraphs:
         table = is_table(p)
         if table and len(p) > TABLE_MAX:
-            if cur:
-                parts.append("\n\n".join(cur))
-                cur, size = [], 0
+            parts += ["\n\n".join(cur)] if cur else []
+            cur, size = [], 0  # cur 가 비어 있으면 size 도 이미 0
             parts += _split_table(p)
             continue
         if cur and size + len(p) + 2 > (TABLE_MAX if table else TARGET_MAX):
@@ -116,8 +122,7 @@ def split_block(text: str) -> list[str]:
         else:
             cur.append(p)
             size += len(p) + 2
-    if cur:
-        parts.append("\n\n".join(cur))
+    parts += ["\n\n".join(cur)] if cur else []
 
     merged: list[str] = []
     i = 0
@@ -143,37 +148,7 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
         return [part]
     lines = [ln for ln in part.splitlines() if ln.strip()]
     if len(lines) >= 3 and is_table(lines[0]) and "---" in lines[1]:
-        head = lines[0] + "\n" + lines[1]
-        head_toks = n(head)
-        row_budget = max(180, budget - head_toks - 10)
-        tables: list[str] = []
-        rows: list[str] = []
-        toks = head_toks
-        for row in lines[2:]:
-            rt = n(row)
-            if rt > row_budget:
-                if rows:
-                    tables.append(head + "\n" + "\n".join(rows))
-                    rows, toks = [], head_toks
-                seg: list[str] = []
-                for w in row.strip("| ").split(" "):
-                    if seg and n("| " + " ".join(seg + [w]) + " |") > row_budget:
-                        tables.append(head + "\n| " + " ".join(seg) + " |")
-                        seg = [w]
-                    else:
-                        seg.append(w)
-                if seg:
-                    tables.append(head + "\n| " + " ".join(seg) + " |")
-                continue
-            if rows and toks + rt + 1 > budget:
-                tables.append(head + "\n" + "\n".join(rows))
-                rows, toks = [row], head_toks + rt
-            else:
-                rows.append(row)
-                toks += rt + 1
-        if rows:
-            tables.append(head + "\n" + "\n".join(rows))
-        return tables or [part]
+        return _split_table_tokens(tok, lines, budget) or [part]
 
     units: list[str] = []
     for ln in lines:
@@ -181,24 +156,7 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
             units.append(ln)
             continue
         for s in filter(None, (s.strip() for s in SENTENCE_END.split(ln))):
-            if n(s) <= budget:
-                units.append(s)
-                continue
-            words: list[str] = []
-            for w in s.split(" "):
-                if words and n(" ".join(words + [w])) > budget:
-                    units.append(" ".join(words))
-                    words = [w]
-                else:
-                    words.append(w)
-            if words:
-                rem = " ".join(words)
-                while n(rem) > budget:
-                    cut = max(100, int(len(rem) * budget / max(1, n(rem))) - 20)
-                    units.append(rem[:cut].strip())
-                    rem = rem[cut:].strip()
-                if rem:
-                    units.append(rem)
+            units += _sentence_units(tok, s, budget)
     out: list[str] = []
     cur: list[str] = []
     for u in units:
@@ -215,15 +173,85 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
     return out or [part]
 
 
+def _split_table_tokens(tok: Tokenizer, lines: list[str], budget: int) -> list[str]:
+    """표 조각을 행 단위로(넘치는 행은 낱말 단위로) budget 안에 나누고 조각마다 머리 2줄을 다시 붙임."""
+    head = lines[0] + "\n" + lines[1]
+    head_toks = count_body_tokens(tok, head)
+    row_budget = max(180, budget - head_toks - 10)
+    tables: list[str] = []
+    rows: list[str] = []
+    toks = head_toks
+    for row in lines[2:]:
+        rt = count_body_tokens(tok, row)
+        if rt > row_budget:
+            tables += [head + "\n" + "\n".join(rows)] if rows else []
+            rows, toks = [], head_toks  # rows 가 비어 있으면 toks 도 이미 head_toks
+            tables += _split_long_row(tok, head, row, row_budget)
+            continue
+        if rows and toks + rt + 1 > budget:
+            tables.append(head + "\n" + "\n".join(rows))
+            rows, toks = [row], head_toks + rt
+        else:
+            rows.append(row)
+            toks += rt + 1
+    if rows:
+        tables.append(head + "\n" + "\n".join(rows))
+    return tables
+
+
+def _split_long_row(tok: Tokenizer, head: str, row: str, row_budget: int) -> list[str]:
+    """row_budget 을 넘는 행 하나를 낱말 단위로 나누고 조각마다 머리를 붙임."""
+    tables: list[str] = []
+    seg: list[str] = []
+    for w in row.strip("| ").split(" "):
+        if seg and count_body_tokens(tok, "| " + " ".join(seg + [w]) + " |") > row_budget:
+            tables.append(head + "\n| " + " ".join(seg) + " |")
+            seg = [w]
+        else:
+            seg.append(w)
+    if seg:
+        tables.append(head + "\n| " + " ".join(seg) + " |")
+    return tables
+
+
+def _sentence_units(tok: Tokenizer, s: str, budget: int) -> list[str]:
+    """문장 하나를 budget 안으로: 그대로 → 낱말 → 글자."""
+    n = lambda text: count_body_tokens(tok, text)  # noqa: E731
+    if n(s) <= budget:
+        return [s]
+    units: list[str] = []
+    words: list[str] = []
+    for w in s.split(" "):
+        if words and n(" ".join(words + [w])) > budget:
+            units.append(" ".join(words))
+            words = [w]
+        else:
+            words.append(w)
+    if words:
+        rem = " ".join(words)
+        while n(rem) > budget:
+            cut = max(100, int(len(rem) * budget / max(1, n(rem))) - 20)
+            units.append(rem[:cut].strip())
+            rem = rem[cut:].strip()
+        if rem:
+            units.append(rem)
+    return units
+
+
 def merge_sections(body: str) -> list[tuple[str, str]]:
+    """제목으로 나눈 절 가운데 짧은 것을 같은 장의 앞 절에 합침. 합친 경로는 `앞 경로 & 조항`."""
     merged: list[tuple[str, str]] = []
     for path, text in _sections(body):
-        if merged:
+        if merged and _joins(merged[-1], path, text):
             prev_path, prev = merged[-1]
-            cap = TAIL_MERGE_MAX_CHARS if len(text) < ORPHAN_TAIL_CHARS else TARGET_MAX
-            if (prev_path.split(" > ")[0] == path.split(" > ")[0] and len(prev) + len(text) + 4 <= cap
-                    and (len(prev) < TARGET_MIN or len(text) < SHORT_UNIT)):  # 같은 장 안에서만
-                merged[-1] = (f"{prev_path} & {path.split(' > ')[-1]}", f"{prev}\n\n{text}")
-                continue
+            merged[-1] = (f"{prev_path} & {path.split(' > ')[-1]}", f"{prev}\n\n{text}")
+            continue
         merged.append((path, text))
     return merged
+
+
+def _joins(last: tuple[str, str], path: str, text: str) -> bool:
+    prev_path, prev = last
+    cap = TAIL_MERGE_MAX_CHARS if len(text) < ORPHAN_TAIL_CHARS else TARGET_MAX
+    return (prev_path.split(" > ")[0] == path.split(" > ")[0] and len(prev) + len(text) + 4 <= cap
+            and (len(prev) < TARGET_MIN or len(text) < SHORT_UNIT))  # 같은 장 안에서만

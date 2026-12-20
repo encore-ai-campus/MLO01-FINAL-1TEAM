@@ -88,18 +88,7 @@ def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_token
     origin = len(PASSAGE_PREFIX) + len(full) - len(sample)
     low = max(first, best + 1)
     high = min(last - 1, encoded.offsets[max_tokens - 1][1] - origin)
-    if low <= high:
-        if cut := fitting(high):
-            best = cut
-        else:
-            high -= 1
-            while low <= high:
-                middle = (low + high) // 2
-                if cut := fitting(middle):
-                    best = cut
-                    low = middle + 1
-                else:
-                    high = middle - 1
+    best = _largest_fitting(fitting, low, high) or best
     if not best:
         ends = (end - origin for _, end in encoded.offsets if end >= origin + first)
         first_token_end = next(ends, first)
@@ -120,6 +109,24 @@ def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_token
     for boundary in (line, sentence, text.rfind(" ", 0, best + 1)):
         if first <= boundary and boundary >= best // 2 and (cut := fitting(boundary)):
             return cut
+    return best
+
+
+def _largest_fitting(fitting: Callable[[int], int], low: int, high: int) -> int:
+    """`fitting(high)` 먼저, 안 되면 low ~ high-1 이분 탐색. 맞는 자르기가 없으면 0."""
+    if low > high:
+        return 0
+    if cut := fitting(high):
+        return cut
+    high -= 1
+    best = 0
+    while low <= high:
+        middle = (low + high) // 2
+        if cut := fitting(middle):
+            best = cut
+            low = middle + 1
+        else:
+            high = middle - 1
     return best
 
 
@@ -158,6 +165,23 @@ def _fit_section(
     def within_limit(full: str) -> bool:
         return count_embed_tokens(tok, full) <= max_tokens
 
+    def fit(part: str, fitted: list[str], total: int) -> None:
+        # 빈 조각도 한 번은 거침(do-while): 맞출 수 없으면 조용히 빠지지 않고 예외
+        while True:
+            i = len(fitted) + 1
+            if i > MAX_CHUNKS:
+                raise TooManyChunks(f"{doc_id}: 조각 {i}개 > {MAX_CHUNKS}")
+            def passage(text: str) -> str:
+                return render(text, i, total)[2]
+
+            split = _split_overflow(part, passage, tok, max_tokens)
+            if split is None:
+                raise ChunkTokenLimitExceeded(f"{doc_id}: embedding input exceeds {max_tokens} tokens")
+            fitting, part = split
+            fitted.append(fitting)
+            if not part:
+                return
+
     if len(parts) > MAX_CHUNKS:
         raise TooManyChunks(f"{doc_id}: 조각 {len(parts)}개 > {MAX_CHUNKS}")
     rendered = render_all(parts)
@@ -167,23 +191,9 @@ def _fit_section(
     # Replan from the original parts if the eventual suffix changes the available space.
     total = max(2, len(parts))
     while total <= MAX_CHUNKS:
-        fitted = []
+        fitted: list[str] = []
         for original in parts:
-            part = original
-            while True:
-                i = len(fitted) + 1
-                if i > MAX_CHUNKS:
-                    raise TooManyChunks(f"{doc_id}: 조각 {i}개 > {MAX_CHUNKS}")
-                def passage(text: str) -> str:
-                    return render(text, i, total)[2]
-
-                split = _split_overflow(part, passage, tok, max_tokens)
-                if split is None:
-                    raise ChunkTokenLimitExceeded(f"{doc_id}: embedding input exceeds {max_tokens} tokens")
-                fitting, part = split
-                fitted.append(fitting)
-                if not part:
-                    break
+            fit(original, fitted, total)
         rendered = render_all(fitted)
         if all(within_limit(full) for _, _, full in rendered):
             return rendered
