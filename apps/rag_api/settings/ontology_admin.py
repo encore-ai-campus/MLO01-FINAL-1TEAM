@@ -7,7 +7,7 @@
 - 사전 반영은 서버의 5초 지문 재적재(`settings/ontology.py`)가 함. 청크 재태깅은 하지 않음(명세 1절 대체 경로).
 """
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -60,6 +60,7 @@ GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
 """
 WHOLE_DEPTS = {level: [dept] for dept, level in WHOLE.items()}  # 서버가 채우는 열람 값(명세 3.2 3번, 등급 짝 계약 값)
 ACL_FIELDS = ("security_level", "allowed_depts")
+SOURCE_FIELDS = ("source_type", "source_doc_id")  # 추가 때만 받는 출처(후보 승인)
 TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
 EDITABLE = ("canonical_term", "synonyms", "description", "term_type", "dept_owner", "related_doc_ids", "knowledge_pack",
             *ACL_FIELDS)
@@ -75,6 +76,7 @@ class Edit:
     ip: str | None
     policy: OntologyPolicy
     pii_block: tuple[str, ...]
+    audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
 
 
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
@@ -171,28 +173,40 @@ async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
 
 async def _record(conn, edit: Edit, detail: dict) -> UUID:
     """`dict_update` 한 줄: concept_id · op · before · after(바뀐 필드만, 추가는 before null) · 회수 reason + trace_id(명세 4절)."""
-    return await audit.record(conn, "dict_update", edit.ctx.user_id, None, detail | {"trace_id": edit.trace_id}, edit.ip)
+    return await audit.record(conn, "dict_update", edit.ctx.user_id, None, detail | edit.audit | {"trace_id": edit.trace_id},
+                              edit.ip)
+
+
+def create_fields(policy: OntologyPolicy, body: ConceptCreateRequest) -> dict:
+    """추가할 필드: 보낸 값을 정리하고(보내지 않은 allowed_depts 만 빠짐, C · D 는 서버가 채움) 보내지 않은 용어 종류 · 등급은
+    모델 기본값(기동 때 굳음) 대신 요청 때 설정 ontology_policy.create_defaults(C11)."""
+    sent = cleaned(body.model_dump(exclude_none=True))
+    return sent | {name: value for name, value in policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
+
+
+async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
+    """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual."""
+    await lock_dictionary(conn, shared=False)
+    if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
+        raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
+    row = await _resolve(conn, edit.ctx, NEW_CONCEPT, sent)
+    stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
+    stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
+    stored |= {name: sent[name] for name in SOURCE_FIELDS if name in sent}
+    if version := await conn.fetchval(DICT_VERSION_SQL):  # 사전이 비었으면 DB 기본값
+        stored["dict_version"] = version
+    columns = ", ".join(stored)  # 이름은 코드가 정한 열 이름뿐
+    await conn.execute(f"INSERT INTO ontology_concept ({columns}) VALUES ({', '.join(f'${i}' for i in range(1, len(stored) + 1))})",
+                       *stored.values())
+    await _record(conn, edit, {"concept_id": stored["concept_id"], "op": "create", "before": None, "after": stored})
+    return await _concept(conn, edit.ctx, stored["concept_id"])
 
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
-    sent = cleaned(body.model_dump(exclude_none=True))  # 보내지 않은 allowed_depts 만 빠짐(C · D 는 서버가 채움)
-    # 보내지 않은 용어 종류 · 등급은 모델 기본값(기동 때 굳음) 대신 요청 때 설정 ontology_policy.create_defaults(C11)
-    sent |= {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
+    sent = create_fields(edit.policy, body)
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
-        await lock_dictionary(conn, shared=False)
-        if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
-            raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
-        row = await _resolve(conn, edit.ctx, NEW_CONCEPT, sent)
-        stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
-        stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
-        if version := await conn.fetchval(DICT_VERSION_SQL):  # 사전이 비었으면 DB 기본값
-            stored["dict_version"] = version
-        columns = ", ".join(stored)  # 이름은 코드가 정한 열 이름뿐
-        await conn.execute(f"INSERT INTO ontology_concept ({columns}) VALUES ({', '.join(f'${i}' for i in range(1, len(stored) + 1))})",
-                           *stored.values())
-        await _record(conn, edit, {"concept_id": stored["concept_id"], "op": "create", "before": None, "after": stored})
-        concept = await _concept(conn, edit.ctx, stored["concept_id"])
+        concept = await insert_concept(conn, edit, sent)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
 
 
@@ -200,12 +214,32 @@ def _row_update(concept_id: str, trace_id: str) -> RowUpdate:
     return RowUpdate("ontology_concept", Sql("concept_id = $?", (concept_id,)), "용어 사전", trace_id)
 
 
-async def _locked_live(conn, edit: Edit, concept_id: str) -> dict:
+async def locked_live(conn, edit: Edit, concept_id: str) -> dict:
+    """사전 잠금 → 개념 행 `FOR UPDATE`(숨긴 개념 404, 회수한 개념 409). 같은 트랜잭션에서 다시 불러도 됨(잠금이 겹침)."""
     await lock_dictionary(conn, shared=False)
     current = await _concept(conn, edit.ctx, concept_id, lock=True)
     if current["status"] == "revoked":
         raise _conflict("CONCEPT_REVOKED", "회수한 개념입니다.")
     return current
+
+
+def stored_values(current: dict) -> dict:
+    """개념 행의 저장값(관련 문서는 못 보는 A급 ID 까지). 감사 `before` 와 후보의 요청 때 값이 이 꼴."""
+    return {**current, "related_doc_ids": current["stored_related_doc_ids"]}
+
+
+async def apply_update(conn, edit: Edit, concept_id: str, sent: dict) -> dict:
+    """호출한 쪽 트랜잭션 안의 수정."""
+    current = await locked_live(conn, edit, concept_id)
+    if current["source_doc_id"] is not None and (acl_sent := [f for f in ACL_FIELDS if f in sent]):
+        raise invalid(acl_sent[0], "출처 문서가 있는 개념의 열람 값은 출처 문서를 따릅니다.")
+    stored = stored_values(current)
+    row = await _resolve(conn, edit.ctx, current, sent)
+    changes = await update_changed(conn, _row_update(concept_id, edit.trace_id), stored, {n: row[n] for n in EDITABLE})
+    if changes:
+        before = {name: stored[name] for name in changes}
+        await _record(conn, edit, {"concept_id": concept_id, "op": "update", "before": before, "after": changes})
+    return await _concept(conn, edit.ctx, concept_id)
 
 
 async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest) -> ConceptResponse:
@@ -214,26 +248,22 @@ async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
-        current = await _locked_live(conn, edit, concept_id)
-        if current["source_doc_id"] is not None and (acl_sent := [f for f in ACL_FIELDS if f in sent]):
-            raise invalid(acl_sent[0], "출처 문서가 있는 개념의 열람 값은 출처 문서를 따릅니다.")
-        stored = {**current, "related_doc_ids": current["stored_related_doc_ids"]}
-        row = await _resolve(conn, edit.ctx, current, sent)
-        changes = await update_changed(conn, _row_update(concept_id, edit.trace_id), stored, {n: row[n] for n in EDITABLE})
-        if changes:
-            before = {name: stored[name] for name in changes}
-            await _record(conn, edit, {"concept_id": concept_id, "op": "update", "before": before, "after": changes})
-        concept = await _concept(conn, edit.ctx, concept_id)
+        concept = await apply_update(conn, edit, concept_id, sent)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
+
+
+async def apply_revoke(conn, edit: Edit, concept_id: str, reason: str | None) -> dict:
+    """호출한 쪽 트랜잭션 안의 회수."""
+    current = await locked_live(conn, edit, concept_id)
+    # 회수해도 is_active 는 true 그대로(v2.4 에 끄는 트리거 · rag_app 열 권한 없음, 계획 C-a). 쓰는 곳은 status 로 걸러 즉시 빠짐
+    await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
+    await _record(conn, edit, {"concept_id": concept_id, "op": "revoke", "before": {"status": current["status"]},
+                               "after": {"status": "revoked"}, "reason": reason})
+    return await _concept(conn, edit.ctx, concept_id)
 
 
 async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest) -> ConceptResponse:
     reason, warnings = _pii("reason", body.reason, edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
-        current = await _locked_live(conn, edit, concept_id)
-        # 회수해도 is_active 는 true 그대로(v2.4 에 끄는 트리거 · rag_app 열 권한 없음, 계획 C-a). 쓰는 곳은 status 로 걸러 즉시 빠짐
-        await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
-        await _record(conn, edit, {"concept_id": concept_id, "op": "revoke", "before": {"status": current["status"]},
-                                   "after": {"status": "revoked"}, "reason": reason})
-        concept = await _concept(conn, edit.ctx, concept_id)
+        concept = await apply_revoke(conn, edit, concept_id, reason)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
