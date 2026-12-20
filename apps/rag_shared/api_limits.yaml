@@ -1,11 +1,11 @@
-version: 5
+version: 6
 # Startup-only bound for reading and publishing policy, independent of admission.
 policy_sync_timeout_ms: 1000
 request:
   max_body_bytes: 65536
   search_query_max_chars: 200
   search_dept_filter_max_items: 10
-  dept_code_max_chars: 16
+  dept_code_max_chars: 32
   search_doc_types_max_items: 4
   search_limit_default: 10
   search_limit_max: 30

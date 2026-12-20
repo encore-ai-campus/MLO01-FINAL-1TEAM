@@ -10,11 +10,33 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+import asyncpg
 from starlette.requests import Request
 
+from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
 
 log = logging.getLogger(__name__)
+
+# 감사 액션 30종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update). DB 에 CHECK 가 없어 앱이 거름
+AUDIT_ACTIONS = (
+    "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
+    "signup_revision_requested", "signup_reject", "doc_approve", "doc_reject", "doc_abandon", "doc_unpublish",
+    "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
+    "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
+    "audit_log_view", "policy_update", "ojt_update",
+)
+
+
+async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:
+    """증분(20261220_02) 뒤에야 DB 감사 가드가 받는 액션(`policy_update` · `ojt_update`)의 한 줄.
+    가드가 아직 모르면(42501) 이 호출만 503 으로 바꿔 부르는 쪽 트랜잭션을 되돌림(값 안 바뀜). 다른 42501 은 전역 처리기 500 그대로."""
+    try:
+        return await record(conn, action, actor, None, detail, ip)
+    except asyncpg.InsufficientPrivilegeError:
+        log.error("감사 액션 %s 을 DB 가 아직 받지 않음(증분 20261220_02 전)", action,
+                  extra={"event": "db.privilege_missing", "trace_id": detail.get("trace_id"), "code": "42501", "action": action})
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "이 변경을 기록할 감사 설정이 아직 서버 DB 에 없습니다.") from None
 
 
 async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> UUID:
@@ -203,3 +225,25 @@ async def try_record(pool, trace_id: str, action: str, actor: UUID | None, targe
 def client_ip(request: Request) -> str | None:
     """감사 로그의 접속 IP. 지금은 직접 붙은 주소(웹 앞단 뒤의 실제 IP 는 R4-1 회신 뒤)."""
     return request.client.host if request.client else None
+
+
+# 보관 분기 범위를 읽는 표(허용 목록, 정책 설정화 계획 1.1 C2 · C6 · C7 · D1). 표 이름은 SQL 에 잇지 않고 값으로 넘김
+RETENTION_TABLES = ("auth_audit_log", "answer_feedback")
+# 지금 붙어 있는 정규 파티션(기본 파티션 제외)의 범위 경계. 앱은 "최근 몇 분기" 숫자를 갖지 않고 실제 PG 보관을 읽음
+# shortcut: FROM MINVALUE · TO MAXVALUE 경계는 범위에서 빠짐(지금 DDL 에 없음), 그런 파티션을 만들면 함께 고침
+_PARTITION_RANGE_SQL = r"""
+SELECT min(substring(b FROM 'FROM \(''([^'']+)''\)')::timestamptz) AS lower,
+       max(substring(b FROM 'TO \(''([^'']+)''\)')::timestamptz) AS upper
+FROM (SELECT pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS b
+      FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+      WHERE i.inhparent = pg_catalog.to_regclass($1)) p
+WHERE b <> 'DEFAULT'
+"""
+
+
+async def partition_range(conn, table: str) -> tuple[datetime, datetime] | None:
+    """허용 목록 표의 정규 파티션 범위(가장 이른 하한, 가장 늦은 상한 — 상한은 열린 끝). 정규 파티션이 없으면 None."""
+    if table not in RETENTION_TABLES:
+        raise ValueError(f"보관 범위를 읽지 않는 표: {table}")
+    row = await conn.fetchrow(_PARTITION_RANGE_SQL, f"public.{table}")
+    return None if row["lower"] is None else (row["lower"], row["upper"])

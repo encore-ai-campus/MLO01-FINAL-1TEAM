@@ -41,6 +41,7 @@ from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_transport import Transmission
@@ -470,6 +471,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     response = await service.answer(engine, llm, rules, names, qa_depts,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
+                                    pii_block=DEFAULTS["input_pii_policy"].block_types,  # 이력을 보내지 않아 쓰이지 않음
                                     on_evidence_selected=sent.extend)
     return response, sent
 

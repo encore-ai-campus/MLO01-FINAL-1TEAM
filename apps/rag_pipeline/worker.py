@@ -54,7 +54,8 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
+from rag_shared.policy_settings import parse_setting, reject_retired_env
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy, REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.
        coalesce(i.requires_review, FALSE) AS requires_review,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
+WORKFLOW_POLICY_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'document_workflow_policy'"
 
 
 
@@ -224,8 +226,20 @@ class Worker:
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
 
-    def _workflow_policy(self) -> DocumentWorkflowPolicy:
-        return self.workflow_policy if self.workflow_policy is not None else startup_workflow_policy()
+    async def _workflow_policy(self, conn, job: Claimed) -> DocumentWorkflowPolicy:
+        """작업 트랜잭션 안에서 설정 한 행을 읽어 이 작업에만 씀(계획 0.2: 워커는 다음 작업부터). 틀린 값이면 이 작업만 일시 실패.
+        `workflow_policy` 는 시험 통로(설정 행 대신)."""
+        if self.workflow_policy is not None:
+            return self.workflow_policy
+        raw = await conn.fetchval(WORKFLOW_POLICY_SQL)
+        if raw is None:
+            return DEFAULT_WORKFLOW_POLICY
+        try:
+            return parse_setting("document_workflow_policy", raw)
+        except ValueError:
+            log.warning("작업 설정 검증 실패, 작업을 다시 시도", extra={
+                "event": "worker.setting_invalid", "key": "document_workflow_policy", "trace_id": job.trace_id})
+            raise JobError("TEMP:SETTING_INVALID") from None
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -466,7 +480,8 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            if pending and job.requires_review and self._workflow_policy().upload.block_overwrite_pending_review:
+            policy = await self._workflow_policy(conn, job) if pending and job.requires_review else None
+            if policy is not None and policy.upload.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
@@ -628,7 +643,7 @@ async def main() -> None:
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
-    workflow_policy = startup_workflow_policy()
+    reject_retired_env()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     embedder = OpenAIEmbeddingClient(
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
@@ -693,8 +708,7 @@ async def main() -> None:
                                           archive_s3=recovery_s3, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          workflow_policy=workflow_policy).loop(cfg.database_url, stop)
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

@@ -29,3 +29,10 @@ def test_exception_logs_type_and_place_but_not_its_text():
         out = line(exc_info=sys.exc_info())
     assert out["exc"]["type"] == "ValueError" and out["exc"]["at"][0].startswith("test_logs.py:")
     assert "900101" not in json.dumps(out, ensure_ascii=False) and "event" not in out
+
+
+def test_setting_and_audit_action_diagnostics_reach_the_json_line():
+    """W0-1 의 기술 진단(settings.refresh_failed · worker.setting_invalid · db.privilege_missing)이 키 · 판 · 액션 이름을 JSON 에 냄."""
+    out = line(event="settings.refresh_failed", key="admin_features", version=3, actor="nope")
+    assert (out["key"], out["version"]) == ("admin_features", 3) and "actor" not in out
+    assert line(event="db.privilege_missing", action="policy_update", code="42501")["action"] == "policy_update"

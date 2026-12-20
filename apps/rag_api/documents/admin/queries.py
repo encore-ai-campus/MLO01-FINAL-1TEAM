@@ -48,7 +48,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
 
 
 async def list_documents(
@@ -59,16 +59,15 @@ async def list_documents(
     trace_id: str,
     *,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentListResponse:
     """3.1 문서 관리 목록. 업무 팩으로 거르지 않음."""
-    pol = policy if policy is not None else startup_workflow_policy()
     if ctx.role not in ("ADMIN", "DEPT_MANAGER") and query.view != "review":
         raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day = today or today_kst()
     scope = scope_predicate(
         ctx,
-        policy=pol,
+        policy=policy,
         include_designated=(query.view == "review"),
         require_pending_for_designated=True,
         exclude_outside_grade_a=True,
@@ -92,7 +91,7 @@ async def list_documents(
         for v in await conn.fetch(v_sql, *v_args):
             by_doc[v["doc_id"]].append(v)
 
-        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg, ctx=ctx, policy=pol)) for r in doc_rows]
+        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg, ctx=ctx, policy=policy)) for r in doc_rows]
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
@@ -138,14 +137,13 @@ async def get_document(
     *,
     ip: str | None = None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
-    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
     scope = scope_predicate(
         ctx,
-        policy=pol,
+        policy=policy,
         include_designated=True,
         require_pending_for_designated=True,
         exclude_outside_grade_a=False,
@@ -178,10 +176,10 @@ async def get_document(
             else None
         )
 
-    summary = build_document(doc, ver_rows, day, cfg, ctx=ctx, policy=pol)
+    summary = build_document(doc, ver_rows, day, cfg, ctx=ctx, policy=policy)
     if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager:
         can_approve_doc = evaluate_review(
-            pol, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"], uploaded_by=None, action="approve"
+            policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"], uploaded_by=None, action="approve"
         ).allowed
         if not can_approve_doc or job_audit is None or job_audit["kind"] != "approve":
             job_row = None
@@ -232,14 +230,13 @@ async def get_version_diff(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> VersionDiffResponse:
     """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
-    pol = policy if policy is not None else startup_workflow_policy()
     day = today or today_kst()
     scope = scope_predicate(
         ctx,
-        policy=pol,
+        policy=policy,
         include_designated=True,
         require_pending_for_designated=True,
         exclude_outside_grade_a=False,
@@ -266,7 +263,7 @@ async def get_version_diff(
         target_meta, target_body = split_header(target["raw_markdown"])
         pending_doc_type = valid_pending_doc_type(target_meta)
         view_decision = evaluate_review(
-            pol,
+            policy,
             ctx,
             doc_dept_owner=doc["dept_owner"],
             doc_type=doc["doc_type"],

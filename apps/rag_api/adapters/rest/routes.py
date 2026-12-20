@@ -5,7 +5,7 @@
 """
 from fastapi import APIRouter
 
-from rag_api.adapters.rest import admin_audit, admin_documents, admin_settings, public
+from rag_api.adapters.rest import admin_audit, admin_documents, admin_policies, admin_settings, public
 from rag_api.documents import service as documents  # noqa: F401
 from rag_api.feedback import review, service as feedback  # noqa: F401
 
@@ -16,3 +16,4 @@ admin_router = APIRouter(prefix="/admin/v1")
 admin_router.include_router(admin_settings.router)
 admin_router.include_router(admin_documents.router)
 admin_router.include_router(admin_audit.router)
+admin_router.include_router(admin_policies.router)  # 1.0 밖 정책 설정 2경로(뒤에 붙여 1.0 경로 순서 그대로)

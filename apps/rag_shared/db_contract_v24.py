@@ -52,15 +52,19 @@ PIPE_ACCESS = """
 """
 FEATURES = {
     # The two invoker bodies reviewed together for 20261208_04. A function
-    # name alone also matches the incompatible v2.2 guards.
+    # name alone also matches the incompatible v2.2 guards. The audit guard
+    # accepts both the 20261208_04 body and the 20261220_02 body (rag_app
+    # policy_update/ojt_update), so this image starts before and after that
+    # increment; drop the old digest once every database has it.
     "pipe-guards": {"rag_pipeline": """
-        WITH expected(relation, trigger_name, proc, digest) AS (VALUES
+        WITH expected(relation, trigger_name, proc, digests) AS (VALUES
             ('public.auth_audit_log'::regclass, 'trg_v21_guard_audit_action',
              'public.v21_guard_audit_action()'::regprocedure,
-             '597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36'),
+             ARRAY['597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36',
+                   'bfe10aa13c555da5bfcebf848cd9c1afeeb44388760ff0e9d62c9da2f70350d2']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
-             '2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf')
+             ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf'])
         )
         SELECT count(*) = 2
         FROM expected e
@@ -68,7 +72,7 @@ FEATURES = {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid AND p.oid = e.proc
         WHERE t.tgenabled IN ('O', 'A') AND NOT p.prosecdef
           AND p.proowner = 'rag_db_migrator'::regrole
-          AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = e.digest
+          AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = ANY(e.digests)
     """},
     "review-tasks": {"rag_app": """
         SELECT bool_and(has_column_privilege('public.review_task', name, 'UPDATE'))
