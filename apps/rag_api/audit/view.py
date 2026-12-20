@@ -18,7 +18,7 @@ from rag_api.contracts.audit_logs import (
 )
 from rag_api.contracts.common import ApiError
 from rag_api.shared.csv_export import CsvResponse, RowLimitExceeded, write_csv
-from rag_shared.audit import LogQuery, fetch_logs, iter_logs, partition_range, record
+from rag_shared.audit import LogQuery, fetch_logs, iter_logs, partition_range, partition_ranges, record
 from rag_shared.current_version import KST, kst_date_range
 
 
@@ -29,21 +29,29 @@ class Viewer:
     ip: str | None
 
 
-def outside_field(kept: tuple[datetime, datetime] | None, start: datetime, end: datetime, now: datetime) -> str | None:
-    """`[start, end)` 가 PG 보관 범위(`audit.partition_range` — 붙은 정규 파티션의 가장 이른 하한 ~ 가장 늦은 상한) 안이고
-    한국 날짜 오늘의 끝을 넘지 않는지. 아니면 422 의 `error.field`(시작이 밖이면 `from`, 그 밖은 `to`). 앱은 "최근 몇 분기"
-    숫자를 갖지 않음(정책 설정화 계획 1.4 "보이는 범위 = 실제 PG 보관"). DEFAULT 파티션으로 보관 분기를 추정하지 않음.
-    shortcut: 붙은 파티션 사이의 빈 분기는 거르지 않음(이관은 가장 오래된 분기부터 떼어 냄), 가운데를 떼는 운영이 생기면 함께 고침"""
-    if kept is None or not kept[0] <= start < kept[1]:
+def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[datetime, datetime]],
+                  window: tuple[datetime, datetime], now: datetime) -> str | None:
+    """`window = [start, end)` 가 PG 보관 범위 안(하한은 `audit.partition_range` 의 가장 이른 하한)이고 붙은 정규 파티션
+    `ranges` 에 빈틈없이 덮이며 한국 날짜 오늘의 끝을 넘지 않는지. 아니면 422 의 `error.field`(시작이 밖이면 `from`, 그 밖은
+    `to`). 앱은 "최근 몇 분기" 숫자를 갖지 않음(정책 설정화 계획 1.4 "보이는 범위 = 실제 PG 보관"). 가운데 빈 분기를 빈 결과로
+    보이지 않음(그 기간에 기록이 없다로 읽힘). DEFAULT 파티션으로 보관 분기를 추정하지 않음."""
+    start, end = window
+    reach = start
+    for lo, hi in sorted(ranges):
+        if lo > reach:
+            break
+        reach = max(reach, hi)
+    if kept is None or start < kept[0] or reach == start:
         return "from"
     today = now.astimezone(KST).date()
-    if end > min(kept[1], kst_date_range(today, today)[1]):
+    if end > kst_date_range(today, today)[1] or reach < end:
         return "to"
     return None
 
 
 async def _check_period(conn, start: datetime, end: datetime) -> None:
-    if field := outside_field(await partition_range(conn, "auth_audit_log"), start, end, datetime.now(UTC)):
+    kept = await partition_range(conn, "auth_audit_log")
+    if field := outside_field(kept, await partition_ranges(conn), (start, end), datetime.now(UTC)):
         raise ApiError(422, "VALIDATION_FAILED", f"{field}: PG 에 보관된 기간 밖의 날짜입니다.", {"field": field})
 
 

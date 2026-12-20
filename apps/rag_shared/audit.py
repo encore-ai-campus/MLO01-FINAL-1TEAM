@@ -1,5 +1,5 @@
 """이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
-`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 보관 범위(`partition_range`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`partition_ranges`·`fetch_logs`·`iter_logs`)와 보관 범위(`partition_range`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`·`acl_denied`·`doc_view`)용입니다: 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
@@ -148,7 +148,16 @@ async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
     }
 
 
-# 감사 조회(audit_logs.md 2 · 3절). 보관 범위는 아래 `partition_range("auth_audit_log")`
+# 감사 조회(audit_logs.md 2 · 3절). 보관 범위의 하한 · 상한은 아래 `partition_range("auth_audit_log")`, 이것은 붙은 파티션
+# 하나하나(가운데 빈 분기를 찾는 데). 경계는 세션 시간대로 글이 되므로 같은 세션에서 timestamptz 로 되돌림. DEFAULT 는 빠짐
+PARTITIONS_SQL = r"""
+SELECT bounds[1]::timestamptz AS lo, bounds[2]::timestamptz AS hi
+FROM pg_catalog.pg_inherits i
+JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+CROSS JOIN LATERAL regexp_match(pg_catalog.pg_get_expr(c.relpartbound, c.oid),
+                                $re$^FOR VALUES FROM \('([^']+)'\) TO \('([^']+)'\)$$re$) AS m(bounds)
+WHERE i.inhparent = 'public.auth_audit_log'::regclass AND m.bounds IS NOT NULL
+"""
 LOGS_SQL = """
 SELECT a.log_id, a.created_at, a.action, a.actor_user_id, u.name AS actor_name, u.dept_code AS actor_dept,
        u.role AS actor_role, a.target_user_id, a.ip_address, a.detail_json::text AS detail_json
@@ -175,6 +184,11 @@ class LogQuery:
     exclude: UUID
     size: int
     after: tuple[datetime, UUID] | None = None
+
+
+async def partition_ranges(conn) -> list[tuple[datetime, datetime]]:
+    """`auth_audit_log` 에 붙은 정규 범위 파티션의 `[lo, hi)`."""
+    return [(row["lo"], row["hi"]) for row in await conn.fetch(PARTITIONS_SQL)]
 
 
 def _logs_sql(query: LogQuery) -> tuple[str, list]:

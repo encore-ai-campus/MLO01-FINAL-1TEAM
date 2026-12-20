@@ -56,6 +56,8 @@ class FakeConn:
         return {"lower": min(lo for lo, _ in self.ranges), "upper": max(hi for _, hi in self.ranges)}
 
     async def fetch(self, sql, *args):
+        if "pg_inherits" in sql:  # audit.partition_ranges: 붙은 파티션 하나하나
+            return [{"lo": lo, "hi": hi} for lo, hi in self.ranges]
         self.queries.append((sql, args))
         return self.rows
 
@@ -151,7 +153,7 @@ def test_cursor_round_trip_shape_and_window():
 def test_outside_field_uses_attached_utc_quarters_only():
     def field(start, end, ranges=(Q4, Q1), now=NOW):
         kept = (min(lo for lo, _ in ranges), max(hi for _, hi in ranges)) if ranges else None
-        return view.outside_field(kept, start, end, now)
+        return view.outside_field(kept, list(ranges), (start, end), now)
 
     end_of_today = datetime(2026, 12, 20, 15, tzinfo=UTC)  # NOW 의 KST 내일 00:00
     kst_oct_first = datetime(2026, 9, 30, 15, tzinfo=UTC)
@@ -169,6 +171,15 @@ def test_outside_field_uses_attached_utc_quarters_only():
     assert field(fifth, end_of_today, ranges=((fifth, Q4[0]), Q4)) is None
     assert field(fifth, end_of_today, ranges=((year_ago, Q4[0]), Q4)) == "from"
     assert field(Q4[0], end_of_today, ranges=()) == "from"  # 정규 파티션 없음
+    gap = ((year_ago, datetime(2026, 4, 1, tzinfo=UTC)), Q4)  # 가운데 2026 Q2 · Q3 를 떼어 냄
+    assert field(year_ago, end_of_today, ranges=gap) == "to"  # 빈 분기를 빈 결과로 보이지 않음
+    assert field(datetime(2026, 5, 1, tzinfo=UTC), end_of_today, ranges=gap) == "from"  # 시작이 빈 분기 안
+
+
+def test_gap_between_attached_partitions_is_422_without_audit():
+    conn = FakeConn(ranges=((quarter_start(2026 * 4), datetime(2026, 4, 1, tzinfo=UTC)), Q4))
+    res = request(app_with(conn), "GET", LIST, params={"from": "2026-03-02", "to": "2026-12-01"})
+    assert (res.status_code, res.json()["error"]["field"]) == (422, "to") and conn.audits == []
 
 
 @pytest.mark.parametrize("to, ranges, status", [
