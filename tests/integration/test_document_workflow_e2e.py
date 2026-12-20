@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-import yaml
 from fakes import real_tokenizer_path
 from fastapi import Request
 from integration_common import apply_increment
@@ -31,7 +30,7 @@ from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.reconcile import reconcile_reservations
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 UPLOAD = "/admin/v1/ingestion/uploads"
 DESIGNATED_UID = uuid.UUID("00000000-0000-4000-8000-000000000077")
@@ -258,7 +257,7 @@ def test_designated_reviewer_security_boundaries_and_double_doc_type(tokenizer):
             owner = db.owner
             await _prepare_both(owner)
 
-            raw_policy = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+            raw_policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             raw_policy["review"]["designated_reviewers"] = [
                 {
                     "user_id": str(DESIGNATED_UID),
@@ -495,7 +494,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
             owner = db.owner
             await _prepare_both(owner)
 
-            raw_policy = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+            raw_policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             raw_policy["review"]["designated_reviewers"] = [
                 {
                     "user_id": str(FIN),

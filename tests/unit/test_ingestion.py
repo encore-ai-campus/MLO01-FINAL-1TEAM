@@ -732,9 +732,8 @@ def test_employee_ojt_upload_sets_requires_review_and_can_poll_status_and_sse(ap
 
 
 def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(app):
-    import yaml
 
-    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
     # P1-2: EMPLOYEE downgrading official_policy IT-FIN-008 -> ojt_guide is blocked with 403
     act_as(app, who("EMPLOYEE", "FIN"))
@@ -747,7 +746,7 @@ def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
 
     # P1-2: allowed_modes=[new] blocks mode=new_version BEFORE calling lookup_doc
-    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
     app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
     lookup_calls = []

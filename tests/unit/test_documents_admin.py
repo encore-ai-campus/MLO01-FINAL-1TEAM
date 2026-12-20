@@ -29,6 +29,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 TODAY = date(2026, 12, 9)
 NOW_KST = datetime(2026, 12, 9, 10, 0, tzinfo=KST)
@@ -269,9 +270,8 @@ def test_can_view_rejection_follows_visible_set():
 
 
 def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
-    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, read_workflow_policy
 
-    policy = read_workflow_policy(DEFAULT_POLICY_PATH)
+    policy = DEFAULT_WORKFLOW_POLICY
     mgr_id = UUID("00000000-0000-4000-8000-000000000021")
     other_id = UUID("00000000-0000-4000-8000-000000000022")
     doc_row = {
@@ -441,7 +441,8 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
-    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None,
+                                  policy=DEFAULT_WORKFLOW_POLICY)
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]

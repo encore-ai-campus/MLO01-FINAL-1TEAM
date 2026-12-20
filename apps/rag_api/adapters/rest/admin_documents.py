@@ -257,7 +257,7 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
 async def admin_rollback_version(request: Request, response: Response, doc_id: DocIdPath,
                                  body: RollbackVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
     result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
-                                                    ip=client_ip(request))
+                                                    ip=client_ip(request), policy=workflow_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -275,7 +275,7 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
 async def admin_reactivate_version(request: Request, response: Response, doc_id: DocIdPath,
                                    body: ReactivateVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
     result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
-                                                      ip=client_ip(request))
+                                                      ip=client_ip(request), policy=workflow_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

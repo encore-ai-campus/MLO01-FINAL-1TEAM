@@ -54,7 +54,8 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
+from rag_shared.policy_settings import reject_retired_env
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy, REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -225,7 +226,7 @@ class Worker:
     _approve_header = staticmethod(approve_header)
 
     def _workflow_policy(self) -> DocumentWorkflowPolicy:
-        return self.workflow_policy if self.workflow_policy is not None else startup_workflow_policy()
+        return self.workflow_policy if self.workflow_policy is not None else DEFAULT_WORKFLOW_POLICY
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -628,7 +629,7 @@ async def main() -> None:
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
-    workflow_policy = startup_workflow_policy()
+    reject_retired_env()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     embedder = OpenAIEmbeddingClient(
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
@@ -693,8 +694,7 @@ async def main() -> None:
                                           archive_s3=recovery_s3, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          workflow_policy=workflow_policy).loop(cfg.database_url, stop)
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

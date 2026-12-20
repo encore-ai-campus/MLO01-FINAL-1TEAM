@@ -43,7 +43,7 @@ from rag_shared.workflow_policy import (
     can_start_upload,
     can_use_upload_mode,
     evaluate_upload,
-    startup_workflow_policy,
+    DEFAULT_WORKFLOW_POLICY,
 )
 
 # 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
@@ -278,7 +278,7 @@ class _UploadDenied(ApiError):
 
 
 def _workflow_policy(request: Request) -> DocumentWorkflowPolicy:
-    return getattr(request.app.state, "workflow_policy", None) or startup_workflow_policy()
+    return getattr(request.app.state, "workflow_policy", None) or DEFAULT_WORKFLOW_POLICY
 
 
 def _check_access(

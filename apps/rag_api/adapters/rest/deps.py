@@ -13,7 +13,7 @@ from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import user_profile
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, startup_workflow_policy
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
@@ -71,7 +71,7 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
 
 
 def workflow_policy(request: Request) -> DocumentWorkflowPolicy:
-    return getattr(request.app.state, "workflow_policy", None) or startup_workflow_policy()
+    return getattr(request.app.state, "workflow_policy", None) or DEFAULT_WORKFLOW_POLICY
 
 
 async def require_doc_reviewer(

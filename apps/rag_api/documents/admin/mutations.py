@@ -32,7 +32,7 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review, startup_workflow_policy
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
 
 
 async def reject_version(
@@ -46,16 +46,15 @@ async def reject_version(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """4.2 검수 대기 판 반려."""
-    pol = policy if policy is not None else startup_workflow_policy()
     masked_reason, warnings = check_reason(body.reason)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(
-            conn, ctx, doc_id, lock=True, policy=pol, include_designated=True,
+            conn, ctx, doc_id, lock=True, policy=policy, include_designated=True,
             require_pending_for_designated=True, exclude_outside_grade_a=False,
         )
         target = next((v for v in versions if v["version_id"] == version_id), None)
@@ -73,7 +72,7 @@ async def reject_version(
         target_meta = split_header(target["head"])[0]
         pending_doc_type = valid_pending_doc_type(target_meta)
         decision = evaluate_review(
-            pol,
+            policy,
             ctx,
             doc_dept_owner=doc["dept_owner"],
             doc_type=doc["doc_type"],
@@ -134,10 +133,10 @@ async def reject_version(
             ip,
         )
         updated_doc, updated_versions = await _fetch_doc_and_versions(
-            conn, ctx, doc_id, policy=pol, include_designated=True, require_pending_for_designated=False
+            conn, ctx, doc_id, policy=policy, include_designated=True, require_pending_for_designated=False
         )
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=pol)
+    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -151,7 +150,7 @@ async def abandon_document(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """4.3 반려된 새 문서(`state == 'draft'`) 버림. 이미 버린 문서 포함 그 밖은 409 NOT_DRAFT."""
     masked_reason, warnings = check_reason(body.reason)
@@ -189,7 +188,7 @@ async def unpublish_document(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL(검수 대기 판·표시 유지)."""
     masked_reason, warnings = check_reason(body.reason)
@@ -248,7 +247,7 @@ async def extend_document(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """5.2 현행 판 효력 종료일 연장(또는 종료일 없음). 바뀐 값이 없으면 200 · 감사 0건."""
     day = today or today_kst()
@@ -299,7 +298,7 @@ async def expire_document(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """5.3 현행 판 수동 종료(`effective_to = today`). 이미 오늘이면 200 · 감사 0건."""
     masked_reason, warnings = check_reason(body.reason)
@@ -347,7 +346,7 @@ async def verify_document(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """5.4 담당자 확인. `last_verified_at = NOW()` + 열린 `quarterly_overdue` 검토 작업 닫기 + 검수 표시 재계산."""
     day = today or today_kst()

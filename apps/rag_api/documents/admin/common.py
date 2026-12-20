@@ -30,7 +30,6 @@ from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     REVIEW_REASONS,
     evaluate_review,
-    startup_workflow_policy,
 )
 
 _CLASSIFY_REASONS = REVIEW_REASONS
@@ -174,7 +173,7 @@ def scope_predicate(
     ctx: AuthContext,
     d: str = "d",
     *,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
     include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
@@ -185,8 +184,7 @@ def scope_predicate(
     - 지정 검수자 단독 계정: `include_designated=True`일 때만 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
     if ctx.role == "ADMIN":
         return Sql("TRUE")
-    pol = policy if policy is not None else startup_workflow_policy()
-    designated = pol.designated_rules_for(ctx.user_id) if include_designated else ()
+    designated = policy.designated_rules_for(ctx.user_id) if include_designated else ()
     if ctx.role == "DEPT_MANAGER":
         branches: list[Sql] = []
         if ctx.dept_code:
@@ -207,7 +205,7 @@ def scope_predicate(
         return Sql("FALSE")
 
     branches = []
-    role_rule = pol.review.roles.get(ctx.role) if ctx.role is not None else None
+    role_rule = policy.review.roles.get(ctx.role) if ctx.role is not None else None
     if role_rule is not None and (role_rule.can_approve or role_rule.can_reject):
         types = list(role_rule.doc_types)
         if role_rule.scope == "all":
@@ -346,7 +344,7 @@ def build_document(
     ctx: AuthContext | None = None,
     policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocument:
-    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양."""
+    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. 검수 버튼(`ctx`)을 그릴 때는 요청의 `policy` 를 같이 넘김."""
     current_row = _find_current(doc_row, versions, today)
     pending_row = _find_pending(versions)
 
@@ -370,14 +368,13 @@ def build_document(
         can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
         can_reject = True
         if ctx is not None:
-            pol = policy if policy is not None else startup_workflow_policy()
             p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
             reviewable = not _review_access(ctx, doc_row, pending_row).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(
-                pol,
+                policy,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],
                 doc_type=doc_row["doc_type"],
@@ -386,7 +383,7 @@ def build_document(
                 action="approve",
             ).allowed
             can_reject = reviewable and evaluate_review(
-                pol,
+                policy,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],
                 doc_type=doc_row["doc_type"],
@@ -519,7 +516,7 @@ async def _fetch_doc_and_versions(
     doc_id: str,
     *,
     lock: bool = False,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
     include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
