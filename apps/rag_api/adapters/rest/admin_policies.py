@@ -40,7 +40,6 @@ async def get_policies(request: Request, response: Response, ctx: DocAdmin) -> P
             })
 async def put_policy(request: Request, response: Response, key: PolicyKeyPath, body: PolicyUpdateRequest,
                      ctx: DocAdmin) -> PolicyUpdateResponse:
-    s = request.app.state
-    result = await policies.update_policy(request.app, s.pool, key, body, ctx, trace_id(request), ip=client_ip(request))
+    result = await policies.update_policy(request.app, key, body, ctx, trace_id(request), ip=client_ip(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

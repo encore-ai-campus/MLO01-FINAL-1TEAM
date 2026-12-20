@@ -46,21 +46,19 @@ def parse_setting(key: str, raw_json) -> BaseModel:
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:
     """스냅샷의 정책 키들을 키마다 따로 검증(계획 0.2). `rows` 는 키 → (JSON 글, 판), 없는 키는 기본값.
     `current` 가 없으면(기동) 틀린 키 이름을 대고 멈추고, 있으면(실행 중 갱신) 그 키만 이전 값을 두고 기술 진단 한 줄."""
-    out = {}
-    for key in keys:
-        if key not in rows:
-            out[key] = DEFAULTS[key]
-            continue
-        raw, version = rows[key]
-        try:
-            out[key] = parse_setting(key, raw)
-        except ValueError as e:
-            if current is None:
-                raise RuntimeError(f"system_setting('{key}') 값이 이 판의 검증을 통과하지 못했습니다(판 {version})") from e
-            log.warning("정책 설정 키 갱신 실패, 그 키만 이전 값 유지: %s(판 %d)", key, version,
-                        extra={"event": "settings.refresh_failed", "key": key, "version": version})
-            out[key] = getattr(current, key)
-    return out
+    return {key: _read_one(key, rows[key], current) if key in rows else DEFAULTS[key] for key in keys}
+
+
+def _read_one(key: str, row: tuple[str, int], current) -> BaseModel:
+    raw, version = row
+    try:
+        return parse_setting(key, raw)
+    except ValueError as e:
+        if current is None:
+            raise RuntimeError(f"system_setting('{key}') 값이 이 판의 검증을 통과하지 못했습니다(판 {version})") from e
+    log.warning("정책 설정 키 갱신 실패, 그 키만 이전 값 유지: %s(판 %d)", key, version,
+                extra={"event": "settings.refresh_failed", "key": key, "version": version})
+    return getattr(current, key)
 
 
 def reject_retired_env() -> None:

@@ -105,6 +105,15 @@ async def _refresh_local_snapshot(app, conn) -> None:
         )
 
 
+async def _write_dept(conn, dept_code: str, payload: str) -> list:
+    """활성 부서 행을 잠그고 씀. 전 값을 돌려줌(없는 · 폐지 부서는 404)."""
+    before = await conn.fetchval(_DEPT_LOCK_SQL, dept_code)
+    if before is None:
+        raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
+    await conn.execute(_DEPT_UPDATE_SQL, dept_code, payload)
+    return json.loads(before)
+
+
 async def _write_public(conn, payload: str, ctx: AuthContext) -> tuple[int, int, list]:
     """행을 잠그고 씀. (전 판, 후 판, 전 값). 행이 없으면 판 0 · 빈 목록(스냅샷 기본값과 같음)."""
     row = await conn.fetchrow(_PUBLIC_LOCK_SQL)
@@ -182,12 +191,9 @@ async def update_department_questions(
     payload = json.dumps(cleaned, ensure_ascii=False)
     async with pool.acquire() as conn:
         async with conn.transaction():
-            before = await conn.fetchval(_DEPT_LOCK_SQL, dept_code)
-            if before is None:
-                raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
-            await conn.execute(_DEPT_UPDATE_SQL, dept_code, payload)
+            before = await _write_dept(conn, dept_code, payload)
             await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
-                "scope": "dept", "dept_code": dept_code, "before": json.loads(before), "after": cleaned, "trace_id": trace_id,
+                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": trace_id,
             }, ip)
         await _refresh_local_snapshot(app, conn)
     return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)

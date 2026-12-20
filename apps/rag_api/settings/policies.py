@@ -79,14 +79,14 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
     return int(row["version"]), int(after_version), json.loads(row["val"])
 
 
-async def update_policy(app, pool, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
+async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
                         ip: str | None) -> PolicyUpdateResponse:
     if request_limit("reason_max_chars", required=False) is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "사유 입력 한도 설정을 확인하지 못했습니다.") from CheckFailed(
             "api_limits.request.reason_max_chars 설정이 없음")
     after = _validated(key, body.value)
     masked_reason, _ = check_reason(body.reason)
-    async with pool.acquire() as conn:
+    async with app.state.pool.acquire() as conn:
         async with conn.transaction():
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
