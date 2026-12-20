@@ -38,7 +38,8 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy_settings import request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 router = APIRouter()
 _REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
@@ -66,7 +67,8 @@ async def _review_caller(request: Request, response: Response,
     """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(ctx, dict(request_departments(request) or {}), trace_id(request), client_ip(request),
-                         feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"))  # 의존성과 같은 요청 고정 스냅샷
+                         feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"),
+                         pii_block(request))  # 의존성과 같은 요청 고정 스냅샷
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
@@ -80,7 +82,7 @@ ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
                                    ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
     caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), feedback_review_scope(request, ctx.role),
-                           request_policy(request, "feedback_policy"))  # 요청 고정 스냅샷
+                           request_policy(request, "feedback_policy"), pii_block(request))  # 요청 고정 스냅샷
     cases = await export.golden_cases(request.app.state.pool, caller, (query.start, query.end))
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -103,7 +105,7 @@ async def get_feedback_detail(request: Request, feedback_id: UUID, caller: Revie
               responses={
                   200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                   **error_responses({
-                      400: "VALIDATION_FAILED: 처리 메모에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있음",
+                      400: f"VALIDATION_FAILED: 처리 메모에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음",
                       401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404,
                       409: "CONFLICT: detail.reason = LIKE_NOT_REVIEWABLE(좋아요 처리) · FEEDBACK_CLOSED(끝난 신고의 상태 · 메모) · "
                            "FEEDBACK_TRANSITION_INVALID(허용되지 않는 전이) · GOLDEN_EVIDENCE_UNVERIFIED(근거를 확인할 수 없는 후보 표시)",

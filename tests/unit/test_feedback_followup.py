@@ -17,6 +17,7 @@ from rag_api.feedback import detail, export, process, review
 from rag_api.feedback.review import UNVERIFIED, Judgment
 from rag_api.main import create_app
 from rag_shared.auth_context import get_auth_context
+from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
@@ -47,7 +48,7 @@ def admin() -> AuthContext:
 
 
 POLICY = DEFAULTS["feedback_policy"]
-CALLER = detail.Caller(admin(), {}, "adm-t", None, "all", POLICY)
+CALLER = detail.Caller(admin(), {}, "adm-t", None, "all", POLICY, PII_BLOCK)
 
 
 def conflict(call) -> str:
@@ -88,10 +89,28 @@ def test_rejected_transitions_and_unchanged_requests():
 def test_transition_table_follows_the_setting():
     """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
     narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
-    caller = detail.Caller(admin(), {}, "adm-t", None, "all", narrow)
+    caller = detail.Caller(admin(), {}, "adm-t", None, "all", narrow, PII_BLOCK)
     assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
         == "FEEDBACK_TRANSITION_INVALID"
     assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
+
+
+def test_resolution_note_blocks_the_setting_pii_types():
+    """처리 메모는 요청에 고정한 설정 input_pii_policy.block_types 로 막음: 연락처를 막으면 400(DB 전), 기본값은 가림 경고."""
+    app = create_app()
+    app.state.pool = None
+    ctx = admin()
+
+    async def auth():
+        return ctx
+
+    app.dependency_overrides[get_auth_context] = auth
+    phone = parse_setting("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]})
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
+                                                  feedback_policy=POLICY, input_pii_policy=phone, departments={})
+    res = request(app, "PATCH", f"/admin/v1/feedback/{FEEDBACK}", json={"resolution_note": "담당자 010-1234-5678 확인"})
+    assert res.status_code == 400 and res.json()["error"]["field"] == "resolution_note"
+    assert res.json()["error"]["issues"] == ["DATA:PII_IN_REASON:phone_number"]
 
 
 def test_requested_fields():
@@ -154,7 +173,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(ctx, {}, "adm-t", None, "all", POLICY))
+                         detail.Caller(ctx, {}, "adm-t", None, "all", POLICY, PII_BLOCK))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},
@@ -256,6 +275,7 @@ def test_routes_match_openapi(monkeypatch):
     ctx = ctx.model_copy(update={"active_pack": "it_service"})
     for roles, role, status in (([], "ADMIN", 403), (["ADMIN", "DEPT_MANAGER"], "DEPT_MANAGER", 200)):
         app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=parse_setting(
-            "admin_features", {"golden_export": {"roles": roles}}), feedback_policy=POLICY)
+            "admin_features", {"golden_export": {"roles": roles}}), feedback_policy=POLICY,
+            input_pii_policy=DEFAULTS["input_pii_policy"])
         ctx = ctx.model_copy(update={"role": role})
         assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == status, roles

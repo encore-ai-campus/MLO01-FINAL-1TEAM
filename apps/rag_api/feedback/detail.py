@@ -47,13 +47,14 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류."""
     ctx: AuthContext
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
     scope: str | None
     policy: FeedbackPolicy
+    pii_block: tuple[str, ...]
 
 
 @dataclass

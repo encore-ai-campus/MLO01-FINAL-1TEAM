@@ -11,7 +11,6 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.feedback import detail
 from rag_api.feedback.service import protect_texts
 from rag_api.shared.column_update import RowUpdate, changed, update_changed
-from rag_shared.cleanse import PII_BLOCK
 from rag_shared.sql import Sql
 
 
@@ -52,7 +51,7 @@ def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
 
 
 async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, caller: detail.Caller) -> FeedbackUpdateResponse:
-    texts, warnings = protect_texts({"resolution_note": body.resolution_note}, PII_BLOCK)
+    texts, warnings = protect_texts({"resolution_note": body.resolution_note}, caller.pii_block)
     async with pool.acquire() as conn, conn.transaction():
         loaded = await detail.load(conn, feedback_id, caller, lock=True)
         row, at = loaded.row, loaded.at

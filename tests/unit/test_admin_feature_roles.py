@@ -94,7 +94,7 @@ def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
     def detail_narrowed(role, scope):
         conn = Conn()
         with pytest.raises(ApiError):  # 행 없음 → 404
-            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(ctx(role), {}, "t", None, scope, DEFAULTS["feedback_policy"])))
+            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(ctx(role), {}, "t", None, scope, DEFAULTS["feedback_policy"], ())))
         return "d.dept_owner = $" in conn.sql and "FIN" in conn.args
 
     assert detail_narrowed("ADMIN", feedback_review_scope(req, "ADMIN")) is True
