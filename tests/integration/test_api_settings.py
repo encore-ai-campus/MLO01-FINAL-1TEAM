@@ -463,11 +463,11 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                             # PIPE 미응답 / stale 상태 → partial_sync 반환 + DB 비롤백
                             class StaleClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "stale"
 
                             class DownClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "unreachable"
 
                             app.state.pipe_sync_client = DownClient()

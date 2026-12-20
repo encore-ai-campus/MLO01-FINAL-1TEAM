@@ -41,6 +41,8 @@ class PipeSettingsSnapshot:
     active_packs_version: int
     departments: Mapping[str, bool]
     fingerprint: str
+    # 정책 키마다 지금 쓰는 판(행 없음 0, 실행 중 검증 실패로 이전 값을 두면 이전 판). APP 이 반영 여부를 견줌
+    policy_versions: Mapping[str, int]
     # PIPE 가 읽는 정책 키(선택, 계획 0.1). 기본값 = 키가 없을 때의 값
     document_workflow_policy: DocumentWorkflowPolicy = DEFAULTS["document_workflow_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
@@ -65,8 +67,17 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
         active_packs_version=version,
         departments=MappingProxyType({r["dept_code"]: bool(r["is_active"]) for r in dept_rows}),
         fingerprint=fp,
+        policy_versions=MappingProxyType({key: _used_version(key, by_key, policies, current) for key in PIPE_KEYS}),
         **policies,
     )
+
+
+def _used_version(key: str, by_key, policies, current: PipeSettingsSnapshot | None) -> int:
+    if key not in by_key:
+        return 0
+    if current is not None and policies[key] is getattr(current, key):  # 검증 실패 → read_policies 가 이전 값을 둠
+        return current.policy_versions[key]
+    return by_key[key][1]
 
 
 def request_pipe_departments(request: Request) -> Mapping[str, bool] | None:

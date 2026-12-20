@@ -98,6 +98,6 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     sync = {}
     if key in PIPE_KEYS:  # 워커는 다음 작업부터 읽어 이 확인에 넣지 않음
-        pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", snap.active_packs_version)
+        pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
         sync["sync_details"] = SyncDetails(app="synced", pipe=pipe_state)
     return PolicyUpdateResponse(key=key, value=after, version=after_version, **sync)

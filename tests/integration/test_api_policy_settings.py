@@ -19,6 +19,7 @@ from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _
 from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
+from rag_pipeline import settings_snapshot as pipe_snapshot
 from rag_shared.db_contract_v24 import FEATURES
 from rag_shared.policy_settings import DEFAULTS, KEYS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
@@ -250,6 +251,19 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["admin_features"]["is_default"] is True
+    assert dict(pipe.state.settings_snapshot.policy_versions) == {"document_workflow_policy": 1, "input_pii_policy": 0}
+
+    # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
+    real_read = pipe_snapshot.read_policies
+
+    def pipe_rejects(rows, keys, current=None):
+        return real_read({**rows, "document_workflow_policy": ("{}x", rows["document_workflow_policy"][1])}, keys, current)
+
+    with patch.object(pipe_snapshot, "read_policies", pipe_rejects):
+        r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers=admin,
+                             json={"version": 1, "value": wf, "reason": "같은 값 다시"})
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
+    assert r.json()["sync_details"] == {"app": "synced", "pipe": "stale"}
 
     # 증분 전 DB: 감사가 거부되면 503 이고 값 · 판은 그대로, 운영 로그는 액션 이름만
     await _restore_guard_without_increment(owner)
@@ -257,7 +271,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 2, "value": {}, "reason": "증분 전"})
     assert (r.status_code, r.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'ontology_policy'") == 2
-    assert len(await _policy_audits(owner)) == 3
+    assert len(await _policy_audits(owner)) == 4
     [missing] = [rec for rec in caplog.records if getattr(rec, "event", None) == "db.privilege_missing"]
     assert missing.action == "policy_update" and not hasattr(missing, "user_id") and str(ADMIN_ID) not in caplog.text
 
