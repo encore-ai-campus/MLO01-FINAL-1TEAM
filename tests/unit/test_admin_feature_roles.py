@@ -1,0 +1,59 @@
+"""역할 → 기능 의존성(정책 설정화 계획 1.2): 요청에 고정한 스냅샷의 `admin_features` 를 읽는다. 기본값은 지금 동작과 같다."""
+import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from rag_api.adapters.rest.deps import feedback_review_scope, require_feature, require_review_manager
+from rag_shared.errors import ApiError
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.auth_context import AuthContext
+
+
+def request(admin_features=None):
+    snap = SimpleNamespace(active_pack="base", admin_features=admin_features or DEFAULTS["admin_features"])
+    return SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(settings_snapshot=snap)))
+
+
+def ctx(role, dept="FIN"):
+    return AuthContext(principal_type="user", status="ACTIVE", role=role, dept_code=dept, active_pack="base",
+                       snapshot_at=datetime(2026, 12, 21, tzinfo=UTC))
+
+
+def status(coro):
+    try:
+        asyncio.run(coro)
+    except ApiError as e:
+        return e.http_status
+    return 200
+
+
+def test_review_manager_default_matches_the_old_role_tuple():
+    req = request()
+    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")] == [200, 200, 403, 403]
+    assert status(require_review_manager(req, ctx("DEPT_MANAGER", None))) == 503  # own_dept 인데 주 부서 없음
+    assert status(require_review_manager(req, ctx("ADMIN", None))) == 200
+    assert [feedback_review_scope(req, r) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == ["all", "own_dept", None]
+
+
+def test_review_manager_follows_the_setting_not_role_names():
+    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "all"},
+                                                                                  "EMPLOYEE": {"scope": "own_dept"}}}}))
+    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 200]
+    assert status(require_review_manager(req, ctx("EMPLOYEE", " "))) == 503
+    assert feedback_review_scope(req, "EMPLOYEE") == "own_dept"
+
+
+@pytest.mark.parametrize("feature", ["audit_logs", "ontology", "golden_export"])
+def test_role_list_feature_default_is_admin_only_and_empty_list_turns_it_off(feature):
+    assert [status(require_feature(feature)(request(), ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 403]
+    off = request(parse_setting("admin_features", {feature: {"roles": []}}))
+    assert status(require_feature(feature)(off, ctx("ADMIN"))) == 403
+
+
+def test_golden_export_can_open_to_another_role_and_unknown_feature_is_refused():
+    req = request(parse_setting("admin_features", {"golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
+    assert status(require_feature("golden_export")(req, ctx("EMPLOYEE"))) == 200
+    with pytest.raises(ValueError):
+        require_feature("feedback_review")

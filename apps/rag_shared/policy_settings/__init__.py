@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 
 from pydantic import BaseModel
 
+from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
@@ -41,6 +42,13 @@ def parse_setting(key: str, raw_json) -> BaseModel:
     모르는 키는 `KeyError`, 틀린 값은 `pydantic.ValidationError`(입력값은 오류 글에 넣지 않음)."""
     text = raw_json if isinstance(raw_json, (str, bytes)) else json.dumps(raw_json, ensure_ascii=False)
     return KEYS[key].model_validate_json(text)
+
+
+def request_policy(request, key: str) -> BaseModel:
+    """요청에 고정한 설정 스냅샷의 정책 키 값(APP · PIPE 공용, `request_workflow_policy` 꼴 — 한 요청 안에서는 한 판).
+    스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐이라 기본값(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음)."""
+    snap = pin_settings_snapshot(request)
+    return getattr(snap, key) if snap is not None else DEFAULTS[key]
 
 
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:
