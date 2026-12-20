@@ -99,6 +99,7 @@ def test_dsn():
         await apply_increment(conn, "20261208_01_ingest_reservation_recovery")
         await apply_increment(conn, "20261209_03_settings")
         await apply_increment(conn, "20261210_01_document_workflow_review")
+        await apply_increment(conn, "20261220_01_ingest_accepted_scope")
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
