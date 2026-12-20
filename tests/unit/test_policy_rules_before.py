@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.admin.common import _non_outside_grade_a_sql
+from rag_api.documents.admin.common import _non_outside_grade_a_sql, _validate_grade_depts
 from rag_api.shared.reasons import check_reason
 from rag_shared.cleanse import protect_pii, reason_pii
 from rag_shared.errors import ApiError
@@ -43,6 +43,13 @@ def test_non_outside_grade_a_sql_renders_the_same_text_and_args():
                           active_pack="base", snapshot_at=datetime(2026, 12, 21, tzinfo=UTC))
         sql = _non_outside_grade_a_sql(ctx, "d")
         assert (sql.text, [list(a) for a in sql.args]) == (text, args)
+
+
+def test_grade_dept_pair_check_now_from_source_check_is_unchanged():
+    levels, depts = BEFORE["levels"], BEFORE["depts"]
+    assert [list(_validate_grade_depts(lv, dd)) for lv, dd in itertools.product(levels, depts)] == BEFORE["validate_grade_depts"]
+    assert source_check.DEPT_LEVELS == ("A", "B")  # acl.py 의 ("A", "B") 사본 자리
+    assert source_check.COMMON_DEPT == "COMMON"
 
 
 def test_pii_checks_with_default_block_types_are_unchanged():

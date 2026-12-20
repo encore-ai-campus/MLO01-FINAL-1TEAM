@@ -28,6 +28,7 @@ from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.limit_settings import request_limit
 from rag_shared.policy import denial_reason
+from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
@@ -77,11 +78,11 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
     for doc_id, entries in graph.items():
         for c in entries:
             sides = {doc_id: owners[doc_id], c["target_doc_id"]: c["target_dept_owner"]}
-            dept_docs = {d for d, o in sides.items() if o != "COMMON"}
+            dept_docs = {d for d, o in sides.items() if o != COMMON_DEPT}
             if dept_docs and not {sides[d] for d in dept_docs} & base and not dept_docs & present:
                 continue
             pair = frozenset(sides)
-            if pair not in cards or owners[doc_id] == "COMMON":
+            if pair not in cards or owners[doc_id] == COMMON_DEPT:
                 cards[pair] = c
     return cards
 
@@ -263,7 +264,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     conflicts = []
     for pair, c in conflict_cards(graph, owners, base, set(owners)).items():
         if pair <= set(owners):
-            a, b = sorted(pair, key=lambda d: owners[d] != "COMMON")  # 전사 공통 쪽이 a
+            a, b = sorted(pair, key=lambda d: owners[d] != COMMON_DEPT)  # 전사 공통 쪽이 a
             conflicts.append({"common_doc_id": a, "common_title": titles[a], "dept_doc_id": b, "dept_title": titles[b],
                               "clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]})
     # 질문자 소속 부서(기준서 2.1 [USER_CONTEXT]): 승인된 계정의 소속 · 겸직. 비로그인 · 승인 전은 없음

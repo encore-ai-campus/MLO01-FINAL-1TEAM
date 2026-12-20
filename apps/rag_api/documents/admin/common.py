@@ -23,7 +23,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
 from rag_shared.policy import GRADE_A
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE, approval_scope_fits
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import (
@@ -502,13 +502,7 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     if not isinstance(allowed_depts, list) or not allowed_depts or not all(isinstance(d, str) and d for d in allowed_depts):
         return "allowed_depts", None
     deduped = list(dict.fromkeys(allowed_depts))
-    if level == "D":
-        return (None, deduped) if deduped == ["PUBLIC"] else ("allowed_depts", None)
-    if level == "C":
-        return (None, deduped) if deduped == ["ALL_EMP"] else ("allowed_depts", None)
-    if any(d in WHOLE for d in deduped):
-        return "allowed_depts", None
-    return None, deduped
+    return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
 
 
 async def _fetch_doc_and_versions(

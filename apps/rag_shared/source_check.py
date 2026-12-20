@@ -17,6 +17,8 @@ KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
 CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")
 SECURITY_LEVELS = ("A", "B", "C", "D")
 WHOLE = {"PUBLIC": "D", "ALL_EMP": "C"}  # 혼자만 쓰는 허용 부서 값 → 짝인 보안 등급
+DEPT_LEVELS = tuple(lv for lv in SECURITY_LEVELS if lv not in WHOLE.values())  # 허용 부서가 부서 코드인 등급(A · B)
+COMMON_DEPT = "COMMON"  # 전사 공통 표시 코드(받은 사전 데이터의 예약 코드, 계약 값)
 NEEDS_EFFECTIVE_FROM = frozenset({"official_policy", "ojt_guide"})  # 사규·OJT 필수
 HEADER_REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "source_tier")
 REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")
@@ -96,7 +98,7 @@ def _dept_list(v: Any) -> bool:
 
 def _grade_fits_depts(grade: str, depts: list[str]) -> bool:
     """등급 · 허용 부서 짝: C · D 는 `WHOLE` 값 하나, A · B 는 `WHOLE` 값 없음."""
-    if grade in ("C", "D"):
+    if grade in WHOLE.values():
         return len(depts) == 1 and WHOLE.get(depts[0]) == grade
     return not any(d in WHOLE for d in depts)
 

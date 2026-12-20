@@ -24,6 +24,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 
@@ -101,13 +102,13 @@ async def update_acl(
         codes_to_check: list[str] = []
         if body.dept_owner is not None:
             codes_to_check.append(body.dept_owner)
-        if deduped_allowed is not None and body.security_level in ("A", "B"):
+        if deduped_allowed is not None and body.security_level in DEPT_LEVELS:
             codes_to_check.extend(deduped_allowed)
         if codes_to_check:
             active = await dept_store.active_codes(conn, list(dict.fromkeys(codes_to_check)))
             if body.dept_owner is not None and body.dept_owner not in active:
                 raise ApiError(422, "VALIDATION_FAILED", "dept_owner: 활성 부서 코드가 아닙니다.", {"field": "dept_owner"})
-            if deduped_allowed is not None and body.security_level in ("A", "B") and any(d not in active for d in deduped_allowed):
+            if deduped_allowed is not None and body.security_level in DEPT_LEVELS and any(d not in active for d in deduped_allowed):
                 raise ApiError(422, "VALIDATION_FAILED", "allowed_depts: 활성 부서 코드만 넣을 수 있습니다.", {"field": "allowed_depts"})
 
         new_level = body.security_level if body.security_level is not None else doc["security_level"]
@@ -178,7 +179,7 @@ async def rollback_acl(
         ):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 열람 값이 현재 문서 등급 규칙과 맞지 않습니다.")
 
-        needed_depts = [target_owner, *(target_depts if target_level in ("A", "B") else ())]
+        needed_depts = [target_owner, *(target_depts if target_level in DEPT_LEVELS else ())]
         active = await dept_store.active_codes(conn, list(dict.fromkeys(needed_depts)))
         if any(code not in active for code in needed_depts):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
