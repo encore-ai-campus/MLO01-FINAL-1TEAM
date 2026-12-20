@@ -287,11 +287,12 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: DocumentWorkflowPolicy,
-) -> bool:
-    """409·404·403·422 및 검수 필요 여부(requires_review).
+) -> tuple[bool, dict[str, Any]]:
+    """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
     (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 허용되지 않은 문서 유형·등급은 403 선차단).
-    정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 를 돌려줍니다."""
+    정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
+    (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
     rule = policy.upload.roles[ctx.role]
     if mode == "new":
         if meta["doc_type"] not in rule.allowed_doc_types:
@@ -343,7 +344,7 @@ def _check_access(
             raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if not decision.allowed:
         raise ApiError(decision.http_status, decision.error_code, decision.message)
-    return decision.requires_review
+    return decision.requires_review, {"security_level": eff_sec_level, "allowed_depts": list(meta["allowed_depts"])}
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
@@ -451,7 +452,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
     existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review = _check_access(ctx, mode, meta, existing, policy)
+        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -461,7 +462,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review)
+    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
