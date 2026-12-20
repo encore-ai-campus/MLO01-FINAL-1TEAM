@@ -153,16 +153,13 @@ def _split_overflow(
 
 
 def _fit_section(
-    parts: list[str], path: str, prefix: str, skip_lead: bool, header: Callable[[str], str],
+    parts: list[str], render: Callable[[str, int, int], tuple[str, str, str]],
     tok: Tokenizer, max_tokens: int, doc_id: str,
 ) -> list[tuple[str, str, str]]:
-    def render(part: str, i: int, total: int) -> tuple[str, str, str]:
-        section = f"{path} (분할 {i}/{total})" if total > 1 else path
-        later = skip_lead or i > 1
-        if later and not part.startswith("[상위 조문]"):
-            part = prefix + part  # prefix 가 "" 이면 그대로
-        return section, part, header(section) + part
+    """`render(조각, i, 전체 수)` 는 (경로, 본문, 임베딩 입력). 상한을 넘으면 원래 조각부터 다시 나눔.
 
+    매개변수 5개는 서로 독립 입력(조각 · 조립 · 토크나이저 · 상한 · 예외 글의 문서 ID)이라 묶지 않음.
+    """
     def render_all(texts: list[str]) -> list[tuple[str, str, str]]:
         return [render(text, i, len(texts)) for i, text in enumerate(texts, 1)]
 
@@ -229,7 +226,16 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
         skip_lead = bool(prefix) and _repeats_lead(parts, lead)
         if skip_lead:
             parts = parts[1:]
-        for section, part, full in _fit_section(parts, path, prefix, skip_lead, header, tok, max_tokens, meta["doc_id"]):
+
+        # 고리 변수(path · prefix · skip_lead)를 늦게 묶지만 _fit_section 이 바로 다 쓰므로 안전
+        def render(part: str, i: int, total: int) -> tuple[str, str, str]:
+            section = f"{path} (분할 {i}/{total})" if total > 1 else path
+            later = skip_lead or i > 1
+            if later and not part.startswith("[상위 조문]"):
+                part = prefix + part  # prefix 가 "" 이면 그대로
+            return section, part, header(section) + part
+
+        for section, part, full in _fit_section(parts, render, tok, max_tokens, meta["doc_id"]):
             chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part, full))
     if len(chunks) > MAX_CHUNKS:
         raise TooManyChunks(f"{meta['doc_id']}: 조각 {len(chunks)}개 > {MAX_CHUNKS}")
