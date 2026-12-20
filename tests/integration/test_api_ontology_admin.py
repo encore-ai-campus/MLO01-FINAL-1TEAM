@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from fastapi import Request
 from test_api_rate_limits import http, isolated_db, role_pool
@@ -17,6 +18,7 @@ from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.dictionary_lock import lock_dictionary
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 ADMIN_UID = uuid.UUID(int=3099)
 CONCEPTS = "/admin/v1/ontology/concepts"
@@ -110,7 +112,7 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
             await _seed(owner)
             ontology._current = None
             await ontology.reload_if_changed(owner)
-            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+            async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
                 assert await pool.fetchval("SELECT session_user") == "rag_app"
                 assert not await owner.fetchval("SELECT has_column_privilege('rag_app','ontology_concept','synonyms','UPDATE')")
                 # 권한: 비로그인 401, ADMIN 밖 403
@@ -176,6 +178,19 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 results = await asyncio.gather(*tasks)
                 assert sorted(r.status_code for r in results) == [201, 409]
                 assert await owner.fetchval("SELECT count(*) FROM ontology_concept WHERE canonical_term = '동시표기'") == 1
+
+                # 추가 기본값은 요청 때 설정 ontology_policy.create_defaults(C11): 빠진 용어 종류 · 등급을 설정 값으로, 보낸 값은 그대로
+                app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
+                                                              input_pii_policy=DEFAULTS["input_pii_policy"],
+                                                              ontology_policy=parse_setting("ontology_policy", {
+                                                                  "create_defaults": {"term_type": "form", "security_level": "D"}}))
+                made = await client.post(CONCEPTS, json={"concept_id": "CON-T-DEF", "canonical_term": "기본값용어", "description": "d"})
+                assert made.status_code == 201, made.text
+                assert (made.json()["term_type"], made.json()["security_level"], made.json()["allowed_depts"]) == ("form", "D", ["PUBLIC"])
+                sent = await client.post(CONCEPTS, json={"concept_id": "CON-T-DEF2", "canonical_term": "보낸값용어", "description": "d",
+                                                         "term_type": "jargon", "security_level": "C"})
+                assert (sent.json()["term_type"], sent.json()["security_level"]) == ("jargon", "C")
+                del app.state.settings_snapshot
 
                 # 목록: concept_id 순, q 는 대표어 · 동의어(대소문자 무시), status · knowledge_pack
                 listed = await client.get(CONCEPTS, params={"q": "sg"})

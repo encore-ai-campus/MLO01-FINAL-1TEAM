@@ -15,6 +15,7 @@ from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import OptionalReason
 from rag_shared.errors import ApiError
 from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings import DEFAULTS
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)
@@ -25,6 +26,7 @@ DESCRIPTION_MAX = request_limit("concept_description_max_chars", required=False)
 QUERY_MAX = request_limit("concept_query_max_chars", required=False)
 LIMITS_READY = None not in (TERM_MAX, SYNONYMS_MAX, DESCRIPTION_MAX, QUERY_MAX)
 DOC_ID_MAX = request_limit("doc_id_max_chars")
+_CREATE_DEFAULTS = DEFAULTS["ontology_policy"].create_defaults
 
 TermType = Literal["policy", "form", "process", "jargon"]
 Pack = Literal["base", "it_service", "ecommerce", "benchmark"]
@@ -93,11 +95,11 @@ class ConceptCreateRequest(BaseModel):
     canonical_term: str
     description: str
     synonyms: list[str] = []
-    term_type: TermType = "jargon"
+    term_type: TermType = _CREATE_DEFAULTS.term_type  # 빠지면 요청 때 설정 값(OpenAPI 표시는 기동 때 기본값)
     dept_owner: str = "COMMON"
     related_doc_ids: list[str] = []
     knowledge_pack: Pack = "base"
-    security_level: ConceptLevel = "C"
+    security_level: ConceptLevel = _CREATE_DEFAULTS.security_level
     allowed_depts: list[str] | None = None  # C · D 는 서버가 채움, B 는 필수
 
 

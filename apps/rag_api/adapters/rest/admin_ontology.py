@@ -19,6 +19,7 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_shared.audit import client_ip
 from rag_shared.errors import ApiError, error_responses
+from rag_shared.policy_settings import request_policy
 
 
 async def _no_store(response: Response) -> None:
@@ -56,7 +57,8 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 
 
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
-    return ontology_admin.Edit(request.app.state.pool, ctx, trace_id(request), client_ip(request))
+    return ontology_admin.Edit(request.app.state.pool, ctx, trace_id(request), client_ip(request),
+                               request_policy(request, "ontology_policy"))  # 요청 고정 스냅샷
 
 
 @router.get(CONCEPTS, summary="용어 사전 목록",

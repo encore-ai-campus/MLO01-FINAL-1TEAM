@@ -30,6 +30,7 @@ from rag_shared import audit
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.sql import Sql, render
 
 # {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음
@@ -66,11 +67,12 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 
 @dataclass(frozen=True)
 class Edit:
-    """쓰기 요청 묶음."""
+    """쓰기 요청 묶음. `policy` 는 요청에 고정한 스냅샷의 `ontology_policy`."""
     pool: object
     ctx: AuthContext
     trace_id: str
     ip: str | None
+    policy: OntologyPolicy
 
 
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
@@ -171,6 +173,8 @@ async def _record(conn, edit: Edit, detail: dict) -> UUID:
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
     sent = cleaned(body.model_dump(exclude_none=True))  # 보내지 않은 allowed_depts 만 빠짐(C · D 는 서버가 채움)
+    # 보내지 않은 용어 종류 · 등급은 모델 기본값(기동 때 굳음) 대신 요청 때 설정 ontology_policy.create_defaults(C11)
+    sent |= {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
     sent["description"], warnings = _pii("description", sent["description"])
     async with edit.pool.acquire() as conn, conn.transaction():
         await lock_dictionary(conn, shared=False)
