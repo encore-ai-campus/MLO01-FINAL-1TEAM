@@ -39,14 +39,21 @@ def _sections(body: str) -> list[tuple[str, str]]:
     return out
 
 
-def is_table(text: str) -> bool:
+def _is_table(text: str) -> bool:
     return text.lstrip().startswith("|")
+
+
+def is_table_head(first: str, second: str) -> bool:
+    """표 머리 2줄(첫 줄이 `|` 로 시작, 둘째 줄에 `---`)인지."""
+    return _is_table(first) and "---" in second
 
 
 def _split_table(table: str) -> list[str]:
     """TABLE_MAX 를 넘는 표를 행 단위로 나누고 조각마다 머리 2줄을 다시 붙임. 머리가 표 모양이 아니면 그대로."""
     lines = [ln for ln in table.splitlines() if ln.strip()]
-    if len(table) <= TABLE_MAX or len(lines) < 3 or not is_table(lines[0]) or "---" not in lines[1]:
+    if len(table) <= TABLE_MAX or len(lines) < 3:
+        return [table]
+    if not is_table_head(lines[0], lines[1]):
         return [table]
     head = "\n".join(lines[:2])
     parts: list[str] = []
@@ -105,12 +112,12 @@ def split_block(text: str) -> list[str]:
         return [text]
     paragraphs: list[str] = []
     for p in filter(None, (q.strip() for q in re.split(r"\n{2,}", text))):
-        paragraphs += _split_paragraph(p) if not is_table(p) and len(p) > TARGET_MAX else [p]
+        paragraphs += _split_paragraph(p) if not _is_table(p) and len(p) > TARGET_MAX else [p]
     parts: list[str] = []
     cur: list[str] = []
     size = 0  # 새 조각의 첫 문단은 +2 없이 세는 규격의 셈을 그대로 따름(결과를 같게)
     for p in paragraphs:
-        table = is_table(p)
+        table = _is_table(p)
         if table and len(p) > TABLE_MAX:
             parts += ["\n\n".join(cur)] if cur else []
             cur, size = [], 0  # cur 가 비어 있으면 size 도 이미 0
@@ -131,14 +138,25 @@ def split_block(text: str) -> list[str]:
         heading = bool(_HEADING_ONLY.fullmatch(p))
         orphan = len(p) < ORPHAN_TAIL_CHARS or heading
         cap = TABLE_MAX + 250 if (heading or len(p) < 40) else TABLE_MAX
-        if orphan and i + 1 < len(parts) and len(p) + 2 + len(parts[i + 1]) <= cap:
+        if orphan and _fits_next(parts, i, p, cap):
             parts[i + 1] = f"{p}\n\n{parts[i + 1]}"  # 다음 조각 앞에 붙임
-        elif orphan and merged and (not is_table(merged[-1]) or len(p) < 40) and len(merged[-1]) + 2 + len(p) <= cap:
+        elif orphan and _fits_prev(merged, p, cap):
             merged[-1] = f"{merged[-1]}\n\n{p}"  # 안 되면 앞 조각 뒤에
         elif not heading:
             merged.append(p)  # 어디에도 못 붙인 제목 줄 조각은 버림
         i += 1
     return merged
+
+
+def _fits_next(parts: list[str], i: int, p: str, cap: int) -> bool:
+    return i + 1 < len(parts) and len(p) + 2 + len(parts[i + 1]) <= cap
+
+
+def _fits_prev(merged: list[str], p: str, cap: int) -> bool:
+    if not merged:
+        return False
+    joinable = not _is_table(merged[-1]) or len(p) < 40
+    return joinable and len(merged[-1]) + 2 + len(p) <= cap
 
 
 def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
@@ -147,7 +165,7 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
     if n(part) <= budget:
         return [part]
     lines = [ln for ln in part.splitlines() if ln.strip()]
-    if len(lines) >= 3 and is_table(lines[0]) and "---" in lines[1]:
+    if len(lines) >= 3 and is_table_head(lines[0], lines[1]):
         return _split_table_tokens(tok, lines, budget) or [part]
 
     units: list[str] = []
@@ -167,7 +185,7 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
             cur.append(u)
     if cur:
         out.append("\n".join(cur))
-    if (len(out) >= 2 and len(out[-1]) < ORPHAN_TAIL_CHARS and not is_table(out[-1]) and not is_table(out[-2])
+    if (len(out) >= 2 and len(out[-1]) < ORPHAN_TAIL_CHARS and not _is_table(out[-1]) and not _is_table(out[-2])
             and n(out[-2] + "\n" + out[-1]) <= budget):
         out[-2:] = [f"{out[-2]}\n{out[-1]}"]
     return out or [part]
@@ -252,6 +270,9 @@ def merge_sections(body: str) -> list[tuple[str, str]]:
 
 def _joins(last: tuple[str, str], path: str, text: str) -> bool:
     prev_path, prev = last
+    if prev_path.split(" > ")[0] != path.split(" > ")[0]:  # 같은 장 안에서만
+        return False
     cap = TAIL_MERGE_MAX_CHARS if len(text) < ORPHAN_TAIL_CHARS else TARGET_MAX
-    return (prev_path.split(" > ")[0] == path.split(" > ")[0] and len(prev) + len(text) + 4 <= cap
-            and (len(prev) < TARGET_MIN or len(text) < SHORT_UNIT))  # 같은 장 안에서만
+    if len(prev) + len(text) + 4 > cap:
+        return False
+    return len(prev) < TARGET_MIN or len(text) < SHORT_UNIT

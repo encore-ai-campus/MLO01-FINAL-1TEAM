@@ -4,13 +4,13 @@
 글 나누기 규칙(규격을 옮김)은 `chunk_split.py`, 이 모듈은 머리·`(분할 i/n)`·조각 ID·임베딩 입력 조립과 최종 상한 보장입니다.
 토크나이저는 인자로 받습니다(추정값 대체 없음, 3.4). 조립한 임베딩 입력이 상한을 넘을 때만 규격에 없는 보정으로 더 나눕니다.
 """
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from tokenizers import Tokenizer
 
-from rag_shared.chunk_split import SENTENCE_END, TARGET_MIN, is_table, merge_sections, split_block, split_tokens
+from rag_shared.chunk_split import SENTENCE_END, TARGET_MIN, is_table_head, merge_sections, split_block, split_tokens
 from rag_shared.embed_tokens import (
     EMBED_MAX_TOKENS,
     PASSAGE_PREFIX,
@@ -98,18 +98,21 @@ def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_token
             return cut
         # A standalone prefix can merge across the sample's first token boundary.
         next_token_end = next((end for end in ends if end > first_token_end), first_token_end)
-        for position in range(first + 1, min(next_token_end, last - 1) + 1):
-            if position != first_token_end and not text[position - 1].isspace() and (cut := fitting(position)):
-                return cut
-        return 0
+        positions = (position for position in range(first + 1, min(next_token_end, last - 1) + 1)
+                     if position != first_token_end and not text[position - 1].isspace())
+        return _first_fitting(fitting, positions)
 
     # Keep the original split preferences within the fitting prefix.
     line = text.rfind("\n", 0, best + 1)
     sentence = max((m.start() for m in SENTENCE_END.finditer(text, 0, best + 1)), default=-1)
-    for boundary in (line, sentence, text.rfind(" ", 0, best + 1)):
-        if first <= boundary and boundary >= best // 2 and (cut := fitting(boundary)):
-            return cut
-    return best
+    boundaries = (boundary for boundary in (line, sentence, text.rfind(" ", 0, best + 1))
+                  if first <= boundary and boundary >= best // 2)
+    return _first_fitting(fitting, boundaries) or best
+
+
+def _first_fitting(fitting: Callable[[int], int], positions: Iterator[int]) -> int:
+    """앞에서부터 처음 맞는 자르기, 없으면 0. 게으르게 돌아 맞는 자리 뒤로는 `fitting` 을 부르지 않음."""
+    return next(filter(None, map(fitting, positions)), 0)
 
 
 def _largest_fitting(fitting: Callable[[int], int], low: int, high: int) -> int:
@@ -135,7 +138,7 @@ def _split_overflow(
 ) -> tuple[str, str] | None:
     first, sep, rest = part.partition("\n")
     second, row_sep, rows = rest.partition("\n")
-    if rows.strip() and is_table(first) and "---" in second:
+    if rows.strip() and is_table_head(first, second):
         head = first + sep + second
         cut = _fit_cut(rows, lambda text: passage(head + row_sep + text), tok, max_tokens)
         if cut == len(rows):
@@ -155,8 +158,9 @@ def _fit_section(
 ) -> list[tuple[str, str, str]]:
     def render(part: str, i: int, total: int) -> tuple[str, str, str]:
         section = f"{path} (분할 {i}/{total})" if total > 1 else path
-        if prefix and (skip_lead or i > 1) and not part.startswith("[상위 조문]"):
-            part = prefix + part
+        later = skip_lead or i > 1
+        if later and not part.startswith("[상위 조문]"):
+            part = prefix + part  # prefix 가 "" 이면 그대로
         return section, part, header(section) + part
 
     def render_all(texts: list[str]) -> list[tuple[str, str, str]]:
@@ -222,8 +226,7 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
         budget = max(MIN_BODY_BUDGET, max_tokens - header_tokens - 2)
         parts = [q for p in split_block(text) for q in split_tokens(tok, p, budget)]
         # Keep the existing duplicate-lead rule before any repairs.
-        skip_lead = bool(prefix and len(parts) > 1 and len(parts[0].strip()) < 40
-                         and lead.startswith(parts[0].strip()[:15]))
+        skip_lead = bool(prefix) and _repeats_lead(parts, lead)
         if skip_lead:
             parts = parts[1:]
         for section, part, full in _fit_section(parts, path, prefix, skip_lead, header, tok, max_tokens, meta["doc_id"]):
@@ -231,3 +234,11 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
     if len(chunks) > MAX_CHUNKS:
         raise TooManyChunks(f"{meta['doc_id']}: 조각 {len(chunks)}개 > {MAX_CHUNKS}")
     return chunks
+
+
+def _repeats_lead(parts: list[str], lead: str) -> bool:
+    """여러 조각 가운데 짧은 첫 조각이 이미 `[상위 조문]` 머리(lead)에 들어 있는지."""
+    if len(parts) < 2:
+        return False
+    first = parts[0].strip()
+    return len(first) < 40 and lead.startswith(first[:15])
