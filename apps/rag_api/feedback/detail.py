@@ -1,6 +1,6 @@
 """신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
 
-없는 신고 · 최근 4분기 밖 · 부서 관리자의 소관 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
+없는 신고 · 최근 4분기 밖 · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 from collections.abc import Mapping
@@ -46,11 +46,12 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 검수 범위(요청에 고정한 설정 `admin_features.feedback_review` 의 그 역할 값)."""
     ctx: AuthContext
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
+    scope: str | None
 
 
 @dataclass
@@ -61,9 +62,10 @@ class Loaded:
     at: datetime | None = None  # 읽은 시각(검수 범위 · 현행 판 판정 · 처리 시각이 같은 값을 씀)
 
 
-async def load(conn, feedback_id: UUID, ctx: AuthContext, *, lock: bool = False) -> Loaded:
+async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
+    ctx = caller.ctx
     at = review.now()
-    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at, "own_dept" if ctx.role == "DEPT_MANAGER" else "all"), feedback_id=feedback_id,
+    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at, caller.scope), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
     if row is None:
@@ -112,6 +114,6 @@ def audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
 
 async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetailResponse:
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        loaded = await load(conn, feedback_id, caller.ctx)
+        loaded = await load(conn, feedback_id, caller)
     audit_denials(pool, loaded, caller)
     return FeedbackDetailResponse(**detail_fields(loaded, caller.departments), trace_id=caller.trace_id)

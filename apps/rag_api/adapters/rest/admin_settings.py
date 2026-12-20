@@ -64,7 +64,8 @@ async def _review_caller(request: Request, response: Response,
                          ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
     """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return detail.Caller(ctx, dict(request_departments(request) or {}), trace_id(request), client_ip(request))
+    return detail.Caller(ctx, dict(request_departments(request) or {}), trace_id(request), client_ip(request),
+                         feedback_review_scope(request, ctx.role))  # 의존성과 같은 요청 고정 스냅샷
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
@@ -77,7 +78,8 @@ ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
             })
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
                                    ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
-    cases = await export.golden_cases(request.app.state.pool, ctx, query.start, query.end)
+    scope = feedback_review_scope(request, ctx.role)
+    cases = await export.golden_cases(request.app.state.pool, ctx, scope, (query.start, query.end))
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE
         return GoldenExportResponse(cases=cases, trace_id=trace_id(request))

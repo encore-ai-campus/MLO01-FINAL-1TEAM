@@ -2,12 +2,14 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
 from rag_api.adapters.rest.deps import feedback_review_scope, require_feature, require_review_manager
 from rag_api.contracts.feedback_review import ReviewListQuery
-from rag_api.feedback.review import _page_query
+from rag_api.feedback import detail, export
+from rag_api.feedback.review import _page_query, review_scope
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.auth_context import AuthContext
@@ -59,6 +61,28 @@ def test_review_list_narrows_by_the_setting_scope_not_role_names():
     assert [narrowed(r, feedback_review_scope(req, r)) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
     assert narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False  # 기본값 ADMIN all
     assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
+
+
+def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
+    """상세 · 처리(`detail.load`)와 내보내기(`export._window`)도 목록과 같은 `review_scope(ctx, at, scope)`."""
+    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}}))
+    now = datetime(2026, 12, 21, 3, tzinfo=UTC)
+
+    class Conn:
+        async def fetchrow(self, sql, *args):
+            self.sql, self.args = sql, args
+
+    def detail_narrowed(role, scope):
+        conn = Conn()
+        with pytest.raises(ApiError):  # 행 없음 → 404
+            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(ctx(role), {}, "t", None, scope)))
+        return "d.dept_owner = $" in conn.sql and "FIN" in conn.args
+
+    assert detail_narrowed("ADMIN", feedback_review_scope(req, "ADMIN")) is True
+    assert detail_narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False
+    assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
+    where = export._window(review_scope(ctx("ADMIN"), now, feedback_review_scope(req, "ADMIN")), None, None)
+    assert "d.dept_owner = $" in where.text and "FIN" in where.args
 
 
 @pytest.mark.parametrize("feature", ["audit_logs", "ontology", "golden_export"])

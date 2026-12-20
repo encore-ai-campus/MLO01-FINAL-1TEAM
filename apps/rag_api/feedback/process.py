@@ -55,7 +55,7 @@ def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
 async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, caller: detail.Caller) -> FeedbackUpdateResponse:
     texts, warnings = protect_texts({"resolution_note": body.resolution_note}, PII_BLOCK)
     async with pool.acquire() as conn, conn.transaction():
-        loaded = await detail.load(conn, feedback_id, caller.ctx, lock=True)
+        loaded = await detail.load(conn, feedback_id, caller, lock=True)
         row, at = loaded.row, loaded.at
         changes = (process_changes(row, requested_process(body, texts["resolution_note"]), at, caller.ctx.user_id)
                    | golden_changes(row, body.is_golden_candidate, loaded.cited, at))

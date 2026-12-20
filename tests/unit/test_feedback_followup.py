@@ -12,7 +12,7 @@ from asgi_client import request
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import COMMENT_MAX
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest
-from rag_api.feedback import detail, export, process
+from rag_api.feedback import detail, export, process, review
 from rag_api.feedback.review import UNVERIFIED, Judgment
 from rag_api.main import create_app
 from rag_shared.auth_context import get_auth_context
@@ -139,7 +139,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(ctx, {}, "adm-t", None))
+                         detail.Caller(ctx, {}, "adm-t", None, "all"))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},
@@ -176,9 +176,9 @@ def test_export_selection_keys_and_csv():
 def test_export_rejects_reversed_window():
     ctx = admin()
     with pytest.raises(ApiError) as caught:
-        export._window(ctx, AT, datetime(2026, 12, 2).date(), datetime(2026, 12, 1).date())
+        export._window(review.review_scope(ctx, AT, "all"), datetime(2026, 12, 2).date(), datetime(2026, 12, 1).date())
     assert (caught.value.http_status, caught.value.extra) == (422, {"field": "to"})
-    assert export._window(ctx, AT, datetime(2026, 12, 1).date(), datetime(2026, 12, 1).date()).args[-2:] == (
+    assert export._window(review.review_scope(ctx, AT, "all"), datetime(2026, 12, 1).date(), datetime(2026, 12, 1).date()).args[-2:] == (
         datetime(2026, 11, 30, 15, tzinfo=UTC), datetime(2026, 12, 1, 15, tzinfo=UTC))
 
 
@@ -201,7 +201,7 @@ def test_routes_match_openapi(monkeypatch):
         return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments),
                                               warnings=["WARN:PII_IN_REASON"], trace_id=caller.trace_id)
 
-    async def golden_cases(pool, ctx, start, end):
+    async def golden_cases(pool, ctx, scope, period):
         return [export.golden_case({"feedback_id": FEEDBACK, "feedback_type": "error_report", "dept_code": None,
                                     "knowledge_pack": "base", "query_text": "q"}, [cite()])]
 

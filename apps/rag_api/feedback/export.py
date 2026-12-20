@@ -37,10 +37,10 @@ def golden_case(row, cited: list) -> GoldenCase:
         source_feedback_id=row["feedback_id"])
 
 
-def _window(ctx: AuthContext, at, start: date | None, end: date | None) -> Sql:
+def _window(where: Sql, start: date | None, end: date | None) -> Sql:
+    """검수 범위 `where` 에 후보 표시일 조건을 더함."""
     if (start or date.min) > (end or date.max):
         raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
-    where = review.review_scope(ctx, at, "own_dept" if ctx.role == "DEPT_MANAGER" else "all")  # 다음 커밋에서 설정 scope 로
     if start:
         where += Sql(" AND f.golden_candidate_at >= $?", (kst_date_range(start, start)[0],))
     if end:
@@ -48,10 +48,10 @@ def _window(ctx: AuthContext, at, start: date | None, end: date | None) -> Sql:
     return where
 
 
-async def golden_cases(pool, ctx: AuthContext, start: date | None, end: date | None) -> list[GoldenCase]:
-    """`start` · `end` 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
+async def golden_cases(pool, ctx: AuthContext, scope: str | None, period: tuple[date | None, date | None]) -> list[GoldenCase]:
+    """`scope` 는 요청에 고정한 설정의 검수 범위, `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
     at = review.now()
-    sql, args = render(EXPORT_SQL, where=_window(ctx, at, start, end))
+    sql, args = render(EXPORT_SQL, where=_window(review.review_scope(ctx, at, scope), *period))
     # shortcut: 4분기 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         rows = await conn.fetch(sql, *args)
