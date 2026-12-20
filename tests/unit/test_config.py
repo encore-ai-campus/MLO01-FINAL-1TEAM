@@ -11,7 +11,8 @@ import yaml
 
 from rag_api.shared.config import Config
 from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS,
+    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
+    SETTINGS_REQUEST_FIELDS,
     RequestLimits, request_limit, startup_settings,
 )
 
@@ -184,7 +185,7 @@ def test_request_limit_defaults_match_existing_contract():
         "ojt_question_max_chars": 500, "reason_max_chars": 200,
         "audit_limit_default": 100, "audit_limit_max": 500, "audit_range_max_days": 366, "audit_export_max_rows": 100000,
         "concept_term_max_chars": 128, "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000,
-        "concept_query_max_chars": 100}
+        "concept_query_max_chars": 100, "concept_candidate_limit_default": 50, "concept_candidate_limit_max": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -251,7 +252,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS):
+                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
