@@ -358,6 +358,11 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                     assert concepts.status_code == 503 and concepts.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
                     candidates = await client.get("/admin/v1/ontology/candidates")  # 후보 페이지 상한도 없으면 503
                     assert candidates.status_code == 503 and candidates.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    app.dependency_overrides[get_auth_context] = lambda: AuthContext(
+                        principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN",
+                        active_pack="it_service", snapshot_at=datetime.now(UTC))
+                    mine = await client.get("/admin/v1/ontology/requests/mine")  # 부서 관리자 요청도 같은 상한
+                    assert mine.status_code == 503 and mine.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
         asyncio.run(run())
     """)
