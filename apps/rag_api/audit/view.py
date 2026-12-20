@@ -41,7 +41,7 @@ def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[dat
         if lo > reach:
             break
         reach = max(reach, hi)
-    if kept is None or start < kept[0] or reach == start:
+    if reach == start or start < kept[0]:  # kept 가 None 이면 붙은 파티션이 없어 reach == start 에서 끝남
         return "from"
     today = now.astimezone(KST).date()
     if end > kst_date_range(today, today)[1] or reach < end:
