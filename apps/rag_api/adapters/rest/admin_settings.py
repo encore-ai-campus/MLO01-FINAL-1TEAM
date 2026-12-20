@@ -45,7 +45,7 @@ router = APIRouter()
 _REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
 _FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
                         "ROLE_REQUIRED: 검수 권한 필요")
-_FEEDBACK_404 = "NOT_FOUND: 없는 신고, 최근 4분기 밖 신고 또는 부서 관리자의 소관 밖 신고"
+_FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
 @router.get("/feedback", summary="신고 검수 목록",
