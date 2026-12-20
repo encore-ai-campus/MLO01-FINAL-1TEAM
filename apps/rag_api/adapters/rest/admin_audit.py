@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from fastapi.routing import APIRoute
 
 from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS,
-                                        require_doc_admin)
+                                        require_feature)
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.audit_logs import AUDIT_LIMIT_DEFAULT, AuditExportQuery, AuditLogListResponse, AuditLogQuery
@@ -40,7 +40,7 @@ _ERRORS = error_responses({
     500: None, 503: "SERVICE_UNAVAILABLE: DB 장애 또는 조회 감사(audit_log_view)를 남기지 못함"})
 
 
-async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_doc_admin)]) -> view.Viewer:
+async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("audit_logs"))]) -> view.Viewer:
     if AUDIT_LIMIT_DEFAULT is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "감사 조회의 요청 한도 설정을 확인하지 못했습니다.")
     return view.Viewer(ctx.user_id, trace_id(request), client_ip(request))

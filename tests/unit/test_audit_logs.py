@@ -2,6 +2,7 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 import asyncpg
@@ -16,6 +17,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.main import create_app
 from rag_shared import audit
 from rag_shared.current_version import quarter_start
+from rag_shared.policy_settings import parse_setting
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
 ADMIN = UUID(int=1)
@@ -228,6 +230,11 @@ def test_admin_only_and_audit_refusal_is_503(path, monkeypatch):
     assert (res.status_code, res.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
     res = request(app_with(None, role="DEPT_MANAGER"), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    off = app_with(conn := FakeConn([row(1)]))  # 설정 admin_features.audit_logs.roles 를 비워 끈 기능: ADMIN 도 403, 감사 없음
+    off.state.settings_snapshot = SimpleNamespace(
+        active_pack="it_service", admin_features=parse_setting("admin_features", {"audit_logs": {"roles": []}}))
+    res = request(off, "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED") and conn.audits == []
     with monkeypatch.context() as patch:  # 감사 한도 키가 없는 구판 기본 YAML: 조회 전 503
         patch.setattr(admin_audit, "AUDIT_LIMIT_DEFAULT", None)
         conn = FakeConn([row(1)])
