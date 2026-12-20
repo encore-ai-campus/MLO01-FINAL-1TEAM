@@ -11,6 +11,8 @@ from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, versi
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
 from rag_shared.audit import partition_range
 from rag_shared.current_version import KST, current_predicate, quarter_start
+from rag_shared.policy import GRADE_A, denial_reason
+from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
@@ -66,7 +68,7 @@ class Judgment:
     @property
     def shows_dept(self) -> bool:
         """못 보는 B급(A급 없음)만 소관 부서를 보임(19차 2절 2)."""
-        return self.reason == "dept_forbidden" and "B" in self.levels
+        return self.reason == "dept_forbidden" and any(level in DEPT_LEVELS for level in self.levels)  # 거부 사유가 A 를 이미 뺌
 
 
 UNVERIFIED = Judgment("unverified")
@@ -130,7 +132,7 @@ def judge(row, depts, own) -> Judgment:
     levels = (document_level, target_level)
     if row["document_allowed"] and target_allowed:
         return Judgment("visible", levels)
-    return Judgment("denied", levels, "grade_a_denied" if "A" in levels else "dept_forbidden")
+    return Judgment("denied", levels, denial_reason(GRADE_A if GRADE_A in levels else target_level))
 
 
 def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
