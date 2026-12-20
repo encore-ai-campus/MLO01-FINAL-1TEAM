@@ -15,6 +15,7 @@ from rag_pipeline.main import create_app as create_pipeline_app
 UPLOADS = "/admin/v1/ingestion/uploads"
 ADMIN_DOCS = "/admin/v1/documents"
 CONCEPTS = "/admin/v1/ontology/concepts"
+CANDIDATES = "/admin/v1/ontology/candidates"
 # 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
 ADMIN_COMMON = {
@@ -89,6 +90,13 @@ CODES = {
                                             409: ["CONFLICT", "TERM_CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
     ("POST", CONCEPTS + "/{concept_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
                                                   409: ["CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES): {200: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES + "/{task_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("POST", CANDIDATES + "/{task_id}/approve"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON,
+        409: ["CONFLICT", "CANDIDATE_DECIDED", "CONCEPT_CHANGED", "SOURCE_UNAVAILABLE", "CANDIDATE_INVALID"]},
+    ("POST", CANDIDATES + "/{task_id}/reject"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "CANDIDATE_DECIDED"], 413: [], **ADMIN_COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},

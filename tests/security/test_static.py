@@ -41,9 +41,13 @@ EXEMPT = {
     # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
     "ADMIN_CONCEPTS_SQL": "{visible}",
     "RELATED_DOCS_SQL": "{visible}",
+    # 사전 후보 검수(용어 사전과 같은 권한): 출처 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급 출처 후보를 숨기거나(계획 2.1),
+    # 승인 때 출처의 지금 등급 · 부서를 읽되 A급({grade_a}) · 현행 판 없음은 행이 없게 함
+    "CANDIDATES_SQL": "{visible}",
+    "SOURCE_DOC_SQL": "{grade_a}",
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
-            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL")
+            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})

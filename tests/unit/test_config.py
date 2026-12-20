@@ -356,6 +356,8 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                 if unavailable:  # 용어 사전 상한이 없으면 사전 경로만 503
                     concepts = await client.get("/admin/v1/ontology/concepts")
                     assert concepts.status_code == 503 and concepts.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    candidates = await client.get("/admin/v1/ontology/candidates")  # 후보 페이지 상한도 없으면 503
+                    assert candidates.status_code == 503 and candidates.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
         asyncio.run(run())
     """)
