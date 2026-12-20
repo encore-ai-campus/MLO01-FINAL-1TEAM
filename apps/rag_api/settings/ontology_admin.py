@@ -30,13 +30,14 @@ from rag_shared import audit
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
+from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.sql import Sql, render
 
 # {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
-       coalesce(c.dept_owner, 'COMMON') AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
+       coalesce(c.dept_owner, {common}) AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
              WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
        c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version
@@ -57,7 +58,7 @@ DICT_VERSION_SQL = """
 SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active
 GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
 """
-WHOLE_DEPTS = {"C": ["ALL_EMP"], "D": ["PUBLIC"]}  # 서버가 채우는 열람 값(명세 3.2 3번)
+WHOLE_DEPTS = {level: [dept] for dept, level in WHOLE.items()}  # 서버가 채우는 열람 값(명세 3.2 3번, 등급 짝 계약 값)
 ACL_FIELDS = ("security_level", "allowed_depts")
 TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
 EDITABLE = ("canonical_term", "synonyms", "description", "term_type", "dept_owner", "related_doc_ids", "knowledge_pack",
@@ -76,7 +77,7 @@ class Edit:
 
 
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, visible=_non_outside_grade_a_sql(ctx, "d"), filters=filters,
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=_non_outside_grade_a_sql(ctx, "d"), filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 

@@ -16,6 +16,7 @@ from rag_api.contracts.documents_admin import OptionalReason
 from rag_shared.errors import ApiError
 from rag_shared.limit_settings import request_limit
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.source_check import COMMON_DEPT
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)
@@ -96,7 +97,7 @@ class ConceptCreateRequest(BaseModel):
     description: str
     synonyms: list[str] = []
     term_type: TermType = _CREATE_DEFAULTS.term_type  # 빠지면 요청 때 설정 값(OpenAPI 표시는 기동 때 기본값)
-    dept_owner: str = "COMMON"
+    dept_owner: str = COMMON_DEPT
     related_doc_ids: list[str] = []
     knowledge_pack: Pack = "base"
     security_level: ConceptLevel = _CREATE_DEFAULTS.security_level
