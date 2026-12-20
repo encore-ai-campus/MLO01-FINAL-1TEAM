@@ -126,8 +126,9 @@ async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_
     return ctx
 
 
-async def require_feedback_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_doc_admin)]) -> AuthContext:
-    """Golden QA 후보 내보내기: ADMIN + 활성 팩(인용 계보를 활성 팩으로 봄)."""
+async def require_feedback_admin(request: Request,
+                                 ctx: Annotated[AuthContext, Depends(require_feature("golden_export"))]) -> AuthContext:
+    """Golden QA 후보 내보내기: 설정 `admin_features.golden_export.roles`(기본 ADMIN) + 활성 팩(인용 계보를 활성 팩으로 봄)."""
     _check_feedback_pack(request, ctx)
     return ctx
 

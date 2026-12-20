@@ -1,18 +1,20 @@
 """Golden QA 후보 내보내기(`api/feedback.md` 6절, 22차 2-1 · 2-2, 9경로 계획 B.2).
 
-최근 4분기의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 C · D 인 것만,
+최근 4분기의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
+(설정 `feedback_policy.golden_export_levels`, 기본 C · D, A 는 규칙 ① 로 늘 뺌)인 것만,
 표시한 순서로 낸다. 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음). 감사하지 않음(감사 28종에 없음).
 """
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import date
 from typing import BinaryIO
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import GoldenCase
 from rag_api.feedback import review
+from rag_api.feedback.detail import Caller
 from rag_api.shared.csv_export import write_csv
 from rag_shared.current_version import kst_date_range
 from rag_shared.errors import ApiError
+from rag_shared.policy import GRADE_A
 from rag_shared.sql import Sql, render
 
 EXPORT_SQL = """
@@ -21,12 +23,12 @@ FROM answer_feedback f
 WHERE {where} AND f.is_golden_candidate
 ORDER BY f.golden_candidate_at, f.created_at, f.feedback_id
 """
-SHARED_LEVELS = {"C", "D"}  # 공용 자동 내보내기 등급(전사 · 공개)
 CSV_HEADER = tuple(GoldenCase.model_fields)
 
 
-def exportable(cited: list) -> bool:
-    return bool(cited) and all(judgment.state == "visible" and set(judgment.levels) <= SHARED_LEVELS for *_, judgment in cited)
+def exportable(cited: list, levels: Collection[str]) -> bool:
+    return bool(cited) and all(judgment.state == "visible" and GRADE_A not in judgment.levels and set(judgment.levels) <= set(levels)
+                               for *_, judgment in cited)
 
 
 def golden_case(row, cited: list) -> GoldenCase:
@@ -48,10 +50,11 @@ def _window(where: Sql, start: date | None, end: date | None) -> Sql:
     return where
 
 
-async def golden_cases(pool, ctx: AuthContext, scope: str | None, period: tuple[date | None, date | None]) -> list[GoldenCase]:
-    """`scope` 는 요청에 고정한 설정의 검수 범위, `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
+async def golden_cases(pool, caller: Caller, period: tuple[date | None, date | None]) -> list[GoldenCase]:
+    """`caller` 의 검수 범위 · 내보내기 등급(요청에 고정한 설정), `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
+    ctx = caller.ctx
     at = review.now()
-    sql, args = render(EXPORT_SQL, where=_window(review.review_scope(ctx, at, scope), *period))
+    sql, args = render(EXPORT_SQL, where=_window(review.review_scope(ctx, at, caller.scope), *period))
     # shortcut: 4분기 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         rows = await conn.fetch(sql, *args)
@@ -59,7 +62,7 @@ async def golden_cases(pool, ctx: AuthContext, scope: str | None, period: tuple[
     cases = []
     for row in rows:
         cited = review.cited_of(row, judged)
-        if exportable(cited):
+        if exportable(cited, caller.policy.golden_export_levels):
             cases.append(golden_case(row, cited))
     return cases
 

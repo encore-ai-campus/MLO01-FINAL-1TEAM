@@ -4,6 +4,7 @@ import asyncio
 import csv
 import io
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -163,10 +164,13 @@ def test_denial_audit_once_per_document(monkeypatch):
 
 
 def test_export_selection_keys_and_csv():
-    assert export.exportable([cite(), cite("D-2", Judgment("visible", ("D", "C")))])
+    levels = POLICY.golden_export_levels
+    assert export.exportable([cite(), cite("D-2", Judgment("visible", ("D", "C")))], levels)
+    assert not export.exportable([cite(), cite("D-2", Judgment("visible", ("D", "C")))], ("C",))  # 설정 [C]: D 인용은 안 나감
+    assert not export.exportable([cite(judgment=Judgment("visible", ("A", "A")))], ("A", "C", "D"))  # A 는 규칙 ① 로 늘 뺌
     for cited in ([], [cite(), cite("D-2", Judgment("visible", ("B", "C")))], [cite(judgment=Judgment("visible", ("C", "B")))],
                   [cite(), cite("D-2", DENIED_B)], [cite(), cite("D-2", UNVERIFIED)], [cite(judgment=UNREADABLE)]):
-        assert not export.exportable(cited)
+        assert not export.exportable(cited, levels)
     row = {"feedback_id": FEEDBACK, "feedback_type": "like", "dept_code": "FIN", "knowledge_pack": "it_service",
            "query_text": "=SUM(A1)"}
     case = export.golden_case(row, [cite("D-1"), cite("D-2"), cite("D-1", version="v0.9")])
@@ -215,7 +219,7 @@ def test_routes_match_openapi(monkeypatch):
         return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments),
                                               warnings=["WARN:PII_IN_REASON"], trace_id=caller.trace_id)
 
-    async def golden_cases(pool, ctx, scope, period):
+    async def golden_cases(pool, caller, period):
         return [export.golden_case({"feedback_id": FEEDBACK, "feedback_type": "error_report", "dept_code": None,
                                     "knowledge_pack": "base", "query_text": "q"}, [cite()])]
 
@@ -248,3 +252,10 @@ def test_routes_match_openapi(monkeypatch):
     assert (refused.status_code, refused.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     ctx = ctx.model_copy(update={"role": "ADMIN", "active_pack": "ecommerce"})
     assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == 503
+    # 설정 admin_features.golden_export.roles: 비우면 ADMIN 도 403, 다른 역할을 더하면 그 역할도 받음
+    ctx = ctx.model_copy(update={"active_pack": "it_service"})
+    for roles, role, status in (([], "ADMIN", 403), (["ADMIN", "DEPT_MANAGER"], "DEPT_MANAGER", 200)):
+        app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=parse_setting(
+            "admin_features", {"golden_export": {"roles": roles}}), feedback_policy=POLICY)
+        ctx = ctx.model_copy(update={"role": role})
+        assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == status, roles
