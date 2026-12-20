@@ -27,8 +27,8 @@ CSV_HEADER = tuple(GoldenCase.model_fields)
 
 
 def exportable(cited: list, levels: Collection[str]) -> bool:
-    return bool(cited) and all(judgment.state == "visible" and GRADE_A not in judgment.levels and set(judgment.levels) <= set(levels)
-                               for *_, judgment in cited)
+    shared = set(levels) - {GRADE_A}  # A 는 규칙 ① 로 늘 뺌(설정 검증과 이중)
+    return bool(cited) and all(judgment.state == "visible" and set(judgment.levels) <= shared for *_, judgment in cited)
 
 
 def golden_case(row, cited: list) -> GoldenCase:
