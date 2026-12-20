@@ -10,14 +10,17 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from integration_common import INCREMENTS, MIGRATIONS, apply_increment
 from test_api_rate_limits import http, isolated_db, role_pool
-from test_api_settings import _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
+from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
 
 from rag_api import main as api_main
+from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_shared.db_contract_v24 import FEATURES
+from rag_shared.policy_settings import DEFAULTS, KEYS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 UI_URL = "/api/v1/ui/context"
@@ -144,3 +147,116 @@ def test_pipe_guard_check_accepts_the_old_and_new_audit_guard_only():
             assert await pool.fetchval(check) is False
 
     asyncio.run(run())
+
+
+POLICIES_URL = "/admin/v1/settings/policies"
+
+
+async def _policy_audits(owner) -> list[dict]:
+    rows = await owner.fetch("SELECT actor_user_id, detail_json::text AS d FROM auth_audit_log"
+                             " WHERE action = 'policy_update' ORDER BY created_at, log_id")
+    return [{"actor": r["actor_user_id"], **json.loads(r["d"])} for r in rows]
+
+
+def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+            app = api_main.create_app(auth_resolver=_resolver())
+            async with app.router.lifespan_context(app), http(app) as client:
+                for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
+                    monkeypatch.setenv(k, v)
+                pipe = pipe_main.create_app()
+                with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+                    async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(
+                            base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe)) as pipe_http:
+                        app.state.pipe_sync_client = PipeSyncClient(pipe_http, token=SYNC_TOKEN, timeout_s=1.0)
+                        await _check_policy_api(owner, app, pipe, client, caplog)
+
+    asyncio.run(run())
+
+
+async def _check_policy_api(owner, app, pipe, client, caplog):
+    admin = {"x-actor": "admin"}
+    # 조회: ADMIN 만, 등록부 다섯 키 순서, 행 없으면 판 0 · 기본값
+    for actor in ("dept_manager_fin", "employee_fin"):
+        for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
+                  await client.put(f"{POLICIES_URL}/ontology_policy", headers={"x-actor": actor},
+                                   json={"version": 0, "value": {}, "reason": "변경"})):
+            assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
+    assert [i["key"] for i in listed] == list(KEYS)
+    assert all(i["version"] == 0 and i["is_default"] for i in listed)
+    assert listed[0]["value"] == DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+
+    # 받지 않는 키 404, 넣을 수 없는 값 422(틀린 자리), 판이 다르면 409
+    for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
+        r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
+        assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
+    for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
+                       ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
+                       ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"NEW_HIRE": {"scope": "all"}}}}),
+                       ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
+        r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
+        assert r.json()["error"]["field"].startswith("value")
+    r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 1, "value": {}, "reason": "변경"})
+    assert (r.status_code, r.json()["error"]["detail"]["reason"]) == (409, "VERSION_MISMATCH")
+    r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin,
+                         json={"version": 0, "value": {}, "reason": "담당 900101-1234567"})
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "VALIDATION_FAILED")
+    assert await owner.fetchval("SELECT count(*) FROM system_setting WHERE setting_key <> ALL($1::text[])",
+                                ["active_packs", "pack_gate_mode", "public_ojt_questions"]) == 0
+    assert await _policy_audits(owner) == []
+
+    # 새 행(판 0 → 1), 감사 한 줄(전 = 기본값), APP 스냅샷은 바로, APP 만 읽는 키라 sync_details 없음
+    onto = {"create_defaults": {"term_type": "form", "security_level": "D"}}
+    r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin,
+                         json={"version": 0, "value": onto, "reason": "용어 기본값 변경 010-1234-5678"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == 1 and "sync_details" not in body
+    assert body["value"]["create_defaults"] == onto["create_defaults"]
+    assert app.state.settings_snapshot.ontology_policy.create_defaults.term_type == "form"
+    [first] = await _policy_audits(owner)
+    assert first["actor"] == ADMIN_ID and first["key"] == "ontology_policy"
+    assert (first["before_version"], first["after_version"]) == (0, 1)
+    assert first["before"] == DEFAULTS["ontology_policy"].model_dump(mode="json") and first["after"] == body["value"]
+    assert "010-1234-5678" not in first["reason"] and first["trace_id"].startswith("adm-")
+    r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 0, "value": {}, "reason": "다시"})
+    assert r.status_code == 409
+
+    # 같은 판 두 요청이 동시에 오면 하나만
+    a, b = await asyncio.gather(*(client.put(f"{POLICIES_URL}/ontology_policy", headers=admin,
+                                             json={"version": 1, "value": {}, "reason": f"동시 {n}"}) for n in (1, 2)))
+    assert sorted((a.status_code, b.status_code)) == [200, 409]
+    audits = await _policy_audits(owner)
+    assert len(audits) == 2 and (audits[1]["before_version"], audits[1]["after_version"]) == (1, 2)
+    assert audits[1]["before"] == first["after"]
+
+    # PIPE 도 읽는 키: 커밋 뒤 reload → sync_details, 두 앱 스냅샷이 바로 같은 값
+    wf = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    wf["upload"]["roles"]["EMPLOYEE"] = {"enabled": False}
+    r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers=admin,
+                         json={"version": 0, "value": wf, "reason": "직원 업로드 중지"})
+    assert r.status_code == 200, r.text
+    assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
+    assert pipe.state.settings_snapshot.document_workflow_policy.upload.roles["EMPLOYEE"].enabled is False
+    assert app.state.settings_snapshot.document_workflow_policy == pipe.state.settings_snapshot.document_workflow_policy
+    listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
+    assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
+    assert listed["admin_features"]["is_default"] is True
+
+    # 증분 전 DB: 감사가 거부되면 503 이고 값 · 판은 그대로, 운영 로그는 액션 이름만
+    await _restore_guard_without_increment(owner)
+    with caplog.at_level(logging.ERROR):
+        r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 2, "value": {}, "reason": "증분 전"})
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'ontology_policy'") == 2
+    assert len(await _policy_audits(owner)) == 3
+    [missing] = [rec for rec in caplog.records if getattr(rec, "event", None) == "db.privilege_missing"]
+    assert missing.action == "policy_update" and not hasattr(missing, "user_id") and str(ADMIN_ID) not in caplog.text

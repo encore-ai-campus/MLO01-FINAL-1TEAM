@@ -334,7 +334,7 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
         app, "/internal/v1/settings/sync", {"op": "probe"}, headers={"X-Internal-Sync-Token": SECRET_SYNC_TOKEN},
     )
     assert r_probe.status_code == 200 and r_probe.headers["Cache-Control"] == "no-store"
-    assert r_probe.json() == {"active_pack": "it_service", "version": 3}
+    assert r_probe.json() == {"active_pack": "it_service", "version": 3, "fingerprint": "fp"}
 
     # 4. 허용되지 않은 op / extra 필드 → 422
     r_bad_op = post(

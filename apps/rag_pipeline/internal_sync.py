@@ -59,4 +59,4 @@ async def sync_settings(
                 "PIPE 설정 스냅샷이 없음"
             )
     response.headers["Cache-Control"] = "no-store"
-    return {"active_pack": snap.active_pack, "version": snap.active_packs_version}
+    return {"active_pack": snap.active_pack, "version": snap.active_packs_version, "fingerprint": snap.fingerprint}

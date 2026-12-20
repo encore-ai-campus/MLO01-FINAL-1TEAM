@@ -26,6 +26,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
 }
+PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")  # PIPE 앱도 읽는 키(나머지는 APP 만)
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
     "admin_features": AdminFeatures(),

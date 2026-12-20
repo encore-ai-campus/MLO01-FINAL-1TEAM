@@ -11,7 +11,7 @@ from fastapi import Request
 
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, read_policies
+from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
@@ -33,7 +33,6 @@ WHERE setting_key IN ('active_packs', 'document_workflow_policy', 'input_pii_pol
 """
 
 PIPE_DEPARTMENTS_SQL = "SELECT dept_code, is_active FROM department"
-PIPE_POLICY_KEYS = ("document_workflow_policy", "input_pii_policy")
 
 
 @dataclass(frozen=True)
@@ -59,7 +58,7 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
             raise RuntimeError("system_setting('active_packs') 키가 없습니다")
         pack = parse_active_packs_setting(by_key["active_packs"][0])
         version = by_key["active_packs"][1]
-        policies = read_policies(by_key, PIPE_POLICY_KEYS, current)
+        policies = read_policies(by_key, PIPE_KEYS, current)
         dept_rows = await conn.fetch(PIPE_DEPARTMENTS_SQL)
     return PipeSettingsSnapshot(
         active_pack=pack,
