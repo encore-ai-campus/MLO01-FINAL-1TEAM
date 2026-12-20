@@ -9,6 +9,7 @@ import pytest
 from openapi_check import check
 from pydantic import ValidationError
 
+from rag_shared.cleanse import PII_BLOCK
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AclRollbackRequest,
@@ -189,17 +190,17 @@ def test_diff_markdown_new_doc_and_updates():
 
 
 def test_check_reason_blocks_fatal_pii_and_masks_contact_salary():
-    assert check_reason(None) == (None, [])
-    assert check_reason("정상 사유") == ("정상 사유", [])
+    assert check_reason(None, PII_BLOCK) == (None, [])
+    assert check_reason("정상 사유", PII_BLOCK) == ("정상 사유", [])
 
-    masked, warnings = check_reason("담당자 010-1234-5678 확인")
+    masked, warnings = check_reason("담당자 010-1234-5678 확인", PII_BLOCK)
     assert masked == "담당자 [연락처] 확인" and warnings == ["WARN:PII_IN_REASON"]
 
-    masked_sal, warn_sal = check_reason("홍길동 과장 연봉 8,000만원 조정 반영")
+    masked_sal, warn_sal = check_reason("홍길동 과장 연봉 8,000만원 조정 반영", PII_BLOCK)
     assert "[급여]" in masked_sal and warn_sal == ["WARN:PII_IN_REASON"]
 
     with pytest.raises(ApiError) as exc:
-        check_reason("주민번호 900101-1234567 포함")
+        check_reason("주민번호 900101-1234567 포함", PII_BLOCK)
     assert exc.value.http_status == 400 and exc.value.code == "VALIDATION_FAILED"
     assert exc.value.extra["issues"] == ["DATA:PII_IN_REASON:resident_registration_number"]
 
@@ -442,7 +443,7 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
     monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
     call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None,
-                                  policy=DEFAULT_WORKFLOW_POLICY)
+                                  policy=DEFAULT_WORKFLOW_POLICY, pii_block=PII_BLOCK)
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]

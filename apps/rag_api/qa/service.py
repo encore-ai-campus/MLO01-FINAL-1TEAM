@@ -7,7 +7,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 import dataclasses
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -88,7 +88,7 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
                  qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
+                 pool, ip: str | None, pii_block: Collection[str], purpose: Literal["qa", "evaluation"] = "qa",
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
@@ -158,7 +158,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, cfg, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, cfg, pii_block=pii_block, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     rewrite_history = (

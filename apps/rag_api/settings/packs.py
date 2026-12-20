@@ -1,6 +1,6 @@
 """업무 팩 조회 · 전환 · 평가 게이트(설정 API 명세 v0.5 3.1 · 3.2, 계획 v0.5 4절 E)."""
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
@@ -159,6 +159,7 @@ async def switch_active_pack(
     trace_id: str,
     *,
     ip: str | None,
+    pii_block: Collection[str],
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
     if request_limit("reason_max_chars", required=False) is None:
@@ -219,7 +220,7 @@ async def switch_active_pack(
                             {"reason": gate.failure_code},
                         )
                 forced = not gate.quality_ok
-                masked_reason, warnings = check_reason(body.reason)
+                masked_reason, warnings = check_reason(body.reason, pii_block)
 
                 payload = json.dumps(active_packs_setting_value(target), ensure_ascii=False)
                 target_ver = int(await conn.fetchval(_UPDATE_ACTIVE_PACKS_SQL, payload, ctx.user_id))

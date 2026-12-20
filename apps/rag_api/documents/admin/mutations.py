@@ -1,4 +1,5 @@
 """문서 관리 동기 상태 변경 6종(반려 · 버림 · 급히 내리기 · 연장 · 종료 · 담당자 확인, documents_admin.md §4~§5)."""
+from collections.abc import Collection
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -47,9 +48,10 @@ async def reject_version(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentResponse:
     """4.2 검수 대기 판 반려."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -151,9 +153,10 @@ async def abandon_document(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentResponse:
     """4.3 반려된 새 문서(`state == 'draft'`) 버림. 이미 버린 문서 포함 그 밖은 409 NOT_DRAFT."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -189,9 +192,10 @@ async def unpublish_document(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentResponse:
     """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL(검수 대기 판·표시 유지)."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -248,12 +252,13 @@ async def extend_document(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentResponse:
     """5.2 현행 판 효력 종료일 연장(또는 종료일 없음). 바뀐 값이 없으면 200 · 감사 0건."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
@@ -299,9 +304,10 @@ async def expire_document(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentResponse:
     """5.3 현행 판 수동 종료(`effective_to = today`). 이미 오늘이면 200 · 감사 0건."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():

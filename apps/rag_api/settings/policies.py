@@ -4,6 +4,7 @@
 `policy_update` 한 줄(이벤트 로그 하나). 커밋 뒤 APP 스냅샷을 바꾸고, PIPE 가 읽는 키는 팩 전환과 같은 `sync_pipe(reload)`.
 """
 import json
+from collections.abc import Collection
 
 from pydantic import ValidationError
 
@@ -80,12 +81,12 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
 
 
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
-                        ip: str | None) -> PolicyUpdateResponse:
+                        ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
     if request_limit("reason_max_chars", required=False) is None:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "사유 입력 한도 설정을 확인하지 못했습니다.") from CheckFailed(
             "api_limits.request.reason_max_chars 설정이 없음")
     after = _validated(key, body.value)
-    masked_reason, _ = check_reason(body.reason)
+    masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
             before_version, after_version, before = await _write(conn, key, body, after, ctx)

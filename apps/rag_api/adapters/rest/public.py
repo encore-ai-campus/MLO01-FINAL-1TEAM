@@ -9,6 +9,7 @@ from rag_api.adapters.rest.deps import (
     Ctx,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
+    pii_block,
     require_archive_user,
     require_feedback_user,
     workflow_policy,
@@ -105,7 +106,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    return await feedback.submit(request.app.state.pool, body, ctx, tid)
+    return await feedback.submit(request.app.state.pool, body, ctx, tid, pii_block=pii_block(request))
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",

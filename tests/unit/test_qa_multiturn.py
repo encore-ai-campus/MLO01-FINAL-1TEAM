@@ -20,6 +20,7 @@ from rag_api.qa.prompt import LLMAnswer, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMP
 from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, sanitize_history, should_rewrite
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
+from rag_shared.cleanse import PII_BLOCK
 from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_external_llm import config as ext_config, response as ext_response, with_transport
@@ -51,7 +52,7 @@ def _ask(engine, llm=None, ctx=FIN, *, pool=None, **req):
             return await service.answer(
                 engine, llm, RULES, DEPTS, QA_DEPTS,
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1",
+                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=PII_BLOCK,
             )
         finally:
             from rag_api.documents.service import drain
@@ -272,10 +273,10 @@ def test_09_external_rewrite_strips_assistant_turns():
     ext_c = ext_config("openai")
     loc_c = _local_cfg()
     # sanitize_history 단위 검증
-    ext_turns = sanitize_history(hist, ext_c, for_external_rewrite=True)
+    ext_turns = sanitize_history(hist, ext_c, pii_block=PII_BLOCK, for_external_rewrite=True)
     assert [t.role for t in ext_turns] == ["user"]
     assert all("SECRET_GRADE_A_BOARD_MEMO" not in t.content for t in ext_turns)
-    loc_turns = sanitize_history(hist, loc_c, for_external_rewrite=False)
+    loc_turns = sanitize_history(hist, loc_c, pii_block=PII_BLOCK, for_external_rewrite=False)
     assert [t.role for t in loc_turns] == ["user", "assistant"]
 
     # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
@@ -323,7 +324,7 @@ def test_10_pii_block_turn_dropped_without_raw_log(caplog):
         _turn("user", "문의 연락처 010-1234-5678 법인카드 정산 기한은?"),
     ]
     with caplog.at_level(logging.WARNING):
-        cleaned = sanitize_history(hist, _local_cfg(), trace_id="qa-pii-1")
+        cleaned = sanitize_history(hist, _local_cfg(), pii_block=PII_BLOCK, trace_id="qa-pii-1")
     assert len(cleaned) == 1
     assert "[연락처]" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
     assert "법인카드 정산 기한은?" in cleaned[0].content

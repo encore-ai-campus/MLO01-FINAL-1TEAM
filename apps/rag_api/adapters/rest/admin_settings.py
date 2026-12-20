@@ -11,6 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
+    pii_block,
     require_review_manager,
     require_trusted_active,
 )
@@ -127,6 +128,7 @@ async def put_active_pack(
     s = request.app.state
     result = await packs.switch_active_pack(
         request.app, s.pool, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
+        pii_block=pii_block(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

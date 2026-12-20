@@ -24,3 +24,16 @@ class InputPiiPolicy(PolicyModel):
         if block & mask or block | mask != set(LABELS):
             raise ValueError("block_types and mask_types must split all known pii types")
         return self
+
+
+# 안내 글의 종류 이름과 순서. `…번호` 끼리는 "번호" 를 한 번만 붙여 지금 글(주민·외국인등록·여권·운전면허·카드·계좌번호)과 같게 씀
+_NUMBERED = {"resident_registration_number": "주민·외국인등록", "passport_number": "여권", "driver_license_number": "운전면허",
+             "card_number": "카드", "account_number": "계좌"}
+_PLAIN = {"phone_number": "연락처", "salary": "급여"}
+
+
+def pii_phrase(types) -> str:
+    """종류 목록 → 안내 글의 종류 부분. 기본 막을 종류면 `주민·외국인등록·여권·운전면허·카드·계좌번호`(Swagger · 오류 문구 공용)."""
+    numbered = [name for kind, name in _NUMBERED.items() if kind in types]
+    plain = [name for kind, name in _PLAIN.items() if kind in types]
+    return "·".join([*(["·".join(numbered) + "번호"] if numbered else []), *plain])

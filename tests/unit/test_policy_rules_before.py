@@ -12,7 +12,11 @@ from pydantic import ValidationError
 
 from rag_api.auth.context import AuthContext
 from rag_api.documents.admin.common import _non_outside_grade_a_sql
+from rag_api.shared.reasons import check_reason
+from rag_shared.cleanse import protect_pii, reason_pii
+from rag_shared.errors import ApiError
 from rag_shared.policy import approval_scope_fits, denial_reason
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared import source_check
 
@@ -39,6 +43,18 @@ def test_non_outside_grade_a_sql_renders_the_same_text_and_args():
                           active_pack="base", snapshot_at=datetime(2026, 12, 21, tzinfo=UTC))
         sql = _non_outside_grade_a_sql(ctx, "d")
         assert (sql.text, [list(a) for a in sql.args]) == (text, args)
+
+
+def test_pii_checks_with_default_block_types_are_unchanged():
+    block = DEFAULTS["input_pii_policy"].block_types
+    assert [[t, list(reason_pii(t, block))] for t, _ in BEFORE["reason_pii"]] == BEFORE["reason_pii"]
+    assert [[t, list(protect_pii(t, block))] for t, _ in BEFORE["protect_pii"]] == BEFORE["protect_pii"]
+    for text, expected in BEFORE["check_reason"]:
+        try:
+            got = {"ok": list(check_reason(text, block))}
+        except ApiError as e:
+            got = {"error": [e.http_status, e.code, e.message, e.extra]}
+        assert got == expected, text
 
 
 def test_admin_features_validation_is_unchanged():

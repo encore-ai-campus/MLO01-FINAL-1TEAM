@@ -1,5 +1,5 @@
 """문서 관리 열람 값 · 소관 · 존재 공개 3종(documents_admin.md §7)."""
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -77,6 +77,7 @@ async def update_acl(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
     """7.1 열람 값 · 소관 부서 변경(ADMIN 전용). 등급이 B가 아니게 되면 is_discoverable=false."""
     if body.security_level is None and body.allowed_depts is None and body.dept_owner is None:
@@ -91,7 +92,7 @@ async def update_acl(
         if bad_field is not None:
             raise ApiError(422, "VALIDATION_FAILED", f"{bad_field}: 보안 등급과 열람 부서 짝이 맞지 않습니다.", {"field": bad_field})
 
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -133,9 +134,10 @@ async def rollback_acl(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
     """7.2 열람 값 · 소관 부서 되돌리기(ADMIN 전용). 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():

@@ -1,6 +1,6 @@
 """문서 관리 파이프라인 복원 작업 4종(4.1 승인 · 6.1 되돌리기 · 6.2 되살리기 · 6.3 복원 결과)."""
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -114,9 +114,10 @@ async def approve_version(
     *,
     ip: str | None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """4.1 검수 대기 판 승인(202). DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(
@@ -167,9 +168,10 @@ async def rollback_version(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """6.1 직전 보관 판(N-1)으로 되돌리기(ADMIN 전용, 202). 소속 밖 A급은 404 + acl_denied(via=rollback)."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -206,12 +208,13 @@ async def reactivate_version(
     ip: str | None,
     today: date | None = None,
     policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """6.2 보관 판 되살리기(ADMIN 전용, 202). 소속 밖 A급은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
