@@ -11,10 +11,10 @@ from rag_api.adapters.rest.admin_ontology import _edit, _no_store
 from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE_HEADERS, _REASON_400, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
-from rag_api.contracts.ontology import LIMITS_READY, ConceptListResponse
+from rag_api.contracts.ontology import LIMITS_READY
 from rag_api.contracts.ontology_candidates import CANDIDATE_LIMIT_DEFAULT, CandidateResponse
 from rag_api.ontology_requests import service
-from rag_api.ontology_requests.contracts import ChangeRequest, MineQuery, MineResponse
+from rag_api.ontology_requests.contracts import ChangeRequest, MineQuery, MineResponse, RequestableConceptList
 from rag_shared.errors import ApiError, error_responses
 from rag_shared.policy_settings import request_policy
 
@@ -60,5 +60,5 @@ async def my_change_requests(request: Request, query: Annotated[MineQuery, Query
 
 @router.get(REQUESTS + "/concepts", summary="변경 요청할 수 있는 개념",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses(_READ)})
-async def requestable_concepts(request: Request, ctx: Requester) -> ConceptListResponse:
+async def requestable_concepts(request: Request, ctx: Requester) -> RequestableConceptList:
     return await service.concepts(request.app.state.pool, ctx, trace_id(request))
