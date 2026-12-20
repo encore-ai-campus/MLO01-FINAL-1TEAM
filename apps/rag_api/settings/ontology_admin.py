@@ -27,6 +27,7 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
+from rag_shared.cleanse import PII_BLOCK
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
@@ -103,7 +104,7 @@ async def list_concepts(pool, query: ConceptListQuery, ctx: AuthContext, trace_i
 def _pii(field: str, text: str | None) -> tuple[str | None, list[str]]:
     """관리자 사유와 같은 개인정보 두 단계(치명 400, 연락처 등은 가림 + 경고). 감사 `before` · `after` 에 남기 때문."""
     try:
-        return check_reason(text)
+        return check_reason(text, PII_BLOCK)
     except ApiError as e:
         e.extra["field"] = field
         raise

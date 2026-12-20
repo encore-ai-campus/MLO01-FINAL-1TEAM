@@ -2,7 +2,7 @@
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -56,6 +56,7 @@ def sanitize_history(
     history: Sequence[ConversationTurn],
     cfg: Config,
     *,
+    pii_block: Collection[str],
     for_external_rewrite: bool = False,
     trace_id: str | None = None,
 ) -> tuple[ConversationTurn, ...]:
@@ -63,7 +64,7 @@ def sanitize_history(
 
     - `for_external_rewrite=True`: 외부(비-루프백) LLM Rewrite 전용 — `role == "user"` 턴만 유지해
       Stateless `assistant` 이력을 통한 A급 원문 외부 역주입을 원천 차단합니다.
-    - 모든 턴에 NFC 정규화 + `protect_pii()`를 적용합니다. 치명 PII(`PII_BLOCK`)가 탐지된 턴은
+    - 모든 턴에 NFC 정규화 + `protect_pii()`를 적용합니다. 막을 PII(`pii_block`, 설정 `input_pii_policy.block_types`)가 탐지된 턴은
       통째로 제외(drop)하고 원문 없이 `qa.history_pii_dropped` 경고를 남깁니다.
     - 일반 마스킹 대상은 마스킹 결과를 사용하고, 모든 턴 텍스트는 `prompt._inert()`를 통과시킵니다.
     """
@@ -75,7 +76,7 @@ def sanitize_history(
         elif turn.role == "assistant" and not cfg.qa_history_include_assistant:
             continue
         normalized = unicodedata.normalize("NFC", turn.content)
-        masked_text, blocked_kinds, _ = protect_pii(normalized)
+        masked_text, blocked_kinds, _ = protect_pii(normalized, pii_block)
         if blocked_kinds:
             log.warning(
                 "대화 이력 턴에서 치명 PII가 탐지되어 제외됨: kinds=%s",

@@ -42,7 +42,7 @@ async def sync_settings(
     request: Request,
     response: Response,
     body: SyncRequest = Body(default_factory=SyncRequest),
-) -> dict[str, str | int]:
+) -> dict[str, str | int | dict[str, int]]:
     if body.op == "reload":
         pool = getattr(request.app.state, "pool", None)
         if pool is None:
@@ -50,7 +50,7 @@ async def sync_settings(
                 "PIPE DB 풀이 없음"
             )
         async with pool.acquire() as conn:
-            snap = await load_pipe_snapshot(conn, current=None)
+            snap = await load_pipe_snapshot(conn, current=getattr(request.app.state, "settings_snapshot", None))
         request.app.state.settings_snapshot = snap
     else:
         snap = getattr(request.app.state, "settings_snapshot", None)
@@ -59,4 +59,5 @@ async def sync_settings(
                 "PIPE 설정 스냅샷이 없음"
             )
     response.headers["Cache-Control"] = "no-store"
-    return {"active_pack": snap.active_pack, "version": snap.active_packs_version}
+    return {"active_pack": snap.active_pack, "version": snap.active_packs_version,
+            "policy_versions": dict(snap.policy_versions)}

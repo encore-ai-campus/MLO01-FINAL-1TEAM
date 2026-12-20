@@ -11,7 +11,7 @@ import asyncpg
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
-from rag_shared.cleanse import DEFAULT_PII_TYPES, PII_BLOCK
+from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 
@@ -34,7 +34,8 @@ class ReservationChanged(RuntimeError):
 
 
 def normalize_warning_codes(warnings: list[str]) -> list[str]:
-    """Keep machine-generated warning codes without retaining uploaded field names."""
+    """Keep machine-generated warning codes without retaining uploaded field names.
+    개인정보 종류는 고정 목록(cleanse.LABELS 7종, 계약 값)으로만 거름 — 거부 · 가림 설정을 보지 않음(워커에 스냅샷이 없음)."""
     result = []
     for warning in warnings:
         if warning.startswith("WARN:UNKNOWN_KEY:"):
@@ -43,11 +44,10 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
         else:
             prefix, *parts = warning.split(":")
             if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
-                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in DEFAULT_PII_TYPES
-                    and parts[2] not in PII_BLOCK):
+                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in LABELS):
                 result.append(warning)
             elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
-                    and parts[1] in DEFAULT_PII_TYPES and parts[1] not in PII_BLOCK):
+                    and parts[1] in LABELS):
                 result.append(warning)
     return result
 

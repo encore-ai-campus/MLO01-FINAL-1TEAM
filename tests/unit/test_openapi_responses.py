@@ -47,6 +47,11 @@ CODES = {
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/packs/active"): {
         200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/settings/policies"): {200: [], 401: ["UNAUTHENTICATED"],
+                                            403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                            500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/settings/policies/{key}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "VERSION_MISMATCH"], 413: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
@@ -221,6 +226,8 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
     from types import SimpleNamespace
+
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -240,7 +247,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"})
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
+                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text

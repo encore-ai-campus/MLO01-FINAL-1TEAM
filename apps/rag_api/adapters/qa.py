@@ -1,6 +1,7 @@
 """REST와 MCP에서 같은 승인 사용자 QA 실행 경로를 사용합니다."""
 from fastapi import Request
 
+from rag_api.adapters.rest.deps import pii_block
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import service
@@ -16,6 +17,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
     await enforce(request, ctx, "qa", trace_id)
     try:
         return await service.answer(state.engine, state.llm, state.rules, request_departments(request),
-                                    request_qa_departments(request), body, ctx, trace_id, pool=state.pool, ip=client_ip(request))
+                                    request_qa_departments(request), body, ctx, trace_id, pool=state.pool, ip=client_ip(request),
+                                    pii_block=pii_block(request))
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc

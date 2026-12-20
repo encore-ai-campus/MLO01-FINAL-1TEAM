@@ -11,26 +11,26 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.snapshot import AppSettingsSnapshot, apply_app_snapshot, load_app_snapshot
+from rag_shared import audit
 from rag_shared.errors import CheckFailed
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import user_profile
 
 log = logging.getLogger(__name__)
 
-_DEPT_UPDATE_SQL = """
-UPDATE department
-SET ojt_questions_json = $2::jsonb
-WHERE dept_code = $1 AND is_active
-RETURNING dept_code
-"""
-
-_PUBLIC_UPSERT_SQL = """
+_DEPT_LOCK_SQL = "SELECT ojt_questions_json::text AS val FROM department WHERE dept_code = $1 AND is_active FOR UPDATE"
+_DEPT_UPDATE_SQL = "UPDATE department SET ojt_questions_json = $2::jsonb WHERE dept_code = $1"
+_PUBLIC_LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = 'public_ojt_questions' FOR UPDATE"
+_PUBLIC_INSERT_SQL = """
 INSERT INTO system_setting (setting_key, setting_value, version, updated_by)
 VALUES ('public_ojt_questions', $1::jsonb, 1, $2)
-ON CONFLICT (setting_key) DO UPDATE
-SET setting_value = EXCLUDED.setting_value,
-    version = system_setting.version + 1,
-    updated_by = EXCLUDED.updated_by
+ON CONFLICT (setting_key) DO NOTHING
+RETURNING version
+"""
+_PUBLIC_UPDATE_SQL = """
+UPDATE system_setting
+SET setting_value = $1::jsonb, version = version + 1, updated_by = $2
+WHERE setting_key = 'public_ojt_questions'
 RETURNING version
 """
 
@@ -95,7 +95,7 @@ async def _refresh_local_snapshot(app, conn) -> None:
     if app is None:
         return
     try:
-        snap = await load_app_snapshot(conn, current=None)
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
         apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     except Exception as e:
         log.warning(
@@ -103,6 +103,27 @@ async def _refresh_local_snapshot(app, conn) -> None:
             type(e).__name__,
             extra={"event": "settings.refresh_failed", "code": type(e).__name__},
         )
+
+
+async def _write_dept(conn, dept_code: str, payload: str) -> list:
+    """활성 부서 행을 잠그고 씀. 전 값을 돌려줌(없는 · 폐지 부서는 404)."""
+    before = await conn.fetchval(_DEPT_LOCK_SQL, dept_code)
+    if before is None:
+        raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
+    await conn.execute(_DEPT_UPDATE_SQL, dept_code, payload)
+    return json.loads(before)
+
+
+async def _write_public(conn, payload: str, ctx: AuthContext) -> tuple[int, int, list]:
+    """행을 잠그고 씀. (전 판, 후 판, 전 값). 행이 없으면 판 0 · 빈 목록(스냅샷 기본값과 같음)."""
+    row = await conn.fetchrow(_PUBLIC_LOCK_SQL)
+    if row is None:
+        inserted = await conn.fetchval(_PUBLIC_INSERT_SQL, payload, ctx.user_id)
+        if inserted is not None:
+            return 0, int(inserted), []
+        row = await conn.fetchrow(_PUBLIC_LOCK_SQL)  # 같은 때 다른 요청이 먼저 넣음: 그 행을 잠그고 고침
+    after_version = await conn.fetchval(_PUBLIC_UPDATE_SQL, payload, ctx.user_id)
+    return int(row["version"]), int(after_version), json.loads(row["val"])
 
 
 def resolve_actor(ctx: AuthContext) -> tuple[Literal["department", "public"], str | None]:
@@ -159,8 +180,9 @@ async def update_department_questions(
     trace_id: str,
     *,
     app=None,
+    ip: str | None = None,
 ) -> OjtQuestionsResponse:
-    """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 감사 없이 운영 로그만 남깁니다."""
+    """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 같은 트랜잭션에 이벤트 로그 `ojt_update` 한 줄(정책 설정화 계획 1.5)."""
     max_items = _require_limit("ojt_dept_questions_max")
     max_chars = _require_limit("ojt_question_max_chars")
     if ctx.role != "ADMIN" and dept_code != ctx.dept_code:
@@ -168,17 +190,12 @@ async def update_department_questions(
     cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=max_items, max_chars=max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
     async with pool.acquire() as conn:
-        row = await conn.fetchrow(_DEPT_UPDATE_SQL, dept_code, payload)
-        if row is None:
-            raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
+        async with conn.transaction():
+            before = await _write_dept(conn, dept_code, payload)
+            await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
+                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": trace_id,
+            }, ip)
         await _refresh_local_snapshot(app, conn)
-    log.info(
-        "부서 OJT 추천 질문 수정 dept_code=%s actor=%s count=%d",
-        dept_code,
-        ctx.user_id,
-        len(cleaned),
-        extra={"event": "ojt.department_updated", "trace_id": trace_id},
-    )
     return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)
 
 
@@ -189,20 +206,20 @@ async def update_public_questions(
     trace_id: str,
     *,
     app=None,
+    ip: str | None = None,
 ) -> OjtQuestionsResponse:
-    """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 감사 없이 운영 로그만."""
+    """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 같은 트랜잭션에 `ojt_update` 한 줄."""
     min_items = _require_limit("ojt_public_questions_min")
     max_items = _require_limit("ojt_public_questions_max")
     max_chars = _require_limit("ojt_question_max_chars")
     cleaned = validate_ojt_questions(body.questions, min_items=min_items, max_items=max_items, max_chars=max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
     async with pool.acquire() as conn:
-        await conn.fetchval(_PUBLIC_UPSERT_SQL, payload, ctx.user_id)
+        async with conn.transaction():
+            before_version, after_version, before = await _write_public(conn, payload, ctx)
+            await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
+                "scope": "public", "before_version": before_version, "after_version": after_version,
+                "before": before, "after": cleaned, "trace_id": trace_id,
+            }, ip)
         await _refresh_local_snapshot(app, conn)
-    log.info(
-        "공개 OJT 추천 질문 수정 actor=%s count=%d",
-        ctx.user_id,
-        len(cleaned),
-        extra={"event": "ojt.public_updated", "trace_id": trace_id},
-    )
     return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=trace_id)

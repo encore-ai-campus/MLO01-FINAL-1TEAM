@@ -1,5 +1,5 @@
 """문서 관리 열람 값 · 소관 · 존재 공개 3종(documents_admin.md §7)."""
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -24,6 +24,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 
@@ -33,7 +34,7 @@ async def _commit_acl_change(
     *, action: str, ctx: AuthContext, cfg: Config, day: date,
     warnings: list[str], masked_reason: str | None, trace_id: str, ip: str | None,
     extra_detail: Mapping[str, Any] | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentAclResponse:
     doc_id = doc["doc_id"]
     before: dict[str, Any] = {}
@@ -76,7 +77,8 @@ async def update_acl(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
     """7.1 열람 값 · 소관 부서 변경(ADMIN 전용). 등급이 B가 아니게 되면 is_discoverable=false."""
     if body.security_level is None and body.allowed_depts is None and body.dept_owner is None:
@@ -91,22 +93,22 @@ async def update_acl(
         if bad_field is not None:
             raise ApiError(422, "VALIDATION_FAILED", f"{bad_field}: 보안 등급과 열람 부서 짝이 맞지 않습니다.", {"field": bad_field})
 
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
 
         codes_to_check: list[str] = []
         if body.dept_owner is not None:
             codes_to_check.append(body.dept_owner)
-        if deduped_allowed is not None and body.security_level in ("A", "B"):
+        if deduped_allowed is not None and body.security_level in DEPT_LEVELS:
             codes_to_check.extend(deduped_allowed)
         if codes_to_check:
             active = await dept_store.active_codes(conn, list(dict.fromkeys(codes_to_check)))
             if body.dept_owner is not None and body.dept_owner not in active:
                 raise ApiError(422, "VALIDATION_FAILED", "dept_owner: 활성 부서 코드가 아닙니다.", {"field": "dept_owner"})
-            if deduped_allowed is not None and body.security_level in ("A", "B") and any(d not in active for d in deduped_allowed):
+            if deduped_allowed is not None and body.security_level in DEPT_LEVELS and any(d not in active for d in deduped_allowed):
                 raise ApiError(422, "VALIDATION_FAILED", "allowed_depts: 활성 부서 코드만 넣을 수 있습니다.", {"field": "allowed_depts"})
 
         new_level = body.security_level if body.security_level is not None else doc["security_level"]
@@ -132,14 +134,15 @@ async def rollback_acl(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
     """7.2 열람 값 · 소관 부서 되돌리기(ADMIN 전용). 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         entry = await audit.get_audit_log(conn, body.log_id)
         if entry is None:
             raise ApiError(404, "NOT_FOUND", "감사 기록을 찾을 수 없습니다.")
@@ -176,7 +179,7 @@ async def rollback_acl(
         ):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 열람 값이 현재 문서 등급 규칙과 맞지 않습니다.")
 
-        needed_depts = [target_owner, *(target_depts if target_level in ("A", "B") else ())]
+        needed_depts = [target_owner, *(target_depts if target_level in DEPT_LEVELS else ())]
         active = await dept_store.active_codes(conn, list(dict.fromkeys(needed_depts)))
         if any(code not in active for code in needed_depts):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
@@ -200,7 +203,7 @@ async def set_discoverable(
     *,
     ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """7.3 존재 공개 표시. B급 검사를 먼저(409 NOT_GRADE_B), 같은 값이면 200 · 감사 0건."""
     day = today or today_kst()

@@ -11,6 +11,8 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
+    feedback_review_scope,
+    pii_block,
     require_review_manager,
     require_trusted_active,
 )
@@ -36,7 +38,8 @@ router = APIRouter()
             })
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
-    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
+    scope = feedback_review_scope(request, ctx.role)  # 의존성과 같은 요청 고정 스냅샷
+    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request), scope)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -60,7 +63,7 @@ async def put_department_ojt_questions(
     ctx: DocManager,
 ) -> OjtQuestionsResponse:
     result = await ojt.update_department_questions(
-        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app,
+        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -82,7 +85,7 @@ async def put_public_ojt_questions(
     ctx: DocAdmin,
 ) -> OjtQuestionsResponse:
     result = await ojt.update_public_questions(
-        request.app.state.pool, body, ctx, trace_id(request), app=request.app,
+        request.app.state.pool, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -127,6 +130,7 @@ async def put_active_pack(
     s = request.app.state
     result = await packs.switch_active_pack(
         request.app, s.pool, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
+        pii_block=pii_block(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

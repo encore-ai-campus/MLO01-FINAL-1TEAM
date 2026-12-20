@@ -53,7 +53,7 @@ class RequestLimits(SettingsModel):
     max_body_bytes: Positive
     search_query_max_chars: Positive
     search_dept_filter_max_items: Positive
-    dept_code_max_chars: Positive
+    dept_code_max_chars: Annotated[StrictInt, Field(gt=0, le=32)]  # 부서 코드 DB 열 폭 32(정책 설정화 계획 1.1 D6)
     search_doc_types_max_items: Positive
     search_limit_default: Positive
     search_limit_max: Positive
@@ -79,11 +79,11 @@ class RequestLimits(SettingsModel):
     ojt_public_questions_max: NonNegative | None = None
     ojt_question_max_chars: Positive | None = None
     reason_max_chars: Positive | None = None
-    # Approved ceilings: 500 rows per page, 366 days, 100,000 CSV rows; 128 is ontology_concept.canonical_term width.
+    # Audit ceilings are the operator's call (no code cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
     audit_limit_default: Positive | None = None
-    audit_limit_max: Annotated[StrictInt, Field(gt=0, le=500)] | None = None
-    audit_range_max_days: Annotated[StrictInt, Field(gt=0, le=366)] | None = None
-    audit_export_max_rows: Annotated[StrictInt, Field(gt=0, le=100000)] | None = None
+    audit_limit_max: Positive | None = None
+    audit_range_max_days: Positive | None = None
+    audit_export_max_rows: Positive | None = None
     concept_term_max_chars: Annotated[StrictInt, Field(gt=0, le=128)] | None = None
     concept_synonyms_max_items: Positive | None = None
     concept_description_max_chars: Positive | None = None

@@ -1,20 +1,15 @@
-"""공용 문서 작성 · 검수 워크플로우 정책 로더 및 평가 함수(APP · PIPE · UI 단일 기준)."""
-import os
+"""공용 문서 작성 · 검수 워크플로우 정책 모델 및 평가 함수(APP · PIPE · UI 단일 기준).
+
+값은 DB `system_setting('document_workflow_policy')`(판은 그 행의 `version` 열 하나), 행이 없으면 `DEFAULT_WORKFLOW_POLICY`.
+"""
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import UUID
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
-from rag_shared.yaml_loader import UniqueKeyLoader
-
-DEFAULT_POLICY_PATH = Path(__file__).with_name("document_workflow_policy.yaml")
-POLICY_PATH_ENV = "RAG_DOCUMENT_WORKFLOW_POLICY_FILE"
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 UPLOAD_MODES = ("new", "new_version")
@@ -26,7 +21,6 @@ SecurityLevel = Literal["A", "B", "C", "D"]
 UploadMode = Literal["new", "new_version"]
 ReviewScope = Literal["all", "own_dept"]
 ReviewAction = Literal["view", "approve", "reject"]
-Positive = Annotated[StrictInt, Field(gt=0)]
 
 
 def _check_unique(values: tuple[str, ...], field: str) -> None:
@@ -144,7 +138,6 @@ class ReviewPolicy(PolicyModel):
 
 
 class DocumentWorkflowPolicy(PolicyModel):
-    version: Positive
     upload: UploadPolicy
     review: ReviewPolicy
 
@@ -180,18 +173,44 @@ class ReviewDecision:
     audit_reason: str | None = None
 
 
-def policy_path() -> Path:
-    raw = os.environ.get(POLICY_PATH_ENV, "").strip()
-    return Path(raw) if raw else DEFAULT_POLICY_PATH
+_ALL_DOC_TYPES = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"]
+_STAFF_UPLOAD = {"enabled": True, "allowed_doc_types": ["ojt_guide", "standard_template", "benchmark_reference"],
+                 "allowed_security_levels": ["B", "C"], "allowed_modes": ["new", "new_version"]}
+_FULL_REVIEW = {"doc_types": _ALL_DOC_TYPES, "can_approve": True, "can_reject": True}
+# 회사가 안 바꿨을 때의 값(옛 document_workflow_policy.yaml 과 같은 내용, test_workflow_policy 가 대조)
+DEFAULT_WORKFLOW_POLICY = DocumentWorkflowPolicy.model_validate({
+    "upload": {
+        "non_admin_own_dept_only": True,
+        "allow_doc_type_change_roles": ["ADMIN"],
+        "block_overwrite_pending_review": True,
+        "roles": {
+            "ADMIN": {"enabled": True, "allowed_doc_types": _ALL_DOC_TYPES, "allowed_security_levels": ["A", "B", "C", "D"],
+                      "allowed_modes": ["new", "new_version"], "auto_publish_doc_types": _ALL_DOC_TYPES,
+                      "auto_publish_security_levels": ["A", "B", "C", "D"], "auto_publish_modes": ["new", "new_version"]},
+            "DEPT_MANAGER": {"enabled": True, "allowed_doc_types": _ALL_DOC_TYPES,
+                             "allowed_security_levels": ["A", "B", "C", "D"], "allowed_modes": ["new", "new_version"]},
+            "EMPLOYEE": _STAFF_UPLOAD,
+            "NEW_HIRE": _STAFF_UPLOAD,
+        },
+    },
+    "review": {
+        "block_self_approval_roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"],
+        "block_self_reject_roles": [],
+        "roles": {"ADMIN": {"scope": "all", **_FULL_REVIEW}, "DEPT_MANAGER": {"scope": "own_dept", **_FULL_REVIEW}},
+        "designated_reviewers": [],
+    },
+})
 
 
-def read_workflow_policy(path: Path) -> DocumentWorkflowPolicy:
-    return DocumentWorkflowPolicy.model_validate(yaml.load(path.read_bytes(), Loader=UniqueKeyLoader))
-
-
-@lru_cache(maxsize=1)
-def startup_workflow_policy() -> DocumentWorkflowPolicy:
-    return read_workflow_policy(policy_path())
+def request_workflow_policy(request) -> DocumentWorkflowPolicy:
+    """요청에 고정한 설정 스냅샷의 값(APP · PIPE 공용, 계획 0.2: 한 요청 안에서는 한 판).
+    `app.state.workflow_policy` 는 시험 통로(`create_app(workflow_policy=)`)라 있으면 스냅샷의 값을 덮음."""
+    override = getattr(request.app.state, "workflow_policy", None)
+    if override is not None:
+        return override
+    snap = pin_settings_snapshot(request)
+    # 스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음) — 부서 맵의 app.state 대체와 같은 꼴
+    return snap.document_workflow_policy if snap is not None else DEFAULT_WORKFLOW_POLICY
 
 
 def can_start_upload(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> bool:
