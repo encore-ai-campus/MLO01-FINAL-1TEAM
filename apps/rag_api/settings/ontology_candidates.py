@@ -1,7 +1,8 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 소속 밖 A급이면 없는 후보처럼(목록에 없음, 404).
-  판정은 용어 사전 · 문서 관리와 같은 `_non_outside_grade_a_sql`.
+  판정은 용어 사전 · 문서 관리와 같은 `_non_outside_grade_a_sql`. 내용의 관련 문서 ID 도 같은 판정으로 빼고 보여 줌.
+- 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
   `origin` 으로 갈라지지 않음(출처 종류 `SOURCE_TYPES` 만 씀) — 부서 관리자 요청 모듈을 빼도 이 승인은 그대로.
@@ -13,7 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
-from rag_api.contracts.ontology import Concept, ConceptCreateRequest, ConceptUpdateRequest, cleaned
+from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
 from rag_api.contracts.ontology_candidates import (
     CONCEPT_TASK,
     SOURCE_TYPES,
@@ -26,6 +27,7 @@ from rag_api.contracts.ontology_candidates import (
     CandidatePayload,
     CandidateRejectRequest,
     CandidateResponse,
+    CandidateUpdate,
 )
 from rag_api.documents.admin.common import _conflict, _non_outside_grade_a_sql, _to_kst
 from rag_api.settings import ontology_admin
@@ -35,11 +37,16 @@ from rag_shared.errors import ApiError
 from rag_shared.policy import GRADE_A
 from rag_shared.sql import Sql, render
 
+# 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
+# ID 중 보는 관리자에게 소속 밖 A급인 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
-       t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
+       t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
+       ARRAY(SELECT j.v #>> '{}' FROM jsonb_path_query(t.payload_json, 'lax $.*.related_doc_ids[*]') AS j(v)
+             WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = j.v #>> '{}' AND NOT {visible})) AS hidden_doc_ids
 FROM review_task t
-LEFT JOIN ontology_concept c ON t.task_type = {concept_task} AND c.concept_id = t.target_id
+LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json->>'op' IS DISTINCT FROM 'create')
+                            AND c.concept_id = t.target_id
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
   {filters}
@@ -56,6 +63,15 @@ DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note
 def _candidate(row) -> dict:
     return {**dict(row), "payload": json.loads(row["payload"]), "decided_at": _to_kst(row["decided_at"]),
             "created_at": _to_kst(row["created_at"])}
+
+
+def _shown(task: dict) -> dict:
+    """응답에 낼 후보: 내용(values · before)의 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌. 승인은 저장값 그대로 씀."""
+    hidden = set(task.pop("hidden_doc_ids"))
+    for part in task["payload"].values():
+        if isinstance(part, dict) and isinstance(part.get("related_doc_ids"), list):
+            part["related_doc_ids"] = [d for d in part["related_doc_ids"] if d not in hidden]
+    return task
 
 
 async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:
@@ -75,19 +91,19 @@ async def list_candidates(pool, query: CandidateListQuery, ctx, trace_id: str) -
     async with pool.acquire() as conn:
         rows = await _candidates(conn, ctx, Sql("AND t.status = $?", (query.status,)),
                                  Sql(" LIMIT $? OFFSET $?", (query.limit, query.offset)))
-    return CandidateListResponse(candidates=[Candidate(**r) for r in rows], trace_id=trace_id)
+    return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in rows], trace_id=trace_id)
 
 
 async def get_candidate(pool, task_id: UUID, ctx, trace_id: str) -> CandidateResponse:
     async with pool.acquire() as conn:
         row = await _task(conn, ctx, task_id)
-    return CandidateResponse(**row, trace_id=trace_id)
+    return CandidateResponse(**_shown(row), trace_id=trace_id)
 
 
-def _parsed(model: type[BaseModel], data):
+def _parsed(model: type[BaseModel], data, **context):
     """저장된 후보 내용 검사. 맞지 않으면 승인할 수 없는 후보(409, 반려로 닫음)."""
     try:
-        return model.model_validate(data)
+        return model.model_validate(data, context=context)
     except ValidationError:
         raise _conflict("CANDIDATE_INVALID", "후보 내용이 사전 형식에 맞지 않습니다.") from None
 
@@ -126,7 +142,7 @@ async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
 
 
 async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
-    sent = cleaned(_parsed(ConceptUpdateRequest, payload.values).model_dump(exclude_unset=True))
+    sent = cleaned(_parsed(CandidateUpdate, payload.values).model_dump(exclude_unset=True))
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
@@ -147,11 +163,11 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
     note, warnings = _pii("note", body.note, edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
         task = await _locked_pending(conn, edit, task_id)
-        payload = _parsed(CandidatePayload, task["payload"])
+        payload = _parsed(CandidatePayload, task["payload"], task_type=task["task_type"])
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
         concept, more = await APPLY[payload.op](conn, tagged, task, payload)
         await conn.execute(DECIDE_SQL, task_id, "approved", edit.ctx.user_id, note)
-        decided = await _task(conn, edit.ctx, task_id)
+        decided = _shown(await _task(conn, edit.ctx, task_id))
     return CandidateApproveResponse(**decided, concept=Concept(**concept), warnings=[*dict.fromkeys(warnings + more)],
                                     trace_id=edit.trace_id)
 
@@ -161,5 +177,5 @@ async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectReque
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)
-        decided = await _task(conn, edit.ctx, task_id)
+        decided = _shown(await _task(conn, edit.ctx, task_id))
     return CandidateResponse(**decided, warnings=warnings, trace_id=edit.trace_id)

@@ -10,10 +10,10 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
-from rag_api.contracts.ontology import Concept
+from rag_api.contracts.ontology import Concept, term_key
 from rag_shared.limit_settings import request_limit
 
 # 옛 배포 YAML 에 없으면 None: 기동은 하고 이 상한을 쓰는 목록 경로만 503(admin_ontology_candidates)
@@ -28,24 +28,44 @@ CandidateStatus = Literal["pending", "approved", "rejected"]
 
 
 def candidate_key(term: str) -> str:
-    """새 개념 후보의 같은 대상 열쇠: NFC · 앞뒤 공백 · 대소문자(계획 2.1, `target_id VARCHAR(128)`)."""
-    return unicodedata.normalize("NFC", term.strip()).casefold()[:128]
+    """새 개념 후보의 같은 대상 열쇠: 표기 충돌 열쇠 `term_key`(공백 · 대소문자 무시)와 같은 규칙 + NFC(`target_id VARCHAR(128)`)."""
+    return term_key(unicodedata.normalize("NFC", term))[:128]
+
+
+class CandidateUpdate(BaseModel):
+    """수정 후보 값(`dict_candidate` 의 update): 경계 계약대로 표기 · 동의어 · 설명만, 보낸 필드만 바꿈. 그 밖 필드 · 빈 값은
+    부서 관리자 제출 422 · 승인 409(`CANDIDATE_INVALID`). 열람 값 · 관련 문서 · 소관 · 팩은 용어 사전 관리에서만."""
+    model_config = ConfigDict(extra="forbid")
+    canonical_term: str = None
+    synonyms: list[str] = None
+    description: str = None
+
+    @model_validator(mode="after")
+    def check_not_empty(self):
+        if not self.model_fields_set:
+            raise ValueError("바꿀 값이 없음")
+        return self
 
 
 class CandidatePayload(BaseModel):
-    """`payload_json` 꼴. 승인 코드는 `op` 만 보고 `origin` 으로 갈라지지 않는다(출처 종류 `SOURCE_TYPES` 만 씀)."""
+    """`payload_json` 꼴. 승인 코드는 `op` 만 보고 `origin` 으로 갈라지지 않는다(출처 종류 `SOURCE_TYPES` 만 씀).
+    검사 때 `context={"task_type": 행의 작업 종류}` 를 넘김: create ⇔ `ontology_candidate`, update · revoke ⇔ `dict_candidate`."""
     model_config = ConfigDict(extra="ignore")
     op: Op
     origin: Origin
     requested_by: UUID | None = None  # 사람 요청의 요청자(LLM 후보는 없음)
-    values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 수정 본문(보낸 필드만)
-    before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409)
+    values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 CandidateUpdate
+    before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409), 비지 않음
     source_doc_id: str | None = None  # LLM 후보의 출처 문서(create 는 승인 때 이 문서의 지금 열람 값을 씀)
 
     @model_validator(mode="after")
-    def check_before(self):
-        if (self.op == "create") != (self.before is None):
-            raise ValueError("before 는 update · revoke 에만 있음")
+    def check_shape(self, info: ValidationInfo):
+        task_type = (info.context or {}).get("task_type")
+        on_concept = self.op != "create"
+        if task_type not in TASK_TYPES or on_concept != (task_type == CONCEPT_TASK):
+            raise ValueError("작업 종류와 op 짝이 맞지 않음")
+        if on_concept != (self.before is not None) or self.before == {}:
+            raise ValueError("before 는 update · revoke 에만, 비지 않게")
         return self
 
 
