@@ -60,7 +60,7 @@ async def put_department_ojt_questions(
     ctx: DocManager,
 ) -> OjtQuestionsResponse:
     result = await ojt.update_department_questions(
-        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app,
+        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -82,7 +82,7 @@ async def put_public_ojt_questions(
     ctx: DocAdmin,
 ) -> OjtQuestionsResponse:
     result = await ojt.update_public_questions(
-        request.app.state.pool, body, ctx, trace_id(request), app=request.app,
+        request.app.state.pool, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

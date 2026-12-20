@@ -260,3 +260,32 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert len(await _policy_audits(owner)) == 3
     [missing] = [rec for rec in caplog.records if getattr(rec, "event", None) == "db.privilege_missing"]
     assert missing.action == "policy_update" and not hasattr(missing, "user_id") and str(ADMIN_ID) not in caplog.text
+
+
+def test_ojt_updates_stop_with_503_before_the_audit_increment(monkeypatch, caplog):
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            await _restore_guard_without_increment(owner)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+            app = api_main.create_app(auth_resolver=_resolver())
+            async with app.router.lifespan_context(app), http(app) as client:
+                dept_before = await owner.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'FIN'")
+                pub_before = await owner.fetchrow(
+                    "SELECT setting_value::text AS v, version FROM system_setting WHERE setting_key = 'public_ojt_questions'")
+                with caplog.at_level(logging.ERROR):
+                    for url, actor in (("/admin/v1/departments/FIN/ojt-questions", "dept_manager_fin"),
+                                       ("/admin/v1/ojt/public-questions", "admin")):
+                        r = await client.put(url, headers={"x-actor": actor}, json={"questions": ["질문1", "질문2", "질문3"]})
+                        assert (r.status_code, r.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE"), r.text
+                assert await owner.fetchval("SELECT ojt_questions_json::text FROM department WHERE dept_code = 'FIN'") == dept_before
+                assert await owner.fetchrow(
+                    "SELECT setting_value::text AS v, version FROM system_setting WHERE setting_key = 'public_ojt_questions'"
+                ) == pub_before
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+                assert [r.action for r in caplog.records if getattr(r, "event", None) == "db.privilege_missing"] == [
+                    "ojt_update", "ojt_update"]
+
+    asyncio.run(run())

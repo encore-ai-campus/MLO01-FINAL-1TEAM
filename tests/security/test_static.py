@@ -199,3 +199,43 @@ def test_tests_do_not_import_conftest():
     found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
              for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
     assert found == []
+
+
+# 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.
+LOG_LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
+USER_ID_NAMES = {"user_id", "actor_user_id", "uploaded_by", "decided_by", "resolved_by"}
+USER_ID_TEXT = re.compile(r"(actor|user_id)=")
+# apps/rag_api/auth/ 는 보안 · 인프라 몫의 로컬 임시 인증 코드(git 에 안 올림), apps/ui/ 는 프론트엔드 소관이라 이 검사 밖
+LOG_SKIP = (APP / "auth", APP.parent / "ui")
+
+
+def _user_id_in_log_call(node: ast.Call) -> bool:
+    for part in (*node.args, *(k.value for k in node.keywords)):
+        for sub in ast.walk(part):
+            if (isinstance(sub, ast.Name) and sub.id in USER_ID_NAMES) or (
+                    isinstance(sub, ast.Attribute) and sub.attr in USER_ID_NAMES) or (
+                    isinstance(sub, ast.Constant) and isinstance(sub.value, str) and USER_ID_TEXT.search(sub.value)):
+                return True
+    return False
+
+
+def test_operation_logs_carry_no_user_id():
+    found = []
+    for f in sorted(APP.parent.rglob("*.py")):
+        if any(f.is_relative_to(skip) for skip in LOG_SKIP):
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            func = getattr(node, "func", None)
+            target = getattr(func, "value", None)
+            name = getattr(target, "id", None) or getattr(target, "attr", None)
+            if (isinstance(node, ast.Call) and isinstance(func, ast.Attribute) and func.attr in LOG_LEVELS
+                    and name in ("log", "logger") and _user_id_in_log_call(node)):
+                found.append(f"{f.relative_to(APP.parent)}:{node.lineno}")
+    assert not found, found
+
+
+def test_user_id_log_check_catches_names_and_text():
+    calls = ['log.info("x %s", ctx.user_id)', 'logger.warning("x", extra={"who": uploaded_by})',
+             'log.error(f"actor={a}")', 'self.log.debug("user_id=%s", 1)']
+    assert all(_user_id_in_log_call(ast.parse(c).body[0].value) for c in calls)
+    assert not _user_id_in_log_call(ast.parse('log.info("x", extra={"event": "e", "trace_id": t})').body[0].value)
