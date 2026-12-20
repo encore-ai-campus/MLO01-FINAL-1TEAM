@@ -6,6 +6,7 @@
 - 자기 부서 몫만: 고칠 개념은 승인된 C · D 와 열람 부서에 자기 부서가 있는 B(소속 밖 A급 출처는 용어 사전과 같이 숨김).
   새 개념의 소관은 요청자 주 부서, 등급 · 열람 부서는 용어 사전의 짝 규칙(`_acl`) 안에서 B 면 자기 부서 하나.
 - 문서 ID 를 내지 않음: 고를 개념은 `RequestableConcept`(관련 · 출처 문서 없음), 수정 요청의 `before` 는 표기 · 동의어 · 설명뿐.
+  문서 ID 를 받지도 않음: 새 개념 요청의 `related_doc_ids` 는 422(관련 문서는 승인 뒤 관리자가 붙임).
 """
 import json
 
@@ -61,6 +62,8 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
     빈 수정 값)는 여기서, 부서 존재 · 표기 충돌은 승인 때 용어 사전 서비스가."""
     dept = edit.ctx.dept_code
     if isinstance(body, CreateChange):
+        if "related_doc_ids" in body.values.model_fields_set:  # 다른 부서 B급 문서를 단 개념이 승인으로 생기지 않게
+            raise invalid("related_doc_ids", "관련 문서는 요청하지 않습니다(승인 뒤 관리자가 용어 사전 수정으로 붙임).")
         values = ontology_admin.create_fields(edit.policy, body.values) | {"dept_owner": dept}
         values["description"], warnings = _pii("description", values["description"], edit.pii_block)
         values["allowed_depts"] = _acl(values["security_level"], values.get("allowed_depts"), set(values))

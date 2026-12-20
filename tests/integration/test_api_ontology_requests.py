@@ -143,3 +143,21 @@ def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
                 _err(await client.post(REQUESTS, json=_create("CON-REQ-SP2", "공백용어"), headers=FIN), 409, "CONFLICT", "REQUEST_PENDING")
 
     asyncio.run(run())
+
+
+def test_create_request_does_not_take_related_doc_ids():
+    """새 개념 요청은 관련 문서를 받지 않음(값 · 빈 목록 · null 모두 422, error.field). 다른 부서 B급 문서를 단 개념이 승인으로
+    생기지 않게 — 관련 문서는 승인 뒤 관리자가 용어 사전 수정으로 붙임. 막힌 제출은 review_task 행도 없음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                for related in (["ONT-C-001"], [], None):
+                    body = _create("CON-REQ-REL", "관련요청어", related_doc_ids=related)
+                    assert _err(await client.post(REQUESTS, json=body, headers=FIN), 422, "VALIDATION_FAILED")["field"] == "related_doc_ids"
+                assert await owner.fetchval("SELECT count(*) FROM review_task WHERE target_type = 'concept_request'") == 0
+                ok = await client.post(REQUESTS, json=_create("CON-REQ-REL", "관련요청어"), headers=FIN)
+                assert ok.status_code == 201 and "related_doc_ids" not in ok.json()["payload"]["values"], ok.text
+
+    asyncio.run(run())
