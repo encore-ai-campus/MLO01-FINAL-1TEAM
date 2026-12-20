@@ -98,3 +98,48 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
                 assert rej.status_code == 200 and rej.json()["status"] == "rejected", rej.text
 
     asyncio.run(run())
+
+
+def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
+    """검토 재현 [1] · [3] · [5]: 다른 부서 B급 · 소속 밖 A급 문서 ID 가 2.2 · 2.1 응답 어디에도 없음. [6] · [7]: 수정 요청은
+    표기 · 동의어 · 설명만(관련 문서 · 열람 값 · 소관 · 팩 422). [8] 빈 수정 · C 인데 부서 열람 값은 제출 때 422, [9] 안쪽 공백만
+    다른 표기는 같은 대기, P3-6 새 개념 소관은 요청자 부서(본문 dept_owner 422)."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await owner.execute("INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level, allowed_depts)"
+                                " VALUES ('ONT-B-HR', '인사 B급', 'official_policy', 'base', 'HR', 'B', ARRAY['HR'])")
+            await owner.execute(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,"
+                " security_level, allowed_depts, source_type, is_active)"
+                " VALUES ('CON-P-BREL', '비급관련어', '{}', '설명', 'COMMON', ARRAY['ONT-B-HR', 'ONT-C-001'], 'C', ARRAY['ALL_EMP'],"
+                " 'manual', TRUE)")
+            hidden = ("ONT-B-HR", "ONT-A-HR")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                listed = await client.get(f"{REQUESTS}/concepts", headers=FIN)
+                assert listed.status_code == 200 and "CON-P-BREL" in listed.text and "CON-T-REL" in listed.text, listed.text
+                assert not any(h in listed.text for h in hidden) and "related_doc_ids" not in listed.text
+
+                for values in ({"related_doc_ids": ["ONT-C-001"]}, {"security_level": "D"}, {"allowed_depts": ["FIN"]},
+                               {"dept_owner": "FIN"}, {"knowledge_pack": "base"}, {"term_type": "jargon"}, {}):
+                    body = {"op": "update", "concept_id": "CON-T-REL", "values": values, "reason": "정리"}
+                    _err(await client.post(REQUESTS, json=body, headers=FIN), 422, "VALIDATION_FAILED")
+                made = await client.post(REQUESTS, json={"op": "update", "concept_id": "CON-T-REL", "values": {"description": "새 설명"},
+                                                         "reason": "정리"}, headers=FIN)
+                assert made.status_code == 201 and made.json()["payload"]["before"] == {"description": "설명"}, made.text
+                mine = await client.get(f"{REQUESTS}/mine", headers=FIN)
+                detail = await client.get(f"{TASKS}/{made.json()['task_id']}")
+                for res in (made, mine, detail):
+                    assert not any(h in res.text for h in hidden), res.text
+
+                # 새 개념: 소관은 요청자 부서, 다른 부서 소관 · 다른 부서 B 열람 값 · C 인데 부서 열람 값은 422
+                for extra in ({"dept_owner": "HR"}, {"dept_owner": "FIN"}, {"security_level": "B", "allowed_depts": ["HR"]},
+                              {"security_level": "B", "allowed_depts": ["FIN", "HR"]}, {"security_level": "C", "allowed_depts": ["FIN"]}):
+                    _err(await client.post(REQUESTS, json=_create("CON-REQ-X", "다른몫", **extra), headers=FIN), 422, "VALIDATION_FAILED")
+                spaced = await client.post(REQUESTS, json=_create("CON-REQ-SP1", "공백 용어"), headers=FIN)
+                assert spaced.status_code == 201 and spaced.json()["payload"]["values"]["dept_owner"] == "FIN", spaced.text
+                assert spaced.json()["payload"]["values"]["allowed_depts"] == ["ALL_EMP"]
+                _err(await client.post(REQUESTS, json=_create("CON-REQ-SP2", "공백용어"), headers=FIN), 409, "CONFLICT", "REQUEST_PENDING")
+
+    asyncio.run(run())
