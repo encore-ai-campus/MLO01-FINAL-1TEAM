@@ -51,9 +51,11 @@ class FakeConn:
             raise self.commit_error
         self.outcome = "commit"
 
+    async def fetchrow(self, sql, *args):  # audit.partition_range: 붙은 정규 파티션의 가장 이른 하한 · 가장 늦은 상한
+        assert "pg_inherits" in sql and args == ("public.auth_audit_log",)
+        return {"lower": min(lo for lo, _ in self.ranges), "upper": max(hi for _, hi in self.ranges)}
+
     async def fetch(self, sql, *args):
-        if "pg_inherits" in sql:
-            return [{"lo": lo, "hi": hi} for lo, hi in self.ranges]
         self.queries.append((sql, args))
         return self.rows
 
@@ -148,7 +150,8 @@ def test_cursor_round_trip_shape_and_window():
 
 def test_outside_field_uses_attached_utc_quarters_only():
     def field(start, end, ranges=(Q4, Q1), now=NOW):
-        return view.outside_field(list(ranges), start, end, now)
+        kept = (min(lo for lo, _ in ranges), max(hi for _, hi in ranges)) if ranges else None
+        return view.outside_field(kept, start, end, now)
 
     end_of_today = datetime(2026, 12, 20, 15, tzinfo=UTC)  # NOW 의 KST 내일 00:00
     kst_oct_first = datetime(2026, 9, 30, 15, tzinfo=UTC)
@@ -159,9 +162,13 @@ def test_outside_field_uses_attached_utc_quarters_only():
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), now=jan) is None  # 분기 걸침
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "to"
     assert field(datetime(2027, 1, 5, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "from"
-    year_ago = quarter_start(2026 * 4)  # 정책 범위 시작(지금 분기와 앞 3분기)
+    year_ago = quarter_start(2026 * 4)  # 지금 분기와 앞 3분기
     assert field(year_ago, end_of_today, ranges=((year_ago, Q4[0]), Q4)) is None
-    assert field(year_ago, end_of_today, ranges=((year_ago, datetime(2026, 4, 1, tzinfo=UTC)), Q4)) == "to"  # 가운데 빈 분기
+    # 보이는 범위 = 실제 PG 보관(계획 1.4): 이관 전이라 5번째 분기가 붙어 있으면 보이고, 떼어 내면 from
+    fifth = quarter_start(2026 * 4 - 1)
+    assert field(fifth, end_of_today, ranges=((fifth, Q4[0]), Q4)) is None
+    assert field(fifth, end_of_today, ranges=((year_ago, Q4[0]), Q4)) == "from"
+    assert field(Q4[0], end_of_today, ranges=()) == "from"  # 정규 파티션 없음
 
 
 @pytest.mark.parametrize("to, ranges, status", [
