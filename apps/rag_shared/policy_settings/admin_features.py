@@ -6,11 +6,12 @@ from typing import Literal
 
 from pydantic import model_validator
 
+from rag_shared.policy import ADMIN
 from rag_shared.workflow_policy import PolicyModel, ReviewScope, RoleName, _check_unique
 
 
 class AdminOnlyRoles(PolicyModel):
-    roles: tuple[Literal["ADMIN"], ...] = ("ADMIN",)
+    roles: tuple[Literal[ADMIN], ...] = (ADMIN,)
 
     @model_validator(mode="after")
     def check_roles(self):
@@ -19,7 +20,7 @@ class AdminOnlyRoles(PolicyModel):
 
 
 class AnyRoles(PolicyModel):
-    roles: tuple[RoleName, ...] = ("ADMIN",)
+    roles: tuple[RoleName, ...] = (ADMIN,)
 
     @model_validator(mode="after")
     def check_roles(self):
@@ -32,11 +33,11 @@ class ScopeRule(PolicyModel):
 
 
 class FeedbackReview(PolicyModel):
-    roles: dict[RoleName, ScopeRule] = {"ADMIN": ScopeRule(scope="all"), "DEPT_MANAGER": ScopeRule(scope="own_dept")}
+    roles: dict[RoleName, ScopeRule] = {ADMIN: ScopeRule(scope="all"), "DEPT_MANAGER": ScopeRule(scope="own_dept")}
 
     @model_validator(mode="after")
     def check_roles(self):
-        if any(rule.scope == "all" and role != "ADMIN" for role, rule in self.roles.items()):
+        if any(rule.scope == "all" and role != ADMIN for role, rule in self.roles.items()):
             raise ValueError("feedback_review scope 'all' is only for ADMIN")
         return self
 

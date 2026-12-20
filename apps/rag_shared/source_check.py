@@ -101,23 +101,12 @@ def _grade_fits_depts(grade: str, depts: list[str]) -> bool:
     return not any(d in WHOLE for d in depts)
 
 
-def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:
-    """승인하면 게시될 문서 현행 열람 값이 대기 판 머리말이 허용한 범위 안인지. 값이 없거나 읽을 수 없으면 거짓(닫힘).
-
-    등급은 D > C > B > A(B 는 모든 ADMIN, A 는 허용 부서 ADMIN 만), 부서는 집합으로 견줌(순서 무시)."""
-    pending, published = head.get("allowed_depts"), doc.get("allowed_depts")
-    if not (_dept_list(pending) and _dept_list(published)):
-        return False
-    level, current = head.get("security_level"), doc.get("security_level")
-    if not (_one_of(level, SECURITY_LEVELS) and _one_of(current, SECURITY_LEVELS)):
-        return False
-    if not (_grade_fits_depts(level, pending) and _grade_fits_depts(current, published)):
-        return False
-    if level == "D":
-        return True
-    if level == "C":
-        return current != "D"
-    return current in ("A", level) and set(published).issubset(pending)
+def __getattr__(name: str):
+    """체인에서 온 옛 이름 `approval_scope_fits` 는 `rag_shared.policy` 로 옮김(계획 4.3). 그 모듈이 이 모듈을 가져오므로 늦게 가져옴."""
+    if name == "approval_scope_fits":
+        from rag_shared.policy import approval_scope_fits
+        return approval_scope_fits
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _check_header_core(meta: Mapping[str, Any]) -> list[str]:

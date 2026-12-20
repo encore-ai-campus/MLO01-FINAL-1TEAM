@@ -27,6 +27,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.limit_settings import request_limit
+from rag_shared.policy import denial_reason
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
@@ -142,8 +143,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
         hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
         for doc_id, level in hidden.items():
-            reason = "grade_a_denied" if level == "A" else "dept_forbidden"
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", reason, trace_id), ip)
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)

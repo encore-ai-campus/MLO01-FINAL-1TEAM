@@ -22,6 +22,7 @@ from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
+from rag_shared.policy import GRADE_A
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -151,8 +152,8 @@ def _or_sql(clauses: Sequence[Sql]) -> Sql:
 def _non_outside_grade_a_sql(ctx: AuthContext, d: str) -> Sql:
     own = sorted(_own_depts(ctx))
     if own:
-        return Sql(f"NOT ({d}.security_level = 'A' AND NOT ({d}.allowed_depts && $?::text[]))", (own,))
-    return Sql(f"{d}.security_level <> 'A'")
+        return Sql(f"NOT ({d}.security_level = '{GRADE_A}' AND NOT ({d}.allowed_depts && $?::text[]))", (own,))
+    return Sql(f"{d}.security_level <> '{GRADE_A}'")
 
 
 def _designated_sql(rules: Sequence[DesignatedReviewerRule], d: str) -> Sql | None:
