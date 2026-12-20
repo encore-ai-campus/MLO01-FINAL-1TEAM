@@ -51,12 +51,8 @@ class FakeConn:
             raise self.commit_error
         self.outcome = "commit"
 
-    async def fetchrow(self, sql, *args):  # audit.partition_range: 붙은 정규 파티션의 가장 이른 하한 · 가장 늦은 상한
-        assert "pg_inherits" in sql and args == ("public.auth_audit_log",)
-        return {"lower": min(lo for lo, _ in self.ranges), "upper": max(hi for _, hi in self.ranges)}
-
     async def fetch(self, sql, *args):
-        if "pg_inherits" in sql:  # audit.partition_ranges: 붙은 파티션 하나하나
+        if "pg_inherits" in sql:  # audit.partition_ranges: 붙은 파티션 하나하나(보관 범위 카탈로그는 이 한 번만, fetchrow 없음)
             return [{"lo": lo, "hi": hi} for lo, hi in self.ranges]
         self.queries.append((sql, args))
         return self.rows

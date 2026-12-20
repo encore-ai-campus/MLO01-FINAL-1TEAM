@@ -148,8 +148,8 @@ async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
     }
 
 
-# 감사 조회(audit_logs.md 2 · 3절). 보관 범위의 하한 · 상한은 아래 `partition_range("auth_audit_log")`, 이것은 붙은 파티션
-# 하나하나(가운데 빈 분기를 찾는 데). 경계는 세션 시간대로 글이 되므로 같은 세션에서 timestamptz 로 되돌림. DEFAULT 는 빠짐
+# 감사 조회(audit_logs.md 2 · 3절). 붙은 파티션 하나하나 — 가운데 빈 분기를 찾고, 보관 범위의 하한 · 상한도 이 한 번의
+# 결과에서 얻음(`partition_range` 와 같은 값, 따로 읽지 않음). 경계는 세션 시간대로 글이 되므로 같은 세션에서 timestamptz 로 되돌림. DEFAULT 는 빠짐
 PARTITIONS_SQL = r"""
 SELECT bounds[1]::timestamptz AS lo, bounds[2]::timestamptz AS hi
 FROM pg_catalog.pg_inherits i
