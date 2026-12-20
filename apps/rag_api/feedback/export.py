@@ -1,6 +1,6 @@
 """Golden QA 후보 내보내기(`api/feedback.md` 6절, 22차 2-1 · 2-2, 9경로 계획 B.2).
 
-최근 4분기의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
+PG 에 보관된 분기(`review_scope`)의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
 (설정 `feedback_policy.golden_export_levels`, 기본 C · D, A 는 규칙 ① 로 늘 뺌)인 것만,
 표시한 순서로 낸다. 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음). 감사하지 않음(감사 28종에 없음).
 """
@@ -54,9 +54,9 @@ async def golden_cases(pool, caller: Caller, period: tuple[date | None, date | N
     """`caller` 의 검수 범위 · 내보내기 등급(요청에 고정한 설정), `period` = (start, end) 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택)."""
     ctx = caller.ctx
     at = review.now()
-    sql, args = render(EXPORT_SQL, where=_window(review.review_scope(ctx, at, caller.scope), *period))
-    # shortcut: 4분기 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
+    # shortcut: 보관 분기의 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, at, caller.scope), *period))
         rows = await conn.fetch(sql, *args)
         judged = await review.judge_citations(conn, ctx, rows, at)
     cases = []

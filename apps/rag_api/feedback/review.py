@@ -9,6 +9,7 @@ from rag_api.contracts.feedback_review import (
 )
 from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
+from rag_shared.audit import partition_range
 from rag_shared.current_version import KST, current_predicate, quarter_start
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -75,18 +76,21 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-def review_scope(ctx: AuthContext, at: datetime, scope: str | None) -> Sql:
-    """검수 범위: UTC 기준 현재 분기와 이전 3개 분기. `scope` 는 설정 `admin_features.feedback_review` 의 그 역할 범위,
-    `all` 이 아니면 모두 주 부서의 소관 문서를 인용한 신고로 좁힘(닫힘)."""
+async def review_scope(conn, ctx: AuthContext, at: datetime, scope: str | None) -> Sql:
+    """검수 범위: PG 보관 하한(`audit.partition_range` — 붙은 정규 파티션의 가장 이른 하한, 앱은 "최근 몇 분기" 숫자를
+    갖지 않음, 정책 설정화 계획 1.4) ~ UTC 지금 분기의 끝. 정규 파티션이 없으면 빈 범위. `scope` 는 설정
+    `admin_features.feedback_review` 의 그 역할 범위, `all` 이 아니면 모두 주 부서의 소관 문서를 인용한 신고로 좁힘(닫힘)."""
+    kept = await partition_range(conn, "answer_feedback")
     quarter = at.year * 4 + (at.month - 1) // 3
-    where = Sql("f.created_at >= $? AND f.created_at < $?", (quarter_start(quarter - 3), quarter_start(quarter + 1)))
+    where = Sql("f.created_at >= $? AND f.created_at < $?", (kept[0], quarter_start(quarter + 1))) if kept else Sql("FALSE")
     if scope != "all":
         where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
     return where
 
 
-def _page_query(filters: ReviewListQuery, ctx: AuthContext, at: datetime, scope: str | None):
-    where = review_scope(ctx, at, scope) + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
+def _page_query(filters: ReviewListQuery, scope: Sql):
+    """`scope` 는 `review_scope` 가 만든 검수 범위 조건."""
+    where = scope + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
@@ -175,8 +179,8 @@ def item_fields(row, cited: list) -> dict:
 
 async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str, scope: str | None) -> ReviewListResponse:
     at = now()
-    sql, args = _page_query(filters, ctx, at, scope)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        sql, args = _page_query(filters, await review_scope(conn, ctx, at, scope))
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
         judged = await judge_citations(conn, ctx, page, at)

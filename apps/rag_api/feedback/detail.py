@@ -1,6 +1,6 @@
 """신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
 
-없는 신고 · 최근 4분기 밖 · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
+없는 신고 · PG 보관 분기 밖 · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 from collections.abc import Mapping
@@ -67,7 +67,7 @@ class Loaded:
 async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
     ctx = caller.ctx
     at = review.now()
-    sql, args = render(DETAIL_SQL, where=review.review_scope(ctx, at, caller.scope), feedback_id=feedback_id,
+    sql, args = render(DETAIL_SQL, where=await review.review_scope(conn, ctx, at, caller.scope), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
     if row is None:

@@ -55,7 +55,7 @@ def test_review_list_narrows_by_the_setting_scope_not_role_names():
     now = datetime(2026, 12, 21, 3, tzinfo=UTC)
 
     def narrowed(role, scope):
-        sql, args = _page_query(ReviewListQuery(), ctx(role), now, scope)
+        sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), ctx(role), now, scope)))
         return "d.dept_owner = $" in sql and "FIN" in args
 
     assert [narrowed(r, feedback_review_scope(req, r)) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
@@ -63,14 +63,33 @@ def test_review_list_narrows_by_the_setting_scope_not_role_names():
     assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
 
 
+class Conn:
+    """보관 범위(`audit.partition_range`)는 2026 Q4 ~, 신고 상세 조회는 행 없음(404)."""
+    kept = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+
+    async def fetchrow(self, sql, *args):
+        if "pg_inherits" in sql:
+            return {"lower": self.kept[0], "upper": self.kept[1]} if self.kept else {"lower": None, "upper": None}
+        self.sql, self.args = sql, args
+
+
+def test_review_scope_lower_bound_is_the_attached_partitions():
+    """하한은 붙은 정규 파티션의 가장 이른 하한(앱이 분기 수를 갖지 않음), 위쪽 끝은 UTC 지금 분기의 끝, 파티션이 없으면 빈 범위."""
+    now = datetime(2026, 12, 21, 3, tzinfo=UTC)
+    where = asyncio.run(review_scope(Conn(), ctx("ADMIN"), now, "all"))
+    assert where.args == (Conn.kept[0], datetime(2027, 1, 1, tzinfo=UTC))
+    five = Conn()
+    five.kept = (datetime(2025, 10, 1, tzinfo=UTC), datetime(2027, 4, 1, tzinfo=UTC))  # 이관 전 5번째 분기까지 붙음
+    assert asyncio.run(review_scope(five, ctx("ADMIN"), now, "all")).args == (five.kept[0], datetime(2027, 1, 1, tzinfo=UTC))
+    empty = Conn()
+    empty.kept = None
+    assert asyncio.run(review_scope(empty, ctx("ADMIN"), now, "all")).text == "FALSE"
+
+
 def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
-    """상세 · 처리(`detail.load`)와 내보내기(`export._window`)도 목록과 같은 `review_scope(ctx, at, scope)`."""
+    """상세 · 처리(`detail.load`)와 내보내기(`export._window`)도 목록과 같은 `review_scope(conn, ctx, at, scope)`."""
     req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}}))
     now = datetime(2026, 12, 21, 3, tzinfo=UTC)
-
-    class Conn:
-        async def fetchrow(self, sql, *args):
-            self.sql, self.args = sql, args
 
     def detail_narrowed(role, scope):
         conn = Conn()
@@ -81,7 +100,7 @@ def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
     assert detail_narrowed("ADMIN", feedback_review_scope(req, "ADMIN")) is True
     assert detail_narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False
     assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
-    where = export._window(review_scope(ctx("ADMIN"), now, feedback_review_scope(req, "ADMIN")), None, None)
+    where = export._window(asyncio.run(review_scope(Conn(), ctx("ADMIN"), now, feedback_review_scope(req, "ADMIN"))), None, None)
     assert "d.dept_owner = $" in where.text and "FIN" in where.args
 
 
