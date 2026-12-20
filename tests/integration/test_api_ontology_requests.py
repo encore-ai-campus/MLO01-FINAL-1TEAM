@@ -1,0 +1,100 @@
+"""부서 관리자의 사전 변경 요청 3경로 실제 `rag_app` 통합 시험(정책 설정화 계획 2.2 "시험").
+
+제출 → 사전 후보 검수(2.1) 목록 → 승인 → `dict_update`(origin = dept_manager), 같은 대상 대기 하나, 끄면 404 · 대기 요청은
+2.1 에서 처리, 역할 밖 403, 다른 부서 B 거부, 개인정보 400. 2.2 를 빼면 이 파일도 지운다.
+"""
+import asyncio
+from types import SimpleNamespace
+
+from integration_common import apply_increment
+from test_api_ontology_admin import ADMIN_UID, _as, _audits, _err, _make_app, _seed
+from test_api_rate_limits import http, isolated_db, role_pool
+
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+
+REQUESTS = "/admin/v1/ontology/requests"
+TASKS = "/admin/v1/ontology/candidates"
+FIN = _as("fin")
+AUDIT_COUNT = "SELECT count(*) FROM auth_audit_log"
+
+
+def _create(concept_id, term, **values):
+    return {"op": "create", "reason": "부서 업무 용어", "values": {"concept_id": concept_id, "canonical_term": term,
+                                                               "description": "재무 설명"} | values}
+
+
+def _snapshot(change_requests):
+    return SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
+                           input_pii_policy=DEFAULTS["input_pii_policy"],
+                           ontology_policy=parse_setting("ontology_policy", {"change_requests": change_requests}))
+
+
+def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_origin():
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
+                audits = await owner.fetchval(AUDIT_COUNT)
+                made = await client.post(REQUESTS, json=_create("CON-REQ-001", " 재무요청어 "), headers=FIN)
+                assert made.status_code == 201 and made.headers["cache-control"] == "private, no-store", made.text
+                req = made.json()
+                assert (req["task_type"], req["target_type"], req["target_id"], req["target_dept_owner"]) == (
+                    "ontology_candidate", "concept_request", "재무요청어", "FIN")
+                assert (req["payload"]["origin"], req["payload"]["requested_by"], req["status"]) == ("dept_manager", str(ADMIN_UID),
+                                                                                                    "pending")
+                assert await owner.fetchval(AUDIT_COUNT) == audits  # 제출은 사전을 바꾸지 않아 감사 없음
+
+                # 같은 대상(정규화 표기) 대기 하나: 409. 2.1 목록에 보이고 승인하면 manual · origin dept_manager
+                _err(await client.post(REQUESTS, json=_create("CON-REQ-002", "재무요청어"), headers=FIN), 409, "CONFLICT", "REQUEST_PENDING")
+                assert req["task_id"] in [x["task_id"] for x in (await client.get(TASKS)).json()["candidates"]]
+                ok = await client.post(f"{TASKS}/{req['task_id']}/approve")
+                assert ok.status_code == 200 and ok.json()["concept"]["source_type"] == "manual", ok.text
+                [audit] = await _audits(owner, "CON-REQ-001")
+                assert (audit["op"], audit["origin"], audit["task_id"]) == ("create", "dept_manager", req["task_id"])
+                mine = (await client.get(f"{REQUESTS}/mine", headers=FIN)).json()["requests"]
+                assert [(x["task_id"], x["status"]) for x in mine] == [(req["task_id"], "approved")]
+
+                # 고칠 개념: C · D 와 자기 부서 B 만(HR 의 B 개념 CON-T-B 없음). 다른 부서 B 수정 · 회수 요청 404, B 추가는 자기 부서만
+                ids = [x["concept_id"] for x in (await client.get(f"{REQUESTS}/concepts", headers=FIN)).json()["concepts"]]
+                assert "CON-REQ-001" in ids and "CON-T-REL" in ids and "CON-T-B" not in ids
+                for body in ({"op": "revoke", "concept_id": "CON-T-B", "reason": "r"},
+                             {"op": "update", "concept_id": "CON-T-B", "values": {"description": "x"}, "reason": "r"}):
+                    _err(await client.post(REQUESTS, json=body, headers=FIN), 404, "NOT_FOUND")
+                other = _create("CON-REQ-B", "인사비급", security_level="B", allowed_depts=["HR"])
+                assert _err(await client.post(REQUESTS, json=other, headers=FIN), 422, "VALIDATION_FAILED")["field"] == "allowed_depts"
+                own = await client.post(REQUESTS, json=_create("CON-REQ-B", "재무비급", security_level="B", allowed_depts=["FIN"]),
+                                        headers=FIN)
+                assert own.status_code == 201, own.text
+
+                # 개인정보: 사유 · 설명 치명 400, 연락처는 가려 저장 + 경고
+                card = "카드 4111-1111-1111-1111"
+                assert _err(await client.post(REQUESTS, json=_create("CON-REQ-3", "a") | {"reason": card}, headers=FIN),
+                            400, "VALIDATION_FAILED")["field"] == "reason"
+                assert _err(await client.post(REQUESTS, json=_create("CON-REQ-3", "a", description=card), headers=FIN),
+                            400, "VALIDATION_FAILED")["field"] == "description"
+                warn = await client.post(REQUESTS, json={"op": "revoke", "concept_id": "CON-T-REL", "reason": "담당 010-1234-5678"},
+                                         headers=FIN)
+                assert warn.status_code == 201 and warn.json()["warnings"] == ["WARN:PII_IN_REASON"], warn.text
+                assert "010-1234-5678" not in warn.json()["reason"]
+                assert warn.json()["payload"]["before"] == {"status": "approved"}
+
+                # 역할 밖 403(기본 [DEPT_MANAGER] — ADMIN · 직원 모두 밖), 설정으로 역할을 바꾸면 따라감
+                for actor in ("emp", "admin"):
+                    _err(await client.get(f"{REQUESTS}/mine", headers=_as(actor)), 403, "ROLE_REQUIRED")
+                app.state.settings_snapshot = _snapshot({"roles": ["EMPLOYEE"]})
+                assert (await client.get(f"{REQUESTS}/mine", headers=_as("emp"))).status_code == 200
+                _err(await client.get(f"{REQUESTS}/mine", headers=FIN), 403, "ROLE_REQUIRED")
+
+                # 끄면 세 경로 404(인증 · 본문 검사보다 먼저), 이미 들어온 대기 요청은 2.1 에서 승인 · 반려
+                app.state.settings_snapshot = _snapshot({"enabled": False})
+                for method, url, body in (("POST", REQUESTS, {}), ("GET", f"{REQUESTS}/mine", None),
+                                          ("GET", f"{REQUESTS}/concepts", None)):
+                    _err(await client.request(method, url, json=body, headers=FIN), 404, "NOT_FOUND")
+                _err(await client.get(f"{REQUESTS}/mine", headers=_as("anon")), 404, "NOT_FOUND")
+                assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve")).status_code == 200
+                rej = await client.post(f"{TASKS}/{warn.json()['task_id']}/reject", json={"reason": "아직 씀"})
+                assert rej.status_code == 200 and rej.json()["status"] == "rejected", rej.text
+
+    asyncio.run(run())
