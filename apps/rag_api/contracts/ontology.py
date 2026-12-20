@@ -16,6 +16,7 @@ from rag_api.contracts.documents_admin import OptionalReason
 from rag_shared.errors import ApiError
 from rag_shared.limit_settings import request_limit
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.ontology_policy import TermType  # DB CHECK 계약 값, 설정 검증과 한 곳
 from rag_shared.source_check import COMMON_DEPT
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
@@ -29,7 +30,6 @@ LIMITS_READY = None not in (TERM_MAX, SYNONYMS_MAX, DESCRIPTION_MAX, QUERY_MAX)
 DOC_ID_MAX = request_limit("doc_id_max_chars")
 _CREATE_DEFAULTS = DEFAULTS["ontology_policy"].create_defaults
 
-TermType = Literal["policy", "form", "process", "jargon"]
 Pack = Literal["base", "it_service", "ecommerce", "benchmark"]
 ConceptLevel = Literal["B", "C", "D"]  # A급은 사전에 넣지 않음(DB CHECK)
 ConceptStatus = Literal["candidate", "approved", "revoked"]
