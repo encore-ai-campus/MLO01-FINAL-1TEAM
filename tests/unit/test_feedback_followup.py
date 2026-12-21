@@ -12,7 +12,7 @@ from asgi_client import request
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import COMMENT_MAX
-from rag_api.contracts.feedback_review import FeedbackUpdateRequest
+from rag_api.contracts.feedback_review import FeedbackUpdateRequest, GoldenExportQuery
 from rag_api.feedback import detail, export, process, review
 from rag_api.feedback.review import UNVERIFIED, Judgment
 from rag_api.main import create_app
@@ -216,7 +216,7 @@ def test_export_rejects_reversed_window():
             raise AssertionError("기간 검사 전에 DB 연결")
 
     with pytest.raises(ApiError) as caught:  # DB 없이 422 가 먼저
-        asyncio.run(export.golden_cases(NoDb(), CALLER, (datetime(2026, 12, 2).date(), datetime(2026, 12, 1).date())))
+        asyncio.run(export.golden_cases(NoDb(), CALLER, GoldenExportQuery.model_validate({"from": "2026-12-02", "to": "2026-12-01"})))
     assert (caught.value.http_status, caught.value.extra) == (422, {"field": "to"})
     assert export._window(review.Sql("TRUE"), datetime(2026, 12, 1).date(), datetime(2026, 12, 1).date()).args[-2:] == (
         datetime(2026, 11, 30, 15, tzinfo=UTC), datetime(2026, 12, 1, 15, tzinfo=UTC))
@@ -241,7 +241,7 @@ def test_routes_match_openapi(monkeypatch):
         return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments),
                                               warnings=["WARN:PII_IN_REASON"], trace_id=caller.trace_id)
 
-    async def golden_cases(pool, caller, period):
+    async def golden_cases(pool, caller, query):
         return [export.golden_case({"feedback_id": FEEDBACK, "feedback_type": "error_report", "dept_code": None,
                                     "knowledge_pack": "base", "query_text": "q"}, [cite()])]
 

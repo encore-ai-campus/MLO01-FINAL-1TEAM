@@ -2,6 +2,7 @@
 import asyncio
 import csv
 import io
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from uuid import UUID
 import pytest
 from test_api_feedback import add_version
 from test_api_feedback_review import add_feedback
+from test_api_policy_settings import _restore_guard_without_increment
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
 
 from rag_api import main
@@ -28,6 +30,10 @@ PROCESS_GRANT = "GRANT UPDATE (review_status, resolved_by, resolved_at, resoluti
 DENIALS = """
 SELECT detail_json->>'doc_id' AS doc_id, detail_json->>'reason' AS reason, detail_json->>'doc_version' AS doc_version
 FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'via' = 'feedback' ORDER BY doc_id
+"""
+GOLDEN_AUDITS = """
+SELECT actor_user_id, (detail_json - 'trace_id')::text AS d, detail_json->>'trace_id' AS t
+FROM auth_audit_log WHERE action = 'golden_export' ORDER BY created_at, log_id
 """
 STORED = """
 SELECT review_status, resolved_by, resolved_at, resolution_note, is_golden_candidate, golden_candidate_at
@@ -278,7 +284,8 @@ def test_golden_candidate_export(clock):
                 await candidate(key, cited, datetime(2026, 12, 1, 3, tzinfo=UTC))
             await candidate(509, [d_pub], None)  # 후보 아님
             await candidate(510, [d_pub], datetime(2026, 12, 1, 3, tzinfo=UTC), created=datetime(2025, 12, 1, tzinfo=UTC))
-            audits = await owner.fetchval("SELECT count(*) FROM auth_audit_log")
+            others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'golden_export'"
+            audits = await owner.fetchval(others)
             api = Api(pool)
             async with http(api.app) as client:
                 async def cases(**params):
@@ -315,7 +322,14 @@ def test_golden_candidate_export(clock):
                     assert (await client.patch(BASE + first, json={"is_golden_candidate": flag})).status_code == 200
                 assert [c["id"] for c in await cases()] == [
                     f"GQA-FB-{feedback_of(508)}", f"GQA-FB-{liked}", f"GQA-FB-{first}"]
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == audits  # 내보내기 · 후보 표시는 감사 없음
+                assert await owner.fetchval(others) == audits  # 후보 표시는 감사 없음
+                # 내보내기 한 번 = golden_export 한 줄(조건만: 기간 · 형식 · 등급 설정 값 · trace_id, 결과 행 · 질문 없음)
+                rows = await owner.fetch(GOLDEN_AUDITS)
+                cond = [(None, None, "json"), ("2026-12-01", "2026-12-01", "json"), ("2026-12-02", None, "json"),
+                        (None, "2026-11-30", "json"), ("2026-12-01", None, "csv"), (None, "2026-11-30", "csv"), (None, None, "json")]
+                assert [(r["actor_user_id"], json.loads(r["d"])) for r in rows] == [
+                    (FIN, {"from": f, "to": t, "format": fmt, "levels": ["C", "D"]}) for f, t, fmt in cond]
+                assert all(r["t"] for r in rows) and len({r["t"] for r in rows}) == len(rows)
 
                 # 범위는 신고 검수 설정 · 역할 · 부서와 상관없이 전사(계획 1.2): 검수를 끄거나 ADMIN 을 own_dept 로 둬도,
                 # golden_export 를 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
@@ -335,5 +349,23 @@ def test_golden_candidate_export(clock):
                 assert (bad.status_code, bad.json()["error"]["field"]) == (422, "to")
                 api.ctx = user()
                 assert (await client.get(EXPORT)).json()["error"]["code"] == "ROLE_REQUIRED"
+                assert len(await owner.fetch(GOLDEN_AUDITS)) == len(cond) + 6  # 422 · 403 은 감사 없음
+
+    asyncio.run(run())
+
+
+def test_golden_export_stops_with_503_before_the_audit_increment(clock, caplog):
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            await _restore_guard_without_increment(db.owner)  # 20261220_02 전 가드: golden_export 를 모름
+            async with http(Api(pool).app) as client:
+                with caplog.at_level(logging.ERROR):
+                    for fmt in ("json", "csv"):
+                        r = await client.get(EXPORT, params={"format": fmt})
+                        assert (r.status_code, r.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE"), r.text
+                        assert "cases" not in r.json() and "text/csv" not in r.headers["content-type"]
+            assert await db.owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+            assert [r.action for r in caplog.records if getattr(r, "event", None) == "db.privilege_missing"] == [
+                "golden_export", "golden_export"]
 
     asyncio.run(run())

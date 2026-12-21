@@ -84,7 +84,7 @@ async def export_golden_candidates(request: Request, response: Response, query: 
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), "all",
                            request_policy(request, "feedback_policy"), pii_block(request))
-    cases = await export.golden_cases(request.app.state.pool, caller, (query.start, query.end))
+    cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE
         return GoldenExportResponse(cases=cases, trace_id=trace_id(request))
