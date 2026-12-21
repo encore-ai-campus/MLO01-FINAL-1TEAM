@@ -4,7 +4,7 @@ container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261220_02_audit_policy_ojt_actions.sql"
 # SHA-256 of the v21_guard_audit_action() body in $mig_file; apps/rag_shared/db_contract_v24.py accepts it next to 20261208_04's.
-new_digest=bfe10aa13c555da5bfcebf848cd9c1afeeb44388760ff0e9d62c9da2f70350d2
+new_digest=34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41
 
 guard_catalog() {
     psql_fixture -c "
@@ -26,6 +26,7 @@ BEGIN;
 SET LOCAL ROLE rag_app;
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('policy_update', '{"key": "fixture"}');
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('ojt_update', '{"scope": "public"}');
+INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('golden_export', '{"format": "jsonl"}');
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('pack_switch', '{}');
 DO $app_check$
 BEGIN
@@ -45,6 +46,11 @@ BEGIN
         RAISE EXCEPTION 'rag_pipeline wrote policy_update';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
+    BEGIN
+        INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('golden_export', '{}');
+        RAISE EXCEPTION 'rag_pipeline wrote golden_export';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
     INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('acl_denied', '{}');
 END;
 $pipe_check$;
@@ -62,4 +68,4 @@ test "$(guard_catalog)" = "$before"
 # 4. Migration history.
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00,20261208_01,20261208_02,20261208_03,20261208_04,20261209_01,20261209_02,20261209_03,20261210_01,20261220_01,20261220_02' FROM db_release.migration_history WHERE result='success'")" = t
 
-printf 'PASS: 20261220_02 audit guard adds policy_update and ojt_update for rag_app only, idempotent\n'
+printf 'PASS: 20261220_02 audit guard adds policy_update, ojt_update and golden_export for rag_app only, idempotent\n'
