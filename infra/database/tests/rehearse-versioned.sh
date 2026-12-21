@@ -302,6 +302,10 @@ SQL
             check_acl_rejection "DELETE FROM db_release.migration_history WHERE version = '20261210_01';" 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" document-review
             ;;
+        20261220_01_ingest_accepted_scope.sql)
+            check_acl_rejection 'GRANT UPDATE (accepted_allowed_depts) ON public.pipeline_job TO rag_pipeline;' 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" ingest_accepted_scope
+            ;;
     esac
 done
 if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
