@@ -146,3 +146,20 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
             assert events[2:4] == ["acquire", "age_ready"], events
         if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
+
+
+def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_it(tmp_path):
+    """회신 30차 1-4: PIPE 코드가 접수 범위를 쓰면 기동 확인 기능 `ingest_accepted_scope` 를 고르고, APP 은 고르지 않음.
+    이 기능은 rag_pipeline 전용이라 rag_app 선언은 거부."""
+    from rag_shared import db_contract_v24, image_db
+
+    for name in ("rag_api/main.py", "rag_pipeline/main.py", "rag_pipeline/intake_store.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("", encoding="utf-8")
+    assert "ingest_accepted_scope" not in image_db.features("PIPE", tmp_path).split(",")
+    (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
+    assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
+    assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
+    assert image_db.features("PIPE").split(",")[-1] == "ingest_accepted_scope"  # 이 저장소의 PIPE 코드
+    with pytest.raises(RuntimeError, match="Invalid"):
+        asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))
