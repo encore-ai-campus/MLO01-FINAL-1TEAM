@@ -7,7 +7,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from rag_api.contracts.common import ApiError, PgText
 from rag_api.contracts.documents_admin import StrictDate
-from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 30종). DB 에 CHECK 가 없어 앱이 거름
+from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range
 from rag_shared.limit_settings import request_limit
 
