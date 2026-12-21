@@ -72,6 +72,27 @@ def test_check_before_the_strengthening_is_not_enough(monkeypatch):
     asyncio.run(run())
 
 
+def test_check_without_the_two_null_lines_is_not_enough(monkeypatch):
+    """회신 30차 1-1 글자 그대로(등급 NOT NULL · 배열 안 NULL 두 줄 없음)인 CHECK 가 걸린 DB 도 기동 실패."""
+    async def run():
+        async with _pipe_db(with_scope=True) as db:
+            await db.owner.execute("""
+                ALTER TABLE pipeline_job DROP CONSTRAINT chk_pipeline_job_accepted_scope,
+                    ADD CONSTRAINT chk_pipeline_job_accepted_scope CHECK (
+                        (accepted_security_level IS NULL AND accepted_allowed_depts IS NULL)
+                        OR (job_type = 'ingest' AND accepted_security_level IN ('A', 'B', 'C', 'D')
+                            AND accepted_allowed_depts IS NOT NULL AND cardinality(accepted_allowed_depts) > 0
+                            AND NOT (accepted_security_level IN ('A', 'B')
+                                     AND ('PUBLIC' = ANY(accepted_allowed_depts) OR 'ALL_EMP' = ANY(accepted_allowed_depts)))
+                            AND NOT (accepted_security_level = 'C' AND accepted_allowed_depts <> ARRAY['ALL_EMP']::text[])
+                            AND NOT (accepted_security_level = 'D' AND accepted_allowed_depts <> ARRAY['PUBLIC']::text[])))""")
+            _env(monkeypatch, db)
+            for start in (_serve, worker.main):
+                with pytest.raises(RuntimeError, match="ingest_accepted_scope"):
+                    await start()
+    asyncio.run(run())
+
+
 def test_server_and_worker_pass_the_check_with_the_increment(monkeypatch):
     async def stop(*args, **kwargs):
         raise Stop
