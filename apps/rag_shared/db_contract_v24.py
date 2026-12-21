@@ -99,7 +99,9 @@ FEATURES = {
            AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
                        WHERE c.conrelid = 'public.pipeline_job'::regclass
                          AND c.conname = 'chk_pipeline_job_accepted_scope' AND c.convalidated
+                         AND pg_get_constraintdef(c.oid) LIKE '%(accepted_security_level IS NOT NULL)%'
                          AND pg_get_constraintdef(c.oid) LIKE '%cardinality(accepted_allowed_depts) > 0%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%array_position(accepted_allowed_depts, NULL::text) IS NULL%'
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''ALL_EMP''::text]%'
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''PUBLIC''::text]%')
     """},
