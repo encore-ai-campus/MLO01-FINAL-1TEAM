@@ -38,3 +38,25 @@ WEB01 Nginx는 외부 전달 헤더를 제거하고 실제 연결 주소만 WEB�
 - 공식 Nginx 경로 전환 전 실패하면 이전 Digest와 환경 파일로 Compose를 복구하거나 최초 후보 인스턴스만 종료합니다.
 - 경로 전환 후 실패하면 먼저 백업한 활성 가상 호스트를 되돌려 `nginx -t` 후 reload합니다. 이전 HTTPS 응답, 8080 시연 경로와 CRL을 다시 확인한 다음 후보 Compose를 중지하거나 이전 Digest를 적용합니다. 신규 UI는 신규 APP context API를 사용하므로 APP을 되돌릴 때도 WEB 경로를 먼저 복구합니다.
 - MON01의 UI 프로브는 전환 확인 후 기존 `site.json`에 승인된 URL 두 개를 추가합니다. 복구 시 이전 사이트 설정을 복원하고 기존 MON01 배포 절차로 다시 검사합니다.
+
+## WEB01·WEB02 공통 LOCAL 로그인
+
+같은 이미지에서 `WEB_PUBLIC_ORIGIN`과 `APP_API_ORIGIN`을 호스트별로 지정한다. APP의
+`AUTH_PUBLIC_ORIGIN`은 현재 단일 주소만 비교한다. 도메인이 다르면 해당 Origin을
+승인한 APP 리스너를 각각 사용한다. WEB02 전용 리스너에 WEB01을 임의로 추가하지 않는다.
+브라우저에 DB 연결이나 인증 모드 선택을 제공하지 않는다.
+
+- APP의 UI context와 공개 검색이 통과해야 경로를 전환한다. 그룹웨어 단독 200은
+  APP 장애 시에도 가능하다. 준비 상태와 `/ui`가 실패하면 기존 데모 경로를 유지한다.
+- LOCAL DB 권한과 APP 세션 발급을 승인받고 해당 호스트의 TLS 프록시에서 login·logout
+  POST와 me GET을 검증한 뒤 `WEB_LOCAL_LOGIN_ENABLED=true`로 설정한다.
+- `WEB_APPLICATION_STATUS_ENABLED`는 기본 false다. APP과 두 프록시가
+  `POST /api/v1/auth/applications/status`를 제공하도록 승인된 환경에서만 이 경로를
+  허용 목록에 추가하고 true로 설정한다. 가입·승인 쓰기는 별도로 비활성 상태를 유지한다.
+- 로그인 폼은 `_local_login.html`, 화면 이벤트는 `login.js`, 인증 통신은 `local-auth.js`,
+  로그아웃·세션 만료·탭 동기화는 `session.js`에서 관리한다. 쿠키는 APP이 설정한다.
+  브라우저는 HttpOnly 값을 읽지 않고 같은 출처의 `/auth/me`에서 사용자 UUID를 확인한다.
+- 격리 회귀 검증은 WEB·APP 의존성, Playwright, Chrome, OpenSSL이 있는 관리 PC에서
+  `PYTHONPATH=apps python infra/web/verify_local_login.py`로 실행한다. 임시 TLS와
+  합성 세션을 사용하며 외부 브라우저 요청은 차단한다. 화면은 임시 폴더 또는
+  `WEB_SCREEN_DIR`에 저장한다. 운영 DB, 잠금 횟수, 감사 이력 검증은 별도로 수행한다.

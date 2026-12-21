@@ -50,7 +50,7 @@ class UiV10ProductionTests(unittest.TestCase):
         login = client.get("/login")
         self.assertEqual(login.status_code, 200)
         self.assertIn('data-success-url="/ui/groupware"', login.text)
-        for asset in ("login/ui.css", "login/login.js"):
+        for asset in ("login/ui.css", "login/login.js", "login/local-auth.js", "login/session.js"):
             self.assertEqual(client.get("/ui/static/" + asset).status_code, 200)
 
         for session, menu in ((None, None), ("emp", None), ("manager", "부서 관리"),
@@ -124,7 +124,20 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn('id="password" name="password" type="password" value=""', login.text)
         self.assertIn('data-auth-tab="signup"', login.text)
         self.assertIn('id="signup-receipt-modal"', login.text)
-        self.assertIn('id="application-status-mode"', login.text)
+        self.assertNotIn('id="application-status-mode"', login.text)
+        self.assertNotIn("로그인 상태 유지", login.text)
+        self.assertIn('type="submit" disabled', login.text)
+        self.assertIn("no-store", login.headers["Cache-Control"])
+
+    def test_application_status_requires_login_and_explicit_proxy_opt_in(self):
+        for login, enabled in ((True, "true"), (True, "false"), (False, "true")):
+            with self.subTest(login=login, status=enabled):
+                client = self.make_client(lambda _: self.fail("No APP calls when rendering login"),
+                                          local_login=login, extra_env={"WEB_APPLICATION_STATUS_ENABLED": enabled})
+                response = client.get("/login?next=https://example.invalid")
+                self.assertEqual(response.status_code, 200 if login else 404)
+                self.assertEqual('id="application-status-mode"' in response.text, login and enabled == "true")
+                self.assertNotIn("example.invalid", response.text)
 
     def test_archive_search_and_feedback_submission(self):
         seen = []
@@ -554,6 +567,9 @@ class UiV10ProductionTests(unittest.TestCase):
             UI_DIR / "templates" / "_account_reject_modal.html",
             UI_DIR / "templates" / "live.html",
             UI_DIR / "templates" / "login.html",
+            UI_DIR / "templates" / "_local_login.html",
+            UI_DIR / "static" / "login" / "local-auth.js",
+            UI_DIR / "static" / "login" / "session.js",
             UI_DIR / "templates" / "compose.html",
             UI_DIR / "templates" / "manager.html",
             UI_DIR / "templates" / "account-registration.html",

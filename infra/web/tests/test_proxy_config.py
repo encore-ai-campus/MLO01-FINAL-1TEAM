@@ -35,6 +35,17 @@ class SearchProxyConfigTest(TestCase):
         self.assertIn("proxy_set_header X-Forwarded-For $upmutok_app_client_ip;", app)
         self.assertNotIn("$proxy_add_x_forwarded_for", legacy)
 
+    def test_both_edges_only_publish_session_endpoints_by_default(self):
+        for name in ("web01", "web02"):
+            with self.subTest(name=name):
+                edge = (PROXY / f"{name}-local-auth.conf.example").read_text()
+                routes = [line.strip() for line in edge.splitlines()
+                          if line.strip().startswith("location ") and "/api/" in line]
+                self.assertEqual(routes, ["location ~ ^/api/v1/auth/(login|logout|me)$ {"])
+                for directive in ('proxy_set_header Forwarded "";', 'proxy_set_header X-Real-IP "";',
+                                  'proxy_set_header X-Forwarded-For $remote_addr;', 'proxy_ssl_verify on;'):
+                    self.assertIn(directive, edge)
+
     def test_pipe_path_is_scoped_and_streams_through_both_proxies(self):
         edge = (PROXY / "web01-pipe-intake.conf.example").read_text()
         pipe = (PROXY / "pipe01-internal-tls.conf.example").read_text()
