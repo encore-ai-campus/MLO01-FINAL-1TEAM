@@ -111,6 +111,31 @@ file. Use mode 0600 and exact image IDs, for example
 the same image against its DB in an approved rehearsal. An unknown image
 contract leaves recovery held before Compose changes any container.
 
+Keep the GitHub read credential in `/opt/app/cd/gh-token` (root, 0600).
+The runner uses it for the Actions run and job lookups and the attestation
+CLI. Grant only metadata, Actions and attestations read on this repository.
+An absent file allows public CI lookup only. A rejected credential fails
+closed. For a dedicated GHCR store, install `/opt/app/cd/ghcr/config.json`
+(root 0600 in a root 0700 directory). Buildx, pull and OCI verification use
+that directory. Only hosts without the directory retain the default Docker
+store. A registry denial is never retried with other credentials. Neither
+credential belongs in a service environment or database profile.
+
+For an approved database transition, install the matching Compose file with
+the runner and prepare a private root-owned directory at
+`/opt/app/db-profiles` (0700). Each local image ID needs a complete service
+environment in `<64 lowercase hex digits>.env` (0600, regular file, no links).
+Use literal values and include `DATABASE_URL`, `RAG_DB_NAME` and
+`RAG_DB_CONTRACT`. Keep deployment credentials and image selectors out of these
+files. Keep both profiles immutable while referenced by current, previous or
+pending state. The runner pins the file hash, preflights the live fallback
+before switching, and selects the same profile for Compose run and up.
+An absent directory retains legacy `.env` behavior only for unpinned targets.
+Do not use a manual Compose up to recover a paired deployment. If a profile
+is lost, restore the verified exact file from the restricted backup first.
+This restores application bindings only. Reconcile any writes to the other
+database separately before reopening traffic.
+
 To roll back by hand, stop the timer to pause new updates and run:
 
 ```sh
