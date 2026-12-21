@@ -305,15 +305,31 @@ class Deployment:
         if self.state.get("recovery_required") and not operator_retry:
             raise RuntimeError("Recovery requires operator verification; deployment remains held")
         pending = self.state["pending"]
-        previous, target = pending["previous"], pending["target"]
+        target = {"image_id": "unknown"}
         try:
-            if previous is None and pending.get("bootstrap"):
+            if not isinstance(pending, dict):
+                raise RuntimeError("Malformed pending recovery state")
+            for key in ("target", "previous"):
+                item = pending[key]
+                if key == "previous" and item is None:
+                    continue
+                if (not isinstance(item, dict) or not DIGEST.fullmatch(item.get("image_id", ""))
+                        or not isinstance(item.get("ref"), str) or not item["ref"]
+                        or (item.get("digest") and (not DIGEST.fullmatch(item["digest"])
+                                                    or not SHA.fullmatch(item.get("sha", ""))))):
+                    raise RuntimeError("Malformed pending recovery image")
+            previous, target = pending["previous"], pending["target"]
+            if previous is None:
+                if pending.get("bootstrap") is not True or getattr(self.runtime, "project", None) != "app02":
+                    raise RuntimeError("Missing recovery image outside APP02 bootstrap")
                 self.runtime.undo_initial(target)
             else:
+                if pending.get("bootstrap"):
+                    raise RuntimeError("Conflicting bootstrap recovery state")
                 self.runtime.preflight(previous, rollback=True)
                 self.runtime.activate(previous)
                 self.runtime.verify(previous)
-        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             self.state["recovery_required"] = True
             self.save()
             self.audit("recovery-required", target)
@@ -355,7 +371,8 @@ class Deployment:
             return
         if mode == "rollback":
             current, previous = self.state.get("current"), self.state.get("previous")
-            if current and "previous" in self.state and previous is None:
+            if (getattr(self.runtime, "project", None) == "app02"
+                    and current and "previous" in self.state and previous is None):
                 self.state["pending"] = {"bootstrap": True, "target": current, "previous": None}
                 self.save()
                 self.recover(operator_retry=True)
@@ -377,6 +394,9 @@ class Deployment:
         if not approved:
             print("No locally approved release")
             return
+        if (mode == "deploy" and getattr(self.runtime, "project", None) == "app02"
+                and not self.state.get("current")):
+            raise RuntimeError("APP02 requires explicit --bootstrap")
         if self.state.get("current", {}).get("digest") == approved["digest"]:
             print("Approved digest already deployed")
             return
@@ -399,8 +419,6 @@ class Deployment:
             self.runtime.require_empty()
             self.switch(target, None)
             return
-        if getattr(self.runtime, "project", None) == "app02" and not self.state.get("current"):
-            raise RuntimeError("APP02 requires explicit --bootstrap")
         preserved = self.runtime.preserve()
         current = self.state.get("current", {})
         if current and current["image_id"] != preserved["image_id"]:
@@ -418,12 +436,14 @@ def main():
     modes.add_argument("--bootstrap", action="store_const", dest="mode", const="bootstrap")
     parser.set_defaults(mode="deploy")
     options = parser.parse_args()
-    host = socket.gethostname().split(".")[0].lower()
+    host = socket.gethostname().split(".")[0]
     if os.geteuid() != 0 or host not in PROJECTS:
         raise RuntimeError("Requires root on an approved APP host")
     if options.mode == "bootstrap" and host != "app02":
         raise RuntimeError("Bootstrap is restricted to APP02")
-    directory = STATE_DIR if host == "app01" else STATE_DIR / host
+    if host == "app02" and os.path.lexists(STATE_DIR / host):
+        raise RuntimeError("Review legacy APP02 state before moving to the separate directory")
+    directory = STATE_DIR if host == "app01" else STATE_DIR.with_name("cd-state-app02")
     path = APPROVAL if host == "app01" else APP / "cd" / "approved-app02.json"
     os.umask(0o077)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

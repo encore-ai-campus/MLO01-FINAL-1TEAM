@@ -75,6 +75,7 @@ class DeploymentTest(unittest.TestCase):
         return cd.read_state(self.path / "state.json")
 
     def test_app02_first_release_and_rollback(self):
+        self.runtime.project = "app02"
         with (patch.object(self.runtime, "require_empty", create=True) as check,
               patch.object(self.runtime, "undo_initial", create=True) as remove,
               patch.object(self.runtime, "preserve", side_effect=AssertionError)):
@@ -89,6 +90,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(state["failed"][DIGEST], SHA)
 
     def test_bootstrap_requires_explicit_approval_and_empty_host(self):
+        self.runtime.project = "app02"
         with self.assertRaises(RuntimeError):
             self.deploy("bootstrap", None)
         with patch.object(self.runtime, "require_empty", side_effect=RuntimeError, create=True):
@@ -97,6 +99,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertFalse(self.runtime.switches)
 
     def test_failed_bootstrap_checks_db_before_up_and_recovers_smoke_failure(self):
+        self.runtime.project = "app02"
         with (patch.object(self.runtime, "require_empty", create=True),
               patch.object(self.runtime, "undo_initial", create=True) as undo):
             self.runtime.schema_error = True
@@ -114,6 +117,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertNotIn("current", cd.read_state(other / "state.json"))
 
     def test_interrupted_bootstrap_holds_on_uncertain_cleanup(self):
+        self.runtime.project = "app02"
         self.runtime.interrupted = True
         with patch.object(self.runtime, "require_empty", create=True), self.assertRaises(KeyboardInterrupt):
             self.deploy("bootstrap")

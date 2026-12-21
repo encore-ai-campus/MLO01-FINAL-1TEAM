@@ -136,7 +136,7 @@ WEB01 인증 프록시는 수신한 전달 헤더를 버리고 접속자의 소�
 
 APP01 retains project `app`, its approval, state and existing-container requirement.
 APP02 uses project `app02`, `/opt/app/cd/approved-app02.json` (same reviewed SHA/digest
-format and ownership checks), and `/opt/app/cd-state/app02`. Install the same reviewed
+format and ownership checks), and `/opt/app/cd-state-app02`. If a previous test installation has a nested APP02 state directory, stop and reconcile that state before upgrading. Install the same reviewed
 Compose, smoke and DB files on the separate host. Provide its own root-only environment,
 Buildx, GitHub CLI and read-only registry permissions. Never copy host credentials, timers
 or rollback state. Confirm the network, DB contract, LOCAL grants and TLS before routing.
@@ -144,16 +144,16 @@ or rollback state. Confirm the network, DB contract, LOCAL grants and TLS before
 Run as root on APP02 only with independent deployment approval:
 
 ```sh
-python3 /opt/app/cd/pull-deploy.py --check
-python3 /opt/app/cd/pull-deploy.py --bootstrap
+/usr/bin/python3 /opt/app/cd/pull-deploy.py --check
+/usr/bin/python3 /opt/app/cd/pull-deploy.py --bootstrap
 ```
 
 Bootstrap requires an empty project including stopped containers. It runs the regular
 provenance, DB and two-pass smoke checks. Wait for the deployed audit entry and check
-HTTPS separately. Future approved upgrades use the ordinary invocation without flags.
+HTTPS separately. Future approved upgrades are manual and use the ordinary invocation without flags.
 Interrupted transactions take priority over new approvals.
 
-Drain the node before running `python3 /opt/app/cd/pull-deploy.py --rollback`.
+Drain the node before running `/usr/bin/python3 /opt/app/cd/pull-deploy.py --rollback`.
 First-release rollback on APP02 stops and removes only the verified service container.
 Unexpected ownership or cleanup failure holds recovery for operator review. Later
 upgrades restore the previous image after DB preflight. No rollback changes the database,
