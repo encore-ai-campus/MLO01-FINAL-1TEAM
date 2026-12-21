@@ -15,7 +15,7 @@ def features(service, apps=APPS):
     pipe = apps / "rag_pipeline"
     if not ((api if service == "APP" else pipe) / "main.py").is_file():
         raise ValueError(f"Missing {service} source")
-    selected = []
+    selected, scope = [], False
     if service == "APP":
         documents = api / "contracts/documents_admin.py"
         if documents.is_file():
@@ -23,18 +23,18 @@ def features(service, apps=APPS):
             if "class RestoreJobAcceptedResponse(" in documents.read_text(encoding="utf-8"):
                 selected.append("restore-results")
     else:
-        intake = pipe / "ingestion.py"
-        if (pipe / "intake_store.py").is_file() or (
+        intake, store = pipe / "ingestion.py", pipe / "intake_store.py"
+        if store.is_file() or (
             intake.is_file() and "def acl_denied(" in intake.read_text(encoding="utf-8")
         ):
             selected.append("pipe-guards")
+        scope = store.is_file() and "accepted_allowed_depts" in store.read_text(encoding="utf-8")  # 20261220_01 접수 범위 쓰기
     snapshot = api / "settings/snapshot.py" if service == "APP" else pipe / "settings_snapshot.py"
     if snapshot.is_file():
         selected.append("settings")
     if (apps / "rag_shared/workflow_policy.py").is_file():
         selected.append("document-review")
-    store = pipe / "intake_store.py"
-    if service == "PIPE" and store.is_file() and "accepted_allowed_depts" in store.read_text(encoding="utf-8"):
+    if scope:
         selected.append("ingest_accepted_scope")
     return ",".join(selected)
 
