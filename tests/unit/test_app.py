@@ -2,6 +2,7 @@
 인증은 이 앱에 없다: 요청자 정보의 기본은 비로그인이고 인증 모듈이 바꿔 끼웁니다(auth/context.py)."""
 import asyncio
 import dataclasses
+import json
 import logging
 import time
 import uuid
@@ -13,6 +14,7 @@ import pytest
 from asgi_client import post, request
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fastapi import Request
+from integration.integration_accounts import LOGIN
 from test_rules import rules_file
 
 from rag_api import main
@@ -22,6 +24,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.main import create_app
 from rag_api.settings import departments
 from rag_api.shared.config import Config
+from rag_shared.logs import JsonFormatter
 
 NOW = datetime.now(UTC)
 
@@ -60,7 +63,7 @@ def test_default_requester_is_always_anonymous(app):
     클라이언트가 보낸 값으로 채우지 않음."""
     for headers in ({}, {"Authorization": "Bearer abc.def.ghi"}, {"Authorization": "Basic Zm9vOmJhcg=="},
                     {"X-Dept-Code": "HR", "X-Role": "ADMIN", "X-User-Id": str(uuid.UUID(int=2)), "Cookie": "token=x",
-                     "X-Test-User": "admin@company.com"}):  # 마지막은 본체 DB 시험이 쓰는 헤더: 앱 코드가 읽으면 안 됨
+                     "X-Test-User": LOGIN["admin"]}):  # 마지막은 본체 DB 시험이 쓰는 헤더: 앱 코드가 읽으면 안 됨
         ctx = get_context(app, headers)
         assert (ctx.principal_type, ctx.user_id, ctx.status, ctx.dept_code, ctx.extra_depts, ctx.role, ctx.active_pack) == (
             "anonymous", None, None, None, [], None, "it_service"), headers
@@ -184,7 +187,7 @@ def test_body_limit_is_64kib_before_anything_else(app):
 
 # --- 앱 시작 ------------------------------------------------------------------------------------------------------
 
-def startup_runner(monkeypatch, create_app):
+def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None):
     """lifespan 을 DB·임베딩 서버 없이 돌리는 함수를 만듦. 앱 팩토리(`create_app`)를 받습니다. 설정 환경 변수는 모두 지운 뒤 여기서
     정함(셸 값에 흔들리지 않게).
     `run(**환경 변수)` → 시작한 앱(값이 None 이면 그 변수를 지움). 풀 만들기 인자는 app.state.pool.kwargs, 가짜 풀을 만든 횟수는
@@ -192,6 +195,10 @@ def startup_runner(monkeypatch, create_app):
     class Pool:
         def __init__(self, kwargs):
             self.kwargs = kwargs
+
+        async def fetchval(self, sql):
+            assert sql == "SELECT to_regclass('api_rate.policy')"
+            return None  # 기본 비활성 배치의 DB에는 D1 마이그레이션이 없음
 
         @asynccontextmanager
         async def acquire(self):
@@ -215,7 +222,7 @@ def startup_runner(monkeypatch, create_app):
     class FakeLLM:  # 실제 LLM 서버에 닿지 않게(qa 계획 4.2). warm_up_error 를 주면 미리 부르기가 그 예외를 냄
         warm_up_error: Exception | None = None
 
-        def __init__(self, cfg):
+        def __init__(self, cfg, *, approve=None):
             self.cfg, self.closed, self.warmed = cfg, False, 0
 
         async def warm_up(self):
@@ -231,20 +238,22 @@ def startup_runner(monkeypatch, create_app):
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
     monkeypatch.setattr(main.departments, "load", no_depts)
     monkeypatch.setattr(main.term_stats, "refresh", no_op)
-    monkeypatch.setattr(main, "LLMClient", FakeLLM)
+    monkeypatch.setattr(main, "LLMClient", llm_client or FakeLLM)
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
 
     def run(**env):
         base = {"DATABASE_URL": "postgresql://unused/x", "ACTIVE_PACKS": "base,it_service",
                 "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
-                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}
+                "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
             monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
 
         async def go():
             app = create_app()
             async with app.router.lifespan_context(app):
+                if on_started:
+                    await on_started(app)
                 app.state.running_tasks = [t.get_coro().__name__ for t in asyncio.all_tasks() if t is not asyncio.current_task()]
                 stopping = time.monotonic()
             app.state.stop_s = time.monotonic() - stopping  # 시간 상한이 작업을 대신 취소해 주는 변형을 잡으려고 끝나는 데 걸린 시간을 잼
@@ -289,7 +298,7 @@ def test_app_does_not_start_with_another_tokenizer_file(startup):
 
 def test_app_starts_with_defaults(startup):
     app = startup()
-    assert app.state.engine is not None and app.state.active_pack == "it_service"
+    assert app.state.engine is not None and app.state.archive is not None and app.state.active_pack == "it_service"
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
     assert app.state.rules.cooperation_request.startswith("본 문서는 {dept_name}")  # 패키지 안 rules.yaml
@@ -309,9 +318,61 @@ def test_startup_reads_pool_and_rules_settings(startup, tmp_path):
 
 def test_llm_client_from_settings_closed_at_end(startup):
     app = startup()
-    assert app.state.llm.cfg.llm_base_url == "http://unused.invalid/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
+    assert app.state.llm.cfg.llm_base_url == "http://127.0.0.1:1/v1" and app.state.llm.closed  # 앱이 끝날 때 닫음
     assert app.state.llm.warmed == 1  # 시작 때 한 번 미리 부름(4단계 검토 P2-2)
     assert startup(LLM_BASE_URL=None, LLM_MODEL=None).state.llm is None  # 주소가 비면 LLM 없이(qa 가 대체 응답)
+
+
+@pytest.mark.parametrize("provider, model, url", [
+    ("openai", "gpt-4.1-mini", "https://api.openai.com/v1"),
+    ("anthropic", "claude-sonnet-4-5", "https://api.anthropic.com"),
+])
+def test_official_llm_uses_default_endpoint_without_external_warmup(startup, provider, model, url):
+    llm = startup(LLM_PROVIDER=provider, LLM_MODEL=model, LLM_BASE_URL=None, LLM_API_KEY="synthetic").state.llm
+    assert llm.cfg.llm_url == url and llm.warmed == 0 and llm.closed
+
+
+def test_official_key_is_checked_before_database_startup(startup):
+    with pytest.raises(ValueError, match="LLM_API_KEY"):
+        startup(LLM_PROVIDER="openai", LLM_MODEL="gpt-4.1-mini", LLM_BASE_URL=None)
+    assert startup.pool_calls == []
+
+
+REMOTE_LLM = "http://10.0.0.5:11434/v1"  # 사내 다른 서버의 모델 서버: compatible 이어도 원격 전송
+
+
+def policy_text(**changes):
+    rule = {"provider": "compatible", "origin": "http://10.0.0.5:11434", "purposes": ["qa"], "packs": ["it_service"],
+            "grades": ["D"], "fields": ["question", "evidence", "titles", "departments"]}
+    return json.dumps({"rules": [rule | changes]})
+
+
+@pytest.mark.parametrize("url, policy, approver, warned", [
+    pytest.param("http://127.0.0.1:1/v1", None, None, None, id="local"),
+    pytest.param(REMOTE_LLM, None, None, "unconfigured", id="unconfigured"),
+    pytest.param(REMOTE_LLM, None, lambda transfer: False, None, id="unconfigured-other-approver"),
+    pytest.param(REMOTE_LLM, "{", None, None, id="invalid"),  # 읽을 때의 qa.transfer_policy_invalid 한 줄뿐
+    pytest.param(REMOTE_LLM, policy_text(), None, None, id="loaded-qa-rule"),
+    pytest.param(REMOTE_LLM, policy_text(grades=["A"]), None, None, id="loaded-qa-rule-other-grades"),  # 등급은 요청마다
+    pytest.param(REMOTE_LLM, policy_text(purposes=["evaluation"]), None, "loaded", id="loaded-evaluation-only"),  # 예시 정책처럼
+    pytest.param(REMOTE_LLM, policy_text(packs=["ecommerce"]), None, "loaded", id="loaded-other-pack"),
+    pytest.param(REMOTE_LLM, policy_text(origin="http://10.0.0.6:11434"), None, "loaded", id="loaded-other-origin"),
+])
+def test_startup_warns_once_when_remote_answers_cannot_be_sent(monkeypatch, tmp_path, caplog, url, policy, approver, warned):
+    run = startup_runner(monkeypatch, lambda: create_app(llm_approval=approver))
+    file = tmp_path / "policy.json"
+    if policy is not None:
+        file.write_text(policy)
+    with caplog.at_level(logging.WARNING):
+        run(LLM_BASE_URL=url, LLM_API_KEY="synthetic-llm-secret", LLM_TRANSFER_POLICY_FILE=None if policy is None else str(file))
+    events = [r.event for r in caplog.records if getattr(r, "event", "") in ("startup.llm_egress", "qa.transfer_policy_invalid")]
+    assert events == (["qa.transfer_policy_invalid"] if policy == "{" else ["startup.llm_egress"] if warned else [])
+    # 운영 로그 형식 그대로: 스킴 · 호스트 · 포트 · 공급자 · 정책 상태만(열쇠 · 정책 파일 경로 · 규칙 없음)
+    lines = [json.loads(JsonFormatter("rag_api").format(r)) for r in caplog.records if getattr(r, "event", "") == "startup.llm_egress"]
+    assert [{k: v for k, v in line.items() if k != "ts"} for line in lines] == ([{
+        "level": "warning", "app": "rag_api", "logger": "rag_api.main", "event": "startup.llm_egress", "code": warned,
+        "msg": f"원격 LLM 으로 답변을 보낼 허용이 없어 답변은 원문 발췌 대체 응답이 됨: http://10.0.0.5:11434 provider=compatible policy={warned}",
+    }] if warned else [])
 
 
 def test_app_starts_when_llm_warm_up_fails(startup, caplog):
@@ -335,19 +396,15 @@ def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
 
 def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     calls = []
+    keyword_index = object()
 
-    async def refresh(conn):
-        calls.append(conn)
+    async def refresh(index):
+        calls.append(index)
         if len(calls) == 1:
             raise OSError("DB 없음")
 
-    class Pool:
-        @asynccontextmanager
-        async def acquire(self):
-            yield None
-
     async def go():
-        task = asyncio.create_task(main._refresh_term_stats(Pool(), 0.01))
+        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01))
         while len(calls) < 2:  # 한 번 실패해도 다음 주기에 다시(못 하면 wait_for 시간 초과)
             await asyncio.sleep(0.005)
         task.cancel()
@@ -355,6 +412,7 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
     monkeypatch.setattr(main.term_stats, "refresh", refresh)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         asyncio.run(asyncio.wait_for(go(), 2))
+    assert calls[:2] == [keyword_index, keyword_index]
     first = caplog.records[0]
     assert (first.getMessage(), first.event, first.code) == ("검색 통계 갱신 실패, 다음 주기에 다시: OSError", "term_stats.refresh_failed", "OSError")
     assert "DB 없음" not in first.getMessage()  # 예외 글은 로그에 없음

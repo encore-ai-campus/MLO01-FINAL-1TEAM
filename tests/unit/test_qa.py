@@ -16,6 +16,7 @@ import pytest
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
+from rag_api.documents.service import drain
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, RelatedLaw, RetrievalResult, RetrievedChunk, Status,
@@ -62,7 +63,8 @@ class FakeEngine:
     def __init__(self, *results, visible=None, hints=(), graph=None, hidden=()):
         self.cfg = Config(database_url="x")
         self.results, self.visible, self.hints, self.graph = list(results), visible, list(hints), graph or {}
-        self.hidden, self.hidden_calls = set(hidden), []  # 볼 수 없는 현행 문서(감사 ACL_DENIED 대상)
+        # 볼 수 없는 현행 문서 → 등급(감사 ACL_DENIED 대상). 집합으로 주면 B급
+        self.hidden, self.hidden_calls = hidden if isinstance(hidden, dict) else dict.fromkeys(hidden, "B"), []
         self.queries, self.visible_calls, self.graph_calls, self.todays, self.stale = [], [], [], [], set()
 
     async def retrieve(self, q, ctx, *, today):
@@ -78,7 +80,7 @@ class FakeEngine:
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
         self.todays.append(today)
-        return [d for d in doc_ids if d in self.hidden]
+        return {d: self.hidden[d] for d in doc_ids if d in self.hidden}
 
     async def unverified_doc_ids(self, doc_ids, ctx, *, today):
         self.todays.append(today)
@@ -118,13 +120,19 @@ class AuditPool:
             raise ConnectionError("감사 DB 없음")
         yield self
 
-    async def execute(self, sql, *args):
+    async def fetchval(self, sql, *args):
         self.rows.append(args)
+        return uuid.uuid4()
 
 
 def ask(engine, ctx=FIN, llm=None, pool=None, **req):
-    return asyncio.run(service.answer(engine, llm, RULES, DEPTS, QA_DEPTS, QARequest(**{"question": "정산", **req}), ctx,
-                                      "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1"))
+    async def go():
+        try:
+            return await service.answer(engine, llm, RULES, DEPTS, QA_DEPTS, QARequest(**{"question": "정산", **req}), ctx,
+                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1")
+        finally:
+            await drain()  # 거부 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
+    return asyncio.run(go())
 
 
 # --- 근거 부족 판정 함수(R3) ---------------------------------------------------------------------------------
@@ -319,12 +327,38 @@ def test_groupware_guide_by_menu_and_default():
 
 def test_doc_ids_keep_only_visible_and_audit_hidden_only():
     """뺀 문서 B(볼 수 없는 현행)·D(없음·옛 문서 등)·E(볼 수 없는 현행) 중 B·E 만 감사 ACL_DENIED 한 줄씩(감사 계획 3.2)."""
-    engine, pool = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B", "E"}), AuditPool()
+    engine, pool = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B": "B", "E": "A"}), AuditPool()
     ask(engine, pool=pool, doc_ids=["A", "B", "C", "D", "E", "B"])
     assert engine.queries[0].doc_ids == ("A", "C")  # 찾기는 볼 수 있는 고른 문서 안에서만
     uid = uuid.UUID(int=1)
-    assert pool.rows == [("acl_denied", uid, None, '{"doc_id": "B", "trace_id": "qa-test"}', "10.0.0.1"),
-                         ("acl_denied", uid, None, '{"doc_id": "E", "trace_id": "qa-test"}', "10.0.0.1")]
+    detail = '{{"doc_id": "{}", "trace_id": "qa-test", "actor_role": "employee", "reason": "{}", "via": "qa_doc_ids"}}'
+    assert pool.rows == [("acl_denied", uid, None, detail.format("B", "dept_forbidden"), "10.0.0.1"),  # 원문 보기 거부와 같은 모양
+                         ("acl_denied", uid, None, detail.format("E", "grade_a_denied"), "10.0.0.1")]
+
+
+def test_doc_ids_answer_does_not_wait_for_the_denial_audit():
+    """골라 묻기 거부 감사는 원문 보기와 같이 응답 경로 밖(audit_later): 쓰기가 끝나지 않아도 답하고, 줄은 drain 뒤에 남음."""
+    class SlowPool(AuditPool):
+        started, release = 0, None
+
+        async def fetchval(self, sql, *args):
+            self.started += 1
+            await self.release.wait()
+            return await super().fetchval(sql, *args)
+
+    async def go():
+        pool, engine = SlowPool(), FakeEngine(result([]), visible={"A"}, hidden={"B"})
+        pool.release = asyncio.Event()
+        r = await asyncio.wait_for(service.answer(engine, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산", doc_ids=["A", "B"]),
+                                                  FIN, "qa-test", TODAY, pool=pool, ip="10.0.0.1"), 1)
+        assert pool.rows == []
+        await asyncio.sleep(0)
+        assert pool.started == 1  # 쓰기는 이미 시작됨
+        pool.release.set()
+        await drain()
+        return r, pool.rows
+    r, rows = asyncio.run(go())
+    assert r.result == "insufficient_evidence" and [(row[0], json.loads(row[3])["doc_id"]) for row in rows] == [("acl_denied", "B")]
 
 
 def test_audit_failure_does_not_block_answer(caplog):
@@ -459,29 +493,23 @@ def test_answered_standard_template_header(enough):
     assert [e.doc_id for e in r.evidence] == ["S1", "S2"] and "([S1 제목])" in (r.header or "")
 
 
-def test_header_follows_the_first_cited_documents_type_and_cards_say_which_tier_of_evidence(enough):
-    """공식 사규 없이 인용: 첫 인용 문서가 외부 참고 사례면 그 문구, 표준 양식이면 표준 양식 문구. 사규가 하나라도 있으면 머리말 없음.
-    카드의 doc_type 으로 사규·표준 양식·외부 참고 사례를 가름(source_tier 는 둘 다 2)."""
-    bm = lambda d, n=1: chunk(d, n, tier=2, doc_type="benchmark_reference")  # noqa: E731
-    engine = FakeEngine(result([bm("B0"), chunk("S0", tier=2), chunk("S1", 2, tier=2), bm("B1", 3)]))  # 근거 E1~E4
-    benchmark = "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 외부 참고 사례([B0 제목])를 기준으로 안내합니다."
+def test_header_follows_standard_template_and_cards_say_which_tier_of_evidence(enough):
+    """공식 사규 없이 인용하면 표준 양식 머리말, 사규가 하나라도 있으면 머리말 없음.
+    21·22차 회신: 외부 참고 사례는 QA 후보에서 제외되어 표준 양식 머리말만 씀."""
+    engine = FakeEngine(result([chunk("S0", tier=2), chunk("S1", 2, tier=2)]))  # 근거 E1~E2
     r = ask(engine, llm=FakeLLM(sentences(("답.", [1]))))
-    assert r.header == benchmark and [e.doc_type for e in r.evidence] == ["benchmark_reference"]
-    assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
-    r = ask(engine, llm=FakeLLM(sentences(("답.", [4]), ("또.", [2]))))  # E2(S0)·E4(B1): 근거 순서의 첫 문서가 표준 양식
     assert r.header == RULES.standard_template_header.format(title="S0 제목")
-    assert [e.doc_type for e in r.evidence] == ["standard_template", "benchmark_reference"]
-    r = ask(engine, llm=FakeLLM(sentences(("답.", [1, 2]))))  # 첫 문서 B0 → 외부 참고 사례 문구(다음 문서가 양식이어도)
-    assert r.header == benchmark
-    r = ask(FakeEngine(result([chunk("P0"), bm("B0")])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
-    assert r.header is None and [e.doc_type for e in r.evidence] == ["official_policy", "benchmark_reference"]
+    assert [e.doc_type for e in r.evidence] == ["standard_template"]
+    assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
+    r = ask(FakeEngine(result([chunk("P0"), chunk("S0", tier=2)])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
+    assert r.header is None and [e.doc_type for e in r.evidence] == ["official_policy", "standard_template"]
 
 
 def test_fallback_excerpts_carry_doc_type_too():
-    engine = FakeEngine(result([chunk("S0", tier=2), chunk("B0", tier=2, doc_type="benchmark_reference"), chunk("P0")], is_fallback=True))
+    engine = FakeEngine(result([chunk("S0", tier=2), chunk("O0", doc_type="ojt_guide"), chunk("P0")], is_fallback=True))
     r = ask(engine)  # LLM 없음 → 대체 응답, 1순위 먼저
     assert [(e.doc_id, e.doc_type) for e in r.excerpts] == [
-        ("P0", "official_policy"), ("S0", "standard_template"), ("B0", "benchmark_reference")]
+        ("O0", "ojt_guide"), ("P0", "official_policy"), ("S0", "standard_template")]
 
 
 def test_citation_validation(enough):

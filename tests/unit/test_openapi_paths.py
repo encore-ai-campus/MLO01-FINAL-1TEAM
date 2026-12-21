@@ -1,23 +1,12 @@
 """두 앱의 OpenAPI 경로·메서드가 API 명세의 목록과 정확히 같은지(빠진 것도, 표에 없는 것도 실패).
-원본은 docs/api.md 1절, 바꾸면 함께. docs/ 는 git 에 올리지 않아 표를 여기에 그대로 둠. DB·토크나이저 없이 앱 객체만 만듦(lifespan 을 돌리지 않음).
+표는 openapi_check.SPEC(원본 docs/api.md 1절). DB·토크나이저 없이 앱 객체만 만듦(lifespan 을 돌리지 않음).
 로컬 인증 모듈(tests/local_auth, 임시)은 본체 앱과 별개 앱 팩토리라 이 시험의 앱에 경로를 더하지 않음."""
 import pytest
+from openapi_check import SPEC
 
 from rag_api.main import create_app as create_api_app
 from rag_pipeline.main import create_app as create_pipeline_app
 
-SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로
-    "rag_api": {
-        ("POST", "/api/v1/search/documents"),
-        ("POST", "/api/v1/qa/answers"),
-        ("GET", "/api/v1/documents/{doc_id}"),
-    },
-    "rag_pipeline": {
-        ("POST", "/admin/v1/ingestion/uploads"),
-        ("GET", "/admin/v1/ingestion/uploads/{job_id}"),
-        ("GET", "/admin/v1/ingestion/uploads/{job_id}/events"),
-    },
-}
 HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
 

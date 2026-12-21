@@ -37,6 +37,7 @@ class ReviewedTeamdevRelease:
     """Authorize the exact v2.3 batch using the shared release journal and GitHub evidence."""
 
     entries = TEAM_V23
+    prepare = b""
 
     def __init__(self, manifest_bytes, evidence_bytes, journal, receipts, observed_at):
         from infra.release.contract import GitHubAttestations, read_manifest
@@ -65,6 +66,10 @@ class ReviewedTeamdevRelease:
                         for version, (name, digest, _) in changes.items())
         if (database, sha, entries) != (TEAM_DATABASE, self.manifest.source_sha, self.entries):
             raise ValueError("Release held: target, source, order or checksums differ")
+
+    def verify_history(self, history):
+        if history:
+            raise ValueError("Release held: reviewed execution accepts only the initial increment")
 
     def select_plan(self, plan):
         # The attestation describes the original ordered pair. No additional SQL can ride along.
@@ -95,6 +100,10 @@ class ReviewedTeamdevV23Increment(ReviewedTeamdevRelease):
 
     entries = TEAM_V23[1:]
     predecessor = "5503bbbf179af19e68b4cd27461c5f047325c763feb33f1ad0b74fcded05c9e3"
+
+    def verify_history(self, history):
+        if tuple(history) != (TEAM_V22[0][0],):
+            raise ValueError("Release held: expected the reviewed v2.2 history")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

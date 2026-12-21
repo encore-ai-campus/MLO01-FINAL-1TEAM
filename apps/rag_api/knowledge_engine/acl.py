@@ -8,6 +8,8 @@
 
 ADMIN 은 모든 문서를 보되, A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만 봅니다(14차 회신 2절 1번).
 """
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 
 from rag_api.auth.context import AuthContext
@@ -33,8 +35,11 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
 
 
 def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
-    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5)."""
+    """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
+    21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
+    if "benchmark" not in packs:
+        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
@@ -51,19 +56,71 @@ def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
     return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, depts)]
 
 
+@dataclass(frozen=True)
+class AccessFilter:
+    """어댑터로 넘기는 열람·범위 값(계획 3.3). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
+    visible_depts: tuple[str, ...] | None  # None 은 ADMIN(A급은 admin_own_depts 로 제한)
+    admin_own_depts: tuple[str, ...]
+    packs: tuple[str, ...]
+    today: date
+    dept_filter: tuple[str, ...] = ()
+    doc_types: tuple[str, ...] = ()
+    doc_ids: tuple[str, ...] = ()
+
+    @property
+    def exclude_benchmark_reference(self) -> bool:
+        return "benchmark" not in self.packs
+
+
+def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
+                  dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
+                  doc_ids: Sequence[str] = ()) -> AccessFilter:
+    """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter 를 만듭니다."""
+    depts = visible_set(ctx)
+    own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
+    return AccessFilter(
+        visible_depts=None if depts is None else tuple(depts),
+        admin_own_depts=own,
+        packs=tuple(packs),
+        today=today,
+        dept_filter=tuple(dept_filter),
+        doc_types=tuple(doc_types),
+        doc_ids=tuple(doc_ids),
+    )
+
+
+def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
+    """AccessFilter 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합 + 추가 필터)."""
+    sql = current_predicate(flt.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(flt.packs),))
+    if flt.exclude_benchmark_reference:
+        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
+    if flt.visible_depts is not None:
+        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(flt.visible_depts),))
+    else:
+        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(flt.admin_own_depts),))
+    if flt.dept_filter:
+        sql += Sql(f" AND {d}.dept_owner = ANY($?::text[])", (list(flt.dept_filter),))
+    if flt.doc_types:
+        sql += Sql(f" AND {d}.doc_type = ANY($?::text[])", (list(flt.doc_types),))
+    if flt.doc_ids:
+        sql += Sql(f" AND {d}.doc_id = ANY($?::text[])", (list(flt.doc_ids),))
+    return sql
+
+
 def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
     """문서 `d`·현행 버전 `v`(종료일이 `today` 이전이면 현행 아님, 4.1) 에 거는 조건. 청크는 `c.version_id = v.version_id` 로 붙입니다."""
-    return current_predicate(today, d, v) + Sql(" AND ") + visible_predicate(ctx, packs, d)
+    return predicate(access_filter(ctx, packs, today), d, v)
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열어도 감사·403 없이
-    404: ADMIN 의 A급 직접 열기를 감사할지는 메인기획 확인 대기)."""
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
+    감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
     depts = visible_set(ctx)
     if depts is None:
         return None
+    bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]) AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
 
 
 def hidden_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
