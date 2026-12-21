@@ -193,6 +193,34 @@ def test_auto_publish_by_admin_gets_the_same_check(tokenizer):
     _run(go)
 
 
+def test_every_grade_upload_passes_the_strengthened_check(tokenizer):
+    """회신 30차 1-1 강화 CHECK(등급 · 부서 짝): A · B · C · D 새 문서(등급 적음 · 부서로 추론)와 등급 없는 새 판(문서 등급
+    이어받음)의 접수 범위가 예약 INSERT 를 지나 게시됨."""
+    async def go(s3, raw):
+        async with _env(s3, raw, tokenizer) as e:
+            async def scope(job):
+                return tuple(await e.owner.fetchrow("SELECT accepted_security_level, accepted_allowed_depts FROM pipeline_job"
+                                                    " WHERE job_id = $1", uuid.UUID(job)))
+
+            cases = (("IT-FIN-951", "FIN", "A", "fin_admin", ("A", ["FIN"])),
+                     ("IT-FIN-952", "FIN, HR", "B", "admin", ("B", ["FIN", "HR"])),
+                     ("IT-FIN-953", "ALL_EMP", "C", "admin", ("C", ["ALL_EMP"])),
+                     ("IT-FIN-954", "PUBLIC", "D", "admin", ("D", ["PUBLIC"])),
+                     ("IT-FIN-955", "ALL_EMP", None, "admin", ("C", ["ALL_EMP"])),
+                     ("IT-FIN-956", "PUBLIC", None, "admin", ("D", ["PUBLIC"])))
+            for did, allowed, level, actor, want in cases:
+                job = await e.upload(actor, _head(did, allowed, level, "옛문구"))
+                assert await scope(job) == want, did
+                await one(e.w, e.pool)
+                assert (await e.doc_acl(did))[:2] == want, did
+            for did, allowed, _, actor, want in cases[:4]:
+                job = await e.revise(actor, did, allowed, level=None)
+                assert await scope(job) == want, did
+                await one(e.w, e.pool)
+                assert (await versions(e.owner, did))["v1.1"]["version_status"] == "active", did
+    _run(go)
+
+
 def test_pre_deploy_job_without_accepted_scope_keeps_old_behavior(tokenizer):
     """접수 범위가 없는 작업(이 고침 배포 전에 예약된 행을 DB 에서 직접 흉내 냄)은 지금처럼 확인 없이 대기 판을 만든다."""
     async def go(s3, raw):
