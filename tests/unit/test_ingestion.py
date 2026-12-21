@@ -242,7 +242,8 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     conn.fetchrow = AsyncMock(return_value={
         "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": uuid.UUID(job.intake_id),
         "reservation_uploaded_by": uuid.UUID(job.uploader), "reservation_source_type": "official_policy",
-        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_sha256": job.sha256,
+        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_requires_review": False,
+        "reservation_sha256": job.sha256,
         "reservation_put_started_at": datetime.now(UTC)})
     conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
     pool = MagicMock()
@@ -252,7 +253,7 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     asyncio.run(ingestion.PgIntake(pool).finalize_intake(job, "official_policy", {}, None))
 
     query, *args = conn.execute.await_args_list[0].args
-    assert "INSERT INTO document_intake" in query and args[-1] == ["WARN:UNKNOWN_KEY:redacted"]
+    assert "INSERT INTO document_intake" in query and args[-2] == ["WARN:UNKNOWN_KEY:redacted"] and args[-1] is False
     assert "person@example.test" not in repr(conn.execute.await_args_list)
 
 
@@ -340,8 +341,8 @@ def test_only_admins_and_dept_managers_upload(app, ctx, status, code):
     act_as(app, ctx)
     res = upload(app)
     assert (res.status_code, res.json()["error"]["code"]) == (status, code)
-    # 역할 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
-    denied = [{"via": "upload", "doc_id": None, "mode": None, "http_status": 403, "reason": "role_required",
+    # 역할·유형 거부만 감사 acl_denied(16차 2절 #1), 다른 업로드 거부와 같은 모양. 로그인 · 승인 전은 권한 거부가 아님
+    denied = [{"via": "upload", "doc_id": "IT-FIN-008", "mode": "new", "http_status": 403, "reason": "role_required",
                "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}] if code == "ROLE_REQUIRED" else []
     assert app.state.intake.denied == denied
 
@@ -711,3 +712,129 @@ def test_confirm_that_keeps_failing_transiently_is_503_after_the_retries(monkeyp
     with pytest.raises(ingestion.ApiError) as e:
         asyncio.run(intake.record_intake(job, source_type="official_policy", detail={}, ip=None))
     assert (e.value.http_status, e.value.code, len(calls)) == (503, "SERVICE_UNAVAILABLE", 4)
+
+
+def test_employee_ojt_upload_sets_requires_review_and_can_poll_status_and_sse(app):
+    act_as(app, who("EMPLOYEE", "FIN"))
+    ojt_doc = (
+        '---\ndoc_id: IT-FIN-091\ntitle: "재무 온보딩 가이드"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n'
+        'effective_from: "2026-12-10"\n---\n# 재무 온보딩\n\n## 제1조\n본문입니다.\n'
+    )
+    res = upload(app, ojt_doc, stored=[])
+    assert res.status_code == 202, res.text
+    job_id = res.json()["job_id"]
+    assert app.state.intake.reservations[job_id].requires_review is True
+    assert app.state.intake.jobs[job_id].requires_review is True
+    assert "requires_review" not in app.state.intake.jobs[job_id].view()
+    status_res = request(app, "GET", f"{URL}/{job_id}")
+    assert status_res.status_code == 200 and status_res.json()["job_id"] == job_id
+
+
+def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(app):
+    import yaml
+
+    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+
+    # P1-2: EMPLOYEE downgrading official_policy IT-FIN-008 -> ojt_guide is blocked with 403
+    act_as(app, who("EMPLOYEE", "FIN"))
+    downgrade = (
+        '---\ndoc_id: IT-FIN-008\ntitle: "변조 가이드"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\nsecurity_level: B\n'
+        'effective_from: "2026-12-10"\n---\n# 변조\n\n## 제1조\n본문.\n'
+    )
+    res = upload(app, downgrade, mode="new_version", doc_id="IT-FIN-008")
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+
+    # P1-2: allowed_modes=[new] blocks mode=new_version BEFORE calling lookup_doc
+    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    lookup_calls = []
+
+    async def spy_lookup(doc_id):
+        lookup_calls.append(doc_id)
+        return None
+
+    app.state.lookup_doc = spy_lookup
+    res2 = upload(app, downgrade, mode="new_version", doc_id="IT-FIN-008")
+    assert (res2.status_code, res2.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    assert lookup_calls == []
+
+
+def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app):
+    async def lookup_pending(doc_id):
+        if doc_id == "IT-FIN-008":
+            return DocInfo("FIN", ("FIN",), "B", "official_policy", has_pending_review=True)
+        return None
+
+    app.state.lookup_doc = lookup_pending
+    act_as(app, who("DEPT_MANAGER", "FIN"))
+    res = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008")
+    assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
+    assert app.state.intake.denied == []
+
+    # ADMIN immediate publish (requires_review=False) still allowed per boundary contract 4.3
+    act_as(app, who("ADMIN", "COMMON"))
+    res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
+    assert res_admin.status_code == 202, res_admin.text
+    assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False
+
+
+def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audits(app):
+    """P3-2: 비허용 등급(A급) 기존 문서를 허용 등급(B)으로 개정 시도 시 422 대신 403 ROLE_REQUIRED + acl_denied."""
+    async def lookup_grade_a(doc_id):
+        if doc_id == "IT-FIN-098":
+            return DocInfo("FIN", ("FIN",), "A", "ojt_guide", has_pending_review=False)
+        return None
+
+    app.state.lookup_doc = lookup_grade_a
+    act_as(app, who("EMPLOYEE", "FIN"))
+    rev_b = (
+        '---\ndoc_id: IT-FIN-098\ntitle: "등급 변경 시도"\ndoc_type: ojt_guide\nsource_tier: 1\n'
+        'knowledge_pack: it_service\ndept_owner: FIN\nallowed_depts: [FIN]\nsecurity_level: B\n'
+        'effective_from: "2026-12-10"\n---\n# 등급 변경\n\n## 제1조\n본문.\n'
+    )
+    res = upload(app, rev_b, mode="new_version", doc_id="IT-FIN-098")
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    assert app.state.intake.denied[-1]["reason"] == "role_required"
+    assert app.state.intake.denied[-1]["doc_id"] == "IT-FIN-098"
+
+
+# --- 접수 범위(#161 리뷰) ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("actor, text, mode, doc_id, scope", [
+    # 새 문서: 등급을 적지 않으면 허용 부서로 추론한 등급
+    (("ADMIN", "FIN"), DOC.replace("IT-FIN-008", "IT-FIN-010").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"),
+     "new", None, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}),
+    # 새 판 · 등급 생략: 머리말로는 알 수 없는 그때 문서 등급(A)
+    (("ADMIN", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
+     {"security_level": "A", "allowed_depts": ["LGL"]}),
+    # 새 판 · 등급을 적음
+    (("ADMIN", "HR"), DOC.replace("IT-FIN-008", "IT-HR-001").replace("dept_owner: FIN\nallowed_depts: [FIN]",
+                                                                      "dept_owner: HR\nallowed_depts: [ALL_EMP]\nsecurity_level: C"),
+     "new_version", "IT-HR-001", {"security_level": "C", "allowed_depts": ["ALL_EMP"]}),
+])
+def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, doc_id, scope):
+    act_as(app, who(*actor))
+    res = upload(app, text, mode=mode, stored=[], **({"doc_id": doc_id} if doc_id else {}))
+    assert res.status_code == 202, res.text
+    accepted = app.state.intake.reservations[res.json()["job_id"]].accepted_scope
+    assert accepted == scope and type(accepted["allowed_depts"]) is list  # 튜플이면 승인 판정이 늘 거짓
+
+
+@pytest.mark.parametrize("doc, scope, widened", [
+    (None, {"security_level": "B", "allowed_depts": ["FIN"]}, False),  # 문서 없음
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, None, False),  # 배포 전 작업(범위 없음)
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, {"security_level": "B", "allowed_depts": ["HR", "FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}, False),
+    ({"security_level": "A", "allowed_depts": ["FIN"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, False),
+    ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, True),
+    ({"security_level": "B", "allowed_depts": ["FIN"]}, {"security_level": "A", "allowed_depts": ["FIN"]}, True),
+    ({"security_level": "C", "allowed_depts": ["ALL_EMP"]}, {"security_level": "B", "allowed_depts": ["FIN"]}, True),
+])
+def test_worker_stops_only_when_document_scope_is_wider_than_intake(doc, scope, widened):
+    from rag_pipeline.worker import _widened_since_intake
+
+    assert _widened_since_intake(doc, scope) is widened

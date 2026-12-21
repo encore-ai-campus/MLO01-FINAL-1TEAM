@@ -26,6 +26,7 @@ ACTORS = {
     "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
     "fin_emp": _ctx(FIN, "EMPLOYEE", "FIN"),
     "hr_emp": _ctx(HR, "EMPLOYEE", "HR"),
+    "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
 }
 
 
@@ -72,8 +73,10 @@ def test_approval_scope_post_worker_and_what_each_department_reads():
                 "SCP-RECHK-001": (["FIN", "HR"], ["FIN"]),
                 "SCP-FIT-001": (["FIN", "HR"], ["FIN"]),
                 "SCP-NARROW-001": (["FIN"], ["FIN", "HR"]),
+                "SCP-POL-001": (["FIN", "HR"], ["FIN"]),  # FIN 부서 관리자가 직접 올린 판(문서 정책상 본인 승인 막힘)
             }
             ver = {did: await _seed(owner, did, *depts) for did, depts in cases.items()}
+            await owner.execute("UPDATE document_version SET uploaded_by = $1 WHERE version_id = $2", FIN, ver["SCP-POL-001"][1])
 
             def count(sql, *args):
                 return owner.fetchval(sql, *args)
@@ -109,6 +112,22 @@ def test_approval_scope_post_worker_and_what_each_department_reads():
                     def conflict(res):
                         return res.status_code == 409 and res.json()["error"]["detail"] == {"reason": "APPROVAL_ACL_CONFLICT"}
 
+                    # 승인 버튼: 상세 · 검수 목록 모두 문서가 대기 판보다 넓으면 false
+                    fits = {did: not (set(doc) - set(pend)) for did, (doc, pend) in cases.items()}
+                    for did in cases:
+                        det = await client.get(f"{DOCS}/{did}", headers={"X-Actor": "admin"})
+                        assert det.json()["pending"]["can_approve"] is fits[did], did
+                    listed = await client.get(DOCS, params={"view": "review"}, headers={"X-Actor": "admin"})
+                    assert {d["doc_id"]: d["pending"]["can_approve"] for d in listed.json()["documents"]
+                            if d["doc_id"] in cases} == fits
+
+                    # #161 문서 정책 403(본인 승인)이 범위 409 보다 먼저: 정책에 막힌 사람에게 범위 사유를 알리지 않음
+                    own = await client.post(f"{DOCS}/SCP-POL-001/versions/{ver['SCP-POL-001'][1]}/approve",
+                                            headers={"X-Actor": "fin_mgr"})
+                    assert (own.status_code, own.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+                    assert conflict(await approve("SCP-POL-001"))  # 같은 판을 ADMIN 이 승인하면 범위 409
+                    assert await jobs_audits("SCP-POL-001") == (0, 0)
+
                     # 일치 · 부서 순서만 다름(접수 전) · 문서가 더 좁음 → 202 · done, 허용 부서만 새 판
                     for did in ("SCP-MATCH-001", "SCP-ORDB-001", "SCP-NARROW-001"):
                         res = await approve(did)
@@ -139,6 +158,7 @@ def test_approval_scope_post_worker_and_what_each_department_reads():
                     r_acl = await client.patch(f"{DOCS}/SCP-WIDEA-001/acl", headers={"X-Actor": "admin"},
                                                json={"security_level": "B", "allowed_depts": ["FIN", "HR"]})
                     assert r_acl.status_code == 200
+                    assert r_acl.json()["pending"]["can_approve"] is False  # 확대 직후 응답의 승인 버튼
                     assert await outcome(res) == ("skipped", "SKIP:STATE_CHANGED")
                     assert await reads("SCP-WIDEA-001", "hr_emp") == (200, False, True, False)
 
@@ -174,6 +194,7 @@ def test_approval_scope_post_worker_and_what_each_department_reads():
                     r_fit = await client.patch(f"{DOCS}/SCP-FIT-001/acl", headers={"X-Actor": "admin"},
                                                json={"security_level": "B", "allowed_depts": ["FIN"]})
                     assert r_fit.status_code == 200
+                    assert r_fit.json()["pending"]["can_approve"] is True
                     res = await approve("SCP-FIT-001")
                     assert res.status_code == 202
                     assert await outcome(res) == ("done", None)

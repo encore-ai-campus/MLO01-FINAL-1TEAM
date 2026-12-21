@@ -49,9 +49,10 @@ from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
-from rag_shared.source_check import security_level
+from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +73,8 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload
+       coalesce(i.requires_review, FALSE) AS requires_review,
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 
@@ -105,6 +107,8 @@ class Claimed:
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
+    requires_review: bool = False
+    accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
 
 @dataclass(frozen=True)
@@ -186,6 +190,15 @@ def _pg_code(e: Exception) -> str | None:
     return None
 
 
+def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any] | None) -> bool:
+    """잠근 문서의 현행 열람 값이 접수 때 확정한 범위를 넘는지(승인과 같은 판정: 부서 순서 무시, 축소는 통과).
+    문서가 없거나 접수 범위가 없으면 거짓."""
+    # shortcut: 배포 전에 예약된 작업은 접수 범위가 없어 확인 없이 지남, 그런 작업이 다 처리되면 없앰
+    if doc is None or scope is None:
+        return False
+    return not approval_scope_fits(doc, scope)
+
+
 @dataclass
 class Worker:
     pool: Any
@@ -204,9 +217,13 @@ class Worker:
     retry_delays_s: tuple[int | float, ...] | None = None
     embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
+    workflow_policy: DocumentWorkflowPolicy | None = None
 
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
+
+    def _workflow_policy(self) -> DocumentWorkflowPolicy:
+        return self.workflow_policy if self.workflow_policy is not None else startup_workflow_policy()
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -230,7 +247,11 @@ class Worker:
                         return Claimed(jid, lineage, r["attempt_count"], r["trace_id"], r["intake_id"], r["object_uri"],
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
-                                       restore_payload=r["restore_payload"])
+                                       restore_payload=r["restore_payload"],
+                                       requires_review=bool(r["requires_review"]),
+                                       accepted_scope=None if r["accepted_security_level"] is None else {
+                                           "security_level": r["accepted_security_level"],
+                                           "allowed_depts": list(r["accepted_allowed_depts"])})
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -315,6 +336,17 @@ class Worker:
                     return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
+            if kind in ("new_doc", "version_up") and job.requires_review:
+                p = replace(
+                    p,
+                    meta={
+                        **p.meta,
+                        "review_reason": "manual_review",
+                        "classification_method": "manual_frontmatter",
+                        "confidence_score": 1.0,
+                    },
+                    branch=Branch("stage_pending"),
+                )
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
             await self._embed(conn, p.compute, vectors)
@@ -402,7 +434,10 @@ class Worker:
         await lock_dictionary(conn)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
-        method = "auto_dict_rule" if pending else "manual_frontmatter"
+        is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
+        method = "auto_dict_rule" if is_auto_classify else "manual_frontmatter"
+        review_reason = meta.get("review_reason") if pending else None
+        confidence_score = meta.get("confidence_score", 1.0) if pending else 1.0
         if planned is None:  # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
             created = await conn.fetchval(
                 "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
@@ -410,14 +445,16 @@ class Worker:
                 " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
                 " ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id", doc_id, meta["title"], meta["doc_type"], meta["source_tier"],
                 meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), method, quarter(datetime.now(KST)),
-                pending, meta["review_reason"] if pending else None)
+                pending, review_reason)
             if created is None:
                 raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
-        if not pending and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
+        if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
+        if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
+            return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
             return await self._finish(conn, job, "skipped", "SKIP:SUPERSEDED", None)
         today = today_kst()
@@ -426,14 +463,16 @@ class Worker:
             await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
-        if state.pending_review_id is not None:  # 더 새 판이 게시됨(4.3)
+        if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
+            if pending and job.requires_review and self._workflow_policy().upload.block_overwrite_pending_review:
+                return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
-        head = {**meta, "security_level": security_level(meta) if pending else doc["security_level"],
-                "allowed_depts": meta["allowed_depts"] if pending else list(doc["allowed_depts"]),
+        head = {**meta, "security_level": security_level(meta) if is_auto_classify else doc["security_level"],
+                "allowed_depts": meta["allowed_depts"] if is_auto_classify else list(doc["allowed_depts"]),
                 "effective_from": start.isoformat(), "classification_method": method,
-                "confidence_score": meta["confidence_score"] if pending else 1.0,
-                "review_reason": meta["review_reason"] if pending else None,
+                "confidence_score": confidence_score,
+                "review_reason": review_reason,
                 "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
                 "required_form_id": meta.get("required_form_id") or None}
         await conn.execute(
@@ -448,10 +487,10 @@ class Worker:
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-                await self._set_review_flags(conn, doc, meta["review_reason"])
+                await self._set_review_flags(conn, doc, review_reason)
             await self._finish(conn, job, "done", None, vid)
             return
-        if state.pending_review_id is not None or doc["review_reason"] in ("low_confidence", "sensitive_dept"):
+        if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
             await self._set_review_flags(conn, doc, None)
         await self._apply_published_metadata(
             conn, doc_id, vid, meta,
@@ -587,6 +626,7 @@ async def main() -> None:
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
+    workflow_policy = startup_workflow_policy()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     embedder = OpenAIEmbeddingClient(
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
@@ -646,7 +686,8 @@ async def main() -> None:
                                           archive_s3=recovery_s3,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s).loop(cfg.database_url, stop)
+                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                          workflow_policy=workflow_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

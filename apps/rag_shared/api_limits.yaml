@@ -1,4 +1,4 @@
-version: 4
+version: 5
 # Startup-only bound for reading and publishing policy, independent of admission.
 policy_sync_timeout_ms: 1000
 request:
@@ -39,7 +39,7 @@ rate:
     document: true
     upload: true
   limits:
-    employee: {search: {minute: 60, day: 1000}, archive: {minute: 30, day: 300}, feedback: {minute: 10, day: 50}, qa: {minute: 10, day: 150}, document: {minute: 30, day: 200}}
+    employee: {search: {minute: 60, day: 1000}, archive: {minute: 30, day: 300}, feedback: {minute: 10, day: 50}, qa: {minute: 10, day: 150}, document: {minute: 30, day: 200}, upload: {minute: 5, day: 30}}
     manager: {search: {minute: 120, day: 2000}, archive: {minute: 60, day: 600}, feedback: {minute: 10, day: 50}, qa: {minute: 10, day: 150}, document: {minute: 60, day: 400}, upload: {minute: 10, day: 100}}
     pending: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}
     rejected: {search: {minute: 60, day: 300}, document: {minute: 20, day: 100}}

@@ -22,11 +22,18 @@ from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
-from rag_shared.source_check import SECURITY_LEVELS, WHOLE
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
+from rag_shared.workflow_policy import (
+    DesignatedReviewerRule,
+    DocumentWorkflowPolicy,
+    REVIEW_REASONS,
+    evaluate_review,
+    startup_workflow_policy,
+)
 
-_CLASSIFY_REASONS = ("low_confidence", "sensitive_dept")
+_CLASSIFY_REASONS = REVIEW_REASONS
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
 
 LIST_DOCS_SQL = """
@@ -40,7 +47,7 @@ ORDER BY d.doc_id ASC
 
 VERSIONS_FOR_DOCS_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = ANY({doc_ids}::text[])
@@ -66,7 +73,7 @@ FOR UPDATE
 
 DETAIL_VERSIONS_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, left(v.raw_markdown, {head}) AS head,
+       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
        (EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = d.doc_id)
         OR EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = d.doc_id)
        ) AS has_chunks
@@ -78,7 +85,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DOC_VERSIONS_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, left(v.raw_markdown, {head}) AS head,
+       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
        v.content_hash, public.fn_parse_doc_version_key(v.doc_version) AS version_key
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
@@ -88,7 +95,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
@@ -117,27 +124,110 @@ LIMIT 1
 """
 
 GET_ACTIVE_RESTORE_JOB_SQL = """
-SELECT j.job_id, j.job_status, j.doc_id, j.target_version_id, j.created_at
+SELECT j.job_id, j.job_status, j.doc_id, j.target_version_id, j.created_at,
+       d.dept_owner, d.doc_type, d.security_level, d.allowed_depts
 FROM pipeline_job j
 JOIN document d ON d.doc_id = j.doc_id
 WHERE {scope} AND j.job_id = {job_id} AND j.job_type = 'restore'
 """
 
 GET_FINISHED_RESTORE_JOB_SQL = """
-SELECT r.job_id, r.doc_lineage_key AS doc_id, r.outcome, r.result_code, r.version_id, r.finished_at
+SELECT r.job_id, r.doc_lineage_key AS doc_id, r.outcome, r.result_code, r.version_id, r.finished_at,
+       d.dept_owner, d.doc_type, d.security_level, d.allowed_depts
 FROM pipeline_job_result r
 JOIN document d ON d.doc_id = r.doc_lineage_key
 WHERE {scope} AND r.job_id = {job_id} AND r.job_type = 'restore'
 """
 
 
-def scope_predicate(ctx: AuthContext, d: str = "d") -> Sql:
-    """관리 권한 범위 조각(`{scope}`): ADMIN 은 전체, DEPT_MANAGER 는 소관 부서(겸직 제외)."""
+def _or_sql(clauses: Sequence[Sql]) -> Sql:
+    if not clauses:
+        return Sql("FALSE")
+    combined = clauses[0]
+    for clause in clauses[1:]:
+        combined = combined + Sql(" OR ") + clause
+    return Sql("(") + combined + Sql(")")
+
+
+def _non_outside_grade_a_sql(ctx: AuthContext, d: str) -> Sql:
+    own = sorted(_own_depts(ctx))
+    if own:
+        return Sql(f"NOT ({d}.security_level = 'A' AND NOT ({d}.allowed_depts && $?::text[]))", (own,))
+    return Sql(f"{d}.security_level <> 'A'")
+
+
+def _designated_sql(rules: Sequence[DesignatedReviewerRule], d: str) -> Sql | None:
+    clauses: list[Sql] = []
+    for rule in rules:
+        types = list(rule.doc_types)
+        if "*" in rule.dept_codes:
+            clauses.append(Sql(f"{d}.doc_type = ANY($?::text[])", (types,)))
+        else:
+            clauses.append(
+                Sql(f"({d}.dept_owner = ANY($?::text[]) AND {d}.doc_type = ANY($?::text[]))",
+                    (list(rule.dept_codes), types))
+            )
+    return _or_sql(clauses) if clauses else None
+
+
+def scope_predicate(
+    ctx: AuthContext,
+    d: str = "d",
+    *,
+    policy: DocumentWorkflowPolicy | None = None,
+    include_designated: bool = False,
+    require_pending_for_designated: bool = True,
+    exclude_outside_grade_a: bool = True,
+) -> Sql:
+    """관리·검수 범위 조각(`{scope}`):
+    - ADMIN: TRUE
+    - DEPT_MANAGER: 본인 소관 부서(겸직 제외); `include_designated=True`일 때만 지정 검수자 규칙(비소속 A급·pending_review 조건 포함) 합산
+    - 지정 검수자 단독 계정: `include_designated=True`일 때만 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
     if ctx.role == "ADMIN":
         return Sql("TRUE")
-    if ctx.role == "DEPT_MANAGER" and ctx.dept_code:
-        return Sql(f"{d}.dept_owner = $?", (ctx.dept_code,))
-    return Sql("FALSE")
+    pol = policy if policy is not None else startup_workflow_policy()
+    designated = pol.designated_rules_for(ctx.user_id) if include_designated else ()
+    if ctx.role == "DEPT_MANAGER":
+        branches: list[Sql] = []
+        if ctx.dept_code:
+            branches.append(Sql(f"{d}.dept_owner = $?", (ctx.dept_code,)))
+        if include_designated and designated:
+            d_sql = _designated_sql(designated, d)
+            if d_sql is not None:
+                if exclude_outside_grade_a:
+                    d_sql = Sql("(") + d_sql + Sql(" AND ") + _non_outside_grade_a_sql(ctx, d) + Sql(")")
+                if require_pending_for_designated:
+                    d_sql = Sql("(") + d_sql + Sql(
+                        f" AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = {d}.doc_id AND pv.version_status = 'pending_review')"
+                    ) + Sql(")")
+                branches.append(d_sql)
+        return _or_sql(branches)
+
+    if not include_designated:
+        return Sql("FALSE")
+
+    branches = []
+    role_rule = pol.review.roles.get(ctx.role) if ctx.role is not None else None
+    if role_rule is not None and (role_rule.can_approve or role_rule.can_reject):
+        types = list(role_rule.doc_types)
+        if role_rule.scope == "all":
+            branches.append(Sql(f"{d}.doc_type = ANY($?::text[])", (types,)))
+        elif ctx.dept_code:
+            branches.append(Sql(f"({d}.dept_owner = $? AND {d}.doc_type = ANY($?::text[]))", (ctx.dept_code, types)))
+    if designated:
+        d_sql = _designated_sql(designated, d)
+        if d_sql is not None:
+            branches.append(d_sql)
+    if not branches:
+        return Sql("FALSE")
+    pred = _or_sql(branches)
+    if exclude_outside_grade_a:
+        pred = pred + Sql(" AND ") + _non_outside_grade_a_sql(ctx, d)
+    if require_pending_for_designated:
+        pred = pred + Sql(
+            f" AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = {d}.doc_id AND pv.version_status = 'pending_review')"
+        )
+    return Sql("(") + pred + Sql(")")
 
 
 def _to_kst(dt: datetime | None) -> datetime | None:
@@ -198,7 +288,9 @@ def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
 
 
 def can_view_rejection(ctx: AuthContext, allowed_depts: Sequence[str]) -> bool:
-    """반려 이력 공개 범위(22차 3-1): ADMIN 은 전 문서, DEPT_MANAGER 는 열람 집합 교집합."""
+    """반려 이력 공개 범위(22차 3-1 · P1-1): ADMIN 은 전 문서, DEPT_MANAGER 는 열람 집합 교집합, 그 외 비공개."""
+    if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
+        return False
     depts = visible_set(ctx)
     if depts is None:
         return True
@@ -235,11 +327,25 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
 
 
+def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
+    """P1-2 이중 doc_type 검사용: 유효한 DOC_TYPES 값만 반환해 깨진 머리말은 워커(DATA:HEADER_INVALID)나 반려로 넘긴다."""
+    raw = meta.get("doc_type")
+    return raw if isinstance(raw, str) and raw in DOC_TYPES else None
+
+
 def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     return _classify_reason(split_header(ver["head"])[0], fallback_reason)
 
 
-def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, Any]], today: date, cfg: Config) -> AdminDocument:
+def build_document(
+    doc_row: Mapping[str, Any],
+    versions: Sequence[Mapping[str, Any]],
+    today: date,
+    cfg: Config,
+    *,
+    ctx: AuthContext | None = None,
+    policy: DocumentWorkflowPolicy | None = None,
+) -> AdminDocument:
     """문서 행 + 판 목록 → 명세 §2 공통 문서 모양."""
     current_row = _find_current(doc_row, versions, today)
     pending_row = _find_pending(versions)
@@ -261,6 +367,33 @@ def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, A
         rec_owner = p_meta.get("dept_owner")
         if not isinstance(rec_owner, str) or not rec_owner.strip():
             rec_owner = doc_row["dept_owner"]
+        can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
+        can_reject = True
+        if ctx is not None:
+            pol = policy if policy is not None else startup_workflow_policy()
+            p_doc_type = valid_pending_doc_type(p_meta)
+            uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
+            # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
+            reviewable = not _review_access(ctx, doc_row, pending_row).blocked
+            approvable = reviewable and can_approve
+            can_approve = approvable and evaluate_review(
+                pol,
+                ctx,
+                doc_dept_owner=doc_row["dept_owner"],
+                doc_type=doc_row["doc_type"],
+                pending_doc_type=p_doc_type,
+                uploaded_by=uploaded_by,
+                action="approve",
+            ).allowed
+            can_reject = reviewable and evaluate_review(
+                pol,
+                ctx,
+                doc_dept_owner=doc_row["dept_owner"],
+                doc_type=doc_row["doc_type"],
+                pending_doc_type=p_doc_type,
+                uploaded_by=uploaded_by,
+                action="reject",
+            ).allowed
         pending = PendingVersionSummary(
             version_id=pending_row["version_id"],
             doc_version=pending_row["doc_version"],
@@ -268,6 +401,8 @@ def build_document(doc_row: Mapping[str, Any], versions: Sequence[Mapping[str, A
             recommended_dept_owner=rec_owner,
             effective_from=pending_row["effective_from"],
             uploaded_at=_to_kst(pending_row["created_at"]),
+            can_approve=can_approve,
+            can_reject=can_reject,
         )
 
     has_archived_or_expired = any(
@@ -378,8 +513,24 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     return None, deduped
 
 
-async def _fetch_doc_and_versions(conn, ctx: AuthContext, doc_id: str, *, lock: bool = False):
-    scope = scope_predicate(ctx)
+async def _fetch_doc_and_versions(
+    conn,
+    ctx: AuthContext,
+    doc_id: str,
+    *,
+    lock: bool = False,
+    policy: DocumentWorkflowPolicy | None = None,
+    include_designated: bool = False,
+    require_pending_for_designated: bool = True,
+    exclude_outside_grade_a: bool = True,
+):
+    scope = scope_predicate(
+        ctx,
+        policy=policy,
+        include_designated=include_designated,
+        require_pending_for_designated=require_pending_for_designated,
+        exclude_outside_grade_a=exclude_outside_grade_a,
+    )
     sql, args = render(LOCK_DOC_SQL if lock else GET_DOC_SQL, scope=scope, doc_id=doc_id)
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
