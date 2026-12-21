@@ -1,6 +1,8 @@
 -- Ingest jobs keep the read scope fixed at intake so the worker can stop when the document scope widens later.
 -- Written once by the reservation INSERT and kept through finalize, retry and recovery. rag_pipeline already has
 -- table-level SELECT, INSERT and DELETE on pipeline_job, so no grant or guard changes are needed.
+-- The CHECK keeps the grade and department pair valid (non-empty, A/B without PUBLIC or ALL_EMP, C = ALL_EMP, D = PUBLIC).
+-- The explicit NOT NULL checks keep a NULL level or a NULL element from making the CHECK NULL, which would pass.
 -- All objects are explicitly qualified in public because migrate_v21.py runs with
 -- SET search_path = pg_catalog, pg_temp.
 
@@ -25,10 +27,16 @@ ALTER TABLE public.pipeline_job
 ALTER TABLE public.pipeline_job
     DROP CONSTRAINT IF EXISTS chk_pipeline_job_accepted_scope,
     ADD CONSTRAINT chk_pipeline_job_accepted_scope CHECK (
-        num_nonnulls(accepted_security_level, accepted_allowed_depts) = 0
+        (accepted_security_level IS NULL AND accepted_allowed_depts IS NULL)
         OR (
-            num_nonnulls(accepted_security_level, accepted_allowed_depts) = 2
-            AND job_type = 'ingest'
+            job_type = 'ingest'
+            AND accepted_security_level IS NOT NULL
             AND accepted_security_level IN ('A', 'B', 'C', 'D')
+            AND accepted_allowed_depts IS NOT NULL
+            AND cardinality(accepted_allowed_depts) > 0
+            AND array_position(accepted_allowed_depts, NULL) IS NULL
+            AND NOT (accepted_security_level IN ('A', 'B') AND ('PUBLIC' = ANY(accepted_allowed_depts) OR 'ALL_EMP' = ANY(accepted_allowed_depts)))
+            AND NOT (accepted_security_level = 'C' AND accepted_allowed_depts <> ARRAY['ALL_EMP']::text[])
+            AND NOT (accepted_security_level = 'D' AND accepted_allowed_depts <> ARRAY['PUBLIC']::text[])
         )
     );
