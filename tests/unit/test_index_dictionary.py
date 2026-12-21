@@ -1,9 +1,17 @@
-"""Unit tests for combined_version() 32-char applied_dict_version formatting."""
+"""Unit tests for index_dictionary, chunk_history_migrate, and archive title fallback."""
+import asyncio
 import hashlib
+import uuid
+from datetime import UTC, date, datetime
 
 import pytest
 
-from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, combined_version
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.search import ArchiveSearchRequest
+from rag_api.search import archive as archive_search
+from rag_pipeline import chunk_history_migrate
+from rag_pipeline.document_archive import archive_uri
+from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, combined_version, version_index_inputs
 
 
 def _rows(*versions: str) -> list[dict[str, str]]:
@@ -37,3 +45,112 @@ def test_combined_version_preserves_short_sets_and_compacts_overflow_with_finger
     # 개별 dict_version 자체가 32자를 넘으면 여전히 거부
     with pytest.raises(ValueError, match="applied_dict_version"):
         combined_version(_rows("v" * 33))
+
+
+@pytest.mark.parametrize("head_title", [None, "", "   ", "\t\n", "\u3000", 123])
+def test_version_index_inputs_falls_back_on_blank_or_whitespace_header_title(head_title):
+    doc = {
+        "title": "문서 기본 제목",
+        "knowledge_pack": "base",
+        "allowed_depts": ["ALL_EMP"],
+        "security_level": "C",
+    }
+    title, acl = version_index_inputs({"title": head_title}, doc, pending=False)
+    assert title == "문서 기본 제목"
+    assert acl == ("base", ["ALL_EMP"], "C")
+
+
+def test_version_index_inputs_keeps_nonempty_and_over_255_legacy_header_title():
+    doc = {
+        "title": "문서 기본 제목",
+        "knowledge_pack": "base",
+        "allowed_depts": ["ALL_EMP"],
+        "security_level": "C",
+    }
+    long_title = "가" * 260
+    assert version_index_inputs({"title": "판 고유 제목"}, doc)[0] == "판 고유 제목"
+    assert version_index_inputs({"title": long_title}, doc)[0] == long_title
+
+
+@pytest.mark.parametrize("raw_title", ["''", '"   "', '"\\t\\n"', '"\u3000"', "123"])
+def test_chunk_history_migrate_prepare_chunks_skips_whitespace_or_invalid_title(raw_title):
+    row = {
+        "version_id": uuid.uuid4(),
+        "doc_version": "v1.0",
+        "raw_markdown": f"---\ndoc_id: MIG-001\ntitle: {raw_title}\n---\n# 본문\n내용\n",
+        "pii_purged_at": None,
+        "chunk_archive_uri": None,
+        "chunk_archive_version_id": None,
+        "chunk_archive_sha256": None,
+    }
+    with pytest.raises(chunk_history_migrate._SkipVersion) as exc:
+        asyncio.run(chunk_history_migrate._prepare_chunks(
+            "MIG-001", row, s3=None, archive_bucket=None, tok=None, embed_max_tokens=512, dry_run=True,
+        ))
+    assert exc.value.reason == "missing_header"
+
+
+def test_chunk_history_migrate_prepare_chunks_keeps_over_255_legacy_title_on_archive_path():
+    vid = uuid.uuid4()
+    long_title = "가" * 260
+    row = {
+        "version_id": vid,
+        "doc_version": "v1.0",
+        "raw_markdown": f"---\ndoc_id: MIG-001\ntitle: \"{long_title}\"\n---\n# 본문\n내용\n",
+        "pii_purged_at": None,
+        "chunk_archive_uri": archive_uri("archive-bkt", vid),
+        "chunk_archive_version_id": "v-obj-1",
+        "chunk_archive_sha256": "a" * 64,
+    }
+    source, head, chunks = asyncio.run(chunk_history_migrate._prepare_chunks(
+        "MIG-001", row, s3=object(), archive_bucket="archive-bkt", tok=None, embed_max_tokens=512, dry_run=True,
+    ))
+    assert (source, head["title"], chunks) == ("archive", long_title, [])
+
+
+def test_archive_chunk_hits_matches_version_index_inputs_title_fallback(monkeypatch):
+    vid = uuid.uuid4()
+    seen_titles: list[list[str]] = []
+    monkeypatch.setattr(archive_search, "tokenize_ko", lambda text: text.split())
+
+    class FakeCursor:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        async def fetch(self, n):
+            out, self._rows = self._rows[:n], self._rows[n:]
+            return out
+
+    class FakeConn:
+        async def cursor(self, sql, *args):
+            return FakeCursor([{
+                "version_id": vid,
+                "doc_id": "ARC-001",
+                "title": "휴가 기준",
+                "doc_type": "official_policy",
+                "doc_version": "v1.0",
+                "version_status": "archived",
+                "is_current": False,
+                "effective_from": date(2025, 1, 1),
+                "effective_to": date(2025, 12, 31),
+                "security_level": "C",
+                "best_chunk": "c-1",
+            }])
+
+        async def fetch(self, sql, *args):
+            if "left(raw_markdown" in sql:
+                return [(vid, '---\ndoc_id: ARC-001\ntitle: "   "\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n본문\n')]
+            # CHUNK_CHECK_SQL: 마지막 배열 인자가 titles
+            seen_titles.append(list(args[-1]))
+            return [{"version_id": vid, "content": "본문 내용", "beyond_title": False}]
+
+    ctx = AuthContext(
+        principal_type="user", user_id=uuid.uuid4(), status="ACTIVE",
+        dept_code="FIN", role="EMPLOYEE", extra_depts=[], active_pack="base", snapshot_at=datetime.now(UTC),
+    )
+    req = ArchiveSearchRequest(query="휴가", limit=5)
+    hits = asyncio.run(archive_search.chunk_hits(
+        FakeConn(), req, ctx, date(2026, 12, 9), ["휴가"], ["휴가"], ["FIN", "ALL_EMP", "PUBLIC"], ["FIN"], 120,
+    ))
+    assert hits == []
+    assert seen_titles == [["휴가 기준"]]
