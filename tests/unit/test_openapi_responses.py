@@ -45,8 +45,9 @@ CODES = {
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/packs/active"): {
-        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
-    ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
+        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON,
+        403: [*ADMIN_COMMON[403], "REAUTH_REQUIRED"]},
+    ("GET", ADMIN_DOCS):{200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
