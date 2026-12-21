@@ -31,6 +31,9 @@ DECLARE
     iid uuid := '00000000-0000-4000-8000-000000000062';
     uid uuid := '00000000-0000-4000-8000-000000000021';
     cname text;
+    lvl char(1);
+    depts text[];
+    jt text;
 BEGIN
     -- Level without departments is rejected.
     BEGIN
@@ -69,6 +72,44 @@ BEGIN
         RAISE EXCEPTION 'accepted scope on restore job accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
+
+    -- Grade and department pairs that do not fit are rejected by this CHECK, also NULL level or elements.
+    FOR lvl, depts, jt IN SELECT * FROM (VALUES
+        ('B', ARRAY[]::text[], 'ingest'), ('A', ARRAY['FIN', 'PUBLIC'], 'ingest'), ('A', ARRAY['ALL_EMP'], 'ingest'),
+        ('B', ARRAY['PUBLIC'], 'ingest'), ('B', ARRAY['FIN', 'ALL_EMP'], 'ingest'), ('C', ARRAY['FIN'], 'ingest'),
+        ('C', ARRAY['ALL_EMP', 'ALL_EMP'], 'ingest'), ('C', ARRAY['PUBLIC'], 'ingest'), ('D', ARRAY['ALL_EMP'], 'ingest'),
+        ('D', ARRAY['PUBLIC', 'FIN'], 'ingest'), (NULL, ARRAY['ALL_EMP'], 'ingest'), ('B', ARRAY['FIN', NULL], 'ingest'),
+        ('C', ARRAY[NULL]::text[], 'ingest'), ('C', ARRAY['ALL_EMP'], 'restore'), ('D', ARRAY['PUBLIC'], 'restore')
+    ) AS c(lvl, depts, jt) LOOP
+        BEGIN
+            INSERT INTO public.pipeline_job (
+                job_id, job_type, job_status, doc_lineage_key, trace_id,
+                reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
+                reservation_requires_review, accepted_security_level, accepted_allowed_depts
+            )
+            VALUES (jid, jt, 'reserved', 'fixture-doc', 'trace-fixture', iid, uid, 'official_policy', ARRAY[]::text[],
+                    TRUE, lvl, depts);
+            RAISE EXCEPTION 'accepted scope % % on % accepted', lvl, depts, jt;
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS cname = CONSTRAINT_NAME;
+            IF cname <> 'chk_pipeline_job_accepted_scope' THEN
+                RAISE EXCEPTION 'scope % % on % hit constraint %', lvl, depts, jt, cname;
+            END IF;
+        END;
+    END LOOP;
+
+    -- Each grade with its fitting departments is accepted (rolled back with the transaction).
+    FOR lvl, depts IN SELECT * FROM (VALUES
+        ('A', ARRAY['FIN']), ('B', ARRAY['FIN', 'FIN']), ('C', ARRAY['ALL_EMP']), ('D', ARRAY['PUBLIC'])
+    ) AS c(lvl, depts) LOOP
+        INSERT INTO public.pipeline_job (
+            job_id, job_type, job_status, doc_lineage_key, trace_id,
+            reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
+            reservation_requires_review, accepted_security_level, accepted_allowed_depts
+        )
+        VALUES (gen_random_uuid(), 'ingest', 'reserved', 'fixture-doc-' || lvl, 'trace-fixture', gen_random_uuid(), uid,
+                'official_policy', ARRAY[]::text[], TRUE, lvl, depts);
+    END LOOP;
 
     -- Reservation with the accepted scope succeeds.
     INSERT INTO public.pipeline_job (

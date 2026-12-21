@@ -92,6 +92,23 @@ FEATURES = {
         "rag_app": "SELECT has_column_privilege('public.document', 'review_reason', 'SELECT')",
         "rag_pipeline": "SELECT has_column_privilege('public.pipeline_job', 'reservation_requires_review', 'UPDATE')",
     },
+    # 20261220_01: the intake keeps its read scope on the job row; the strengthened CHECK pairs grade and departments.
+    "ingest_accepted_scope": {"rag_pipeline": """
+        SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = 'public.pipeline_job'::regclass AND NOT a.attisdropped
+                  AND a.attname IN ('accepted_security_level', 'accepted_allowed_depts')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'INSERT')
+                  AND NOT has_column_privilege(a.attrelid, a.attnum, 'UPDATE'))
+           AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
+                       WHERE c.conrelid = 'public.pipeline_job'::regclass
+                         AND c.conname = 'chk_pipeline_job_accepted_scope' AND c.convalidated
+                         AND pg_get_constraintdef(c.oid) LIKE '%(accepted_security_level IS NOT NULL)%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%cardinality(accepted_allowed_depts) > 0%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%array_position(accepted_allowed_depts, NULL::text) IS NULL%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''ALL_EMP''::text]%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''PUBLIC''::text]%')
+    """},
 }
 
 
