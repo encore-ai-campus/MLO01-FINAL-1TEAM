@@ -57,6 +57,23 @@ BEGIN
            WHERE i.indrelid='public.chunk'::regclass AND am.amname IN ('bm25','hnsw')) <> 2 THEN
         RAISE EXCEPTION 'The v2.1 schema, constraints or search indexes are incomplete';
     END IF;
+    -- Check effective rights (including inherited and column grants) only once
+    -- the restore-results migration is part of the applied history.
+    IF '20261209_02' = ANY(applied) THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_class c
+            WHERE c.oid = 'public.pipeline_job_result'::regclass
+              AND c.relkind = 'r' AND c.relowner = 'rag_db_migrator'::regrole
+              AND has_schema_privilege('rag_app','public','USAGE')
+              AND has_table_privilege('rag_app',c.oid,'SELECT')
+              AND NOT has_table_privilege('rag_app',c.oid,
+                  'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
+              AND NOT has_any_column_privilege('rag_app',c.oid,
+                  'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
+        ) THEN
+            RAISE EXCEPTION 'Expected rag_app read-only access to public.pipeline_job_result';
+        END IF;
+    END IF;
     IF (SELECT count(*) FROM pg_roles WHERE rolname IN ('rag_app','rag_pipeline','rag_batch')
         AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) <> 3
        OR EXISTS (

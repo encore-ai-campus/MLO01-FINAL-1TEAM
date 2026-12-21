@@ -27,9 +27,11 @@ DB01의 실패 또는 취소를 정리하려면 DB 배치와 체크섬이 일치
 
    승인 실행 SHA가 매니페스트 SHA와 다르면 위 적용 명령에 `--authorization-sha <승인 실행의 전체 40자 SHA>`를 추가한다. 승인 실행 요약의 값을 사용한다. 매니페스트와 승인서의 서명은 각각 해당 커밋을 지정해 검증하고 SQL, 준비 파일, 적용 이력은 항상 매니페스트 SHA를 사용한다.
 
+   설치 전에 기존 실행기 묶음을 백업한다. 매니페스트의 소스 SHA에서 가져온 `infra/database`와 `infra/release`를 별도 경로에 함께 준비한다. `apply-db-release.py`, `migrate_v21.py`, `db_receipt.py`, `register-db-receipt.py`와 두 검증 SQL을 같은 버전으로 교체하고 관찰·등록까지 유지한다. 실행기는 설치된 `migration-verify.sql`과 `v23-cutover-readiness.sql`의 바이트를 해당 SHA와 대조한다. 불일치 시 중단하고 설치본을 다시 확인한다.
+
    실행기는 시작 시점과 백업·격리 복원 후 예약 직전에 변경 범위와 최신 검사 결과를 다시 확인한다. 확인 중 dev가 바뀌거나 필요한 검사가 진행 중·실패·생략 상태이면 보류한다.
 
-5. 위 결과 JSON을 기존 `Sign reviewed DB01 result receipt`에서 독립 검토 및 서명한 뒤, DB01의 `register-db-receipt.py manifest.json <signed-receipt.json>`으로 등록한다. 실제 이력과 서명을 대조한 뒤 저널이 `DEPLOYED`로 종결된다. 커밋 여부가 불분명하거나 복구 표식이 있으면 기존 복구 절차로 증빙부터 대조한다.
+5. 위 결과 JSON을 기존 `Sign reviewed DB01 result receipt`에서 독립 검토 및 서명한 뒤, DB01의 `register-db-receipt.py manifest.json <signed-receipt.json>`으로 등록한다. 실제 이력과 서명을 대조한다. 마지막 증분이 `20261209_02` 이상인 성공 영수증은 등록 직전에도 공통 카탈로그 검사를 실행한다. `rag_app`의 복구 결과 조회 권한이 없거나 쓰기·위임 권한이 있으면 등록을 중단하고 원인을 검토한다. 검증을 통과하면 저널이 `DEPLOYED`로 종결된다. 커밋 여부가 불분명하거나 복구 표식이 있으면 기존 복구 절차로 증빙부터 대조한다.
 
 DB 커밋 뒤 저널이 DEPLOYING에 남으면 적용 명령과 일반 성공 영수증 발행을 보류한다. 복구 표식과 쓰기 제한 상태를 보존하고, 등록 대상의 실제 적용 순서·SQL 체크섬·커밋 SHA를 매니페스트 및 저널과 대조한다. 독립 검토된 RECOVERY_REQUIRED 결과를 기록한 뒤 기존 Journal.reconcile_db에서 서명된 DB 이력과 그 이력 해시에 묶인 독립 복구 승인을 사용한다. 미확인 또는 부분 적용은 복구 상태를 유지한다.
 
@@ -65,6 +67,7 @@ APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
 | `20261209_02` | `restore-results` | — |
 | `20261209_03` | `settings` | `settings` |
 | `20261210_01` | `document-review` | `document-review` |
+| `20261220_01` | — | 접수 열람 범위를 남기는 접수 코드가 요구하는 `ingest_accepted_scope` |
 
 이미지의 `APP_IMAGE_DB_*`와 `PIPE_IMAGE_DB_*`는 배포 환경에서 덮어쓰지 않는다.
 대상은 `RAG_DB_CONTRACT=v2.4`, `RAG_DB_NAME=rag_v21_teamdev`로 설정한다.
