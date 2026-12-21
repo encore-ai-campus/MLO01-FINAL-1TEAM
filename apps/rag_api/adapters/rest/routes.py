@@ -33,12 +33,15 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.contracts.feedback import ANSWER_MAX, FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT, ReviewListQuery, ReviewListResponse
-from rag_api.contracts.packs import PackListResponse
+from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
+from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT, ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import admin as documents_admin, service as documents
 from rag_api.feedback import review, service as feedback
-from rag_api.settings import packs
+from rag_api.settings import ojt, packs
+from rag_api.settings.snapshot import request_departments
+from rag_shared.auth_context import pin_settings_snapshot, pinned_active_pack
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import enforce, user_profile
 from rag_shared.audit import client_ip
@@ -56,6 +59,7 @@ _DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 
                        "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요")
 _REASON_400 = ("VALIDATION_FAILED: 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))]
+DeptCodePath = Annotated[PgText, Path(min_length=1, max_length=32)]
 
 
 async def require_trusted_active(ctx: Ctx) -> AuthContext:
@@ -76,7 +80,7 @@ async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trust
 
 def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
     pack = getattr(ctx, "active_pack", None)
-    if not isinstance(pack, str) or not pack.strip() or pack != getattr(request.app.state, "active_pack", None):
+    if not isinstance(pack, str) or not pack.strip() or pack != pinned_active_pack(request):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 활성 팩을 확인하지 못했습니다.")
 
 
@@ -116,6 +120,11 @@ DocManager = Annotated[AuthContext, Depends(require_doc_manager)]
 DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]
 
 
+async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
+    """서버 재인증 연동 전에는 관리자 직접 호출도 업무 팩 전환을 막음(WEB 과 같은 403). 관리자 확인 뒤 · 본문 검증 전."""
+    raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+
+
 @admin_router.get("/feedback", summary="신고 검수 목록",
                   responses={
                       200: {"headers": _PRIVATE_NO_STORE_HEADERS},
@@ -126,6 +135,53 @@ DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
     result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None,
+                          403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                               "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요",
+                          404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 부서 관리자의 타 부서",
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_department_ojt_questions(
+    request: Request,
+    response: Response,
+    dept_code: DeptCodePath,
+    body: OjtQuestionsUpdateRequest,
+    ctx: DocManager,
+) -> OjtQuestionsResponse:
+    result = await ojt.update_department_questions(
+        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app,
+    )
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@admin_router.put("/ojt/public-questions", summary="공개 OJT 추천 질문 수정",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          401: None,
+                          403: _DOC_ADMIN_ONLY_403,
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_public_ojt_questions(
+    request: Request,
+    response: Response,
+    body: OjtQuestionsUpdateRequest,
+    ctx: DocAdmin,
+) -> OjtQuestionsResponse:
+    result = await ojt.update_public_questions(
+        request.app.state.pool, body, ctx, trace_id(request), app=request.app,
+    )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -144,10 +200,34 @@ async def get_packs(request: Request, response: Response,
                     ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
     if ctx.role != "ADMIN":
         raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
-    state = request.app.state
-    available = await packs.list_available(state.pool)
+    result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return PackListResponse(active_pack=state.active_pack, available_packs=available, trace_id=trace_id(request))
+    return result
+
+
+@admin_router.put("/packs/active", summary="활성 업무 팩 전환",
+                  responses={
+                      200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                      **error_responses({
+                          400: _REASON_400,
+                          401: None,
+                          403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
+                          409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
+                          413: None, 422: None, 500: None, 503: None,
+                      }),
+                  })
+async def put_active_pack(
+    request: Request,
+    response: Response,
+    body: PackSwitchRequest,
+    ctx: Annotated[AuthContext, Depends(require_pack_switch_reauth)],
+) -> PackSwitchResponse:
+    s = request.app.state
+    result = await packs.switch_active_pack(
+        request.app, s.pool, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
+    )
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @admin_router.get("/documents", summary="문서 관리 목록",
@@ -441,7 +521,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     """WEB 화면의 부서 선택 메뉴에 필요한 정보만 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return {"departments": request.app.state.departments, "account_dept": ctx.dept_code if active else None,
+    return {"departments": dict(request_departments(request) or {}), "account_dept": ctx.dept_code if active else None,
             "authenticated": active}
 
 
@@ -464,6 +544,23 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
     tid = trace_id(request)
     await enforce(request, ctx, "archive", tid)
     return await request.app.state.archive.search(body, ctx, tid)
+
+
+@router.get("/ojt/questions", summary="OJT 추천 질문 보기",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({
+                    401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(비로그인은 200 공개 질문)",
+                    403: "ACCOUNT_INACTIVE: 중지된 계정(승인 전·거절은 200 공개 질문)",
+                    500: None,
+                    503: "SERVICE_UNAVAILABLE: 요청자의 계정 상태·정보 또는 추천 질문 설정을 확인하지 못함",
+                }),
+            })
+async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> OjtQuestionsResponse:
+    """승인 계정은 주 부서 질문(department), 비로그인·시스템·승인 전·거절은 공개 질문(public). 감사·호출 한도(D1) 없음."""
+    result = ojt.questions_for(ctx, pin_settings_snapshot(request), trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
@@ -510,5 +607,5 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: A
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await enforce(request, ctx, "document", tid)
-    return await documents.view(s.engine, s.pool, s.departments, s.rules, doc_id, doc_version, chunk_id, ctx, tid,
-                                ip=client_ip(request))
+    return await documents.view(s.engine, s.pool, request_departments(request), s.rules, doc_id, doc_version, chunk_id,
+                                ctx, tid, ip=client_ip(request))
