@@ -1,6 +1,5 @@
 """문서 관리 API 요청 · 응답 모델(documents_admin.md §2~§8, 계획 §4 PR 5 · PR 6)."""
 import re
-import unicodedata
 from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -8,15 +7,12 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 
 from rag_api.contracts.common import DocTypeOut, PgText
+from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
+from rag_shared.limit_settings import request_limit
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _normalize_reason(value):
-    if value is None or not isinstance(value, str):
-        return value
-    return unicodedata.normalize("NFC", value.strip())
+REASON_MAX_CHARS = request_limit("reason_max_chars", required=False)
 
 
 def _parse_strict_date(value):
@@ -27,9 +23,9 @@ def _parse_strict_date(value):
     return date.fromisoformat(value)
 
 
-NormalizedReason = BeforeValidator(_normalize_reason)
-RequiredReason = Annotated[PgText, Field(min_length=1, max_length=200), NormalizedReason]
-OptionalReason = Annotated[PgText, Field(min_length=1, max_length=200), NormalizedReason] | None
+NormalizedReason = BeforeValidator(normalize_reason)
+RequiredReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason]
+OptionalReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason] | None
 StrictDate = Annotated[date, BeforeValidator(_parse_strict_date)]
 DeptCode = Annotated[PgText, Field(min_length=1, max_length=32)]
 

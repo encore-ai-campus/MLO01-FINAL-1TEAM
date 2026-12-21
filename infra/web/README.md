@@ -46,8 +46,9 @@ API 계약만 바뀐 경우 WEB 검증과 발행 결과를 구분한다. 워크�
 최초 이미지가 없거나 변경 없는 WEB을 특정 dev 커밋에 맞춰야 할 때는 독립 검토 후 아래 경로를 사용한다.
 
 1. dev에 SHA 검증을 먼저 반영하고 기본 브랜치 main에 같은 파일명과 입력으로 수동 실행을 등록한다.
-2. Actions에서 WEB CI의 Run workflow를 선택하고 실행 브랜치를 dev로 지정한다. 검토가 끝난 40자리 SHA를 expected_sha에 넣는다.
+2. Actions에서 `web-ci.yml`의 Run workflow를 선택하고 실행 브랜치를 보호된 dev로 지정한다. 검토한 소문자 16진수 40자리 SHA를 `expected_sha`에 입력한다.
    CLI를 사용하면 `gh workflow run web-ci.yml --ref dev -f expected_sha="$REVIEWED_SHA"`로 요청한다.
-   실행 시 브랜치가 이동했다면 새 SHA를 다시 검토한다. main 자체에서 실행하면 발행하지 않는다.
+   입력값이 실행 SHA와 다르거나 보호된 dev 이외의 브랜치를 선택하면 수동 실행은 오류로 종료된다. 브랜치가 이동했다면 새 SHA를 다시 검토한다.
+   요약에는 검증 전용 이벤트, 강제 push, 브랜치 생성 등 미발행 사유가 표시된다. 발행 가능 표시는 발행 성공을 보장하지 않는다.
 3. validate와 Publish reviewed WEB image가 모두 성공하고 발행 증빙의 source_sha, image, digest가 일치하는지 확인한다.
    검증된 digest를 별도 배포 승인에 사용한다. 이 워크플로는 서버를 전환하지 않는다.

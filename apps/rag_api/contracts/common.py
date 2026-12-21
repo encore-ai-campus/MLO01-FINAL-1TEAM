@@ -28,7 +28,8 @@ class Status(BaseModel):
 
 
 _PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"),
-             ("/api/v1/search/archive", "arch"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"), ("/api/v1/documents", "doc"))
+             ("/api/v1/search/archive", "arch"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),
+             ("/api/v1/ojt", "ojt"), ("/api/v1/documents", "doc"))
 
 
 def trace_id(request: Request) -> str:
