@@ -67,6 +67,7 @@ APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
 | `20261209_02` | `restore-results` | — |
 | `20261209_03` | `settings` | `settings` |
 | `20261210_01` | `document-review` | `document-review` |
+| `20261220_01` | — | 접수 열람 범위를 남기는 접수 코드가 요구하는 `ingest_accepted_scope` |
 
 이미지의 `APP_IMAGE_DB_*`와 `PIPE_IMAGE_DB_*`는 배포 환경에서 덮어쓰지 않는다.
 대상은 `RAG_DB_CONTRACT=v2.4`, `RAG_DB_NAME=rag_v21_teamdev`로 설정한다.
