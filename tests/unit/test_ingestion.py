@@ -290,6 +290,10 @@ def test_new_version_of_an_existing_document(app):
     ({"title": "다른 제목"}, ["DATA:INVALID_VALUE:title"]),  # 머리말이 있는데 화면 입력
     ({"text": DOC.replace("dept_owner: FIN", "dept_owner: OLD")}, ["DATA:UNKNOWN_DEPT"]),  # 폐지 부서
     ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"\n', "")}, ["DATA:MISSING_FIELD:title"]),
+    ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"', 'title: "   "')}, ["DATA:INVALID_VALUE:title"]),
+    ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"', 'title: " \t "')}, ["DATA:INVALID_VALUE:title"]),
+    ({"text": DOC.replace('title: "지출결의서 작성 매뉴얼"', 'title: "\u3000"')}, ["DATA:INVALID_VALUE:title"]),
+    ({"text": "본문\n", **FORM, "title": "   "}, ["DATA:MISSING_FIELD:title"]),
     ({"text": "---\n: :\n본문"}, ["DATA:FRONTMATTER_PARSE"]),
     # 값 모양이 틀려도 500 이 아니라 422(목록은 집합·사전 조회에서, 어긋난 대괄호 주소는 urlsplit 에서 예외가 났었음)
     ({"text": DOC.replace("doc_type: official_policy", "doc_type: [official_policy, ojt_guide]")}, ["DATA:INVALID_VALUE:doc_type"]),

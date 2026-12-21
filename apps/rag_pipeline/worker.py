@@ -8,7 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`).
 
-실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 보관 버킷이 설정된 경우 `restore` 를 맡습니다.
+실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
 import asyncio
 import hashlib
@@ -46,7 +46,7 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.rule_edges import rule_edges
-from rag_shared.source_check import security_level
+from rag_shared.source_check import CLASSIFICATION_METHODS, is_valid_title, security_level, validate_header_fields
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
 
@@ -59,7 +59,7 @@ CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
-WHERE j.job_status = 'pending' AND (j.job_type = 'ingest' OR ($2 AND j.job_type = 'restore'))
+WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore')
   AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
@@ -203,7 +203,7 @@ class Worker:
             held: list[tuple[int, str]] = []  # 잡은 세션 잠금. 이 아래에서 예외가 나면 트랜잭션을 닫은 뒤 풂(세션 잠금은 되돌림으로 풀리지 않음)
             try:
                 async with conn.transaction():
-                    row = await conn.fetchrow(CLAIM_SQL, tried, self.archive_bucket is not None)
+                    row = await conn.fetchrow(CLAIM_SQL, tried)
                     if row is None:
                         return None
                     jid, lineage = row["job_id"], row["doc_lineage_key"]
@@ -332,18 +332,19 @@ class Worker:
                                 max_tokens=self.embed_max_tokens)
         return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
 
-    async def _restore_state(self, conn, job, request, *, lock=False):
+    async def _restore_state(self, conn, job, request):
         doc = await conn.fetchrow("""
-            SELECT current_version_id, title, security_level, allowed_depts, knowledge_pack, is_discoverable
-            FROM document WHERE doc_id=$1
-        """ + (" FOR UPDATE" if lock else ""), job.doc_id)
+            SELECT doc_id, current_version_id, title, dept_owner, security_level, allowed_depts,
+                   knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
+            FROM document WHERE doc_id=$1 FOR UPDATE
+        """, job.doc_id)
         if doc is None:
             raise JobError("SKIP:STATE_CHANGED")
         target = await conn.fetchrow("""
-            SELECT version_id, doc_version, version_status, pii_purged_at, chunk_archive_uri,
-                   chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
-            FROM document_version WHERE doc_id=$1 AND version_id=$2
-        """ + (" FOR UPDATE" if lock else ""), job.doc_id, job.target_version_id)
+            SELECT version_id, doc_version, version_status, effective_from, sync_quarter, pii_purged_at,
+                   chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
+            FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
+        """, job.doc_id, job.target_version_id)
         if target and target["pii_purged_at"] is not None:
             raise JobError("SKIP:PII_PURGED")
         if not request.allows(doc, await conn.fetch(VERSIONS_SQL, job.doc_id), target, today_kst()):
@@ -360,9 +361,64 @@ class Worker:
             head, _ = split_header(raw_markdown or "")
         except (ValueError, RecursionError):
             raise JobError("DATA:ARCHIVE_INVALID") from None
-        if head.get("doc_id") != doc_id or not isinstance(head.get("title"), str) or not head["title"]:
+        if head.get("doc_id") != doc_id or not is_valid_title(head.get("title")):
             raise JobError("DATA:ARCHIVE_INVALID")
         return head
+
+    @staticmethod
+    def _approve_header(raw_markdown: str | None, doc_id: str) -> dict:
+        try:
+            head, _ = split_header(raw_markdown or "")
+        except (ValueError, RecursionError):
+            raise JobError("DATA:HEADER_INVALID") from None
+        if (
+            head.get("doc_id") != doc_id
+            or head.get("classification_method") not in CLASSIFICATION_METHODS
+            or validate_header_fields(head)
+        ):
+            raise JobError("DATA:HEADER_INVALID")
+        return head
+
+    async def _apply_published_metadata(
+        self, conn, doc_id: str, vid: uuid.UUID, meta: Mapping[str, Any], *,
+        classification_method: str, sync_quarter: str,
+    ) -> None:
+        """게시(`_publish`)와 검수 승인(`_finish_approve`)이 함께 쓰는 문서 메타 · 포인터 · 버림 해제 갱신."""
+        await conn.execute(
+            "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
+            " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
+            " is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
+            doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"],
+            meta["knowledge_pack"], classification_method, sync_quarter,
+        )
+
+    async def _finish_approve(self, conn, job: Claimed, request: RestoreRequest, doc, target, head: dict, vid) -> None:
+        if not isinstance(target["sync_quarter"], str) or not target["sync_quarter"]:
+            raise JobError("DATA:HEADER_INVALID")
+        if request.current_id is not None:
+            await conn.execute(
+                "UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1",
+                request.current_id, target["effective_from"] - timedelta(days=1),
+            )
+            await demote_version_chunks(conn, job.doc_id, request.current_id)
+        await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
+        updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
+        await self._apply_published_metadata(
+            conn, job.doc_id, vid, head,
+            classification_method=head["classification_method"],
+            sync_quarter=target["sync_quarter"],
+        )
+        await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
+        await self._edges(conn, head, vid, updated_doc)
+        await conn.execute(
+            "UPDATE review_task SET status = 'approved', decided_by = $2, decided_at = NOW()"
+            " WHERE task_type = 'doc_classify' AND status = 'pending'"
+            "   AND ((target_type = 'document_version' AND target_id = $1)"
+            "        OR (target_type = 'document' AND target_id = $3))",
+            str(vid), request.requested_by, job.doc_id,
+        )
+        await self._set_review_flags(conn, updated_doc, None)
+        await self._finish(conn, job, "done", None, vid)
 
     async def _finish_restore(self, conn, job: Claimed, request: RestoreRequest, doc, head: dict, vid) -> None:
         if request.kind == "rollback":
@@ -384,7 +440,7 @@ class Worker:
         # 먼저 잠그고 확인: chunk_history / chunk 에 청크가 있으면 S3·임베딩 없이 한 트랜잭션에서 승격·재태깅한다.
         async with conn.transaction():
             await lock_dictionary(conn)
-            doc, target = await self._restore_state(conn, job, request, lock=True)
+            doc, target = await self._restore_state(conn, job, request)
             if hook := self.hooks.get("in_restore_lock"):
                 await hook(conn, job, target)
             in_history = await conn.fetchval(
@@ -393,6 +449,14 @@ class Worker:
             in_chunk = await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM chunk WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
             )
+            if request.kind == "approve":
+                if in_history and in_chunk:
+                    raise JobError("SKIP:STATE_CHANGED")
+                if not in_history:
+                    raise JobError("DATA:CHUNKS_MISSING")
+                head = self._approve_header(target["raw_markdown"], job.doc_id)
+                await self._finish_approve(conn, job, request, doc, target, head, vid)
+                return
             if in_history or in_chunk:
                 if in_history and in_chunk:
                     raise JobError("SKIP:STATE_CHANGED")
@@ -403,6 +467,9 @@ class Worker:
                     await retag_current_version_chunks(conn, job.doc_id, vid, head, doc)
                 await self._finish_restore(conn, job, request, doc, head, vid)
                 return
+
+        if not self.archive_bucket or self.archive_s3 is None:
+            raise JobError("OPS:ARCHIVE_UNCONFIGURED")
 
         if not target["chunk_archive_uri"]:
             raise JobError("DATA:ARCHIVE_MISSING")
@@ -437,7 +504,7 @@ class Worker:
             await hook(conn, job, target)
         async with conn.transaction():
             await lock_dictionary(conn)
-            doc, ready = await self._restore_state(conn, job, request, lock=True)
+            doc, ready = await self._restore_state(conn, job, request)
             if self._restore_target_key(ready) != self._restore_target_key(target):
                 raise JobError("SKIP:STATE_CHANGED")
             in_chunk = await conn.fetchval(
@@ -541,15 +608,17 @@ class Worker:
                                   table="chunk_history" if pending else "chunk")
         if pending:
             if planned is not None:
+                await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
                 await self._set_review_flags(conn, doc, meta["review_reason"])
             await self._finish(conn, job, "done", None, vid)
             return
         if state.pending_review_id is not None or doc["review_reason"] in ("low_confidence", "sensitive_dept"):
             await self._set_review_flags(conn, doc, None)
-        await conn.execute(
-            "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5, knowledge_pack = $6,"
-            " classification_method = 'manual_frontmatter', sync_quarter = $7, is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
-            doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], quarter(datetime.now(KST)))
+        await self._apply_published_metadata(
+            conn, doc_id, vid, meta,
+            classification_method="manual_frontmatter",
+            sync_quarter=quarter(datetime.now(KST)),
+        )
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
 

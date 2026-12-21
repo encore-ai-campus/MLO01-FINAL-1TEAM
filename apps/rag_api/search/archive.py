@@ -11,6 +11,7 @@ from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSe
 from rag_api.documents.service import HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, visible_set
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
 from rag_shared.tokenize import tokenize_ko
 from rag_shared.version_header import split_header
@@ -295,7 +296,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
                 continue
             meta = header[1]
             # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
-            title = meta["title"] if isinstance(meta.get("title"), str) and meta["title"] else row["title"]
+            title = meta["title"] if is_nonempty_title(meta.get("title")) else row["title"]
             if title not in title_tokens:  # Same title choice as the chunk tsv (version_index_inputs).
                 title_tokens[title] = " ".join(tokenize_ko(title))
             allowed.append((row, title_tokens[title]))

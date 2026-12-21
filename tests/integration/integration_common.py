@@ -78,6 +78,9 @@ INCREMENTS = {
         " AND has_column_privilege('rag_app', 'public.review_task', 'decision_note', 'UPDATE')"
         " AND has_column_privilege('rag_app', 'public.review_task', 'decided_at', 'UPDATE')"
     ),
+    "20261209_02_pipeline_job_result_select_grant": (
+        "SELECT has_table_privilege('rag_app', 'public.pipeline_job_result', 'SELECT')"
+    ),
 }
 
 
