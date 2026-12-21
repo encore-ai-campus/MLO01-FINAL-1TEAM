@@ -19,12 +19,12 @@ from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, hidd
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.ports import Embedder, GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.shared.config import Config
+from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
-LAW_EF_SEARCH = 200
+LAW_EF_SEARCH = DEFAULT_LAW_EF_SEARCH
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
@@ -385,7 +385,7 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
     """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
     keyword = PgKeywordIndex(pool)
     vector = PgVectorIndex(pool)
-    laws = PgLawIndex(pool)
+    laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool)
     store = DocumentStore(pool)
     archive_search = PgArchiveSearch(pool, cfg.snippet_chars)

@@ -1,6 +1,7 @@
 """Install a verified pack into the explicit v2.3 target, retaining unit checkpoints."""
 import hashlib
 import json
+import math
 import os
 from dataclasses import replace
 from urllib.parse import unquote, urlsplit
@@ -14,6 +15,8 @@ from rag_pipeline.pack_law import embed_law, pending_laws, write_law
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.embedding import OpenAIEmbeddingClient
 
+DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
+DEFAULT_PACK_DB_TIMEOUT_S = 5.0
 INSTALL_KEY = "external-pack-install"
 CHECKPOINT_PREFIX = "external-pack:"
 CONTROL_READ = {
@@ -160,12 +163,26 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
                 **{k: state[k] for k in ("retagged_chunks", "retagged_law_chunks") if k in state}}
 
 
+def _positive_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+        if not 0 < value < math.inf:
+            raise ValueError
+    except ValueError:
+        raise InstallError(f"{name} must be a positive finite number") from None
+    return value
+
+
 def _embedding_from_env(tokenizer, cap):
     url = os.environ.get("RAG_PACK_EMBED_BASE_URL", "")
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InstallError("explicit RAG_PACK_EMBED_BASE_URL required")
-    return OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), 30,
+    timeout_s = _positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", DEFAULT_PACK_EMBED_TIMEOUT_S)
+    return OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
                                  os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer,
                                  max_tokens=cap)
 
@@ -177,7 +194,9 @@ async def apply_from_env(pack, tokenizer, cap):
     if (not target or parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname
             or parsed.username != "rag_pipeline" or unquote(parsed.path) != f"/{target}"):
         raise InstallError("explicit PostgreSQL URL for rag_pipeline and the named pack target are required")
-    conn = await asyncpg.connect(dsn, timeout=5, server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
+    db_timeout_s = _positive_float_env("RAG_PACK_DB_TIMEOUT_S", DEFAULT_PACK_DB_TIMEOUT_S)
+    conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
+                                 server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
         return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"),
                                 embedder_factory=lambda: _embedding_from_env(tokenizer, cap))
