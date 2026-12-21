@@ -521,19 +521,13 @@ function clearRecentView() {
 }
 
 renderRecentSidebar();
-const sessionChanges = "BroadcastChannel" in window ? new BroadcastChannel("upmutok.session-change") : null;
-sessionChanges?.addEventListener("message", () => {
+document.addEventListener("upmutok:session-change", () => {
   clearRecentView();
   clearHandoffStorage();
-  location.reload();
 });
 if (recentSidebar) {
   window.addEventListener("pagehide", clearRecentView);
 }
-window.addEventListener("pageshow", event => {
-  if (event.persisted && sessionAccount !== undefined) location.reload();
-});
-
 /* HTMX Fragment Swap & Citation Focus */
 document.addEventListener("htmx:beforeSwap", event => {
   if (event.detail.xhr.getResponseHeader("X-Upmutok-Fragment") === "true") {
@@ -861,28 +855,6 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
     if (accountPopover && !accountPopover.hidden) accountPopover.hidden = true;
     document.querySelectorAll(".modal-backdrop:not([hidden])").forEach(m => { m.hidden = true; });
-  }
-});
-
-/* Logout Form */
-document.querySelector("#ui-logout")?.addEventListener("submit", async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = form.querySelector("button");
-  button.disabled = true;
-  try {
-    const response = await fetch(form.action, {method: "POST"});
-    if (response.ok || response.status === 401) {
-      clearRecentView();
-      clearHandoffStorage();
-      sessionChanges?.postMessage("changed");
-      location.assign(form.dataset.returnUrl || "/login");
-    }
-    else showRequestError({detail: {}});
-  } catch {
-    showRequestError({detail: {}});
-  } finally {
-    button.disabled = false;
   }
 });
 

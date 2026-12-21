@@ -215,6 +215,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                   openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.application_status_enabled = os.getenv("WEB_APPLICATION_STATUS_ENABLED") == "true"
     app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
@@ -338,7 +339,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def login(request: Request):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        return render(request, "login.html")
+        return render(request, "login.html", {"application_status_enabled": app.state.application_status_enabled})
 
     async def account_for(request: Request, role: str, *, write: bool = False):
         if not app.state.local_login_enabled:

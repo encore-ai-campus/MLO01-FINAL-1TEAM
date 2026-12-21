@@ -11,6 +11,9 @@
 </head>
 <body{% if authenticated is sameas true and account and account.user_id %} data-session-account-id="{{ account.user_id }}"{% endif %}>
   {% block body %}{% endblock %}
+  {% if local_login_enabled %}
+  <script type="module" src="{{ request.url_for('ui-static', path='login/session.js') }}?v=20261221a"></script>
+  {% endif %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

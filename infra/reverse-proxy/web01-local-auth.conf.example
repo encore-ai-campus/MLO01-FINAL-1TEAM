@@ -1,5 +1,7 @@
 # Include inside the approved WEB01 HTTPS site only while LOCAL is enabled.
-location ~ ^/api/v1/auth/(login|logout|me|applications(/status|/[0-9a-f-]+/approve)?)$ {
+# Only add applications/status to this allowlist after both proxies support it.
+# The browser does not need direct access to account creation or approval APIs.
+location ~ ^/api/v1/auth/(login|logout|me)$ {
     proxy_pass https://APP01_TLS_FQDN:APP01_TLS_PORT;
     proxy_http_version 1.1;
     proxy_ssl_server_name on;
@@ -9,6 +11,7 @@ location ~ ^/api/v1/auth/(login|logout|me|applications(/status|/[0-9a-f-]+/appro
     proxy_set_header Host APP01_TLS_FQDN;
     proxy_set_header Forwarded "";
     proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Real-IP "";
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
     access_log off;

@@ -1,4 +1,5 @@
-"use strict";
+import {authenticate, AuthError} from "./local-auth.js?v=20261221a";
+import {signedIn} from "./session.js?v=20261221a";
 
 const form = document.querySelector("#credentials");
 const password = document.querySelector("#password");
@@ -22,6 +23,8 @@ const signupPanel = document.getElementById("auth-signup-panel");
 const resetModal = document.getElementById("pw-reset-modal");
 
 function setAuthTab(tab) {
+  if (form.getAttribute("aria-busy") === "true") return;
+  password.value = "";
   const isSignup = tab === "signup";
   if (loginPanel) loginPanel.hidden = isSignup;
   if (signupPanel) signupPanel.hidden = !isSignup;
@@ -68,53 +71,33 @@ togglePw?.addEventListener("click", () => {
   const show = password.type === "password";
   password.type = show ? "text" : "password";
   togglePw.textContent = show ? "숨김" : "표시";
+  togglePw.setAttribute("aria-pressed", String(show));
 });
 
-form.addEventListener("submit", async (event) => {
+form.addEventListener("submit", async event => {
   event.preventDefault();
   if (submit.disabled) return;
-  submit.disabled = statusButton.disabled = true;
-  notice.textContent = "";
+  form.setAttribute("aria-busy", "true");
+  submit.disabled = true;
+  if (statusButton) statusButton.disabled = true;
+  notice.textContent = statusMode ? "신청 상태 확인 중…" : "로그인 확인 중…";
   try {
-    const endpoint = statusMode ? "applications/status" : "login";
-    const response = await fetch("/api/v1/auth/" + endpoint, {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({identifier: form.elements.identifier.value, password: password.value}),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      const retry = response.headers.get("Retry-After") ?? data.error?.retry_after;
-      notice.textContent = retry
-        ? retry + "초 후에 다시 시도해 주세요."
-        : data.error?.message || "아이디 또는 비밀번호를 확인해 주세요.";
-      return;
-    }
+    const status = await authenticate(form.elements.identifier.value, password.value, statusMode);
     if (statusMode) {
-      notice.textContent = statusLabels[data.status] || "신청 상태를 확인해 주세요.";
-      password.value = "";
+      notice.textContent = Object.hasOwn(statusLabels, status) ? statusLabels[status] : "신청 상태를 확인해 주세요.";
       return;
     }
-    if (data.authenticated !== true) {
-      notice.textContent = "로그인 상태를 확인할 수 없습니다.";
-      return;
-    }
-    try {
-      for (const key of Object.keys(sessionStorage)) {
-        if (key.startsWith("upmutok.gw.handoff.")) sessionStorage.removeItem(key);
-      }
-      sessionStorage.removeItem("upmutok.login_id");
-      sessionStorage.removeItem("upmutok.settings.reauth");
-    } catch {}
-    if ("BroadcastChannel" in window) {
-      const channel = new BroadcastChannel("upmutok.session-change");
-      channel.postMessage("changed");
-      channel.close();
-    }
-    location.assign(form.dataset.successUrl);
-  } catch {
-    notice.textContent = "연결 상태를 확인하고 다시 시도해 주세요.";
+    notice.textContent = "로그인되었습니다. 그룹웨어로 이동합니다.";
+    signedIn(form.dataset.successUrl);
+  } catch (error) {
+    notice.textContent = error instanceof AuthError ? error.message : "로그인을 처리하지 못했습니다.";
   } finally {
-    submit.disabled = statusButton.disabled = false;
+    password.value = "";
+    if (password.type === "text") togglePw.click();
+    form.removeAttribute("aria-busy");
+    submit.disabled = document.body.hidden;
+    if (statusButton) statusButton.disabled = false;
   }
 });
+window.addEventListener("pagehide", () => { password.value = ""; });
+submit.disabled = false;
