@@ -33,6 +33,9 @@ def features(service, apps=APPS):
         selected.append("settings")
     if (apps / "rag_shared/workflow_policy.py").is_file():
         selected.append("document-review")
+    store = pipe / "intake_store.py"
+    if service == "PIPE" and store.is_file() and "accepted_allowed_depts" in store.read_text(encoding="utf-8"):
+        selected.append("ingest_accepted_scope")
     return ",".join(selected)
 
 
