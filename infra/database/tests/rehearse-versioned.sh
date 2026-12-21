@@ -234,6 +234,7 @@ SQL
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-app-grants.py "$container" "$db"
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
         20261209_03_settings.sql)
@@ -287,6 +288,9 @@ SQL
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
+            ;;
+        20261209_02_pipeline_job_result_select_grant.sql)
+            PYTHONPATH=.:infra/database python3 infra/database/tests/rehearse-app-grants.py "$container" "$db" --receipts
             ;;
         20261209_03_settings.sql)
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" settings
