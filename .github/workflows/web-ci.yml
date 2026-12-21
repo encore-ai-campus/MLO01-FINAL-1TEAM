@@ -1,4 +1,8 @@
-name: WEB CI
+name: WEB CI (dispatch registration)
+run-name: WEB dispatch registration on ${{ github.ref_name }}
+
+# Merge only after #197 lands on dev. In either merge direction keep the
+# complete dev web-ci.yml and discard this registration-only stub.
 
 # Only register the dispatch form on the default branch. The selected dev
 # ref supplies the validated CI and signed publishing workflow.
