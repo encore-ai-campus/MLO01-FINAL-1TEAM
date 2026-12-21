@@ -16,25 +16,26 @@ from rag_shared.errors import ApiError
 
 log = logging.getLogger(__name__)
 
-# 감사 액션 30종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update). DB 에 CHECK 가 없어 앱이 거름
+# 감사 액션 31종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export).
+# DB 에 CHECK 가 없어 앱이 거름
 AUDIT_ACTIONS = (
     "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
     "signup_revision_requested", "signup_reject", "doc_approve", "doc_reject", "doc_abandon", "doc_unpublish",
     "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
-    "audit_log_view", "policy_update", "ojt_update",
+    "audit_log_view", "golden_export", "policy_update", "ojt_update",
 )
 
 
 async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:
-    """증분(20261220_02) 뒤에야 DB 감사 가드가 받는 액션(`policy_update` · `ojt_update`)의 한 줄.
-    가드가 아직 모르면(42501) 이 호출만 503 으로 바꿔 부르는 쪽 트랜잭션을 되돌림(값 안 바뀜). 다른 42501 은 전역 처리기 500 그대로."""
+    """증분(20261220_02) 뒤에야 DB 감사 가드가 받는 액션(`policy_update` · `ojt_update` · `golden_export`)의 한 줄.
+    가드가 아직 모르면(42501) 이 호출만 503 으로 바꿔 부르는 쪽 트랜잭션을 되돌림(값 안 바뀜 · 내보내지 않음). 다른 42501 은 전역 처리기 500 그대로."""
     try:
         return await record(conn, action, actor, None, detail, ip)
     except asyncpg.InsufficientPrivilegeError:
         log.error("감사 액션 %s 을 DB 가 아직 받지 않음(증분 20261220_02 전)", action,
                   extra={"event": "db.privilege_missing", "trace_id": detail.get("trace_id"), "code": "42501", "action": action})
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "이 변경을 기록할 감사 설정이 아직 서버 DB 에 없습니다.") from None
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "이 작업을 기록할 감사 설정이 아직 서버 DB 에 없습니다.") from None
 
 
 async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> UUID:

@@ -54,14 +54,14 @@ FEATURES = {
     # The two invoker bodies reviewed together for 20261208_04. A function
     # name alone also matches the incompatible v2.2 guards. The audit guard
     # accepts both the 20261208_04 body and the 20261220_02 body (rag_app
-    # policy_update/ojt_update), so this image starts before and after that
+    # policy_update/ojt_update/golden_export), so this image starts before and after that
     # increment; drop the old digest once every database has it.
     "pipe-guards": {"rag_pipeline": """
         WITH expected(relation, trigger_name, proc, digests) AS (VALUES
             ('public.auth_audit_log'::regclass, 'trg_v21_guard_audit_action',
              'public.v21_guard_audit_action()'::regprocedure,
              ARRAY['597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36',
-                   'bfe10aa13c555da5bfcebf848cd9c1afeeb44388760ff0e9d62c9da2f70350d2']),
+                   '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
              ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf'])
@@ -92,6 +92,23 @@ FEATURES = {
         "rag_app": "SELECT has_column_privilege('public.document', 'review_reason', 'SELECT')",
         "rag_pipeline": "SELECT has_column_privilege('public.pipeline_job', 'reservation_requires_review', 'UPDATE')",
     },
+    # 20261220_01: the intake keeps its read scope on the job row; the strengthened CHECK pairs grade and departments.
+    "ingest_accepted_scope": {"rag_pipeline": """
+        SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = 'public.pipeline_job'::regclass AND NOT a.attisdropped
+                  AND a.attname IN ('accepted_security_level', 'accepted_allowed_depts')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'INSERT')
+                  AND NOT has_column_privilege(a.attrelid, a.attnum, 'UPDATE'))
+           AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
+                       WHERE c.conrelid = 'public.pipeline_job'::regclass
+                         AND c.conname = 'chk_pipeline_job_accepted_scope' AND c.convalidated
+                         AND pg_get_constraintdef(c.oid) LIKE '%(accepted_security_level IS NOT NULL)%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%cardinality(accepted_allowed_depts) > 0%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%array_position(accepted_allowed_depts, NULL::text) IS NULL%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''ALL_EMP''::text]%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''PUBLIC''::text]%')
+    """},
 }
 
 

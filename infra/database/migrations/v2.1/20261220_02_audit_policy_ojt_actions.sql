@@ -1,4 +1,4 @@
--- Add the policy_update and ojt_update rag_app audit actions; keep the owner, existing ACLs and invoker behavior of both v2.2 guards.
+-- Add the policy_update, ojt_update and golden_export rag_app audit actions; keep the owner, existing ACLs and invoker behavior of both v2.2 guards.
 DO $guard_contract$
 BEGIN
     IF (
@@ -28,7 +28,7 @@ BEGIN
              'signup_revision_requested','signup_reject','acl_denied','doc_view','doc_approve','doc_reject','doc_abandon',
              'doc_unpublish','doc_verify','doc_extend','doc_expire','doc_reactivate','doc_acl_update',
              'doc_acl_rollback','doc_rollback','review_revoke','builder_publish','pack_switch',
-             'dict_update','relation_type_update','audit_log_view','policy_update','ojt_update') OR NEW.action IS NULL THEN
+             'dict_update','relation_type_update','audit_log_view','policy_update','ojt_update','golden_export') OR NEW.action IS NULL THEN
             RAISE EXCEPTION 'Audit action is outside the API policy' USING ERRCODE = '42501';
         END IF;
     END IF;
