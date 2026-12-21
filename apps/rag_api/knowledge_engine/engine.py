@@ -56,8 +56,8 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     return matched, kw, related
 
 
-def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config, graph_rows: list | None = None
-         ) -> list[RetrievedChunk]:
+def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config, graph_rows: list | None = None,
+         *, expansion_rows: list | None = None, related_rows: list | None = None) -> list[RetrievedChunk]:
     """RRF 로 합치고 같은 청크는 하나로, 점수가 같으면 공식 사규를 앞에 두어 상위 N 개."""
     found: dict[str, RetrievedChunk] = {}
 
@@ -73,9 +73,21 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
         ch = get(r)
         ch.bm25, ch.keyword_rank = r["bm25"], rank
         ch.rrf += cfg.rrf_weight_keyword / (cfg.rrf_k + rank)
+    for rank, r in enumerate(expansion_rows or [], 1):
+        ch = get(r)
+        if ch.keyword_rank is None:  # 원본 Lane 1 우선 기록(미등장 청크만 Lane 2 값 보충)
+            ch.bm25, ch.keyword_rank = r["bm25"], rank
+        ch.rrf += cfg.rrf_weight_expansion / (cfg.rrf_k + rank)
+    if cfg.rrf_weight_related_docs > 0:
+        for rank, r in enumerate(related_rows or [], 1):
+            ch = get(r)
+            if ch.keyword_rank is None and ch.bm25 is None:
+                ch.bm25 = r["bm25"]
+            ch.rrf += cfg.rrf_weight_related_docs / (cfg.rrf_k + rank)
     for rank, r in enumerate(vector_rows, 1):
         ch = get(r)
         ch.cosine = 1 - r["distance"]
+        ch.vector_rank = rank
         ch.rrf += cfg.rrf_weight_vector / (cfg.rrf_k + rank)
     for rank, r in enumerate(graph_rows or [], 1):
         ch = get(r)
@@ -154,32 +166,73 @@ class KnowledgeEngine:
         concepts = usable_concepts(ctx, dictionary.concepts, packs)
         matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, cfg.ontology_expansion_enabled,
                                              cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
+        orig_query = " ".join(tokens)
         query = " ".join(t.token for t in kw_tokens)
+        hierarchical = cfg.ontology_expansion_mode == "hierarchical"
+        exp_only_query = (
+            " ".join(t.token for t in kw_tokens if t.source != "query")
+            if hierarchical and cfg.ontology_expansion_enabled else ""
+        )
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         vec = asyncio.ensure_future(self._embed(q.text))
+        exp_hits: list[KeywordHit] = []
+        related_hits: list[KeywordHit] = []
         try:
-            keyword_hits, vector_hits, laws = await gather_or_cancel(
-                self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
-                self._laws(" ".join(tokens), vec, today) if q.with_laws else asyncio.sleep(0, []))
+            if hierarchical:
+                keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
+                    self.keyword.search(flt, orig_query, cfg.keyword_top_k) if orig_query else asyncio.sleep(0, []),
+                    self.keyword.search(flt, exp_only_query, cfg.keyword_top_k) if exp_only_query else asyncio.sleep(0, []),
+                    (self.keyword.representative(flt, related, orig_query)
+                     if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
+                     else asyncio.sleep(0, [])),
+                    self._vector(vec, flt, cfg.vector_top_k),
+                    self._laws(orig_query, vec, today) if q.with_laws else asyncio.sleep(0, []),
+                )
+            else:
+                keyword_hits, vector_hits, laws = await gather_or_cancel(
+                    self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
+                    self._laws(orig_query, vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
         status = Status() if vector_hits is not None else Status(True, ("EMBEDDING_UNAVAILABLE",))
         vector_hits = vector_hits or []
 
         # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
-        candidate_ids = list(dict.fromkeys([*(h.chunk_id for h in keyword_hits), *(h.chunk_id for h in vector_hits)]))
+        candidate_ids = list(dict.fromkeys([
+            *(h.chunk_id for h in keyword_hits),
+            *(h.chunk_id for h in exp_hits),
+            *(h.chunk_id for h in related_hits),
+            *(h.chunk_id for h in vector_hits),
+        ]))
         hydrated = await self.store.hydrate_chunks(flt, candidate_ids) if candidate_ids else {}
         keyword_rows = [{**hydrated[h.chunk_id], "bm25": h.bm25} for h in keyword_hits if h.chunk_id in hydrated]
+        exp_rows = [{**hydrated[h.chunk_id], "bm25": h.bm25} for h in exp_hits if h.chunk_id in hydrated]
+        related_rows = sorted(
+            ({**hydrated[h.chunk_id], "bm25": h.bm25} for h in related_hits if h.chunk_id in hydrated),
+            key=lambda r: (r["bm25"] is None, -(r["bm25"] or 0.0), r["chunk_id"]),
+        )
         vector_rows = [{**hydrated[h.chunk_id], "distance": h.distance} for h in vector_hits if h.chunk_id in hydrated]
 
         kw_set = {t.token for t in kw_tokens}
         graph_rows: list[dict] = []
         if q.strategy == "graph_hybrid":  # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로
-            seeds = list(dict.fromkeys(c.doc.doc_id for c in fuse(keyword_rows, vector_rows, kw_set, cfg)))
-            graph_rows = await self._graph(flt, seeds[: cfg.graph_seed_docs], query, hydrated)
-        chunks = fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
-        trace = Trace(dict_version, tuple(kw_tokens), len(keyword_rows), len(vector_rows), len(graph_rows))
+            first_stage = (
+                fuse(keyword_rows, vector_rows, kw_set, cfg, expansion_rows=exp_rows, related_rows=related_rows)
+                if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg)
+            )
+            seeds = list(dict.fromkeys(c.doc.doc_id for c in first_stage))
+            graph_query = (orig_query or exp_only_query) if hierarchical else query
+            graph_rows = await self._graph(flt, seeds[: cfg.graph_seed_docs], graph_query, hydrated)
+        chunks = (
+            fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
+            if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
+        )
+        kw_hit_count = (
+            len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
+            if hierarchical else len(keyword_rows)
+        )
+        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows))
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)

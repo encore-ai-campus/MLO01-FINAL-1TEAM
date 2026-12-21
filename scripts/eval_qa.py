@@ -16,6 +16,7 @@
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
       [근거 부족 기준(기본 eval/results/retrieval_eval.json)]
 """
+import argparse
 import asyncio
 import hashlib
 import json
@@ -25,7 +26,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
@@ -117,8 +118,11 @@ def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, st
         row["outside_sent"] = sum(c not in sent for c in returned_ids)
     row["notices"] = [x.kind for x in r.notices]
     discoverable = {x.title for x in r.notices if x.kind == "discoverable"}
-    row["discoverable_docs"] = sorted(d for d, t in titles.items() if t in discoverable)
-    row["unmatched_notice_titles"] = sorted(discoverable - set(titles.values()))  # 정제본 제목으로 되찾지 못한 안내
+    titles_by_text: dict[str, list[str]] = {}
+    for doc_id, title in titles.items():
+        titles_by_text.setdefault(title, []).append(doc_id)
+    row["discoverable_docs"] = sorted({d for t in discoverable for d in titles_by_text.get(t, ())})
+    row["unmatched_notice_titles"] = sorted(t for t in discoverable if t not in titles_by_text)  # 정제본 제목으로 되찾지 못한 안내
     row["hidden_cited"] = sorted({d for d in cited if not can_see(d)})  # 근거·인용·발췌에 보인 볼 수 없는 문서
     if llm and "citations" in llm:  # LLM 이 낸 문장 중 빠진 수와 이유
         if not llm["answerable"]:  # 답할 수 없다고 했으면 문장을 보지 않음(빠진 것이 아님)
@@ -152,13 +156,20 @@ def provider_observations(rows):
     return validation, main_latency, blocked
 
 
-def summarize(rows: list[dict], ref: dict[str, bool]) -> dict:
-    """작업 파일의 줄(문항 `main`, 이어 묻기 `retry`)을 결과 요약으로. `ref` 는 문항 ID → 1단계 근거 부족 판정."""
+def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool] | None = None) -> dict:
+    """작업 파일의 줄(문항 `main`, 이어 묻기 `retry`)을 결과 요약으로.
+    `ref` 는 문항 ID → 1단계 hybrid R3 판정, `graph_ref` 는 절차 질문 대조용 graph_hybrid R3 판정."""
     main = [r for r in rows if r["kind"] == "main"]
     retry = [r for r in rows if r["kind"] == "retry"]
     leaks = sum(len(r["leaks"]) for r in rows)
     outside = sum(r.get("outside_sent", 0) for r in rows)
-    r3_diff = sorted(r["id"] for r in main if r["r3_insufficient"] != ref.get(r["id"]))
+
+    def _expected_r3(r: dict) -> bool | None:
+        if graph_ref and r.get("procedure") and r["id"] in graph_ref:
+            return graph_ref[r["id"]]
+        return ref.get(r["id"])
+
+    r3_diff = sorted(r["id"] for r in main if r["r3_insufficient"] != _expected_r3(r))
     table = {}
     for r in main:
         if r["benchmark"]:  # 정답이 일반 검색 밖이라 R3 가 막는 것이 기대(4.3 표). 맞음으로 세지 않고 막은 수로
@@ -283,19 +294,73 @@ def _fingerprint(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def build_ragas_record(key: str, case: dict, response, retrieved_result, meta: dict[str, dict]) -> dict:
+    """--ragas-export JSONL 1행. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
+    expected_docs = list(case.get("expected_doc_ids") or [])
+    points = case.get("expected_answer_points") or []
+    reference = "\n".join(str(p) for p in points)
+    expected_security_levels = [meta[d].get("security_level") if d in meta else None for d in expected_docs]
+    if response.result == "answered":
+        answer_text = " ".join(s.text for s in response.answer)
+        contexts = [e.text for e in response.evidence]
+        chunk_sec = {c.chunk_id: c.doc.security_level for c in (retrieved_result.chunks if retrieved_result else [])}
+        security_levels = [
+            chunk_sec[e.chunk_id] if chunk_sec.get(e.chunk_id) is not None
+            else (meta[e.doc_id].get("security_level") if e.doc_id in meta else None)
+            for e in response.evidence
+        ]
+    else:
+        answer_text, contexts, security_levels = "", [], []
+    return {
+        "key": key,
+        "id": case["id"],
+        "behavior": case["expected_behavior"],
+        "question": case["query"],
+        "answer_text": answer_text,
+        "contexts": contexts,
+        "reference": reference,
+        "expected_docs": expected_docs,
+        "result": response.result,
+        "security_levels": security_levels,
+        "expected_security_levels": expected_security_levels,
+    }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Golden QA v2 AI 답변 평가")
+    parser.add_argument("work", type=Path, help="작업 JSONL 경로(저장소 밖)")
+    parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
+    parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
+    parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
+    return parser.parse_args(argv)
+
+
 async def main(work: Path, out: Path, ref_path: Path, *,
+               ragas_export: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
     cfg = Config.from_env()
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
+    if ragas_export is not None:
+        ragas_export = outside_repo(ragas_export).resolve()
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
     titles = {k: d["title"] for k, d in meta.items()}
-    assert len(set(titles.values())) == len(titles), "정제본에 같은 제목의 문서가 있어 존재 공개 안내 제목으로 문서를 되찾을 수 없음"
+    titles_by_text: dict[str, list[str]] = {}
+    for doc_id, title in titles.items():
+        titles_by_text.setdefault(title, []).append(doc_id)
+    discoverable_dups = {
+        t: sorted(ids) for t, ids in titles_by_text.items()
+        if sum(bool(meta[i].get("is_discoverable")) for i in ids) > 1
+    }
+    if discoverable_dups:
+        raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
-    ref = {q["id"]: q["insufficient"] for q in ref_data.get("rows") or ref_data["questions"]}
+    ref_rows = ref_data.get("rows") or ref_data["questions"]
+    ref = {q["id"]: q["insufficient"] for q in ref_rows}
+    graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}
 
     config = evaluation_config(cfg, data, golden, ref_path)
     # Changing approval policy can change an evaluation even when the model stays the same.
@@ -314,18 +379,34 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         work.parent.mkdir(parents=True, exist_ok=True)
         work.write_text(json.dumps({"config": config, "started_at": started}, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    qa_cases = [c for c in cases if c["mode"] == "qa"]
-    neg = [c for c in cases if c["category"] in NEGATIVE and ref.get(c["id"])]
-    answerable = [c for c in qa_cases if c["category"] not in NEGATIVE and not ref.get(c["id"])]
-    items = [("main", c, None) for c in qa_cases] + [("retry", c, p) for c in neg for p in answerable
-                                                    if p["actor_dept"] == c["actor_dept"]]
+    exported_keys: set[str] = set()
+    if ragas_export is not None:
+        ragas_export.parent.mkdir(parents=True, exist_ok=True)
+        if ragas_export.exists():
+            for line in ragas_export.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    exported_keys.add(json.loads(line)["key"])
 
+    qa_cases = [c for c in cases if c["mode"] == "qa"]
     rules = values.load(cfg.rules_path)
     async with AsyncExitStack() as stack:
         pool, engine = await open_engine(cfg)
         stack.push_async_callback(pool.close)
         async with pool.acquire() as conn:
             loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
+
+        def _stage1_insufficient(c: dict) -> bool:
+            pack = c.get("pack") or "it_service"
+            _, qd = loaded[pack]
+            is_proc = service.analyze(c["query"], rules, qd.name_parts).procedure
+            if is_proc and c["id"] in graph_ref:
+                return bool(graph_ref[c["id"]])
+            return bool(ref.get(c["id"]))
+
+        neg = [c for c in cases if c["category"] in NEGATIVE and _stage1_insufficient(c)]
+        answerable = [c for c in qa_cases if c["category"] not in NEGATIVE and not _stage1_insufficient(c)]
+        items = [("main", c, None) for c in qa_cases] + [("retry", c, p) for c in neg for p in answerable
+                                                        if p["actor_dept"] == c["actor_dept"]]
         retrieved = []
         real_retrieve = engine.retrieve
 
@@ -337,39 +418,50 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)))
         stack.push_async_callback(llm.llm.close)
 
-        with work.open("a", encoding="utf-8") as f:
+        with ExitStack() as files:
+            f = files.enter_context(work.open("a", encoding="utf-8"))
+            export_f = files.enter_context(ragas_export.open("a", encoding="utf-8")) if ragas_export is not None else None
             for kind, case, prev in items:
                 key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
-                if key in done:
+                need_export = export_f is not None and kind == "main"
+                if key in done and (not need_export or key in exported_keys):
                     continue
                 ctx = actor(case)
                 names, qa_depts = loaded[ctx.active_pack]
-                case_status = service.analyze(case["query"], rules, qa_depts.name_parts).case_status
+                analysis = service.analyze(case["query"], rules, qa_depts.name_parts)
+                case_status = analysis.case_status
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
                 r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
-                benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
-                                                                   for d in case["expected_doc_ids"])
-                row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
-                       "behavior": case["expected_behavior"], "result": r.result, "latency_s": round(time.perf_counter() - t, 2),
-                       "llm": llm.last, "benchmark": benchmark,
-                       # LLM 을 부르지 않은 근거 부족 = R3(LLM 앞) 판정. 고른 문서를 넘기지 않으므로 다른 길은 특정 건 처리
-                       # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
-                       "case_status": case_status,
-                       "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
-                       **inspect(r, retrieved[-1] if retrieved else None, llm.last,
-                                 cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
-                row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
-                row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
-                                                                                  case["expected_doc_ids"])
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
-                f.flush()
-                done[key] = row
-                print(f"{key} {r.result} {row['latency_s']}s", flush=True)
+                last_retrieved = retrieved[-1] if retrieved else None
+                if key not in done:
+                    benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
+                                                                       for d in case["expected_doc_ids"])
+                    row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
+                           "behavior": case["expected_behavior"], "procedure": analysis.procedure,
+                           "result": r.result, "latency_s": round(time.perf_counter() - t, 2),
+                           "llm": llm.last, "benchmark": benchmark,
+                           # LLM 을 부르지 않은 근거 부족 = R3(LLM 앞) 판정. 고른 문서를 넘기지 않으므로 다른 길은 특정 건 처리
+                           # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
+                           "case_status": case_status,
+                           "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
+                           **inspect(r, last_retrieved, llm.last,
+                                     cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
+                    row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
+                    row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
+                                                                                      case["expected_doc_ids"])
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    f.flush()
+                    done[key] = row
+                if need_export and key not in exported_keys:
+                    export_f.write(json.dumps(build_ragas_record(key, case, r, last_retrieved, meta), ensure_ascii=False) + "\n")
+                    export_f.flush()
+                    exported_keys.add(key)
+                print(f"{key} {r.result} {done[key]['latency_s']}s", flush=True)
 
 
-    summary = summarize(list(done.values()), ref)
+    summary = summarize(list(done.values()), ref, graph_ref=graph_ref)
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -385,6 +477,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    sys.exit(asyncio.run(main(outside_repo(Path(sys.argv[1])),
-                              Path(sys.argv[2] if len(sys.argv) > 2 else "eval/results/qa_eval.json"),
-                              Path(sys.argv[3] if len(sys.argv) > 3 else "eval/results/retrieval_eval.json"))))
+    args = parse_args()
+    sys.exit(asyncio.run(main(
+        outside_repo(args.work),
+        args.out,
+        args.ref,
+        ragas_export=args.ragas_export,
+    )))
