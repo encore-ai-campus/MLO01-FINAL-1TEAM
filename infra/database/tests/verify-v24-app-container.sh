@@ -22,6 +22,7 @@ if [[ -f "$plan/20261209_01_review_task_update_grant.sql" ]]; then app+=(review-
 if [[ -f "$plan/20261209_02_pipeline_job_result_select_grant.sql" ]]; then app+=(restore-results); fi
 if [[ -f "$plan/20261209_03_settings.sql" ]]; then app+=(settings); pipe+=(settings); fi
 if [[ -f "$plan/20261210_01_document_workflow_review.sql" ]]; then app+=(document-review); pipe+=(document-review); fi
+if [[ -f "$plan/20261220_01_ingest_accepted_scope.sql" ]]; then pipe+=(ingest_accepted_scope); fi
 metadata() {
     local image=$1 service=$2 expected=$3
     docker image inspect --format '{{json .Config.Env}}' "$image" |
