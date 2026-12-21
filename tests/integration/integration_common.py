@@ -109,6 +109,10 @@ INCREMENTS = {
         "SELECT pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure)"
         " LIKE '%''policy_update'',''ojt_update'',''golden_export''%'"
     ),
+    "20261221_01_rag_app_feedback_ontology_update": (
+        "SELECT has_column_privilege('rag_app', 'public.answer_feedback', 'review_status', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE')"
+    ),
 }
 
 
