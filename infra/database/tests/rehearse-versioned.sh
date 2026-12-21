@@ -289,6 +289,9 @@ SQL
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
             ;;
+        20261209_02_pipeline_job_result_select_grant.sql)
+            PYTHONPATH=.:infra/database python3 infra/database/tests/rehearse-app-grants.py "$container" "$db" --receipts
+            ;;
         20261209_03_settings.sql)
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" settings
             ;;
