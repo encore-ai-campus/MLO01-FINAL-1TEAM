@@ -20,7 +20,7 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from test_api_rate_limits import NOW, http, isolated_db
 
 from rag_api import main as api_main
-from rag_api.adapters.rest import routes
+from rag_api.adapters.rest import admin_settings, deps
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import internal_sync, main as pipe_main
 from rag_shared import audit
@@ -271,7 +271,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
             app = api_main.create_app(auth_resolver=resolver)
             # 재인증 연동 뒤의 전환 동작(게이트 · 감사 · 동시성 · 동기화)을 보려고 재인증 차단만 관리자 확인으로 바꿈
-            app.dependency_overrides[routes.require_pack_switch_reauth] = routes.require_doc_admin
+            app.dependency_overrides[admin_settings.require_pack_switch_reauth] = deps.require_doc_admin
             async with app.router.lifespan_context(app), http(app) as client:
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
@@ -623,7 +623,7 @@ def test_startup_lifecycle_pinning_deprecated_env_missing_key_and_llm_egress(mon
 
             with caplog.at_level(logging.WARNING):
                 app = api_main.create_app(auth_resolver=resolver)
-                app.dependency_overrides[routes.require_pack_switch_reauth] = routes.require_doc_admin  # 전환 뒤 경고를 보려고
+                app.dependency_overrides[admin_settings.require_pack_switch_reauth] = deps.require_doc_admin  # 전환 뒤 경고를 보려고
                 async with app.router.lifespan_context(app), http(app) as client:
                     # DB 정본 ecommerce 유지 (ACTIVE_PACKS=base,it_service 무시됨)
                     assert app.state.settings_snapshot.active_pack == "ecommerce"
