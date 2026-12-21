@@ -144,7 +144,7 @@ def test_pipe_guard_check_accepts_the_old_and_new_audit_guard_only():
                                                  " WHERE oid = 'public.v21_guard_audit_action()'::regprocedure")
             async with db.owner.transaction():  # 검토하지 않은 본문(액션 하나 더)은 거부
                 await db.owner.execute(f'SET LOCAL ROLE "{owner_role}"')
-                await db.owner.execute(body.replace("'ojt_update')", "'ojt_update','review_x')"))
+                await db.owner.execute(body.replace("'golden_export')", "'golden_export','review_x')"))
             assert await pool.fetchval(check) is False
 
     asyncio.run(run())

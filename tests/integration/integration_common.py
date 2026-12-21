@@ -106,7 +106,8 @@ INCREMENTS = {
         " AND conname = 'chk_pipeline_job_accepted_scope')"
     ),
     "20261220_02_audit_policy_ojt_actions": (
-        "SELECT pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure) LIKE '%''policy_update'',''ojt_update''%'"
+        "SELECT pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure)"
+        " LIKE '%''policy_update'',''ojt_update'',''golden_export''%'"
     ),
 }
 
