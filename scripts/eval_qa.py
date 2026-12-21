@@ -81,9 +81,10 @@ def judge(behavior: str, row: dict, expected: list[str]) -> bool | None:
 
 
 def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
-    """LLM 이 낸 문장별 인용 chunk_id 로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈).
-    out_of_range 는 넘긴 근거(`sent`) 밖 chunk_id 를 하나라도 인용한 문장."""
-    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= set(sent) for c in cited)}
+    """LLM 이 낸 문장별 인용 핸들(E1..En)·chunk_id 로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈).
+    out_of_range 는 넘긴 근거(`sent`) 밖 ID 를 하나라도 인용한 문장."""
+    allowed = set(sent) | {f"E{i + 1}" for i in range(len(sent))}
+    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= allowed for c in cited)}
 
 
 def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
