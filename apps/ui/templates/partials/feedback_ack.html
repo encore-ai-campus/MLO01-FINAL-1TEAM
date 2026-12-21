@@ -1,0 +1,5 @@
+<div class="callout is-accent" role="status">
+  <strong>피드백이 접수되었습니다.</strong>
+  <span class="small"> 접수 번호: {{ feedback.feedback_id }}</span>
+  {% if feedback.warnings %}<div class="small">참고 경고: {{ feedback.warnings|join(', ') }}</div>{% endif %}
+</div>

@@ -74,6 +74,25 @@ def test_protection_and_ip_limit_response(app):
     assert result.json()["error"]["retry_after"] == 19
 
 
+def test_authenticated_cookie_passes_through_auth_resolver_and_fails_closed(app, monkeypatch):
+    login = request(app, "POST", "/api/v1/auth/login", json=PAYLOAD, headers={"Origin": ORIGIN})
+    assert login.status_code == 200
+    headers = {"Cookie": f"{COOKIE}={TOKEN}"}
+
+    ui = request(app, "GET", "/api/v1/ui/context", headers=headers)
+    assert ui.status_code == 200
+    assert ui.json()["authenticated"] is True
+
+    async def broken_session(token):
+        raise RuntimeError("synthetic session store failure")
+
+    monkeypatch.setattr(app.state.login_service, "session", broken_session)
+    failed = request(app, "GET", "/api/v1/ui/context", headers=headers)
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert "synthetic" not in failed.text
+
+
 def test_application_status_does_not_issue_session(app):
     result = request(app, "POST", "/api/v1/auth/applications/status", json=PAYLOAD, headers={"Origin": ORIGIN})
     assert result.status_code == 200

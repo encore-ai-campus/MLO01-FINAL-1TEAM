@@ -67,6 +67,11 @@ class ApiError(Exception):
         self.headers = headers
 
 
+class CheckFailed(Exception):
+    """검사에 막혀 내는 5xx 의 원인(`raise ApiError(503, …) from CheckFailed("…")`). 글은 값 없는 고정 문구라 처리기가 로그 글에 씀.
+    다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
+
+
 def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> None:
     """앱이 내는 4xx·5xx 를 모두 `{"error": {"code", "message", "trace_id"}}` 로(약속서 00 4절). `trace_id` 는 앱마다 접두사가 다름."""
 
@@ -79,6 +84,9 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
+        if exc.http_status >= 500 and (cause := exc.__cause__) is not None:  # 원인이 있는 5xx(인증 제공자 장애 등): 응답과 같은 trace_id 로
+            log.error("요청을 처리하지 못함%s", f": {cause}" if isinstance(cause, CheckFailed) else "", exc_info=cause,
+                      extra={"event": "request.error", "trace_id": trace_id(request), "code": type(cause).__name__})
         return _error(request, exc.http_status, exc.code, exc.message, headers=exc.headers, extra=exc.extra)
 
     @app.exception_handler(RequestValidationError)
@@ -88,8 +96,10 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
         return _error(request, 422, "VALIDATION_FAILED", message)
 
     @app.exception_handler(HTTPException)
-    async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405) 등
-        code = "NOT_FOUND" if exc.status_code == 404 else "VALIDATION_FAILED" if exc.status_code < 500 else "INTERNAL_ERROR"
+    async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405)·인증 모듈의 401 등
+        # 401 은 인증 모듈(FastAPI HTTPBearer 등)이 내는 거절: 화면이 로그인으로 보내는 code(공통 명세 4절)
+        code = ("UNAUTHENTICATED" if exc.status_code == 401 else "NOT_FOUND" if exc.status_code == 404
+                else "VALIDATION_FAILED" if exc.status_code < 500 else "INTERNAL_ERROR")
         return _error(request, exc.status_code, code, str(exc.detail), exc.headers)  # 405 의 Allow 등
 
     async def db_unavailable(request: Request, exc: Exception):

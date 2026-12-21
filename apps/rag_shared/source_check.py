@@ -4,19 +4,21 @@
 (`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`·`DUPLICATE_DOC_ID`)와 빈 본문(`EMPTY_BODY`)은 문서 유입 분기에서 합니다.
 """
 import re
-from collections.abc import Mapping
-from datetime import date
+from collections.abc import Collection, Mapping
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
 DOC_ID_MAX = 64
 TITLE_MAX = 255
-DOC_TYPES = frozenset({"official_policy", "standard_template", "ojt_guide", "benchmark_reference"})
-KNOWLEDGE_PACKS = frozenset({"base", "it_service", "ecommerce", "benchmark"})
+DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
+CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")
 SECURITY_LEVELS = ("A", "B", "C", "D")
 WHOLE = {"PUBLIC": "D", "ALL_EMP": "C"}  # 혼자만 쓰는 허용 부서 값 → 짝인 보안 등급
 NEEDS_EFFECTIVE_FROM = frozenset({"official_policy", "ojt_guide"})  # 사규·OJT 필수
+HEADER_REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "source_tier")
 REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")
 KNOWN_KEYS = frozenset(REQUIRED) | {
     "security_level", "effective_from", "effective_to", "source_org", "source_url", "step_prev", "step_next",
@@ -30,11 +32,23 @@ def _blank(v: Any) -> bool:
     return v is None or v == "" or v == []
 
 
+def is_nonempty_title(v: Any) -> bool:
+    """제목 문자열 존재 여부: 문자열이고 앞뒤 공백을 빼면 비어 있지 않음(기존 판 머리말 읽기·폴백 공용)."""
+    return isinstance(v, str) and bool(v.strip())
+
+
+def is_valid_title(v: Any) -> bool:
+    """제목 값: `is_nonempty_title` 을 만족하고 `TITLE_MAX` 자 이하."""
+    return is_nonempty_title(v) and len(v) <= TITLE_MAX
+
+
 def _is_doc_id(v: Any) -> bool:
     return isinstance(v, str) and len(v) <= DOC_ID_MAX and DOC_ID.fullmatch(v) is not None
 
 
 def _is_date(v: Any) -> bool:
+    if isinstance(v, date) and not isinstance(v, datetime):  # `yaml.safe_load` 가 ISO 날짜를 `date` 로 읽는 경우
+        return True
     if not (isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)):
         return False
     try:
@@ -54,7 +68,7 @@ def _is_url(v: Any) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
-def _one_of(v: Any, allowed: frozenset[str]) -> bool:
+def _one_of(v: Any, allowed: Collection[str]) -> bool:
     """목록·정수처럼 해시할 수 없는 값이 와도 예외 없이 거짓(집합 조회는 TypeError)."""
     return isinstance(v, str) and v in allowed
 
@@ -73,6 +87,66 @@ def security_level(meta: Mapping[str, Any]) -> str:
     return WHOLE.get(depts[0], "B") if len(depts) == 1 else "B"
 
 
+def _check_header_core(meta: Mapping[str, Any]) -> list[str]:
+    """부서·ACL 없이 검사하는 핵심 머리말 값(`doc_id`·`title`·`doc_type`·`knowledge_pack`·`source_tier`)."""
+    errors: list[str] = []
+    bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
+    present = lambda key: not _blank(meta.get(key))  # noqa: E731
+
+    if present("doc_id") and not _is_doc_id(meta["doc_id"]):
+        bad("doc_id")
+    if present("title") and not is_valid_title(meta["title"]):
+        bad("title")
+    if present("doc_type") and not _one_of(meta["doc_type"], DOC_TYPES):
+        bad("doc_type")
+    if present("knowledge_pack") and not _one_of(meta["knowledge_pack"], KNOWLEDGE_PACKS):
+        bad("knowledge_pack")
+    tier = meta.get("source_tier")
+    if present("source_tier") and (type(tier) is not int or tier not in (1, 2)):
+        bad("source_tier")
+    return errors
+
+
+def _check_header_optional(meta: Mapping[str, Any], *, require_effective_from: bool) -> list[str]:
+    """부서·ACL 없이 검사하는 선택·보조 머리말 값(시행일·출처·연결 문서·장)."""
+    errors: list[str] = []
+    bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
+    present = lambda key: not _blank(meta.get(key))  # noqa: E731
+
+    if require_effective_from and _one_of(meta.get("doc_type"), NEEDS_EFFECTIVE_FROM) and not present("effective_from"):
+        errors.append("DATA:MISSING_FIELD:effective_from")
+    for key in ("effective_from", "effective_to"):
+        if present(key) and not _is_date(meta[key]):
+            bad(key)
+    if present("source_org") and not isinstance(meta["source_org"], str):
+        bad("source_org")
+    if present("source_url") and not _is_url(meta["source_url"]):
+        bad("source_url")
+    for key in ("step_prev", "step_next"):
+        val = meta.get(key)
+        if val is not None and not (isinstance(val, list) and all(_is_doc_id(x) for x in val)):
+            bad(key)
+    if present("required_form_id") and not _is_doc_id(meta["required_form_id"]):
+        bad("required_form_id")
+    terms = meta.get("glossary_terms")
+    if terms is not None and not _str_list(terms):
+        bad("glossary_terms")
+    for key in ("chapter_id", "chapter_name"):
+        if present(key) and not isinstance(meta[key], str):
+            bad(key)
+    return errors
+
+
+def validate_header_fields(meta: Mapping[str, Any], *, require_effective_from: bool = False) -> list[str]:
+    """부서·ACL 정보 없이 검사할 수 있는 머리말 공통 검사(필수 키 누락 + 값 오류 코드 목록).
+    업로드(`validate_source`)와 워커 검수 승인(`_approve_header`)이 같은 기준을 씁니다."""
+    return [
+        *(f"DATA:MISSING_FIELD:{k}" for k in HEADER_REQUIRED if _blank(meta.get(k))),
+        *_check_header_core(meta),
+        *_check_header_optional(meta, require_effective_from=require_effective_from),
+    ]
+
+
 def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool]) -> tuple[list[str], list[str]]:
     """(오류, 경고). 오류가 하나라도 있으면 그 원본은 받지 않음. `departments` 는 부서 코드 → 활성 여부(`department`).
     오류 코드: `DATA:MISSING_FIELD:{키}`·`DATA:INVALID_VALUE:{키}`·`DATA:ALLOWED_DEPTS`·`DATA:UNKNOWN_DEPT`.
@@ -82,17 +156,7 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
     bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
     present = lambda key: not _blank(meta.get(key))  # noqa: E731
 
-    if present("doc_id") and not _is_doc_id(meta["doc_id"]):
-        bad("doc_id")
-    if present("title") and not (isinstance(meta["title"], str) and len(meta["title"]) <= TITLE_MAX):
-        bad("title")
-    if present("doc_type") and not _one_of(meta["doc_type"], DOC_TYPES):
-        bad("doc_type")
-    if present("knowledge_pack") and not _one_of(meta["knowledge_pack"], KNOWLEDGE_PACKS):
-        bad("knowledge_pack")
-    tier = meta.get("source_tier")
-    if present("source_tier") and (isinstance(tier, bool) or tier not in (1, 2)):
-        bad("source_tier")
+    errors.extend(_check_header_core(meta))
     if present("dept_owner"):
         if not isinstance(meta["dept_owner"], str):  # 목록·정수는 부서 코드가 아님
             bad("dept_owner")
@@ -118,25 +182,7 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
             if (level in ("C", "D")) != (whole is not None) or (whole is not None and whole != level):
                 bad("security_level")
 
-    if _one_of(meta.get("doc_type"), NEEDS_EFFECTIVE_FROM) and not present("effective_from"):
-        errors.append("DATA:MISSING_FIELD:effective_from")
-    for key in ("effective_from", "effective_to"):
-        if present(key) and not _is_date(meta[key]):
-            bad(key)
-    if present("source_org") and not isinstance(meta["source_org"], str):
-        bad("source_org")
-    if present("source_url") and not _is_url(meta["source_url"]):
-        bad("source_url")
-    for key in ("step_prev", "step_next"):
-        if not (isinstance(meta.get(key, []), list) and all(_is_doc_id(x) for x in meta.get(key, []))):
-            bad(key)
-    if present("required_form_id") and not _is_doc_id(meta["required_form_id"]):
-        bad("required_form_id")
-    if not _str_list(meta.get("glossary_terms", [])):
-        bad("glossary_terms")
-    for key in ("chapter_id", "chapter_name"):
-        if present(key) and not isinstance(meta[key], str):
-            bad(key)
+    errors.extend(_check_header_optional(meta, require_effective_from=True))
 
     warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
     return errors, warnings

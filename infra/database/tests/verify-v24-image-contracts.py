@@ -61,27 +61,38 @@ async def verify_pipeline_acl_regressions(container, database):
 
 async def main():
     container, database = sys.argv[1:3]
+    stage = sys.argv[3] if len(sys.argv) == 4 else None
+    stages = (None, "settings", "document-review", "ingest_accepted_scope")
+    if stage not in stages:
+        raise ValueError(f"Unknown v2.4 rehearsal stage: {stage}")
     for role, followups in (
         ("rag_app", ("review-tasks", "restore-results", "settings", "document-review")),
-        ("rag_pipeline", ("settings", "document-review")),
+        ("rag_pipeline", ("settings", "document-review", "ingest_accepted_scope")),
     ):
         conn = FixtureConnection(container, database, role)
         await verify_v24(conn, role)
         for feature in followups:
+            # review-tasks and restore-results (20261209_01/02) are present from the settings stage on.
+            if stages.index(stage) >= stages.index(feature if feature in stages else "settings"):
+                await verify_v24(conn, role, feature)
+                continue
             try:
                 await verify_v24(conn, role, feature)
             except (RuntimeError, CalledProcessError):
                 pass
             else:
-                raise AssertionError(f"{role}: base v2.4 was accepted for {feature}")
+                raise AssertionError(f"{role}: {stage or 'base v2.4'} was accepted for {feature}")
         try:
             await verify_v24(conn, role, "unrecognized")
         except RuntimeError as exc:
             assert "capabilities" in str(exc)
         else:
             raise AssertionError("Unrecognized image capability was accepted")
-    print("PASS: APP and PIPE base v2.4 access; absent follow-up capabilities are rejected")
-    await verify_pipeline_acl_regressions(container, database)
+    if stage is None:
+        print("PASS: APP and PIPE base v2.4 access; absent follow-up capabilities are rejected")
+        await verify_pipeline_acl_regressions(container, database)
+    else:
+        print(f"PASS: APP and PIPE v2.4 {stage} capabilities under their service roles")
 
 
 if __name__ == "__main__":

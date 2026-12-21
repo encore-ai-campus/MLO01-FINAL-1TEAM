@@ -7,6 +7,7 @@ DECLARE
     archive_pin boolean;
     rate_limit boolean;
     review_update boolean;
+    document_review boolean;
     version text;
     expected text[] := ARRAY[]::text[];
     pipeline_update_columns text[] := ARRAY[
@@ -21,7 +22,8 @@ BEGIN
         -- Legacy ledgers have no result column. Rows are committed only on success.
     END IF;
     FOREACH version IN ARRAY ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
-                                  '20261208_02','20261208_03','20261209_01'] LOOP
+                                  '20261208_02','20261208_03','20261209_01','20261209_02',
+                                  '20261209_03','20261210_01'] LOOP
         IF version = ANY(applied) AND NOT expected <@ applied THEN
             RAISE EXCEPTION 'Migration history is missing a prerequisite for %', version;
         END IF;
@@ -32,6 +34,7 @@ BEGIN
     archive_pin := '20261208_02' = ANY(applied);
     rate_limit := '20261208_03' = ANY(applied);
     review_update := '20261209_01' = ANY(applied);
+    document_review := '20261210_01' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -53,6 +56,23 @@ BEGIN
            JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam
            WHERE i.indrelid='public.chunk'::regclass AND am.amname IN ('bm25','hnsw')) <> 2 THEN
         RAISE EXCEPTION 'The v2.1 schema, constraints or search indexes are incomplete';
+    END IF;
+    -- Check effective rights (including inherited and column grants) only once
+    -- the restore-results migration is part of the applied history.
+    IF '20261209_02' = ANY(applied) THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_class c
+            WHERE c.oid = 'public.pipeline_job_result'::regclass
+              AND c.relkind = 'r' AND c.relowner = 'rag_db_migrator'::regrole
+              AND has_schema_privilege('rag_app','public','USAGE')
+              AND has_table_privilege('rag_app',c.oid,'SELECT')
+              AND NOT has_table_privilege('rag_app',c.oid,
+                  'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
+              AND NOT has_any_column_privilege('rag_app',c.oid,
+                  'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
+        ) THEN
+            RAISE EXCEPTION 'Expected rag_app read-only access to public.pipeline_job_result';
+        END IF;
     END IF;
     IF (SELECT count(*) FROM pg_roles WHERE rolname IN ('rag_app','rag_pipeline','rag_batch')
         AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) <> 3
@@ -220,6 +240,9 @@ BEGIN
         IF reservations THEN
             pipeline_update_columns := pipeline_update_columns || reservation_columns;
         END IF;
+        IF document_review THEN
+            pipeline_update_columns := array_append(pipeline_update_columns, 'reservation_requires_review');
+        END IF;
         IF NOT (
             has_table_privilege('rag_pipeline','public.pipeline_job','SELECT')
             AND has_table_privilege('rag_pipeline','public.pipeline_job','INSERT')
@@ -237,7 +260,9 @@ BEGIN
                          IS DISTINCT FROM (a.attname = ANY(pipeline_update_columns))
                     OR has_column_privilege('rag_pipeline',a.attrelid,a.attnum,'UPDATE WITH GRANT OPTION')
                     OR (a.attname = ANY(reservation_columns) AND
-                        (NOT reservations OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
+                        (NOT reservations OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE')))
+                    OR (a.attname = 'reservation_requires_review' AND
+                        (NOT document_review OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
           ) THEN
             RAISE EXCEPTION 'v2.4 pipeline_job ACLs differ from the expected staged privileges';
         END IF;

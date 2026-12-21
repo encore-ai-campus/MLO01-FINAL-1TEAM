@@ -11,6 +11,7 @@ from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import ALL_EMP
 
+from rag_api.documents.service import drain
 from rag_api.shared.llm import LLMClient
 from rag_shared.tokenize import tokenize_ko
 
@@ -94,11 +95,14 @@ def test_doc_ids_narrow_to_visible_selected_docs(api):
         assert body["result"] == "answered" and {e["doc_id"] for e in body["evidence"]} == {"T-FIN"}
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 T-HR 만 감사 로그 ACL_DENIED 한 줄. 없는 ID·다른 팩(T-LGL-ECO 는 부서로도 못 봄)·
         # 현행 포인터 없음(T-LGL-OLD)·포인터가 폐기 버전(T-LGL-BAD)·벤치마크는 남기지 않음(거짓 기록). 응답에는 알리지 않음
+        await drain()  # 거부 감사는 응답 뒤에 써짐
         rows = await conn.fetch("SELECT actor_user_id, target_user_id, detail_json::text AS d, ip_address FROM auth_audit_log"
                                 " WHERE action = 'acl_denied' ORDER BY created_at")
         assert len(rows) == before + 1 and rows[-1]["actor_user_id"] == uid and rows[-1]["target_user_id"] is None
-        detail = json.loads(rows[-1]["d"])
-        assert detail["doc_id"] == "T-HR" and detail["trace_id"] == body["trace_id"] and rows[-1]["ip_address"] == "127.0.0.1"
+        role = await conn.fetchval(f"SELECT lower(role) FROM user_account WHERE login_id = '{LOGIN['fin']}'")
+        assert json.loads(rows[-1]["d"]) == {"doc_id": "T-HR", "trace_id": body["trace_id"], "actor_role": role,  # 원문 보기 거부와 같은 모양
+                                             "reason": "dept_forbidden", "via": "qa_doc_ids"}
+        assert rows[-1]["ip_address"] == "127.0.0.1"
         assert "ACL_DENIED" not in json.dumps(body)
         # 고른 문서를 모두 볼 수 없으면 찾지 않고 근거 부족. 존재 공개 문서(T-HR)는 제목이 겹치면 안내
         body = (await ask(client, LOGIN["fin"], question="인사 규정 출장비 정산", doc_ids=["T-HR", "T-RETIRED"])).json()
@@ -165,8 +169,10 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
             await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-BENCH-HR'", vid)
             before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
             await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-BENCH-HR"])
+            await drain()  # 거부 감사는 응답 뒤에 써짐
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
             await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-HR"])  # 같은 요청에 현행 활성 팩 문서가 있으면 그것만 남음
+            await drain()
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before + 1
         finally:
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-BENCH-HR'")
@@ -178,7 +184,7 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
 @pytest.mark.parametrize("law_tables", [True, False])
 @pytest.mark.parametrize("insufficient, llm, outcome", [
     (False, None, "answered"), (True, None, "insufficient_evidence"),
-    (False, lambda cfg: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
+    (False, lambda cfg, *, approve=None: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
 def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
     """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
     monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
@@ -252,6 +258,7 @@ def test_qa_excludes_it_service_pack_benchmark_reference(api):
             # 부서 제한 benchmark_reference 는 QA 범위 밖이라 acl_denied 감사를 남기지 않음
             before = await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
             await ask(client, LOGIN["fin"], doc_ids=["T-FIN", "T-ITS-BENCH-HR"])
+            await drain()
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
         finally:
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id IN ('T-ITS-BENCH', 'T-ITS-BENCH-HR')")

@@ -24,12 +24,15 @@ class Config:
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
     embed_max_tokens: int = EMBED_MAX_TOKENS
+    chunk_archive_bucket: str | None = None
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
     auth_ca_file: str = ""
 
     def __post_init__(self) -> None:
+        if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
+            raise ValueError("CHUNK_ARCHIVE_BUCKET must be separate from RAW_BUCKET")
         if self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
         # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
@@ -63,5 +66,6 @@ class Config:
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
                    number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
                    embed_max_tokens=int(e("EMBED_MAX_TOKENS", cls.embed_max_tokens)),
+                   chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""))

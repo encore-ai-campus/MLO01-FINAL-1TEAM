@@ -1,10 +1,10 @@
 """현행 판 조건(경계 계약 4.1)의 SQL 조각과 "오늘"."""
 from datetime import date, datetime, timezone
 
-from rag_api.knowledge_engine import channels, term_stats
+from rag_api.knowledge_engine import pg_backend
 from rag_shared import current_version
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.sql import render
+from rag_shared.sql import Sql, render
 
 TODAY = date(2026, 11, 25)
 
@@ -30,13 +30,13 @@ def test_today_kst_follows_the_korean_calendar_not_utc(monkeypatch):
 
 
 def test_term_stats_sql_takes_today_as_a_date_literal_in_both_queries():
-    sql = term_stats.TERM_STATS_SQL
+    sql = pg_backend.TERM_STATS_SQL
     assert sql.count("{today}") == 2 and sql.count("v.effective_to >= '{today}'::date") == 2  # 청크 수 N 과 ts_stat 안쪽 질의 둘 다
     assert "'2026-11-25'::date" in sql.replace("{today}", TODAY.isoformat())
 
 
 def test_graph_targets_refills_is_active_with_the_current_condition_and_today():
-    sql, args = render(channels.GRAPH_TARGETS_SQL, current=current_predicate(TODAY), where=channels.Sql("d.x = $?", ("W",)),
+    sql, args = render(pg_backend.GRAPH_TARGETS_SQL, current=current_predicate(TODAY), where=Sql("d.x = $?", ("W",)),
                        target_ids=["A"])
     assert "coalesce(d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $1), false) AS is_active" in sql
     assert args[0] == TODAY

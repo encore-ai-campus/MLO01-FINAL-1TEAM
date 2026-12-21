@@ -68,6 +68,19 @@ MIGRATIONS = Path(__file__).parents[2] / "infra" / "database" / "migrations" / "
 # 우리 증분(이름 → 그 증분이 만드는 객체가 있는지). 받은 기준 DB(RAG_INIT_SQL)에 이미 들어 있으면 다시 넣지 않고 그 DB 를 따라감
 INCREMENTS = {
     "20261208_03_api_rate_limits": "SELECT to_regclass('api_rate.policy') IS NOT NULL",
+    "20261208_01_ingest_reservation_recovery": "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass("
+                                               "'public.pipeline_job') AND attname = 'reservation_intake_id' AND NOT attisdropped)",
+    "20261208_02_document_archive_pin": "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass("
+                                        "'public.document_version') AND conname = 'chk_document_version_archive_pin')",
+    "20261209_01_review_task_update_grant": (
+        "SELECT has_column_privilege('rag_app', 'public.review_task', 'status', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decided_by', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decision_note', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.review_task', 'decided_at', 'UPDATE')"
+    ),
+    "20261209_02_pipeline_job_result_select_grant": (
+        "SELECT has_table_privilege('rag_app', 'public.pipeline_job_result', 'SELECT')"
+    ),
 }
 
 
