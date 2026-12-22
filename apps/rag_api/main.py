@@ -68,38 +68,40 @@ async def _warm_up_llm(llm: LLMClient) -> None:
         log.warning("LLM 미리 부르기 실패, 그대로 시작: %s", type(e).__name__, extra={"event": "startup.warmup", "code": type(e).__name__})
 
 
-async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float) -> None:
-    """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패해도 다음 주기에."""
+async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit_s: float) -> None:
+    """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패 · 시간 초과(limit_s)여도 다음 주기에."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            await term_stats.refresh(keyword_index)
+            async with asyncio.timeout(limit_s):
+                await term_stats.refresh(keyword_index)
         except Exception as e:
             log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_ontology(pool, every_s: float) -> None:
+async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
     """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
-    실패해도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
+    실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
+            async with asyncio.timeout(limit_s), pool.acquire() as conn:
                 await ontology.reload_if_changed(conn)
         except Exception as e:
             log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "ontology.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_settings(app: FastAPI, pool, every_s: float, on_pack_change) -> None:
-    """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다."""
+async def _refresh_settings(app: FastAPI, pool, every_s: float, limit_s: float) -> None:
+    """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다.
+    한 번의 시도(연결 얻기 + 읽기)는 limit_s 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
+            async with asyncio.timeout(limit_s), pool.acquire() as conn:
                 snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-            apply_app_snapshot(app, snap, on_pack_change=on_pack_change)
+            apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
         except Exception as e:
             log.warning("설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})
@@ -191,10 +193,14 @@ async def lifespan(app: FastAPI):
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
+        # 한 번의 시도 상한 = max(그 주기, DB 연결 시간 제한): 새 설정 없이 멈춘 연결에서 풀려 다음 주기에 다시
         refreshers.extend((
-            asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s)),
-            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s)),
-            asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s, on_pack_change)),
+            asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
+                                                    max(cfg.term_stats_refresh_s, cfg.db_connect_timeout_s))),
+            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s,
+                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s))),
+            asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s,
+                                                  max(cfg.settings_refresh_s, cfg.db_connect_timeout_s))),
         ))
         async with local_auth.lifespan(app):
             yield

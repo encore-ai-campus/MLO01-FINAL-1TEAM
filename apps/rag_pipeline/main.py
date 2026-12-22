@@ -32,11 +32,12 @@ log = logging.getLogger(__name__)
 
 
 async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
-    """DB `system_setting('active_packs')` · `department(dept_code, is_active)` 를 주기적으로 확인해 교체합니다."""
+    """DB `system_setting('active_packs')` · `department(dept_code, is_active)` 를 주기적으로 확인해 교체합니다.
+    한 번의 시도(연결 얻기 + 읽기)는 한 주기 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시(PIPE 설정에는 DB 연결 시간 제한 값이 없음)."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
+            async with asyncio.timeout(every_s), pool.acquire() as conn:
                 snap = await load_pipe_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
             app.state.settings_snapshot = snap
         except Exception as e:

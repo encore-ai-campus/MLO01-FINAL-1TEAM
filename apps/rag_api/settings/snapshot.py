@@ -1,4 +1,5 @@
 """APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 5키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Mapping
@@ -131,7 +132,9 @@ async def refresh_app_snapshot(app, conn) -> None:
     if app is None:
         return
     try:
-        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
+        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한)
+        async with asyncio.timeout(max(cfg.settings_refresh_s, cfg.db_connect_timeout_s)):
+            snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
         apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
     except Exception as e:
         log.warning(
