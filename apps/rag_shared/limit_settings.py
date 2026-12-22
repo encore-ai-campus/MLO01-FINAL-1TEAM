@@ -32,6 +32,13 @@ SETTINGS_REQUEST_FIELDS = {
     "reason_max_chars",
 }
 QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
+AUDIT_REQUEST_FIELDS = {"audit_limit_default", "audit_limit_max", "audit_range_max_days", "audit_export_max_rows"}
+CONCEPT_REQUEST_FIELDS = {
+    "concept_term_max_chars",
+    "concept_synonyms_max_items",
+    "concept_description_max_chars",
+    "concept_query_max_chars",
+}
 PROFILE_FEATURES = {
     "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
@@ -46,7 +53,7 @@ class RequestLimits(SettingsModel):
     max_body_bytes: Positive
     search_query_max_chars: Positive
     search_dept_filter_max_items: Positive
-    dept_code_max_chars: Positive
+    dept_code_max_chars: Annotated[StrictInt, Field(gt=0, le=32)]  # 부서 코드 DB 열 폭 32(정책 설정화 계획 1.1 D6)
     search_doc_types_max_items: Positive
     search_limit_default: Positive
     search_limit_max: Positive
@@ -72,6 +79,15 @@ class RequestLimits(SettingsModel):
     ojt_public_questions_max: NonNegative | None = None
     ojt_question_max_chars: Positive | None = None
     reason_max_chars: Positive | None = None
+    # Audit ceilings are the operator's call (no code cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
+    audit_limit_default: Positive | None = None
+    audit_limit_max: Positive | None = None
+    audit_range_max_days: Positive | None = None
+    audit_export_max_rows: Positive | None = None
+    concept_term_max_chars: Annotated[StrictInt, Field(gt=0, le=128)] | None = None
+    concept_synonyms_max_items: Positive | None = None
+    concept_description_max_chars: Positive | None = None
+    concept_query_max_chars: Positive | None = None
 
     @model_validator(mode="after")
     def check_default(self):
@@ -103,6 +119,18 @@ class RequestLimits(SettingsModel):
             getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
         ):
             raise ValueError("qa history request limits must be supplied together")
+        audit_error = "audit request limits must be supplied together with audit_limit_default <= audit_limit_max"
+        if self.model_fields_set & AUDIT_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in AUDIT_REQUEST_FIELDS
+        ):
+            raise ValueError(audit_error)
+        # The group is complete here whenever audit_limit_default is set.
+        if self.audit_limit_default is not None and self.audit_limit_default > self.audit_limit_max:
+            raise ValueError(audit_error)
+        if self.model_fields_set & CONCEPT_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in CONCEPT_REQUEST_FIELDS
+        ):
+            raise ValueError("concept request limits must be supplied together")
         return self
 
 
@@ -182,11 +210,14 @@ class LimitSettings(SettingsModel):
         return self
 
     def publication_data(self) -> dict:
-        # List page size and settings request bounds are local to API startup. They do not require a new policy version.
+        # List page size and settings, audit and concept request bounds are local to API startup.
+        # They do not require a new policy version.
         omitted = (
             REVIEW_PAGE_FIELDS
             | SETTINGS_REQUEST_FIELDS
             | QA_HISTORY_REQUEST_FIELDS
+            | AUDIT_REQUEST_FIELDS
+            | CONCEPT_REQUEST_FIELDS
             | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
         )
         return self.model_dump(mode="json", exclude={"request": omitted})

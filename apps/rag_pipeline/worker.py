@@ -6,7 +6,8 @@
 - 게시 트랜잭션(§4.4 ⑤): 문서 행 잠금 → 전제 다시 확인(다르면 되돌리고 다시 계획, 3번 뒤 `TEMP:PLAN_CONFLICT`) → 더 새 판이 있으면
   `SKIP:SUPERSEDED`(S3 판 순서) → 판 · 조각 · 포인터 · 메타 · 규칙 엣지 → 결과 행 + 작업 행 지움.
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
-  잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`).
+  잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
+  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
@@ -54,13 +55,15 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header, split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS, startup_workflow_policy
+from rag_shared.policy_settings import parse_setting, reject_retired_env
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy, REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
 PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
 POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
+SETTING_INVALID = "TEMP:SETTING_INVALID"  # 정책 값이 틀리고 들고 있는 값도 없음: 횟수를 쓰지 않고 대기(_retry)
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
 CLAIM_SQL = """
@@ -78,6 +81,7 @@ SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.
        coalesce(i.requires_review, FALSE) AS requires_review,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
+WORKFLOW_POLICY_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'document_workflow_policy'"
 
 
 
@@ -220,12 +224,28 @@ class Worker:
     embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
     workflow_policy: DocumentWorkflowPolicy | None = None
+    last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
 
-    def _workflow_policy(self) -> DocumentWorkflowPolicy:
-        return self.workflow_policy if self.workflow_policy is not None else startup_workflow_policy()
+    async def _workflow_policy(self, conn, job: Claimed) -> DocumentWorkflowPolicy:
+        """작업 트랜잭션 안에서 설정 한 행을 읽어 이 작업에만 씀(계획 0.2: 워커는 다음 작업부터). 틀린 값이면 이 작업만 일시 실패.
+        `workflow_policy` 는 시험 통로(설정 행 대신)."""
+        if self.workflow_policy is not None:
+            return self.workflow_policy
+        raw = await conn.fetchval(WORKFLOW_POLICY_SQL)
+        try:
+            policy = DEFAULT_WORKFLOW_POLICY if raw is None else parse_setting("document_workflow_policy", raw)
+        except ValueError:  # 앱 둘과 같이 이전 값 유지. 들고 있는 값이 없으면(막 켜진 워커) 고쳐질 때까지 대기(_retry)
+            held = self.last_policy.get("document_workflow_policy")
+            log.warning("작업 설정 검증 실패, %s", "이전 값으로 처리" if held is not None else "고쳐질 때까지 작업 대기", extra={
+                "event": "worker.setting_invalid", "key": "document_workflow_policy", "trace_id": job.trace_id})
+            if held is None:
+                raise JobError(SETTING_INVALID) from None
+            return held
+        self.last_policy["document_workflow_policy"] = policy
+        return policy
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn) -> Claimed | None:
@@ -466,7 +486,8 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            if pending and job.requires_review and self._workflow_policy().upload.block_overwrite_pending_review:
+            policy = await self._workflow_policy(conn, job) if pending and job.requires_review else None
+            if policy is not None and policy.upload.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
@@ -574,14 +595,15 @@ class Worker:
 
     async def _retry(self, conn, job: Claimed, code: str) -> None:
         retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
-        if job.attempt_count >= len(retry_delays):
+        if code != SETTING_INVALID and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        delay = retry_delays[job.attempt_count]
+        # 설정 오류는 고쳐질 때까지 횟수를 쓰지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게
+        step, delay = (0, retry_delays[-1]) if code == SETTING_INVALID else (1, retry_delays[job.attempt_count])
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
-        await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + 1, locked_at = NULL,"
+        await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
-                           job.job_id, delay)
+                           job.job_id, delay, step)
 
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
@@ -628,7 +650,7 @@ async def main() -> None:
     from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
-    workflow_policy = startup_workflow_policy()
+    reject_retired_env()
     tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     embedder = OpenAIEmbeddingClient(
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
@@ -687,6 +709,7 @@ async def main() -> None:
                 )
             ))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
+            last_policy: dict = {}
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
@@ -694,7 +717,7 @@ async def main() -> None:
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          workflow_policy=workflow_policy).loop(cfg.database_url, stop)
+                                          last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

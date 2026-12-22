@@ -12,7 +12,8 @@ from datetime import datetime
 
 from rag_shared.current_version import KST
 
-FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at")
+FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at",
+          "key", "version", "action")  # 설정 키 · 판, 감사 액션 이름(기술 진단, 사람 값 아님)
 
 
 class JsonFormatter(logging.Formatter):

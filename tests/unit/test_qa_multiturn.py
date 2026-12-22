@@ -21,6 +21,7 @@ from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, saniti
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
+from rag_shared.cleanse import PII_BLOCK
 from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
@@ -49,13 +50,13 @@ def _stats(monkeypatch):
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, **req):
+def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, **req):
     async def go():
         try:
             return await service.answer(
                 engine, llm, RULES, DEPTS, QA_DEPTS,
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1",
+                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block,
             )
         finally:
             from rag_api.documents.service import drain
@@ -276,10 +277,10 @@ def test_09_external_rewrite_strips_assistant_turns():
     ext_c = ext_config("openai")
     loc_c = _local_cfg()
     # sanitize_history 단위 검증
-    ext_turns = sanitize_history(hist, ext_c, for_external_rewrite=True)
+    ext_turns = sanitize_history(hist, ext_c, pii_block=PII_BLOCK, for_external_rewrite=True)
     assert [t.role for t in ext_turns] == ["user"]
     assert all("SECRET_GRADE_A_BOARD_MEMO" not in t.content for t in ext_turns)
-    loc_turns = sanitize_history(hist, loc_c, for_external_rewrite=False)
+    loc_turns = sanitize_history(hist, loc_c, pii_block=PII_BLOCK, for_external_rewrite=False)
     assert [t.role for t in loc_turns] == ["user", "assistant"]
 
     # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
@@ -327,7 +328,7 @@ def test_10_pii_block_turn_dropped_without_raw_log(caplog):
         _turn("user", "문의 연락처 010-1234-5678 법인카드 정산 기한은?"),
     ]
     with caplog.at_level(logging.WARNING):
-        cleaned = sanitize_history(hist, _local_cfg(), trace_id="qa-pii-1")
+        cleaned = sanitize_history(hist, _local_cfg(), pii_block=PII_BLOCK, trace_id="qa-pii-1")
     assert len(cleaned) == 1
     assert "[연락처]" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
     assert "법인카드 정산 기한은?" in cleaned[0].content
@@ -727,3 +728,43 @@ def test_25_local_llm_local_embed_keeps_ai_answer_in_rewrite(monkeypatch):
     _ask(_real_engine(checked, cfg, monkeypatch), llm, question="그럼 예외는?", history=MT_HIST)
     assert AI_MARK in llm.rewrite_calls[0][1]["content"]
     assert embedded == [f"{PREV_MARK} 예외 {AI_MARK}"]
+
+
+# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy.block_types) -------------------------
+
+RRN = "900101-1234567"
+PHONE = "010-1234-5678"
+
+
+def _prev_query_sent(tmp_path, monkeypatch, previous_query, *, pii_block=PII_BLOCK, history=()):
+    """이력까지 승인된 원격 임베딩에서 previous_query 완화 재검색 길로 닿은 글."""
+    spy, _ = embed_policy_spy(tmp_path, HISTORY_RULE)
+    checked, embedded = remote_embedder(spy)
+    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(), pii_block=pii_block,
+         question="예외 기준은?", previous_query=previous_query, history=list(history))
+    return embedded
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+def test_26_previous_query_with_blocked_pii_skips_relaxed_search(with_history, tmp_path, monkeypatch, caplog):
+    """막을 종류가 든 previous_query 는 이력 턴처럼 빠짐: 완화 재검색 없이 이번 질문만. 이력 턴도 막혀 previous_query 길로 떨어져도 같음."""
+    prev = f"{PREV_MARK} 주민 {RRN} 기한"
+    history = [_turn("user", prev)] if with_history else ()
+    with caplog.at_level(logging.WARNING):
+        embedded = _prev_query_sent(tmp_path, monkeypatch, prev, history=history)
+    assert embedded == ["예외 기준은?"]
+    assert [r for r in caplog.records if getattr(r, "event", None) == "qa.history_pii_dropped"]
+    assert RRN not in caplog.text
+
+
+def test_27_previous_query_masks_maskable_pii(tmp_path, monkeypatch):
+    """가릴 종류(연락처)는 가린 글로 완화 재검색."""
+    embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한")
+    assert embedded == ["예외 기준은?", f"{PREV_MARK} 문의 [연락처] 기한 예외 기준은?"]
+
+
+def test_28_previous_query_follows_configured_block_types(tmp_path, monkeypatch):
+    """설정으로 막을 종류에 연락처를 더하면 이 길에서도 빠짐."""
+    embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한",
+                                pii_block=PII_BLOCK | {"phone_number"})
+    assert embedded == ["예외 기준은?"]

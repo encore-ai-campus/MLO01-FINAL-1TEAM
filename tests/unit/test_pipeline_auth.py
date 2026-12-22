@@ -91,10 +91,9 @@ def test_expired_denied_or_invalid_app_session(connect_app, reply, status):
 
 
 def test_disabled_employee_upload_policy_is_denied_before_form_parsing(connect_app):
-    import yaml
-    from rag_shared.workflow_policy import DEFAULT_POLICY_PATH, DocumentWorkflowPolicy
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
-    raw = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["enabled"] = False
     app = connect_app(lambda upstream: httpx.Response(200, json={**ACCOUNT, "role": "employee"}))
     app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)

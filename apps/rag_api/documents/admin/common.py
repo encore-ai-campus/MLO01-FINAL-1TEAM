@@ -22,7 +22,8 @@ from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, WHOLE, approval_scope_fits
+from rag_shared.policy import GRADE_A
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import (
@@ -30,7 +31,6 @@ from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     REVIEW_REASONS,
     evaluate_review,
-    startup_workflow_policy,
 )
 
 _CLASSIFY_REASONS = REVIEW_REASONS
@@ -152,8 +152,8 @@ def _or_sql(clauses: Sequence[Sql]) -> Sql:
 def _non_outside_grade_a_sql(ctx: AuthContext, d: str) -> Sql:
     own = sorted(_own_depts(ctx))
     if own:
-        return Sql(f"NOT ({d}.security_level = 'A' AND NOT ({d}.allowed_depts && $?::text[]))", (own,))
-    return Sql(f"{d}.security_level <> 'A'")
+        return Sql(f"NOT ({d}.security_level = '{GRADE_A}' AND NOT ({d}.allowed_depts && $?::text[]))", (own,))
+    return Sql(f"{d}.security_level <> '{GRADE_A}'")
 
 
 def _designated_sql(rules: Sequence[DesignatedReviewerRule], d: str) -> Sql | None:
@@ -174,7 +174,7 @@ def scope_predicate(
     ctx: AuthContext,
     d: str = "d",
     *,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
     include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
@@ -185,8 +185,7 @@ def scope_predicate(
     - 지정 검수자 단독 계정: `include_designated=True`일 때만 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
     if ctx.role == "ADMIN":
         return Sql("TRUE")
-    pol = policy if policy is not None else startup_workflow_policy()
-    designated = pol.designated_rules_for(ctx.user_id) if include_designated else ()
+    designated = policy.designated_rules_for(ctx.user_id) if include_designated else ()
     if ctx.role == "DEPT_MANAGER":
         branches: list[Sql] = []
         if ctx.dept_code:
@@ -207,7 +206,7 @@ def scope_predicate(
         return Sql("FALSE")
 
     branches = []
-    role_rule = pol.review.roles.get(ctx.role) if ctx.role is not None else None
+    role_rule = policy.review.roles.get(ctx.role) if ctx.role is not None else None
     if role_rule is not None and (role_rule.can_approve or role_rule.can_reject):
         types = list(role_rule.doc_types)
         if role_rule.scope == "all":
@@ -346,7 +345,7 @@ def build_document(
     ctx: AuthContext | None = None,
     policy: DocumentWorkflowPolicy | None = None,
 ) -> AdminDocument:
-    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양."""
+    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. 검수 버튼(`ctx`)을 그릴 때는 요청의 `policy` 를 같이 넘김."""
     current_row = _find_current(doc_row, versions, today)
     pending_row = _find_pending(versions)
 
@@ -370,14 +369,13 @@ def build_document(
         can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
         can_reject = True
         if ctx is not None:
-            pol = policy if policy is not None else startup_workflow_policy()
             p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
             reviewable = not _review_access(ctx, doc_row, pending_row).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(
-                pol,
+                policy,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],
                 doc_type=doc_row["doc_type"],
@@ -386,7 +384,7 @@ def build_document(
                 action="approve",
             ).allowed
             can_reject = reviewable and evaluate_review(
-                pol,
+                policy,
                 ctx,
                 doc_dept_owner=doc_row["dept_owner"],
                 doc_type=doc_row["doc_type"],
@@ -504,13 +502,7 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     if not isinstance(allowed_depts, list) or not allowed_depts or not all(isinstance(d, str) and d for d in allowed_depts):
         return "allowed_depts", None
     deduped = list(dict.fromkeys(allowed_depts))
-    if level == "D":
-        return (None, deduped) if deduped == ["PUBLIC"] else ("allowed_depts", None)
-    if level == "C":
-        return (None, deduped) if deduped == ["ALL_EMP"] else ("allowed_depts", None)
-    if any(d in WHOLE for d in deduped):
-        return "allowed_depts", None
-    return None, deduped
+    return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
 
 
 async def _fetch_doc_and_versions(
@@ -519,7 +511,7 @@ async def _fetch_doc_and_versions(
     doc_id: str,
     *,
     lock: bool = False,
-    policy: DocumentWorkflowPolicy | None = None,
+    policy: DocumentWorkflowPolicy,
     include_designated: bool = False,
     require_pending_for_designated: bool = True,
     exclude_outside_grade_a: bool = True,
