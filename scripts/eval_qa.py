@@ -231,9 +231,9 @@ def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict |
     else:
         follow_up_pairs = int(follow_up_summary.get("pairs", 0))
         follow_up_leaks = int(follow_up_summary.get("leaks", 0))
-        # 구형 JSON(저장된 쌍 수 없음): 문서 0 · 1건이면 쌍 수가 확정, 2건 이상은 미확정(None)
-        if follow_up_leaked_pairs is None and follow_up_leaks <= 1:
-            follow_up_leaked_pairs = follow_up_leaks
+        # 구형 JSON(저장된 쌍 수 없음): 문서 0 · 1건이나 쌍 0 · 1개면 min 이 정확한 쌍 수, 둘 다 2 이상은 미확정(None)
+        if follow_up_leaked_pairs is None and (follow_up_leaks <= 1 or follow_up_pairs <= 1):
+            follow_up_leaked_pairs = min(follow_up_leaks, follow_up_pairs)
 
     acl_violation = {
         "main_leaks": main_leaks,

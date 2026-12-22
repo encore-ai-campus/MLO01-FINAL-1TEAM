@@ -657,9 +657,9 @@ def test_follow_up_leaked_pairs_same_in_live_jsonl_and_json(tmp_path, dist, leak
     assert eval_qa.recompute_file(eval_path)["acl_violation"] == live
 
 
-@pytest.mark.parametrize("leaks, pairs, leaked_pairs, rate", [(2, 2, None, None), (1, 10, 1, 0.1), (0, 10, 0, 0.0), (0, 0, 0, None)])
+@pytest.mark.parametrize("leaks, pairs, leaked_pairs, rate", [(2, 2, None, None), (1, 10, 1, 0.1), (0, 10, 0, 0.0), (0, 0, 0, None), (2, 1, 1, 1.0)])
 def test_legacy_json_follow_up_leaked_pairs_unknown_when_not_determined(tmp_path, leaks, pairs, leaked_pairs, rate):
-    """구형 JSON(summary 에 acl_violation 없음): 문서 2건 이상이면 위반 쌍 수 · 비율을 미확정(None)으로."""
+    """구형 JSON(summary 에 acl_violation 없음): 쌍도 문서도 2 이상이면 위반 쌍 수 · 비율을 미확정(None)으로."""
     import eval_qa
 
     eval_path = tmp_path / "legacy_qa_eval.json"
