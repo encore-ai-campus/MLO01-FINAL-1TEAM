@@ -299,7 +299,7 @@ CODE: dict[str, Callable[[str], object]] = {
     "public_ojt_questions": _ojt,
 }
 
-# 예마다 rag_app 으로 고쳐 넣고 되돌림. (SQLSTATE 또는 '', DB 가 읽는 JSON 글)
+# 예마다 rag_app 으로 넣고(행이 있으면 고침) 되돌림. (SQLSTATE 또는 '', DB 가 읽는 JSON 글)
 TRY_SQL = """
 CREATE FUNCTION pg_temp.try_settings(p_key text, p_values text[]) RETURNS TABLE (state text, normalized text)
 LANGUAGE plpgsql AS $f$
@@ -310,7 +310,8 @@ BEGIN
         normalized := NULL;
         BEGIN
             normalized := v::jsonb::text;
-            UPDATE public.system_setting SET setting_value = v::jsonb WHERE setting_key = p_key;
+            INSERT INTO public.system_setting (setting_key, setting_value) VALUES (p_key, v::jsonb)
+            ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
             state := '';
             RAISE EXCEPTION USING ERRCODE = 'P0099';
         EXCEPTION WHEN SQLSTATE 'P0099' THEN
@@ -347,11 +348,7 @@ async def compare(conn, code: dict[str, Callable[[str], object]], keys) -> tuple
     await tr.start()
     try:
         await conn.execute(TRY_SQL)
-        for key in keys:  # 키마다 바른 행 하나를 두고 rag_app 으로 고쳐 넣음
-            await conn.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb)"
-                               " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
-                               key, json.dumps(BASES[key][0]))
-        await conn.execute("SET LOCAL ROLE rag_app")
+        await conn.execute("SET LOCAL ROLE rag_app")  # 정책 API 와 같은 계정 · 같은 넣기(행이 있으면 고침)
         for key in keys:
             texts = examples(key)
             rows = await conn.fetch("SELECT state, normalized FROM pg_temp.try_settings($1, $2)", key, texts)
@@ -394,7 +391,7 @@ def test_a_model_item_without_its_check_makes_the_comparison_fail():
 
     async def run():
         async with isolated_db() as db:
-            BASES["ontology_policy"] = [*bases, fake().model_dump(mode="json")]  # 첫 예는 시작 행이라 지금 바른 값
+            BASES["ontology_policy"] = [fake().model_dump(mode="json"), *bases]
             try:
                 return await compare(db.owner, {"ontology_policy": fake.model_validate_json}, ("ontology_policy",))
             finally:
