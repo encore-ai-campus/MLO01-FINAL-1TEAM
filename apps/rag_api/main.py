@@ -73,8 +73,7 @@ async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with asyncio.timeout(limit_s):
-                await term_stats.refresh(keyword_index)
+            await asyncio.wait_for(term_stats.refresh(keyword_index), limit_s)
         except Exception as e:
             log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
