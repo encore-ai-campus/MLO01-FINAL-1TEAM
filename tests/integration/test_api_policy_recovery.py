@@ -88,6 +88,33 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
     asyncio.run(run())
 
 
+def _with_reviewer_depts(dept_codes: list[str]) -> dict:
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    raw["review"]["designated_reviewers"] = [{"user_id": "00000000-0000-4000-8000-000000000077", "dept_codes": dept_codes,
+                                              "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}]
+    return raw
+
+
+def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
+    """부서 코드는 항목마다 1 ~ 32자(department.dept_code VARCHAR(32)) · NUL 금지. 거부하면 판 · 감사 그대로."""
+    async def run():
+        async with running_app(monkeypatch, RecordingPipe()) as (owner, _app, client):
+            async def put(version: int, depts: list[str]):
+                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
+                                        json={"version": version, "value": _with_reviewer_depts(depts), "reason": "검수자 지정"})
+            for version, depts in enumerate((["D" * 32], ["*"])):
+                r = await put(version, depts)
+                assert (r.status_code, r.json()["version"]) == (200, version + 1), r.text
+            for depts in (["D" * 33], ["FI\x00N"]):
+                r = await put(2, depts)
+                assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
+                assert r.json()["error"]["field"].startswith("value.review.designated_reviewers")
+            assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = $1", WF_KEY) == 2
+            assert len(await _policy_audits(owner)) == 2
+
+    asyncio.run(run())
+
+
 BAD_VALUES = ("[1, 2]", "null", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')  # 배열 · null · 검증에 떨어지는 객체
 
 

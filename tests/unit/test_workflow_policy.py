@@ -107,7 +107,7 @@ def test_schema_validation_enforces_all_invariants():
         DocumentWorkflowPolicy.model_validate(data)
 
     # designated_reviewers dept_codes invariants
-    for bad_depts in ([], [""], [" ENG "], ["ENG", "ENG"], ["*", "ENG"]):
+    for bad_depts in ([], [""], [" ENG "], ["ENG", "ENG"], ["*", "ENG"], ["E" * 33], ["EN\x00G"]):
         data = _raw_default()
         data["review"]["designated_reviewers"] = [
             {
