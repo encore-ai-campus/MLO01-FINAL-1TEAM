@@ -276,6 +276,48 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert missing.action == "policy_update" and not hasattr(missing, "user_id") and str(ADMIN_ID) not in caplog.text
 
 
+def _review_roles(change) -> dict:
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    change(raw["review"]["roles"])
+    return raw
+
+
+def test_review_scope_the_document_admin_cannot_apply_yet_is_refused_before_saving(monkeypatch):
+    """`ADMIN` · `DEPT_MANAGER` 검수 범위를 바꾸거나 빼면 422 이고 값 · 판 · 감사 그대로(회사별 규칙 조립 2단계 전 임시 제한)."""
+    async def run():
+        async with isolated_db() as db:
+            await _seed_base(db.owner)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+            app = api_main.create_app(auth_resolver=_resolver())
+            async with app.router.lifespan_context(app), http(app) as client:
+                async def put(version: int, value: dict):
+                    return await client.put(f"{POLICIES_URL}/document_workflow_policy", headers={"x-actor": "admin"},
+                                            json={"version": version, "value": value, "reason": "검수 범위 변경"})
+                r = await put(0, DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"))
+                assert (r.status_code, r.json()["version"]) == (200, 1), r.text
+                for change, field in ((lambda roles: roles["DEPT_MANAGER"].update(scope="all"), "DEPT_MANAGER.scope"),
+                                      (lambda roles: roles.pop("DEPT_MANAGER"), "DEPT_MANAGER"),
+                                      (lambda roles: roles["ADMIN"].update(scope="own_dept"), "ADMIN.scope"),
+                                      (lambda roles: roles.pop("ADMIN"), "ADMIN")):
+                    r = await put(1, _review_roles(change))
+                    assert r.status_code == 422, (field, r.status_code, r.json().get("version"))
+                    error = r.json()["error"]
+                    assert (error["code"], error["field"]) == ("VALIDATION_FAILED", f"value.review.roles.{field}"), r.text
+                    assert "검수 범위는 아직 바꿀 수 없습니다" in error["message"]
+                assert await db.owner.fetchval(
+                    "SELECT version FROM system_setting WHERE setting_key = 'document_workflow_policy'") == 1
+                assert len(await _policy_audits(db.owner)) == 1
+                assert app.state.settings_snapshot.document_workflow_policy == DEFAULT_WORKFLOW_POLICY
+                employee = {"scope": "own_dept", "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}
+                r = await put(1, _review_roles(lambda roles: roles.update(EMPLOYEE=employee)))
+                assert (r.status_code, r.json()["version"]) == (200, 2), r.text
+                assert app.state.settings_snapshot.document_workflow_policy.review.roles["EMPLOYEE"].scope == "own_dept"
+                assert len(await _policy_audits(db.owner)) == 2
+
+    asyncio.run(run())
+
+
 def test_ojt_updates_stop_with_503_before_the_audit_increment(monkeypatch, caplog):
     async def run():
         async with isolated_db() as db:
