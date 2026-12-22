@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from rag_pipeline.worker import JobError, Worker
+from rag_shared.packs import read_active_pack
 from rag_shared.policy_settings import DEFAULTS, read_policies
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, request_workflow_policy
 
@@ -36,6 +37,24 @@ def test_refresh_keeps_only_the_wrong_key_and_logs_key_and_version(caplog):
     [rec] = [r for r in caplog.records if getattr(r, "event", None) == "settings.refresh_failed"]
     assert (rec.key, rec.version) == ("admin_features", 4)
     assert not hasattr(rec, "user_id") and "DEPT_MANAGER" not in caplog.text
+
+
+WRONG_PACKS = '{"active_pack": "base"}'
+
+
+def test_active_pack_stops_startup_but_only_the_pack_keeps_its_previous_value_on_refresh(caplog):
+    for rows in ({}, {"active_packs": (WRONG_PACKS, 4)}):
+        with pytest.raises((RuntimeError, ValueError), match="active_pack"):
+            read_active_pack(rows)
+    previous = SimpleNamespace(active_pack="ecommerce", active_packs_version=3)
+    with caplog.at_level(logging.WARNING):
+        assert read_active_pack({"active_packs": (WRONG_PACKS, 4)}, previous) == ("ecommerce", 3)
+        assert read_active_pack({}, previous) == ("ecommerce", 3)
+    recs = [r for r in caplog.records if getattr(r, "event", None) == "settings.refresh_failed"]
+    assert [(r.key, r.version) for r in recs] == [("active_packs", 4), ("active_packs", None)]
+    assert "base" not in caplog.text  # 값은 남기지 않음
+    good = json.dumps({"active_pack": "it_service", "active_packs": ["base", "it_service"]})
+    assert read_active_pack({"active_packs": (good, 5)}, previous) == ("it_service", 5)
 
 
 def test_one_request_keeps_the_snapshot_it_pinned():

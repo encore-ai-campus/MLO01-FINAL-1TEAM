@@ -1,7 +1,10 @@
 """활성 팩 파싱(`system_setting('active_packs')`). 서버와 파이프라인 앱이 같은 규칙으로 읽음(settings.md §4)."""
 import json
+import logging
 from collections.abc import Mapping
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 
 def active_pack(active_packs: str) -> str:
@@ -35,6 +38,24 @@ def parse_active_packs_setting(raw: Any) -> str:
     if "base" not in pack_set or "benchmark" in pack_set or business != {pack}:
         raise ValueError(f"system_setting('active_packs') 의 active_pack 과 active_packs 가 일치하지 않습니다: {value!r}")
     return pack
+
+
+def read_active_pack(rows: Mapping[str, tuple[str, int]], current=None) -> tuple[str, int]:
+    """스냅샷의 활성 팩과 그 판(APP · PIPE 공용). `rows` 는 키 → (JSON 글, 판).
+    기동(`current` 없음)에는 키가 없거나 틀리면 멈추고(조용한 폴백 금지), 실행 중 갱신에는 팩과 그 판만 이전 값을 두고
+    기술 진단 한 줄(나머지 키 · 부서는 새로 반영). 값은 남기지 않음."""
+    row = rows.get("active_packs")
+    try:
+        if row is None:
+            raise RuntimeError("system_setting('active_packs') 키가 없습니다")
+        return parse_active_packs_setting(row[0]), row[1]
+    except Exception:
+        if current is None:
+            raise
+    version = None if row is None else row[1]
+    log.warning("활성 팩 설정 갱신 실패, 팩과 그 판만 이전 값 유지: active_packs(판 %s)", version,
+                extra={"event": "settings.refresh_failed", "key": "active_packs", "version": version})
+    return current.active_pack, current.active_packs_version
 
 
 def active_packs_setting_value(pack: str) -> dict[str, Any]:

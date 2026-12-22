@@ -1,15 +1,18 @@
 """정책 저장 · 조회의 오류 경로 실권한 통합 시험: 커밋된 저장은 APP 갱신이 실패해도 200(반영은 `sync_details.app`)."""
 import asyncio
 import json
+import logging
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
-from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
+from test_api_policy_settings import OBJECT_STORE, POLICIES_URL, _policy_audits, _put_setting, _resolver
 from test_api_rate_limits import http, isolated_db
-from test_api_settings import _base_app_env, _seed_base
+from test_api_settings import _base_app_env, _base_pipe_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
+from rag_pipeline import main as pipe_main
+from rag_shared.cleanse import LABELS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 ADMIN = {"x-actor": "admin"}
@@ -144,3 +147,54 @@ def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch)
                 assert (fixed["is_valid"], fixed["version"], fixed["applied_version"]) == (True, db_version + 1, db_version + 1)
 
     asyncio.run(run())
+
+
+PACKS_SQL = "UPDATE system_setting SET setting_value = $1::jsonb, version = version + 1 WHERE setting_key = 'active_packs'"
+
+
+def _pii(mask: tuple[str, ...]) -> str:
+    return json.dumps({"block_types": [k for k in LABELS if k not in mask], "mask_types": list(mask)})
+
+
+def test_a_wrong_or_missing_active_packs_row_still_lets_other_settings_through(monkeypatch, caplog):
+    """실행 중 active_packs 가 틀리거나 없으면 팩과 그 판만 이전 값, 나머지 정책은 APP · PIPE 에 새로 반영. 고치면 팩도 따라옴."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+            app = api_main.create_app(auth_resolver=_resolver())
+            async with app.router.lifespan_context(app):
+                for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
+                    monkeypatch.setenv(k, v)
+                pipe = pipe_main.create_app()
+                with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+                    async with pipe.router.lifespan_context(pipe):
+                        await _check_packs_isolated(owner, app, pipe, caplog)
+
+    asyncio.run(run())
+
+
+async def _check_packs_isolated(owner, app, pipe, caplog):
+    pack, pack_version = app.state.settings_snapshot.active_pack, app.state.settings_snapshot.active_packs_version
+    breakages = (lambda: owner.execute(PACKS_SQL, '{"active_pack": "base"}'),
+                 lambda: owner.execute("DELETE FROM system_setting WHERE setting_key = 'active_packs'"))
+    for n, (term, breakage) in enumerate(zip(("form", "process"), breakages), start=1):
+        with caplog.at_level(logging.WARNING):
+            await breakage()
+            await _put_setting(owner, "ontology_policy", json.dumps({"create_defaults": {"term_type": term}}))
+            await _put_setting(owner, "input_pii_policy", _pii(() if n == 1 else ("phone_number",)))
+            await asyncio.sleep(0.35)
+        for snap in (app.state.settings_snapshot, pipe.state.settings_snapshot):
+            assert (snap.active_pack, snap.active_packs_version) == (pack, pack_version)  # 팩과 그 판만 이전 값
+            assert snap.input_pii_policy.mask_types == (() if n == 1 else ("phone_number",))  # 나머지는 새로 반영
+            assert snap.policy_versions["input_pii_policy"] == n
+        assert app.state.settings_snapshot.ontology_policy.create_defaults.term_type == term
+        failed = [r for r in caplog.records if getattr(r, "event", None) == "settings.refresh_failed"
+                  and getattr(r, "key", None) == "active_packs"]
+        assert failed and not any(hasattr(r, "user_id") for r in failed)
+    await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('active_packs',"
+                        " '{\"active_pack\": \"ecommerce\", \"active_packs\": [\"base\", \"ecommerce\"]}'::jsonb)")
+    await asyncio.sleep(0.35)
+    assert app.state.settings_snapshot.active_pack == pipe.state.settings_snapshot.active_pack == "ecommerce"
