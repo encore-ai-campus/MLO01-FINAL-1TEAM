@@ -99,7 +99,8 @@ VALUES ('retention-rejected-current', 'retention-fixture', '00000000-0000-4000-8
 INSERT INTO public.pipeline_job_result (job_id, job_type, doc_lineage_key, outcome, finished_at)
 VALUES ('00000000-0000-4000-8000-000000023201', 'ingest', 'retention-fixture', 'done', NOW() - INTERVAL '10 days'),
        ('00000000-0000-4000-8000-000000023202', 'ingest', 'retention-fixture', 'done', NOW() - INTERVAL '100 days'),
-       ('00000000-0000-4000-8000-000000023203', 'ingest', 'retention-fixture', 'done', NOW() - INTERVAL '400 days');
+       ('00000000-0000-4000-8000-000000023203', 'ingest', 'retention-fixture', 'done', NOW() - INTERVAL '400 days'),
+       ('00000000-0000-4000-8000-000000023204', 'ingest', 'retention-other', 'done', NOW() - INTERVAL '100 days');
 INSERT INTO public.pipeline_checkpoint (pipeline_name, metadata_json)
 SELECT 'parquet_archive_auth_audit_log_' || pg_temp.qlabel(n), '{"row_count_verified": true}'::jsonb FROM generate_series(1, 21) AS n
 ON CONFLICT DO NOTHING;
@@ -118,6 +119,8 @@ DECLARE
     left_ids CONSTANT text := 'SELECT ids FROM retention_left';
     jobs CONSTANT text := 'SELECT public.fn_purge_pipeline_job_results()::text';
     jobs_left CONSTANT text := 'SELECT ids FROM results_left';
+    both_left CONSTANT text := 'SELECT coalesce((SELECT ids FROM results_left), '''') || ''/'' || coalesce((SELECT string_agg(right(job_id::text, 1), '','')'
+                               || ' FROM public.pipeline_job_result WHERE doc_lineage_key = ''retention-other''), '''')';
     base CONSTANT jsonb := '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}';
     bad text;
     k record;
@@ -182,6 +185,16 @@ BEGIN
     PERFORM pg_temp.expect(split_part(pg_temp.probe(jobs, jobs_left), '|', 2), '', '7 days');
     EXECUTE pg_temp.retention(jsonb_set(base, '{job_result_keep_days}', '365')::text);
     PERFORM pg_temp.expect(split_part(pg_temp.probe(jobs, jobs_left), '|', 2), '1,2', '365 days');
+
+    -- 3-5b. While the document has a job row (any status) its results stay; another document's old result still goes.
+    EXECUTE pg_temp.retention(base::text);
+    FOREACH bad IN ARRAY ARRAY['reserved', 'pending'] LOOP
+        INSERT INTO public.pipeline_job (job_id, job_type, job_status, doc_lineage_key)
+        VALUES ('00000000-0000-4000-8000-000000023301', 'ingest', bad, 'retention-fixture');
+        PERFORM pg_temp.expect(pg_temp.probe(jobs, both_left), '1|1,2,3/', bad || ' job row keeps the document''s results');
+        DELETE FROM public.pipeline_job WHERE job_id = '00000000-0000-4000-8000-000000023301';
+    END LOOP;
+    PERFORM pg_temp.expect(pg_temp.probe(jobs, both_left), '3|1/', 'results go once the job row is gone');
 END;
 $behavior$;
 

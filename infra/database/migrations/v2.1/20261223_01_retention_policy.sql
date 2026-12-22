@@ -4,6 +4,7 @@
 -- range makes the purge functions raise before deleting anything (fail closed for that day's run).
 -- fn_purge_doc_chunks(VARCHAR) and fn_detach_archived_partition(TEXT, TEXT) keep their signatures, owner,
 -- SECURITY DEFINER and ACLs. fn_purge_pipeline_job_results() is new and executable by rag_batch only.
+-- It keeps a document's job results while that document still has a pipeline_job row (reserved, pending or processing).
 -- fn_get_retention_setting(...) is only called inside the owner's SECURITY DEFINER functions; nobody else executes it.
 
 DO $retention_contract$
@@ -18,8 +19,9 @@ BEGIN
         RAISE EXCEPTION 'Retention replacement requires both existing SECURITY DEFINER purge functions to be owned by the migration role';
     END IF;
     IF NOT (pg_catalog.has_table_privilege(current_user, 'public.system_setting', 'SELECT')
-            AND pg_catalog.has_table_privilege(current_user, 'public.pipeline_job_result', 'DELETE')) THEN
-        RAISE EXCEPTION 'Migration role must read public.system_setting and delete from public.pipeline_job_result';
+            AND pg_catalog.has_table_privilege(current_user, 'public.pipeline_job_result', 'DELETE')
+            AND pg_catalog.has_table_privilege(current_user, 'public.pipeline_job', 'SELECT')) THEN
+        RAISE EXCEPTION 'Migration role must read public.system_setting and public.pipeline_job and delete from public.pipeline_job_result';
     END IF;
 END;
 $retention_contract$;
@@ -201,8 +203,10 @@ DECLARE
     v_keep_days INT := public.fn_get_retention_setting('job_result_keep_days', 90, 7, 365);
     v_deleted INT := 0;
 BEGIN
-    DELETE FROM public.pipeline_job_result
-    WHERE finished_at < NOW() - make_interval(days => v_keep_days);
+    -- Keep a lineage's results while it has any job row (finished jobs leave none): the worker orders a late upload by them.
+    DELETE FROM public.pipeline_job_result r
+    WHERE r.finished_at < NOW() - make_interval(days => v_keep_days)
+      AND NOT EXISTS (SELECT 1 FROM public.pipeline_job j WHERE j.doc_lineage_key = r.doc_lineage_key);
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
     RETURN v_deleted;
 END;
