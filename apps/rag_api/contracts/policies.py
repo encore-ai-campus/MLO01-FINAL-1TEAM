@@ -12,6 +12,8 @@ class PolicyItem(BaseModel):
     value: dict[str, Any]
     version: int  # system_setting.version, 행이 없으면 0
     is_default: bool
+    is_valid: bool  # DB 값이 이 판의 검증을 통과하는지. false 면 value 는 지금 쓰는 값(이전 값), version 은 DB 판
+    applied_version: int  # 응답한 APP 이 지금 쓰는 판(version 보다 작으면 아직 반영 전 · 검증 실패)
 
 
 class PolicyListResponse(BaseModel):

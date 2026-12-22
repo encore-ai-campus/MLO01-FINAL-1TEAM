@@ -42,15 +42,25 @@ def _mismatch() -> ApiError:
     return _conflict("VERSION_MISMATCH", "다른 관리자가 먼저 바꿨습니다. 다시 조회한 판으로 보내 주세요.")
 
 
-async def list_policies(pool) -> PolicyListResponse:
+async def list_policies(pool, snapshot) -> PolicyListResponse:
+    """`snapshot` 은 이 요청에 고정한 APP 스냅샷(지금 쓰는 값 · 판). 한 키의 DB 값이 틀려도 목록은 나옴."""
     rows = {r["setting_key"]: r for r in await pool.fetch(_LIST_SQL, list(KEYS))}
-    items = []
-    for key in KEYS:
-        row = rows.get(key)
-        items.append(PolicyItem(key=key, value=json.loads(row["val"]), version=int(row["version"]), is_default=False)
-                     if row is not None else
-                     PolicyItem(key=key, value=DEFAULTS[key].model_dump(mode="json"), version=0, is_default=True))
-    return PolicyListResponse(items=items)
+    return PolicyListResponse(items=[_item(key, rows.get(key), snapshot) for key in KEYS])
+
+
+def _item(key: str, row, snapshot) -> PolicyItem:
+    """DB 값이 검증을 통과하지 못하면(실행 중 DB 를 직접 고침) `is_valid: false` · 값은 지금 쓰는 값 · 판은 DB 판(그 판으로 고침)."""
+    applied = snapshot.policy_versions.get(key, 0) if snapshot is not None else 0
+    if row is None:
+        return PolicyItem(key=key, value=DEFAULTS[key].model_dump(mode="json"), version=0, is_default=True,
+                          is_valid=True, applied_version=applied)
+    try:
+        parse_setting(key, row["val"])
+        value, valid = json.loads(row["val"]), True
+    except ValueError:
+        value, valid = (getattr(snapshot, key) if snapshot is not None else DEFAULTS[key]).model_dump(mode="json"), False
+    return PolicyItem(key=key, value=value, version=int(row["version"]), is_default=False, is_valid=valid,
+                      applied_version=applied)
 
 
 def _validated(key: str, value: dict) -> dict:
