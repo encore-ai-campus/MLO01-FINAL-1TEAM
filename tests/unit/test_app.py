@@ -429,7 +429,7 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
             raise OSError("DB 없음")
 
     async def go():
-        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01))
+        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01, 1.0))
         while len(calls) < 2:  # 한 번 실패해도 다음 주기에 다시(못 하면 wait_for 시간 초과)
             await asyncio.sleep(0.005)
         task.cancel()

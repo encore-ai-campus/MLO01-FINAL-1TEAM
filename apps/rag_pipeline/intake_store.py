@@ -314,7 +314,7 @@ class PgIntake:
                        warnings=row["warnings"] or [], trace_id=row["trace_id"])
         row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
-            return None  # 없거나 90일 보관이 지남
+            return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
         outcome, vs = row["outcome"], row["version_status"]
         if outcome == "done":  # 판의 지금 상태. 게시 뒤 대체되어 archived 여도 published
             status = "pending_review" if vs == "pending_review" else "rejected" if vs in (None, "rejected") else "published"
