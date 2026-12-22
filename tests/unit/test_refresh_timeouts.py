@@ -46,7 +46,7 @@ def _timeouts(caplog, event: str) -> list:
 def test_app_settings_refresh_retries_after_a_stuck_connection(monkeypatch, caplog):
     async def load(conn, *, current=None):
         return SimpleNamespace(active_pack="base", conn=conn)
-    monkeypatch.setattr(api_main, "load_app_snapshot", load)
+    monkeypatch.setattr(snapshot, "load_app_snapshot", load)
     app = SimpleNamespace(state=SimpleNamespace(settings_snapshot=None))
     with caplog.at_level(logging.WARNING):
         _run_until(api_main._refresh_settings(app, HangingPool(), 0.01, 0.05), lambda: app.state.settings_snapshot is not None)
@@ -88,11 +88,42 @@ def test_pipe_settings_refresh_retries_after_a_stuck_connection(monkeypatch, cap
     assert len(_timeouts(caplog, "settings.refresh_failed")) == 1
 
 
+def test_a_periodic_refresh_timing_out_or_cancelled_with_the_lock_frees_it_for_the_next_save(monkeypatch, caplog):
+    """주기 갱신이 갱신 잠금을 쥔 채 시간 초과되거나 취소돼도 잠금이 풀려 다음 저장 직후 갱신이 됨."""
+    async def load(conn, *, current=None):
+        if conn != "saved":
+            await _forever()  # 주기 갱신 · 멈춘 읽기는 잠금을 쥔 채 멈춤
+        return SimpleNamespace(active_pack="base", conn=conn)
+    monkeypatch.setattr(snapshot, "load_app_snapshot", load)
+    cfg = SimpleNamespace(settings_refresh_s=1, db_connect_timeout_s=0.01)
+    app = SimpleNamespace(state=SimpleNamespace(cfg=cfg, settings_snapshot=None))
+
+    async def go():
+        periodic = asyncio.create_task(api_main._refresh_settings(app, HangingPool(), 0.01, 0.05))
+        while len(_timeouts(caplog, "settings.refresh_failed")) < 2:  # 멈춘 연결 한 번 + 잠금을 쥔 읽기 한 번
+            await asyncio.sleep(0.005)
+        periodic.cancel()
+        await asyncio.gather(periodic, return_exceptions=True)
+        assert not app.state.settings_lock.locked()
+        assert await snapshot.refresh_app_snapshot(app, "saved") is True
+        assert app.state.settings_snapshot.conn == "saved"
+        stuck = asyncio.create_task(snapshot.reload_app_snapshot(app, "stuck"))
+        await asyncio.sleep(0.01)
+        assert app.state.settings_lock.locked()
+        stuck.cancel()
+        await asyncio.gather(stuck, return_exceptions=True)
+        assert not app.state.settings_lock.locked()
+        assert await snapshot.refresh_app_snapshot(app, "saved") is True
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(asyncio.wait_for(go(), WAIT_S))
+
+
 def test_refresh_after_a_save_gives_up_within_its_limit(monkeypatch, caplog):
     monkeypatch.setattr(snapshot, "load_app_snapshot", _forever)
     cfg = SimpleNamespace(settings_refresh_s=0.05, db_connect_timeout_s=0.01)
     app = SimpleNamespace(state=SimpleNamespace(cfg=cfg, settings_snapshot="이전 스냅샷"))
     with caplog.at_level(logging.WARNING):
-        asyncio.run(asyncio.wait_for(snapshot.refresh_app_snapshot(app, "conn"), WAIT_S))
+        assert asyncio.run(asyncio.wait_for(snapshot.refresh_app_snapshot(app, "conn"), WAIT_S)) is False
     assert app.state.settings_snapshot == "이전 스냅샷"
     assert len(_timeouts(caplog, "settings.refresh_failed")) == 1

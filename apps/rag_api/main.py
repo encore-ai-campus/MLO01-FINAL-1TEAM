@@ -27,7 +27,7 @@ from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
-from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
+from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import PolicyCheckedEmbedder
 from rag_shared.embedding import OpenAIEmbeddingClient
@@ -94,13 +94,12 @@ async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
 
 async def _refresh_settings(app: FastAPI, pool, every_s: float, limit_s: float) -> None:
     """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다.
-    한 번의 시도(연결 얻기 + 읽기)는 limit_s 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시."""
+    한 번의 시도(연결 얻기 + 갱신 잠금 기다림 + 읽기)는 limit_s 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시."""
     while True:
         await asyncio.sleep(every_s)
         try:
             async with asyncio.timeout(limit_s), pool.acquire() as conn:
-                snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-            apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+                await reload_app_snapshot(app, conn)
         except Exception as e:
             log.warning("설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})

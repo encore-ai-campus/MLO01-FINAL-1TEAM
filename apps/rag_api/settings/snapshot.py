@@ -126,22 +126,35 @@ def apply_app_snapshot(
     return True
 
 
-async def refresh_app_snapshot(app, conn) -> None:
-    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 저장은 이미 커밋돼 실패해도 올리지 않음:
+async def reload_app_snapshot(app, conn) -> AppSettingsSnapshot:
+    """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 앱마다 하나인 잠금 안에서 차례로 해 늦게 끝난 옛 읽기가
+    새 스냅샷을 덮지 못함. 연결은 부르는 쪽이 먼저 얻음: 잠근 채 풀을 기다리면 연결을 쥐고 잠금을 기다리는 저장과 서로 막음."""
+    lock = getattr(app.state, "settings_lock", None)
+    if lock is None:  # 처음 부를 때 만듦(이벤트 루프 하나에서 await 없이라 둘이 생기지 않음)
+        lock = app.state.settings_lock = asyncio.Lock()
+    async with lock:
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
+        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+    return snap
+
+
+async def refresh_app_snapshot(app, conn) -> bool:
+    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 바꿨으면 True. 저장은 이미 커밋돼 실패해도 올리지 않음:
     이전 스냅샷을 두고 다음 주기 갱신(`SETTINGS_REFRESH_S`)에서 따라옴."""
     if app is None:
-        return
+        return False
     try:
-        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한)
+        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한). 잠금 기다림까지 감쌈
         async with asyncio.timeout(max(cfg.settings_refresh_s, cfg.db_connect_timeout_s)):
-            snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+            await reload_app_snapshot(app, conn)
+        return True
     except Exception as e:
         log.warning(
             "설정 저장 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
             type(e).__name__,
             extra={"event": "settings.refresh_failed", "code": type(e).__name__},
         )
+        return False
 
 
 def request_departments(request: Request) -> Mapping[str, str] | None:
