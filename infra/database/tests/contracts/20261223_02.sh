@@ -88,6 +88,13 @@ SELECT pg_temp.expect(k, v, '23514') FROM (VALUES
     ('retention_policy', '{"chunk_keep_versions": 51, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}'),
     ('retention_policy', '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90, "typo": 1}')
 ) AS bad(k, v);
+-- retention_policy: each of the four items alone missing, one below and one above its range (the other three valid).
+SELECT pg_temp.expect('retention_policy', bad.v::text, '23514')
+FROM (VALUES ('chunk_keep_versions', 1, 50), ('chunk_keep_years', 1, 10), ('audit_db_keep_quarters', 2, 20),
+             ('job_result_keep_days', 7, 365)) AS item(k, lo, hi)
+CROSS JOIN (SELECT '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}'::jsonb AS base) d
+CROSS JOIN LATERAL (VALUES (d.base - item.k), (jsonb_set(d.base, ARRAY[item.k], to_jsonb(item.lo - 1))),
+                           (jsonb_set(d.base, ARRAY[item.k], to_jsonb(item.hi + 1)))) AS bad(v);
 ROLLBACK;
 SQL
 
