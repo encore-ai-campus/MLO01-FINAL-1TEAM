@@ -72,3 +72,33 @@ def test_late_old_upload_stays_superseded_after_the_newer_result_row_is_purged(t
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
+
+
+def test_upload_after_a_source_version_is_deleted_publishes_once_result_rows_are_purged(tokenizer):
+    """원천에서 옛 판이 판 지정으로 지워져도(퇴사자 폐기의 판 삭제 등) 영구인 판 기록 때문에 그 문서가 영원히 건너뛰어지지 않음."""
+    async def go(s3, raw):
+        await buckets(s3, raw)
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
+            owner = db.owner
+            await prepare(owner)
+            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
+            jobs = []
+            for start, body in (("2025-01-01", "첫째"), ("2025-06-01", "둘째")):
+                jobs.append(await upload(pool, s3, raw, doc(DOC, title="판 지움", start=start, body=f"## 제1조\n{body} 내용.\n")))
+                await one(task, pool)
+            await asyncio.to_thread(s3.delete_object, Bucket=raw, Key=f"{DOC}.md", VersionId=jobs[0].object_version)
+            # 결과 행이 남은 동안은 지워진 판의 결과 행 때문에 건너뜀(목록을 읽은 뒤 올라온 판과 구별 못 함)
+            await upload(pool, s3, raw, doc(DOC, title="판 지움", start="2026-01-01", body="## 제1조\n셋째 내용.\n"))
+            await one(task, pool)
+            await owner.execute("DELETE FROM pipeline_job_result WHERE doc_lineage_key = $1", DOC)  # 보관 일수 지난 정리와 같은 결과
+
+            last = await upload(pool, s3, raw, doc(DOC, title="판 지움", start="2026-06-01", body="## 제1조\n넷째 내용.\n"))
+            await one(task, pool)
+            r = await outcome(owner, UUID(last.job_id))
+            assert (r["outcome"], r["result_code"]) == ("done", None)
+            current = await owner.fetchval("SELECT v.raw_markdown FROM document d JOIN document_version v"
+                                           " ON v.version_id = d.current_version_id WHERE d.doc_id = $1", DOC)
+            assert "넷째 내용" in current
+
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))

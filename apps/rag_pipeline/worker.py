@@ -159,7 +159,7 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
 
 def s3_order(s3, bucket: str, key: str) -> list[str]:
     """그 키의 판 ID, 새것부터(불변식 7: 순서의 기준은 원천 버킷의 판 순서). 목록은 끝 쪽까지 읽음(한 쪽 1,000판):
-    목록에 없는 끝난 판은 새 판으로 보므로(_superseded), 옛 판이 뒤 쪽에 있으면 새 판이 건너뛰어짐."""
+    목록에 없는 결과 행의 판은 새 판으로 보므로(_superseded), 옛 판이 뒤 쪽에 있으면 새 판이 건너뛰어짐."""
     pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=key)
     return [v["VersionId"] for v in sorted((v for page in pages for v in page.get("Versions", []) if v["Key"] == key),
                                            key=lambda v: v["LastModified"], reverse=True)]
@@ -569,15 +569,18 @@ class Worker:
             rows)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
-        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판.
-        결과 행은 보관 일수(retention_policy.job_result_keep_days)가 지나면 지워지므로, 지워지지 않는 판 기록(source_intake_id)도 봄."""
+        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 결과 행의 판이 목록에 없으면(목록을 읽은 뒤
+        올라온 판) 새 판. 결과 행은 보관 일수(retention_policy.job_result_keep_days)가 지나면 지워지므로, 지워지지 않는 판 기록
+        (source_intake_id)도 보되 목록에 있을 때만 순서로 견줌."""
         # shortcut: 건너뛴(skipped) 업로드는 판 기록이 없어 결과 행이 지워지면 여기서 못 봄, 접수 기록에 결과를 남기게 되면 그걸로 바꿈
-        done = await conn.fetch("SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
+        done = await conn.fetch("SELECT i.object_version_id, false AS kept FROM pipeline_job_result r"
+                                " JOIN document_intake i ON i.intake_id = r.intake_id"
                                 " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')"
-                                " UNION SELECT i.object_version_id FROM document_version v"
+                                " UNION SELECT i.object_version_id, true FROM document_version v"
                                 " JOIN document_intake i ON i.intake_id = v.source_intake_id WHERE v.doc_id = $1", job.lineage)
         mine = order.index(job.object_version) if job.object_version in order else len(order)
-        return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
+        # 판 기록은 영구라 원천에서 지워진 판까지 새 판으로 보면 그 문서는 다시 게시되지 않음
+        return any(order.index(r["object_version_id"]) < mine if r["object_version_id"] in order else not r["kept"] for r in done)
 
     async def _edges(self, conn, head: dict, vid: uuid.UUID, doc: dict) -> list[SyncedEdge]:
         return await self.graph_sync.sync_rule_edges(conn, head, vid, doc)

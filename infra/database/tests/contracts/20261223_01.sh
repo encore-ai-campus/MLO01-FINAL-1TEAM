@@ -63,7 +63,8 @@ INSERT INTO public.system_setting (setting_key, setting_value)
 VALUES ('retention_policy', '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}');
 
 -- Fixture: current v9; pinned archived v1..v6 (4 years), v7..v8 (2 years); never purgeable v0.1 unpinned, v0.2 blank
--- archive URI, v0.3 PII-purged (all 4 years); rejected v0.9 with a chunk_history and a chunk row.
+-- archive URI, v0.3 PII-purged, v0.4 URI without version ID and sha (all 4 years); rejected v0.9 with a chunk_history and a
+-- chunk row; recent pending_review v9.1, which must not take a slot of the kept archived versions.
 INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
 VALUES ('retention-fixture', 'retention fixture', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP']);
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status, created_at,
@@ -83,7 +84,9 @@ FROM (VALUES
     (11, 'v0.1', 'archived', 4, NULL, NULL, NULL, NULL),
     (12, 'v0.2', 'archived', 4, '  ', 'av02', repeat('a', 64), NULL),
     (13, 'v0.3', 'archived', 4, 's3://archive/v03.json', 'av03', repeat('b', 64), NOW() - INTERVAL '1 day'),
-    (19, 'v0.9', 'rejected', 4, NULL, NULL, NULL, NULL)
+    (14, 'v0.4', 'archived', 4, 's3://archive/v04.json', NULL, NULL, NULL),
+    (19, 'v0.9', 'rejected', 4, NULL, NULL, NULL, NULL),
+    (20, 'v9.1', 'pending_review', 0, NULL, NULL, NULL, NULL)
 ) AS f(n, v, s, y, u, pv, ps, pii);
 UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-000000023109' WHERE doc_id = 'retention-fixture';
 INSERT INTO public.chunk_history (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)
@@ -148,16 +151,16 @@ BEGIN
     END LOOP;
     EXECUTE pg_temp.retention(base::text);
 
-    -- 3-3. Purge range follows the values. Unpinned, blank-URI and PII-purged versions stay at every value.
-    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '5|v0.1,v0.2,v0.3,v4,v5,v6,v7,v8', 'default 5 versions / 3 years');
+    -- 3-3. Purge range follows the values. Unpinned, blank-URI, PII-purged and pending_review versions stay at every value.
+    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '5|v0.1,v0.2,v0.3,v0.4,v4,v5,v6,v7,v8,v9.1', 'default 5 versions / 3 years');
     EXECUTE pg_temp.retention(jsonb_set(base, '{chunk_keep_versions}', '2')::text);
-    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '8|v0.1,v0.2,v0.3,v7,v8', '2 versions');
+    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '8|v0.1,v0.2,v0.3,v0.4,v7,v8,v9.1', '2 versions');
     EXECUTE pg_temp.retention(jsonb_set(base, '{chunk_keep_versions}', '1')::text);
-    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '8|v0.1,v0.2,v0.3,v7,v8', '1 version keeps v7 by 3 years');
+    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '8|v0.1,v0.2,v0.3,v0.4,v7,v8,v9.1', '1 version keeps v7 by 3 years');
     EXECUTE pg_temp.retention(jsonb_set(jsonb_set(base, '{chunk_keep_versions}', '1'), '{chunk_keep_years}', '1')::text);
-    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '9|v0.1,v0.2,v0.3,v8', '1 version / 1 year');
+    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '9|v0.1,v0.2,v0.3,v0.4,v8,v9.1', '1 version / 1 year');
     EXECUTE pg_temp.retention(jsonb_set(base, '{chunk_keep_versions}', '50')::text);
-    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '2|v0.1,v0.2,v0.3,v1,v2,v3,v4,v5,v6,v7,v8', '50 versions');
+    PERFORM pg_temp.expect(pg_temp.probe(purge, left_ids), '2|v0.1,v0.2,v0.3,v0.4,v1,v2,v3,v4,v5,v6,v7,v8,v9.1', '50 versions');
 
     -- 3-4. Audit partitions: the recency cut moves with audit_db_keep_quarters.
     EXECUTE pg_temp.retention(base::text);
@@ -198,7 +201,7 @@ BEGIN
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'retention_policy.%' THEN RAISE; END IF;
     END;
-    PERFORM pg_temp.expect((SELECT ids FROM retention_left), 'v0.1,v0.2,v0.3,v0.9,v1,v2,v3,v4,v5,v6,v7,v8', 'rows after failed purge');
+    PERFORM pg_temp.expect((SELECT ids FROM retention_left), 'v0.1,v0.2,v0.3,v0.4,v0.9,v1,v2,v3,v4,v5,v6,v7,v8,v9.1', 'rows after failed purge');
     PERFORM pg_temp.expect((SELECT ids FROM results_left), '1,2,3', 'job results after failed purge');
     PERFORM pg_temp.expect((SELECT count(*)::text FROM public.chunk WHERE doc_id = 'retention-fixture'), '1', 'rejected chunk after failed purge');
 END;
