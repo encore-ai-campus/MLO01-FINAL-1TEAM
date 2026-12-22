@@ -113,7 +113,10 @@ INCREMENTS = {
         "SELECT has_column_privilege('rag_app', 'public.answer_feedback', 'review_status', 'UPDATE')"
         " AND has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE')"
     ),
+    "20261223_01_retention_policy": "SELECT to_regprocedure('public.fn_purge_pipeline_job_results()') IS NOT NULL",
 }
+# 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수의 소유자 = 실행 역할을 봄)
+OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy")
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -127,15 +130,19 @@ async def apply_increment(conn, name: str) -> bool:
             " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
-    if name in ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions"):  # 두 가드 소유자로 넣음
+    if name in OWNER_INCREMENTS:  # 바꾸는 함수의 소유자로 넣음
         owner_role = await conn.fetchval(
-            "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc"
-            " WHERE oid = 'public.fn_guard_pipeline_intake_link()'::regprocedure"
+            "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure",
+            "public.fn_purge_doc_chunks(varchar)" if name == "20261223_01_retention_policy"
+            else "public.fn_guard_pipeline_intake_link()",
         )
         sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
         async with conn.transaction():
             if owner_role:
                 quoted = owner_role.replace('"', '""')
+                if name == "20261223_01_retention_policy":
+                    # 서버는 20261209_03 을 이 역할이 넣어 system_setting 소유자가 같음. 도우미는 postgres 로 넣었으므로 맞춤
+                    await conn.execute(f'ALTER TABLE public.system_setting OWNER TO "{quoted}"')
                 await conn.execute(f'SET LOCAL ROLE "{quoted}"')
             await conn.execute(sql)
         return True
