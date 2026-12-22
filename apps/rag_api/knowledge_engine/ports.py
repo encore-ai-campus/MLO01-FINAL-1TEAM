@@ -97,4 +97,5 @@ class ArchiveSearch(Protocol):
 
 
 class Embedder(Protocol):
-    def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None) -> list[float]: ...
+    def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
+                    question_text: str | None = None) -> list[float]: ...

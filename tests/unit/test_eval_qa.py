@@ -665,3 +665,35 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
         env=env,
     )
     assert json.loads(proc.stdout) == legacy_det
+
+
+@pytest.mark.parametrize("dist, leaked_pairs, rate", [([2, 0], 1, 0.5), ([1, 1], 2, 1.0)])
+def test_follow_up_leaked_pairs_same_in_live_jsonl_and_json(tmp_path, dist, leaked_pairs, rate):
+    """이어 묻기 위반 쌍 수: 실시간 · JSONL · JSON(main 행만) 재집계가 같은 값(문서 수로 어림하지 않음)."""
+    import eval_qa
+
+    rows = [row("Q1")] + [row("N1", kind="retry", key=f"retry:N1<Q{i}", result="insufficient_evidence", llm=None,
+                              leaks=[f"SEC{i}{j}" for j in range(n)], correct=None) for i, n in enumerate(dist)]
+    live = eval_qa.compute_deterministic_metrics(rows)["acl_violation"]
+    assert (live["follow_up_leaks"], live["follow_up_leaked_pairs"], live["follow_up_pairs"], live["follow_up_rate"]) == (
+        2, leaked_pairs, 2, rate)
+
+    work_path = tmp_path / "qa_work.jsonl"
+    work_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    eval_path = tmp_path / "qa_eval.json"
+    eval_path.write_text(json.dumps({"summary": summarize(rows, {"Q1": False}), "questions": rows[:1]}), encoding="utf-8")
+    assert eval_qa.recompute_file(work_path)["acl_violation"] == live
+    assert eval_qa.recompute_file(eval_path)["acl_violation"] == live
+
+
+@pytest.mark.parametrize("leaks, pairs, leaked_pairs, rate", [(2, 2, None, None), (1, 10, 1, 0.1), (0, 10, 0, 0.0), (0, 0, 0, None), (2, 1, 1, 1.0)])
+def test_legacy_json_follow_up_leaked_pairs_unknown_when_not_determined(tmp_path, leaks, pairs, leaked_pairs, rate):
+    """구형 JSON(summary 에 acl_violation 없음): 쌍도 문서도 2 이상이면 위반 쌍 수 · 비율을 미확정(None)으로."""
+    import eval_qa
+
+    eval_path = tmp_path / "legacy_qa_eval.json"
+    eval_path.write_text(json.dumps({"summary": {"follow_up": {"pairs": pairs, "leaks": leaks}}, "questions": [row("Q1")]}),
+                         encoding="utf-8")
+    acl = eval_qa.recompute_file(eval_path)["acl_violation"]
+    assert (acl["follow_up_leaks"], acl["follow_up_leaked_pairs"], acl["follow_up_pairs"], acl["follow_up_rate"]) == (
+        leaks, leaked_pairs, pairs, rate)
