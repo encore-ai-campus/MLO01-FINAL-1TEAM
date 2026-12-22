@@ -498,6 +498,35 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))
 
 
+def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
+    from eval_qa import Recording
+    from rag_api.qa.prompt import LLMAnswer
+    from rag_api.qa.rewrite import RewriteOutput
+    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
+
+    seen = []
+
+    class _StubLLM:
+        def __init__(self):
+            self.cfg = None
+
+        async def parse(self, messages, schema, *, scope=None, transmission=None, **kwargs):
+            seen.append((schema, scope, kwargs))
+            if transmission is not None:
+                transmission.latency_s = 0.02
+            if schema is RewriteOutput:
+                return RewriteOutput(standalone_query="법인카드 정산 한도", is_followup=True)
+            return LLMAnswer(status="answered", answer=[{"text": "답", "citations": ["E1"]}])
+
+    rec = Recording(_StubLLM())  # type: ignore[arg-type]
+    rw_scope = InputScope("qa_rewrite", "t1", "it_service", ("B",), REWRITE_FIELDS)
+    out_rw = asyncio.run(rec.parse([], RewriteOutput, scope=rw_scope, timeout_s=1.0, max_tokens=128, disable_thinking=True))
+    assert out_rw.standalone_query == "법인카드 정산 한도" and rec.last is None
+    assert seen[0][2] == {"timeout_s": 1.0, "max_tokens": 128, "disable_thinking": True}
+    out_qa = asyncio.run(rec.parse([], LLMAnswer))
+    assert out_qa.status == "answered" and rec.last["answerable"] is True
+
+
 def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
     """결정론 지표 3종(ACL·Temporal·Abstention): fallback_excerpts 비혼입·benchmark 분리·오프라인 소급 일치."""
     import eval_qa
@@ -657,9 +686,9 @@ def test_follow_up_leaked_pairs_same_in_live_jsonl_and_json(tmp_path, dist, leak
     assert eval_qa.recompute_file(eval_path)["acl_violation"] == live
 
 
-@pytest.mark.parametrize("leaks, pairs, leaked_pairs, rate", [(2, 2, None, None), (1, 10, 1, 0.1), (0, 10, 0, 0.0), (0, 0, 0, None)])
+@pytest.mark.parametrize("leaks, pairs, leaked_pairs, rate", [(2, 2, None, None), (1, 10, 1, 0.1), (0, 10, 0, 0.0), (0, 0, 0, None), (2, 1, 1, 1.0)])
 def test_legacy_json_follow_up_leaked_pairs_unknown_when_not_determined(tmp_path, leaks, pairs, leaked_pairs, rate):
-    """구형 JSON(summary 에 acl_violation 없음): 문서 2건 이상이면 위반 쌍 수 · 비율을 미확정(None)으로."""
+    """구형 JSON(summary 에 acl_violation 없음): 쌍도 문서도 2 이상이면 위반 쌍 수 · 비율을 미확정(None)으로."""
     import eval_qa
 
     eval_path = tmp_path / "legacy_qa_eval.json"

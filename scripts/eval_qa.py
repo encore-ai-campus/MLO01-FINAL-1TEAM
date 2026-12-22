@@ -231,9 +231,9 @@ def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict |
     else:
         follow_up_pairs = int(follow_up_summary.get("pairs", 0))
         follow_up_leaks = int(follow_up_summary.get("leaks", 0))
-        # 구형 JSON(저장된 쌍 수 없음): 문서 0 · 1건이면 쌍 수가 확정, 2건 이상은 미확정(None)
-        if follow_up_leaked_pairs is None and follow_up_leaks <= 1:
-            follow_up_leaked_pairs = follow_up_leaks
+        # 구형 JSON(저장된 쌍 수 없음): 문서 0 · 1건이나 쌍 0 · 1개면 min 이 정확한 쌍 수, 둘 다 2 이상은 미확정(None)
+        if follow_up_leaked_pairs is None and (follow_up_leaks <= 1 or follow_up_pairs <= 1):
+            follow_up_leaked_pairs = min(follow_up_leaks, follow_up_pairs)
 
     acl_violation = {
         "main_leaks": main_leaks,
@@ -435,15 +435,25 @@ class Recording:
     def __init__(self, llm: LLMClient):
         self.llm, self.last = llm, None
 
-    async def parse(self, messages, schema, *, scope=None):
+    @property
+    def cfg(self):
+        return getattr(self.llm, "cfg", None)
+
+    def policy_allows_field(self, *args, **kwargs) -> bool:
+        fn = getattr(self.llm, "policy_allows_field", None)
+        return True if fn is None else fn(*args, **kwargs)
+
+    async def parse(self, messages, schema, *, scope=None, **kwargs):
         transmission = Transmission()
         try:
-            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission)
+            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
         except LLMFailed as e:
-            self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
+            if scope is None or scope.purpose != "qa_rewrite":
+                self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
             raise
-        self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
-                     "transport_s": transmission.latency_s}
+        if hasattr(out, "status") and hasattr(out, "answer"):
+            self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
+                         "transport_s": transmission.latency_s}
         return out
 
 
