@@ -31,11 +31,12 @@ AUDIT_ACTIONS = (
 
 async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:
     """증분(20261220_02) 뒤에야 DB 감사 가드가 받는 액션(`policy_update` · `ojt_update` · `golden_export`)의 한 줄.
-    가드가 아직 모르면(42501) 이 호출만 503 으로 바꿔 부르는 쪽 트랜잭션을 되돌림(값 안 바뀜 · 내보내지 않음). 다른 42501 은 전역 처리기 500 그대로."""
+    DB 가 받지 않으면(42501: 증분 전 가드 거부 또는 감사 `INSERT` 권한 없음) 이 호출만 503 으로 바꿔 부르는 쪽 트랜잭션을 되돌림
+    (값 안 바뀜 · 내보내지 않음). 다른 42501 은 전역 처리기 500 그대로."""
     try:
         return await record(conn, action, actor, None, detail, ip)
     except asyncpg.InsufficientPrivilegeError:
-        log.error("감사 액션 %s 을 DB 가 아직 받지 않음(증분 20261220_02 전)", action,
+        log.error("감사 액션 %s 을 DB 가 받지 않음(증분 20261220_02 전이거나 감사 쓰기 권한 없음)", action,
                   extra={"event": "db.privilege_missing", "trace_id": detail.get("trace_id"), "code": "42501", "action": action})
         raise ApiError(503, "SERVICE_UNAVAILABLE", "이 작업을 기록할 감사 설정이 아직 서버 DB 에 없습니다.") from None
 

@@ -16,6 +16,7 @@ class RetrievalQuery:
     with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
     exclude_grade_a: bool = False  # OJT 추천 질문 클릭 시 A급 제외(설정 계획 v0.2 4절 D)
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
+    question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
 
 
 @dataclass(frozen=True)
