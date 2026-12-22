@@ -111,15 +111,15 @@ def archive_chunks(data, version_id, doc_id, doc_version):
     return chunks
 
 
-async def _locked_snapshot(conn, doc_id, version_id, retention):
+async def _locked_snapshot(conn, doc_id, version_id):
     if not await conn.fetchval("SELECT 1 FROM document WHERE doc_id=$1 FOR UPDATE", doc_id):
         return None
     if not await conn.fetchval("""
         SELECT 1 FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, doc_id, version_id):
         return None
-    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$4", doc_id, *retention_args(retention),
-                                  version_id)
+    keep = retention_args(await read_retention(conn))  # 잠근 뒤 지금 값으로 후보인지 다시 봄
+    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$4", doc_id, *keep, version_id)
     if not version:
         return None
     rows = await conn.fetch(CHUNKS_SQL, version_id, doc_id)
@@ -128,15 +128,13 @@ async def _locked_snapshot(conn, doc_id, version_id, retention):
     return version["doc_version"], [dict(row) for row in rows]
 
 
-async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: float | None = None, retention=None):
-    """`retention` 이 없으면 이 판 하나를 위해 읽음(틀린 값은 ValueError, archive_document 가 그 바퀴를 건너뜀)."""
+async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: float | None = None):
     key = object_key(version_id)
     put_version = None
     io_timeout = ARCHIVE_IO_TIMEOUT_S if timeout_s is None else timeout_s
-    retention = retention or await read_retention(conn)
     # The version row also serializes the PUT with the received offboarding function.
     async with conn.transaction():
-        snapshot = await _locked_snapshot(conn, doc_id, version_id, retention)
+        snapshot = await _locked_snapshot(conn, doc_id, version_id)
         if snapshot is None:
             return
         doc_version, chunks = snapshot
@@ -163,7 +161,7 @@ async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: fl
     async with asyncio.timeout(io_timeout):
         saved = await asyncio.to_thread(read_archive, s3, bucket, version_id, put_version, digest)
     async with conn.transaction():
-        if await _locked_snapshot(conn, doc_id, version_id, retention) == snapshot:
+        if await _locked_snapshot(conn, doc_id, version_id) == snapshot:
             await conn.execute("""
                 UPDATE document_version
                 SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4
@@ -181,13 +179,13 @@ def _retention_invalid() -> None:
                 extra={"event": "archive.retention_invalid", "key": "retention_policy", "code": "SETTING_INVALID"})
 
 
-async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None = None, retention=None):
+async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None = None):
     """문서 하나의 보관 후보를 S3 에 고정. 게시 뒤 워커도 부름: 어떤 실패도 올리지 않고 False(게시는 이미 끝남).
-    `retention` 이 없으면 여기서 읽음(작업마다)."""
+    보존 판 수 · 연수는 부를 때마다 읽음(재시작 없이 반영)."""
     try:
-        retention = retention or await read_retention(conn)
+        keep = retention_args(await read_retention(conn))
         candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC",
-                                      doc_id, *retention_args(retention))
+                                      doc_id, *keep)
     except ValidationError:
         _retention_invalid()
         return False
@@ -195,7 +193,6 @@ async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None 
         log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})
         return False
     kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
-    kwargs["retention"] = retention
     for row in candidates:
         vid = row["version_id"]
         try:
@@ -211,8 +208,8 @@ async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "chunk-archive") as owns_cycle:
         if not owns_cycle:
             return
-        try:  # 한 바퀴에 한 번 읽어 이 바퀴의 문서 모두에 씀
-            retention = await read_retention(conn)
+        try:  # 바퀴마다 읽음. 틀린 값이면 이 바퀴는 건너뛰고 다음 바퀴에 다시
+            keep = retention_args(await read_retention(conn))
         except ValidationError:
             _retention_invalid()
             return
@@ -224,9 +221,8 @@ async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None
               AND ({purgeable_archived_predicate(1)})
               AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
-        """, *retention_args(retention))
+        """, *keep)
         kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
-        kwargs["retention"] = retention
         for doc in documents:
             if not await archive_document(conn, s3, bucket, doc["doc_id"], **kwargs):
                 return

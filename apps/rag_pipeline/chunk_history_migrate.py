@@ -1,7 +1,7 @@
 """v2.4 chunk_history 1회 이관·소급 CLI(`python -m rag_pipeline.chunk_history_migrate [--dry-run]`).
 
 문서마다 ① `chunk` 에 남은 `archived`·`pending_review` 판 청크를 `chunk_history` 로 내리고,
-② 보존 범위(현행 제외 최근 5판 또는 3년 이내 `archived`)인데 두 표 어디에도 청크가 없는 판을
+② 보존 범위(retention_policy, 기본 현행 제외 최근 5판 또는 3년 이내 `archived`)인데 두 표 어디에도 청크가 없는 판을
 고정 S3 보관본(퇴사자 폐기 판 제외) → 판 원문(`raw_markdown`) 순으로 소급한다.
 """
 import argparse
@@ -14,15 +14,9 @@ from dataclasses import asdict, dataclass, field
 import asyncpg
 import boto3
 from botocore.config import Config as S3Config
-
 from pydantic import ValidationError
 
-from rag_pipeline.chunk_history import (
-    demote_noncurrent_document_chunks,
-    read_retention,
-    retained_archived_predicate,
-    retention_args,
-)
+from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
