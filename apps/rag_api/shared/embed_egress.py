@@ -39,11 +39,12 @@ class PolicyCheckedEmbedder:
             history = InputScope("embedding", trace_id or "", pack, ("B",), REWRITE_FIELDS)
             if self._approved(destination, history, text):
                 return self.inner.embed_query(text)
-            log.info("원격 임베딩에 이력 미승인, 이번 질문만 보냄", extra={"event": "search.embed_history_stripped"})
             text = question_text
         scope = InputScope("embedding", trace_id or "", pack, ("D",), frozenset({"question"}))
         if not self._approved(destination, scope, text):
             raise EmbeddingTransferBlocked("embed_egress_not_approved")
+        if question_text:
+            log.info("원격 임베딩에 이력 미승인, 이번 질문만 보냄", extra={"event": "search.embed_history_stripped"})
         return self.inner.embed_query(text)
 
     def _approved(self, destination: tuple[str, str, int], scope: InputScope, text: str) -> bool:

@@ -273,6 +273,18 @@ def test_unapproved_or_approval_error_blocks_without_second_check(tmp_path):
     assert calls == [("B",)] and embedded == []
 
 
+@pytest.mark.parametrize("policy_text", ["{broken", json.dumps({"rules": [embed_rule()]})])
+def test_blocked_both_checks_leaves_no_history_stripped_log(tmp_path, caplog, policy_text):
+    path = tmp_path / "policy.json"
+    path.write_text(policy_text, encoding="utf-8")
+    checked, embedded = remote_embedder(load_transfer_policy(str(path)).approval())
+    # 정책 파일 오류(invalid) · 지금 팩(ecommerce)이 없는 규칙: 두 확인 모두 거절
+    with caplog.at_level(logging.INFO, logger="rag_api.shared.embed_egress"), pytest.raises(EmbeddingTransferBlocked):
+        checked.embed_query(MIXED, pack="ecommerce", question_text=QUESTION)
+    assert embedded == []
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "search.embed_history_stripped"]
+
+
 def test_loopback_embeds_mixed_text_without_approval(tmp_path):
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     local, embedded = remote_embedder(spy, Config(database_url="x", embed_base_url="http://127.0.0.1:11434/v1"))
