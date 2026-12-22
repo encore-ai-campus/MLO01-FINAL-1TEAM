@@ -166,7 +166,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     embed_is_remote = cfg.vector_channel_enabled and not cfg.embed_is_local
     rewrite_history = (
         tuple(t for t in clean_history if t.role == "user")
-        if (clean_history and (not llm_is_local or embed_is_remote)) else clean_history
+        if (not llm_is_local or embed_is_remote) else clean_history
     )
     if rewrite_history:
         max_q_chars = request_limit("qa_question_max_chars") or 500
