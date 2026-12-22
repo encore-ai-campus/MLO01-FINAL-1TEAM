@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from integration_common import apply_increment
 from test_api_feedback import add_version
 from test_api_feedback_review import add_feedback
 from test_api_policy_settings import _restore_guard_without_increment
@@ -25,8 +26,6 @@ BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
 # KST 는 다음 분기에 들어갔지만 PostgreSQL 보관 분기는 아직 UTC 4분기(목록 시험과 같은 시각)
 STAMP = datetime(2026, 12, 31, 17, tzinfo=UTC)
-# 요청한 증분의 흉내, 증분이 `infra/` 에 들어오면 `integration_common.INCREMENTS` 로 바꿈(9경로 계획 0.2)
-PROCESS_GRANT = "GRANT UPDATE (review_status, resolved_by, resolved_at, resolution_note) ON answer_feedback TO rag_app"
 DENIALS = """
 SELECT detail_json->>'doc_id' AS doc_id, detail_json->>'reason' AS reason, detail_json->>'doc_version' AS doc_version
 FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'via' = 'feedback' ORDER BY doc_id
@@ -233,7 +232,7 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
                 assert (await patch(empty, 422))["error"]["code"] == "VALIDATION_FAILED"
                 assert (await patch(empty, 422, note="x"))["error"]["code"] == "VALIDATION_FAILED"
 
-                await owner.execute(PROCESS_GRANT)
+                await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
                 blocked = await patch(reviewing, 400, resolution_note="주민 900101-1234567 확인")
                 assert blocked["error"]["field"] == "resolution_note"
                 done = await patch(reviewing, review_status="resolved", resolution_note="연락 010-1234-5678 로 확인")
