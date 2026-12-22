@@ -17,6 +17,8 @@ from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
+LIMIT_S = 3  # 갱신 한 번의 상한 = max(SETTINGS_REFRESH_S 0.1, DB_CONNECT_TIMEOUT_S)
+
 
 class HoldingProxy:
     """PG 앞 TCP 중계. `hold` 에 든 클라이언트 포트의 연결만 서버→클라이언트 바이트를 붙잡음(그 연결만 답이 없음, 취소 요청은 지나감)."""
@@ -77,19 +79,36 @@ def _term(app) -> str:
 
 
 async def _while_frozen(owner, app, client) -> None:
-    """상한(1초)이 지난 뒤에도 다른 저장은 바로 synced, 업무 팩 조회 · 목록은 바로 답하고 풀은 멈춘 연결 하나만 씀."""
+    """상한(3초)이 지난 뒤에도 다른 저장은 바로 synced, 업무 팩 조회 · 목록은 바로 답하고 풀은 마르지 않음."""
     pool = app.state.pool
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(LIMIT_S + 0.2)
     v = await owner.fetchval("SELECT coalesce(max(version), 0) FROM system_setting WHERE setting_key = $1", WF_KEY)
     t = time.perf_counter()
-    r = await asyncio.wait_for(_put(client, v, "다른 저장"), 3)
+    r = await asyncio.wait_for(_put(client, v, "다른 저장"), LIMIT_S + 2)
     assert (r.status_code, r.json()["sync_details"]["app"]) == (200, "synced"), r.text
-    assert time.perf_counter() - t < 0.8  # 상한(1초)을 기다리지 않음
+    # 상한을 기다리지 않음. 부하 없이 약 0.2초, CPU 를 모두 쓰는 부하에서 1.04초까지 봄 → 기준과 상한 사이를 1초 둠
+    assert (took := time.perf_counter() - t) < LIMIT_S - 1, took
     assert app.state.settings_snapshot.policy_versions[WF_KEY] == v + 1
     reads = [client.get("/admin/v1/packs", headers=ADMIN) for _ in range(6)] + [client.get(POLICIES_URL, headers=ADMIN)]
-    done = await asyncio.wait_for(asyncio.gather(*reads), 2)
+    done = await asyncio.wait_for(asyncio.gather(*reads), LIMIT_S - 1)
     assert [d.status_code for d in done] == [200] * 7, [d.text for d in done if d.status_code != 200]
     assert pool.get_idle_size() > 0  # 마르지 않음(멈춘 연결 하나 + 그 순간의 주기 작업만 씀)
+
+
+async def _freeze_and_check(owner, app, client, proxy: HoldingProxy, caller: str) -> None:
+    frozen, first = asyncio.Event(), None
+    try:
+        with patch.object(departments, "load", _freeze_first_read_from(proxy, caller, frozen)):
+            if caller == "_refresh_settings":  # 주기 갱신이 읽기 트랜잭션에 들어가게 DB 를 직접 바꿈
+                await _put_setting(owner, "ontology_policy", json.dumps({"create_defaults": {"term_type": "form"}}))
+            else:
+                first = asyncio.create_task(_put(client, 0, "멈출 저장"))
+            await asyncio.wait_for(frozen.wait(), 3)
+            await _while_frozen(owner, app, client)
+    finally:  # 앱을 닫기 전에 풂: 멈춘 연결을 둔 채 닫으면 풀 닫기가 그 연결을 기다림
+        proxy.hold.clear()
+    if first is not None:  # 멈춘 저장 자신은 연결이 풀린 뒤 커밋된 대로 200
+        assert (await asyncio.wait_for(first, 5)).status_code == 200
 
 
 @pytest.mark.parametrize("caller", ["_refresh_settings", "refresh_app_snapshot"])
@@ -101,24 +120,13 @@ def test_one_frozen_connection_in_a_settings_read_holds_up_only_that_read(monkey
             up = urlsplit(db.dsn("rag_app"))
             proxy = HoldingProxy(up.port)
             dsn = up._replace(netloc=f"{up.username}@127.0.0.1:{await proxy.start()}").geturl()
-            for k, v in _base_app_env(dsn, {"DB_CONNECT_TIMEOUT_S": "1", "DB_POOL_SIZE": "4"}).items():
+            for k, v in _base_app_env(dsn, {"DB_CONNECT_TIMEOUT_S": str(LIMIT_S), "DB_POOL_SIZE": "4"}).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver(), pipe_sync_client=RecordingPipe())
-            frozen, first = asyncio.Event(), None
             try:
                 async with app.router.lifespan_context(app), http(app) as client:
-                    with patch.object(departments, "load", _freeze_first_read_from(proxy, caller, frozen)):
-                        if caller == "_refresh_settings":  # 주기 갱신이 읽기 트랜잭션에 들어가게 DB 를 직접 바꿈
-                            await _put_setting(db.owner, "ontology_policy", json.dumps({"create_defaults": {"term_type": "form"}}))
-                        else:
-                            first = asyncio.create_task(_put(client, 0, "멈출 저장"))
-                        await asyncio.wait_for(frozen.wait(), 3)
-                        await _while_frozen(db.owner, app, client)
-                        proxy.hold.clear()
-                        if first is not None:  # 멈춘 저장 자신은 연결이 풀린 뒤 커밋된 대로 200
-                            assert (await asyncio.wait_for(first, 5)).status_code == 200
+                    await _freeze_and_check(db.owner, app, client, proxy, caller)
             finally:
-                proxy.hold.clear()
                 proxy.server.close()
 
     asyncio.run(asyncio.wait_for(run(), 25))
