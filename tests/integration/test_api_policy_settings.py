@@ -182,7 +182,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
 
 async def _check_policy_api(owner, app, pipe, client, caplog):
     admin = {"x-actor": "admin"}
-    # 조회: ADMIN 만, 등록부 다섯 키 순서, 행 없으면 판 0 · 기본값
+    # 조회: ADMIN 만, 등록부 키 순서, 행 없으면 판 0 · 기본값
     for actor in ("dept_manager_fin", "employee_fin"):
         for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
                   await client.put(f"{POLICIES_URL}/ontology_policy", headers={"x-actor": actor},

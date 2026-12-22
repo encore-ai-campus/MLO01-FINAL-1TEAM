@@ -6,9 +6,9 @@ from rag_shared.cleanse import LABELS, PII_BLOCK
 from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 
-def test_registry_lists_five_optional_keys_with_defaults():
+def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy"]
+                          "ontology_policy", "retention_policy"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -28,6 +28,46 @@ def test_defaults_match_current_behavior():
     onto = DEFAULTS["ontology_policy"]
     assert (onto.create_defaults.term_type, onto.create_defaults.security_level) == ("jargon", "C")
     assert onto.change_requests.enabled is True and onto.change_requests.roles == ("DEPT_MANAGER",)
+    assert DEFAULTS["retention_policy"].model_dump() == {"chunk_keep_versions": 5, "chunk_keep_years": 3,
+                                                         "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
+
+
+RETENTION = {"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
+RETENTION_RANGES = {"chunk_keep_versions": (1, 50), "chunk_keep_years": (1, 10), "audit_db_keep_quarters": (2, 20),
+                    "job_result_keep_days": (7, 365)}
+
+
+@pytest.mark.parametrize("field", RETENTION_RANGES)
+def test_retention_accepts_both_ends_and_rejects_one_step_outside(field):
+    lo, hi = RETENTION_RANGES[field]
+    for value in (lo, hi):
+        assert getattr(parse_setting("retention_policy", {**RETENTION, field: value}), field) == value
+    for value in (lo - 1, hi + 1):
+        with pytest.raises(ValidationError):
+            parse_setting("retention_policy", {**RETENTION, field: value})
+
+
+@pytest.mark.parametrize("raw", [
+    '{"chunk_keep_versions": 5.0, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_versions": true, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_versions": "5", "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_versions": null, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_versions": 1e1, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}',
+    '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90, "x": 1}',
+    '[5, 3, 4, 90]',
+    '{}',
+])
+def test_retention_rejects_what_the_db_function_rejects_and_missing_fields(raw):
+    """DB 함수가 그날 정리를 멈추는 꼴(정수 아님 · 빠진 칸)은 저장도 읽기도 거부. 빠진 칸을 기본으로 채우지 않음."""
+    with pytest.raises(ValidationError):
+        parse_setting("retention_policy", raw)
+
+
+def test_retention_stores_plain_integers_for_every_field():
+    """저장되는 JSON(model_dump)은 네 칸 모두 JSON 정수: DB 함수의 `^[0-9]+$` 검사를 통과하는 꼴."""
+    stored = parse_setting("retention_policy", {**RETENTION, "chunk_keep_versions": 7}).model_dump(mode="json")
+    assert stored == {**RETENTION, "chunk_keep_versions": 7} and all(type(v) is int for v in stored.values())
 
 
 @pytest.mark.parametrize("key, value", [
@@ -37,6 +77,7 @@ def test_defaults_match_current_behavior():
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
                          "change_requests": {"enabled": False, "roles": []}}),
+    ("retention_policy", {"chunk_keep_versions": 10, "chunk_keep_years": 1, "audit_db_keep_quarters": 8, "job_result_keep_days": 30}),
 ])
 def test_changed_values_are_accepted(key, value):
     assert parse_setting(key, value) != DEFAULTS[key]

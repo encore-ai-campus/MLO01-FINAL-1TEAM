@@ -14,6 +14,7 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -26,14 +27,17 @@ KEYS: dict[str, type[BaseModel]] = {
     "feedback_policy": FeedbackPolicy,
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
+    "retention_policy": RetentionPolicy,
 }
-PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")  # PIPE 앱도 읽는 키(나머지는 APP 만)
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy 는 PIPE 보관 · 이관이 바퀴마다 DB 에서 바로 읽음
+PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
     "admin_features": AdminFeatures(),
     "feedback_policy": FeedbackPolicy(),
     "input_pii_policy": InputPiiPolicy(),
     "ontology_policy": OntologyPolicy(),
+    "retention_policy": DEFAULT_RETENTION_POLICY,
 }
 
 
