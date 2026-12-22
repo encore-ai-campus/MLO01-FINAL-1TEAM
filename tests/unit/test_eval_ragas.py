@@ -4,8 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
+import unittest
 
-import pytest
+try:
+    import pytest
+except ImportError:  # tools/eval-venv(Python 3.12) 는 unittest 만으로 실 ragas 연동 시험 실행
+    pytest = None  # type: ignore[assignment]
+import yaml
 
 import eval_ragas
 
@@ -38,14 +44,15 @@ def _record(
     }
 
 
-def _cfg() -> eval_ragas.JudgeConfig:
+def _cfg(*, model: str = "claude-test-judge", llm_thinking: str = "disabled") -> eval_ragas.JudgeConfig:
     return eval_ragas.JudgeConfig(
         provider="anthropic",
-        model="claude-test-judge",
+        model=model,
         api_key="sk-secret-do-not-leak",
         embed_base_url="http://127.0.0.1:11535/v1",
         embed_model="kure-v3-q8",
         embed_api_key="embed-secret-do-not-leak",
+        llm_thinking=llm_thinking,
     )
 
 
@@ -144,7 +151,9 @@ def test_evaluate_file_excludes_grade_a_caches_and_writes_text_free_summary(tmp_
         return {"faithfulness": 0.5, "answer_relevancy": 0.6, "context_precision": 0.4, "context_recall": 0.3}
 
     summary = asyncio.run(
-        eval_ragas.evaluate_file(inp, out, cache_path=cache, concurrency=2, cfg=_cfg(), scorer=mock_scorer)
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, metrics=eval_ragas.LEGACY_METRICS, concurrency=2, cfg=_cfg(), scorer=mock_scorer
+        )
     )
     assert sorted(called) == ["Q-OK-1", "Q-OK-2"]
     assert summary["counts"]["total_records"] == 6
@@ -172,7 +181,9 @@ def test_evaluate_file_excludes_grade_a_caches_and_writes_text_free_summary(tmp_
     # 동일 입력 재실행 시 캐시 100% 적중(스코어러 0회 호출)
     called.clear()
     summary2 = asyncio.run(
-        eval_ragas.evaluate_file(inp, out, cache_path=cache, limit=1, cfg=_cfg(), scorer=mock_scorer)
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, metrics=eval_ragas.LEGACY_METRICS, limit=1, cfg=_cfg(), scorer=mock_scorer
+        )
     )
     assert called == []
     assert summary2["counts"]["evaluated"] == 1
@@ -187,3 +198,324 @@ def test_evaluate_file_rejects_in_repo_input_or_cache(tmp_path):
     inp.write_text("", encoding="utf-8")
     with pytest.raises(SystemExit, match="저장소 안"):
         asyncio.run(eval_ragas.evaluate_file(inp, out, cache_path=eval_ragas.REPO / "cache.jsonl", cfg=_cfg()))
+
+
+def test_parse_metrics_defaults_subset_and_rejects_unknown():
+    assert eval_ragas.parse_metrics(None) == eval_ragas.ALL_METRICS
+    assert eval_ragas.parse_metrics("all") == eval_ragas.ALL_METRICS
+    assert eval_ragas.parse_metrics("answer_point_coverage,factual_correctness_f1") == (
+        "factual_correctness_f1",
+        "answer_point_coverage",
+    )
+    with pytest.raises(ValueError, match="알 수 없는"):
+        eval_ragas.parse_metrics("faithfulness,bogus_metric")
+    with pytest.raises(ValueError, match="최소 1개"):
+        eval_ragas.parse_metrics([])
+
+
+def test_factual_correctness_single_pass_and_empty_reference():
+    """FactualCorrectness 단일 패스(decompose 2 + verify 2)로 f1·recall 동시 산출 및 빈 reference None."""
+    calls: list[tuple[str, str]] = []
+
+    class _MockFC:
+        async def decompose_claims(self, text: str, callbacks):
+            calls.append(("decompose", text))
+            if text == "답변 원문":
+                return ["주장1", "주장2", "부연1", "부연2"]
+            return ["기준1", "기준2"]
+
+        async def verify_claims(self, *, premise: str, hypothesis_list: list[str], callbacks):
+            calls.append(("verify", premise))
+            if premise == "기준 원문":
+                # 4개 답변 주장 중 2개만 reference 와 직접 대응(부연 2개는 FP), TP=2, FP=2
+                return [True, True, False, False]
+            # 2개 reference 주장 모두 답변이 포함 -> FN=0
+            return [True, True]
+
+    scores = asyncio.run(eval_ragas.score_factual_correctness_pair(_MockFC(), "답변 원문", "기준 원문"))
+    assert len(calls) == 4  # 추가 LLM 호출 0회
+    assert scores["factual_correctness_recall"] == 1.0
+    assert scores["factual_correctness_f1"] == round(2 * 0.5 * 1.0 / 1.5, 6)
+
+    # reference 가 비어 있으면 LLM 호출 0회, 둘 다 None
+    calls.clear()
+    empty = asyncio.run(eval_ragas.score_factual_correctness_pair(_MockFC(), "답변 원문", "   "))
+    assert calls == []
+    assert empty == {"factual_correctness_f1": None, "factual_correctness_recall": None}
+
+
+def test_answer_point_coverage_golden_mapping_retries_and_validation(tmp_path):
+    """AnswerPointCoverage: --golden 우선 매핑 · JSON 엄격 검증 · 3회 재시도 · 조용한 0.0 금지."""
+    golden = tmp_path / "golden.yaml"
+    golden.write_text(yaml.safe_dump({
+        "cases": [
+            {"id": "Q1", "expected_answer_points": ["골든 포인트 A", "골든 포인트 B"]},
+            {"id": "Q-EMPTY", "expected_answer_points": []},
+        ]
+    }, allow_unicode=True), encoding="utf-8")
+    gmap = eval_ragas.load_golden_answer_points(golden)
+
+    # 1) 레코드 expected_answer_points 최우선, 2) 없으면 --golden ID, 3) 없으면 reference 줄바꿈
+    assert eval_ragas.resolve_answer_points({"id": "Q1", "expected_answer_points": ["직접1"], "reference": "r1\nr2"}, gmap) == ["직접1"]
+    assert eval_ragas.resolve_answer_points({"id": "Q1", "reference": "r1\nr2"}, gmap) == ["골든 포인트 A", "골든 포인트 B"]
+    assert eval_ragas.resolve_answer_points({"id": "Q-NO-GOLD", "reference": "폴백1\n폴백2"}, gmap) == ["폴백1", "폴백2"]
+    assert eval_ragas.resolve_answer_points({"id": "Q-EMPTY", "reference": ""}, gmap) == []
+
+    # 엄격 파싱: 순서 뒤섞여도 0..N-1 유일하면 정렬 복원, 코드펜스 허용
+    assert eval_ragas.parse_point_coverage_response(
+        '```json\n{"results": [{"index": 1, "covered": false}, {"index": 0, "covered": true}]}\n```', 2
+    ) == [True, False]
+    for bad in (
+        '{"results": [{"index": 0, "covered": true}]}',                                     # 길이 불일치
+        '{"results": [{"index": 0, "covered": true}, {"index": 0, "covered": false}]}',     # 중복 index
+        '{"results": [{"index": 1, "covered": true}, {"index": 2, "covered": false}]}',     # 범위 밖 1-based
+        '{"results": [{"index": true, "covered": true}, {"index": 0, "covered": false}]}',  # bool index
+        '{"results": [{"index": 0, "covered": "yes"}, {"index": 1, "covered": false}]}',    # 비-bool covered
+        "not json at all",
+    ):
+        with pytest.raises((ValueError, json.JSONDecodeError)):
+            eval_ragas.parse_point_coverage_response(bad, 2)
+
+    # 1~2회 불일치 후 3회차 성공(Anthropic thinking+text 블록 형식 포함)
+    attempts = 0
+
+    async def flaky_llm(_prompt: str):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return SimpleNamespace(content='{"results": [{"index": 0, "covered": true}]}')  # 길이 부족
+        if attempts == 2:
+            return SimpleNamespace(content="malformed")
+        return SimpleNamespace(content=[
+            {"type": "thinking", "thinking": "internal"},
+            {"type": "text", "text": '{"results": [{"index": 0, "covered": true}, {"index": 1, "covered": false}]}'},
+        ])
+
+    cov, hits = asyncio.run(
+        eval_ragas.score_answer_point_coverage(flaky_llm, "질문", "답변", ["P1", "P2"], retry_delay_s=0.0)
+    )
+    assert attempts == 3 and cov == 0.5 and hits == [True, False]
+
+    # 3회 연속 실패 시 조용한 0.0 금지 -> RuntimeError
+    always_bad_calls = 0
+
+    async def always_bad(_prompt: str):
+        nonlocal always_bad_calls
+        always_bad_calls += 1
+        return SimpleNamespace(content='{"results": []}')
+
+    with pytest.raises(RuntimeError, match="answer_point_coverage"):
+        asyncio.run(eval_ragas.score_answer_point_coverage(always_bad, "질문", "답변", ["P1"], retry_delay_s=0.0))
+    assert always_bad_calls == 3
+
+    # 포인트 0개 시 LLM 미호출, (None, [])
+    zero_calls = 0
+
+    async def should_not_call(_prompt: str):
+        nonlocal zero_calls
+        zero_calls += 1
+        return ""
+
+    assert asyncio.run(eval_ragas.score_answer_point_coverage(should_not_call, "질문", "답변", [], retry_delay_s=0.0)) == (None, [])
+    assert zero_calls == 0
+
+
+def test_incremental_cache_merge_legacy_compat_and_judge_invalidation(tmp_path):
+    """증분 캐시 병합: 기존 disabled 4지표 캐시 100% 재사용(미호출) + 신규 지표만 호출 + Judge 변경 시 무효화 + 원문 0건."""
+    inp = tmp_path / "ragas_input.jsonl"
+    out = tmp_path / "ragas_summary.json"
+    cache = tmp_path / "ragas_cache.jsonl"
+    golden = tmp_path / "golden.yaml"
+
+    secret_pt = "비밀-기대포인트-원문-노출금지"
+    rec1 = _record("Q-OK-1", reference=f"{secret_pt}\n두번째포인트")
+    rec_grade_a = _record("Q-GRADE-A", security_levels=["A"], reference=secret_pt)
+    inp.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in (rec1, rec_grade_a)) + "\n",
+        encoding="utf-8",
+    )
+    golden.write_text(yaml.safe_dump({
+        "cases": [{"id": "Q-OK-1", "expected_answer_points": [secret_pt, "두번째포인트"]}]
+    }, allow_unicode=True), encoding="utf-8")
+
+    cfg_disabled = _cfg(model="claude-haiku-5-5", llm_thinking="disabled")
+    # 기존 20261210/20261211 캐시 형식(llm_thinking 필드 없음, legacy fingerprint, 4지표만 존재)
+    legacy_entry = {
+        "key": "main:Q-OK-1",
+        "id": "Q-OK-1",
+        "behavior": "answer_with_citation",
+        "fingerprint": eval_ragas.legacy_record_fingerprint(rec1, cfg_disabled),
+        "scores": {
+            "faithfulness": 0.9,
+            "answer_relevancy": 0.8,
+            "context_precision": 1.0,
+            "context_recall": 0.7,
+        },
+        "error": None,
+    }
+    cache.write_text(json.dumps(legacy_entry, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    seen_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    async def incremental_scorer(rec, needed_metrics):
+        seen_calls.append((rec["id"], tuple(needed_metrics)))
+        assert rec["id"] != "Q-GRADE-A"
+        assert rec["expected_answer_points"] == [secret_pt, "두번째포인트"]
+        out_scores = {}
+        for m in needed_metrics:
+            if m == "factual_correctness_f1":
+                out_scores[m] = 0.75
+            elif m == "factual_correctness_recall":
+                out_scores[m] = 1.0
+            elif m == "answer_point_coverage":
+                out_scores[m] = 0.5
+                out_scores["point_hits"] = [True, False]
+            else:
+                out_scores[m] = 0.6
+        return out_scores
+
+    # 1) 동일 Judge(disabled): 기존 4지표 미호출, 신규 3지표만 호출해 병합 저장
+    s1 = asyncio.run(
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, golden_path=golden, cfg=cfg_disabled, scorer=incremental_scorer
+        )
+    )
+    assert seen_calls == [("Q-OK-1", ("factual_correctness_f1", "factual_correctness_recall", "answer_point_coverage"))]
+    assert s1["counts"]["partial_cache_hits"] == 1
+    assert s1["counts"]["cached_hits"] == 0
+    assert s1["counts"]["grade_a_or_unknown_excluded_count"] == 1
+    assert s1["overall"] == {
+        "faithfulness": 0.9,
+        "answer_relevancy": 0.8,
+        "context_precision": 1.0,
+        "context_recall": 0.7,
+        "factual_correctness_f1": 0.75,
+        "factual_correctness_recall": 1.0,
+        "answer_point_coverage": 0.5,
+    }
+    assert s1["items"][0]["point_hits"] == [True, False]
+    # 요약 JSON·캐시 모두 기대 포인트 원문 0건
+    assert secret_pt not in out.read_text(encoding="utf-8")
+    assert secret_pt not in cache.read_text(encoding="utf-8")
+
+    # 2) 동일 Judge 재실행: 7지표 전체 100% 캐시 적중 (스코어러 0회 호출)
+    seen_calls.clear()
+    s2 = asyncio.run(
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, golden_path=golden, cfg=cfg_disabled, scorer=incremental_scorer
+        )
+    )
+    assert seen_calls == []
+    assert s2["counts"]["cached_hits"] == 1
+    assert s2["items"][0]["point_hits"] == [True, False]
+
+    # 3) Judge llm_thinking 변경(disabled -> adaptive): 기존 캐시 절대 재사용 금지, 7지표 전체 재계산
+    seen_calls.clear()
+    cfg_adaptive = _cfg(model="claude-haiku-5-5", llm_thinking="adaptive")
+    asyncio.run(
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, golden_path=golden, cfg=cfg_adaptive, scorer=incremental_scorer
+        )
+    )
+    assert seen_calls == [("Q-OK-1", eval_ragas.ALL_METRICS)]
+
+    # 4) Judge 모델 변경: 기존 캐시 절대 재사용 금지, 7지표 전체 재계산
+    seen_calls.clear()
+    cfg_other_model = _cfg(model="claude-sonnet-test", llm_thinking="disabled")
+    asyncio.run(
+        eval_ragas.evaluate_file(
+            inp, out, cache_path=cache, golden_path=golden, cfg=cfg_other_model, scorer=incremental_scorer
+        )
+    )
+    assert seen_calls == [("Q-OK-1", eval_ragas.ALL_METRICS)]
+
+
+def test_failed_new_metric_does_not_write_zero_or_poison_cache(tmp_path):
+    """신규 지표 3회 실패 시 조용한 0.0 금지, failed=1 기록, 캐시 오염 없이 기존 4지표 보존."""
+    inp = tmp_path / "ragas_input.jsonl"
+    out = tmp_path / "ragas_summary.json"
+    cache = tmp_path / "ragas_cache.jsonl"
+    rec1 = _record("Q-FAIL-1", reference="포인트1\n포인트2")
+    inp.write_text(json.dumps(rec1, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    cfg = _cfg(model="claude-haiku-5-5", llm_thinking="disabled")
+    legacy_entry = {
+        "key": "main:Q-FAIL-1",
+        "id": "Q-FAIL-1",
+        "behavior": "answer_with_citation",
+        "fingerprint": eval_ragas.legacy_record_fingerprint(rec1, cfg),
+        "scores": {"faithfulness": 0.9, "answer_relevancy": 0.8, "context_precision": 1.0, "context_recall": 0.7},
+        "error": None,
+    }
+    cache_before = json.dumps(legacy_entry, ensure_ascii=False) + "\n"
+    cache.write_text(cache_before, encoding="utf-8")
+
+    async def failing_scorer(rec, needed_metrics):
+        assert "answer_point_coverage" in needed_metrics
+        await eval_ragas.score_answer_point_coverage(
+            lambda _p: asyncio.sleep(0, result=SimpleNamespace(content='{"results": []}')),
+            rec["question"],
+            rec["answer_text"],
+            rec["expected_answer_points"],
+            retry_delay_s=0.0,
+        )
+        return {}
+
+    s = asyncio.run(eval_ragas.evaluate_file(inp, out, cache_path=cache, cfg=cfg, scorer=failing_scorer))
+    assert s["counts"]["failed"] == 1
+    assert s["items"][0]["error"] == "RuntimeError"
+    assert s["items"][0]["scores"]["answer_point_coverage"] is None  # 조용한 0.0 금지
+    assert s["items"][0]["scores"]["faithfulness"] == 0.9
+    # 실패 항목은 캐시에 추가되지 않아 기존 캐시 파일 불변
+    assert cache.read_text(encoding="utf-8") == cache_before
+
+
+class TestRealRagasFactualCorrectness(unittest.TestCase):
+    """tools/eval-venv(ragas 0.2.15 설치 환경)에서 실 FactualCorrectness 클래스와 mock BaseRagasLLM 연동 검증."""
+
+    def test_real_ragas_factual_correctness_single_pass_mock_llm(self):
+        try:
+            from langchain_core.outputs import Generation, LLMResult
+            from ragas.llms.base import BaseRagasLLM
+            from ragas.metrics import FactualCorrectness
+        except ImportError:
+            self.skipTest("ragas 미설치 환경(CI)")
+
+        calls: list[str] = []
+
+        class _FakeRagasLLM(BaseRagasLLM):
+            def generate_text(self, prompt, n=1, temperature=1e-8, stop=None, callbacks=None):
+                raise NotImplementedError
+
+            async def agenerate_text(self, prompt, n=1, temperature=1e-8, stop=None, callbacks=None):
+                idx = len(calls)
+                calls.append(prompt.to_string())
+                if idx == 0:
+                    # decompose_claims(response) -> 3 claims
+                    body = json.dumps({"claims": ["C1", "C2", "C3"]})
+                elif idx == 1:
+                    # verify_claims(premise=reference, hypothesis=response_claims) -> TP=2, FP=1
+                    body = json.dumps({"statements": [
+                        {"statement": "C1", "reason": "ok", "verdict": 1},
+                        {"statement": "C2", "reason": "ok", "verdict": 1},
+                        {"statement": "C3", "reason": "extra", "verdict": 0},
+                    ]})
+                elif idx == 2:
+                    # decompose_claims(reference) -> 2 claims
+                    body = json.dumps({"claims": ["R1", "R2"]})
+                else:
+                    # verify_claims(premise=response, hypothesis=reference_claims) -> FN=0
+                    body = json.dumps({"statements": [
+                        {"statement": "R1", "reason": "ok", "verdict": 1},
+                        {"statement": "R2", "reason": "ok", "verdict": 1},
+                    ]})
+                return LLMResult(generations=[[Generation(text=body)]])
+
+            def is_finished(self, response):
+                return True
+
+        fc = FactualCorrectness(llm=_FakeRagasLLM(), mode="f1", beta=1.0)
+        res = asyncio.run(eval_ragas.score_factual_correctness_pair(fc, "응답 문장", "기준 포인트"))
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(res["factual_correctness_recall"], 1.0)
+        self.assertAlmostEqual(res["factual_correctness_f1"], round(2 * (2 / 3) * 1.0 / ((2 / 3) + 1.0), 6), places=6)
