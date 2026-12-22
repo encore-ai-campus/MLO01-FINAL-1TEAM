@@ -537,7 +537,7 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                 pipe_app = pipe_main.create_app()
                 with (
                     patch.object(pipe_main.boto3, "client", return_value=object_store),
-                    patch.object(internal_sync, "load_pipe_snapshot", wraps=internal_sync.load_pipe_snapshot) as reload,
+                    patch.object(internal_sync, "reload_pipe_snapshot", wraps=internal_sync.reload_pipe_snapshot) as reload,
                 ):
                     async with pipe_app.router.lifespan_context(pipe_app), httpx.AsyncClient(
                         base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe_app),
