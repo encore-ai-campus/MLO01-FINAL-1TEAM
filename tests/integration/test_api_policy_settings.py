@@ -304,7 +304,9 @@ def test_review_scope_the_document_admin_cannot_apply_yet_is_refused_before_savi
                     assert r.status_code == 422, (field, r.status_code, r.json().get("version"))
                     error = r.json()["error"]
                     assert (error["code"], error["field"]) == ("VALIDATION_FAILED", f"value.review.roles.{field}"), r.text
-                    assert "검수 범위는 아직 바꿀 수 없습니다" in error["message"]
+                    assert error["message"] == (f"value.review.roles.{field}: 이 역할은 검수에서 빼거나 범위를 바꿀 수 없습니다"
+                                                "(문서 관리 화면에 아직 적용되지 않음). "
+                                                "문서 종류와 승인 · 반려 여부는 바꿀 수 있습니다."), r.text
                 assert await db.owner.fetchval(
                     "SELECT version FROM system_setting WHERE setting_key = 'document_workflow_policy'") == 1
                 assert len(await _policy_audits(db.owner)) == 1

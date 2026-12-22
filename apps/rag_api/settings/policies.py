@@ -72,8 +72,9 @@ def _refuse_unapplied_review_scope(policy, default) -> None:
         rule = policy.review.roles.get(role)
         if rule is None or rule.scope != base.scope:
             field = f"value.review.roles.{role}" + ("" if rule is None else ".scope")
-            raise ApiError(422, "VALIDATION_FAILED", f"{field}: 이 역할의 검수 범위는 아직 바꿀 수 없습니다. "
-                           "문서 관리 화면에 적용되지 않는 값이라 저장하지 않습니다.", {"field": field})
+            raise ApiError(422, "VALIDATION_FAILED", f"{field}: 이 역할은 검수에서 빼거나 범위를 바꿀 수 없습니다"
+                           "(문서 관리 화면에 아직 적용되지 않음). 문서 종류와 승인 · 반려 여부는 바꿀 수 있습니다.",
+                           {"field": field})
 
 
 async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: AuthContext) -> tuple[int, int, object]:
