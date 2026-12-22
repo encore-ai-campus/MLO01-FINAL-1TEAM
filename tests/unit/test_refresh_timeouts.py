@@ -88,35 +88,30 @@ def test_pipe_settings_refresh_retries_after_a_stuck_connection(monkeypatch, cap
     assert len(_timeouts(caplog, "settings.refresh_failed")) == 1
 
 
-def test_a_periodic_refresh_timing_out_or_cancelled_with_the_lock_frees_it_for_the_next_save(monkeypatch, caplog):
-    """주기 갱신이 갱신 잠금을 쥔 채 시간 초과되거나 취소돼도 잠금이 풀려 다음 저장 직후 갱신이 됨."""
+def test_a_stuck_read_does_not_hold_up_the_next_save_and_is_dropped_when_it_ends_late(monkeypatch):
+    """먼저 시작한 읽기가 멈춰 있어도 저장 직후 갱신은 기다리지 않고 적용되고, 늦게 끝난 그 읽기는 적용하지 않고 자기 결과만 돌려줌."""
+    gate = asyncio.Event()
+
     async def load(conn, *, current=None):
-        if conn != "saved":
-            await _forever()  # 주기 갱신 · 멈춘 읽기는 잠금을 쥔 채 멈춤
+        if conn == "stuck":
+            await gate.wait()
         return SimpleNamespace(active_pack="base", conn=conn)
     monkeypatch.setattr(snapshot, "load_app_snapshot", load)
     cfg = SimpleNamespace(settings_refresh_s=1, db_connect_timeout_s=0.01)
     app = SimpleNamespace(state=SimpleNamespace(cfg=cfg, settings_snapshot=None))
 
     async def go():
-        periodic = asyncio.create_task(api_main._refresh_settings(app, HangingPool(), 0.01, 0.05))
-        while len(_timeouts(caplog, "settings.refresh_failed")) < 2:  # 멈춘 연결 한 번 + 잠금을 쥔 읽기 한 번
-            await asyncio.sleep(0.005)
-        periodic.cancel()
-        await asyncio.gather(periodic, return_exceptions=True)
-        assert not app.state.settings_lock.locked()
-        assert await snapshot.refresh_app_snapshot(app, "saved") is True
-        assert app.state.settings_snapshot.conn == "saved"
         stuck = asyncio.create_task(snapshot.reload_app_snapshot(app, "stuck"))
         await asyncio.sleep(0.01)
-        assert app.state.settings_lock.locked()
-        stuck.cancel()
-        await asyncio.gather(stuck, return_exceptions=True)
-        assert not app.state.settings_lock.locked()
-        assert await snapshot.refresh_app_snapshot(app, "saved") is True
+        assert await asyncio.wait_for(snapshot.refresh_app_snapshot(app, "saved"), 0.5) is True  # 상한(1초)보다 먼저
+        assert app.state.settings_snapshot.conn == "saved"
+        gate.set()
+        assert (await stuck).conn == "stuck"  # 팩 조회 · 전환은 자기가 읽은 것으로 답함
+        assert app.state.settings_snapshot.conn == "saved"
+        assert await snapshot.refresh_app_snapshot(app, "next") is True
+        assert app.state.settings_snapshot.conn == "next"
 
-    with caplog.at_level(logging.WARNING):
-        asyncio.run(asyncio.wait_for(go(), WAIT_S))
+    asyncio.run(asyncio.wait_for(go(), WAIT_S))
 
 
 def test_refresh_after_a_save_gives_up_within_its_limit(monkeypatch, caplog):

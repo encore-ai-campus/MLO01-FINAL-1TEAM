@@ -94,7 +94,8 @@ async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
 
 async def _refresh_settings(app: FastAPI, pool, every_s: float, limit_s: float) -> None:
     """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다.
-    한 번의 시도(연결 얻기 + 갱신 잠금 기다림 + 읽기)는 limit_s 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시."""
+    한 번의 시도(연결 얻기 + 읽기)는 limit_s 안에. 읽기 트랜잭션 안에서 연결이 답을 멈추면 되돌리기를 기다리느라 이 작업은
+    멈추지만(다른 자리는 기다리지 않음), 연결 얻기에서 멈추면 다음 주기에 다시."""
     while True:
         await asyncio.sleep(every_s)
         try:

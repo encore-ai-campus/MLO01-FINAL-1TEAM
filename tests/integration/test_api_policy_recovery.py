@@ -173,7 +173,7 @@ def test_a_rewound_version_with_a_failed_refresh_is_stale(monkeypatch):
 
 
 def test_saves_beyond_the_pool_size_do_not_block_each_other(monkeypatch):
-    """풀(3)보다 많은 저장 · 팩 조회가 갱신 잠금을 쥔 주기 갱신과 겹쳐도 모두 끝남(연결을 먼저 얻고 잠금)."""
+    """풀(3)보다 많은 저장 · 팩 조회가 늦게 끝나는 주기 갱신과 겹쳐도 모두 끝나고, 마지막에 저장한 판이 남음."""
     monkeypatch.setenv("DB_POOL_SIZE", "3")
 
     async def run():
