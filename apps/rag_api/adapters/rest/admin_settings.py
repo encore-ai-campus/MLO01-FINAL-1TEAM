@@ -29,6 +29,11 @@ from rag_shared.errors import error_responses
 router = APIRouter()
 
 
+async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
+    """서버 재인증 연동 전에는 관리자 직접 호출도 업무 팩 전환을 막음(WEB 과 같은 403). 관리자 확인 뒤 · 본문 검증 전."""
+    raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+
+
 @router.get("/feedback", summary="신고 검수 목록",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
@@ -116,7 +121,7 @@ async def get_packs(request: Request, response: Response,
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403,
+                    403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -125,7 +130,7 @@ async def put_active_pack(
     request: Request,
     response: Response,
     body: PackSwitchRequest,
-    ctx: DocAdmin,
+    ctx: Annotated[AuthContext, Depends(require_pack_switch_reauth)],
 ) -> PackSwitchResponse:
     s = request.app.state
     result = await packs.switch_active_pack(

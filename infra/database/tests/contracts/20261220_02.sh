@@ -26,7 +26,7 @@ BEGIN;
 SET LOCAL ROLE rag_app;
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('policy_update', '{"key": "fixture"}');
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('ojt_update', '{"scope": "public"}');
-INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('golden_export', '{"format": "jsonl"}');
+INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('golden_export', '{"format": "json"}');
 INSERT INTO public.auth_audit_log (action, detail_json) VALUES ('pack_switch', '{}');
 DO $app_check$
 BEGIN
