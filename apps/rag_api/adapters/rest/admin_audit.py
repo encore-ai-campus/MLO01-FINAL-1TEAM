@@ -14,7 +14,7 @@ from rag_api.contracts.audit_logs import AUDIT_LIMIT_DEFAULT, AuditExportQuery, 
 from rag_api.contracts.common import ApiError, trace_id
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
-from rag_shared.errors import error_responses
+from rag_shared.errors import error_responses, validation_message
 
 
 class FieldErrorRoute(APIRoute):
@@ -27,9 +27,8 @@ class FieldErrorRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                errors = exc.errors()
-                message = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in errors)
-                raise ApiError(422, "VALIDATION_FAILED", message, {"field": str(errors[0]["loc"][-1])}) from None
+                field = str(exc.errors()[0]["loc"][-1])
+                raise ApiError(422, "VALIDATION_FAILED", validation_message(exc), {"field": field}) from None
         return route
 
 
