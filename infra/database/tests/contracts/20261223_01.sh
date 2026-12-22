@@ -5,9 +5,11 @@ psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U post
 
 functions="to_regprocedure('public.fn_get_retention_setting(text,integer,integer,integer)'), to_regprocedure('public.fn_purge_doc_chunks(varchar)'), to_regprocedure('public.fn_detach_archived_partition(text,text)'), to_regprocedure('public.fn_purge_pipeline_job_results()')"
 
-# 1. Four SECURITY DEFINER functions owned by the owner of the purge functions, restricted search_path, seeded defaults.
+# 1. Four SECURITY DEFINER functions owned by the owner of the purge functions, restricted search_path. No seed row
+#    (a missing row means the defaults; the release runner rejects new rows in an existing table).
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.oid IN ($functions) AND p.prosecdef AND p.proowner='rag_db_migrator'::regrole AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']")" = 4
-test "$(psql_fixture -c "SELECT setting_value = '{\"chunk_keep_versions\": 5, \"chunk_keep_years\": 3, \"audit_db_keep_quarters\": 4, \"job_result_keep_days\": 90}'::jsonb FROM public.system_setting WHERE setting_key='retention_policy'")" = t
+test "$(psql_fixture -c "SELECT count(*) FROM public.system_setting WHERE setting_key='retention_policy'")" = 0
+test "$(psql_fixture -c "SELECT public.fn_get_retention_setting('chunk_keep_versions', 5, 1, 50) || ',' || public.fn_get_retention_setting('job_result_keep_days', 90, 7, 365)")" = 5,90
 
 # 2. EXECUTE: nobody but the owner runs fn_get_retention_setting, rag_batch alone runs the three purge functions.
 test "$(psql_fixture -c "SELECT NOT EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl WHERE p.oid IN ($functions) AND (acl.grantee=0 OR (acl.is_grantable AND acl.grantee <> p.proowner)))")" = t
@@ -55,6 +57,10 @@ CREATE FUNCTION pg_temp.qlabel(p_back int) RETURNS text LANGUAGE sql AS $f$
     SELECT to_char(q AT TIME ZONE 'UTC', 'YYYY') || '_q' || to_char(q AT TIME ZONE 'UTC', 'Q')
     FROM (SELECT date_trunc('quarter', NOW(), 'UTC') - make_interval(months => p_back * 3) AS q) s
 $f$;
+
+-- The row a company saves through the policy API (the defaults here); 3-1 also deletes it to check the missing row.
+INSERT INTO public.system_setting (setting_key, setting_value)
+VALUES ('retention_policy', '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}');
 
 -- Fixture: current v9; pinned archived v1..v6 (4 years), v7..v8 (2 years); never purgeable v0.1 unpinned, v0.2 blank
 -- archive URI, v0.3 PII-purged (all 4 years); rejected v0.9 with a chunk_history and a chunk row.
@@ -113,8 +119,8 @@ DECLARE
     bad text;
     k record;
 BEGIN
-    -- 3-1. Helper return values: seeded row, missing row (p_default), malformed rows fail closed.
-    PERFORM pg_temp.expect(public.fn_get_retention_setting('chunk_keep_versions', 9, 1, 50)::text, '5', 'seeded value');
+    -- 3-1. Helper return values: saved row, missing row (p_default), malformed rows fail closed.
+    PERFORM pg_temp.expect(public.fn_get_retention_setting('chunk_keep_versions', 9, 1, 50)::text, '5', 'saved value');
     PERFORM pg_temp.expect(pg_temp.probe('DELETE FROM public.system_setting WHERE setting_key = ''retention_policy'' RETURNING 1',
         'SELECT public.fn_get_retention_setting(''chunk_keep_versions'', 9, 1, 50)'), '1|9', 'missing row returns p_default');
     FOREACH bad IN ARRAY ARRAY['{"chunk_keep_years": 3}', '[5, 3, 4, 90]', '"5"', 'null',
@@ -222,7 +228,7 @@ RESET ROLE;
 ROLLBACK;
 SQL
 
-# 4. Second execution as rag_db_migrator under restricted search_path: same functions, ACLs and seed; a changed value stays.
+# 4. Second execution as rag_db_migrator under restricted search_path: same functions and ACLs, still no row; a saved value stays.
 catalog() {
     psql_fixture -c "
         SELECT p.oid::regprocedure::text, p.prosrc, p.proowner::regrole::text, p.prosecdef, p.proconfig::text, p.proacl::text
@@ -239,7 +245,7 @@ before=$(catalog)
 test "$(catalog)" = "$before"
 test "$({
     printf 'BEGIN;\n'
-    printf '%s\n' "UPDATE public.system_setting SET setting_value = jsonb_set(setting_value, '{chunk_keep_versions}', '7') WHERE setting_key = 'retention_policy';"
+    printf '%s\n' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('retention_policy', '{\"chunk_keep_versions\": 7, \"chunk_keep_years\": 3, \"audit_db_keep_quarters\": 4, \"job_result_keep_days\": 90}');"
     reapply
     printf '%s\n' "SELECT setting_value->>'chunk_keep_versions' FROM public.system_setting WHERE setting_key = 'retention_policy';" 'ROLLBACK;'
 } | psql_fixture)" = 7

@@ -73,12 +73,13 @@ def test_default_retention_picks_the_same_rows_as_before_the_increment():
             await db.owner.execute(FIXTURE_SQL)
             before = await picks(db.owner)
             assert await apply_increment(db.owner, RETENTION)
-            assert await db.owner.fetchval("SELECT setting_value->>'chunk_keep_versions' FROM system_setting"
-                                           " WHERE setting_key = 'retention_policy'") == "5"
-            seeded = await picks(db.owner)
-            await db.owner.execute("DELETE FROM system_setting WHERE setting_key = 'retention_policy'")
-            missing = await picks(db.owner)
-        assert before == seeded == missing
+            assert not await db.owner.fetchval("SELECT count(*) FROM system_setting WHERE setting_key = 'retention_policy'")
+            missing = await picks(db.owner)  # 증분은 행을 넣지 않음: 행 없음 = 기본값
+            await db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('retention_policy',"
+                                   " '{\"chunk_keep_versions\": 5, \"chunk_keep_years\": 3, \"audit_db_keep_quarters\": 4,"
+                                   " \"job_result_keep_days\": 90}')")
+            saved = await picks(db.owner)  # 기본값을 저장한 행(정본 init_v2.5 로 새로 만든 DB 의 시드와 같음)
+        assert before == missing == saved
         deleted, left, detach = before
         # 헛돌지 않음: 5판 · 3년 밖 보관 고정 판만, 반려는 늘. ret-a 는 v1~v5(4~6년 전, 최근 5판 밖) 다섯 판
         assert deleted == {"ret-a": 5, "ret-b": 0, "ret-c": 1, "ret-d": 2}  # ret-c 는 반려 한 판뿐

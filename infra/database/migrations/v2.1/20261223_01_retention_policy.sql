@@ -1,6 +1,6 @@
 -- Read the chunk, audit-partition and job-result retention periods from system_setting('retention_policy')
--- instead of fixed numbers. Seed the defaults (5 versions, 3 years, 4 quarters, 90 days) once; a missing row
--- also means the defaults. A row that is not an object, lacks a key, holds a non-integer or leaves the allowed
+-- instead of fixed numbers. A missing row means the defaults (5 versions, 3 years, 4 quarters, 90 days); no seed
+-- row is inserted because the release runner rejects new rows in an existing table as a data change. A row that is not an object, lacks a key, holds a non-integer or leaves the allowed
 -- range makes the purge functions raise before deleting anything (fail closed for that day's run).
 -- fn_purge_doc_chunks(VARCHAR) and fn_detach_archived_partition(TEXT, TEXT) keep their signatures, owner,
 -- SECURITY DEFINER and ACLs. fn_purge_pipeline_job_results() is new and executable by rag_batch only.
@@ -17,17 +17,12 @@ BEGIN
     ) <> 2 THEN
         RAISE EXCEPTION 'Retention replacement requires both existing SECURITY DEFINER purge functions to be owned by the migration role';
     END IF;
-    IF NOT (pg_catalog.has_table_privilege(current_user, 'public.system_setting', 'SELECT, INSERT')
+    IF NOT (pg_catalog.has_table_privilege(current_user, 'public.system_setting', 'SELECT')
             AND pg_catalog.has_table_privilege(current_user, 'public.pipeline_job_result', 'DELETE')) THEN
-        RAISE EXCEPTION 'Migration role must read and seed public.system_setting and delete from public.pipeline_job_result';
+        RAISE EXCEPTION 'Migration role must read public.system_setting and delete from public.pipeline_job_result';
     END IF;
 END;
 $retention_contract$;
-
-INSERT INTO public.system_setting (setting_key, setting_value)
-VALUES ('retention_policy',
-        '{"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}'::jsonb)
-ON CONFLICT (setting_key) DO NOTHING;
 
 CREATE OR REPLACE FUNCTION public.fn_get_retention_setting(
     p_key TEXT,
