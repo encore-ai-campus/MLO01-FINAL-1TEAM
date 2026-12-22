@@ -232,7 +232,9 @@ MUST_ACCEPT["public_ojt_questions"] += [
     for raw in (["  첫 주 준비는?\u3000", "e\u0301 질문", "\t계정은?\n", "첫 주 준비는?"], [])]
 MUST_ACCEPT["pack_gate_mode"] += [{"enforce": True}, {"enforce": False}]
 for _key in KEYS:
-    MUST_ACCEPT[_key] = [DEFAULTS[_key].model_dump(mode="json")]
+    # 저장 API 는 모델 덤프를 넣으므로 바른 예마다의 덤프도 받아야 함(기본값에 안 나오는 중첩 모델의 새 항목을 잡음)
+    MUST_ACCEPT[_key] = [DEFAULTS[_key].model_dump(mode="json"),
+                         *(parse_setting(_key, b).model_dump(mode="json") for b in BASES[_key])]
 
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {
@@ -324,16 +326,15 @@ BEGIN
 END;
 $f$;
 """
-UNSTORABLE = {"22P05", "22P02"}  # JSONB 가 담지 못하는 글(NUL)
-
-
 def _judge(key: str, must: bool, row, check: Callable[[str], object]) -> tuple[str | None, bool]:
-    """예 하나의 (어긋나면 'wrong' · 따로 세는 예면 그 이름 · 같으면 None, 코드 판정). DB 거부는 CHECK 위반(23514)이어야 함."""
-    code_ok = row["state"] not in UNSTORABLE and _accepts(check, row["normalized"])
+    """예 하나의 (어긋나면 'wrong' · 따로 세는 예면 그 이름 · 같으면 None, 코드 판정). DB 거부는 CHECK 위반(23514)이어야 함.
+    넣을 수 없는 예는 SQLSTATE 가 아니라 JSONB 로 바꾸지 못했는지로 가름(CHECK 안의 형 변환도 22P02 를 냄)."""
+    unstorable = row["normalized"] is None
+    code_ok = not unstorable and _accepts(check, row["normalized"])
     db_ok = row["state"] == ""
     if must:
         return (None if code_ok and db_ok else "wrong"), code_ok
-    if row["state"] in UNSTORABLE:
+    if unstorable:
         return f"{key}:unstorable", code_ok
     if code_ok and row["state"] == "23514" and (name := _stricter(key, row["normalized"])):
         return f"{key}:stricter:{name}", code_ok
