@@ -1,18 +1,15 @@
 """정책 저장 · 조회의 오류 경로 실권한 통합 시험: 커밋된 저장은 APP 갱신이 실패해도 200(반영은 `sync_details.app`)."""
 import asyncio
 import json
-import logging
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
-from test_api_policy_settings import OBJECT_STORE, POLICIES_URL, _policy_audits, _put_setting, _resolver
+from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
-from test_api_settings import _base_app_env, _base_pipe_env, _seed_base
+from test_api_settings import _base_app_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
-from rag_pipeline import main as pipe_main
-from rag_shared.cleanse import LABELS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 ADMIN = {"x-actor": "admin"}
@@ -60,7 +57,7 @@ def _faults(owner):
         return await real_load(conn, current=current)
 
     return ([patch.object(departments, "load", _refresh_down)],
-            [patch.object(snapshot, "load_app_snapshot", cut), patch.object(api_main, "load_app_snapshot", _refresh_down)])
+            [patch.object(snapshot, "load_app_snapshot", cut)])
 
 
 def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monkeypatch):
@@ -118,6 +115,86 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
     asyncio.run(run())
 
 
+def _late_first_read():
+    """첫 스냅샷 읽기(주기 갱신)만 읽은 뒤 `gate` 까지 붙잡아 늦게 끝나게 함(느린 DB · 네트워크 흉내). (바꿀 함수, 읽음, gate)."""
+    real = snapshot.load_app_snapshot
+    loaded, gate, armed = asyncio.Event(), asyncio.Event(), [True]
+
+    async def late(conn, *, current=None):
+        snap = await real(conn, current=current)
+        if armed[0]:
+            armed[0] = False
+            loaded.set()
+            await gate.wait()
+        return snap
+    return late, loaded, gate
+
+
+def test_a_late_periodic_refresh_cannot_undo_a_save(monkeypatch):
+    """저장 전에 시작한 주기 갱신이 늦게 끝나도 저장한 판이 남고, 응답의 synced 가 맞음."""
+    async def run():
+        async with running_app(monkeypatch, RecordingPipe()) as (_owner, app, client):
+            late, loaded, gate = _late_first_read()
+            with patch.object(snapshot, "load_app_snapshot", late):
+                await asyncio.wait_for(loaded.wait(), 3)
+                put = asyncio.create_task(client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
+                    "version": 0, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "경합 확인"}))
+                await asyncio.sleep(0.2)
+                gate.set()
+                r = await put
+                assert r.status_code == 200, r.text
+                assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
+                await asyncio.sleep(0.03)  # 늦은 갱신이 끝날 틈(다음 주기 0.1초 전)
+                assert app.state.settings_snapshot.policy_versions[WF_KEY] == 1
+
+    asyncio.run(run())
+
+
+def test_a_rewound_version_with_a_failed_refresh_is_stale(monkeypatch):
+    """행을 지웠다 다시 만들어 판이 되감긴 뒤 이 APP 의 갱신이 실패하면, 옛 큰 판이 남아 있어도 stale."""
+    async def run():
+        async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
+            async def put(version: int):
+                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
+                    "version": version, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "판 되감기"})
+            for version in (0, 1):
+                assert (await put(version)).json()["sync_details"]["app"] == "synced"
+            assert app.state.settings_snapshot.policy_versions[WF_KEY] == 2
+            with patch.object(departments, "load", _refresh_down):  # 주기 갱신 포함 이 APP 의 갱신이 모두 실패
+                await owner.execute("DELETE FROM system_setting WHERE setting_key = $1", WF_KEY)
+                r = await put(0)
+                assert (r.status_code, r.json()["version"]) == (200, 1), r.text
+                assert r.json()["sync_details"]["app"] == "stale"
+                assert app.state.settings_snapshot.policy_versions[WF_KEY] == 2
+            await asyncio.sleep(0.35)
+            assert app.state.settings_snapshot.policy_versions[WF_KEY] == 1
+
+    asyncio.run(run())
+
+
+def test_saves_beyond_the_pool_size_do_not_block_each_other(monkeypatch):
+    """풀(3)보다 많은 저장 · 팩 조회가 늦게 끝나는 주기 갱신과 겹쳐도 모두 끝나고, 마지막에 저장한 판이 남음."""
+    monkeypatch.setenv("DB_POOL_SIZE", "3")
+
+    async def run():
+        async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
+            late, loaded, gate = _late_first_read()
+            with patch.object(snapshot, "load_app_snapshot", late):
+                await asyncio.wait_for(loaded.wait(), 3)
+                saves = [client.put("/admin/v1/ojt/public-questions", headers=ADMIN,
+                                    json={"questions": [f"질문 {n}-{i}" for i in range(3)]}) for n in range(9)]
+                reads = [client.get("/admin/v1/packs", headers=ADMIN) for _ in range(3)]
+                calls = asyncio.gather(*saves, *reads)
+                await asyncio.sleep(0.2)
+                gate.set()
+                done = await asyncio.wait_for(calls, 10)
+            assert [r.status_code for r in done] == [200] * 12, [r.text for r in done if r.status_code != 200]
+            db_version = await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'public_ojt_questions'")
+            assert app.state.settings_snapshot.public_ojt_version == db_version
+
+    asyncio.run(run())
+
+
 BAD_VALUES = ("[1, 2]", "null", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')  # 배열 · null · 검증에 떨어지는 객체
 
 
@@ -147,54 +224,3 @@ def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch)
                 assert (fixed["is_valid"], fixed["version"], fixed["applied_version"]) == (True, db_version + 1, db_version + 1)
 
     asyncio.run(run())
-
-
-PACKS_SQL = "UPDATE system_setting SET setting_value = $1::jsonb, version = version + 1 WHERE setting_key = 'active_packs'"
-
-
-def _pii(mask: tuple[str, ...]) -> str:
-    return json.dumps({"block_types": [k for k in LABELS if k not in mask], "mask_types": list(mask)})
-
-
-def test_a_wrong_or_missing_active_packs_row_still_lets_other_settings_through(monkeypatch, caplog):
-    """실행 중 active_packs 가 틀리거나 없으면 팩과 그 판만 이전 값, 나머지 정책은 APP · PIPE 에 새로 반영. 고치면 팩도 따라옴."""
-    async def run():
-        async with isolated_db() as db:
-            owner = db.owner
-            await _seed_base(owner)
-            for k, v in _base_app_env(db.dsn("rag_app")).items():
-                monkeypatch.setenv(k, v)
-            app = api_main.create_app(auth_resolver=_resolver())
-            async with app.router.lifespan_context(app):
-                for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
-                    monkeypatch.setenv(k, v)
-                pipe = pipe_main.create_app()
-                with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
-                    async with pipe.router.lifespan_context(pipe):
-                        await _check_packs_isolated(owner, app, pipe, caplog)
-
-    asyncio.run(run())
-
-
-async def _check_packs_isolated(owner, app, pipe, caplog):
-    pack, pack_version = app.state.settings_snapshot.active_pack, app.state.settings_snapshot.active_packs_version
-    breakages = (lambda: owner.execute(PACKS_SQL, '{"active_pack": "base"}'),
-                 lambda: owner.execute("DELETE FROM system_setting WHERE setting_key = 'active_packs'"))
-    for n, (term, breakage) in enumerate(zip(("form", "process"), breakages), start=1):
-        with caplog.at_level(logging.WARNING):
-            await breakage()
-            await _put_setting(owner, "ontology_policy", json.dumps({"create_defaults": {"term_type": term}}))
-            await _put_setting(owner, "input_pii_policy", _pii(() if n == 1 else ("phone_number",)))
-            await asyncio.sleep(0.35)
-        for snap in (app.state.settings_snapshot, pipe.state.settings_snapshot):
-            assert (snap.active_pack, snap.active_packs_version) == (pack, pack_version)  # 팩과 그 판만 이전 값
-            assert snap.input_pii_policy.mask_types == (() if n == 1 else ("phone_number",))  # 나머지는 새로 반영
-            assert snap.policy_versions["input_pii_policy"] == n
-        assert app.state.settings_snapshot.ontology_policy.create_defaults.term_type == term
-        failed = [r for r in caplog.records if getattr(r, "event", None) == "settings.refresh_failed"
-                  and getattr(r, "key", None) == "active_packs"]
-        assert failed and not any(hasattr(r, "user_id") for r in failed)
-    await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('active_packs',"
-                        " '{\"active_pack\": \"ecommerce\", \"active_packs\": [\"base\", \"ecommerce\"]}'::jsonb)")
-    await asyncio.sleep(0.35)
-    assert app.state.settings_snapshot.active_pack == pipe.state.settings_snapshot.active_pack == "ecommerce"

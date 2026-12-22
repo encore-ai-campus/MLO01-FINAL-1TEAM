@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
-from rag_pipeline.settings_snapshot import load_pipe_snapshot
+from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
@@ -38,8 +38,7 @@ async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
         await asyncio.sleep(every_s)
         try:
             async with asyncio.timeout(every_s), pool.acquire() as conn:
-                snap = await load_pipe_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-            app.state.settings_snapshot = snap
+                await reload_pipe_snapshot(app, conn)
         except Exception as e:
             log.warning("파이프라인 설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})

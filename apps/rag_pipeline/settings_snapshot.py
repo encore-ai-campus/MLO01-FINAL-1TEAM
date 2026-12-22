@@ -10,9 +10,10 @@ from types import MappingProxyType
 from fastapi import Request
 
 from rag_shared.auth_context import pin_settings_snapshot
-from rag_shared.packs import read_active_pack
+from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, used_versions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
+from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 PIPE_FINGERPRINT_SQL = """
@@ -56,7 +57,10 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
         fp = await conn.fetchval(PIPE_FINGERPRINT_SQL) or ""
         rows = await conn.fetch(PIPE_SETTINGS_SQL)
         by_key = {r["setting_key"]: (r["val"], int(r["version"])) for r in rows}
-        pack, version = read_active_pack(by_key, current)  # 실행 중 갱신에 틀리면 팩과 그 판만 이전 값
+        if "active_packs" not in by_key:
+            raise RuntimeError("system_setting('active_packs') 키가 없습니다")
+        pack = parse_active_packs_setting(by_key["active_packs"][0])
+        version = by_key["active_packs"][1]
         policies = read_policies(by_key, PIPE_KEYS, current)
         dept_rows = await conn.fetch(PIPE_DEPARTMENTS_SQL)
     return PipeSettingsSnapshot(
@@ -66,6 +70,16 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
         fingerprint=fp,
         policy_versions=MappingProxyType(used_versions(by_key, PIPE_KEYS, policies, current)),
         **policies,
+    )
+
+
+async def reload_pipe_snapshot(app, conn) -> PipeSettingsSnapshot:
+    """스냅샷 읽기 + 적용(주기 갱신 · 내부 reload 공용). 읽기 차례 번호로 늦게 끝난 옛 읽기는 적용하지 않음
+    (`reload_in_order`, APP 과 같은 규칙). 돌려주는 것은 이 읽기."""
+    return await reload_in_order(
+        app.state,
+        lambda current: load_pipe_snapshot(conn, current=current),
+        lambda snap: setattr(app.state, "settings_snapshot", snap),
     )
 
 

@@ -11,13 +11,14 @@ from fastapi import Request
 from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
-from rag_shared.packs import read_active_pack
+from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
+from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ def parse_gate_enforce(raw: object) -> bool:
 async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None) -> AppSettingsSnapshot:
     """DB `system_setting` · `department` 에서 APP 불변 스냅샷을 읽습니다. 변경이 없으면 `current` 를 돌려줍니다.
 
-    `system_setting('active_packs')` 키가 없거나 잘못됐으면 기동은 멈추고, 실행 중 갱신은 팩과 그 판만 이전 값(`read_active_pack`).
+    `system_setting('active_packs')` 키가 없거나 잘못됐으면 예외를 올려 기동·갱신을 실패시킵니다(조용한 폴백 금지).
     정책 키는 키마다 검증: 기동(`current` 없음) 때 틀리면 멈추고, 갱신 때 틀리면 그 키만 `current` 값 유지(`read_policies`).
     """
     if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL) == current.fingerprint:
@@ -90,7 +91,10 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         fp = await conn.fetchval(APP_FINGERPRINT_SQL) or ""
         rows = await conn.fetch(APP_SETTINGS_SQL)
         by_key = {r["setting_key"]: (r["val"], int(r["version"])) for r in rows}
-        pack, pack_ver = read_active_pack(by_key, current)
+        if "active_packs" not in by_key:
+            raise RuntimeError("system_setting('active_packs') 키가 없습니다")
+        pack = parse_active_packs_setting(by_key["active_packs"][0])
+        pack_ver = by_key["active_packs"][1]
         pub_raw, pub_ver = by_key.get("public_ojt_questions", ("[]", 0))
         gate_raw, gate_ver = by_key.get("pack_gate_mode", ('{"enforce": false}', 0))
         policies = read_policies(by_key, APP_POLICY_KEYS, current)
@@ -126,22 +130,35 @@ def apply_app_snapshot(
     return True
 
 
-async def refresh_app_snapshot(app, conn) -> None:
-    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 저장은 이미 커밋돼 실패해도 올리지 않음:
+async def reload_app_snapshot(app, conn) -> AppSettingsSnapshot:
+    """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 읽기 차례 번호로 늦게 끝난 옛 읽기는 적용하지 않음
+    (`reload_in_order`, PIPE 와 같은 규칙). 돌려주는 것은 이 읽기."""
+    state = app.state
+    return await reload_in_order(
+        state,
+        lambda current: load_app_snapshot(conn, current=current),
+        lambda snap: apply_app_snapshot(app, snap, on_pack_change=getattr(state, "on_pack_change", None)),
+    )
+
+
+async def refresh_app_snapshot(app, conn) -> bool:
+    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 읽고 적용까지 끝났으면 True(바뀐 것이 없어도,
+    더 나중에 시작한 읽기가 먼저 적용해 이 읽기를 버렸어도). 저장은 이미 커밋돼 실패해도 올리지 않음:
     이전 스냅샷을 두고 다음 주기 갱신(`SETTINGS_REFRESH_S`)에서 따라옴."""
     if app is None:
-        return
+        return False
     try:
-        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한)
+        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한). 이 읽기만 감쌈
         async with asyncio.timeout(max(cfg.settings_refresh_s, cfg.db_connect_timeout_s)):
-            snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+            await reload_app_snapshot(app, conn)
+        return True
     except Exception as e:
         log.warning(
             "설정 저장 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
             type(e).__name__,
             extra={"event": "settings.refresh_failed", "code": type(e).__name__},
         )
+        return False
 
 
 def request_departments(request: Request) -> Mapping[str, str] | None:

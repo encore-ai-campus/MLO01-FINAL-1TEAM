@@ -7,7 +7,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
 from rag_api.settings.pipe_sync import sync_pipe
-from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot, parse_gate_enforce
+from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
@@ -138,8 +138,7 @@ async def get_packs(app, pool, trace_id: str) -> PackListResponse:
     """DB `system_setting('active_packs')` 정본과 PIPE `probe` 결과로 업무 팩 · 동기 상태를 반환합니다."""
     async with pool.acquire() as conn:
         available = await list_available(conn)
-        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-    apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+        snap = await reload_app_snapshot(app, conn)
     pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "probe", snap.active_packs_version)
     return PackListResponse(
         active_pack=snap.active_pack,
@@ -241,8 +240,7 @@ async def switch_active_pack(
                 )
                 changed = True
 
-        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-    apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+        await reload_app_snapshot(app, conn)
     pipe_state = await sync_pipe(
         getattr(app.state, "pipe_sync_client", None),
         "reload" if changed else "probe",

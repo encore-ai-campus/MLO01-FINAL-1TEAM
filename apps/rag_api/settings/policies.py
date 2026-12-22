@@ -119,10 +119,11 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
                 "key": key, "before_version": before_version, "after_version": after_version,
                 "before": before, "after": after, "reason": masked_reason, "trace_id": trace_id,
             }, ip)
-        await refresh_app_snapshot(app, conn)  # 실패해도 커밋된 저장은 200, 반영은 app: stale
-    applied = app.state.settings_snapshot.policy_versions.get(key, 0)
+        refreshed = await refresh_app_snapshot(app, conn)  # 실패해도 커밋된 저장은 200, 반영은 app: stale
+    # 갱신이 실패하면 판이 되감긴 뒤의 옛 큰 판일 수 있어 판만 보지 않음
+    in_use = refreshed and app.state.settings_snapshot.policy_versions.get(key, 0) >= after_version
     pipe_state = None
     if key in PIPE_KEYS:  # 워커는 다음 작업부터 읽어 이 확인에 넣지 않음
         pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
-    details = PolicySyncDetails(app="synced" if applied >= after_version else "stale", pipe=pipe_state)
+    details = PolicySyncDetails(app="synced" if in_use else "stale", pipe=pipe_state)
     return PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
