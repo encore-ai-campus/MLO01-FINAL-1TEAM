@@ -1,7 +1,7 @@
 """용어 사전 관리 4경로 실제 `rag_app` 통합 시험(9경로 계획 C절 "시험", ontology_concepts.md 3 · 4절).
 
 v2.4 덤프의 `rag_app` 은 `ontology_concept` 에 SELECT · INSERT · UPDATE(status, allowed_depts) 만 있음. 내용 열 UPDATE 는
-요청한 증분의 흉내로 시험 DB 에만 줌(`CONTENT_GRANT`). 증분이 `infra/` 에 들어오면 `integration_common.INCREMENTS` 로 바꿈.
+증분 `20261221_01_rag_app_feedback_ontology_update` 를 시험 안에서 넣어 줌(`CONTENT_INCREMENT`, `integration_common.apply_increment`).
 """
 import asyncio
 import json
@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from fastapi import Request
+from integration_common import apply_increment
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_api import main as api_main
@@ -22,8 +23,7 @@ from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 ADMIN_UID = uuid.UUID(int=3099)
 CONCEPTS = "/admin/v1/ontology/concepts"
-CONTENT_GRANT = ("GRANT UPDATE (canonical_term, synonyms, description, term_type, dept_owner, related_doc_ids,"
-                 " knowledge_pack, security_level) ON ontology_concept TO rag_app")
+CONTENT_INCREMENT = "20261221_01_rag_app_feedback_ontology_update"
 AUDITS = "SELECT detail_json::text FROM auth_audit_log WHERE action = 'dict_update' AND detail_json->>'concept_id' = $1 ORDER BY created_at"
 WAITERS = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
@@ -227,7 +227,7 @@ def test_grade_a_source_is_hidden_and_hidden_related_ids_are_kept():
         async with isolated_db() as db:
             owner = db.owner
             await _seed(owner)
-            await owner.execute(CONTENT_GRANT)
+            await apply_increment(owner, CONTENT_INCREMENT)
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 ids = [x["concept_id"] for x in (await client.get(CONCEPTS)).json()["concepts"]]
                 assert "CON-T-SRCA" not in ids and "CON-T-GONE" in ids  # 출처 A급만 숨김, 현행 판 없어 꺼진 개념은 보임
@@ -286,8 +286,8 @@ def test_patch_content_without_privilege_is_503_and_rolls_back(caplog):
                 _err(await client.patch(url, json={"status": "revoked"}), 422, "VALIDATION_FAILED")
                 _err(await client.patch(url, json={"dept_owner": None}), 422, "VALIDATION_FAILED")
 
-                # 증분 흉내 권한을 주면 200, 바뀐 필드만 감사
-                await owner.execute(CONTENT_GRANT)
+                # 증분 권한을 주면 200, 바뀐 필드만 감사
+                await apply_increment(owner, CONTENT_INCREMENT)
                 r = await client.patch(url, json={"synonyms": ["새말"], "description": "새 설명"})
                 assert r.status_code == 200 and r.json()["synonyms"] == ["새말"]
                 last = (await _audits(owner, "CON-T-B"))[-1]

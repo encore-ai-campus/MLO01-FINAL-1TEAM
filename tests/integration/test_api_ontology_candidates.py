@@ -1,15 +1,15 @@
 """사전 후보 검수 4경로 실제 `rag_app` 통합 시험(정책 설정화 계획 2.1 "시험").
 
 후보는 야간 LLM 작업 · 부서 관리자 요청이 넣는 `review_task` 행이라 여기서는 소유자 연결로 직접 넣는다. `rag_app` 의
-`review_task` 결정 열 UPDATE 는 우리 증분 `20261209_01_review_task_update_grant`, 개념 내용 열 UPDATE 는 DBA 요청 전이라
-시험 DB 에만 흉내(`CONTENT_GRANT`).
+`review_task` 결정 열 UPDATE 는 우리 증분 `20261209_01_review_task_update_grant`, 개념 내용 열 UPDATE 는 증분
+`20261221_01_rag_app_feedback_ontology_update`(`CONTENT_INCREMENT`).
 """
 import asyncio
 import json
 from types import SimpleNamespace
 
 from integration_common import apply_increment
-from test_api_ontology_admin import ADMIN_UID, CONTENT_GRANT, WAITERS, _as, _audits, _err, _make_app, _seed
+from test_api_ontology_admin import ADMIN_UID, CONTENT_INCREMENT, WAITERS, _as, _audits, _err, _make_app, _seed
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_api.contracts.ontology_candidates import candidate_key
@@ -175,7 +175,7 @@ def test_update_approval_is_503_without_the_content_privilege_and_200_with_it():
                 assert await _status(owner, task) == "pending" and await _audits(owner, "CON-T-B") == []
                 assert await owner.fetchval("SELECT synonyms FROM ontology_concept WHERE concept_id = 'CON-T-B'") == []
 
-                await owner.execute(CONTENT_GRANT)
+                await apply_increment(owner, CONTENT_INCREMENT)
                 ok = await client.post(f"{TASKS}/{task}/approve")
                 assert ok.status_code == 200 and ok.json()["concept"]["synonyms"] == ["새말"], ok.text
                 [audit] = await _audits(owner, "CON-T-B")
@@ -192,7 +192,7 @@ def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
         async with isolated_db() as db:
             owner = db.owner
             await _setup(db)
-            await owner.execute(CONTENT_GRANT)
+            await apply_increment(owner, CONTENT_INCREMENT)
             new = _new("CON-CAND-REL", "관련후보")
             new["values"]["related_doc_ids"] = ["ONT-A-HR", "ONT-C-001"]
             t_new = await _task(owner, "ontology_candidate", candidate_key("관련후보"), new)
