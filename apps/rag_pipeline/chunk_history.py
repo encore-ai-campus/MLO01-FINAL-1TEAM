@@ -15,39 +15,61 @@ from collections.abc import Mapping
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.tokenize import tsv_source
 
 log = logging.getLogger(__name__)
 DEMOTE_RECONCILE_KEY = "chunk-history-demote"
 
-# fn_purge_doc_chunks(init_v2.4.sql:761-788) 와 동일한 최근 5판 보존 집합.
-TOP5_ARCHIVED_SQL = """
+RETENTION_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'retention_policy'"
+
+
+async def read_retention(conn) -> RetentionPolicy:
+    """보존 판 수 · 연수(`system_setting('retention_policy')`, DB 정리 함수와 같은 값). 한 바퀴 · 작업마다 불러 재시작 없이 반영.
+    행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic) — DB 정리 함수도 그날 멈추는 값이라 부르는 쪽이 그 바퀴를 건너뜀."""
+    raw = await conn.fetchval(RETENTION_SQL)
+    return DEFAULTS["retention_policy"] if raw is None else parse_setting("retention_policy", raw)
+
+
+def retention_args(policy: RetentionPolicy) -> tuple[int, int]:
+    """아래 두 조건의 SQL 인자 (판 수, 연수) — `$n`, `$n+1` 자리에 이 순서로."""
+    return policy.chunk_keep_versions, policy.chunk_keep_years
+
+
+def _kept_archived_sql(n: int) -> str:
+    """fn_purge_doc_chunks(증분 20261223_01) 와 같은 최근 N판 보존 집합. N = `$n`."""
+    return f"""
     SELECT prior.version_id
     FROM document_version prior
     WHERE prior.doc_id = d.doc_id
       AND prior.version_status = 'archived'
       AND prior.version_id IS DISTINCT FROM d.current_version_id
     ORDER BY fn_parse_doc_version_key(prior.doc_version) DESC, prior.created_at DESC
-    LIMIT 5
+    LIMIT ${n}
 """
 
-# 보존 범위(F 소급 대상): 현행을 뺀 최근 5판 또는 3년 이내 archived 판.
-RETAINED_ARCHIVED_PREDICATE = f"""
+
+def retained_archived_predicate(n: int) -> str:
+    """보존 범위(F 소급 대상): 현행을 뺀 최근 N판 또는 M년 이내 archived 판. N = `$n`, M = `$n+1`(retention_args)."""
+    return f"""
     v.version_status = 'archived'
     AND v.version_id IS DISTINCT FROM d.current_version_id
     AND (
-        v.created_at >= NOW() - INTERVAL '3 years'
-        OR v.version_id IN ({TOP5_ARCHIVED_SQL})
+        v.created_at >= NOW() - make_interval(years => ${n + 1})
+        OR v.version_id IN ({_kept_archived_sql(n)})
     )
 """
 
-# 정리 범위(D 보관 고정 대상, fn_purge_doc_chunks 삭제 조건의 보관 고정 셋 제외 부분):
-# 현행을 뺀 최근 5판 밖이면서 3년을 넘긴 archived 판.
-PURGEABLE_ARCHIVED_PREDICATE = f"""
+
+def purgeable_archived_predicate(n: int) -> str:
+    """정리 범위(D 보관 고정 대상, fn_purge_doc_chunks 삭제 조건의 보관 고정 셋 제외 부분):
+    현행을 뺀 최근 N판 밖이면서 M년을 넘긴 archived 판. N = `$n`, M = `$n+1`(retention_args)."""
+    return f"""
     v.version_status = 'archived'
     AND v.version_id IS DISTINCT FROM d.current_version_id
-    AND v.created_at < NOW() - INTERVAL '3 years'
-    AND v.version_id NOT IN ({TOP5_ARCHIVED_SQL})
+    AND v.created_at < NOW() - make_interval(years => ${n + 1})
+    AND v.version_id NOT IN ({_kept_archived_sql(n)})
 """
 
 DEMOTE_INSERT_SQL = """

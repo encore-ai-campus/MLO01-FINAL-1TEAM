@@ -1,4 +1,4 @@
-"""APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 5키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+"""APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 6키 + `department` 4열) 및 요청 고정(settings.md §1)."""
 import asyncio
 import json
 import logging
@@ -17,18 +17,20 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
-APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 다섯 키 모두
+APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 키 모두
 
 APP_FINGERPRINT_SQL = """
 SELECT md5(
     coalesce((SELECT string_agg(jsonb_build_array(setting_key, version, setting_value)::text, ';' ORDER BY setting_key)
               FROM system_setting
               WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                                    'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy')), '')
+                                    'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy',
+                                    'retention_policy')), '')
     || '|' ||
     coalesce((SELECT string_agg(jsonb_build_array(dept_code, default_name, pack_labels_json, ojt_questions_json, is_active)::text,
                                 ';' ORDER BY dept_code)
@@ -40,7 +42,7 @@ APP_SETTINGS_SQL = """
 SELECT setting_key, setting_value::text AS val, version
 FROM system_setting
 WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                      'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy')
+                      'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy', 'retention_policy')
 """
 
 
@@ -61,6 +63,7 @@ class AppSettingsSnapshot:
     feedback_policy: FeedbackPolicy = DEFAULTS["feedback_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     ontology_policy: OntologyPolicy = DEFAULTS["ontology_policy"]
+    retention_policy: RetentionPolicy = DEFAULTS["retention_policy"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수 · PIPE
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

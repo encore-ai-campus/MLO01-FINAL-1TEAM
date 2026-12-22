@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from integration_common import INCREMENTS, MIGRATIONS, apply_increment
+from integration_common import INCREMENTS, MIGRATIONS, apply_increment, drop_setting_checks
 from test_api_rate_limits import http, isolated_db, role_pool
 from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
 
@@ -51,6 +51,8 @@ def test_wrong_value_put_in_db_stops_app_and_pipe_startup_by_key(monkeypatch):
     async def run():
         async with isolated_db() as db:
             await _seed_base(db.owner)
+            # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(db.owner, "admin_features", "input_pii_policy")
             await _put_setting(db.owner, "admin_features", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
@@ -75,6 +77,8 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
         async with isolated_db() as db:
             owner = db.owner
             await _seed_base(owner)
+            # 실행 중 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(owner, "admin_features", "input_pii_policy")
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())
@@ -182,7 +186,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
 
 async def _check_policy_api(owner, app, pipe, client, caplog):
     admin = {"x-actor": "admin"}
-    # 조회: ADMIN 만, 등록부 다섯 키 순서, 행 없으면 판 0 · 기본값
+    # 조회: ADMIN 만, 등록부 키 순서, 행 없으면 판 0 · 기본값
     for actor in ("dept_manager_fin", "employee_fin"):
         for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
                   await client.put(f"{POLICIES_URL}/ontology_policy", headers={"x-actor": actor},
