@@ -21,13 +21,15 @@ from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.age_backend import verify_age_ready
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
 from rag_api.shared.config import Config
+from rag_api.shared.embed_egress import PolicyCheckedEmbedder
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
@@ -119,6 +121,22 @@ def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTra
                     *destination, cfg.llm_provider, policy.status, extra={"event": "startup.llm_egress", "code": policy.status})
 
 
+def _warn_embed_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTransfer | None, pack: str) -> None:
+    """비-루프백 원격 임베딩인데 전송 허용이 기동·팩 전환 시 이미 없으면 경고 1줄(계획 2.4절 계약 6)."""
+    if not cfg.vector_channel_enabled or cfg.embed_is_local:
+        return
+    destination = origin(cfg.embed_base_url, env_name="EMBED_BASE_URL")
+    if policy.status == "loaded":
+        blocked = not any(rule.provider == "compatible" and rule.origin == destination and "embedding" in rule.purposes
+                          and pack in rule.packs and "D" in rule.grades and "question" in rule.fields
+                          for rule in policy.rules)
+    else:
+        blocked = policy.status == "unconfigured" and additional is None
+    if blocked:
+        log.warning("원격 임베딩 전송 허용이 없어 검색은 키워드 대체 동작이 됨: %s://%s:%s policy=%s",
+                    *destination, policy.status, extra={"event": "startup.embed_egress", "code": policy.status})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
@@ -144,14 +162,21 @@ async def lifespan(app: FastAPI):
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
+            if cfg.graph_backend == "age":
+                await verify_age_ready(conn, cfg.age_graph_name)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
-        if cfg.vector_channel_enabled:
+        if cfg.vector_channel_enabled and cfg.embed_is_local:
             await asyncio.to_thread(_warm_up, cfg)
-        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-        search = build_pg_search(pool, embedder, cfg)
+        embed_approval = policy.approval(app.state.llm_approval)
+        raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+        search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
-        on_pack_change = lambda new_pack: _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)  # noqa: E731
+
+        def on_pack_change(new_pack: str) -> None:
+            _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
+            _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change

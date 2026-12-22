@@ -29,6 +29,7 @@ import openai
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from rag_pipeline.age_sync import AgeGraphSync
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import (
     Config,
@@ -44,6 +45,7 @@ from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
+from rag_shared.age import verify_age_ready
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
@@ -641,6 +643,11 @@ async def main() -> None:
     )
     try:
         await verify_pipeline_release(pool)
+        graph_sync: GraphSync = PgGraphSync()
+        if cfg.graph_backend == "age":
+            async with pool.acquire() as conn:
+                await verify_age_ready(conn, cfg.age_graph_name)
+            graph_sync = AgeGraphSync(PgGraphSync(), cfg.age_graph_name)
         s3 = boto3.client(
             "s3",
             endpoint_url=cfg.s3_endpoint_url,
@@ -683,7 +690,7 @@ async def main() -> None:
             await asyncio.gather(*(Worker(pool, s3, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens, archive_bucket=cfg.chunk_archive_bucket,
-                                          archive_s3=recovery_s3,
+                                          archive_s3=recovery_s3, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
