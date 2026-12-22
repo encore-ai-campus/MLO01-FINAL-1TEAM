@@ -878,11 +878,11 @@ def test_only_one_archive_cycle_can_scan_the_same_database(tokenizer, monkeypatc
             scans, puts = [], []
             original_archive, original_put = archives.archive_document, s3.put_object
 
-            async def paused(conn, client, archive, document):
+            async def paused(conn, client, archive, document, **kwargs):
                 scans.append(document)
                 entered.set()
                 await release.wait()
-                return await original_archive(conn, client, archive, document)
+                return await original_archive(conn, client, archive, document, **kwargs)
 
             def tracked_put(**params):
                 puts.append(params["Key"])

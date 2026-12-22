@@ -15,9 +15,13 @@ import asyncpg
 import boto3
 from botocore.config import Config as S3Config
 
+from pydantic import ValidationError
+
 from rag_pipeline.chunk_history import (
-    RETAINED_ARCHIVED_PREDICATE,
     demote_noncurrent_document_chunks,
+    read_retention,
+    retained_archived_predicate,
+    retention_args,
 )
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
@@ -34,25 +38,27 @@ from rag_shared.version_header import split_header
 
 log = logging.getLogger(__name__)
 
+# $1 문서, $2 · $3 보존 판 수 · 연수(retention_args)
 BACKFILL_CANDIDATES_SQL = f"""
 SELECT v.version_id, v.doc_version, v.raw_markdown, v.pii_purged_at,
        v.chunk_archive_uri, v.chunk_archive_version_id, v.chunk_archive_sha256
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE v.doc_id = $1
-  AND ({RETAINED_ARCHIVED_PREDICATE})
+  AND ({retained_archived_predicate(2)})
   AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
   AND NOT EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = v.doc_id)
 ORDER BY fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
+# $1 문서, $2 판, $3 원문, $4 원문 소급 여부, $5 · $6 보존 판 수 · 연수
 STILL_BACKFILL_CANDIDATE_SQL = f"""
 SELECT EXISTS (
     SELECT 1
     FROM document_version v
     JOIN document d ON d.doc_id = v.doc_id
     WHERE v.doc_id = $1 AND v.version_id = $2
-      AND ({RETAINED_ARCHIVED_PREDICATE})
+      AND ({retained_archived_predicate(5)})
       AND v.raw_markdown IS NOT DISTINCT FROM $3
       AND ($4::boolean OR v.pii_purged_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
@@ -202,6 +208,8 @@ async def migrate_chunk_history(
     archive_io_timeout_s: float | None = None,
     dry_run: bool = False,
 ) -> MigrationReport:
+    """보존 범위는 시작 때 한 번 읽음. 틀린 값이면 아무것도 하지 않고 `ValidationError`(run_cli 가 알리고 끝냄)."""
+    keep = retention_args(await read_retention(conn))
     report = MigrationReport(dry_run=dry_run)
     docs = await conn.fetch("SELECT doc_id FROM document ORDER BY doc_id")
     for doc_row in docs:
@@ -217,7 +225,7 @@ async def migrate_chunk_history(
                 return report
             continue
 
-        candidates = await conn.fetch(BACKFILL_CANDIDATES_SQL, doc_id)
+        candidates = await conn.fetch(BACKFILL_CANDIDATES_SQL, doc_id, *keep)
         for row in candidates:
             vid = row["version_id"]
             doc_version = row["doc_version"]
@@ -257,7 +265,7 @@ async def migrate_chunk_history(
                         continue
                     still_candidate = await conn.fetchval(
                         STILL_BACKFILL_CANDIDATE_SQL,
-                        doc_id, vid, row["raw_markdown"], source_kind == "raw",
+                        doc_id, vid, row["raw_markdown"], source_kind == "raw", *keep,
                     )
                     if not still_candidate:
                         report.add_skip(doc_id, vid, doc_version, "state_changed")
@@ -328,6 +336,9 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
             archive_io_timeout_s=cfg.archive_io_timeout_s,
             dry_run=args.dry_run,
         )
+    except ValidationError:
+        raise SystemExit("system_setting('retention_policy') 값이 검증을 통과하지 못해 이관을 시작하지 않았습니다"
+                         "(바뀐 것 없음). 정책 설정 화면에서 고친 뒤 다시 실행해 주세요.") from None
     finally:
         await conn.close()
         if s3 is not None:
