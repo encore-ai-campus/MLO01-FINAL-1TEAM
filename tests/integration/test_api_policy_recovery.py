@@ -5,6 +5,7 @@ import logging
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
+from integration_common import drop_setting_checks
 from test_api_policy_settings import OBJECT_STORE, POLICIES_URL, _policy_audits, _put_setting, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import _base_app_env, _base_pipe_env, _seed_base
@@ -124,6 +125,7 @@ BAD_VALUES = ("[1, 2]", "null", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')  
 def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch):
     async def run():
         async with running_app(monkeypatch) as (owner, app, client):
+            await drop_setting_checks(owner, "admin_features")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             in_use = app.state.settings_snapshot.admin_features.model_dump(mode="json")
             for n, raw in enumerate(BAD_VALUES, start=1):
                 await owner.execute(  # 실행 중 DB 를 직접 고친 흉내(검증 없이)
@@ -162,6 +164,7 @@ def test_a_wrong_or_missing_active_packs_row_still_lets_other_settings_through(m
         async with isolated_db() as db:
             owner = db.owner
             await _seed_base(owner)
+            await drop_setting_checks(owner, "active_packs")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())

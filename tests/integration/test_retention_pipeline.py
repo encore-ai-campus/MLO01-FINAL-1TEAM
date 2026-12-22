@@ -6,6 +6,7 @@ import logging
 from uuid import UUID
 
 import pytest
+from integration_common import drop_setting_checks
 from pydantic import ValidationError
 from test_api_rate_limits import isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
@@ -85,6 +86,7 @@ def test_wrong_value_skips_archive_rounds_but_not_publishing_and_a_fixed_value_a
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
+            await drop_setting_checks(owner, "retention_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             await owner.execute(SET_SQL, retention(777))
             task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
             with caplog.at_level(logging.WARNING):
@@ -127,6 +129,7 @@ def test_migration_tool_refuses_a_wrong_value_and_refills_purged_versions_after_
                    role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
+            await drop_setting_checks(owner, "retention_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             _, rows, originals = await archived_fixture(owner, pool, s3, raw, bucket, tokenizer)
             low = rows["v1.0"]["version_id"]
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])  # 기본값(5판 · 3년)으로 정리된 판

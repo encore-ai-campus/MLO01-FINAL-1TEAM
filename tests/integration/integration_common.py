@@ -114,9 +114,15 @@ INCREMENTS = {
         " AND has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE')"
     ),
     "20261223_01_retention_policy": "SELECT to_regprocedure('public.fn_purge_pipeline_job_results()') IS NOT NULL",
+    "20261223_02_system_setting_checks": (
+        "SELECT count(*) = 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
+        " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
+    ),
 }
-# 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수의 소유자 = 실행 역할을 봄)
-OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy")
+# 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
+OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
+                    "20261223_02_system_setting_checks")
+SETTING_CHECKS = "20261223_02_system_setting_checks"
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -130,12 +136,15 @@ async def apply_increment(conn, name: str) -> bool:
             " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
-    if name in OWNER_INCREMENTS:  # 바꾸는 함수의 소유자로 넣음
-        owner_role = await conn.fetchval(
-            "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure",
-            "public.fn_purge_doc_chunks(varchar)" if name == "20261223_01_retention_policy"
-            else "public.fn_guard_pipeline_intake_link()",
-        )
+    if name in OWNER_INCREMENTS:  # 바꾸는 함수 · 제약을 더하는 표의 소유자로 넣음
+        if name == SETTING_CHECKS:
+            owner_role = await conn.fetchval("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.system_setting'::regclass")
+        else:
+            owner_role = await conn.fetchval(
+                "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure",
+                "public.fn_purge_doc_chunks(varchar)" if name == "20261223_01_retention_policy"
+                else "public.fn_guard_pipeline_intake_link()",
+            )
         sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
         async with conn.transaction():
             if owner_role:
@@ -148,3 +157,9 @@ async def apply_increment(conn, name: str) -> bool:
         return True
     await conn.execute((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
     return True
+
+
+async def drop_setting_checks(conn, *keys: str) -> None:
+    """증분 20261223_02 전 DB 흉내: 이 격리 DB 에서만 키의 CHECK 를 뺌. DB 에 직접 넣은 틀린 값을 앱이 어떻게 읽는지 보는 시험용."""
+    for key in keys:
+        await conn.execute(f'ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS "chk_system_setting_{key}"')

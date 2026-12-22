@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fakes import real_tokenizer_path
+from integration_common import drop_setting_checks
 from test_api_rate_limits import FIN, isolated_db, role_pool
 from test_document_workflow_e2e import _md, _prepare_both
 from test_ingest_reservation_recovery import rustfs
@@ -56,6 +57,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner = db.owner
             await _prepare_both(owner)
+            await drop_setting_checks(owner, "document_workflow_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             w = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, retry_delays_s=(7, 11))
             await _run_due(owner, w, pool, await _review_upload(pool, s3, raw, 1))  # 검수 대기 판 하나(정책은 아직 안 읽음)
             await owner.execute(SET_POLICY, "[1, 2]")
