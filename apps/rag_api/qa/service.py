@@ -14,7 +14,7 @@ from typing import Literal
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
-from rag_api.contracts.qa import (Answered, ConflictClause, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
+from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
@@ -228,9 +228,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         )
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
-        if lacking and not clean_history and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
+        # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
+        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], cfg,
+                                 pii_block=pii_block, trace_id=trace_id)
+                if lacking and not clean_history and req.previous_query else ())
+        if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res = await engine.retrieve(
-                RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
+                RetrievalQuery(f"{prev[0].content} {req.question}", strategy, doc_ids=doc_ids,
                                exclude_grade_a=req.from_ojt, question_text=req.question),
                 ctx, today=today,
             )

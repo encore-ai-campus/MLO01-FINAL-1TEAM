@@ -50,13 +50,13 @@ def _stats(monkeypatch):
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, **req):
+def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, **req):
     async def go():
         try:
             return await service.answer(
                 engine, llm, RULES, DEPTS, QA_DEPTS,
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=PII_BLOCK,
+                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block,
             )
         finally:
             from rag_api.documents.service import drain
@@ -728,3 +728,43 @@ def test_25_local_llm_local_embed_keeps_ai_answer_in_rewrite(monkeypatch):
     _ask(_real_engine(checked, cfg, monkeypatch), llm, question="그럼 예외는?", history=MT_HIST)
     assert AI_MARK in llm.rewrite_calls[0][1]["content"]
     assert embedded == [f"{PREV_MARK} 예외 {AI_MARK}"]
+
+
+# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy.block_types) -------------------------
+
+RRN = "900101-1234567"
+PHONE = "010-1234-5678"
+
+
+def _prev_query_sent(tmp_path, monkeypatch, previous_query, *, pii_block=PII_BLOCK, history=()):
+    """이력까지 승인된 원격 임베딩에서 previous_query 완화 재검색 길로 닿은 글."""
+    spy, _ = embed_policy_spy(tmp_path, HISTORY_RULE)
+    checked, embedded = remote_embedder(spy)
+    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(), pii_block=pii_block,
+         question="예외 기준은?", previous_query=previous_query, history=list(history))
+    return embedded
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+def test_26_previous_query_with_blocked_pii_skips_relaxed_search(with_history, tmp_path, monkeypatch, caplog):
+    """막을 종류가 든 previous_query 는 이력 턴처럼 빠짐: 완화 재검색 없이 이번 질문만. 이력 턴도 막혀 previous_query 길로 떨어져도 같음."""
+    prev = f"{PREV_MARK} 주민 {RRN} 기한"
+    history = [_turn("user", prev)] if with_history else ()
+    with caplog.at_level(logging.WARNING):
+        embedded = _prev_query_sent(tmp_path, monkeypatch, prev, history=history)
+    assert embedded == ["예외 기준은?"]
+    assert [r for r in caplog.records if getattr(r, "event", None) == "qa.history_pii_dropped"]
+    assert RRN not in caplog.text
+
+
+def test_27_previous_query_masks_maskable_pii(tmp_path, monkeypatch):
+    """가릴 종류(연락처)는 가린 글로 완화 재검색."""
+    embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한")
+    assert embedded == ["예외 기준은?", f"{PREV_MARK} 문의 [연락처] 기한 예외 기준은?"]
+
+
+def test_28_previous_query_follows_configured_block_types(tmp_path, monkeypatch):
+    """설정으로 막을 종류에 연락처를 더하면 이 길에서도 빠짐."""
+    embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한",
+                                pii_block=PII_BLOCK | {"phone_number"})
+    assert embedded == ["예외 기준은?"]
