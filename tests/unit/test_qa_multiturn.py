@@ -18,10 +18,14 @@ from rag_api.knowledge_engine.types import DiscoverHint
 from rag_api.qa import prompt, rewrite, service
 from rag_api.qa.prompt import LLMAnswer, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
 from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, sanitize_history, should_rewrite
+from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
 from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings
 from rag_shared.tokenize import load_dictionary, tokenize_ko
+from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
+                               remote_embedder)
+from test_engine import FakePorts, row
 from test_external_llm import config as ext_config, response as ext_response, with_transport
 from test_qa import (
     DEPTS, FIN, QA_DEPTS, REAL_TAGS, RULES, TODAY, AuditPool, FakeEngine, assert_inert, chunk, conflict, result, user,
@@ -621,3 +625,105 @@ def test_20_contract_validation_and_api_limits_v1_v4_digest():
     d_with = hashlib.sha256(json.dumps(pub_with, sort_keys=True).encode()).hexdigest()
     d_without = hashlib.sha256(json.dumps(pub_without, sort_keys=True).encode()).hexdigest()
     assert d_with == d_without and not (QA_HISTORY_REQUEST_FIELDS & set(pub_with["request"]))
+
+
+# --- 원격 임베딩에 앞 대화가 섞인 글을 보내는 범위(서비스 → 실제 엔진 → PolicyCheckedEmbedder) ------------------
+
+AI_MARK = "SECRET_AI_ANSWER_MARK"
+MT_HIST = [_turn("user", f"{PREV_MARK} 기한 알려줘"), _turn("assistant", f"{AI_MARK} 이사회 메모")]
+HISTORY_RULE = embed_rule(grades=("B", "D"), fields=("question", "history"))
+
+
+def _real_engine(embedder, cfg, monkeypatch):
+    """근거가 약한 실제 엔진(코사인 0.1): previous_query 완화 재검색까지 타게."""
+    monkeypatch.setattr(ontology, "_current", ontology.OntologyDictionary("fp", ()))
+    ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.9)])
+    return ports.engine(embedder=embedder, config=cfg)
+
+
+def _three_paths():
+    """앞 대화가 검색 글에 섞이는 세 길: 규칙 폴백 · LLM 재작성 · previous_query 재검색."""
+    return {
+        "rule": (FakeLLM(rewrite_error="LLM_TIMEOUT"), {"question": "그럼 예외는?", "history": MT_HIST}),
+        "llm": (FakeLLM(rewrite_reply={"standalone_query": f"{PREV_MARK} 예외 기준은?", "is_followup": True}),
+                {"question": "그럼 예외는?", "history": MT_HIST}),
+        "previous_query": (FakeLLM(), {"question": "예외 기준은?", "previous_query": f"{PREV_MARK} 기한"}),
+    }
+
+
+@pytest.mark.parametrize("path", ["rule", "llm", "previous_query"])
+def test_21_remote_embed_question_only_policy_never_gets_previous_turns(path, tmp_path, monkeypatch):
+    """계획 시험 7: 질문만 승인된 원격 임베딩에는 세 길 모두 과거 발화가 닿지 않음."""
+    spy, checks = embed_policy_spy(tmp_path, embed_rule())
+    checked, embedded = remote_embedder(spy)
+    llm, req = _three_paths()[path]
+    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, **req)
+    assert req["question"] in embedded
+    assert not [t for t in embedded if PREV_MARK in t]
+    mixed_checks = [c[:2] for c in checks if PREV_MARK in c[2]]
+    assert mixed_checks and all(s == HISTORY_SCOPE for s in mixed_checks)  # 섞인 글은 이력 범위로만 확인됨
+
+
+@pytest.mark.parametrize("path", ["rule", "llm", "previous_query"])
+def test_22_remote_embed_history_policy_sends_mixed_text(path, tmp_path, monkeypatch):
+    """계획 시험 8: 이력까지 승인되면 섞인 글이 닿고 확인 범위에 history 가 들어감."""
+    spy, checks = embed_policy_spy(tmp_path, HISTORY_RULE)
+    checked, embedded = remote_embedder(spy)
+    llm, req = _three_paths()[path]
+    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, **req)
+    mixed = [t for t in embedded if PREV_MARK in t]
+    assert len(mixed) == 1
+    assert (*HISTORY_SCOPE, mixed[0]) in checks
+
+
+def test_23_local_llm_remote_embed_keeps_ai_answer_out_of_rewrite():
+    """계획 시험 9: 로컬 LLM + 원격 임베딩이면 재작성 프롬프트에 이전 AI 답변 없음. 답변 프롬프트에는 그대로."""
+    c = chunk("FIN-TRIP", lexemes=tokenize_ko("출장비 정산 예외 기준"))
+    reply = {"standalone_query": "출장비 정산 예외 기준은?", "is_followup": True}
+    cfg = _local_cfg(embed_base_url=EMBED_URL)
+    engine = FakeEngine(result([c]))
+    engine.cfg = cfg
+    llm = FakeLLM(cfg=cfg, rewrite_reply=reply)
+    assert _ask(engine, llm, question="그럼 예외 기준은?", history=MT_HIST).result == "answered"
+    assert AI_MARK not in llm.rewrite_calls[0][1]["content"]
+    assert PREV_MARK in llm.rewrite_calls[0][1]["content"]
+    assert AI_MARK in llm.calls[0][1]["content"]
+
+    # 벡터 채널이 꺼지면 EMBED_BASE_URL 을 보지 않음: 비었거나 틀린 값이어도 후속 질문이 예외 없이 답함
+    for url in ("", "embed-host:8080"):
+        off = _local_cfg(vector_channel_enabled=False, embed_base_url=url)
+        engine = FakeEngine(result([c]))
+        engine.cfg = off
+        llm = FakeLLM(cfg=off, rewrite_reply=reply)
+        assert _ask(engine, llm, question="그럼 예외 기준은?", history=MT_HIST).result == "answered"
+        assert AI_MARK in llm.rewrite_calls[0][1]["content"]
+
+
+def test_24_single_question_and_rule_law_embedding_unchanged(tmp_path, monkeypatch):
+    """계획 시험 10: 단발 질문은 지금처럼 (D, 질문) 한 번. 규칙 폴백의 법령 임베딩은 이번 질문."""
+    spy, checks = embed_policy_spy(tmp_path, embed_rule())
+    checked, embedded = remote_embedder(spy)
+    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(), question="예외 기준은?")
+    assert embedded == ["예외 기준은?"]
+    assert checks == [(*QUESTION_SCOPE, "예외 기준은?")]
+
+    spy, checks = embed_policy_spy(tmp_path, HISTORY_RULE)
+    checked, embedded = remote_embedder(spy)
+    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(rewrite_error="LLM_TIMEOUT"),
+         question="그럼 예외는?", history=MT_HIST)
+    assert sorted(embedded) == sorted([f"{PREV_MARK} 기한 알려줘 그럼 예외는?", "그럼 예외는?"])
+    assert (*QUESTION_SCOPE, "그럼 예외는?") in checks
+
+
+def test_25_local_llm_local_embed_keeps_ai_answer_in_rewrite(monkeypatch):
+    """계획 시험 11: 로컬 LLM + 로컬 임베딩은 지금처럼 재작성에 이전 AI 답변을 쓰고 섞인 글로 임베딩."""
+    cfg = _local_cfg()
+    checked, embedded = remote_embedder(None, cfg)
+
+    def rewrite(messages):
+        body = messages[1]["content"]
+        return {"standalone_query": f"{PREV_MARK} 예외 " + (AI_MARK if AI_MARK in body else ""), "is_followup": True}
+    llm = FakeLLM(cfg=cfg, rewrite_reply=rewrite)
+    _ask(_real_engine(checked, cfg, monkeypatch), llm, question="그럼 예외는?", history=MT_HIST)
+    assert AI_MARK in llm.rewrite_calls[0][1]["content"]
+    assert embedded == [f"{PREV_MARK} 예외 {AI_MARK}"]
