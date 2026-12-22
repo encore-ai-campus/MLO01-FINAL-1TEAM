@@ -162,9 +162,12 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     clean_history = sanitize_history(req.history, cfg, pii_block=pii_block, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
+    # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
+    # 순서 지킴: 벡터 채널이 꺼지면 EMBED_BASE_URL 을 검사하지 않아(config.py) embed_is_local 이 예외를 낼 수 있음
+    embed_is_remote = cfg.vector_channel_enabled and not cfg.embed_is_local
     rewrite_history = (
         tuple(t for t in clean_history if t.role == "user")
-        if (clean_history and not llm_is_local) else clean_history
+        if (not llm_is_local or embed_is_remote) else clean_history
     )
     if rewrite_history:
         max_q_chars = request_limit("qa_question_max_chars") or 500
@@ -194,9 +197,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
     orig_tokens = tokenize_ko(req.question)
     is_multi_hop = strategy == "graph_hybrid"
+    question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt,
+                           question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
@@ -209,10 +214,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
                 if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
                     lacking = True
     elif rewrite_res.source == "rule":
-        law_text = req.question if search_query != req.question else None
         res = await engine.retrieve(
             RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
-                           exclude_grade_a=req.from_ojt, law_text=law_text),
+                           exclude_grade_a=req.from_ojt, law_text=question_text, question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
@@ -227,7 +231,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         if lacking and not clean_history and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res = await engine.retrieve(
                 RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
-                               exclude_grade_a=req.from_ojt),
+                               exclude_grade_a=req.from_ojt, question_text=req.question),
                 ctx, today=today,
             )
             lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
