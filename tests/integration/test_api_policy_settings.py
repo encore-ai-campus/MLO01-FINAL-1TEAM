@@ -214,13 +214,13 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
                                 ["active_packs", "pack_gate_mode", "public_ojt_questions"]) == 0
     assert await _policy_audits(owner) == []
 
-    # 새 행(판 0 → 1), 감사 한 줄(전 = 기본값), APP 스냅샷은 바로, APP 만 읽는 키라 sync_details 없음
+    # 새 행(판 0 → 1), 감사 한 줄(전 = 기본값), APP 스냅샷은 바로, APP 만 읽는 키라 sync_details.pipe 는 null
     onto = {"create_defaults": {"term_type": "form", "security_level": "D"}}
     r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin,
                          json={"version": 0, "value": onto, "reason": "용어 기본값 변경 010-1234-5678"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["version"] == 1 and "sync_details" not in body
+    assert body["version"] == 1 and body["sync_details"] == {"app": "synced", "pipe": None}
     assert body["value"]["create_defaults"] == onto["create_defaults"]
     assert app.state.settings_snapshot.ontology_policy.create_defaults.term_type == "form"
     [first] = await _policy_audits(owner)

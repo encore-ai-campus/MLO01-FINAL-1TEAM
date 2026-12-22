@@ -1,7 +1,8 @@
 """APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 5키 + `department` 4열) 및 요청 고정(settings.md §1)."""
 import json
+import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from fastapi import Request
@@ -10,13 +11,14 @@ from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies
+from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
+log = logging.getLogger(__name__)
 APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 다섯 키 모두
 
 APP_FINGERPRINT_SQL = """
@@ -57,6 +59,8 @@ class AppSettingsSnapshot:
     feedback_policy: FeedbackPolicy = DEFAULTS["feedback_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     ontology_policy: OntologyPolicy = DEFAULTS["ontology_policy"]
+    # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
+    policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
 
 def parse_gate_enforce(raw: object) -> bool:
@@ -100,6 +104,7 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         departments=MappingProxyType(dept_names),
         qa_departments=qa_depts,
         fingerprint=fp,
+        policy_versions=MappingProxyType(used_versions(by_key, APP_POLICY_KEYS, policies, current)),
         **policies,
     )
 
@@ -118,6 +123,22 @@ def apply_app_snapshot(
     if prev is not None and prev.active_pack != snapshot.active_pack and on_pack_change is not None:
         on_pack_change(snapshot.active_pack)
     return True
+
+
+async def refresh_app_snapshot(app, conn) -> None:
+    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 저장은 이미 커밋돼 실패해도 올리지 않음:
+    이전 스냅샷을 두고 다음 주기 갱신(`SETTINGS_REFRESH_S`)에서 따라옴."""
+    if app is None:
+        return
+    try:
+        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
+        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+    except Exception as e:
+        log.warning(
+            "설정 저장 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
+            type(e).__name__,
+            extra={"event": "settings.refresh_failed", "code": type(e).__name__},
+        )
 
 
 def request_departments(request: Request) -> Mapping[str, str] | None:

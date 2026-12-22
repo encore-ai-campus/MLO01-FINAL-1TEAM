@@ -69,6 +69,21 @@ def _read_one(key: str, row: tuple[str, int], current) -> BaseModel:
     return getattr(current, key)
 
 
+def used_versions(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], policies: Mapping[str, BaseModel],
+                  current=None) -> dict[str, int]:
+    """키마다 지금 쓰는 판(APP · PIPE 공용). 행이 없으면 0, 실행 중 검증 실패로 이전 값을 두면(`read_policies`) 이전 판.
+    저장 응답 · PIPE 동기화가 이 판으로 반영 여부를 견줌."""
+    return {key: _used_version(key, rows, policies, current) for key in keys}
+
+
+def _used_version(key: str, rows, policies, current) -> int:
+    if key not in rows:
+        return 0
+    if current is not None and policies[key] is getattr(current, key):  # 검증 실패 → read_policies 가 이전 값을 둠
+        return current.policy_versions[key]
+    return rows[key][1]
+
+
 def reject_retired_env() -> None:
     """옛 환경 변수가 있으면 옮겨 간 자리를 알리고 기동을 멈춤(APP · PIPE 앱 · 워커 공용)."""
     for name, moved_to in RETIRED_ENV.items():

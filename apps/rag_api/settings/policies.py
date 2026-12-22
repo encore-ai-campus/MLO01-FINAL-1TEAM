@@ -1,7 +1,8 @@
 """정책 설정 조회 · 고치기(정책 설정화 계획 0.3). 받는 키는 등록부(`rag_shared.policy_settings.KEYS`)뿐.
 
 판 맞추기는 팩 전환 꼴(행 `FOR UPDATE` 뒤 비교, 행이 없으면 판 0 → INSERT … ON CONFLICT DO NOTHING). 같은 트랜잭션에
-`policy_update` 한 줄(이벤트 로그 하나). 커밋 뒤 APP 스냅샷을 바꾸고, PIPE 가 읽는 키는 팩 전환과 같은 `sync_pipe(reload)`.
+`policy_update` 한 줄(이벤트 로그 하나). 커밋 뒤 APP 스냅샷을 바꾸고(실패해도 200, `sync_details.app`), PIPE 가 읽는 키는
+팩 전환과 같은 `sync_pipe(reload)`.
 """
 import json
 from collections.abc import Collection
@@ -10,11 +11,11 @@ from pydantic import ValidationError
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.packs import SyncDetails
-from rag_api.contracts.policies import PolicyItem, PolicyListResponse, PolicyUpdateRequest, PolicyUpdateResponse
+from rag_api.contracts.policies import (PolicyItem, PolicyListResponse, PolicySyncDetails, PolicyUpdateRequest,
+                                        PolicyUpdateResponse)
 from rag_api.documents.admin.common import _conflict
 from rag_api.settings.pipe_sync import sync_pipe
-from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
+from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.errors import CheckFailed
@@ -108,10 +109,10 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
                 "key": key, "before_version": before_version, "after_version": after_version,
                 "before": before, "after": after, "reason": masked_reason, "trace_id": trace_id,
             }, ip)
-        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-    apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
-    sync = {}
+        await refresh_app_snapshot(app, conn)  # 실패해도 커밋된 저장은 200, 반영은 app: stale
+    applied = app.state.settings_snapshot.policy_versions.get(key, 0)
+    pipe_state = None
     if key in PIPE_KEYS:  # 워커는 다음 작업부터 읽어 이 확인에 넣지 않음
         pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
-        sync["sync_details"] = SyncDetails(app="synced", pipe=pipe_state)
-    return PolicyUpdateResponse(key=key, value=after, version=after_version, **sync)
+    details = PolicySyncDetails(app="synced" if applied >= after_version else "stale", pipe=pipe_state)
+    return PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)

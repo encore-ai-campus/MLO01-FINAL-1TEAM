@@ -11,7 +11,7 @@ from fastapi import Request
 
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies
+from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, used_versions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
@@ -67,17 +67,9 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
         active_packs_version=version,
         departments=MappingProxyType({r["dept_code"]: bool(r["is_active"]) for r in dept_rows}),
         fingerprint=fp,
-        policy_versions=MappingProxyType({key: _used_version(key, by_key, policies, current) for key in PIPE_KEYS}),
+        policy_versions=MappingProxyType(used_versions(by_key, PIPE_KEYS, policies, current)),
         **policies,
     )
-
-
-def _used_version(key: str, by_key, policies, current: PipeSettingsSnapshot | None) -> int:
-    if key not in by_key:
-        return 0
-    if current is not None and policies[key] is getattr(current, key):  # 검증 실패 → read_policies 가 이전 값을 둠
-        return current.policy_versions[key]
-    return by_key[key][1]
 
 
 def request_pipe_departments(request: Request) -> Mapping[str, bool] | None:
