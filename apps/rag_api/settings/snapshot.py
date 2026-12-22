@@ -17,6 +17,7 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -127,16 +128,14 @@ def apply_app_snapshot(
 
 
 async def reload_app_snapshot(app, conn) -> AppSettingsSnapshot:
-    """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 읽기 전에 앱마다 하나씩 늘어나는 차례 번호를 받고, 읽은 뒤
-    마지막으로 적용한 번호보다 클 때만 적용해 늦게 끝난 옛 읽기가 새 스냅샷을 덮지 못함(버려도 더 나중에 시작한 읽기가 이미 적용함).
-    잠그지 않아 연결 하나가 멈춰도 다른 자리는 기다리지 않음. 번호 받기 · 판정 · 적용은 await 없이(이벤트 루프 하나). 돌려주는 것은 이 읽기."""
+    """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 읽기 차례 번호로 늦게 끝난 옛 읽기는 적용하지 않음
+    (`reload_in_order`, PIPE 와 같은 규칙). 돌려주는 것은 이 읽기."""
     state = app.state
-    seq = state.settings_read_seq = getattr(state, "settings_read_seq", 0) + 1
-    snap = await load_app_snapshot(conn, current=getattr(state, "settings_snapshot", None))
-    if seq > getattr(state, "settings_applied_seq", 0):
-        state.settings_applied_seq = seq
-        apply_app_snapshot(app, snap, on_pack_change=getattr(state, "on_pack_change", None))
-    return snap
+    return await reload_in_order(
+        state,
+        lambda current: load_app_snapshot(conn, current=current),
+        lambda snap: apply_app_snapshot(app, snap, on_pack_change=getattr(state, "on_pack_change", None)),
+    )
 
 
 async def refresh_app_snapshot(app, conn) -> bool:

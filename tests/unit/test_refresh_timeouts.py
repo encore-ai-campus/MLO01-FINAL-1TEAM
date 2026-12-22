@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from rag_api import main as api_main
 from rag_api.settings import snapshot
-from rag_pipeline import main as pipe_main
+from rag_pipeline import main as pipe_main, settings_snapshot as pipe_snapshot
 
 WAIT_S = 5  # 끊기는 변형이 무한 대기가 아니라 TimeoutError 로 실패하게
 
@@ -81,7 +81,7 @@ def test_app_term_stats_refresh_retries_after_a_stuck_read(monkeypatch, caplog):
 def test_pipe_settings_refresh_retries_after_a_stuck_connection(monkeypatch, caplog):
     async def load(conn, *, current=None):
         return SimpleNamespace(conn=conn)
-    monkeypatch.setattr(pipe_main, "load_pipe_snapshot", load)
+    monkeypatch.setattr(pipe_snapshot, "load_pipe_snapshot", load)
     app = SimpleNamespace(state=SimpleNamespace(settings_snapshot=None))
     with caplog.at_level(logging.WARNING):
         _run_until(pipe_main._refresh_settings(app, HangingPool(), 0.05), lambda: app.state.settings_snapshot is not None)
