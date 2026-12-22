@@ -569,9 +569,13 @@ class Worker:
             rows)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
-        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
+        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판.
+        결과 행은 보관 일수(retention_policy.job_result_keep_days)가 지나면 지워지므로, 지워지지 않는 판 기록(source_intake_id)도 봄."""
+        # shortcut: 건너뛴(skipped) 업로드는 판 기록이 없어 결과 행이 지워지면 여기서 못 봄, 접수 기록에 결과를 남기게 되면 그걸로 바꿈
         done = await conn.fetch("SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
-                                " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')", job.lineage)
+                                " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')"
+                                " UNION SELECT i.object_version_id FROM document_version v"
+                                " JOIN document_intake i ON i.intake_id = v.source_intake_id WHERE v.doc_id = $1", job.lineage)
         mine = order.index(job.object_version) if job.object_version in order else len(order)
         return any(r["object_version_id"] not in order or order.index(r["object_version_id"]) < mine for r in done)
 
