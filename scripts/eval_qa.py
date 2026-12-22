@@ -163,8 +163,8 @@ def provider_observations(rows):
     return validation, main_latency, blocked
 
 
-def _safe_rate(num: int, den: int) -> float | None:
-    return round(num / den, 6) if den > 0 else None
+def _safe_rate(num: int | None, den: int) -> float | None:
+    return round(num / den, 6) if num is not None and den > 0 else None
 
 
 def _f1_score(precision: float | None, recall: float | None) -> float | None:
@@ -215,7 +215,8 @@ def _fp_reason(row: dict) -> str:
     return "other"
 
 
-def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict | None = None) -> dict:
+def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict | None = None,
+                                  follow_up_leaked_pairs: int | None = None) -> dict:
     """QA 종단 평가 rows 로 결정론 3지표(ACL·Temporal·Abstention)를 산출(라이브·오프라인 공용)."""
     main = [r for r in rows if r.get("kind", "main") == "main"]
     retry = [r for r in rows if r.get("kind") == "retry"]
@@ -230,7 +231,9 @@ def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict |
     else:
         follow_up_pairs = int(follow_up_summary.get("pairs", 0))
         follow_up_leaks = int(follow_up_summary.get("leaks", 0))
-        follow_up_leaked_pairs = 0 if follow_up_leaks == 0 else min(follow_up_leaks, follow_up_pairs)
+        # 구형 JSON(저장된 쌍 수 없음): 문서 0 · 1건이면 쌍 수가 확정, 2건 이상은 미확정(None)
+        if follow_up_leaked_pairs is None and follow_up_leaks <= 1:
+            follow_up_leaked_pairs = follow_up_leaks
 
     acl_violation = {
         "main_leaks": main_leaks,
@@ -349,8 +352,10 @@ def recompute_file(path: Path) -> dict:
         return compute_deterministic_metrics(rows)
     payload = json.loads(text)
     rows = payload.get("questions") or []
-    follow_up_summary = (payload.get("summary") or {}).get("follow_up")
-    return compute_deterministic_metrics(rows, follow_up_summary=follow_up_summary)
+    summary = payload.get("summary") or {}
+    return compute_deterministic_metrics(
+        rows, follow_up_summary=summary.get("follow_up"),
+        follow_up_leaked_pairs=(summary.get("acl_violation") or {}).get("follow_up_leaked_pairs"))
 
 
 def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool] | None = None) -> dict:
