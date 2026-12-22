@@ -56,11 +56,24 @@ def _validated(key: str, value: dict) -> dict:
     if key not in KEYS:
         raise ApiError(404, "NOT_FOUND", "고칠 수 있는 정책 설정 키가 아닙니다.")
     try:
-        return parse_setting(key, value).model_dump(mode="json")
+        parsed = parse_setting(key, value)
     except ValidationError as e:
         first = e.errors()[0]
         field = ".".join(["value", *map(str, first["loc"])])
         raise ApiError(422, "VALIDATION_FAILED", f"{field}: {first['msg']}", {"field": field}) from None
+    if key == "document_workflow_policy":
+        _refuse_unapplied_review_scope(parsed, DEFAULTS[key])
+    return parsed.model_dump(mode="json")
+
+
+# shortcut: 문서 관리 범위 SQL(documents/admin/common.py) · 의존성(deps.py)이 기본 검수 역할을 이름으로 갈라 그 범위 변경 · 빼기가 안 먹어 거부함, 회사별 규칙 조립 2단계에서 없앰
+def _refuse_unapplied_review_scope(policy, default) -> None:
+    for role, base in default.review.roles.items():
+        rule = policy.review.roles.get(role)
+        if rule is None or rule.scope != base.scope:
+            field = f"value.review.roles.{role}" + ("" if rule is None else ".scope")
+            raise ApiError(422, "VALIDATION_FAILED", f"{field}: 이 역할의 검수 범위는 아직 바꿀 수 없습니다. "
+                           "문서 관리 화면에 적용되지 않는 값이라 저장하지 않습니다.", {"field": field})
 
 
 async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: AuthContext) -> tuple[int, int, object]:
