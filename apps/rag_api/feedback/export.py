@@ -4,7 +4,7 @@ PG 에 보관된 분기(`review_scope`)의 후보 표시 신고 중 인용이 �
 (설정 `feedback_policy.golden_export_levels`, 기본 C · D, A 는 규칙 ① 로 늘 뺌)인 것만,
 표시한 순서로 낸다. 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음).
 결과를 읽기 전에 같은 트랜잭션에서 이벤트 로그 `golden_export` 한 줄(내보내기 조건만, 결과 행 · 질문 · 답변 없음, 경계 계약 1.3)을 먼저 쓰고
-커밋된 뒤에만 낸다(감사 조회 `audit_log_view` 꼴). 가드가 아직 모르면(증분 20261220_02 전) 503 이라 감사 없이 내보내지 않음.
+커밋된 뒤에만 낸다(감사 조회 `audit_log_view` 꼴). DB 가 받지 않으면(증분 20261220_02 전이거나 감사 쓰기 권한 없음) 503 이라 감사 없이 내보내지 않음.
 """
 from collections.abc import AsyncIterator, Collection
 from datetime import date
