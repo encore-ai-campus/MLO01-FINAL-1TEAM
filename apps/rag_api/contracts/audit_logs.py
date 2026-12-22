@@ -1,11 +1,11 @@
 """관리자 감사 로그 조회 · CSV 내려받기의 쿼리, 커서와 응답(audit_logs.md 2 · 3절, 감사 조회 계획 v0.3 2 · 3절)."""
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import BaseModel, Field
 
-from rag_api.contracts.common import ApiError, PgText
+from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
 from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range
@@ -22,30 +22,20 @@ EXPORT_COLUMNS = ("created_at", "action", "actor_user_id", "actor_name", "actor_
                   "detail")
 
 
-def _choices(allowed: tuple[str, ...]) -> AfterValidator:
-    def check(value: str) -> str:
-        parts = [part.strip() for part in value.split(",")]
-        if any(part not in allowed for part in parts):
-            raise ValueError("허용된 값을 쉼표로 구분해 입력하세요.")
-        return ",".join(dict.fromkeys(parts))
-    return AfterValidator(check)
-
-
 def _invalid(field: str, message: str) -> ApiError:
     return ApiError(422, "VALIDATION_FAILED", f"{field}: {message}", {"field": field})
 
 
 def audit_cursor(created_at: datetime, log_id: UUID) -> str:
-    stamp = created_at.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
-    return f"{stamp}|{log_id}"
+    return f"{cursor_stamp(created_at)}|{log_id}"
 
 
 class AuditExportQuery(BaseModel):
     from_: StrictDate = Field(alias="from", description="한국 날짜 YYYY-MM-DD, 그날 포함")
     to: StrictDate = Field(description="한국 날짜 YYYY-MM-DD, 그날 포함. 기간은 설정한 일수(기본 366일)까지")
-    action: Annotated[PgText, _choices(AUDIT_ACTIONS)] | None = Field(
+    action: Annotated[PgText, csv_choices(AUDIT_ACTIONS)] | None = Field(
         default=None, description=f"감사 액션 {len(AUDIT_ACTIONS)}종 중 쉼표로 구분한 목록: " + ", ".join(AUDIT_ACTIONS))
-    reason: Annotated[PgText, _choices(DENIAL_REASONS)] | None = Field(
+    reason: Annotated[PgText, csv_choices(DENIAL_REASONS)] | None = Field(
         default=None, description="acl_denied 중 detail.reason 이 이 값인 기록(사유 5종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
                                   + ", ".join(DENIAL_REASONS))
     actor_user_id: UUID | None = None

@@ -329,6 +329,7 @@ def test_review_utc_period_compound_keyset_and_filters():
                 assert (await get(golden="true"))[0] == [like, c, b]
                 assert (await get(golden="false"))[0] == expected
                 assert (await get(golden="true", status="resolved, in_review", type="revision_request"))[0] == [b]
+                assert (await get(golden="true", status="resolved,in_review,resolved", type="revision_request,revision_request"))[0] == [b]
                 assert (await get(golden="true", status="resolved"))[0] == [resolved]
                 assert (await get(type="like"))[0] == [like]
                 assert (await get(status="dismissed"))[0] == [dismissed]

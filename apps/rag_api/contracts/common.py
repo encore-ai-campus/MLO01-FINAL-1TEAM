@@ -1,11 +1,11 @@
 """공통 응답·오류 모양(약속서 00 3·4절)과 검색·답변이 같이 쓰는 카드·배지."""
 import calendar
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
 from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
@@ -38,6 +38,21 @@ def trace_id(request: Request) -> str:
         prefix = next((p for path, p in _PREFIXES if request.url.path.startswith(path)), "req")
         request.state.trace_id = f"{prefix}-{uuid.uuid4().hex}"
     return request.state.trace_id
+
+
+def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
+    """쉼표로 구분한 쿼리 목록. 모두 `allowed` 안이어야 하고, 앞뒤 공백을 떼고 중복은 접음."""
+    def check(value: str) -> str:
+        parts = [part.strip() for part in value.split(",")]
+        if any(part not in allowed for part in parts):
+            raise ValueError("허용된 값을 쉼표로 구분해 입력하세요.")
+        return ",".join(dict.fromkeys(parts))
+    return AfterValidator(check)
+
+
+def cursor_stamp(at: datetime) -> str:
+    """커서에 넣는 시각 글. UTC 마이크로초까지, 끝은 `Z`(되읽은 커서를 다시 만들어 같은지 비교)."""
+    return at.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def add_months(d: date, months: int) -> date:
