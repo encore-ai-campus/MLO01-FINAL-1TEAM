@@ -11,7 +11,7 @@ from fastapi import Request
 from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
-from rag_shared.packs import read_active_pack
+from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
@@ -78,7 +78,7 @@ def parse_gate_enforce(raw: object) -> bool:
 async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None) -> AppSettingsSnapshot:
     """DB `system_setting` · `department` 에서 APP 불변 스냅샷을 읽습니다. 변경이 없으면 `current` 를 돌려줍니다.
 
-    `system_setting('active_packs')` 키가 없거나 잘못됐으면 기동은 멈추고, 실행 중 갱신은 팩과 그 판만 이전 값(`read_active_pack`).
+    `system_setting('active_packs')` 키가 없거나 잘못됐으면 예외를 올려 기동·갱신을 실패시킵니다(조용한 폴백 금지).
     정책 키는 키마다 검증: 기동(`current` 없음) 때 틀리면 멈추고, 갱신 때 틀리면 그 키만 `current` 값 유지(`read_policies`).
     """
     if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL) == current.fingerprint:
@@ -87,7 +87,10 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         fp = await conn.fetchval(APP_FINGERPRINT_SQL) or ""
         rows = await conn.fetch(APP_SETTINGS_SQL)
         by_key = {r["setting_key"]: (r["val"], int(r["version"])) for r in rows}
-        pack, pack_ver = read_active_pack(by_key, current)
+        if "active_packs" not in by_key:
+            raise RuntimeError("system_setting('active_packs') 키가 없습니다")
+        pack = parse_active_packs_setting(by_key["active_packs"][0])
+        pack_ver = by_key["active_packs"][1]
         pub_raw, pub_ver = by_key.get("public_ojt_questions", ("[]", 0))
         gate_raw, gate_ver = by_key.get("pack_gate_mode", ('{"enforce": false}', 0))
         policies = read_policies(by_key, APP_POLICY_KEYS, current)
