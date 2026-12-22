@@ -381,6 +381,9 @@ def test_every_setting_key_has_its_own_check_and_the_db_judges_like_the_code(cap
         print(f"\n[setting checks] {sum(v for k, v in counts.items() if ':' not in k)} examples in {seconds:.1f}s: {counts}")
     assert not wrong, "\n".join(f"{key}: code={'accept' if ok else 'reject'} db={state or 'accept'} {text}"
                                 for key, text, ok, state in wrong[:40])
+    # DB 가 더 좁은 경우마다 실제로 막은 예가 있어야 함(DB 가 다시 느슨해지면 실패)
+    assert not [f"{key}:stricter:{name}" for key, reasons in DB_STRICTER.items() for name in reasons
+                if not counts.get(f"{key}:stricter:{name}")]
     assert seconds < 60
 
 
