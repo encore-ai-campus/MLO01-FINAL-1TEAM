@@ -1,0 +1,404 @@
+"""system_setting 키마다 CHECK(증분 20261223_02)가 코드 검증과 같은 판정인지.
+
+키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
+비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
+DB 는 한 연결 · 한 트랜잭션에서 PL/pgSQL 예외 블록(savepoint)으로 예마다 되돌림. 모델에 항목 · 허용 값을 더하고 CHECK 를
+빠뜨리면 기본값 예 · 허용 값 넣기 예가 어긋나 실패한다(맨 아래 시험이 가짜 항목으로 확인).
+active_packs · pack_gate_mode 는 읽는 코드보다 DB 가 좁다(앱이 쓰는 꼴만): 코드는 받고 DB 는 막는 예는 `DB_STRICTER` 의
+이름 붙인 경우만 되고, 그 밖에서 판정이 다르면 실패. 앱이 실제로 쓰는 꼴과 씨앗 행은 양쪽 모두 받아야 한다.
+"""
+import asyncio
+import copy
+import json
+import re
+import sys
+import typing
+from collections.abc import Callable, Iterator
+
+from integration_common import MIGRATIONS
+from pydantic import BaseModel, StrictBool, create_model
+from test_api_rate_limits import isolated_db
+
+from rag_api.contracts.common import ApiError
+from rag_api.settings.departments import sanitize_questions
+from rag_api.settings.ojt import validate_ojt_questions
+from rag_shared.cleanse import LABELS
+from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
+from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
+from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+
+# 파이썬 str.strip() 이 지우는 모든 글자(전각 · 줄바꿈 없는 공백 · 탭 · 줄바꿈 …)와 지우지 않는 닮은 글자
+STRIPPED = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
+KEPT = ("\u200b", "\ufeff", "\u180e", "\u2060")
+
+# 정책 키 밖 셋(코드 자리: packs.py parse_active_packs_setting · snapshot.py parse_gate_enforce · ojt.py 읽기 · 저장 검증)
+OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
+UUID = "00000000-0000-4000-8000-0000000000aa"
+# 모든 자리에 넣어 보는 값: null · 글자 · 빈 글자 · 정수 · 소수 · 음수 · 참/거짓 · 배열 · 객체
+SCALARS = (None, "x", "", 0, 1.5, -1, True, False, [], {})
+# 글자 자리 · 목록에 넣어 보는 이상한 글자: 앞뒤 공백(파이썬 strip 이 지우는 유니코드 공백 포함) · 33자 · NUL · NFC 아님 · '*'
+ODD_STRINGS = (" x", "x ", "\u3000x", "x\u00a0", "x\u200b", "D" * 32, "D" * 33, "가" * 33, "a\x00b", "e\u0301", "*",
+               "base", "benchmark", "it_service", UUID, UUID.upper(), "{" + UUID + "}", "urn:uuid:" + UUID, UUID.replace("-", ""),
+               "{" + UUID, UUID + "}")
+
+
+def _literals(tp, out: set[str]) -> None:
+    """모델 타입 안의 Literal 값을 모두 모음(모델에 허용 값을 더하면 넣기 예도 늘어남)."""
+    if typing.get_origin(tp) is typing.Literal:
+        out.update(a for a in typing.get_args(tp) if isinstance(a, str))
+        return
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        for field in tp.model_fields.values():
+            _literals(field.annotation, out)
+        return
+    for arg in typing.get_args(tp):
+        _literals(arg, out)
+
+
+def _vocab() -> tuple[str, ...]:
+    words: set[str] = set(LABELS) | {"open", "unknown_value"}
+    for model in KEYS.values():
+        _literals(model, words)
+    return tuple(sorted(words))
+
+
+VOCAB = _vocab()
+
+
+def _wf(**changes) -> dict:
+    raw = DEFAULTS["document_workflow_policy"].model_dump(mode="json")
+    for path, value in changes.items():
+        node = raw
+        *head, last = path.split("__")
+        for part in head:
+            node = node[part]
+        node[last] = value
+    return raw
+
+
+# 키마다 바른 예: 기본값 · 빠져도 되는 칸을 뺀 꼴 · 가지를 다 타는 회사 값
+BASES: dict[str, list] = {
+    "document_workflow_policy": [
+        _wf(),
+        _wf(review__designated_reviewers=[
+            {"user_id": UUID, "dept_codes": ["HR", "FIN"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False},
+            {"user_id": UUID, "dept_codes": ["*"], "doc_types": ["official_policy", "ojt_guide"], "can_approve": False,
+             "can_reject": True}],
+            review__roles={"EMPLOYEE": {"scope": "own_dept", "doc_types": ["ojt_guide"], "can_approve": False, "can_reject": True}},
+            upload__roles__NEW_HIRE={"enabled": False}),
+        {"upload": {"roles": {role: {"enabled": False} for role in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")}},
+         "review": {"roles": {}}},
+    ],
+    "admin_features": [
+        DEFAULTS["admin_features"].model_dump(mode="json"), {},
+        {"audit_logs": {"roles": []}, "ontology": {}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
+         "feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "own_dept"}, "EMPLOYEE": {"scope": "own_dept"}}}},
+    ],
+    "feedback_policy": [
+        DEFAULTS["feedback_policy"].model_dump(mode="json"), {},
+        {"transitions": {"open": ["in_review"], "in_review": ["resolved"]}, "final_states": ["resolved"],
+         "golden_export_levels": ["C"]},
+    ],
+    "input_pii_policy": [
+        DEFAULTS["input_pii_policy"].model_dump(mode="json"), {},
+        {"block_types": [*DEFAULTS["input_pii_policy"].block_types, "phone_number"], "mask_types": ["salary"]},
+    ],
+    "ontology_policy": [
+        DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
+        {"create_defaults": {"term_type": "policy", "security_level": "D"}, "change_requests": {"enabled": False, "roles": []}},
+    ],
+    "retention_policy": [
+        DEFAULTS["retention_policy"].model_dump(mode="json"),
+        {"chunk_keep_versions": 1, "chunk_keep_years": 1, "audit_db_keep_quarters": 2, "job_result_keep_days": 7},
+        {"chunk_keep_versions": 50, "chunk_keep_years": 10, "audit_db_keep_quarters": 20, "job_result_keep_days": 365},
+    ],
+    "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
+                     {"active_pack": "hr", "active_packs": ["hr", "base"]}],
+    "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
+    "public_ojt_questions": [["첫 주 준비 사항을 알려주세요.", "계정 등록 절차는 어떻게 되나요?"], []],
+}
+
+# 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
+_PII = DEFAULTS["input_pii_policy"]
+RELATED: dict[str, list] = {
+    "document_workflow_policy": [
+        _wf(upload__roles__EMPLOYEE__auto_publish_doc_types=["ojt_guide"]),            # 자동 게시 ⊆ 허용(되는 쪽)
+        _wf(upload__roles__EMPLOYEE__auto_publish_doc_types=["official_policy"]),      # 허용 밖 자동 게시
+        _wf(upload__roles__EMPLOYEE__auto_publish_security_levels=["A"]),
+        _wf(upload__roles__EMPLOYEE__auto_publish_modes=["new"], upload__roles__EMPLOYEE__allowed_modes=["new_version"]),
+        _wf(upload__roles__ADMIN__enabled=False),                                       # 끈 역할에 자동 게시
+        _wf(upload__roles__EMPLOYEE__enabled=False),                                    # 끈 역할 · 자동 게시 없음(되는 쪽)
+        _wf(review__roles__ADMIN__can_approve=False, review__roles__ADMIN__can_reject=False),
+        _wf(review__roles__ADMIN__doc_types=[]),
+        _wf(review__designated_reviewers=[{"user_id": UUID, "dept_codes": ["*", "HR"], "doc_types": ["ojt_guide"],
+                                           "can_approve": True, "can_reject": True}]),
+        _wf(review__designated_reviewers=[{"user_id": UUID, "dept_codes": [], "doc_types": ["ojt_guide"],
+                                           "can_approve": True, "can_reject": True}]),
+    ],
+    "admin_features": [
+        {"feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "all"}}}},            # all 은 ADMIN 만
+        {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}},
+        {"audit_logs": {"roles": ["DEPT_MANAGER"]}},
+    ],
+    "feedback_policy": [
+        {"transitions": {"in_review": ["resolved"]}},                                    # open 에서 시작
+        {"final_states": ["resolved", "dismissed", "in_review"]},                        # 끝 상태에서 나가는 전이
+        {"transitions": {"open": ["in_review"]}},                                        # 표 밖 상태로 가는 전이
+        {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"]},
+        {"golden_export_levels": []},
+        {"golden_export_levels": ["B"]},
+    ],
+    "input_pii_policy": [
+        {"block_types": list(_PII.block_types) + ["salary"]},                            # 막기 · 가리기 겹침
+        {"block_types": list(_PII.block_types)[1:]},                                     # 지금 막는 종류를 뺌
+        {"mask_types": ["phone_number"]},                                                 # 일곱 종류를 다 나누지 않음
+        {"block_types": list(_PII.block_types) + ["salary"], "mask_types": ["phone_number"]},
+        {"block_types": list(LABELS), "mask_types": []},
+    ],
+    "active_packs": [
+        {"active_pack": "hr", "active_packs": ["base", "it_service"]},
+        {"active_pack": "hr", "active_packs": ["hr"]},
+        {"active_pack": "hr", "active_packs": ["base", "hr", "benchmark"]},
+        {"active_pack": "base", "active_packs": ["base"]},
+    ],
+}
+
+
+def _children(node) -> Iterator[tuple[object, object]]:
+    if isinstance(node, dict):
+        yield from node.items()
+    elif isinstance(node, list):
+        yield from enumerate(node)
+
+
+def _variants(node) -> Iterator[object]:
+    """이 자리 하나를 바꾼 값들."""
+    yield from SCALARS
+    if isinstance(node, dict):
+        yield {**node, "zz_unknown": 1}
+        for key in node:
+            yield {k: v for k, v in node.items() if k != key}                           # 칸 빼기
+            for word in VOCAB:
+                if word not in node:
+                    yield {**{k: v for k, v in node.items() if k != key}, word: node[key]}  # 칸 이름 바꾸기
+                    yield {**node, word: node[key]}                                      # 같은 값으로 칸 더하기
+    elif isinstance(node, list):
+        if node:
+            yield node + node[:1]                                                         # 같은 값 두 번
+            yield node[1:]
+        for word in (*VOCAB, *ODD_STRINGS):
+            yield node + [word]
+    elif isinstance(node, str):
+        yield from (*VOCAB, *ODD_STRINGS)
+    elif isinstance(node, int) and not isinstance(node, bool):
+        yield from (node - 1, node + 1, float(node), str(node), node * 1000)
+
+
+def mutations(value) -> Iterator[object]:
+    """`value` 의 모든 자리(뿌리 포함)에서 하나씩 바꾼 값."""
+    yield value
+    stack = [((), value)]
+    while stack:
+        path, node = stack.pop()
+        for variant in _variants(node):
+            yield _replace(value, path, variant)
+        stack.extend((path + (k,), child) for k, child in _children(node))
+
+
+def _replace(value, path, new):
+    if not path:
+        return copy.deepcopy(new)
+    out = copy.deepcopy(value)
+    node = out
+    for part in path[:-1]:
+        node = node[part]
+    node[path[-1]] = copy.deepcopy(new)
+    return out
+
+
+def _seeds() -> dict[str, list]:
+    """증분 20261209_03 의 씨앗 행 셋(그 SQL 에서 읽음)."""
+    sql = (MIGRATIONS / "20261209_03_settings.sql").read_text(encoding="utf-8")
+    rows = re.findall(r"\('(\w+)', '((?:[^']|'')*)'::jsonb\)", sql)
+    assert {key for key, _ in rows} == set(OTHER_KEYS)
+    return {key: [json.loads(raw.replace("''", "'"))] for key, raw in rows}
+
+
+# 앱이 실제로 쓰는 꼴(팩 전환 · 공개 질문 저장 · 정책 기본값)과 씨앗 행: 코드 · DB 모두 받아야 함
+MUST_ACCEPT: dict[str, list] = {key: list(values) for key, values in _seeds().items()}
+MUST_ACCEPT["active_packs"] += [active_packs_setting_value(pack) for pack in ("it_service", "hr", "finance_ops", "인사 팩")]
+MUST_ACCEPT["public_ojt_questions"] += [
+    validate_ojt_questions(raw, min_items=0, max_items=5, max_chars=500)
+    for raw in (["  첫 주 준비는?\u3000", "e\u0301 질문", "\t계정은?\n", "첫 주 준비는?"], [])]
+MUST_ACCEPT["pack_gate_mode"] += [{"enforce": True}, {"enforce": False}]
+for _key in KEYS:
+    MUST_ACCEPT[_key] = [DEFAULTS[_key].model_dump(mode="json")]
+
+# 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
+WHITESPACE: dict[str, list] = {
+    "public_ojt_questions": [[q] for c in (*STRIPPED, *KEPT) for q in (c + "질문", "질문" + c, "질" + c + "문")],
+    "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
+}
+
+# 코드(읽기)는 받지만 DB 는 막는 경우(active_packs · pack_gate_mode 는 앱이 쓰는 꼴만 받음). 이 밖에서 다르면 실패
+DB_STRICTER: dict[str, dict[str, Callable[[object], bool]]] = {
+    "active_packs": {
+        "모르는 항목": lambda v: bool(set(v) - {"active_pack", "active_packs"}),
+        "목록 중복": lambda v: len(v["active_packs"]) != len(set(v["active_packs"])),
+    },
+    "pack_gate_mode": {"모르는 항목": lambda v: bool(set(v) - {"enforce"})},
+}
+
+
+def examples(key: str) -> list[str]:
+    seen: dict[str, None] = {}
+    for base in BASES[key]:
+        for value in mutations(base):
+            seen.setdefault(json.dumps(value, ensure_ascii=False), None)
+    for value in (*RELATED.get(key, ()), *MUST_ACCEPT.get(key, ()), *WHITESPACE.get(key, ())):
+        seen.setdefault(json.dumps(value, ensure_ascii=False), None)
+    return list(seen)
+
+
+def _stricter(key: str, normalized: str) -> str | None:
+    """코드는 받고 DB 는 막은 예가 이름 붙인 경우면 그 이름."""
+    value = json.loads(normalized)
+    return next((name for name, hit in DB_STRICTER.get(key, {}).items() if hit(value)), None)
+
+
+def _accepts(check: Callable[[str], object], text: str) -> bool:
+    try:
+        check(text)
+    except (ValueError, ApiError):
+        return False
+    return True
+
+
+def _gate(text: str) -> None:
+    # snapshot.py parse_gate_enforce 는 거부 대신 False 로 읽음: 그 대체(객체에 참/거짓 enforce 가 없음)를 거부로 셈.
+    # 모르는 항목은 읽기가 무시해 받는 쪽(DB 는 막음, DB_STRICTER)
+    value = json.loads(text)
+    if not (isinstance(value, dict) and isinstance(value.get("enforce"), bool)):
+        raise ValueError("pack_gate_mode falls back to enforce=false")
+
+
+def _ojt(text: str) -> None:
+    # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 api_limits.yaml 값이라 빼고)을
+    # 거친 저장 꼴과 같아야 받음
+    value = json.loads(text)
+    if not isinstance(value, list) or list(sanitize_questions(text)) != value:
+        raise ValueError("public_ojt_questions is not a list of strings")
+    if validate_ojt_questions(value, min_items=0, max_items=len(value), max_chars=10**9) != value:
+        raise ValueError("public_ojt_questions is not in the stored form")
+
+
+CODE: dict[str, Callable[[str], object]] = {
+    **{key: (lambda text, key=key: parse_setting(key, text)) for key in KEYS},
+    "active_packs": parse_active_packs_setting,
+    "pack_gate_mode": _gate,
+    "public_ojt_questions": _ojt,
+}
+
+# 예마다 rag_app 으로 고쳐 넣고 되돌림. (SQLSTATE 또는 '', DB 가 읽는 JSON 글)
+TRY_SQL = """
+CREATE FUNCTION pg_temp.try_settings(p_key text, p_values text[]) RETURNS TABLE (state text, normalized text)
+LANGUAGE plpgsql AS $f$
+DECLARE
+    v text;
+BEGIN
+    FOREACH v IN ARRAY p_values LOOP
+        normalized := NULL;
+        BEGIN
+            normalized := v::jsonb::text;
+            UPDATE public.system_setting SET setting_value = v::jsonb WHERE setting_key = p_key;
+            state := '';
+            RAISE EXCEPTION USING ERRCODE = 'P0099';
+        EXCEPTION WHEN SQLSTATE 'P0099' THEN
+            NULL;
+        WHEN OTHERS THEN
+            state := SQLSTATE;
+        END;
+        RETURN NEXT;
+    END LOOP;
+END;
+$f$;
+"""
+UNSTORABLE = {"22P05", "22P02"}  # JSONB 가 담지 못하는 글(NUL)
+
+
+def _judge(key: str, must: bool, row, check: Callable[[str], object]) -> tuple[str | None, bool]:
+    """예 하나의 (어긋나면 'wrong' · 따로 세는 예면 그 이름 · 같으면 None, 코드 판정). DB 거부는 CHECK 위반(23514)이어야 함."""
+    code_ok = row["state"] not in UNSTORABLE and _accepts(check, row["normalized"])
+    db_ok = row["state"] == ""
+    if must:
+        return (None if code_ok and db_ok else "wrong"), code_ok
+    if row["state"] in UNSTORABLE:
+        return f"{key}:unstorable", code_ok
+    if code_ok and row["state"] == "23514" and (name := _stricter(key, row["normalized"])):
+        return f"{key}:stricter:{name}", code_ok
+    return (None if code_ok == db_ok and (db_ok or row["state"] == "23514") else "wrong"), code_ok
+
+
+async def compare(conn, code: dict[str, Callable[[str], object]], keys) -> tuple[dict[str, int], list[tuple]]:
+    """키마다 예 수와 어긋난 예(키, 예, 코드 판정, DB SQLSTATE). 한 트랜잭션 안에서 하고 모두 되돌림.
+    `counts` 의 `<키>:unstorable` 은 JSONB 가 못 담는 예(NUL), `<키>:stricter:<이름>` 은 DB_STRICTER 로 넘긴 예."""
+    counts, wrong = {}, []
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        await conn.execute(TRY_SQL)
+        for key in keys:  # 키마다 바른 행 하나를 두고 rag_app 으로 고쳐 넣음
+            await conn.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb)"
+                               " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                               key, json.dumps(BASES[key][0]))
+        await conn.execute("SET LOCAL ROLE rag_app")
+        for key in keys:
+            texts = examples(key)
+            rows = await conn.fetch("SELECT state, normalized FROM pg_temp.try_settings($1, $2)", key, texts)
+            counts[key] = len(texts)
+            must = {json.dumps(v, ensure_ascii=False) for v in MUST_ACCEPT.get(key, ())}
+            for text, row in zip(texts, rows, strict=True):
+                tag, code_ok = _judge(key, text in must, row, code[key])
+                if tag == "wrong":
+                    wrong.append((key, text, code_ok, row["state"]))
+                elif tag:
+                    counts[tag] = counts.get(tag, 0) + 1
+    finally:
+        await tr.rollback()
+    return counts, wrong
+
+
+def test_every_setting_key_has_its_own_check_and_the_db_judges_like_the_code(capsys):
+    async def run():
+        async with isolated_db() as db:
+            names = {r["conname"] for r in await db.owner.fetch(
+                "SELECT conname FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c'")}
+            keys = (*KEYS, *OTHER_KEYS)
+            assert {f"chk_system_setting_{key}" for key in keys} <= names, "등록부 키마다 CHECK 하나"
+            started = asyncio.get_running_loop().time()
+            counts, wrong = await compare(db.owner, CODE, keys)
+            return counts, wrong, asyncio.get_running_loop().time() - started
+
+    counts, wrong, seconds = asyncio.run(run())
+    with capsys.disabled():
+        print(f"\n[setting checks] {sum(v for k, v in counts.items() if ':' not in k)} examples in {seconds:.1f}s: {counts}")
+    assert not wrong, "\n".join(f"{key}: code={'accept' if ok else 'reject'} db={state or 'accept'} {text}"
+                                for key, text, ok, state in wrong[:40])
+    assert seconds < 60
+
+
+def test_a_model_item_without_its_check_makes_the_comparison_fail():
+    """가짜 항목(기본값 있는 참/거짓)을 더한 모델로 견주면 기본값 예가 어긋남: CHECK 를 빠뜨린 항목을 이 시험이 잡는다."""
+    fake = create_model("FakeOntologyPolicy", __base__=OntologyPolicy, fake_item=(StrictBool, True))
+    bases = BASES["ontology_policy"]
+
+    async def run():
+        async with isolated_db() as db:
+            BASES["ontology_policy"] = [*bases, fake().model_dump(mode="json")]  # 첫 예는 시작 행이라 지금 바른 값
+            try:
+                return await compare(db.owner, {"ontology_policy": fake.model_validate_json}, ("ontology_policy",))
+            finally:
+                BASES["ontology_policy"] = bases
+
+    _, wrong = asyncio.run(run())
+    assert any('"fake_item"' in text and ok and state == "23514" for _, text, ok, state in wrong)
