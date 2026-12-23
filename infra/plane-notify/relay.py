@@ -543,6 +543,8 @@ def lookup_item(config, event, *, required=False, display=None):
                 display["body"] = comment_text("".join(parse_comment(html, config.names).parts)
                                                or result.get("description_stripped"))
         seq = result.get("sequence_id")
+        if event["kind"] == "ticket" and not event["actor"]:
+            event = {**event, "actor": uuid(result.get("created_by_id") or result.get("created_by"))}
         return {**event, "assignees": assignees(result),
                 "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
     except Exception:
@@ -583,10 +585,10 @@ def mention_directory(config):
     return active, {name: uid for name, uid in unique.items() if uid in active and uid in config.routes}
 
 
-def validated_mentions(config, details, *, strict=False):
+def validated_mentions(config, details, *, strict=False, directory_snapshot=None):
     """A text match is always checked against current membership, including on retry."""
     try:
-        active, directory = mention_directory(config)
+        active, directory = directory_snapshot if directory_snapshot is not None else mention_directory(config)
     except Exception:
         if strict:
             raise SystemExit("프로젝트 멤버를 확인할 수 없습니다.") from None
@@ -683,13 +685,8 @@ def detail_allowed(config, event, channel, recipients, item, details):
     if event["kind"] == "comment" and (not event["actor"] or details.get("actor") != event["actor"]
                                        or details.get("restricted")):
         return False
-    if recipients:
-        try:
-            active, _ = mention_directory(config)
-        except Exception:
-            return False
-        if len(recipients) != 1 or not set(recipients).issubset(active):
-            return False
+    if recipients and len(recipients) != 1:
+        return False
     return audience_allowed(config, event, channel, recipients)
 
 
@@ -700,14 +697,15 @@ def restricted(data):
 
 
 def archive_message(config, event, channel):
-    summary = embed(config, event)
-    if not config.archive_details or not config.api_key or event["kind"] == "page":
-        return summary
+    # A webhook may be moved after startup, including between 429 attempts.
     try:
         if discord_channel(config.archive) != channel:
             return None
     except Exception:
         return None
+    summary = embed(config, event)
+    if not config.archive_details or not config.api_key or event["kind"] == "page":
+        return summary
     display = {}
     current = lookup_item(config, event, required=True, display=display)
     if current is None:
@@ -739,11 +737,22 @@ def personal_message(config, event, destinations, hook, channel, users):
     current = lookup_item(config, event, required=True, display=display)
     if current is None:
         return None
+    # Stale assignee IDs can outlive active membership. Recheck even for summary-only routes.
+    try:
+        snapshot = mention_directory(config)
+    except Exception:
+        return None
+    if not set(original).issubset(snapshot[0]):
+        return None
+    if event["kind"] == "ticket" and not config.include_self:
+        creator = display.get("creator")
+        if not creator or creator in original:
+            return None
     if event["kind"] == "comment":
         # Only still-present mentions count. Never expand a delivery from an edited comment.
         present = set(event.get("mentions", []))
         if present and set(original).difference(current["assignees"]):
-            present.intersection_update(validated_mentions(config, details))
+            present.intersection_update(validated_mentions(config, details, directory_snapshot=snapshot))
         else:
             present.clear()
         current["mentions"] = sorted(present)

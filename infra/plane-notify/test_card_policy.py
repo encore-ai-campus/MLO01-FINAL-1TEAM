@@ -71,6 +71,104 @@ class CardPolicy(unittest.TestCase):
     def card(self, dest):
         return dict(self.sent)[dest]["embeds"][0]
 
+    def states(self):
+        with self.q.db() as db:
+            return dict(db.execute("SELECT channel,state FROM deliveries"))
+
+    def retry_once(self):
+        self.assertTrue(self.q.send_one(self.cfg, DESTS, lambda *_: ("RETRY", "", 0)))
+        self.q = relay.Queue(self.q.path)
+
+    def test_summary_checks_archive_before_first_post(self):
+        self.cfg = replace(self.cfg, archive_details=False, routes={})
+        self.enqueue()
+        with patch.object(relay, "discord_channel", return_value=DESTS[PERSONAL]):
+            self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "HELD"})
+
+    def test_no_api_key_archive_lookup_failure_on_retry(self):
+        self.cfg = replace(self.cfg, api_key="", routes={})
+        self.enqueue()
+        self.retry_once()
+        with patch.object(relay, "discord_channel", side_effect=TimeoutError()):
+            self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "HELD"})
+
+    def test_page_checks_channel_on_retry(self):
+        self.cfg = replace(self.cfg, page_webhook=True)
+        page = relay.normalize(event("page.created", access=0), self.cfg)
+        self.assertTrue(self.q.enqueue(page))
+        self.q.route_one(self.cfg, DESTS)
+        self.retry_once()
+        with patch.object(relay, "discord_channel", return_value=DESTS[PERSONAL]):
+            self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "HELD"})
+
+    def test_owner_summary_membership_revoked_other_still_receives(self):
+        self.cfg = replace(self.cfg, personal_details=False, archive_details=False)
+        self.item["assignees"] = [USER, OTHER]
+        self.enqueue()
+        self.active.remove(USER)
+        self.drain()
+        self.assertCountEqual([h for h, _ in self.sent], [ARCHIVE, SECOND])
+        self.assertEqual(self.states()[DESTS[PERSONAL]], "HELD")
+
+    def test_owner_summary_inactive_on_retry(self):
+        self.cfg = replace(self.cfg, personal_details=False)
+        self.enqueue()
+        self.q.send_one(self.cfg, DESTS, lambda *_: ("SENT", U, 0))
+        self.retry_once()
+        with patch.object(relay, "project_read", side_effect=lambda c, p: (
+                [{"member": {"id": USER, "is_active": False}}] if p == "members/" else self.read(c, p))):
+            self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "SENT", DESTS[PERSONAL]: "HELD"})
+
+    def test_summary_lookup_error_held(self):
+        self.cfg = replace(self.cfg, personal_details=False)
+        self.enqueue()
+        with patch.object(relay, "mention_directory", side_effect=TimeoutError()):
+            self.drain()
+        self.assertEqual([h for h, _ in self.sent], [ARCHIVE])
+        self.assertEqual(self.states()[DESTS[PERSONAL]], "HELD")
+
+    def ticket_without_author(self, creator, include=False):
+        self.cfg = replace(self.cfg, include_self=include, personal_details=False, archive_details=False)
+        self.item["created_by"] = creator
+        self.item["assignees"] = [USER, OTHER]
+        ev = relay.normalize(event(creator=None, created_by=None, actor=None), self.cfg)
+        self.assertTrue(self.q.enqueue(ev))
+        self.assertFalse(self.q.enqueue(ev))
+        self.q.route_one(self.cfg, DESTS)
+
+    def test_ticket_missing_actor_excludes_source_creator(self):
+        self.ticket_without_author(USER)
+        self.drain()
+        self.assertCountEqual([h for h, _ in self.sent], [ARCHIVE, SECOND])
+
+    def test_unknown_ticket_creator_held(self):
+        self.ticket_without_author(None)
+        self.drain()
+        self.assertEqual([h for h, _ in self.sent], [ARCHIVE])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "SENT", DESTS[PERSONAL]: "HELD", DESTS[SECOND]: "HELD"})
+
+    def test_ticket_explicit_include_self(self):
+        self.ticket_without_author(USER, include=True)
+        self.drain()
+        self.assertCountEqual([h for h, _ in self.sent], [ARCHIVE, PERSONAL, SECOND])
+
+    def test_ticket_rechecks_missing_creator_on_retry(self):
+        self.ticket_without_author(WS)
+        self.q.send_one(self.cfg, DESTS, lambda *_: ("SENT", U, 0))
+        self.retry_once()
+        self.item.pop("created_by")
+        self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "SENT", DESTS[PERSONAL]: "HELD", DESTS[SECOND]: "HELD"})
+
     def test_new_ticket_and_metadata_order(self):
         self.enqueue(ticket=True)
         self.drain()

@@ -41,6 +41,13 @@ class RelayTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.q = relay.Queue(str(Path(self.tmp.name) / "state.sqlite3"))
+        # Provide only the synthetic archive metadata unless a test supplies its own API.
+        def archive_only(url, **kwargs):
+            self.assertEqual(url, ARCHIVE)
+            return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
+        api = patch.object(relay, "exchange", side_effect=archive_only)
+        api.start()
+        self.addCleanup(api.stop)
 
     def test_legacy_and_v2_create(self):
         old = relay.normalize(event(), CONFIG)
@@ -118,10 +125,14 @@ class RelayTests(unittest.TestCase):
         dest = DEST.copy()
         q.enqueue(relay.normalize(raw, cfg))
         sent = []
-        current = {"id": ISSUE, "assignees": [USER], "project": PROJECT}
+        current = {"id": ISSUE, "assignees": [USER], "project": PROJECT, "created_by": OTHER}
         metadata = {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}
 
         def read(url, **kwargs):
+            if url == ARCHIVE:
+                return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
+            if url.endswith("/members/"):
+                return [{"id": USER}]
             if url == PERSONAL:
                 return metadata
             if not current:
@@ -185,6 +196,10 @@ class RelayTests(unittest.TestCase):
 
         def exchange(url, message=None, **kwargs):
             if message is None:
+                if url == ARCHIVE:
+                    return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
+                if url.endswith("/members/"):
+                    return [{"id": USER}]
                 if url == PERSONAL:
                     return {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}
                 return {"id": ISSUE, "project": PROJECT, "assignees": [owner]}
@@ -251,7 +266,8 @@ class RelayTests(unittest.TestCase):
             return "SENT", U, 0
         self.assertTrue(self.q.send_one(CONFIG, DEST, post))
         with patch.object(relay, "exchange", side_effect=[
-            {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}, {"id": ISSUE, "assignees": [USER]}
+            {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]},
+            {"id": ISSUE, "assignees": [USER], "created_by": OTHER}, [{"id": USER}]
         ]):
             self.assertTrue(self.q.send_one(replace(CONFIG, api_key="synthetic"), DEST, post))
         self.assertFalse(self.q.send_one(CONFIG, DEST, post))

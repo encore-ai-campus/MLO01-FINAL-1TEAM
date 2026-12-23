@@ -610,10 +610,10 @@ class MentionTests(unittest.TestCase):
         self.send([])
 
     def test_partial_directory_suppresses_text_only(self):
-        self.cfg = replace(CFG, personal_details=False)  # Only summary delivery permits an incomplete directory.
+        self.cfg = replace(CFG, personal_details=False)
         self.members = {"results": self.members, "next_page_results": True}
         self.queue(WS, "@둘")
-        self.send([PERSONAL])
+        self.send([])  # Incomplete membership also holds owner summaries.
 
     def test_alias_upgrade_preserves_routes_and_rejects_conflicts(self):
         base = Path(self.q.path).parent
