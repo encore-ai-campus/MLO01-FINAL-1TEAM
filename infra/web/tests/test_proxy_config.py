@@ -7,6 +7,15 @@ PROXY = Path(__file__).resolve().parents[2] / "reverse-proxy"
 
 
 class SearchProxyConfigTest(TestCase):
+    def test_only_capture_has_larger_streamed_question_body(self):
+        web = (PROXY / "web01-ui-candidate.conf").read_text()
+        block = re.search(r"location = /ui/qa/capture\s*\{([^{}]+)\}", web)[1]
+        self.assertIn("client_max_body_size 64k;", web)
+        self.assertIn("client_max_body_size 1m;", block)
+        self.assertIn("proxy_request_buffering off;", block)
+        self.assertIn("proxy_cache off;", block)
+        self.assertNotIn("ingestion", block)
+
     def test_public_search_route_has_verified_app_tls(self):
         config = PROXY / "web01-ui-candidate.conf"
         search = re.search(r"location = /api/v1/search/documents\s*\{([^{}]+)\}", config.read_text())
