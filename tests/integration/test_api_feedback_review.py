@@ -26,7 +26,7 @@ STAMP = datetime(2026, 12, 31, 17, tzinfo=UTC)
 GOLDEN_AT = STAMP - timedelta(minutes=17, microseconds=123456)
 RESOLUTION_NOTE = "  합성 처리 메모\n다음 줄  "
 RETAIN_FROM = datetime(2026, 1, 1, tzinfo=UTC)
-RETAIN_TO = datetime(2027, 1, 1, tzinfo=UTC)
+RETAIN_TO = datetime(2027, 7, 1, tzinfo=UTC)  # 덤프에 붙은 마지막 정규 파티션(2027 Q2)의 상한, 이 시각부터 DEFAULT
 
 LIST_GRANTS = """
 GRANT SELECT (feedback_id, created_at, feedback_type, review_status, dept_code, query_text, comment, cited_chunk_ids,
@@ -286,6 +286,10 @@ def test_review_utc_period_compound_keyset_and_filters():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             await db.owner.execute(LIST_GRANTS)
+            # 보이는 범위 = 실제 PG 보관(정책 설정화 계획 1.4): 운영처럼 2026 Q1 ~ Q3 정규 파티션을 붙여 4분기를 보관
+            for quarter, (lo, hi) in enumerate((("01", "04"), ("04", "07"), ("07", "10")), start=1):
+                await db.owner.execute(f"CREATE TABLE answer_feedback_2026_q{quarter} PARTITION OF answer_feedback"
+                                       f" FOR VALUES FROM ('2026-{lo}-01 00:00+00') TO ('2026-{hi}-01 00:00+00')")
             bottom = await add_feedback(db.owner, 210, created=RETAIN_FROM)
             a = await add_feedback(db.owner, 211)
             b = await add_feedback(db.owner, 212, kind="revision_request", status="in_review", golden=True)
@@ -329,14 +333,20 @@ def test_review_utc_period_compound_keyset_and_filters():
                 assert (await get(golden="true"))[0] == [like, c, b]
                 assert (await get(golden="false"))[0] == expected
                 assert (await get(golden="true", status="resolved, in_review", type="revision_request"))[0] == [b]
+                assert (await get(golden="true", status="resolved,in_review,resolved", type="revision_request,revision_request"))[0] == [b]
                 assert (await get(golden="true", status="resolved"))[0] == [resolved]
                 assert (await get(type="like"))[0] == [like]
                 assert (await get(status="dismissed"))[0] == [dismissed]
                 _, cursor = await get(limit="1")
+                direction, stamp, identifier = cursor.split("|")
+                assert "Z" not in stamp and "+" not in stamp
+                old_utc = datetime.fromisoformat(stamp).replace(tzinfo=KST).astimezone(UTC).isoformat(timespec="microseconds")
+                old_cursor = f"{direction}|{old_utc.replace('+00:00', 'Z')}|{identifier}"  # 바꾸기 전 UTC 커서, 같은 시각
 
                 for invalid in (
-                    {"cursor": ""}, {"cursor": "x"}, {"cursor": cursor, "sort": "oldest"},
-                    {"cursor": "newest|2026-02-31T00:00:00.000000Z|" + a}, {"cursor": cursor[:-1] + "z"},
+                    {"cursor": ""}, {"cursor": "x"}, {"cursor": cursor, "sort": "oldest"}, {"cursor": old_cursor},
+                    {"cursor": "newest|2026-02-31T00:00:00.000000|" + a}, {"cursor": cursor[:-1] + "z"},
+                    {"cursor": "newest|0001-01-01T08:59:59.999999|" + a},
                     {"status": "open,"}, {"status": "other"}, {"status": ""}, {"type": "like,,error_report"},
                     {"type": ""}, {"type": "unknown"}, {"sort": "desc"}, {"golden": "yes"}, {"limit": "0"},
                     {"limit": "201"}, {"limit": "1.5"},

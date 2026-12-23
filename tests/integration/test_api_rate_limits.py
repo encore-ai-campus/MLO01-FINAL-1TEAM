@@ -78,6 +78,8 @@ async def isolated_db(increments=(
     "20261210_01_document_workflow_review",
     "20261220_01_ingest_accepted_scope",
     "20261220_02_audit_policy_ojt_actions",
+    "20261223_01_retention_policy",
+    "20261223_02_system_setting_checks",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -254,6 +256,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
 
                 accepted = await upload("IT-FIN-901")
                 assert accepted.status_code == 202, accepted.text
+                assert await db.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='doc_upload'") == 1
                 assert (await upload("IT-FIN-901")).status_code == 409  # reserved/pending conflict: charged
                 assert_429(await upload("IT-FIN-901"))
                 assert_429(await upload("IT-FIN-902"))

@@ -14,6 +14,7 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -26,14 +27,17 @@ KEYS: dict[str, type[BaseModel]] = {
     "feedback_policy": FeedbackPolicy,
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
+    "retention_policy": RetentionPolicy,
 }
-PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")  # PIPE 앱도 읽는 키(나머지는 APP 만)
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy 는 PIPE 보관 · 이관이 바퀴마다 DB 에서 바로 읽음
+PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
     "admin_features": AdminFeatures(),
     "feedback_policy": FeedbackPolicy(),
     "input_pii_policy": InputPiiPolicy(),
     "ontology_policy": OntologyPolicy(),
+    "retention_policy": DEFAULT_RETENTION_POLICY,
 }
 
 
@@ -67,6 +71,21 @@ def _read_one(key: str, row: tuple[str, int], current) -> BaseModel:
     log.warning("정책 설정 키 갱신 실패, 그 키만 이전 값 유지: %s(판 %d)", key, version,
                 extra={"event": "settings.refresh_failed", "key": key, "version": version})
     return getattr(current, key)
+
+
+def used_versions(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], policies: Mapping[str, BaseModel],
+                  current=None) -> dict[str, int]:
+    """키마다 지금 쓰는 판(APP · PIPE 공용). 행이 없으면 0, 실행 중 검증 실패로 이전 값을 두면(`read_policies`) 이전 판.
+    저장 응답 · PIPE 동기화가 이 판으로 반영 여부를 견줌."""
+    return {key: _used_version(key, rows, policies, current) for key in keys}
+
+
+def _used_version(key: str, rows, policies, current) -> int:
+    if key not in rows:
+        return 0
+    if current is not None and policies[key] is getattr(current, key):  # 검증 실패 → read_policies 가 이전 값을 둠
+        return current.policy_versions[key]
+    return rows[key][1]
 
 
 def reject_retired_env() -> None:

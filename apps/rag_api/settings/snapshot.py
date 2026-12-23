@@ -1,7 +1,9 @@
-"""APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 5키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+"""APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 6키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+import asyncio
 import json
+import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from fastapi import Request
@@ -10,21 +12,25 @@ from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies
+from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.retention_policy import RetentionPolicy
+from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
-APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 다섯 키 모두
+log = logging.getLogger(__name__)
+APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 키 모두
 
 APP_FINGERPRINT_SQL = """
 SELECT md5(
     coalesce((SELECT string_agg(jsonb_build_array(setting_key, version, setting_value)::text, ';' ORDER BY setting_key)
               FROM system_setting
               WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                                    'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy')), '')
+                                    'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy',
+                                    'retention_policy')), '')
     || '|' ||
     coalesce((SELECT string_agg(jsonb_build_array(dept_code, default_name, pack_labels_json, ojt_questions_json, is_active)::text,
                                 ';' ORDER BY dept_code)
@@ -36,7 +42,7 @@ APP_SETTINGS_SQL = """
 SELECT setting_key, setting_value::text AS val, version
 FROM system_setting
 WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                      'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy')
+                      'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy', 'retention_policy')
 """
 
 
@@ -57,6 +63,9 @@ class AppSettingsSnapshot:
     feedback_policy: FeedbackPolicy = DEFAULTS["feedback_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     ontology_policy: OntologyPolicy = DEFAULTS["ontology_policy"]
+    retention_policy: RetentionPolicy = DEFAULTS["retention_policy"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수 · PIPE
+    # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
+    policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
 
 def parse_gate_enforce(raw: object) -> bool:
@@ -100,6 +109,7 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         departments=MappingProxyType(dept_names),
         qa_departments=qa_depts,
         fingerprint=fp,
+        policy_versions=MappingProxyType(used_versions(by_key, APP_POLICY_KEYS, policies, current)),
         **policies,
     )
 
@@ -118,6 +128,37 @@ def apply_app_snapshot(
     if prev is not None and prev.active_pack != snapshot.active_pack and on_pack_change is not None:
         on_pack_change(snapshot.active_pack)
     return True
+
+
+async def reload_app_snapshot(app, conn) -> AppSettingsSnapshot:
+    """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 읽기 차례 번호로 늦게 끝난 옛 읽기는 적용하지 않음
+    (`reload_in_order`, PIPE 와 같은 규칙). 돌려주는 것은 이 읽기."""
+    state = app.state
+    return await reload_in_order(
+        state,
+        lambda current: load_app_snapshot(conn, current=current),
+        lambda snap: apply_app_snapshot(app, snap, on_pack_change=getattr(state, "on_pack_change", None)),
+    )
+
+
+async def refresh_app_snapshot(app, conn) -> bool:
+    """설정을 저장한 직후 이 APP 의 스냅샷을 바로 바꿈(OJT · 정책 저장 공용). 읽고 적용까지 끝났으면 True(바뀐 것이 없어도,
+    더 나중에 시작한 읽기가 먼저 적용해 이 읽기를 버렸어도). 저장은 이미 커밋돼 실패해도 올리지 않음:
+    이전 스냅샷을 두고 다음 주기 갱신(`SETTINGS_REFRESH_S`)에서 따라옴."""
+    if app is None:
+        return False
+    try:
+        cfg = app.state.cfg  # 상한은 주기 갱신과 같음: max(SETTINGS_REFRESH_S, DB 연결 시간 제한). 이 읽기만 감쌈
+        async with asyncio.timeout(max(cfg.settings_refresh_s, cfg.db_connect_timeout_s)):
+            await reload_app_snapshot(app, conn)
+        return True
+    except Exception as e:
+        log.warning(
+            "설정 저장 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
+            type(e).__name__,
+            extra={"event": "settings.refresh_failed", "code": type(e).__name__},
+        )
+        return False
 
 
 def request_departments(request: Request) -> Mapping[str, str] | None:

@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import fields
 from datetime import date, datetime
 
+import asyncpg
 import pytest
 from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
@@ -56,6 +57,19 @@ def visible_chunks(doc_ids):
 
 def cfg(**kw):
     return Config(database_url="unused", **kw)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _session_dictionary(test_dsn):
+    """Kiwi 사용자 사전은 프로세스 전역(rag_shared.tokenize): 앞 시험이 다른 DB 개념으로 바꿔 놓았을 수 있어 세션 DB 사전을 다시 올림."""
+    async def reload():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            ontology._current = None
+            await ontology.reload_if_changed(conn)
+        finally:
+            await conn.close()
+    asyncio.run(reload())
 
 
 @pytest.mark.parametrize("who", REQUESTERS)

@@ -84,6 +84,23 @@ def test_audit_values_above_the_old_code_ceilings_start(tmp_path):
     assert (request.audit_limit_max, request.audit_range_max_days, request.audit_export_max_rows) == (1000, 731, 500000)
 
 
+@pytest.mark.parametrize(("key", "edge"), [
+    ("audit_range_max_days", 3_652_059),  # 0001-01-01 ~ 9999-12-31, timedelta 가 넘치기 전
+    ("audit_export_max_rows", 2_147_483_647),  # PG integer 최대: 요청 한도 전부(LIMIT n + 1 포함)
+    ("search_limit_max", 2_147_483_647),
+])
+def test_values_beyond_calendar_or_integer_are_rejected_at_startup(tmp_path, key, edge):
+    data = raw()
+    data["request"][key] = edge
+    path = tmp_path / "limits.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert getattr(read_settings(path).request, key) == edge
+    data["request"][key] = edge + 1
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValidationError):
+        read_settings(path)
+
+
 def test_dept_code_length_is_capped_at_the_db_column_width():
     data = raw()
     assert data["version"] == 6 and data["request"]["dept_code_max_chars"] == 32
