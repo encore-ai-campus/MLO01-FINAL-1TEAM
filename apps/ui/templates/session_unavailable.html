@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>로그인 연결 확인 · 업무톡</title>
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/entry.css') }}?v=20261223a">
+</head>
+<body class="entry">
+  <main class="auth-right">
+    <section class="auth-box" role="alert" aria-labelledby="title">
+      <div class="wordmark"><img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt="" width="56" height="56">업무톡</div>
+      <h1 id="title">로그인 상태를 확인할 수 없습니다</h1>
+      <p>잠시 후 다시 시도해 주세요. 문제가 계속되면 전사 관리자에게 문의해 주세요.</p>
+      <a class="primary" href="{{ '/login' if request.url.path == '/login' else '/' }}">다시 시도</a>
+    </section>
+  </main>
+</body>
+</html>

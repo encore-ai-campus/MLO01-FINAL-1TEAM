@@ -22,6 +22,22 @@
     </div>
     <div class="guest-nav-right">
       <span class="status-dot is-success">업무톡 위젯 연동 중</span>
+      {% if local_login_enabled %}
+        {% if authenticated and account %}
+          {% set role_labels = {'employee': '일반 직원', 'new_hire': '신입 사원', 'dept_manager': '부서장', 'admin': '전사 관리자'} %}
+          <span class="guest-nav-link">{{ account.name }} · {{ role_labels.get(account.role, '임직원') }}</span>
+          {% if account.role == 'dept_manager' %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-manager-dashboard') }}">부서 관리</a>
+          {% elif account.role == 'admin' %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-admin-documents') }}">전사 문서 검수</a>
+          {% endif %}
+          <form method="post" action="/api/v1/auth/logout" id="ui-logout" data-return-url="{{ request.url_for('ui-groupware').path }}">
+            <button type="submit" class="btn btn-secondary">로그아웃</button>
+          </form>
+        {% else %}
+          <a class="btn btn-primary" href="{{ request.url_for('ui-login') }}">임직원 로그인</a>
+        {% endif %}
+      {% endif %}
     </div>
   </header>
 
@@ -65,5 +81,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
 {% endblock %}

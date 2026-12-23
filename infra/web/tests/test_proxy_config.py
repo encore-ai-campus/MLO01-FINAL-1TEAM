@@ -25,6 +25,18 @@ class SearchProxyConfigTest(TestCase):
             with self.subTest(directive=expected):
                 self.assertIn(expected, directives)
 
+    def test_web01_preserves_entry_uri_and_fails_closed(self):
+        edge = (PROXY / "web01-local-auth.conf.example").read_text()
+        for path in ("/", "/login"):
+            location = edge.split("location = " + path + " {", 1)[1].split("}", 1)[0]
+            self.assertIn("include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;", location)
+            self.assertIn("error_page 500 502 503 504 =503 @entry_unavailable;", location)
+            self.assertIn("deny all;", location)
+            self.assertNotIn("rewrite", location)
+        self.assertIn('add_header Cache-Control "private, no-store" always;', edge)
+        self.assertNotIn("$http_cookie", edge)
+        self.assertNotIn("return 302", edge)
+
     def test_auth_chain_replaces_external_forwarding_headers(self):
         edge = (PROXY / "web01-local-auth.conf.example").read_text()
         app = (PROXY / "app01-internal-tls.conf.example").read_text()
@@ -34,6 +46,17 @@ class SearchProxyConfigTest(TestCase):
         self.assertIn("192.168.0.151 $http_x_forwarded_for;", app)
         self.assertIn("proxy_set_header X-Forwarded-For $upmutok_app_client_ip;", app)
         self.assertNotIn("$proxy_add_x_forwarded_for", legacy)
+
+    def test_both_edges_only_publish_session_endpoints_by_default(self):
+        for name in ("web01", "web02"):
+            with self.subTest(name=name):
+                edge = (PROXY / f"{name}-local-auth.conf.example").read_text()
+                routes = [line.strip() for line in edge.splitlines()
+                          if line.strip().startswith("location ") and "/api/" in line]
+                self.assertEqual(routes, ["location ~ ^/api/v1/auth/(login|logout|me)$ {"])
+                for directive in ('proxy_set_header Forwarded "";', 'proxy_set_header X-Real-IP "";',
+                                  'proxy_set_header X-Forwarded-For $remote_addr;', 'proxy_ssl_verify on;'):
+                    self.assertIn(directive, edge)
 
     def test_pipe_path_is_scoped_and_streams_through_both_proxies(self):
         edge = (PROXY / "web01-pipe-intake.conf.example").read_text()

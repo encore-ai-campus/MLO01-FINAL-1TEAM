@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>사내 계정 로그인 · 업무톡</title>
+  <link rel="icon" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/entry.css') }}?v=20261223a">
+  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261223b" type="module"></script>
+</head>
+<body class="entry" data-login-required>
+  <main class="auth-right">
+    <section class="auth-box" aria-labelledby="title">
+      <div class="wordmark">
+        <img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt="" width="56" height="56">
+        업무톡
+      </div>
+      {% include "_local_login.html" %}
+    </section>
+  </main>
+  <dialog class="modal-backdrop" id="pw-reset-modal" aria-labelledby="pw-reset-title" aria-describedby="pw-help">
+    <div class="modal-dialog">
+      <h2 id="pw-reset-title">계정 문의</h2>
+      <p id="pw-help">사내 계정 발급은 소속 부서장에게 요청해 주세요. 비밀번호를 잊으셨다면 소속 부서장 또는 전사 관리자에게 초기화를 요청해 주세요.</p>
+      <button type="button" class="primary" data-close-modal="pw-reset-modal" aria-label="닫기">닫기</button>
+    </div>
+  </dialog>
+</body>
+</html>

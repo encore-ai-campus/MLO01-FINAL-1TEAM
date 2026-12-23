@@ -6,7 +6,7 @@
   <title>사내 계정 로그인 · 업무톡</title>
   <link rel="icon" type="image/png" sizes="32x32" href="{{ request.url_for('ui-static', path='images/question-desk-favicon.png') }}">
   <link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/ui.css') }}?v=20261214a">
-  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261214a" defer></script>
+  <script src="{{ request.url_for('ui-static', path='login/login.js') }}?v=20261223b" type="module"></script>
 </head>
 <body>
   <div class="auth-split">
@@ -53,33 +53,7 @@
           <button type="button" class="seg-tab" data-auth-tab="signup" role="tab" aria-selected="false">가입 신청</button>
         </div>
 
-        <div id="auth-login-panel" class="stack" style="gap:14px">
-          <div>
-            <h1 id="title" style="margin:0 0 4px;font-size:22px;font-weight:800;letter-spacing:-0.02em">사내 계정 로그인</h1>
-            <p class="small" style="margin:0">등록된 사내 계정 아이디와 비밀번호로 로그인하세요.</p>
-          </div>
-          <form class="stack" id="credentials" method="post" autocomplete="on">
-            <div class="field">
-              <label for="identifier">사내 계정 아이디</label>
-              <input class="input" id="identifier" name="identifier" type="text" value="" placeholder="예: staff_fin" autocapitalize="none" spellcheck="false" autocomplete="username" maxlength="64" pattern="[^@]+" required>
-            </div>
-            <div class="field">
-              <label for="password">비밀번호</label>
-              <div class="row" style="gap:6px;flex-wrap:nowrap">
-                <input class="input" id="password" name="password" type="password" value="" placeholder="비밀번호를 입력하세요" autocomplete="current-password" required>
-                <button type="button" class="btn btn-secondary" id="toggle-pw" style="height:40px;padding:0 10px" aria-label="비밀번호 표시 전환">표시</button>
-              </div>
-            </div>
-            <div class="login-util-row">
-              <label class="login-check"><input type="checkbox" checked> 로그인 상태 유지</label>
-              <button type="button" class="guest-nav-link" style="font-size:12px" id="open-pw-reset-modal">비밀번호 재설정 · 계정 문의</button>
-            </div>
-            <button class="btn btn-primary btn-lg btn-wide" type="submit">로그인 ↗</button>
-          </form>
-          <p id="notice" class="login-notice" role="status"></p>
-          <button type="button" id="application-status-mode" class="btn btn-secondary">신청 상태 확인</button>
-          <p class="small" style="margin:0;text-align:center">아직 임직원 계정이 없으신가요? <button type="button" class="source-link" style="border:0;background:transparent;padding:0;font-size:12px" data-auth-tab="signup">가입 신청</button> 또는 부서장에게 등록을 요청하세요.</p>
-        </div>
+        {% include "_local_login.html" %}
 
         <div id="auth-signup-panel" class="stack" style="gap:14px" hidden>
           <div>
