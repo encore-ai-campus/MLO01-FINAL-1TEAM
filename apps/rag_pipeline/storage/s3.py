@@ -37,13 +37,10 @@ def _checksum_b64(sha256: str) -> str:
 
 
 def _put_surely_rejected(meta: dict, status: int, code: str) -> bool:
-    """S3 가 PUT 을 확실히 거절했나(저장되지 않았다고 볼 수 있나)."""
     # SDK 재시도 뒤 거절은 앞선 시도의 저장 여부를 증명할 수 없으므로 확실한 실패로 보지 않는다.
-    if meta.get("RetryAttempts"):
+    if meta.get("RetryAttempts") or not 400 <= status < 500:
         return False
-    if not 400 <= status < 500 or status in (408, 429):
-        return False
-    return code not in ("RequestTimeout", "RequestTimeoutException")
+    return status not in (408, 429) and code not in ("RequestTimeout", "RequestTimeoutException")
 
 
 def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError:
