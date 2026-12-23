@@ -49,12 +49,63 @@ def env_text(values):
     return "".join(lines)
 
 
+SETTINGS = Path("/etc/plane-notify")
+
+
+def saved_values(path):
+    """Only parse the literal single-quoted format written by env_text. Never source a backup."""
+    data = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Z0-9_]+)='([^']*)'", line)
+        if not match or match[1] in data:
+            raise ValueError("Invalid recipients file")
+        data[match[1]] = match[2]
+    return data
+
+
+def scoped(values, cfg, identifier):
+    # Original deployments have no recorded project UUID. Check their project identifier.
+    return (values.get("PLANE_IDENTIFIER") == identifier and bool(identifier)
+            and values.get("PLANE_ROUTE_PROJECT", cfg.project_id) == cfg.project_id
+            and values.get("PLANE_ROUTE_WORKSPACE", cfg.workspace_id) == cfg.workspace_id)
+
+
+def stored_route(values, uid):
+    entry = json.loads(values["PLANE_MEMBER_ROUTES"])[uid]
+    var = entry["webhook_env"]
+    if not re.fullmatch("PLANE_DISCORD_PERSON_[0-9]+", var):
+        raise ValueError("Invalid stored channel")
+    return entry["discord_id"], entry["channel_id"], values[var]
+
+
+def recover(cfg, identifier, wanted):
+    """Only recover explicitly selected members and never revive a previous API key."""
+    choices = {}
+    for directory in SETTINGS.glob("previous.*"):
+        path = directory / "recipients.env"
+        if directory.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            values = saved_values(path)
+            if not scoped(values, cfg, identifier):
+                continue
+            for uid in wanted.intersection(json.loads(values["PLANE_MEMBER_ROUTES"])):
+                choices.setdefault(uid, set()).add(stored_route(values, uid))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return {uid: next(iter(records)) for uid, records in choices.items() if len(records) == 1}
+
+
 def build():
     cfg = relay.Config.from_env()
+    path = SETTINGS / "recipients.env"
+    active = saved_values(path) if path.is_file() else {}
     print("기존 Plane 주소", clean(cfg.base_url))
     if input("현재 로그인한 팀 Plane 주소와 일치하면 yes 입력 > ").strip() != "yes":
         raise SystemExit("주소를 확인한 후 다시 실행하세요.")
-    key = getpass.getpass("프로젝트 읽기용 Plane API 키 (화면에 표시되지 않음) > ").strip() or cfg.api_key
+    key = getpass.getpass("Plane API 키 (기존 키 유지 시 Enter) > ").strip() or active.get("PLANE_API_KEY") or cfg.api_key
     if not key:
         raise SystemExit("Plane API 키가 필요합니다.")
     cfg = replace(cfg, api_key=key)
@@ -69,28 +120,52 @@ def build():
     except Exception:
         print("상태명 조회 실패. 상태는 생략합니다.")
         states = {}
+    identifier = clean(project.get("identifier"))
+    if active and not scoped(active, cfg, identifier):
+        raise SystemExit("기존 명단의 프로젝트가 다릅니다. 설정을 확인하세요.")
+    existing = json.loads(active.get("PLANE_MEMBER_ROUTES", "{}"))
     settings = {"PLANE_API_KEY": key, "PLANE_NAMES": names, "PLANE_STATES": states,
-                "PLANE_IDENTIFIER": clean(project.get("identifier")), "PLANE_PERSONAL_DETAILS": "1",
-                "PLANE_TICKET_MODE": "full", "PLANE_INCLUDE_SELF": "1"}
-    print("프로젝트", settings["PLANE_IDENTIFIER"], "· 번호를 공백으로 구분해 수신자를 선택하세요.")
+                "PLANE_IDENTIFIER": identifier, "PLANE_PERSONAL_DETAILS": "1",
+                "PLANE_ROUTE_PROJECT": cfg.project_id, "PLANE_ROUTE_WORKSPACE": cfg.workspace_id,
+                "PLANE_TICKET_MODE": active.get("PLANE_TICKET_MODE", "full"),
+                "PLANE_INCLUDE_SELF": active.get("PLANE_INCLUDE_SELF", "1")}
     users = list(names)
+    print("프로젝트", identifier)
     for n, uid in enumerate(users, 1):
-        print(n, names[uid], uid)
-    selected = [int(n) for n in input("수신자 번호 > ").split()]
+        print(n, names[uid], uid, "[등록됨]" if uid in existing else "")
+    print("번호만 입력하면 추가·수정, restore 번호는 백업 복구, replace 번호는 전체 교체입니다.")
+    fields = input("수신자 번호 > ").split()
+    mode = fields.pop(0) if fields and fields[0] in ("restore", "replace") else "add"
+    selected = [int(n) for n in fields]
     if not selected or len(set(selected)) != len(selected) or any(n < 1 or n > len(users) for n in selected):
         raise SystemExit("번호 선택 오류")
+    target = {users[n - 1] for n in selected}
+    if mode != "replace" and not set(existing).issubset(names):
+        raise SystemExit("프로젝트를 떠난 기존 수신자가 있습니다. replace로 전체 명단을 지정하세요.")
+    final = target if mode == "replace" else target.union(existing)
+    restored = recover(cfg, identifier, target.difference(existing)) if mode == "restore" else {}
     routes = {}
     channels = {relay.discord_channel(cfg.archive)}
     discord_ids = set()
     print("Discord 개발자 모드에서 사용자 ID와 개인 채널 ID를 각각 복사하세요.")
-    for n in selected:
+    retained = [i for i, uid in enumerate(users, 1) if uid in final - target]
+    for n in selected + retained:
         uid = users[n - 1]
-        print("대상", names[uid])
-        did = input("Discord 사용자 ID > ").strip()
-        cid = input("해당 사용자 개인 채널 ID > ").strip()
+        if uid in existing and (uid not in target or mode == "restore"):
+            did, cid, hook = stored_route(active, uid)
+            print("기존 유지", names[uid])
+        elif uid in restored:
+            did, cid, hook = restored[uid]
+            print("백업 복구 후보", names[uid])
+        else:
+            if mode == "restore":
+                print("일치하는 백업이 없거나 여러 설정이 있어 직접 입력이 필요합니다.")
+            print("대상", names[uid])
+            did = input("Discord 사용자 ID > ").strip()
+            cid = input("해당 사용자 개인 채널 ID > ").strip()
+            hook = getpass.getpass("해당 개인 채널 웹후크 URL (화면에 표시되지 않음) > ").strip()
         if not relay.SNOWFLAKE.fullmatch(did) or did in discord_ids or cid in channels:
             raise SystemExit("사용자 ID 형식 또는 중복된 계정·채널 확인 필요")
-        hook = getpass.getpass("해당 개인 채널 웹후크 URL (화면에 표시되지 않음) > ").strip()
         if relay.discord_channel(hook) != cid:
             raise SystemExit("웹후크와 입력한 채널이 일치하지 않습니다.")
         var = f"PLANE_DISCORD_PERSON_{n}"
@@ -103,7 +178,9 @@ def build():
     for k, v in settings.items():
         os.environ[k] = json.dumps(v) if isinstance(v, dict) else v
     relay.verified_destinations(relay.Config.from_env())
-    print("공용은 요약 1건, 선택한 담당자는 본인 작성 건도 개인 채널에 제목·댓글·멘션을 받습니다.")
+    print("최종 수신자", len(routes), "명 · 본인 작성 포함", settings["PLANE_INCLUDE_SELF"] == "1")
+    if set(existing) - final:
+        print("제외할 수신자", [names.get(uid, uid) for uid in set(existing) - final])
     for uid, route in routes.items():
         print(names[uid], "→", route["discord_id"], "채널", route["channel_id"])
     if input("대상과 열람 권한을 확인했고 기존 티켓 알림과 중복이 없으면 yes 입력 > ").strip() != "yes":
@@ -115,7 +192,7 @@ def main():
     if not sys.stdin.isatty():
         raise SystemExit("대화형 터미널이 필요합니다.")
     content = build()
-    path = Path("/etc/plane-notify/recipients.env.next")
+    path = SETTINGS / "recipients.env.next"
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
         stream.write(content)
     os.replace(stream.name, path)

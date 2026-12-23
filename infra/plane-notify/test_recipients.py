@@ -139,3 +139,85 @@ class RecipientTests(unittest.TestCase):
                                          "PLANE_MEMBER_ROUTES": json.dumps(routes)}, clear=True):
                 with self.assertRaises(ValueError):
                     relay.Config.from_env()
+
+
+class RestoreTests(unittest.TestCase):
+    third = "https://discord.com/api/webhooks/4000/synthetic"
+    third_channel = "100000000000000004"
+    third_id = "123456789012345680"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.active = self.base / "recipients.env"
+        self.destinations = {**DESTS, self.third: self.third_channel}
+        self.save(self.active, ISSUE, self.third, self.third_id)
+
+    def save(self, path, user, hook, did, identifier="TEST"):
+        path.parent.mkdir(exist_ok=True)
+        # Old files can use the same numeric variable for different users.
+        var = "PLANE_DISCORD_PERSON_1"
+        path.write_text(configure.env_text({
+            "PLANE_API_KEY": "current" if path == self.active else "unusable-old-key",
+            "PLANE_IDENTIFIER": identifier, var: hook, "PLANE_INCLUDE_SELF": "1",
+            "PLANE_MEMBER_ROUTES": {user: {"discord_id": did, "webhook_env": var,
+                                           "channel_id": self.destinations[hook]}}}))
+
+    def wizard(self, selection, entries=(), secrets=(), confirm="yes"):
+        def project(config, path):
+            self.assertEqual(config.api_key, "current")
+            return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
+                    "work-items/?per_page=1&fields=id": [],
+                    "members/": [{"id": member, "display_name": str(n)}
+                                 for n, member in enumerate((OTHER, ISSUE, USER))],
+                    "states/": []}[path]
+
+        def read(url):
+            return {"type": 1, "id": url.split("/")[-2], "channel_id": self.destinations[url]}
+
+        with patch.object(configure, "SETTINGS", self.base), patch.dict(os.environ, ENV, clear=True), \
+                patch("builtins.input", side_effect=["yes", selection, *entries, confirm]), \
+                patch("getpass.getpass", side_effect=["", *secrets]), patch("builtins.print") as logs, \
+                patch.object(relay, "project_read", project), patch.object(relay, "exchange", side_effect=read):
+            text = configure.build()
+            self.assertNotIn("synthetic", str(logs.call_args_list))
+            self.assertNotIn("unusable-old-key", text)
+            self.active.write_text(text)
+            return relay.Config.from_env()
+
+    def test_three_one_person_files_and_reordered_list(self):
+        for folder in ("previous.a", "previous.b"):
+            self.save(self.base / folder / "recipients.env", USER, PERSONAL, U)
+        self.save(self.base / "previous.c/recipients.env", OTHER, SECOND, SECOND_ID)
+        cfg = self.wizard("restore 3 1 2")
+        self.assertEqual(cfg.routes, {USER: (PERSONAL, U), OTHER: (SECOND, SECOND_ID),
+                                      ISSUE: (self.third, self.third_id)})
+        self.assertEqual(self.wizard("restore 1 2 3").routes, cfg.routes)
+        routes = relay.personal_routes(cfg, {"kind": "comment", "actor": USER, "assignees": [USER]},
+                                       self.destinations)
+        self.assertEqual(routes, {DESTS[PERSONAL]: {USER: U}})
+
+    def test_incremental_then_explicit_replace(self):
+        self.wizard("3", [U, DESTS[PERSONAL]], [PERSONAL])
+        cfg = self.wizard("1", [SECOND_ID, DESTS[SECOND]], [SECOND])
+        self.assertEqual(set(cfg.routes), {USER, OTHER, ISSUE})
+        self.assertEqual(set(self.wizard("replace 3", [U, DESTS[PERSONAL]], [PERSONAL]).routes), {USER})
+
+    def test_conflicting_or_foreign_backups_require_manual_input(self):
+        self.save(self.base / "previous.a/recipients.env", USER, PERSONAL, U)
+        self.save(self.base / "previous.b/recipients.env", USER, SECOND, SECOND_ID)
+        self.save(self.base / "previous.c/recipients.env", OTHER, SECOND, SECOND_ID, "OTHER")
+        cfg = self.wizard("restore 1 3", [SECOND_ID, DESTS[SECOND], U, DESTS[PERSONAL]], [SECOND, PERSONAL])
+        self.assertEqual(cfg.routes[USER], (PERSONAL, U))
+        self.assertEqual(cfg.routes[OTHER], (SECOND, SECOND_ID))
+
+    def test_cancel_and_duplicate_preserve_active(self):
+        original = self.active.read_bytes()
+        self.save(self.base / "previous.a/recipients.env", USER, PERSONAL, U)
+        with self.assertRaises(SystemExit):
+            self.wizard("restore 3", confirm="no")
+        self.save(self.base / "previous.b/recipients.env", OTHER, PERSONAL, U)
+        with self.assertRaises(SystemExit):
+            self.wizard("restore 1 3")
+        self.assertEqual(original, self.active.read_bytes())
