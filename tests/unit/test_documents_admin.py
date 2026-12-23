@@ -9,6 +9,7 @@ import pytest
 from openapi_check import check
 from pydantic import ValidationError
 
+from rag_shared.cleanse import PII_BLOCK
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AclRollbackRequest,
@@ -29,6 +30,7 @@ from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 TODAY = date(2026, 12, 9)
 NOW_KST = datetime(2026, 12, 9, 10, 0, tzinfo=KST)
@@ -188,17 +190,17 @@ def test_diff_markdown_new_doc_and_updates():
 
 
 def test_check_reason_blocks_fatal_pii_and_masks_contact_salary():
-    assert check_reason(None) == (None, [])
-    assert check_reason("정상 사유") == ("정상 사유", [])
+    assert check_reason(None, PII_BLOCK) == (None, [])
+    assert check_reason("정상 사유", PII_BLOCK) == ("정상 사유", [])
 
-    masked, warnings = check_reason("담당자 010-1234-5678 확인")
+    masked, warnings = check_reason("담당자 010-1234-5678 확인", PII_BLOCK)
     assert masked == "담당자 [연락처] 확인" and warnings == ["WARN:PII_IN_REASON"]
 
-    masked_sal, warn_sal = check_reason("홍길동 과장 연봉 8,000만원 조정 반영")
+    masked_sal, warn_sal = check_reason("홍길동 과장 연봉 8,000만원 조정 반영", PII_BLOCK)
     assert "[급여]" in masked_sal and warn_sal == ["WARN:PII_IN_REASON"]
 
     with pytest.raises(ApiError) as exc:
-        check_reason("주민번호 900101-1234567 포함")
+        check_reason("주민번호 900101-1234567 포함", PII_BLOCK)
     assert exc.value.http_status == 400 and exc.value.code == "VALIDATION_FAILED"
     assert exc.value.extra["issues"] == ["DATA:PII_IN_REASON:resident_registration_number"]
 
@@ -262,6 +264,41 @@ def test_can_view_rejection_follows_visible_set():
     assert can_view_rejection(mgr, ["HR"]) is True
     assert can_view_rejection(mgr, ["OPS"]) is True
     assert can_view_rejection(mgr, ["FIN"]) is False
+    emp = _ctx(role="EMPLOYEE", dept="HR")
+    assert can_view_rejection(emp, ["PUBLIC"]) is False
+    assert can_view_rejection(emp, ["ALL_EMP"]) is False
+    assert can_view_rejection(emp, ["HR"]) is False
+
+
+def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
+
+    policy = DEFAULT_WORKFLOW_POLICY
+    mgr_id = UUID("00000000-0000-4000-8000-000000000021")
+    other_id = UUID("00000000-0000-4000-8000-000000000022")
+    doc_row = {
+        "doc_id": "IT-HR-001", "title": "인사 규정", "doc_type": "official_policy", "dept_owner": "HR",
+        "security_level": "B", "allowed_depts": ["HR"], "is_discoverable": False,
+        "review_reason": "manual_review", "is_admin_review_needed": True, "last_verified_at": None,
+        "current_version_id": None, "is_abandoned": False, "abandoned_at": None,
+        "updated_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST),
+    }
+    ver_row = {
+        "version_id": V1, "doc_id": "IT-HR-001", "doc_version": "v1.0", "version_status": "pending_review",
+        "effective_from": date(2026, 12, 10), "effective_to": None,
+        "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
+        "uploaded_by": mgr_id,
+        "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
+                 'allowed_depts: [HR]\nsecurity_level: B\nreview_reason: manual_review\n---\n'),
+    }
+    mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
+    admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
+    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=mgr_ctx, policy=policy)
+    assert mgr_view.pending is not None
+    assert mgr_view.pending.review_reason == "manual_review"
+    assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
+    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=admin_ctx, policy=policy)
+    assert admin_view.pending is not None
+    assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
 
 
 # --- 12개 경로 인증 · 역할 · 입력 HTTP 계약(DB 없음) ----------------------------------------------------------
@@ -361,6 +398,63 @@ def test_admin_only_routes_reject_dept_manager_and_missing_dept_code_returns_503
     asyncio.run(go())
 
 
+# --- 승인 접수: 열람 범위 확대면 409 APPROVAL_ACL_CONFLICT --------------------------------------------------
+
+
+class _Pool:
+    def __init__(self):
+        self.conn = self
+
+    def acquire(self):
+        return self
+
+    def transaction(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    "head, accepted",
+    [
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n", True),
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [HR]\nsecurity_level: A\n---\n", False),  # 문서(C 전 직원)가 넓음
+        ("---\ndoc_id: IT-FIN-001\nallowed_depts: [ALL_EMP]\n---\n", False),  # 대기 판 등급 없음 → 닫힘
+    ],
+)
+def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeypatch, head, accepted):
+    from rag_api.contracts.documents_admin import OptionalReasonRequest
+    from rag_api.documents.admin import restore
+
+    enqueued = []
+
+    async def fetch(conn, ctx, doc_id, *, lock=False, **_):  # #161 은 정책 · 지정 검수자 인자를 더 넘김
+        assert lock
+        return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head) | {"uploaded_by": None}]
+
+    async def enqueue(*args, **kwargs):
+        enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
+        return UUID(int=9)
+
+    monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
+    monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None,
+                                  policy=DEFAULT_WORKFLOW_POLICY, pii_block=PII_BLOCK)
+    if accepted:
+        assert asyncio.run(call).job_id == UUID(int=9)
+        assert enqueued == ["approve"]
+        return
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(call)
+    assert (exc.value.http_status, exc.value.code) == (409, "CONFLICT")
+    assert exc.value.extra["detail"]["reason"] == "APPROVAL_ACL_CONFLICT"
+    assert enqueued == []
+
+
 # --- 파이프라인 RestoreRequest(approve) · _approve_header 단위 검증 -------------------------------------------
 
 
@@ -423,6 +517,12 @@ def test_restore_request_approve_parsing_and_allows_conditions():
     assert req.allows(doc_row | {"security_level": "B", "allowed_depts": ["FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
     assert req.allows(doc_row, [v2_row, v1_row], v2_row | {"version_status": "rejected"}, TODAY) is False
     assert req.allows(doc_row, [v2_row, v1_row | {"version_status": "archived"}], v2_row, TODAY) is False
+
+    # 부서 순서만 바뀐 것은 같은 열람 값(리뷰: 부서 순서 무시), 부서가 늘면 거절
+    multi = RestoreRequest.parse(_restore_job(base_payload | {"security_level": "B", "allowed_depts": ["IT", "HR"]}))
+    b_doc = doc_row | {"security_level": "B"}
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT"]}, [v2_row, v1_row], v2_row, TODAY) is True
+    assert multi.allows(b_doc | {"allowed_depts": ["HR", "IT", "FIN"]}, [v2_row, v1_row], v2_row, TODAY) is False
 
     # approve 에 dept_owner 누락 / 빈 문자열 / 잘못된 requested_by 는 거부
     for bad in (
@@ -513,3 +613,49 @@ def test_worker_restore_header_rejects_whitespace_title_and_keeps_legacy_compat(
         with pytest.raises(JobError) as exc:
             Worker._restore_header(raw, "IT-FIN-001")
         assert exc.value.code == "DATA:ARCHIVE_INVALID"
+
+
+class _RestoreConn(_Pool):
+    async def fetchval(self, sql, *args):
+        return "chunk_history" in sql  # 청크는 chunk_history 에만 있음 → 승인 승격 갈래
+
+
+@pytest.mark.parametrize("doc_scope, promoted", [({}, True), ({"security_level": "D", "allowed_depts": ["PUBLIC"]}, False)])
+def test_worker_approve_skips_before_promotion_when_document_scope_is_wider(monkeypatch, doc_scope, promoted):
+    from types import SimpleNamespace
+
+    from rag_pipeline import worker_restore
+
+    raw = (
+        "---\ndoc_id: IT-FIN-001\ntitle: 지출결의서 기준\ndoc_type: official_policy\nsource_tier: 1\n"
+        "knowledge_pack: it_service\neffective_from: 2026-12-01\nclassification_method: manual_frontmatter\n"
+        "allowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n# 본문\n"
+    )
+    finished = []
+
+    async def state(conn, job, request):
+        return _doc(**doc_scope), {"raw_markdown": raw}
+
+    async def no_lock(conn):
+        return None
+
+    async def finish(*args):
+        finished.append(args[2].doc_id)
+
+    monkeypatch.setattr(worker_restore, "lock_dictionary", no_lock)
+    monkeypatch.setattr(worker_restore, "restore_state", state)
+    monkeypatch.setattr(worker_restore, "finish_approve", finish)
+    job = _restore_job({
+        "kind": "approve", "doc_id": "IT-FIN-001", "version_id": str(V2), "current_version_id": str(V1),
+        "current_effective_to": None, "security_level": "C", "allowed_depts": ["ALL_EMP"],
+        "is_discoverable": False, "dept_owner": "FIN",
+    })
+    run = worker_restore.run_restore(SimpleNamespace(hooks={}), _RestoreConn(), job)
+    if promoted:
+        asyncio.run(run)
+        assert finished == ["IT-FIN-001"]
+        return
+    with pytest.raises(JobError) as exc:
+        asyncio.run(run)
+    assert exc.value.code == "SKIP:STATE_CHANGED"
+    assert finished == []

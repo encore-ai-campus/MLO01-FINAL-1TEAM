@@ -29,16 +29,30 @@ CODES = {
                                       413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", "/api/v1/qa/answers"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 413: [],
                                      422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/api/v1/ojt/questions"): {200: [], 401: ["UNAUTHENTICATED"], 403: ["ACCOUNT_INACTIVE"],
+                                       500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
                                  413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
+        200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
+    ("PUT", "/admin/v1/ojt/public-questions"): {
+        200: [], 413: [], **ADMIN_COMMON},
     ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
-    ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
+    ("PUT", "/admin/v1/packs/active"): {
+        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON,
+        403: [*ADMIN_COMMON[403], "REAUTH_REQUIRED"]},
+    ("GET", "/admin/v1/settings/policies"): {200: [], 401: ["UNAUTHENTICATED"],
+                                            403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                            500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/settings/policies/{key}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "VERSION_MISMATCH"], 413: [], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS):{200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
@@ -128,14 +142,56 @@ def test_sse_route_documents_status_events_with_the_job_view_body():
     assert doc["properties"]["data"]["contentSchema"] == {"$ref": "#/components/schemas/JobView"}
 
 
-def test_pack_list_schema_matches_the_read_only_contract():
+def test_pack_routes_schema_matches_contract():
     assert set(API["paths"]["/admin/v1/packs"]) == {"get"}
     responses = API["paths"]["/admin/v1/packs"]["get"]["responses"]
     assert set(responses) == {"200", "401", "403", "500", "503"}
     assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
     schema = responses["200"]["content"]["application/json"]["schema"]
-    assert not errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
-    assert errors(schema, {"active_pack": "it_service", "available_packs": [1], "trace_id": "adm-1"}, API)
+    valid_list = {
+        "active_pack": "it_service",
+        "available_packs": [],
+        "status": "synced",
+        "sync_details": {"app": "synced", "pipe": "synced"},
+        "trace_id": "adm-1",
+    }
+    assert not errors(schema, valid_list, API)
+    assert not errors(schema, {**valid_list, "status": "partial_sync", "sync_details": {"app": "synced", "pipe": "unreachable"}}, API)
+    assert errors(schema, {**valid_list, "available_packs": [1]}, API)
+    assert errors(schema, {**valid_list, "status": "other"}, API)
+    assert errors(schema, {"active_pack": "it_service", "available_packs": [], "trace_id": "adm-1"}, API)
+
+    assert set(API["paths"]["/admin/v1/packs/active"]) == {"put"}
+    switch_res = API["paths"]["/admin/v1/packs/active"]["put"]["responses"]
+    assert set(switch_res) == {"200", "400", "401", "403", "409", "413", "422", "500", "503"}
+    assert switch_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    switch_schema = switch_res["200"]["content"]["application/json"]["schema"]
+    assert not errors(switch_schema, {**valid_list, "warnings": ["WARN:PII_IN_REASON"]}, API)
+    assert errors(switch_schema, {**valid_list, "warnings": [1]}, API)
+
+    assert "/internal/v1/settings/sync" not in PIPELINE["paths"]
+    assert "SyncRequest" not in PIPELINE["components"]["schemas"]
+
+
+def test_ojt_questions_schema_matches_contract():
+    assert set(API["paths"]["/api/v1/ojt/questions"]) == {"get"}
+    responses = API["paths"]["/api/v1/ojt/questions"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    assert not errors(schema, {"audience": "department", "dept_code": "FIN", "questions": ["질문"], "trace_id": "ojt-1"}, API)
+    assert not errors(schema, {"audience": "public", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
+    assert errors(schema, {"audience": "other", "dept_code": None, "questions": [], "trace_id": "ojt-1"}, API)
+    assert errors(schema, {"audience": "department", "dept_code": "FIN", "questions": [1], "trace_id": "ojt-1"}, API)
+
+    for path, expected_codes in (
+        ("/admin/v1/departments/{dept_code}/ojt-questions", {"200", "401", "403", "404", "413", "422", "500", "503"}),
+        ("/admin/v1/ojt/public-questions", {"200", "401", "403", "413", "422", "500", "503"}),
+    ):
+        assert set(API["paths"][path]) == {"put"}
+        put_res = API["paths"][path]["put"]["responses"]
+        assert set(put_res) == expected_codes
+        assert put_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
 
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
@@ -152,6 +208,50 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
     assert "audit_log_id" in schemas["AdminDocumentAclResponse"]["properties"]
     assert schemas["AdminDocumentDetailResponse"]["properties"]["restore_job"]
     assert schemas["RestoreJobStatusResponse"]["properties"]["state"]
+    pending_props = schemas["PendingVersionSummary"]["properties"]
+    assert pending_props["can_approve"]["type"] == "boolean"
+    assert pending_props["can_reject"]["type"] == "boolean"
+    pending_reason_enum = next(s["enum"] for s in pending_props["review_reason"]["anyOf"] if "enum" in s)
+    doc_reason_enum = next(s["enum"] for s in schemas["AdminDocument"]["properties"]["review_reason"]["anyOf"] if "enum" in s)
+    assert "manual_review" in pending_reason_enum and "manual_review" in doc_reason_enum
+
+
+def test_ui_context_returns_200_with_workflow_capabilities():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+    from uuid import UUID
+
+    from fastapi.testclient import TestClient
+
+    from rag_api.auth.context import AuthContext
+    from rag_api.main import create_app
+
+    async def active_newhire(_request):
+        return AuthContext(
+            principal_type="user",
+            user_id=UUID("00000000-0000-4000-8000-000000000011"),
+            status="ACTIVE",
+            dept_code="ENG",
+            role="NEW_HIRE",
+            active_pack="it_service",
+            snapshot_at=datetime.now(UTC),
+        )
+
+    app = create_app(auth_resolver=active_newhire)
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
+                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    client = TestClient(app)
+    res = client.get("/api/v1/ui/context")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["authenticated"] is True and body["account_dept"] == "ENG"
+    caps = body["workflow_capabilities"]
+    assert caps["can_upload"] is True and caps["always_requires_review"] is True
+    assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
+    assert caps["allowed_security_levels"] == ["B", "C"]
+    assert caps["can_review"] is False and caps["can_self_approve"] is False
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
@@ -181,6 +281,19 @@ def test_validator_catches_a_qa_body_that_fits_no_result_shape():
           "status": {"complete": True, "is_fallback": False, "reason_codes": []}, "trace_id": "qa-1"}
     assert errors(schema, ok, API) == []
     assert errors(schema, ok | {"result": "answered"}, API)  # answered 모양이 아님(header·answer 등 없음)
+
+
+def test_qa_request_multiturn_history_schema_matches_contract():
+    schemas = API["components"]["schemas"]
+    qa_req = schemas["QARequest"]["properties"]
+    assert "history" in qa_req and "previous_query" in qa_req
+    assert qa_req["history"]["type"] == "array"
+    assert qa_req["history"]["default"] == []
+    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
+    turn = schemas["ConversationTurn"]["properties"]
+    assert turn["role"]["enum"] == ["user", "assistant"]
+    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
 
 
 def test_problems_flags_undocumented_status_media_type_and_sse_data():

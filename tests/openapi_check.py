@@ -9,9 +9,13 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("POST", "/api/v1/search/documents"),
         ("POST", "/api/v1/search/archive"),
         ("POST", "/api/v1/qa/answers"),
+        ("GET", "/api/v1/ojt/questions"),
         ("POST", "/api/v1/feedback"),
         ("GET", "/admin/v1/feedback"),
+        ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"),
+        ("PUT", "/admin/v1/ojt/public-questions"),
         ("GET", "/admin/v1/packs"),
+        ("PUT", "/admin/v1/packs/active"),
         ("GET", "/admin/v1/documents"),
         ("GET", "/admin/v1/documents/restore-jobs/{job_id}"),
         ("GET", "/admin/v1/documents/{doc_id}"),
@@ -29,6 +33,8 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("POST", "/admin/v1/documents/{doc_id}/acl/rollback"),
         ("PUT", "/admin/v1/documents/{doc_id}/discoverable"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/admin/v1/settings/policies"),  # 1.0 밖(정책 설정화 계획 0.3)
+        ("PUT", "/admin/v1/settings/policies/{key}"),
     },
     "rag_pipeline": {
         ("POST", "/admin/v1/ingestion/uploads"),

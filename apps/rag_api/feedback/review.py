@@ -7,7 +7,7 @@ from rag_api.contracts.feedback_review import (
 )
 from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
-from rag_shared.current_version import KST, current_predicate
+from rag_shared.current_version import KST, current_predicate, quarter_start
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
@@ -45,21 +45,17 @@ WHERE {current} AND d.knowledge_pack = ANY({packs}::text[])
 """
 
 
-def _quarter_start(index: int) -> datetime:
-    year, quarter = divmod(index, 4)
-    return datetime(year, quarter * 3 + 1, 1, tzinfo=UTC)
-
-
-def _page_query(filters: ReviewListQuery, ctx: AuthContext, now: datetime):
+def _page_query(filters: ReviewListQuery, ctx: AuthContext, now: datetime, scope: str):
+    """`scope` 는 설정 `admin_features.feedback_review` 의 그 역할 범위. `all` 이 아니면 모두 주 부서로 좁힘(닫힘)."""
     quarter = now.year * 4 + (now.month - 1) // 3
     where = Sql("f.created_at >= $? AND f.created_at < $? AND f.review_status = ANY($?::text[])",
-                (_quarter_start(quarter - 3), _quarter_start(quarter + 1), filters.status.split(",")))
+                (quarter_start(quarter - 3), quarter_start(quarter + 1), filters.status.split(",")))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
     if filters.golden:
         where += Sql(" AND f.is_golden_candidate")
-    if ctx.role == "DEPT_MANAGER":
+    if scope != "all":
         where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
     if filters.sort == "newest":
         compare, ordering = "<", "f.created_at DESC, f.feedback_id DESC"
@@ -92,9 +88,9 @@ def _citation(row, depts, own) -> ReviewCitation:
     return hidden
 
 
-async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str) -> ReviewListResponse:
+async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str, scope: str) -> ReviewListResponse:
     now = datetime.now(UTC)
-    sql, args = _page_query(filters, ctx, now)
+    sql, args = _page_query(filters, ctx, now, scope)
     cited = {}
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         rows = await conn.fetch(sql, *args)

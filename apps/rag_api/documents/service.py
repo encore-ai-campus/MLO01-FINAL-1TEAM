@@ -19,11 +19,13 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
 from rag_shared.current_version import current_predicate, today_kst
+from rag_shared.policy import denial_reason
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
-HEAD_CHARS = 4096  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 보고 그 판은 닫힘(ADMIN 도, `header_allows`)
+DEFAULT_VERSION_HEAD_CHARS = 4096
+HEAD_CHARS = DEFAULT_VERSION_HEAD_CHARS  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 보고 그 판은 닫힘(ADMIN 도, `header_allows`)
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
@@ -220,7 +222,7 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
         raise not_found()
     archived = row["asked_version"] is not None and not row["asked_current"]
     _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
-                  "grade_a_denied" if row["security_level"] == "A" else "dept_forbidden", trace_id, ip)
+                  denial_reason(row["security_level"]), trace_id, ip)
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
@@ -254,8 +256,7 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
         meta = split_header(wanted["head"])[0]
-        reason = ("header_unreadable" if not meta else
-                  "grade_a_denied" if version_level(meta, wanted["security_level"]) == "A" else "dept_forbidden")
+        reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
         _audit_denial(pool, ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
         raise not_found()
 
