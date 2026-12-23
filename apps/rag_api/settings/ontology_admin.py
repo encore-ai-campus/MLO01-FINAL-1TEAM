@@ -129,7 +129,7 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
 
 async def _check_depts(conn, row: dict, sent: set[str]) -> None:
     owner = [row["dept_owner"]] if "dept_owner" in sent else []
-    depts = row["allowed_depts"] if row["security_level"] == "B" and sent & set(ACL_FIELDS) else []
+    depts = row["allowed_depts"] if row["security_level"] not in WHOLE_DEPTS and sent & set(ACL_FIELDS) else []
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
