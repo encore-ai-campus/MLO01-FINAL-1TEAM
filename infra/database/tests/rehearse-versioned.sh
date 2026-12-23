@@ -231,6 +231,9 @@ SQL
         20261208_04_pipeline_intake_audit.sql)
             pipeline_guard_catalog=$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)
             ;;
+        20261223_04_local_auth.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
+            ;;
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
@@ -241,9 +244,6 @@ SQL
             if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
-            ;;
-        20261223_04_local_auth.sql)
-            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
     esac
     apply
