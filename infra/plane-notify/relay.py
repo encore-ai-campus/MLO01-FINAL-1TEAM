@@ -79,6 +79,7 @@ class Config:
     item_resource: str = "work-items"
     page_poll: bool = False
     page_webhook: bool = False
+    ticket_mode: str = "off"
 
     @classmethod
     def from_env(cls):
@@ -108,12 +109,16 @@ class Config:
         resource = get("PLANE_ITEM_RESOURCE", "work-items")
         if resource not in ("work-items", "issues"):
             raise ValueError("Invalid item resource")
+        ticket_mode = get("PLANE_TICKET_MODE", "off")
+        if ticket_mode not in ("off", "archive", "full"):
+            raise ValueError("Invalid ticket notification mode")
         page_poll = get("PLANE_PAGE_POLL", "0") == "1"
         key = get("PLANE_API_KEY", "")
         if page_poll and not key:
             raise ValueError("Page polling requires verified API access")
         return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource,
-                   page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1")
+                   page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1",
+                   ticket_mode=ticket_mode)
 
 
 def normalize(payload, config, *, source="webhook"):
@@ -126,6 +131,8 @@ def normalize(payload, config, *, source="webhook"):
     if event in ("issue", "issue_comment") and payload.get("action") not in ("create", "created"):
         return None
     kind = EVENTS[event]
+    if kind == "ticket" and config.ticket_mode == "off":
+        return None
     if kind == "page":
         enabled = {"webhook": config.page_webhook, "poll": config.page_poll}
         if not enabled.get(source, False):
@@ -147,12 +154,18 @@ def normalize(payload, config, *, source="webhook"):
     item = uuid(data.get("issue_id") or data.get("issue") or data.get("work_item_id"))
     if kind == "comment" and not item:
         return None
+    if kind == "page":
+        try:
+            created = parsed_time(data.get("created_at")).isoformat()
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return None
     actor = uuid(data.get("actor") or data.get("created_by_id") or data.get("created_by"))
     seq = data.get("sequence_id")
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
             "actor": actor, "assignees": [] if kind == "page" else assignees(data),
             "sequence": seq if type(seq) is int and seq > 0 else None,
-            "time": timestamp(data.get("created_at"))}
+            "time": timestamp(data.get("created_at")),
+            **({"created_at": created} if kind == "page" else {})}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -177,39 +190,79 @@ def exchange(url, message=None, headers=None):
         return json.loads(result.read(MAX_BODY + 1))
 
 
+def discord_channel(hook):
+    result = exchange(discord_url(hook))
+    cid = result.get("channel_id")
+    expected = urlsplit(hook).path.rstrip("/").split("/")[-2]
+    if (result.get("type") != 1 or result.get("id") != expected
+            or not isinstance(cid, str) or not SNOWFLAKE.fullmatch(cid)):
+        raise ValueError("Unverified Discord channel")
+    return cid
+
+
 def verified_destinations(config):
     """Reject duplicate physical Discord channels or unverified incoming webhooks."""
     hooks = {config.archive, *(value[0] for value in config.routes.values())}
     channels = {}
     for hook in hooks:
-        result = exchange(discord_url(hook))
-        cid = result.get("channel_id")
-        expected = urlsplit(hook).path.rstrip("/").split("/")[-2]
-        if (result.get("type") != 1 or result.get("id") != expected
-                or not isinstance(cid, str) or not SNOWFLAKE.fullmatch(cid)
-                or cid in channels):
-            raise ValueError("Unverified or duplicate Discord channel")
+        cid = discord_channel(hook)
+        if cid in channels:
+            raise ValueError("Duplicate Discord channel")
         channels[cid] = hook
     if any(url == config.archive for url, _ in config.routes.values()):
         raise ValueError("Archive and personal routes must be separate")
     return {url: cid for cid, url in channels.items()}
 
 
-def lookup_item(config, event):
+def lookup_item(config, event, *, required=False):
     if not config.api_key or event["kind"] == "page":
-        return event
+        return None if required else event
     path = (f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
             f"{config.item_resource}/{event['item']}/")
     try:
         result = exchange(config.base_url + path, headers={"X-API-Key": config.api_key})
         if uuid(result.get("id")) != event["item"]:
             raise ValueError("Item mismatch")
+        for name, expected in (("project", config.project_id), ("workspace", config.workspace_id)):
+            for field in (name, name + "_id"):
+                if field in result and uuid(result[field]) != expected:
+                    raise ValueError("Item scope mismatch")
         seq = result.get("sequence_id")
         return {**event, "assignees": assignees(result),
                 "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
     except Exception:
-        LOG.warning("Work-item metadata lookup failed; only known routing data will be used")
-        return event
+        LOG.warning("Work-item metadata lookup failed")
+        return None if required else event
+
+
+def personal_routes(config, event, destinations):
+    """Bind each Discord ID to the Plane member and physical channel at routing time."""
+    groups = {}
+    if event["kind"] == "comment" or (event["kind"] == "ticket" and config.ticket_mode == "full"):
+        for member in event["assignees"]:
+            if member == event["actor"] or member not in config.routes:
+                continue
+            hook, uid = config.routes[member]
+            channel = destinations.get(hook)
+            if channel and channel != destinations[config.archive]:
+                groups.setdefault(channel, {})[member] = uid
+    return groups
+
+
+def confirm_personal(config, event, destinations, hook, channel, users):
+    # No inference from stored Discord IDs alone, including legacy queued records.
+    original = event.get("recipients", {}).get(channel)
+    if not original or sorted(set(original.values())) != users or not config.api_key:
+        return False
+    if not hook or hook == config.archive or personal_routes(config, event, destinations).get(channel) != original:
+        return False
+    try:
+        if discord_channel(hook) != channel:
+            return False
+    except Exception:
+        return False
+    current = lookup_item(config, event, required=True)
+    return current is not None and personal_routes(config, current, destinations).get(channel) == original
 
 
 def embed(config, event, users=()):
@@ -285,6 +338,10 @@ class Queue:
         if db is None:
             with self.db() as conn:
                 return self.enqueue(event, conn)
+        if event["kind"] == "page":
+            cutoff = db.execute("SELECT value FROM flags WHERE key='page_baseline'").fetchone()
+            if cutoff and parsed_time(event["created_at"]) <= parsed_time(cutoff[0]):
+                return False
         key = f"{event['kind']}:{event['id']}"
         return bool(db.execute("INSERT OR IGNORE INTO events(key,payload) VALUES (?,?)",
                                (key, json.dumps(event))).rowcount)
@@ -295,14 +352,14 @@ class Queue:
         if not row:
             return False
         key, data = row
-        event = lookup_item(config, json.loads(data))
-        groups = {destinations[config.archive]: set()}
-        if event["kind"] in ("ticket", "comment"):
-            for plane_id in event["assignees"]:
-                if plane_id == event["actor"] or plane_id not in config.routes:
-                    continue
-                hook, uid = config.routes[plane_id]
-                groups.setdefault(destinations[hook], set()).add(uid)
+        event = json.loads(data)
+        groups = {}
+        if event["kind"] != "ticket" or config.ticket_mode != "off":
+            event = lookup_item(config, event)
+            groups[destinations[config.archive]] = set()
+            event["recipients"] = personal_routes(config, event, destinations)
+            for channel, recipients in event["recipients"].items():
+                groups[channel] = set(recipients.values())
         with self.db() as db:
             for channel, users in groups.items():
                 db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
@@ -324,11 +381,18 @@ class Queue:
         hook = next((url for url, cid in destinations.items() if cid == channel), None)
         state, receipt, next_try = ("FAILED", "", 0)
         event = json.loads(payload)
-        # Old queues may contain a personal delivery from an earlier release.
-        if event["kind"] == "page" and (hook != config.archive or not (config.page_poll or config.page_webhook)):
+        users = json.loads(users)
+        kind = event["kind"]
+        if kind == "page" and (hook != config.archive or not (config.page_poll or config.page_webhook)):
             state = "SKIPPED"
-        elif hook:
-            state, receipt, next_try = post(hook, embed(config, event, json.loads(users)))
+        elif kind == "ticket" and (config.ticket_mode == "off" or (users and config.ticket_mode != "full")):
+            state = "SKIPPED"
+        elif hook == config.archive and (not users or kind == "page"):
+            state, receipt, next_try = post(hook, embed(config, event))
+        elif confirm_personal(config, event, destinations, hook, channel, users):
+            state, receipt, next_try = post(hook, embed(config, event, users))
+        else:
+            state = "HELD"
         if state == "RETRY" and attempts >= 4:
             state = "FAILED"
         with self.db() as db:
@@ -337,35 +401,34 @@ class Queue:
         LOG.info("Discord delivery %s", state)
         return True
 
+    def start_page_scan(self, started):
+        """Persist the first scan boundary before accepting concurrent webhooks."""
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO flags(key,value) VALUES ('page_baseline',?)",
+                       (started.isoformat(),))
+
     def pages(self, pages, config, scan_started=None):
-        """Baseline a complete read without replay; atomically record only later new public pages."""
+        """Use the original scan start even on the first response and across retries."""
         if not config.page_poll:
             return
+        self.start_page_scan(scan_started or datetime.now(timezone.utc))
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute("SELECT value FROM flags WHERE key='page_baseline'").fetchone()
             for page in pages:
-                # Record even invisible pages so a subsequent ACL change is not a creation.
                 ident = uuid(page.get("id"))
                 if not ident:
                     raise ValueError("Invalid page ID")
                 seen = db.execute("INSERT OR IGNORE INTO page_baseline(id) VALUES (?)", (ident,)).rowcount
-                if seen and active:
-                    # Existing pages newly visible after an ACL change are not creations.
-                    try:
-                        if parsed_time(page.get("created_at")) <= parsed_time(active[0]):
-                            continue
-                    except (ValueError, TypeError, AttributeError):
-                        continue
-                    event = normalize({"workspace_id": config.workspace_id, "event": "page.created",
-                                       "data": {**page, "project_id": config.project_id}}, config, source="poll")
-                    if event:
-                        self.enqueue(event, db)
-                elif not active:
-                    db.execute("INSERT OR IGNORE INTO events(key,payload,routed) VALUES (?,?,1)",
-                               (f"page:{ident}", "{}"))
-            db.execute("INSERT OR IGNORE INTO flags(key,value) VALUES ('page_baseline',?)",
-                       ((scan_started or datetime.now(timezone.utc)).isoformat(),))
+                if not seen:
+                    continue
+                # The GET is project-scoped. Never override a contradictory project in its response.
+                data = dict(page)
+                if not any(key in data for key in ("project_id", "project", "project_ids")):
+                    data["project_id"] = config.project_id
+                event = normalize({"workspace_id": config.workspace_id, "event": "page.created",
+                                   "data": data}, config, source="poll")
+                if event:
+                    self.enqueue(event, db)
 
 
 def fetch_pages(config):
@@ -465,6 +528,8 @@ def main():
         LOG.error("Another relay instance is active")
         raise SystemExit(1) from None
     queue = Queue(str(state))
+    if config.page_poll:
+        queue.start_page_scan(datetime.now(timezone.utc))
     server = HTTPServer(("127.0.0.1", int(os.environ.get("PLANE_NOTIFY_PORT", "8766"))), handler(config, queue))
     stop = threading.Event()
     thread = threading.Thread(target=worker, args=(config, queue, destinations, stop), daemon=True)

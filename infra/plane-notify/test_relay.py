@@ -26,7 +26,7 @@ PERSONAL = "https://discord.com/api/webhooks/2000/synthetic"
 U = "123456789012345678"
 DEST = {ARCHIVE: "100000000000000001", PERSONAL: "100000000000000002"}
 CONFIG = relay.Config(WS, PROJECT, "example", "https://example.invalid", "synthetic-secret",
-                      ARCHIVE, {USER: (PERSONAL, U)})
+                      ARCHIVE, {USER: (PERSONAL, U)}, ticket_mode="full")
 
 
 def event(event="issue", action="created", **extra):
@@ -74,6 +74,171 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(relay.signed(raw + b" ", sig, CONFIG.secret))
         self.assertFalse(relay.signed(raw, "", CONFIG.secret))
 
+    def test_default_ticket_owner_and_archive_opt_in(self):
+        cfg = replace(CONFIG, ticket_mode="off")
+        for name in ("issue", "workitem.created"):
+            self.assertIsNone(relay.normalize(event(name), cfg))
+        for name in ("issue_comment", "workitem.comment.created"):
+            self.assertEqual(relay.normalize(event(name, issue=ISSUE, id=COMMENT), cfg)["kind"], "comment")
+        archive = replace(cfg, ticket_mode="archive")
+        self.q.enqueue(relay.normalize(event(), archive))
+        self.q.route_one(archive, DEST)
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT channel,users FROM deliveries").fetchall(), [(DEST[ARCHIVE], "[]")])
+
+    def test_ticket_mode_downgrade_before_route_or_send(self):
+        for mode in ("off", "archive"):
+            for routed in (False, True):
+                q = relay.Queue(str(Path(self.tmp.name) / f"{mode}-{routed}.db"))
+                cfg = replace(CONFIG, ticket_mode=mode)
+                q.enqueue(relay.normalize(event(), CONFIG))
+                q.route_one(CONFIG if routed else cfg, DEST)
+                sent = []
+
+                def post(url, msg):
+                    sent.append((url, msg["content"]))
+                    return "SENT", U, 0
+
+                while q.send_one(cfg, DEST, post):
+                    pass
+                self.assertEqual(sent, [] if mode == "off" else [(ARCHIVE, "")])
+
+    def test_personal_revalidation(self):
+        for raw in (event(), event("issue_comment", issue=ISSUE, id=COMMENT)):
+            for retry in (False, True):
+                for change in ("unchanged", "discord_id", "removed", "reassigned", "key", "unavailable",
+                               "channel", "scope", "legacy", "unassigned", "same_id_other_member"):
+                    with self.subTest(kind=raw["event"], retry=retry, change=change):
+                        self.check_delivery(raw, retry, change)
+
+    def check_delivery(self, raw, retry, change):
+        name = f"{raw['event']}-{retry}-{change}.db"
+        q = relay.Queue(str(Path(self.tmp.name) / name))
+        cfg = replace(CONFIG, api_key="synthetic")
+        dest = DEST.copy()
+        q.enqueue(relay.normalize(raw, cfg))
+        sent = []
+        current = {"id": ISSUE, "assignees": [USER], "project": PROJECT}
+        metadata = {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}
+
+        def read(url, **kwargs):
+            if url == PERSONAL:
+                return metadata
+            if not current:
+                raise URLError("unavailable")
+            return current
+
+        def post(url, msg):
+            sent.append((url, msg["allowed_mentions"]["users"]))
+            return "SENT", U, 0
+
+        with patch.object(relay, "exchange", side_effect=read):
+            q.route_one(cfg, dest)
+            self.assertTrue(q.send_one(cfg, dest, post))
+            if retry:
+                with patch.object(relay, "time") as clock:
+                    clock.time.return_value = 100
+                    self.assertTrue(q.send_one(cfg, dest, lambda *_: ("RETRY", "", 102)))
+                with q.db() as db:
+                    self.assertEqual(db.execute("SELECT state FROM deliveries WHERE channel=?",
+                                                (dest[PERSONAL],)).fetchone(), ("RETRY",))
+            if change == "discord_id":
+                cfg = replace(cfg, routes={USER: (PERSONAL, "223456789012345678")})
+            elif change == "removed":
+                cfg = replace(cfg, routes={})
+                dest.pop(PERSONAL)
+            elif change == "reassigned":
+                current["assignees"] = [OTHER]
+            elif change == "same_id_other_member":
+                current["assignees"] = [WS]
+                cfg = replace(cfg, routes={WS: (PERSONAL, U)})
+            elif change == "key":
+                cfg = replace(cfg, api_key="")
+            elif change == "unavailable":
+                current.clear()
+            elif change == "channel":
+                metadata["channel_id"] = DEST[ARCHIVE]
+            elif change == "scope":
+                current["project"] = OTHER
+            elif change == "legacy":
+                with q.db() as db:
+                    db.execute("UPDATE events SET payload=?", (json.dumps(relay.normalize(raw, cfg)),))
+            elif change == "unassigned":
+                current["assignees"] = []
+            reopened = relay.Queue(q.path)
+            self.assertTrue(reopened.send_one(cfg, dest, post))
+            self.assertFalse(reopened.send_one(cfg, dest, post))
+        expected = [(ARCHIVE, [])]
+        if change == "unchanged":
+            expected.append((PERSONAL, [U]))
+        self.assertEqual(sent, expected)
+        with reopened.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM deliveries WHERE channel=?", (DEST[PERSONAL],)).fetchone(),
+                             ("SENT" if change == "unchanged" else "HELD",))
+
+    def test_comment_429_recheck_without_restart(self):
+        cfg = replace(CONFIG, api_key="synthetic", ticket_mode="off")
+        comment = event("issue_comment", id=COMMENT, issue=ISSUE, assignees=[])
+        self.q.enqueue(relay.normalize(comment, cfg))
+        posts = []
+        owner = USER
+
+        def exchange(url, message=None, **kwargs):
+            if message is None:
+                if url == PERSONAL:
+                    return {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}
+                return {"id": ISSUE, "project": PROJECT, "assignees": [owner]}
+            posts.append(url)
+            if url == relay.discord_url(PERSONAL, True):
+                raise HTTPError(url, 429, "", {"Retry-After": "5"}, None)
+            return {"id": U, "mentions": []}
+
+        with patch.object(relay, "exchange", side_effect=exchange), patch.object(relay, "time") as clock:
+            clock.time.return_value = 100
+            self.q.route_one(cfg, DEST)
+            self.assertTrue(self.q.send_one(cfg, DEST))
+            self.assertTrue(self.q.send_one(cfg, DEST))
+            self.assertFalse(self.q.send_one(cfg, DEST))
+            owner = OTHER
+            clock.time.return_value = 105
+            self.assertTrue(self.q.send_one(cfg, DEST))
+            self.assertFalse(self.q.send_one(cfg, DEST))
+        self.assertEqual(posts, [relay.discord_url(ARCHIVE, True), relay.discord_url(PERSONAL, True)])
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT state,attempts FROM deliveries ORDER BY rowid").fetchall(),
+                             [("SENT", 1), ("HELD", 2)])
+
+    def test_first_page_scan_overlap(self):
+        cfg = replace(CONFIG, page_poll=True, page_webhook=True)
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        for order in ("poll-first", "webhook-first", "poll-only"):
+            with self.subTest(order=order):
+                q = relay.Queue(str(Path(self.tmp.name) / f"{order}.db"))
+                q.start_page_scan(start)
+                q = relay.Queue(q.path)
+                pages = [event("page.created", id=ident, access=access,
+                               created_at=(start + timedelta(seconds=delta)).isoformat())
+                         for ident, access, delta in ((ISSUE, 0, -1), (COMMENT, 0, 0), (PAGE, 0, 1),
+                                                      (USER, 1, 1), (OTHER, None, 1))]
+                pages.append(event("page.created", id=WS, access=0, created_at=None))
+
+                def receive():
+                    for raw in pages:
+                        item = relay.normalize(raw, cfg)
+                        if item:
+                            q.enqueue(item)
+
+                if order == "webhook-first":
+                    receive()
+                q.pages([raw["data"] for raw in pages], cfg, start + timedelta(seconds=10))
+                if order == "poll-first":
+                    receive()
+                self.assertTrue(q.route_one(cfg, DEST))
+                self.assertFalse(q.route_one(cfg, DEST))
+                with q.db() as db:
+                    self.assertEqual(db.execute("SELECT event,channel,users FROM deliveries").fetchall(),
+                                     [("page:" + PAGE, DEST[ARCHIVE], "[]")])
+
     def test_duplicate_and_route(self):
         item = relay.normalize(event(), CONFIG)
         self.assertTrue(self.q.enqueue(item))
@@ -85,7 +250,10 @@ class RelayTests(unittest.TestCase):
             sent.append((url, payload))
             return "SENT", U, 0
         self.assertTrue(self.q.send_one(CONFIG, DEST, post))
-        self.assertTrue(self.q.send_one(CONFIG, DEST, post))
+        with patch.object(relay, "exchange", side_effect=[
+            {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}, {"id": ISSUE, "assignees": [USER]}
+        ]):
+            self.assertTrue(self.q.send_one(replace(CONFIG, api_key="synthetic"), DEST, post))
         self.assertFalse(self.q.send_one(CONFIG, DEST, post))
         self.assertEqual({url for url, _ in sent}, {ARCHIVE, PERSONAL})
         self.assertEqual(sent[0][1]["allowed_mentions"]["users"], [])
@@ -141,7 +309,12 @@ class RelayTests(unittest.TestCase):
             overrides = {} if wh is None else {"PLANE_PAGE_POLL": poll, "PLANE_PAGE_WEBHOOK": wh}
             with patch.dict(relay.os.environ, {**env, **overrides}, clear=True):
                 cfg = relay.Config.from_env()
+                self.assertEqual(cfg.ticket_mode, "off")
                 self.assertEqual((cfg.page_webhook, cfg.page_poll), (wh == "1", poll == "1"))
+
+        with patch.dict(relay.os.environ, {**env, "PLANE_TICKET_MODE": "invalid"}, clear=True):
+            with self.assertRaises(ValueError):
+                relay.Config.from_env()
 
     def test_page_sources_http_and_poll(self):
         for wh, poll in ((False, False), (True, False), (False, True), (True, True)):
