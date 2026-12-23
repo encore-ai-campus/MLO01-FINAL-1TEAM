@@ -263,8 +263,6 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
 
 
 def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeypatch, caplog):
-    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
-
     async def run():
         async with isolated_db() as db:
             owner = db.owner

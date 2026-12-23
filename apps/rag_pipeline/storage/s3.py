@@ -36,20 +36,23 @@ def _checksum_b64(sha256: str) -> str:
     return base64.b64encode(bytes.fromhex(sha256)).decode()
 
 
+def _put_surely_rejected(meta: dict, status: int, code: str) -> bool:
+    """S3 가 PUT 을 확실히 거절했나(저장되지 않았다고 볼 수 있나)."""
+    # SDK 재시도 뒤 거절은 앞선 시도의 저장 여부를 증명할 수 없으므로 확실한 실패로 보지 않는다.
+    if meta.get("RetryAttempts"):
+        return False
+    if not 400 <= status < 500 or status in (408, 429):
+        return False
+    return code not in ("RequestTimeout", "RequestTimeoutException")
+
+
 def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError:
     cause_name = type(exc).__name__
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")
         meta = exc.response.get("ResponseMetadata", {})
         status = meta.get("HTTPStatusCode", 0)
-        # SDK 재시도 뒤 거절은 앞선 시도의 저장 여부를 증명할 수 없으므로 확실한 실패로 보지 않는다.
-        definitive = (
-            is_put
-            and not meta.get("RetryAttempts")
-            and 400 <= status < 500
-            and status not in (408, 429)
-            and code not in ("RequestTimeout", "RequestTimeoutException")
-        )
+        definitive = is_put and _put_surely_rejected(meta, status, code)
         if code in ("NoSuchKey", "NoSuchVersion", "404"):
             return StorageNotFoundError(str(exc), definitive_put_failure=definitive, cause_name=cause_name)
         if code in ("AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 403:
