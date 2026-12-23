@@ -232,6 +232,9 @@ def run():
                     page.screenshot(path=evidence/shot, animations='disabled')
                     results['screens'].append(shot)
                     if role == 'employee':
+                        stale = browser.new_page()
+                        stale.goto(origin+'/ui/groupware')
+                        expect(stale.get_by_text(name, exact=False).first).to_be_visible()
                         sessions.users.clear()
                         assert page.request.get(origin+AUTH+'me').status == 401
                         if mobile:
@@ -245,6 +248,9 @@ def run():
                             expect(page.get_by_text(name, exact=False).first).not_to_be_visible()
                             assert not checks
                             resume.click()
+                        expect(stale.get_by_role('link', name='임직원 로그인')).to_be_visible()
+                        expect(stale.get_by_text(name, exact=False)).to_have_count(0)
+                        stale.close()
                     else:
                         if role == 'admin':
                             endpoint = origin+AUTH+'logout'

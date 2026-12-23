@@ -93,6 +93,8 @@ if (account) {
     checking = true;
     try {
       const active = await currentAccount();
+      // Clear stale views in other tabs only when /me confirms the session is gone.
+      if (active === null) notifyTabs();
       if (active?.user_id !== account) return leave(home);
       clearTimeout(deadline);
       deadline = setTimeout(lockView, idleCheckMs);
