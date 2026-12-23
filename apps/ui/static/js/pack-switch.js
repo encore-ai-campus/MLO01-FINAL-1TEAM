@@ -41,7 +41,7 @@
     message("관리자 확인 및 변경 결과를 기다리고 있습니다.");
     try {
       const pending = fetch(form.action, {
-        method: "POST", body: fields.toString(), credentials: "same-origin", redirect: "error", cache: "no-store"
+        method: "POST", body: fields, credentials: "same-origin", redirect: "error", cache: "no-store"
       });
       fields.delete("password");
       const response = await pending;
