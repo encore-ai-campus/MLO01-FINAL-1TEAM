@@ -2,12 +2,14 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
 from rag_api.adapters.rest.deps import feedback_review_scope, require_feature, require_review_manager
 from rag_api.contracts.feedback_review import ReviewListQuery
-from rag_api.feedback.review import _page_query
+from rag_api.feedback import detail, export
+from rag_api.feedback.review import _page_query, review_scope
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.auth_context import AuthContext
@@ -50,15 +52,56 @@ def test_review_manager_follows_the_setting_not_role_names():
 def test_review_list_narrows_by_the_setting_scope_not_role_names():
     req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"},
                                                                                   "EMPLOYEE": {"scope": "own_dept"}}}}))
-    now = datetime(2026, 12, 21, 3, tzinfo=UTC)
-
     def narrowed(role, scope):
-        sql, args = _page_query(ReviewListQuery(), ctx(role), now, scope)
+        sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), ctx(role), scope)))
         return "d.dept_owner = $" in sql and "FIN" in args
 
     assert [narrowed(r, feedback_review_scope(req, r)) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
     assert narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False  # 기본값 ADMIN all
     assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
+
+
+class Conn:
+    """붙은 정규 파티션(`audit.partition_ranges`)은 2026 Q4 하나, 신고 상세 조회는 행 없음(404)."""
+    kept = [(datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))]
+
+    async def fetch(self, sql, *args):
+        assert "pg_inherits" in sql and args == ("public.answer_feedback",)
+        return [{"lo": lo, "hi": hi} for lo, hi in self.kept]
+
+    async def fetchrow(self, sql, *args):
+        self.sql, self.args = sql, args
+
+
+def test_review_scope_is_each_attached_regular_partition():
+    """붙은 정규 파티션마다 `[하한, 상한)` 을 OR 로(가운데 빈 분기 · 마지막 상한 뒤는 빠짐, 앱이 분기 수를 갖지 않음), 없으면 빈 범위."""
+    where = asyncio.run(review_scope(Conn(), ctx("ADMIN"), "all"))
+    assert (where.text, where.args) == ("(FALSE OR (f.created_at >= $? AND f.created_at < $?))", tuple(Conn.kept[0]))
+    gap = Conn()
+    gap.kept = [(datetime(2025, 10, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)), Conn.kept[0]]  # 가운데 2026 Q1 ~ Q3 없음
+    where = asyncio.run(review_scope(gap, ctx("ADMIN"), "all"))
+    assert where.text.count(" OR (f.created_at >= $? AND f.created_at < $?)") == 2
+    assert where.args == (*gap.kept[0], *gap.kept[1])
+    empty = Conn()
+    empty.kept = []
+    assert asyncio.run(review_scope(empty, ctx("ADMIN"), "all")).text == "(FALSE)"
+
+
+def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
+    """상세 · 처리(`detail.load`)와 내보내기(`export._window`)도 목록과 같은 `review_scope(conn, ctx, scope)`."""
+    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}}))
+
+    def detail_narrowed(role, scope):
+        conn = Conn()
+        with pytest.raises(ApiError):  # 행 없음 → 404
+            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(ctx(role), {}, "t", None, scope, DEFAULTS["feedback_policy"], ())))
+        return "d.dept_owner = $" in conn.sql and "FIN" in conn.args
+
+    assert detail_narrowed("ADMIN", feedback_review_scope(req, "ADMIN")) is True
+    assert detail_narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False
+    assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
+    where = export._window(asyncio.run(review_scope(Conn(), ctx("ADMIN"), feedback_review_scope(req, "ADMIN"))), None, None)
+    assert "d.dept_owner = $" in where.text and "FIN" in where.args
 
 
 @pytest.mark.parametrize("feature", ["audit_logs", "ontology", "golden_export"])

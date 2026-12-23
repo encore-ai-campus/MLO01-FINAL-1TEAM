@@ -11,6 +11,7 @@ from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.current_version import KST
 from rag_shared.errors import CheckFailed
 from rag_shared.limit_settings import request_limit
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
@@ -124,7 +125,7 @@ def evaluate_pack_gate(
         "acl_leak_count": acl_leaks,
         "law_mix_count": law_mix,
         "row_passed": bool(eval_row["passed"]),
-        "evaluated_at": evaluated_at.isoformat() if hasattr(evaluated_at, "isoformat") else str(evaluated_at),
+        "evaluated_at": evaluated_at.astimezone(KST).isoformat(),
     }
     return GateEvaluation(security_ok=security_ok, quality_ok=quality_ok, failure_code=failure_code, summary=summary)
 

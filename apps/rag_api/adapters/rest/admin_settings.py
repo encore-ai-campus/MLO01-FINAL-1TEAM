@@ -1,5 +1,6 @@
-"""설정 · 신고 검수 관리 REST 서브 라우터(`/admin/v1/{feedback,departments/*/ojt-questions,ojt/*,packs*}`, 5경로)."""
+"""설정 · 신고 검수 관리 REST 서브 라우터(`/admin/v1/{feedback*,departments/*/ojt-questions,ojt/*,packs*}`, 8라우트)."""
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
@@ -13,20 +14,38 @@ from rag_api.adapters.rest.deps import (
     _REASON_400,
     feedback_review_scope,
     pii_block,
+    require_feedback_admin,
     require_review_manager,
     require_trusted_active,
 )
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
-from rag_api.contracts.feedback_review import ReviewListQuery, ReviewListResponse
+from rag_api.contracts.feedback import COMMENT_MAX
+from rag_api.contracts.feedback_review import (
+    FeedbackDetailResponse,
+    FeedbackUpdateRequest,
+    FeedbackUpdateResponse,
+    GoldenExportQuery,
+    GoldenExportResponse,
+    ReviewListQuery,
+    ReviewListResponse,
+)
 from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse
-from rag_api.feedback import review
+from rag_api.feedback import detail, export, process, review
 from rag_api.settings import ojt, packs
+from rag_api.settings.snapshot import request_departments
+from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
+from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 router = APIRouter()
+_REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
+_FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
+                        "ROLE_REQUIRED: 검수 권한 필요")
+_FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
 async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
@@ -38,8 +57,7 @@ async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
-                    401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요",
-                    422: None, 500: None, 503: None}),
+                    401: None, 403: _REVIEW_403, 422: None, 500: None, 503: None}),
             })
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
@@ -47,6 +65,65 @@ async def get_feedback_list(request: Request, response: Response, filters: Annot
     result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request), scope)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
+
+
+async def _review_caller(request: Request, response: Response,
+                         ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
+    """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return detail.Caller(ctx, dict(request_departments(request) or {}), trace_id(request), client_ip(request),
+                         feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"),
+                         pii_block(request))  # 의존성과 같은 요청 고정 스냅샷
+
+
+ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
+
+
+@router.get("/feedback/golden-candidates/export", summary="Golden QA 후보 내보내기", response_model=GoldenExportResponse,
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS, "content": {"text/csv": {"schema": {"type": "string"}}}},
+                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 422: None, 500: None, 503: None}),
+            })
+async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
+                                   ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
+    # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
+    caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), "all",
+                           request_policy(request, "feedback_policy"), pii_block(request))
+    cases = await export.golden_cases(request.app.state.pool, caller, query)
+    if query.format == "json":
+        response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+        return GoldenExportResponse(cases=cases, trace_id=trace_id(request))
+    result = CsvResponse(await export.write_cases(cases), export.csv_filename(query.start, query.end))
+    result.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+@router.get("/feedback/{feedback_id}", summary="신고 상세",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404, 422: None, 500: None, 503: None}),
+            })
+async def get_feedback_detail(request: Request, feedback_id: UUID, caller: ReviewCaller) -> FeedbackDetailResponse:
+    return await detail.get_feedback(request.app.state.pool, feedback_id, caller)
+
+
+@router.patch("/feedback/{feedback_id}", summary="신고 처리 · Golden QA 후보 표시",
+              responses={
+                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                  **error_responses({
+                      400: f"VALIDATION_FAILED: 처리 메모에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음",
+                      401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404,
+                      409: "CONFLICT: detail.reason = LIKE_NOT_REVIEWABLE(좋아요 처리) · FEEDBACK_CLOSED(끝난 신고의 상태 · 메모) · "
+                           "FEEDBACK_TRANSITION_INVALID(허용되지 않는 전이) · GOLDEN_EVIDENCE_UNVERIFIED(근거를 확인할 수 없는 후보 표시)",
+                      413: None, 422: None, 500: None,
+                      503: "SERVICE_UNAVAILABLE: 일시 장애 또는 처리 상태 · 메모 수정 권한이 아직 서버 DB 에 없음",
+                  }),
+              })
+async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpdateRequest,
+                         caller: ReviewCaller) -> FeedbackUpdateResponse:
+    if COMMENT_MAX is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 처리 메모의 요청 한도 설정을 확인하지 못했습니다.")
+    return await process.update_feedback(request.app.state.pool, feedback_id, body, caller)
 
 
 @router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
