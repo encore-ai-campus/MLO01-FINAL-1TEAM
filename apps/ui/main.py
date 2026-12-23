@@ -289,7 +289,11 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.get("/readyz")
     async def ready(request: Request):
-        await page_context(request)
+        try:
+            await page_context(request)
+        except ApiFailure as error:
+            # A probe must never follow the interactive login redirect to a 200.
+            return JSONResponse({"status": "not_ready"}, status_code=error.http_status)
         return {"status": "ok"}
 
     @app.get("/")
