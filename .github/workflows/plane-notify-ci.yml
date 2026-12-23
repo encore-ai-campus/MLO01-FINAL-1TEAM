@@ -1,0 +1,39 @@
+name: Plane Notify CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'infra/plane-notify/**'
+      - '.github/workflows/plane-notify-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Plane Notify offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: infra/plane-notify
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Bash and systemd units without starting services
+        run: |
+          bash -n agent01.sh
+          systemd-analyze verify --man=no ./plane-notify.service ./plane-notify-tunnel.service
+      - name: Run relay, recipient, upgrade and tunnel tests with loopback only
+        run: |
+          for suite in test_relay.py test_recipients.py test_upgrade.py test_tunnel.py; do
+            test -s "$suite"
+          done
+          # Only mock executables in the temporary directory need execute permission.
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=64m,mode=1777 \
+            --mount "type=bind,source=$PWD,target=/tests,readonly" --workdir /tests \
+            python:3.14-slim python -B -m unittest discover -s . -p 'test_*.py' -v

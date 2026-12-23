@@ -101,6 +101,7 @@ def recover(cfg, identifier, wanted):
 def upgrade_aliases(args):
     cfg = relay.Config.from_env()
     values = saved_values(SETTINGS / "recipients.env")
+    delivery_policy(values)
     if not scoped(values, cfg, cfg.identifier):
         raise SystemExit("기존 명단과 프로젝트가 다릅니다.")
     aliases = dict(cfg.aliases or {})
@@ -131,10 +132,31 @@ def upgrade_aliases(args):
     return env_text(values)
 
 
+TICKET_SCOPE = {"off": "신규 티켓 발송 안 함", "archive": "신규 티켓 공용만",
+                "full": "신규 티켓 공용 및 등록된 담당자 개인 채널"}
+
+
+def delivery_policy(active):
+    """routes receives relay.env via systemd. Preserve each recipients.env override independently."""
+    policy = {}
+    for key, allowed, default in (
+        ("PLANE_TICKET_MODE", TICKET_SCOPE, "off"),
+        ("PLANE_INCLUDE_SELF", ("0", "1"), "0"),
+        ("PLANE_PERSONAL_DETAILS", ("0", "1"), "0"),
+        ("PLANE_LONG_COMMENTS", ("0", "1"), "0"),
+    ):
+        for source in (os.environ, active):
+            if key in source and source[key] not in allowed:
+                raise SystemExit(f"{key} 설정을 확인하세요. 허용값 {', '.join(allowed)}")
+        policy[key] = active.get(key, os.environ.get(key, default))
+    return policy
+
+
 def build():
-    cfg = relay.Config.from_env()
     path = SETTINGS / "recipients.env"
     active = saved_values(path) if path.is_file() else {}
+    policy = delivery_policy(active)
+    cfg = relay.Config.from_env()
     print("기존 Plane 주소", clean(cfg.base_url))
     if input("현재 로그인한 팀 Plane 주소와 일치하면 yes 입력 > ").strip() != "yes":
         raise SystemExit("주소를 확인한 후 다시 실행하세요.")
@@ -157,15 +179,9 @@ def build():
     if active and not scoped(active, cfg, identifier):
         raise SystemExit("기존 명단의 프로젝트가 다릅니다. 설정을 확인하세요.")
     existing = json.loads(active.get("PLANE_MEMBER_ROUTES", "{}"))
-    detail_mode = active.get("PLANE_PERSONAL_DETAILS", "1" if cfg.personal_details else "0")
-    if detail_mode not in ("0", "1"):
-        raise SystemExit("기존 개인 상세 알림 설정을 확인하세요.")
-    settings = {"PLANE_API_KEY": key, "PLANE_NAMES": names, "PLANE_STATES": states,
-                "PLANE_IDENTIFIER": identifier, "PLANE_PERSONAL_DETAILS": detail_mode,
-                "PLANE_ROUTE_PROJECT": cfg.project_id, "PLANE_ROUTE_WORKSPACE": cfg.workspace_id,
-                "PLANE_TICKET_MODE": active.get("PLANE_TICKET_MODE", "full"),
-                "PLANE_INCLUDE_SELF": active.get("PLANE_INCLUDE_SELF", "1")}
-    settings["PLANE_LONG_COMMENTS"] = active.get("PLANE_LONG_COMMENTS", "1" if cfg.long_comments else "0")
+    settings = {**policy, "PLANE_API_KEY": key, "PLANE_NAMES": names, "PLANE_STATES": states,
+                "PLANE_IDENTIFIER": identifier, "PLANE_ROUTE_PROJECT": cfg.project_id,
+                "PLANE_ROUTE_WORKSPACE": cfg.workspace_id}
     users = list(names)
     print("프로젝트", identifier)
     for n, uid in enumerate(users, 1):
@@ -215,21 +231,38 @@ def build():
         label: uid for label, uid in json.loads(active.get("PLANE_TEXT_ALIASES", "{}")).items()
         if uid in routes
     }
-    print("최종 수신자", len(routes), "명 · 댓글 작성자 제외 · 티켓 등록자 본인 포함", settings["PLANE_INCLUDE_SELF"] == "1")
+    print("최종 수신자", len(routes), "명 · 댓글은 공용 요약 및 등록된 담당자·멘션 대상 · 댓글 작성자 제외")
     if set(existing) - final:
         print("제외할 수신자", [names.get(uid, uid) for uid in set(existing) - final])
+    expanded = False
     for uid, route in routes.items():
-        print(names[uid], "→", route["discord_id"], "채널", route["channel_id"])
-    print("위 명단 전체의 개인 채널에 적용할 상세 알림", "켜짐" if detail_mode == "1" else "꺼짐")
+        previous = existing.get(uid, {})
+        changed = any(previous.get(k) != route[k] for k in ("discord_id", "channel_id"))
+        expanded |= changed
+        print(names[uid], "→", route["discord_id"], "채널", route["channel_id"], "[추가·변경]" if changed else "")
+    ticket_mode = settings["PLANE_TICKET_MODE"]
+    include_self = settings["PLANE_INCLUDE_SELF"]
+    detail_mode = settings["PLANE_PERSONAL_DETAILS"]
+    print(f"PLANE_TICKET_MODE={ticket_mode} · {TICKET_SCOPE[ticket_mode]}")
+    print(f"PLANE_INCLUDE_SELF={include_self} · 신규 티켓 등록자 본인",
+          "포함" if include_self == "1" else "제외", "(full에서만 적용)")
+    print(f"PLANE_PERSONAL_DETAILS={detail_mode} · 위 명단 전체 개인 채널 상세 알림",
+          "켜짐" if detail_mode == "1" else "꺼짐")
     limit = 3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400
-    print(f"상세 알림은 티켓 제목, 작성자, 담당자, 상태, 우선순위 또는 댓글 최대 {limit}자를 Discord에 전송합니다.")
+    print(f"PLANE_LONG_COMMENTS={settings['PLANE_LONG_COMMENTS']} · 상세 활성 시 댓글 최대 {limit}자(UTF-16)")
+    print("상세 활성 시 제목·작성자·댓글 미리 보기, 신규 티켓은 담당자·상태·우선순위 포함")
+    print("공용에는 제목·원문·작성자·개인 멘션을 보내지 않습니다.")
     print("대상·전송 내용·열람 권한과 기존 티켓 알림 중복 여부를 확인하세요.")
-    prompt = "현재 설정 유지 yes" + (", 상세 알림 켜기 details" if detail_mode == "0" else "")
+    prompt = "표시된 발송 정책으로 명단 적용 yes" + (", 전체 개인 채널 상세 켜기 details" if detail_mode == "0" else "")
     choice = input(prompt + ", 그 외 취소 > ").strip()
     if choice == "details" and detail_mode == "0":
         settings["PLANE_PERSONAL_DETAILS"] = "1"
     elif choice != "yes":
         raise SystemExit("취소했습니다.")
+    if expanded:
+        print(f"추가·변경 대상 포함 · {TICKET_SCOPE[ticket_mode]} · 개인 상세 {settings['PLANE_PERSONAL_DETAILS']}")
+        if input("추가·변경 대상에 대한 발송 범위 확대를 승인하면 expand 입력 > ").strip() != "expand":
+            raise SystemExit("발송 범위 변경을 취소했습니다.")
     content = env_text(settings)
     for k, v in settings.items():
         os.environ[k] = json.dumps(v) if isinstance(v, dict) else v

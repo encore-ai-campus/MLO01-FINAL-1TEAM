@@ -172,8 +172,9 @@ class RecipientTests(unittest.TestCase):
                     "members/": [{"id": USER, "display_name": "O'Neil"}, {"id": OTHER, "display_name": "둘"}],
                     "states/": {"results": [{"id": WS, "name": "To Do"}]}}[path]
 
-        with patch.dict(os.environ, ENV, clear=True), patch("builtins.print") as output, \
-                patch("builtins.input", side_effect=["yes", "1 2", U, DESTS[PERSONAL], SECOND_ID, DESTS[SECOND], "details"]), \
+        with patch.object(configure, "SETTINGS", Path(self.q.path).parent), \
+                patch.dict(os.environ, ENV, clear=True), patch("builtins.print") as output, \
+                patch("builtins.input", side_effect=["yes", "1 2", U, DESTS[PERSONAL], SECOND_ID, DESTS[SECOND], "details", "expand"]), \
                 patch("getpass.getpass", side_effect=["fixture", PERSONAL, SECOND]), \
                 patch.object(relay, "project_read", project), patch.object(relay, "exchange", side_effect=metadata):
             content = configure.build()
@@ -183,7 +184,8 @@ class RecipientTests(unittest.TestCase):
             values = {k: v[1:-1] for k, v in (line.split("=", 1) for line in content.splitlines())}
             os.environ.update(values)
             c = relay.Config.from_env()
-            self.assertTrue(c.personal_details and c.include_self)
+            self.assertTrue(c.personal_details)
+            self.assertEqual((c.ticket_mode, c.include_self), ("off", False))
             self.assertEqual(c.names[USER], "O'Neil")
             self.assertEqual(c.routes, CFG.routes)
             self.assertEqual(relay.verified_destinations(c), DESTS)
@@ -227,7 +229,7 @@ class RestoreTests(unittest.TestCase):
             "PLANE_MEMBER_ROUTES": {user: {"discord_id": did, "webhook_env": var,
                                            "channel_id": self.destinations[hook]}}}))
 
-    def wizard(self, selection, entries=(), secrets=(), confirm="yes"):
+    def wizard(self, selection, entries=(), secrets=(), confirm="yes", *, base_env=None, expansion="expand"):
         def project(config, path):
             self.assertEqual(config.api_key, "current")
             return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
@@ -239,11 +241,13 @@ class RestoreTests(unittest.TestCase):
         def read(url):
             return {"type": 1, "id": url.split("/")[-2], "channel_id": self.destinations[url]}
 
-        with patch.object(configure, "SETTINGS", self.base), patch.dict(os.environ, ENV, clear=True), \
-                patch("builtins.input", side_effect=["yes", selection, *entries, confirm]), \
+        with patch.object(configure, "SETTINGS", self.base), patch.dict(os.environ, {**ENV, **(base_env or {})}, clear=True), \
+                patch("builtins.input", side_effect=["yes", selection, *entries, confirm, expansion]) as prompts, \
                 patch("getpass.getpass", side_effect=["", *secrets]), patch("builtins.print") as logs, \
                 patch.object(relay, "project_read", project), patch.object(relay, "exchange", side_effect=read):
             text = configure.build()
+            self.screen = "\n".join(" ".join(map(str, call.args)) for call in logs.call_args_list)
+            self.prompts = [call.args[0] for call in prompts.call_args_list]
             self.assertNotIn("synthetic", str(logs.call_args_list))
             self.assertNotIn("unusable-old-key", text)
             self.active.write_text(text)
@@ -266,6 +270,103 @@ class RestoreTests(unittest.TestCase):
         cfg = self.wizard("1", [SECOND_ID, DESTS[SECOND]], [SECOND])
         self.assertEqual(set(cfg.routes), {USER, OTHER, ISSUE})
         self.assertEqual(set(self.wizard("replace 3", [U, DESTS[PERSONAL]], [PERSONAL]).routes), {USER})
+
+    def policy(self, **values):
+        current = configure.saved_values(self.active)
+        for key in ("PLANE_TICKET_MODE", "PLANE_INCLUDE_SELF"):
+            current.pop(key, None)
+        self.active.write_text(configure.env_text({**current, **values}))
+
+    def test_missing_both_defaults_stay_off_after_add(self):
+        self.policy()
+        cfg = self.wizard("3", [U, DESTS[PERSONAL]], [PERSONAL])
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("off", False))
+        self.assertIsNone(relay.normalize(event(), cfg))
+
+    def test_replace_inherits_relay_policy(self):
+        env = {"PLANE_TICKET_MODE": "archive", "PLANE_INCLUDE_SELF": "0"}
+        self.policy()
+        cfg = self.wizard("replace 3", [U, DESTS[PERSONAL]], [PERSONAL], base_env=env)
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("archive", False))
+        self.assertEqual(set(cfg.routes), {USER})
+
+    def test_restore_ignores_backed_up_ticket_scope(self):
+        self.policy(PLANE_TICKET_MODE="off")
+        backup = self.base / "previous.a/recipients.env"
+        self.save(backup, USER, PERSONAL, U)
+        with backup.open("a") as f:
+            f.write("PLANE_TICKET_MODE='full'\n")
+        cfg = self.wizard("restore 3", base_env={"PLANE_TICKET_MODE":"full", "PLANE_INCLUDE_SELF":"0"})
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("off", False))
+
+    def test_independent_precedence_preserves_explicit_full_and_zero(self):
+        self.policy(PLANE_TICKET_MODE="full", PLANE_INCLUDE_SELF="0",
+                    PLANE_PERSONAL_DETAILS="1", PLANE_LONG_COMMENTS="1")
+        cfg = self.wizard("3", [U, DESTS[PERSONAL]], [PERSONAL],
+                          base_env={"PLANE_TICKET_MODE":"off", "PLANE_INCLUDE_SELF":"1"})
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("full", False))
+        for label in ("PLANE_TICKET_MODE=full", "PLANE_INCLUDE_SELF=0", "PLANE_PERSONAL_DETAILS=1",
+                      "3200", "댓글 작성자 제외", "전체 개인 채널"):
+            self.assertIn(label, self.screen)
+        self.assertIn("expand", self.prompts[-1])
+
+    def test_missing_ticket_mode_only_and_explicit_self(self):
+        self.policy(PLANE_INCLUDE_SELF="1")
+        cfg = self.wizard("restore 2", base_env={"PLANE_TICKET_MODE":"archive", "PLANE_INCLUDE_SELF":"0"})
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("archive", True))
+        self.assertNotIn("expand", self.prompts[-1])
+
+    def test_invalid_policy_aborts_without_writing(self):
+        for key, bad in (("PLANE_TICKET_MODE","FULL"), ("PLANE_TICKET_MODE",""),
+                         ("PLANE_INCLUDE_SELF","true"), ("PLANE_INCLUDE_SELF","2"),
+                         ("PLANE_LONG_COMMENTS","on"), ("PLANE_PERSONAL_DETAILS","")):
+            for in_file in (True, False):
+                with self.subTest(key=key, value=bad, recipients=in_file):
+                    self.policy(**({key: bad} if in_file else {}))
+                    before = self.active.read_bytes()
+                    with self.assertRaises((SystemExit, ValueError)):
+                        self.wizard("restore 2", base_env={} if in_file else {key: bad})
+                    self.assertEqual(before, self.active.read_bytes())
+                    self.assertFalse((self.base / "recipients.env.next").exists())
+
+    def test_expand_cancel_for_new_and_changed_destinations(self):
+        self.policy(PLANE_TICKET_MODE="full", PLANE_INCLUDE_SELF="1")
+        before = self.active.read_bytes()
+        for selection in ("3", "replace 2"):
+            with self.subTest(selection=selection), self.assertRaises(SystemExit):
+                self.wizard(selection, [U, DESTS[PERSONAL]], [PERSONAL], expansion="yes")
+            self.assertEqual(self.active.read_bytes(), before)
+
+    def test_relay_full_is_not_disabled_by_missing_recipients_keys(self):
+        self.policy()
+        cfg = self.wizard("restore 2", base_env={"PLANE_TICKET_MODE":"full", "PLANE_INCLUDE_SELF":"1"})
+        self.assertEqual((cfg.ticket_mode, cfg.include_self), ("full", True))
+
+    def test_cancel_restore_preserves_explicit_off_and_active_file(self):
+        self.policy(PLANE_TICKET_MODE="off", PLANE_INCLUDE_SELF="0")
+        self.save(self.base / "previous.a/recipients.env", USER, PERSONAL, U)
+        original = self.active.read_bytes()
+        for answer in ("", "no", "details"):
+            with self.subTest(answer=answer), self.assertRaises(SystemExit):
+                self.wizard("restore 3", confirm="details", expansion=answer)
+            self.assertEqual(self.active.read_bytes(), original)
+            self.assertFalse((self.base / "recipients.env.next").exists())
+
+    def test_first_registration_defaults_and_expansion_confirmation(self):
+        self.active.unlink()
+        for approval in ("no", "expand"):
+            with self.subTest(approval=approval):
+                kwargs = dict(entries=[U, DESTS[PERSONAL]], secrets=[PERSONAL],
+                              base_env={"PLANE_API_KEY": "current"}, expansion=approval)
+                if approval == "no":
+                    with self.assertRaises(SystemExit):
+                        self.wizard("3", **kwargs)
+                    self.assertFalse(self.active.exists())
+                else:
+                    cfg = self.wizard("3", **kwargs)
+                    self.assertEqual((cfg.ticket_mode, cfg.include_self, cfg.personal_details,
+                                      cfg.long_comments), ("off", False, False, False))
+                    self.assertIn("400자", self.screen)
 
     def test_details_preserved_for_add_and_restore(self):
         for value in ("0", "1"):
@@ -564,6 +665,20 @@ class CardTests(unittest.TestCase):
         self.assertLessEqual(relay.units(body), 4096)
         self.assertNotIn("�", body)
         self.assertIn("…\n\n[Plane에서 댓글 전체 확인]", body)
+
+    def test_exact_utf16_limits_and_split_surrogate(self):
+        for long, limit in ((False, 400), (True, 3200)):
+            for offset in (-1, 0, 1):
+                with self.subTest(long=long, offset=offset):
+                    text = "가" * (limit - 2 + offset) + "🌕"
+                    description = self.render(text, long=long)["description"]
+                    excerpt = description.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
+                    self.assertEqual(excerpt, text if offset <= 0 else "가" * (limit - 1) + "…")
+                    self.assertEqual("댓글 전체 확인" in description, offset > 0)
+                    self.assertLessEqual(len(excerpt.encode("utf-16-le")) // 2, limit)
+            split = self.render("가" * (limit - 2) + "🌕끝", long=long)["description"]
+            self.assertIn("가" * (limit - 2) + "…\n\n[Plane에서 댓글 전체 확인]", split)
+            self.assertNotIn("�", split)
 
     def test_display_mention_once_and_neutralize_injected_format(self):
         html = mention(USER).replace("</mention-component>", "@duplicate</mention-component>")
