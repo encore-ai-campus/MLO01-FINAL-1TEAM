@@ -38,3 +38,13 @@ Compose에서는 같은 `PIPE_API_ORIGIN`을 릴리스 환경 파일에 지정�
 - `/ui/admin/feedback`, `/account-registration/admin`, `/ui/admin/ojt`: 피드백 검수 · 계정 승인 · OJT 추천 질문 관리
 - `/ui/admin/settings`: 관리자 업무 팩 조회(`GET /admin/v1/packs`)
 - `/ui/groupware`: 업무톡 내부 플로팅 위젯. 외부 그룹웨어의 iframe 연동은 허용 출처 및 인증 계약 승인 후 활성화할 수 있습니다.
+
+## WEB01 캡처 질문과 법령 영향 검수
+
+두 기능은 기본적으로 꺼져 있습니다. 아래 APP 경로와 추가 응답 필드는 선행 업무의 확인을 기다리는 **모의 시험용 계약**입니다. WEB에는 예시 답변이나 대체 데이터를 넣지 않습니다.
+
+- MLO01FINAL-196은 로그인한 사용자의 AI 질문에서 `WEB_CAPTURE_ENABLED=true`로 시험합니다. PNG·JPEG 1장(최대 960 KiB), 질문, 선택 문서가 있으면 해당 ID만 `POST /ui/qa/capture`로 받습니다. WEB은 원래 파일명을 제거하고 APP `POST /api/v1/qa/capture`에 multipart 필드 `image`, `question`, 선택적 `doc_ids`를 전달합니다. 일반 질문과 PIPE 문서 등록 경로로 우회하지 않습니다.
+- MLO01FINAL-189·191과 확인할 응답은 `recognition_failed`, `insufficient_evidence`, `answered`입니다. 답변은 기존 문장·인용 구조를 따르며, 서버가 권한을 확인한 사규 근거에 한해 `allowed: true`를 요구합니다. 미확인 출처나 끊긴 인용이 있으면 전체 답변을 숨깁니다. 실제 활성화 전 WEB·APP 프록시의 본문 제한과 디스크 버퍼링, 판독 실패·중단 시 원본 폐기 및 로그 잔존 여부를 별도 검증합니다. 브라우저의 요청 취소는 서버 처리 중단을 보장하지 않습니다.
+- MLO01FINAL-199는 로그인한 검수 권한 보유 관리자에게 `WEB_EXTENDED_API_ENABLED=true`와 `WEB_LAW_IMPACT_ENABLED=true`일 때 표시합니다. 문서 관리 · 검수 → 법령 영향에서 APP `GET /admin/v1/review-tasks?task_type=law_impact`와 `GET /admin/v1/review-tasks/{task_id}`를 조회합니다. 목록과 상세의 대상·상태·판본 및 기존 `GET /admin/v1/documents/{doc_id}`의 현행 판본이 일치할 때만 비교합니다. 생성·승인·반려는 호출하지 않습니다. MLO01FINAL-182·185에서 이전·변경 법령과 대상 사규의 응답 형식 및 열람 범위를 확정해야 합니다.
+
+저장소 루트에서 `PYTHONPATH=apps`로 WEB 시험을 실행합니다. [모의 응답과 회귀 시험](../../infra/web/tests/test_capture_impact.py)은 WEB 단위 시험에 포함됩니다. 별도 시험 환경에 Playwright와 Chrome이 있으면 `python infra/web/tests/browser_capture_impact.py <화면저장폴더>`로 두 화면을 확인할 수 있습니다. 브라우저 요청은 FastAPI TestClient로 전달하고 APP 응답은 MockTransport로 대체합니다. 실제 사용자 자료나 운영 서버를 사용하지 않습니다.

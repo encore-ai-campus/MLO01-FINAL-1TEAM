@@ -1,0 +1,53 @@
+{% set queue_url = request.url_for('ui-admin-documents').include_query_params(view='law_impact', q=docs_query) %}
+{% macro badge(task) %}
+<span class="status-dot {{ {'pending':'is-warning', 'approved':'is-success', 'rejected':'is-danger'}.get(task.status, '') }}">{{ statuses[task.status] }}</span>
+{% endmacro %}
+<div class="split-left-narrow impact-review">
+  <section class="panel">
+    <div class="panel-header row-between">
+      <h2 class="panel-title">법령 영향 검수{% if tasks or not impact_error %} ({{ tasks|length }}){% endif %}</h2>
+      <a class="btn btn-secondary btn-sm" href="{{ queue_url }}">새로고침</a>
+    </div>
+    {% for task in tasks %}
+    {% set active = task.task_id|string == selected_id %}
+    <a class="guest-result-row {{ 'is-highlight' if active }}" {% if active %}aria-current="true"{% endif %}
+       href="{{ queue_url.include_query_params(selected=task.task_id|string) }}#impact-detail">
+      <div>
+        <strong>{{ task.title }}</strong>
+        <div class="small">{{ task.target_id }} · {{ task.doc_version }}</div>
+      </div>
+      {{ badge(task) }}
+    </a>
+    {% endfor %}
+  </section>
+  <section class="panel panel-padded stack" id="impact-detail" tabindex="-1" aria-label="법령 영향 상세">
+    {% if impact_error %}
+    <div class="callout is-warning" role="alert">{{ impact_error }}</div>
+    {% elif comparison %}
+    {% set item = comparison %}
+    <div class="row row-between">
+      <h2 class="panel-title">{{ item.title }} <span class="tag-pill">{{ item.doc_version }}</span></h2>
+      {{ badge(item) }}
+    </div>
+    <article class="callout">
+      <strong>대상 사규 · {{ item.target_id }} · {{ item.policy_clause }}</strong>
+      <p>{{ item.policy_text }}</p>
+    </article>
+    <h3 class="panel-title">근거 법령 판본 비교</h3>
+    <div class="impact-editions">
+      {% for law in (item.previous_law, item.law) %}
+      <article class="source-card">
+        <div class="row row-between">
+          <span class="tag-pill {{ 'is-accent' if loop.last }}">{{ '변경 후' if loop.last else '변경 전' }} · {{ law.version }}</span>
+          <span class="small">시행일 {{ law.effective_from }}</span>
+        </div>
+        <strong>{{ law.title }} · {{ law.clause }}</strong>
+        <p>{{ law.text }}</p>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="state-note" role="status">해당 조건의 법령 영향 검수 건이 없습니다.</p>
+    {% endif %}
+  </section>
+</div>

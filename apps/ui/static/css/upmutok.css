@@ -3021,3 +3021,65 @@ button.kpi-cell.is-clickable.is-selected {
 }
 
 .handoff-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.capture-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 6px;
+}
+#capture-zoom { border: 0; padding: 0; background: transparent; cursor: zoom-in; }
+#capture-dialog {
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+#capture-dialog::backdrop { background: rgb(17 24 39 / 60%); }
+#capture-dialog img { display: block; max-width: 80vw; max-height: 70dvh; object-fit: contain; }
+#capture-dialog .btn { display: block; margin: 12px 0 0 auto; }
+#capture-preview {
+  display: block;
+  width: 92px;
+  height: 58px;
+  object-fit: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-shell);
+}
+#capture-status:empty { display: none; }
+#capture-status { color: var(--text-primary); }
+
+.impact-review { align-items: start; overflow-wrap: anywhere; }
+.impact-review .guest-result-row { min-height: 68px; padding: 12px 16px; }
+.impact-review p { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.7; }
+.impact-editions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.impact-review .panel, .impact-review .source-card { min-width: 0; }
+#impact-detail { scroll-margin-top: 72px; }
+
+@media (max-width: 720px) {
+  .app-shell:has(.impact-review, #capture-tools) .sidebar { transition: none; }
+  .app-shell:has(.impact-review, #capture-tools) .sidebar.is-collapsed .badge-soon { display: none; }
+  .impact-review .guest-result-row { flex-wrap: wrap; gap: 8px; }
+  #impact-detail { scroll-margin-top: 180px; }
+  .impact-review { padding-bottom: 64px; }
+  #live-shell:has(#capture-tools) .desk-chat-scroll { padding: 16px 12px; }
+  #live-shell:has(#capture-tools) .is-chat-active .presearch-stage { padding: 10px 12px; }
+  #live-shell:has(#capture-tools) .desk-chat-stage.is-chat-active {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+  }
+  #live-shell:has(#capture-tools) .app-main:has(.is-chat-active) { height: 100dvh; }
+  #live-shell:has(#capture-tools) .presearch-hero h1 { font-size: 21px; }
+  #live-shell:has(#capture-tools) .presearch-hero p { text-align: center; text-wrap: balance; }
+  #capture-preview { width: 80px; height: 52px; }
+  .capture-tools .btn { min-height: 36px; }
+  #capture-note { text-wrap: pretty; }
+}

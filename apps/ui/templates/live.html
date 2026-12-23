@@ -3,7 +3,7 @@
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
 {% endblock %}
 {% block body %}
-{% set is_ask = (fragment == 'partials/answer.html') %}
+{% set is_ask = fragment in ('partials/answer.html', 'partials/capture.html') %}
 {% set is_guest_portal = force_public_portal or (local_login_enabled and not authenticated) %}
 {% set dept_label = departments.get(account_dept, '전사 공개 · 열람 가능 전체') if account_dept else '전사 공개 · 열람 가능 전체' %}
 {% set active_nav = 'search' %}
@@ -224,6 +224,25 @@
                 <span class="tag-pill is-accent" id="desk-qa-scope-title"></span>
                 <button type="button" class="btn btn-sm" id="desk-qa-scope-clear">선택 해제</button>
               </div>
+              {% if capture_enabled and authenticated is sameas true and account %}
+              <div id="capture-tools" class="capture-tools" data-url="{{ request.url_for('ui-capture') }}" hidden>
+                <input type="file" id="capture-file" accept="image/png,image/jpeg" hidden>
+                <button type="button" id="capture-zoom" aria-label="캡처 크게 보기" aria-haspopup="dialog" hidden>
+                  <img id="capture-preview" alt="선택한 캡처 미리보기">
+                </button>
+                <dialog id="capture-dialog" aria-label="선택한 캡처">
+                  <img alt="선택한 캡처">
+                  <button type="button" class="btn btn-secondary">닫기</button>
+                </dialog>
+                <button type="button" id="capture-choose" class="btn btn-sm btn-secondary" aria-describedby="capture-note">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 18 5-5 4 4 4-6 5 6"/></svg>
+                  <span>캡처 선택</span>
+                </button>
+                <button type="button" id="capture-cancel" class="btn btn-sm btn-secondary" hidden>첨부 취소</button>
+                <span id="capture-note" class="small">PNG·JPG 한 장, 최대 960KB. 원본은 저장하지 않고 처리 후 폐기합니다.</span>
+                <span id="capture-status" role="status" class="small"></span>
+              </div>
+              {% endif %}
             </form>
           </div>
 
@@ -276,5 +295,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261223c"></script>
 {% endblock %}

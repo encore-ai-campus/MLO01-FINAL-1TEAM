@@ -18,11 +18,13 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
+from ui.capture import capture_question
+from ui.doc_ids import require_doc_id, valid_doc_id
+from ui.law_impact import impact_context
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
 
-DOC_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 DEPT_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 SAFE_SECURITY_LEVELS = frozenset({"A", "B", "C", "D"})
 SAFE_DOC_TYPES = frozenset({"official_policy", "ojt_guide", "standard_template", "benchmark_reference"})
@@ -48,6 +50,8 @@ def render(request, name, data=None, status_code=200):
         "workflow_capabilities": None,
         "today_iso": date.today().isoformat(),
         **(data or {}),
+        "capture_enabled": request.app.state.capture_enabled,
+        "law_impact_enabled": request.app.state.law_impact_enabled,
     }
     if context.get("workflow_capabilities") is None:
         context["workflow_capabilities"] = _effective_workflow_caps(
@@ -157,15 +161,6 @@ def check_origin(request: Request, *, allow_multipart: bool = False) -> None:
         raise ApiFailure(415, "UNSUPPORTED_FORM", "이 페이지에서 양식을 다시 제출해 주세요.")
 
 
-def valid_doc_id(value) -> bool:
-    return isinstance(value, str) and value not in (".", "..") and DOC_ID_RE.fullmatch(value) is not None
-
-
-def require_doc_id(value):
-    if not valid_doc_id(value):
-        raise ApiFailure(422, "VALIDATION_FAILED", "문서 식별자를 확인해 주세요.")
-
-
 def document_return_url(value: str, default: str) -> str:
     parsed = urlsplit(value) if value.startswith("/ui/") else None
     if parsed and parsed.path in ("/ui/admin/documents", "/ui/manager/docs"):
@@ -217,6 +212,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
     app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
+    app.state.capture_enabled = os.getenv("WEB_CAPTURE_ENABLED") == "true"
+    app.state.law_impact_enabled = app.state.extended_api_enabled and os.getenv("WEB_LAW_IMPACT_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
@@ -446,6 +443,16 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         if guest_mode:
             data.update(authenticated=False, force_public_portal=True)
         return await render_result(request, "partials/search.html", data)
+
+    @app.post("/ui/qa/capture", name="ui-capture")
+    async def capture(request: Request):
+        if not app.state.capture_enabled:
+            raise ApiFailure(404, "NOT_FOUND", "캡처 질문을 사용할 수 없습니다.")
+        check_origin(request, allow_multipart=True)
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "multipart/form-data":
+            raise ApiFailure(415, "INVALID_CAPTURE", "이미지를 다시 선택해 주세요.")
+        await require_account(request)
+        return await render_result(request, "partials/capture.html", await capture_question(request))
 
     @app.post("/ui/qa", name="ui-qa")
     async def qa(request: Request):
@@ -735,6 +742,13 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         ctx, account = await require_reviewer(request)
         role_key = str((account or {}).get("role") or "").lower()
         designated_only = app.state.local_login_enabled and role_key not in ("admin", "dept_manager")
+        if view == "law_impact":
+            if not app.state.law_impact_enabled:
+                raise ApiFailure(404, "NOT_FOUND", "법령 영향 검수를 사용할 수 없습니다.")
+            if role_key != "admin":
+                raise ApiFailure(403, "FORBIDDEN", "법령 영향 검수 권한이 없습니다.")
+            impact = await impact_context(request, selected, q.strip()[:100])
+            return render(request, "admin_documents.html", {**ctx, **impact}, impact.get("http_status", 200))
         if designated_only or view not in ("review", "draft", "expiring", "unverified", "all"):
             view = "review"
         params = {"view": view}

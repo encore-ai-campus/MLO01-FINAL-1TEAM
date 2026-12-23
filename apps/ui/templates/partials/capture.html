@@ -1,0 +1,32 @@
+{% import "partials/cards.html" as cards with context %}
+<section class="result-section" aria-label="캡처 질문 결과">
+  <div class="row row-between">
+    <h2 class="panel-title">캡처 질문 {% if not notice %}답변{% endif %}</h2>
+    <button type="button" class="btn btn-sm btn-secondary" data-desk-reset>새 대화</button>
+  </div>
+  {% if notice %}
+  <p class="state-note" role="status">{{ notice }}</p>
+  {% else %}
+  <div class="answer-split-grid">
+    <div class="stack">
+      {% for line in sentences %}
+      <p>{{ line.text }}
+        {% for key in line.citations %}
+          {% set source = sources[key] %}
+          {{ cards.document_link(source, key, '[' ~ source.clause_label ~ ']') }}
+        {% endfor %}
+      </p>
+      {% endfor %}
+    </div>
+    <aside class="stack answer-evidence-col">
+      <strong>답변 근거 · 열람 가능한 사규 {{ sources|length }}건</strong>
+      {% for source in sources.values() %}
+      <article class="source-card" data-source="official">
+        {{ cards.document_link(source, source.chunk_id) }}
+        <span class="small">{{ source.doc_version }} · {{ source.clause_label }}</span>
+      </article>
+      {% endfor %}
+    </aside>
+  </div>
+  {% endif %}
+</section>
