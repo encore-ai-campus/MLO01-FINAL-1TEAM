@@ -57,7 +57,7 @@ LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json-
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
   {filters}
-ORDER BY t.created_at{order}, t.task_id{order}{tail}
+{tail}
 """
 # 출처 문서의 지금 열람 값. A급({grade_a})이거나 현행 판이 없으면 행 없음
 SOURCE_DOC_SQL = """
@@ -132,10 +132,11 @@ def _shown(task: dict) -> dict:
     return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
 
 
-async def _candidates(conn, ctx, filters: Sql, tail: Sql, *, newest_first: bool = False) -> list[dict]:
-    """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림."""
+async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:
+    """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
+    `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
     sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=_non_outside_grade_a_sql(ctx, "d"),
-                       filters=filters, order=Sql(" DESC" if newest_first else ""), tail=tail)
+                       filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
@@ -159,7 +160,7 @@ async def list_candidates(pool, query: CandidateListQuery, ctx, trace_id: str) -
     if key := page_key(query.cursor, query.page()):  # 순서(created_at, task_id) 열쇠라 넘기는 사이 결정해도 건너뛰지 않음
         filters += Sql(" AND (t.created_at, t.task_id) > ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, filters, Sql(" LIMIT $?", (query.limit + 1,)))
+        rows = await _candidates(conn, ctx, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 

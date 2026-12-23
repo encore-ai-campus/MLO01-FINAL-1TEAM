@@ -100,7 +100,7 @@ async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, filters, Sql(" LIMIT $?", (query.limit + 1,)), newest_first=True)
+        rows = await _candidates(conn, ctx, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
