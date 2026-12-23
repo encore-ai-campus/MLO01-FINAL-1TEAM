@@ -3,6 +3,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
 SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
 KE = APP / "knowledge_engine"
@@ -199,3 +201,82 @@ def test_tests_do_not_import_conftest():
     found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
              for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
     assert found == []
+
+
+# 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.
+LOG_LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
+USER_ID_NAMES = {"user_id", "actor_user_id", "uploaded_by", "decided_by", "resolved_by", "actor", "target_user_id",
+                 "updated_by"}
+USER_ID_TEXT = re.compile(r"(actor|user_id)=")
+# apps/rag_api/auth/ 는 보안 · 인프라 몫의 로컬 임시 인증 코드(git 에 안 올림), apps/ui/ 는 프론트엔드 소관이라 이 검사 밖
+LOG_SKIP = (APP / "auth", APP.parent / "ui")
+
+
+def _str(node) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _names(sub: ast.AST) -> list:
+    """이름 목록과 견줄 글: 변수 · 속성 이름, `row["user_id"]` 의 글 첨자, `extra={"user_id": …}` 의 키 글."""
+    if isinstance(sub, ast.Dict):
+        return [_str(k) for k in sub.keys if k is not None]
+    if isinstance(sub, ast.Subscript):
+        return [_str(sub.slice)]
+    return [getattr(sub, "id", None) if isinstance(sub, ast.Name) else getattr(sub, "attr", None)]
+
+
+def _user_id_in_log_call(node: ast.Call) -> bool:
+    for part in (*node.args, *(k.value for k in node.keywords)):
+        for sub in ast.walk(part):
+            text = _str(sub)
+            if USER_ID_NAMES.intersection(_names(sub)) or (text is not None and USER_ID_TEXT.search(text)):
+                return True
+    return False
+
+
+def _is_log_call(node: ast.AST) -> bool:
+    """`log` · `logger` · `logging` 의 수준 메서드와 `.log(...)`, `getLogger(...).<수준>(...)`."""
+    func = getattr(node, "func", None)
+    if not (isinstance(node, ast.Call) and isinstance(func, ast.Attribute) and func.attr in LOG_LEVELS | {"log"}):
+        return False
+    target = func.value
+    if isinstance(target, ast.Call):
+        return "getLogger" in (getattr(target.func, "id", None), getattr(target.func, "attr", None))
+    return (getattr(target, "id", None) or getattr(target, "attr", None)) in ("log", "logger", "logging")
+
+
+def test_operation_logs_carry_no_user_id():
+    found = []
+    for f in sorted(APP.parent.rglob("*.py")):
+        if any(f.is_relative_to(skip) for skip in LOG_SKIP):
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if _is_log_call(node) and _user_id_in_log_call(node):
+                found.append(f"{f.relative_to(APP.parent)}:{node.lineno}")
+    assert not found, found
+
+
+def test_user_id_log_check_catches_names_and_text():
+    calls = ['log.info("x %s", ctx.user_id)', 'logger.warning("x", extra={"who": uploaded_by})',
+             'log.error(f"actor={a}")', 'self.log.debug("user_id=%s", 1)']
+    assert all(_user_id_in_log_call(ast.parse(c).body[0].value) for c in calls)
+    assert not _user_id_in_log_call(ast.parse('log.info("x", extra={"event": "e", "trace_id": t})').body[0].value)
+
+
+def _flagged(src: str) -> bool:
+    call = ast.parse(src).body[0].value
+    return _is_log_call(call) and _user_id_in_log_call(call)
+
+
+@pytest.mark.parametrize("src", [  # 검토(W0 P3-2)가 찾은 빠짐 꼴
+    'log.info("x", extra={"user_id": uid})', 'log.info("x", extra={"user": row["user_id"]})',
+    'log.info("by {}".format(row["uploaded_by"]))', 'log.info("by %s", actor)', 'log.info("x %s", target_user_id)',
+    'log.info("x %s", updated_by)', 'logging.info("x %s", ctx.user_id)',
+    'logging.getLogger(__name__).info("x %s", ctx.user_id)', 'log.log(logging.INFO, "x %s", ctx.user_id)',
+])
+def test_user_id_log_check_catches_the_reviewed_gaps(src):
+    assert _flagged(src)
+
+
+def test_user_id_log_check_leaves_other_calls():
+    assert not _flagged('math.log(user_id)') and not _flagged('log.info("x", extra={"key": key, "version": v})')

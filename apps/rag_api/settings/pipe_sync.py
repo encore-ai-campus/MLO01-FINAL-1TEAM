@@ -56,7 +56,8 @@ class PipeSyncClient:
         )
         return cls(client, token=cfg.app_pipe_sync_token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
 
-    async def sync(self, op: SyncOp, target_version: int) -> PipeSyncState:
+    async def sync(self, op: SyncOp, target_version: int, policy_key: str | None = None) -> PipeSyncState:
+        """`policy_key` 가 없으면 활성 팩 판, 있으면 PIPE 가 그 정책 키에 실제로 쓰는 판(`policy_versions`)을 견줌."""
         try:
             async with asyncio.timeout(self._timeout_s):
                 response = await self._client.post(
@@ -81,19 +82,27 @@ class PipeSyncClient:
             or type(data.get("version")) is not int
         ):
             return _sync_failed("PIPE 내부 설정 동기화 응답 형식 오류(%s)", op, code="INVALID_BODY")
-        return "synced" if data["version"] >= target_version else "stale"
+        return "synced" if _applied_version(data, policy_key) >= target_version else "stale"
 
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
 
 
-async def sync_pipe(client, op: SyncOp, target_version: int) -> PipeSyncState:
+def _applied_version(data: dict, policy_key: str | None) -> int:
+    if policy_key is None:
+        return data["version"]
+    versions = data.get("policy_versions")  # 없으면 이 키를 모르는 옛 PIPE → -1 이라 stale
+    used = versions.get(policy_key) if isinstance(versions, dict) else None
+    return used if type(used) is int else -1
+
+
+async def sync_pipe(client, op: SyncOp, target_version: int, policy_key: str | None = None) -> PipeSyncState:
     """클라이언트 미설정 또는 호출 예외 시 거짓 `synced` 없이 `"unreachable"` 을 돌려줍니다."""
     if client is None:
         return "unreachable"
     try:
-        state = await client.sync(op, target_version)
+        state = await client.sync(op, target_version, policy_key)
     except Exception as e:
         return _sync_failed("PIPE 내부 설정 동기화 어댑터 오류(%s): %s", op, type(e).__name__, code=type(e).__name__)
     return state if state in ("synced", "stale", "unreachable") else "unreachable"

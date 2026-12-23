@@ -6,7 +6,7 @@
 값 자리 이름은 SQL 안의 글자(JSON 키 등)와 겹치지 않게 짓습니다(`render` 는 따옴표 안도 바꿈).
 """
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from uuid import UUID
 
@@ -14,17 +14,19 @@ import asyncpg
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
-from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, hidden_predicate, predicate, render,
-                                          visible_predicate)
+from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sql, access_filter, hidden_predicate,
+                                          predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.ports import Embedder, GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
+from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
+                                            LawRow, RelationType, VectorHit)
+from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.shared.config import Config
+from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
-LAW_EF_SEARCH = 200
+LAW_EF_SEARCH = DEFAULT_LAW_EF_SEARCH
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
@@ -81,11 +83,28 @@ FROM chunk c JOIN document_version v ON v.version_id = c.version_id
 WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[])
 """
 
-# 명제 출처 문서 재확인(경계 계약 4.9 · 계획 3.2): 출처 문서가 볼 수 있는 현행 문서인지와 지금 현행 판 ID
-EDGE_SOURCES_SQL = """
-SELECT d.doc_id, d.current_version_id
+# 명제 원본 직접 검증(P0-3 · 계획 2.2절): 외부 그래프 어댑터가 반환한 assertion_id 를 PG 원본 knowledge_assertion 에서 재확인.
+# DB 트리거(20261202_01_rag_v22.sql:249)는 포인터 전환 시 evidence_version_id IS NOT NULL 인 규칙 엣지만 자동 비활성화하고
+# NULL 인 수동/충돌 명제는 보존하므로, 승인된 수동 명제 예외로 evidence_version_id IS NULL 을 허용합니다.
+VERIFY_ASSERTIONS_SQL = """
+SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
+       ka.condition_json::text AS cond, ka.source_doc_id, ka.evidence_version_id
+FROM knowledge_assertion ka
+JOIN document d ON d.doc_id = ka.source_doc_id
+JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where}
+  AND ka.assertion_id = ANY({assertion_ids}::uuid[])
+  AND ka.status = 'approved'
+  AND ka.is_active
+  AND d.security_level <> 'A'
+  AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
+"""
+
+# 경로 단위 ACL(P0-1 · 계획 2.1절): 중간 정점의 현행 + AuthorizationScope 열람 권한 판정 전용
+VISIBLE_GRAPH_NODES_SQL = """
+SELECT d.doc_id
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
-WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
+WHERE {where} AND d.doc_id = ANY({node_ids}::text[])
 """
 
 # 관련 법령(참고, 경계 계약 4.15): 공개 자료라 채운 행 그대로. 열람 조건 없음, `{where}` 는 law_current
@@ -146,17 +165,36 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
 
-# 그래프의 원천은 knowledge_assertion(경계 계약 4.9). 출처 문서가 볼 수 있는 현행 문서인 승인·활성 명제만(04 v2.1 그래프 탐색 예시와 같은 조건).
-# 근거 판이 정해진 명제는 그 판이 지금 현행일 때만
-GRAPH_EDGES_SQL = """
-SELECT ka.relation_type, ka.subject_key, ka.object_key, ka.condition_json::text AS cond,
-       ka.source_doc_id, ka.evidence_version_id
+# 그래프 1-hop 관계별 탐색(경계 계약 4.9 · 계획 2.3절): 출처 문서 현행·열람 + 승인·활성 + 비A급 + 근거 판 일치(또는 수동 NULL).
+# direction='out' 은 subject_key(idx_knowledge_assertion_walk 활용), direction='in' 은 object_key 기준 결정적 정렬 + LIMIT
+GRAPH_STEP_OUT_SQL = """
+SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
+       ka.condition_json::text AS cond, ka.source_doc_id, ka.evidence_version_id
 FROM knowledge_assertion ka
 JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND ka.relation_type IN ('precedes', 'requiresForm', 'conflictsWith')
+  AND d.security_level <> 'A'
+  AND ka.relation_type = {relation_type}
+  AND ka.subject_key = ANY({frontier}::text[])
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
+ORDER BY ka.subject_key, ka.object_key, ka.assertion_id
+LIMIT {limit}
+"""
+
+GRAPH_STEP_IN_SQL = """
+SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
+       ka.condition_json::text AS cond, ka.source_doc_id, ka.evidence_version_id
+FROM knowledge_assertion ka
+JOIN document d ON d.doc_id = ka.source_doc_id
+JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND ka.status = 'approved' AND ka.is_active
+  AND d.security_level <> 'A'
+  AND ka.relation_type = {relation_type}
+  AND ka.object_key = ANY({frontier}::text[])
+  AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
+ORDER BY ka.subject_key, ka.object_key, ka.assertion_id
+LIMIT {limit}
 """
 
 GRAPH_DOCS_SQL = """
@@ -271,17 +309,41 @@ class PgLawIndex:
         ]
 
 
+def isolated_tx(conn, *, readonly: bool = True):
+    """공유 커넥션이 이미 트랜잭션 안이면 SAVEPOINT 로, 아니면 독립 읽기 전용 트랜잭션으로 감쌉니다."""
+    in_tx = getattr(conn, "is_in_transaction", None)
+    if callable(in_tx) and in_tx():
+        return conn.transaction()
+    return conn.transaction(readonly=readonly)
+
+
 class PgGraphStore:
-    """`knowledge_assertion` 기반 PG 그래프 어댑터."""
+    """`knowledge_assertion` 기반 PG 그래프 어댑터(1-hop 관계별 탐색 + statement_timeout)."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, *, timeout_ms: int = GraphBudget.statement_timeout_ms):
         self.pool = pool
+        self.timeout_ms = timeout_ms
 
-    async def edges(self, flt: AccessFilter) -> list[GraphEdge]:
-        rows = await _fetch(self.pool, GRAPH_EDGES_SQL, where=predicate(flt))
+    async def step_edges(
+        self,
+        flt: AccessFilter,
+        frontier: Sequence[str],
+        *,
+        relation_type: RelationType,
+        direction: Direction,
+        limit: int,
+    ) -> list[GraphEdge]:
+        nodes = list(dict.fromkeys(frontier))
+        if not nodes or limit <= 0:
+            return []
+        template = GRAPH_STEP_OUT_SQL if direction == "out" else GRAPH_STEP_IN_SQL
+        sql, args = render(template, where=predicate(flt), relation_type=relation_type, frontier=nodes, limit=int(limit))
+        async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
+            await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
+            rows = await conn.fetch(sql, *args)
         return [
             GraphEdge(r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
-                      r["source_doc_id"], r["evidence_version_id"])
+                      r["source_doc_id"], r["evidence_version_id"], r["assertion_id"])
             for r in rows
         ]
 
@@ -313,12 +375,27 @@ class DocumentStore:
         rows = await _fetch(self.pool, HYDRATE_CHUNKS_SQL, where=predicate(flt), chunk_ids=ids)
         return {r["chunk_id"]: dict(r) for r in rows}
 
-    async def edge_sources(self, flt: AccessFilter, doc_ids: Sequence[str]) -> dict[str, UUID]:
-        ids = list(dict.fromkeys(doc_ids))
+    async def verify_assertions(self, flt: AccessFilter, assertion_ids: Sequence[UUID]) -> dict[UUID, GraphEdge]:
+        """외부 그래프 어댑터가 돌려준 `assertion_id` 목록을 PG 원본 `knowledge_assertion` 에서 직접 검증합니다(P0-3)."""
+        ids = list(dict.fromkeys(a for a in assertion_ids if a is not None))
         if not ids:
             return {}
-        rows = await _fetch(self.pool, EDGE_SOURCES_SQL, where=predicate(flt), doc_ids=ids)
-        return {r["doc_id"]: r["current_version_id"] for r in rows}
+        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), assertion_ids=ids)
+        return {
+            r["assertion_id"]: GraphEdge(
+                r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
+                r["source_doc_id"], r["evidence_version_id"], r["assertion_id"],
+            )
+            for r in rows
+        }
+
+    async def visible_graph_nodes(self, scope: AuthorizationScope, node_ids: Sequence[str]) -> set[str]:
+        """경로 단위 ACL(P0-1): `AuthorizationScope` 만으로 현행 + 열람 권한 통과 정점 집합을 반환합니다."""
+        ids = list(dict.fromkeys(node_ids))
+        if not ids:
+            return set()
+        rows = await _fetch(self.pool, VISIBLE_GRAPH_NODES_SQL, where=scope_predicate_sql(scope), node_ids=ids)
+        return {r["doc_id"] for r in rows}
 
     async def graph_docs(self, flt: AccessFilter, doc_ids: Sequence[str]) -> dict[str, str]:
         ids = list(dict.fromkeys(doc_ids))
@@ -375,7 +452,7 @@ class PgSearchBundle:
     keyword: PgKeywordIndex
     vector: PgVectorIndex
     laws: PgLawIndex
-    graph: PgGraphStore
+    graph: GraphStore
     store: DocumentStore
     archive: PgArchiveSearch
     engine: KnowledgeEngine
@@ -385,9 +462,22 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
     """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
     keyword = PgKeywordIndex(pool)
     vector = PgVectorIndex(pool)
-    laws = PgLawIndex(pool)
-    graph = PgGraphStore(pool)
+    laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
+    graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
     store = DocumentStore(pool)
     archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
     engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
+
+
+def build_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
+    """설정(`GRAPH_BACKEND`)에 따라 PG 또는 AGE+PG 폴백 그래프 어댑터로 검색 번들을 조립합니다(계획 2.5절)."""
+    if cfg.graph_backend == "pg":
+        return build_pg_search(pool, embedder, cfg)
+    from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
+
+    pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
+    age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
+    graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
+    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg)
+    return replace(pg, graph=graph, engine=engine)

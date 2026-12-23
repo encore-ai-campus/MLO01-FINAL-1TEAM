@@ -18,25 +18,27 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
-from rag_pipeline.settings_snapshot import load_pipe_snapshot
+from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import create_limiter, watch_policy
+from rag_shared.policy_settings import reject_retired_env
+from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 
 
 async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
-    """DB `system_setting('active_packs')` · `department(dept_code, is_active)` 를 주기적으로 확인해 교체합니다."""
+    """DB `system_setting('active_packs')` · `department(dept_code, is_active)` 를 주기적으로 확인해 교체합니다.
+    한 번의 시도(연결 얻기 + 읽기)는 한 주기 안에: 연결이 응답 없이 멈춰도 다음 주기에 다시(PIPE 설정에는 DB 연결 시간 제한 값이 없음)."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
-                snap = await load_pipe_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-            app.state.settings_snapshot = snap
+            async with asyncio.timeout(every_s), pool.acquire() as conn:
+                await reload_pipe_snapshot(app, conn)
         except Exception as e:
             log.warning("파이프라인 설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})
@@ -47,6 +49,7 @@ async def lifespan(app: FastAPI):
     from rag_shared.db_contract_v24 import verify_pipeline_release
 
     logs.setup("rag_pipeline")
+    reject_retired_env()
     if os.environ.get("ACTIVE_PACKS"):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
@@ -54,7 +57,12 @@ async def lifespan(app: FastAPI):
     auth_enabled = cfg.pipe_auth_enabled()  # 셋을 함께 채우거나 함께 비움. 틀리면 여기서 멈춤
     load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)  # 없거나 판이 다르면 마찬가지로 멈춤(계약 3.4). 조각 처리를 붙일 때 이 값을 씀
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함(rag_api 와 같음)
-    pool = await asyncpg.create_pool(cfg.database_url, min_size=1, max_size=4, server_settings={"timezone": "Asia/Seoul"})
+    pool = await asyncpg.create_pool(
+        cfg.database_url,
+        min_size=cfg.db_pool_min_size,
+        max_size=cfg.db_pool_max_size,
+        server_settings={"timezone": "Asia/Seoul"},
+    )
     refreshers: list[asyncio.Task] = []
     try:
         await verify_pipeline_release(pool)
@@ -66,7 +74,7 @@ async def lifespan(app: FastAPI):
         app.state.lookup_doc = ingestion.pg_lookup(pool)
         app.state.s3 = boto3.client(
             "s3", endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(connect_timeout=5, read_timeout=15),
+            config=S3Config(connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s),
         )
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
         versioning = app.state.s3.get_bucket_versioning(Bucket=cfg.raw_bucket).get("Status")
@@ -81,7 +89,7 @@ async def lifespan(app: FastAPI):
             if auth_enabled:
                 app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
                 app.state.app_session_client = await resources.enter_async_context(
-                    app_session_client(cfg.auth_app_origin, cfg.auth_ca_file))
+                    app_session_client(cfg.auth_app_origin, cfg.auth_ca_file, timeout=cfg.auth_timeout_s))
             yield
     finally:
         for task in refreshers:
@@ -90,8 +98,14 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app(*, auth_resolver: AuthResolver | None = None) -> FastAPI:
+def create_app(
+    *,
+    auth_resolver: AuthResolver | None = None,
+    workflow_policy: DocumentWorkflowPolicy | None = None,
+) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
+    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(ingestion._workflow_policy)
+        app.state.workflow_policy = workflow_policy
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)
     install_error_handlers(app, ingestion.trace_id)

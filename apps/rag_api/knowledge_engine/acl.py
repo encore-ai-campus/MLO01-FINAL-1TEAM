@@ -59,15 +59,12 @@ def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
 
 
 @dataclass(frozen=True)
-class AccessFilter:
-    """어댑터로 넘기는 열람·범위 값(계획 3.3). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
+class AuthorizationScope:
+    """요청자 불변 열람 권한 범위(P0-2). 재검색·필터 완화 과정에서 절대 확대하지 않습니다."""
     visible_depts: tuple[str, ...] | None  # None 은 ADMIN(A급은 admin_own_depts 로 제한)
     admin_own_depts: tuple[str, ...]
     packs: tuple[str, ...]
     today: date
-    dept_filter: tuple[str, ...] = ()
-    doc_types: tuple[str, ...] = ()
-    doc_ids: tuple[str, ...] = ()
     exclude_grade_a: bool = False
 
     @property
@@ -75,42 +72,110 @@ class AccessFilter:
         return "benchmark" not in self.packs
 
 
-def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
-                  dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
-                  doc_ids: Sequence[str] = (), exclude_grade_a: bool = False) -> AccessFilter:
-    """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter 를 만듭니다."""
+@dataclass(frozen=True)
+class SearchCriteria:
+    """사용자 검색 조건(축소 전용). AuthorizationScope 와 교집합(AND)으로만 결합합니다."""
+    dept_filter: tuple[str, ...] = ()
+    doc_types: tuple[str, ...] = ()
+    doc_ids: tuple[str, ...] = ()
+
+
+def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
+                        exclude_grade_a: bool = False) -> AuthorizationScope:
+    """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     depts = visible_set(ctx)
     own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
-    return AccessFilter(
+    return AuthorizationScope(
         visible_depts=None if depts is None else tuple(depts),
         admin_own_depts=own,
         packs=tuple(packs),
         today=today,
-        dept_filter=tuple(dept_filter),
-        doc_types=tuple(doc_types),
-        doc_ids=tuple(doc_ids),
         exclude_grade_a=exclude_grade_a,
     )
 
 
-def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
-    """AccessFilter 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합 + 추가 필터)."""
-    sql = current_predicate(flt.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(flt.packs),))
-    if flt.exclude_benchmark_reference:
+@dataclass(frozen=True)
+class AccessFilter:
+    """어댑터로 넘기는 불변 열람·범위 조합(`AuthorizationScope ∩ SearchCriteria`). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
+    scope: AuthorizationScope
+    criteria: SearchCriteria = SearchCriteria()
+
+    @property
+    def visible_depts(self) -> tuple[str, ...] | None:
+        return self.scope.visible_depts
+
+    @property
+    def admin_own_depts(self) -> tuple[str, ...]:
+        return self.scope.admin_own_depts
+
+    @property
+    def packs(self) -> tuple[str, ...]:
+        return self.scope.packs
+
+    @property
+    def today(self) -> date:
+        return self.scope.today
+
+    @property
+    def exclude_grade_a(self) -> bool:
+        return self.scope.exclude_grade_a
+
+    @property
+    def exclude_benchmark_reference(self) -> bool:
+        return self.scope.exclude_benchmark_reference
+
+    @property
+    def dept_filter(self) -> tuple[str, ...]:
+        return self.criteria.dept_filter
+
+    @property
+    def doc_types(self) -> tuple[str, ...]:
+        return self.criteria.doc_types
+
+    @property
+    def doc_ids(self) -> tuple[str, ...]:
+        return self.criteria.doc_ids
+
+
+def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
+                  dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
+                  doc_ids: Sequence[str] = (), exclude_grade_a: bool = False) -> AccessFilter:
+    """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter(`scope ∩ criteria`)를 만듭니다."""
+    return AccessFilter(
+        scope=authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a),
+        criteria=SearchCriteria(tuple(dept_filter), tuple(doc_types), tuple(doc_ids)),
+    )
+
+
+def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -> Sql:
+    """AuthorizationScope 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합)."""
+    sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
+    if scope.exclude_benchmark_reference:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    if flt.visible_depts is not None:
-        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(flt.visible_depts),))
-    if flt.exclude_grade_a:
+    if scope.visible_depts is not None:
+        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
+    if scope.exclude_grade_a:
         sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif flt.visible_depts is None:
-        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(flt.admin_own_depts),))
-    if flt.dept_filter:
-        sql += Sql(f" AND {d}.dept_owner = ANY($?::text[])", (list(flt.dept_filter),))
-    if flt.doc_types:
-        sql += Sql(f" AND {d}.doc_type = ANY($?::text[])", (list(flt.doc_types),))
-    if flt.doc_ids:
-        sql += Sql(f" AND {d}.doc_id = ANY($?::text[])", (list(flt.doc_ids),))
+    elif scope.visible_depts is None:
+        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(scope.admin_own_depts),))
     return sql
+
+
+def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
+    """SearchCriteria 를 축소 전용(AND) PG SQL 조각으로 번역합니다."""
+    sql = Sql("")
+    if criteria.dept_filter:
+        sql += Sql(f" AND {d}.dept_owner = ANY($?::text[])", (list(criteria.dept_filter),))
+    if criteria.doc_types:
+        sql += Sql(f" AND {d}.doc_type = ANY($?::text[])", (list(criteria.doc_types),))
+    if criteria.doc_ids:
+        sql += Sql(f" AND {d}.doc_id = ANY($?::text[])", (list(criteria.doc_ids),))
+    return sql
+
+
+def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
+    """AccessFilter 를 PG SQL 조각으로 번역합니다(`scope ∩ criteria` 축소 전용)."""
+    return scope_predicate_sql(flt.scope, d, v) + criteria_predicate_sql(flt.criteria, d)
 
 
 def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v", *,

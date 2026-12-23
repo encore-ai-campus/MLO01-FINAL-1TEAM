@@ -47,6 +47,11 @@ CODES = {
     ("PUT", "/admin/v1/packs/active"): {
         200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON,
         403: [*ADMIN_COMMON[403], "REAUTH_REQUIRED"]},
+    ("GET", "/admin/v1/settings/policies"): {200: [], 401: ["UNAUTHENTICATED"],
+                                            403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                            500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/settings/policies/{key}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "VERSION_MISMATCH"], 413: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS):{200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
@@ -203,6 +208,50 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
     assert "audit_log_id" in schemas["AdminDocumentAclResponse"]["properties"]
     assert schemas["AdminDocumentDetailResponse"]["properties"]["restore_job"]
     assert schemas["RestoreJobStatusResponse"]["properties"]["state"]
+    pending_props = schemas["PendingVersionSummary"]["properties"]
+    assert pending_props["can_approve"]["type"] == "boolean"
+    assert pending_props["can_reject"]["type"] == "boolean"
+    pending_reason_enum = next(s["enum"] for s in pending_props["review_reason"]["anyOf"] if "enum" in s)
+    doc_reason_enum = next(s["enum"] for s in schemas["AdminDocument"]["properties"]["review_reason"]["anyOf"] if "enum" in s)
+    assert "manual_review" in pending_reason_enum and "manual_review" in doc_reason_enum
+
+
+def test_ui_context_returns_200_with_workflow_capabilities():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+    from uuid import UUID
+
+    from fastapi.testclient import TestClient
+
+    from rag_api.auth.context import AuthContext
+    from rag_api.main import create_app
+
+    async def active_newhire(_request):
+        return AuthContext(
+            principal_type="user",
+            user_id=UUID("00000000-0000-4000-8000-000000000011"),
+            status="ACTIVE",
+            dept_code="ENG",
+            role="NEW_HIRE",
+            active_pack="it_service",
+            snapshot_at=datetime.now(UTC),
+        )
+
+    app = create_app(auth_resolver=active_newhire)
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
+                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    client = TestClient(app)
+    res = client.get("/api/v1/ui/context")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["authenticated"] is True and body["account_dept"] == "ENG"
+    caps = body["workflow_capabilities"]
+    assert caps["can_upload"] is True and caps["always_requires_review"] is True
+    assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
+    assert caps["allowed_security_levels"] == ["B", "C"]
+    assert caps["can_review"] is False and caps["can_self_approve"] is False
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
@@ -232,6 +281,19 @@ def test_validator_catches_a_qa_body_that_fits_no_result_shape():
           "status": {"complete": True, "is_fallback": False, "reason_codes": []}, "trace_id": "qa-1"}
     assert errors(schema, ok, API) == []
     assert errors(schema, ok | {"result": "answered"}, API)  # answered 모양이 아님(header·answer 등 없음)
+
+
+def test_qa_request_multiturn_history_schema_matches_contract():
+    schemas = API["components"]["schemas"]
+    qa_req = schemas["QARequest"]["properties"]
+    assert "history" in qa_req and "previous_query" in qa_req
+    assert qa_req["history"]["type"] == "array"
+    assert qa_req["history"]["default"] == []
+    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
+    turn = schemas["ConversationTurn"]["properties"]
+    assert turn["role"]["enum"] == ["user", "assistant"]
+    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
 
 
 def test_problems_flags_undocumented_status_media_type_and_sse_data():

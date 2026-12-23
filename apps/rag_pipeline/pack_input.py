@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.pack_validation import checked_embed_text, group_chunks, law_header, unique_index
+from rag_shared.source_check import _grade_fits_depts
 
 Nonempty = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
 Id = Annotated[Nonempty, Field(max_length=64)]
@@ -161,16 +162,8 @@ def _concepts(raw):
         acl = row["allowed_depts"]
         if not acl or len(set(acl)) != len(acl):
             raise ValueError("invalid concept ACL")
-        match row["security_level"]:
-            case "B":
-                if {"PUBLIC", "ALL_EMP"}.intersection(acl):
-                    raise ValueError("public ACL for B concept")
-            case "C":
-                if acl != ["ALL_EMP"]:
-                    raise ValueError("invalid C concept ACL")
-            case "D":
-                if acl != ["PUBLIC"]:
-                    raise ValueError("invalid D concept ACL")
+        if not _grade_fits_depts(row["security_level"], acl):  # 등급은 모델이 B · C · D 로 거름
+            raise ValueError(f"invalid {row['security_level']} concept ACL")
     order = []
     while by_id:
         ready = [r for r in by_id.values() if r["parent_concept_id"] not in by_id]

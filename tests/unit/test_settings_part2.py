@@ -304,6 +304,25 @@ def test_pipe_sync_client_states_and_never_logs_token(caplog):
     assert SECRET_SYNC_TOKEN not in caplog.text
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ({"policy_versions": {"input_pii_policy": 3}}, "synced"),
+    ({"policy_versions": {"input_pii_policy": 4}}, "synced"),
+    ({"policy_versions": {"input_pii_policy": 2}}, "stale"),  # PIPE 가 이전 값을 씀
+    ({"policy_versions": {"document_workflow_policy": 9}}, "stale"),
+    ({"policy_versions": {"input_pii_policy": True}}, "stale"),
+    ({}, "stale"),  # 필드 없는 옛 PIPE: 활성 팩 판이 높아도 반영 확인 불가
+])
+def test_pipe_sync_policy_key_compares_the_version_pipe_actually_uses(body, expected):
+    async def run():
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"active_pack": "it_service", "version": 99, **body}))
+        async with httpx.AsyncClient(base_url="https://pipe.internal", transport=transport) as http_client:
+            client = PipeSyncClient(http_client, token=SECRET_SYNC_TOKEN, timeout_s=1.0)
+            return await sync_pipe(client, "reload", 3, "input_pii_policy")
+
+    assert asyncio.run(run()) == expected
+
+
 def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
     app = create_pipe_app()
     assert "/internal/v1/settings/sync" not in app.openapi()["paths"]
@@ -319,6 +338,7 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
     )
     app.state.settings_snapshot = PipeSettingsSnapshot(
         active_pack="it_service", active_packs_version=3, departments={"FIN": True}, fingerprint="fp",
+        policy_versions={"document_workflow_policy": 2, "input_pii_policy": 0},
     )
     with caplog.at_level(logging.WARNING):
         r_missing = post(app, "/internal/v1/settings/sync", {"op": "probe"})
@@ -334,7 +354,8 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
         app, "/internal/v1/settings/sync", {"op": "probe"}, headers={"X-Internal-Sync-Token": SECRET_SYNC_TOKEN},
     )
     assert r_probe.status_code == 200 and r_probe.headers["Cache-Control"] == "no-store"
-    assert r_probe.json() == {"active_pack": "it_service", "version": 3}
+    assert r_probe.json() == {"active_pack": "it_service", "version": 3,
+                              "policy_versions": {"document_workflow_policy": 2, "input_pii_policy": 0}}
 
     # 4. 허용되지 않은 op / extra 필드 → 422
     r_bad_op = post(
@@ -368,6 +389,7 @@ def test_internal_sync_token_and_ca_normalization_symmetry_and_safe_errors(monke
     )
     pipe_app.state.settings_snapshot = PipeSettingsSnapshot(
         active_pack="it_service", active_packs_version=4, departments={"FIN": True}, fingerprint="fp",
+        policy_versions={},
     )
 
     api_cfg = ApiConfig(
