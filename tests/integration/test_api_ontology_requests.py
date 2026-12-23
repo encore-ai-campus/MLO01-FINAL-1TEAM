@@ -7,9 +7,10 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from integration_common import apply_increment
-from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, _as, _audits, _err, _make_app, _seed
+from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, CONTEXTS, _as, _audits, _ctx, _err, _make_app, _seed
 from test_api_ontology_candidates import _doc, _status
 from test_api_rate_limits import http, isolated_db, role_pool
 
@@ -399,5 +400,33 @@ def test_approval_and_direct_edit_wait_for_an_open_document_grade_change(op):
                 assert sorted(r.status_code for r in results) == [200, 409]
                 _err(next(r for r in results if r.status_code == 409), 409, "CONFLICT", "CANDIDATE_DECIDED")
                 assert [a["op"] for a in await _audits(owner, "CON-W-RACE")] == [op]
+
+    asyncio.run(run())
+
+
+def test_source_documents_refuse_null_dept_items_so_submit_and_approval_never_read_them(monkeypatch):
+    """PR #215 검토 P3-1: 문서 allowed_depts 의 NULL 원소는 DB 가 거부(chk_document_allowed_depts_items)하므로, 출처 문서의
+    열람 부서를 정렬하는 제출 · 승인이 500 이 되던 길(검토 재현 A3 · A8, 개념이 꺼지는 A급 출처)이 생기지 않음."""
+    monkeypatch.setitem(CONTEXTS, "admin_fin", _ctx("ADMIN", "FIN"))
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _approvable(owner, [])
+            await _doc(owner, "SRC-NUL", "A", ["FIN"])
+            await owner.execute(ADD_CONCEPT.replace("TRUE)", "FALSE)"), "CON-NUL", "널어", "C", ["ALL_EMP"], "SRC-NUL")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                task = await _submit(client, "revoke", "CON-NUL")
+                for depts in (["FIN", None], [None]):
+                    with pytest.raises(asyncpg.CheckViolationError) as refused:  # A3: 처음부터 그런 출처로 넣는 길
+                        await owner.execute("INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level,"
+                                            " allowed_depts) VALUES ('SRC-NUL2', 't', 'official_policy', 'base', 'FIN', 'A', $1)", depts)
+                    assert refused.value.constraint_name == "chk_document_allowed_depts_items"
+                    with pytest.raises(asyncpg.CheckViolationError) as refused:  # A8: 요청 뒤 열람 부서를 바꾸는 rag_app
+                        await pool.execute(SET_DOC, "SRC-NUL", "A", depts)
+                    assert refused.value.constraint_name == "chk_document_allowed_depts_items"
+                res = await client.post(f"{TASKS}/{task}/approve", headers=_as("admin_fin"))
+                assert res.status_code == 200, res.text
+                assert [a["op"] for a in await _audits(owner, "CON-NUL")] == ["revoke"]
 
     asyncio.run(run())

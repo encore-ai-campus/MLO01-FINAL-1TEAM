@@ -119,7 +119,7 @@ INCREMENTS = {
         " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
     ),
     "20261223_03_ontology_value_checks": (
-        "SELECT count(*) = 4 FROM pg_constraint WHERE conname IN ('chk_ontology_concept_synonyms_items',"
+        "SELECT count(*) = 5 FROM pg_constraint WHERE conname IN ('chk_document_allowed_depts_items', 'chk_ontology_concept_synonyms_items',"
         " 'chk_ontology_concept_related_doc_ids_items', 'chk_ontology_concept_allowed_depts_items', 'chk_review_task_payload_object')"
         " AND convalidated"
     ),

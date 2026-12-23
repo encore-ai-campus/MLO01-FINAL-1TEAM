@@ -3,19 +3,22 @@ set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261223_03_ontology_value_checks.sql"
-names="'chk_ontology_concept_synonyms_items','chk_ontology_concept_related_doc_ids_items','chk_ontology_concept_allowed_depts_items','chk_review_task_payload_object'"
+names="'chk_document_allowed_depts_items','chk_ontology_concept_synonyms_items','chk_ontology_concept_related_doc_ids_items','chk_ontology_concept_allowed_depts_items','chk_review_task_payload_object'"
 
-# 1. Four validated CHECK constraints, three on ontology_concept and one on review_task.
+# 1. Five validated CHECK constraints: one on document, three on ontology_concept and one on review_task.
 test "$(psql_fixture -c "SELECT string_agg(conrelid::regclass::text || ':' || conname, ',' ORDER BY conname) FROM pg_constraint WHERE contype = 'c' AND convalidated AND conname IN ($names)")" = \
-    'ontology_concept:chk_ontology_concept_allowed_depts_items,ontology_concept:chk_ontology_concept_related_doc_ids_items,ontology_concept:chk_ontology_concept_synonyms_items,review_task:chk_review_task_payload_object'
+    'document:chk_document_allowed_depts_items,ontology_concept:chk_ontology_concept_allowed_depts_items,ontology_concept:chk_ontology_concept_related_doc_ids_items,ontology_concept:chk_ontology_concept_synonyms_items,review_task:chk_review_task_payload_object'
 
 # 2. Behavior as rag_app and rag_pipeline inside a rolled-back transaction: flat lists without NULL (empty included) and
 #    JSON objects (empty included) pass; a NULL element, a multi-dimensional array or a non-object payload is a check
 #    violation of the column's own constraint. pg_temp.attempt returns '' or "SQLSTATE constraint".
+#    document.allowed_depts within the real grants: rag_pipeline inserts documents, rag_app updates their reading depts.
 psql_fixture <<'SQL'
 BEGIN;
 INSERT INTO public.ontology_concept (concept_id, canonical_term, description, dept_owner, security_level, allowed_depts)
 VALUES ('CON-CHK-BASE', '검사기준', '설명', NULL, 'B', '{X}');
+INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+VALUES ('DOC-CHK-BASE', '검사문서', 'official_policy', 'FIN', 'B', '{FIN}');
 INSERT INTO public.review_task (task_type, target_type, target_id) VALUES ('ontology_candidate', 'concept', 'chk-base');
 CREATE FUNCTION pg_temp.attempt(p_role text, p_sql text) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE
@@ -79,6 +82,27 @@ SELECT pg_temp.expect(r, s, w) FROM unnest(ARRAY['rag_app', 'rag_pipeline']) AS 
 SELECT pg_temp.expect('rag_pipeline', 'UPDATE public.review_task SET payload_json = ''{}'' WHERE target_id = ''chk-base''', '');
 SELECT pg_temp.expect('rag_pipeline', 'UPDATE public.review_task SET payload_json = ''[1]'' WHERE target_id = ''chk-base''',
                       '23514 chk_review_task_payload_object');
+CREATE FUNCTION pg_temp.document(p_level text, p_allowed text) RETURNS text LANGUAGE sql AS $f$
+    SELECT format('INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)'
+                  ' VALUES (''DOC-CHK-NEW'', ''검사문서'', ''official_policy'', ''FIN'', %L, %s)', p_level, p_allowed)
+$f$;
+SELECT pg_temp.expect('rag_pipeline', s, w) FROM (VALUES
+    (pg_temp.document('C', '''{ALL_EMP}'''), ''),
+    (pg_temp.document('B', '''{FIN}'''), ''),
+    (pg_temp.document('B', '''{FIN,HR}'''), ''),
+    (pg_temp.document('B', 'ARRAY[''FIN'', NULL]'), '23514 chk_document_allowed_depts_items'),
+    (pg_temp.document('B', 'ARRAY[NULL]::text[]'), '23514 chk_document_allowed_depts_items'),
+    (pg_temp.document('B', '''{{FIN},{HR}}'''), '23514 chk_document_allowed_depts_items')
+) AS c(s, w);
+SELECT pg_temp.expect('rag_app', format('UPDATE public.document SET security_level = %L, allowed_depts = %s WHERE doc_id = ''DOC-CHK-BASE''', l, a), w)
+FROM (VALUES
+    ('C', '''{ALL_EMP}''', ''),
+    ('B', '''{HR}''', ''),
+    ('B', '''{HR,FIN}''', ''),
+    ('B', 'ARRAY[''HR'', NULL]', '23514 chk_document_allowed_depts_items'),
+    ('B', 'ARRAY[NULL]::text[]', '23514 chk_document_allowed_depts_items'),
+    ('B', '''{{HR}}''', '23514 chk_document_allowed_depts_items')
+) AS c(l, a, w);
 ROLLBACK;
 SQL
 
@@ -87,16 +111,22 @@ if output=$({ printf 'BEGIN;\nSET LOCAL ROLE rag_app;\n'; cat "$mig_file"; print
     echo 'contract 20261223_03: a non-owner applied the migration'
     exit 1
 fi
-grep -F 'Ontology value checks require public.ontology_concept to be owned by the migration role' <<<"$output"
+grep -F 'Ontology value checks require public.document to be owned by the migration role' <<<"$output"
 
 # 4. Stored rows that already fail a check stop the migration and name the table and column without printing the value.
 catalog() {
     psql_fixture -c "
         SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint
-        WHERE conrelid IN ('public.ontology_concept'::regclass, 'public.review_task'::regclass) ORDER BY 1, 2"
+        WHERE conrelid IN ('public.document'::regclass, 'public.ontology_concept'::regclass, 'public.review_task'::regclass)
+        ORDER BY 1, 2"
 }
+rows_sql="SELECT (SELECT md5(coalesce(string_agg(d::text, ',' ORDER BY doc_id), '')) FROM public.document d)
+    || (SELECT md5(coalesce(string_agg(c::text, ',' ORDER BY concept_id), '')) FROM public.ontology_concept c)
+    || (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY task_id), '')) FROM public.review_task t)"
 owner=$(psql_fixture -c "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.ontology_concept'::regclass")
-test "$(psql_fixture -c "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.review_task'::regclass")" = "$owner"
+for table in document review_task; do
+    test "$(psql_fixture -c "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.$table'::regclass")" = "$owner"
+done
 reapply() {
     printf 'SET LOCAL ROLE %s;\nSET LOCAL search_path = pg_catalog, pg_temp;\n' "$owner"
     cat "$mig_file"
@@ -105,6 +135,8 @@ reapply() {
 if output=$({
     printf '%s\n' 'BEGIN;' 'ALTER TABLE public.ontology_concept DROP CONSTRAINT chk_ontology_concept_synonyms_items;'
     printf '%s\n' 'ALTER TABLE public.review_task DROP CONSTRAINT chk_review_task_payload_object;'
+    printf '%s\n' 'ALTER TABLE public.document DROP CONSTRAINT chk_document_allowed_depts_items;'
+    printf '%s\n' "INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts) VALUES ('DOC-CHK-BAD', 't', 'official_policy', 'FIN', 'B', ARRAY['marker_value_7d2a', NULL]);"
     printf '%s\n' "INSERT INTO public.ontology_concept (concept_id, canonical_term, description, dept_owner, synonyms) VALUES ('CON-CHK-BAD', 'marker_value_7d2a', '설명', NULL, ARRAY['marker_value_7d2a', NULL]);"
     printf '%s\n' "INSERT INTO public.review_task (task_type, target_type, target_id, payload_json) VALUES ('dict_candidate', 'concept', 'chk-bad', '\"marker_value_7d2a\"');"
     reapply
@@ -113,7 +145,7 @@ if output=$({
     echo 'contract 20261223_03: a stored wrong value did not stop the migration'
     exit 1
 fi
-grep -F 'Stored rows fail the new value checks for: ontology_concept.synonyms, review_task.payload_json.' <<<"$output"
+grep -F 'Stored rows fail the new value checks for: document.allowed_depts, ontology_concept.synonyms, review_task.payload_json.' <<<"$output"
 if grep -F marker_value_7d2a <<<"$output"; then
     echo 'contract 20261223_03: the migration error printed the stored value'
     exit 1
@@ -121,12 +153,12 @@ fi
 
 # 5. Second execution as the owner under restricted search_path: same constraints; stored rows stay.
 before=$(catalog)
-rows=$(psql_fixture -c "SELECT (SELECT md5(coalesce(string_agg(c::text, ',' ORDER BY concept_id), '')) FROM public.ontology_concept c) || (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY task_id), '')) FROM public.review_task t)")
+rows=$(psql_fixture -c "$rows_sql")
 { printf 'BEGIN;\n'; reapply; printf 'COMMIT;\n'; } | psql_fixture
 test "$(catalog)" = "$before"
-test "$(psql_fixture -c "SELECT (SELECT md5(coalesce(string_agg(c::text, ',' ORDER BY concept_id), '')) FROM public.ontology_concept c) || (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY task_id), '')) FROM public.review_task t)")" = "$rows"
+test "$(psql_fixture -c "$rows_sql")" = "$rows"
 
 # 6. Migration history.
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00,20261208_01,20261208_02,20261208_03,20261208_04,20261209_01,20261209_02,20261209_03,20261210_01,20261220_01,20261220_02,20261221_01,20261223_01,20261223_02,20261223_03' FROM db_release.migration_history WHERE result='success'")" = t
 
-printf 'PASS: 20261223_03 ontology list and candidate payload checks per column, owner gate, stop on a stored wrong value, idempotent\n'
+printf 'PASS: 20261223_03 document reading depts, ontology list and candidate payload checks per column, owner gate, stop on a stored wrong value, idempotent\n'
