@@ -13,9 +13,11 @@
     form.querySelector("fieldset").disabled = true;
     message("관리자 확인 및 변경 결과를 기다리고 있습니다.");
     try {
-      const response = await fetch(form.action, {
-        method: "POST", body: fields.toString(), credentials: "same-origin", redirect: "error", cache: "no-store"
+      const pending = fetch(form.action, {
+        method: "POST", body: fields, credentials: "same-origin", redirect: "error", cache: "no-store"
       });
+      fields.delete("password");
+      const response = await pending;
       if (!response.ok) {
         message(response.status === 403 ? "권한 또는 재인증을 확인해 주세요. 다시 시도하려면 새로고침하세요."
           : "변경 결과를 확인할 수 없습니다. 새로고침하여 현재 상태를 확인하세요.");
