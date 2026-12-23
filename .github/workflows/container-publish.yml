@@ -18,7 +18,7 @@ jobs:
         (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
          github.ref_protected && !github.event.created && !github.event.deleted && !github.event.forced) ||
         (inputs.service == 'web' && github.event_name == 'workflow_dispatch' &&
-         (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+         github.ref == 'refs/heads/dev' && github.ref_protected && github.event.inputs.expected_sha == github.sha)
       )
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -47,7 +47,7 @@ jobs:
             web)
               dockerfile=infra/web/Dockerfile
               name=upmutok-web
-              smoke='from ui.main import app; print(app.title)'
+              smoke='from importlib.util import find_spec; from ui.main import app; assert all(find_spec(mod) is None for mod in ("rag_api", "asyncpg", "rag_pipeline")); print(app.title)'
               ;;
             pipe)
               dockerfile=infra/pipeline/Dockerfile

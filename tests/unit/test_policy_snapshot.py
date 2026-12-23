@@ -84,3 +84,32 @@ def test_worker_marks_the_job_temporary_on_a_wrong_setting(caplog):
     assert err.value.code == "TEMP:SETTING_INVALID"
     [rec] = [r for r in caplog.records if getattr(r, "event", None) == "worker.setting_invalid"]
     assert rec.key == "document_workflow_policy" and rec.trace_id == "t-2"
+
+
+def test_worker_keeps_the_last_good_value_when_the_setting_turns_wrong(caplog):
+    job = SimpleNamespace(trace_id="t-3", job_id=uuid.uuid4())
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    raw["upload"]["block_overwrite_pending_review"] = False
+    w = _worker()
+    good = asyncio.run(w._workflow_policy(_Conn(json.dumps(raw)), job))
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(w._workflow_policy(_Conn("[1, 2]"), job)) is good
+        assert asyncio.run(_worker(last_policy=w.last_policy)._workflow_policy(_Conn("null"), job)) is good  # 같은 프로세스의 다른 워커
+    recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.setting_invalid"]
+    assert len(recs) == 2 and all(r.key == "document_workflow_policy" and not hasattr(r, "user_id") for r in recs)
+
+
+class _QueueConn:
+    def __init__(self):
+        self.executed = []
+
+    async def execute(self, sql, *args):
+        self.executed.append((sql, args))
+
+
+def test_a_wrong_setting_requeues_the_job_without_using_a_retry():
+    job = SimpleNamespace(trace_id="t-4", job_id=uuid.uuid4(), attempt_count=5)  # 재시도 간격 수(3)를 넘음
+    conn = _QueueConn()
+    asyncio.run(_worker(retry_delays_s=(10, 60, 300))._retry(conn, job, "TEMP:SETTING_INVALID"))
+    [(sql, args)] = conn.executed
+    assert "attempt_count = attempt_count + $3" in sql and args == (job.job_id, 300, 0)

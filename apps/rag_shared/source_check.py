@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
 DOC_ID_MAX = 64
 TITLE_MAX = 255
+DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
 DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
 KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
 CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")

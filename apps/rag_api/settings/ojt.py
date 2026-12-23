@@ -1,6 +1,5 @@
 """OJT 추천 질문 조회 · 수정(설정 API 구현 계획 v0.5 4절 B·C · 명세 v0.5 2.1~2.3)."""
 import json
-import logging
 import unicodedata
 from collections.abc import Sequence
 from typing import Literal
@@ -10,13 +9,12 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.settings.departments import sanitize_questions
-from rag_api.settings.snapshot import AppSettingsSnapshot, apply_app_snapshot, load_app_snapshot
+from rag_api.settings.snapshot import AppSettingsSnapshot, refresh_app_snapshot
 from rag_shared import audit
 from rag_shared.errors import CheckFailed
 from rag_shared.limit_settings import request_limit
 from rag_shared.rate_limits import user_profile
 
-log = logging.getLogger(__name__)
 
 _DEPT_LOCK_SQL = "SELECT ojt_questions_json::text AS val FROM department WHERE dept_code = $1 AND is_active FOR UPDATE"
 _DEPT_UPDATE_SQL = "UPDATE department SET ojt_questions_json = $2::jsonb WHERE dept_code = $1"
@@ -89,20 +87,6 @@ def validate_ojt_questions(
             f"중복을 제외한 추천 질문 수는 {min_items}~{max_items}개여야 합니다.",
         )
     return deduped
-
-
-async def _refresh_local_snapshot(app, conn) -> None:
-    if app is None:
-        return
-    try:
-        snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-        apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
-    except Exception as e:
-        log.warning(
-            "OJT 수정 직후 로컬 설정 스냅샷 갱신 실패(다음 폴링에서 수렴): %s",
-            type(e).__name__,
-            extra={"event": "settings.refresh_failed", "code": type(e).__name__},
-        )
 
 
 async def _write_dept(conn, dept_code: str, payload: str) -> list:
@@ -195,7 +179,7 @@ async def update_department_questions(
             await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
                 "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": trace_id,
             }, ip)
-        await _refresh_local_snapshot(app, conn)
+        await refresh_app_snapshot(app, conn)
     return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)
 
 
@@ -221,5 +205,5 @@ async def update_public_questions(
                 "scope": "public", "before_version": before_version, "after_version": after_version,
                 "before": before, "after": cleaned, "trace_id": trace_id,
             }, ip)
-        await _refresh_local_snapshot(app, conn)
+        await refresh_app_snapshot(app, conn)
     return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=trace_id)

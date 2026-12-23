@@ -8,6 +8,7 @@ from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.policies import PolicyListResponse, PolicyUpdateRequest, PolicyUpdateResponse
 from rag_api.settings import policies
 from rag_shared.audit import client_ip
+from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
 
 router = APIRouter()
@@ -20,7 +21,7 @@ PolicyKeyPath = Annotated[PgText, Path(min_length=1, max_length=64)]
                 **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 500: None, 503: None}),
             })
 async def get_policies(request: Request, response: Response, ctx: DocAdmin) -> PolicyListResponse:
-    result = await policies.list_policies(request.app.state.pool)
+    result = await policies.list_policies(request.app.state.pool, pin_settings_snapshot(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

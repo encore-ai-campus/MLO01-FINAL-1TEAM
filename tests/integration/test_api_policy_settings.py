@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from integration_common import INCREMENTS, MIGRATIONS, apply_increment
+from integration_common import INCREMENTS, MIGRATIONS, apply_increment, drop_setting_checks
 from test_api_rate_limits import http, isolated_db, role_pool
 from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
 
@@ -51,6 +51,8 @@ def test_wrong_value_put_in_db_stops_app_and_pipe_startup_by_key(monkeypatch):
     async def run():
         async with isolated_db() as db:
             await _seed_base(db.owner)
+            # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(db.owner, "admin_features", "input_pii_policy")
             await _put_setting(db.owner, "admin_features", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
@@ -75,6 +77,8 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
         async with isolated_db() as db:
             owner = db.owner
             await _seed_base(owner)
+            # 실행 중 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(owner, "admin_features", "input_pii_policy")
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())
@@ -182,7 +186,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
 
 async def _check_policy_api(owner, app, pipe, client, caplog):
     admin = {"x-actor": "admin"}
-    # 조회: ADMIN 만, 등록부 다섯 키 순서, 행 없으면 판 0 · 기본값
+    # 조회: ADMIN 만, 등록부 키 순서, 행 없으면 판 0 · 기본값
     for actor in ("dept_manager_fin", "employee_fin"):
         for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
                   await client.put(f"{POLICIES_URL}/ontology_policy", headers={"x-actor": actor},
@@ -214,13 +218,13 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
                                 ["active_packs", "pack_gate_mode", "public_ojt_questions"]) == 0
     assert await _policy_audits(owner) == []
 
-    # 새 행(판 0 → 1), 감사 한 줄(전 = 기본값), APP 스냅샷은 바로, APP 만 읽는 키라 sync_details 없음
+    # 새 행(판 0 → 1), 감사 한 줄(전 = 기본값), APP 스냅샷은 바로, APP 만 읽는 키라 sync_details.pipe 는 null
     onto = {"create_defaults": {"term_type": "form", "security_level": "D"}}
     r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin,
                          json={"version": 0, "value": onto, "reason": "용어 기본값 변경 010-1234-5678"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["version"] == 1 and "sync_details" not in body
+    assert body["version"] == 1 and body["sync_details"] == {"app": "synced", "pipe": None}
     assert body["value"]["create_defaults"] == onto["create_defaults"]
     assert app.state.settings_snapshot.ontology_policy.create_defaults.term_type == "form"
     [first] = await _policy_audits(owner)
@@ -304,7 +308,9 @@ def test_review_scope_the_document_admin_cannot_apply_yet_is_refused_before_savi
                     assert r.status_code == 422, (field, r.status_code, r.json().get("version"))
                     error = r.json()["error"]
                     assert (error["code"], error["field"]) == ("VALIDATION_FAILED", f"value.review.roles.{field}"), r.text
-                    assert "검수 범위는 아직 바꿀 수 없습니다" in error["message"]
+                    assert error["message"] == (f"value.review.roles.{field}: 이 역할은 검수에서 빼거나 범위를 바꿀 수 없습니다"
+                                                "(문서 관리 화면에 아직 적용되지 않음). "
+                                                "문서 종류와 승인 · 반려 여부는 바꿀 수 있습니다."), r.text
                 assert await db.owner.fetchval(
                     "SELECT version FROM system_setting WHERE setting_key = 'document_workflow_policy'") == 1
                 assert len(await _policy_audits(db.owner)) == 1

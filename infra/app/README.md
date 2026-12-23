@@ -131,3 +131,30 @@ database contract changes. The helper performs no migrations.
 LOCAL 전환 전에 APP01의 승인된 사용자로 `docker inspect rag-api --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}'`를 실행하고 Nginx에서 루프백으로 연결했을 때 APP이 보는 소켓 피어와 대조합니다. 릴리스 환경의 `FORWARDED_ALLOW_IPS`에는 확인된 단일 Docker 게이트웨이 IP를 지정합니다. 루프백 리허설에서는 `127.0.0.1`을 사용합니다. 컨테이너 네트워크를 다시 만들면 값을 다시 확인합니다.
 
 WEB01 인증 프록시는 수신한 전달 헤더를 버리고 접속자의 소켓 주소를 보냅니다. APP01 내부 TLS는 WEB01의 소켓 주소에서 온 전달 값만 사용합니다. PIPE01에서 들어오는 세션 조회와 기존 8001 경로는 직접 연결 주소를 사용합니다. 별도 전면 프록시를 추가하려면 신뢰 경계를 먼저 재검토합니다.
+
+## APP02 first installation
+
+APP01 retains project `app`, its approval, state and existing-container requirement.
+APP02 uses project `app02`, `/opt/app/cd/approved-app02.json` (same reviewed SHA/digest
+format and ownership checks), and `/opt/app/cd-state-app02`. If a previous test installation has a nested APP02 state directory, stop and reconcile that state before upgrading. Install the same reviewed
+Compose, smoke and DB files on the separate host. Provide its own root-only environment,
+Buildx, GitHub CLI and read-only registry permissions. Never copy host credentials, timers
+or rollback state. Confirm the network, DB contract, LOCAL grants and TLS before routing.
+
+Run as root on APP02 only with independent deployment approval:
+
+```sh
+/usr/bin/python3 /opt/app/cd/pull-deploy.py --check
+/usr/bin/python3 /opt/app/cd/pull-deploy.py --bootstrap
+```
+
+Bootstrap requires an empty project including stopped containers. It runs the regular
+provenance, DB and two-pass smoke checks. Wait for the deployed audit entry and check
+HTTPS separately. Future approved upgrades are manual and use the ordinary invocation without flags.
+Interrupted transactions take priority over new approvals.
+
+Drain the node before running `/usr/bin/python3 /opt/app/cd/pull-deploy.py --rollback`.
+First-release rollback on APP02 stops and removes only the verified service container.
+Unexpected ownership or cleanup failure holds recovery for operator review. Later
+upgrades restore the previous image after DB preflight. No rollback changes the database,
+other hosts or volumes. Never enable the APP01 timer on APP02.

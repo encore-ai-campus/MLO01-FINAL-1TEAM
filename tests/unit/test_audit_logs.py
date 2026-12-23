@@ -1,0 +1,325 @@
+"""감사 로그 조회 · CSV(audit_logs.md, 감사 조회 계획 v0.3): 계약 · 기간 판정 · SQL 모양 · 두 경로 응답(DB 없이 가짜 연결)."""
+import json
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from uuid import UUID
+
+import asyncpg
+import pytest
+from asgi_client import request
+
+from rag_api.adapters.rest import admin_audit
+from rag_api.audit import view
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
+from rag_api.contracts.common import ApiError, cursor_time
+from rag_api.main import create_app
+from rag_shared import audit
+from rag_shared.current_version import KST, kst_range_unconvertible, quarter_start
+from rag_shared.policy_settings import parse_setting
+
+NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
+ADMIN = UUID(int=1)
+OWN = UUID(int=999)
+Q4 = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+Q1 = (datetime(2027, 1, 1, tzinfo=UTC), datetime(2027, 4, 1, tzinfo=UTC))
+LIST, EXPORT = "/admin/v1/audit-logs", "/admin/v1/audit-logs/export"
+
+
+def row(n, *, actor=ADMIN, name="관리자", action="doc_view"):
+    return {"log_id": UUID(int=n), "created_at": datetime(2026, 12, 2, 7, 20, 11, tzinfo=UTC), "action": action,
+            "actor_user_id": actor, "actor_name": name if actor else None, "actor_dept": "FIN" if actor else None,
+            "actor_role": "admin" if actor else None, "target_user_id": None, "ip_address": None,
+            "detail_json": json.dumps({"doc_id": "IT-FIN-008", "trace_id": "adm-x"})}
+
+
+class FakeConn:
+    def __init__(self, rows=(), fail=None, commit_error=None, ranges=(Q4, Q1)):
+        self.rows, self.fail, self.commit_error, self.ranges = list(rows), fail, commit_error, ranges
+        self.audits, self.queries, self.outcome = [], [], None
+
+    @asynccontextmanager
+    async def transaction(self, **_):
+        try:
+            yield
+        except BaseException:
+            self.outcome = "rollback"
+            raise
+        if self.commit_error:
+            self.outcome = "rollback"
+            raise self.commit_error
+        self.outcome = "commit"
+
+    async def fetch(self, sql, *args):
+        if "pg_inherits" in sql:  # audit.partition_ranges: 붙은 파티션 하나하나(보관 범위 카탈로그는 이 한 번만, fetchrow 없음)
+            return [{"lo": lo, "hi": hi} for lo, hi in self.ranges]
+        self.queries.append((sql, args))
+        return self.rows
+
+    async def fetchval(self, sql, *args):
+        if self.fail:
+            raise self.fail
+        self.audits.append(args)
+        return OWN
+
+    def cursor(self, sql, *args):
+        self.queries.append((sql, args))
+
+        async def rows():
+            for item in self.rows:
+                yield item
+        return rows()
+
+
+class FakePool:
+    def __init__(self, conn):
+        self.conn, self.acquired = conn, 0
+
+    @asynccontextmanager
+    async def acquire(self):
+        self.acquired += 1
+        yield self.conn
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    state = {"now": NOW}
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return state["now"].astimezone(tz)
+
+    monkeypatch.setattr(view, "datetime", Fixed)
+    return state
+
+
+def app_with(conn, role="ADMIN", principal="user"):
+    async def resolver(_request):
+        if principal == "anonymous":
+            return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=NOW)
+        return AuthContext(principal_type="user", user_id=ADMIN, status="ACTIVE", role=role, dept_code="FIN",
+                           active_pack="it_service", snapshot_at=NOW)
+
+    app = create_app(auth_resolver=resolver)
+    app.state.pool, app.state.active_pack = (FakePool(conn) if conn else None), "it_service"
+    return app
+
+
+def query(**kw):
+    return AuditLogQuery.model_validate({"from": "2026-12-01", "to": "2026-12-02", **kw})
+
+
+def test_window_is_kst_inclusive_and_bounded_by_to():
+    assert query().window() == (datetime(2026, 12, 1, tzinfo=KST), datetime(2026, 12, 3, tzinfo=KST))
+    assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window()[1] == datetime(2027, 1, 2, tzinfo=KST)
+    assert query(reason="role_required").window() == query(action="doc_reject,acl_denied", reason="not_found").window()
+    with pytest.raises(ApiError) as exc:
+        query(action="doc_reject", reason="role_required").window()
+    assert exc.value.extra == {"field": "reason"}
+    for bad in ({"from": "2026-01-01", "to": "2027-01-02"}, {"from": "2026-12-03"}):
+        with pytest.raises(ApiError) as exc:
+            query(**bad).window()
+        assert exc.value.extra == {"field": "to"}
+
+
+def test_filters_conditions_and_unknown_values():
+    q = query(action="doc_view, acl_denied,doc_view", reason="role_required", actor_user_id=str(ADMIN), doc_id="IT-1")
+    assert q.action == "doc_view,acl_denied" and q.filters()["action"] == ["doc_view", "acl_denied"]
+    assert q.conditions() == {"from": "2026-12-01", "to": "2026-12-02", "action": "doc_view,acl_denied",
+                              "reason": "role_required", "actor_user_id": str(ADMIN), "doc_id": "IT-1"}
+    assert q.filters()["actor_user_id"] == ADMIN
+    assert query(action="policy_update,ojt_update").filters()["action"] == ["policy_update", "ojt_update"]  # D8 31종
+    for bad in ({"action": "doc_view,nope"}, {"reason": "other"}, {"from": "2026-12-1"}, {"limit": 0},
+                {"actor_user_id": "x"}):
+        with pytest.raises(ValueError):
+            query(**bad)
+
+
+def test_cursor_round_trip_shape_and_window():
+    start, end = query().window()
+    stamp = datetime(2026, 12, 1, 0, 0, 0, 5, tzinfo=UTC)
+    cursor = audit_cursor(stamp, OWN)
+    assert cursor == f"2026-12-01T09:00:00.000005|{OWN}" and len(cursor) <= 64  # 한국 시각, 시간대 표기 없음
+    assert query(cursor=cursor).cursor_key(start, end) == (stamp, OWN)
+    assert query(cursor=cursor).cursor_key(start, end)[0].utcoffset() == timedelta(hours=9)
+    assert cursor_time("0001-01-01T09:00:00.000000") == datetime(1, 1, 1, tzinfo=UTC)
+    with pytest.raises(OverflowError):  # UTC 로 서기 1년 전: asyncpg 가 못 보냄
+        cursor_time("0001-01-01T08:59:59.999999")
+    old_z = f"2026-12-01T00:00:00.000005Z|{OWN}"  # 바꾸기 전 UTC 커서: 같은 시각이어도 받지 않음
+    for bad in (old_z, cursor.replace(".000005", ""), audit_cursor(end, OWN), "x|y",
+                cursor[:-1] + "|", cursor.replace("|", "")):
+        with pytest.raises(ApiError) as exc:
+            query(cursor=bad).cursor_key(start, end)
+        assert exc.value.extra == {"field": "cursor"}
+
+
+def test_outside_field_uses_attached_utc_quarters_only():
+    def field(start, end, ranges=(Q4, Q1), now=NOW):
+        kept = (min(lo for lo, _ in ranges), max(hi for _, hi in ranges)) if ranges else None
+        return view.outside_field(kept, list(ranges), (start, end), now)
+
+    end_of_today = datetime(2026, 12, 20, 15, tzinfo=UTC)  # NOW 의 KST 내일 00:00
+    kst_oct_first = datetime(2026, 9, 30, 15, tzinfo=UTC)
+    assert field(kst_oct_first, end_of_today) == "from"  # 앞 9시간이 PG 밖
+    assert field(Q4[0], end_of_today) is None
+    assert field(Q4[0], datetime(2026, 12, 21, 15, tzinfo=UTC)) == "to"  # 미래 날짜(KST 내일)
+    jan = datetime(2027, 2, 1, tzinfo=UTC)
+    assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), now=jan) is None  # 분기 걸침
+    assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "to"
+    assert field(datetime(2027, 1, 5, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "from"
+    year_ago = quarter_start(2026 * 4)  # 지금 분기와 앞 3분기
+    assert field(year_ago, end_of_today, ranges=((year_ago, Q4[0]), Q4)) is None
+    # 보이는 범위 = 실제 PG 보관(계획 1.4): 이관 전이라 5번째 분기가 붙어 있으면 보이고, 떼어 내면 from
+    fifth = quarter_start(2026 * 4 - 1)
+    assert field(fifth, end_of_today, ranges=((fifth, Q4[0]), Q4)) is None
+    assert field(fifth, end_of_today, ranges=((year_ago, Q4[0]), Q4)) == "from"
+    assert field(Q4[0], end_of_today, ranges=()) == "from"  # 정규 파티션 없음
+    gap = ((year_ago, datetime(2026, 4, 1, tzinfo=UTC)), Q4)  # 가운데 2026 Q2 · Q3 를 떼어 냄
+    assert field(year_ago, end_of_today, ranges=gap) == "to"  # 빈 분기를 빈 결과로 보이지 않음
+    assert field(datetime(2026, 5, 1, tzinfo=UTC), end_of_today, ranges=gap) == "from"  # 시작이 빈 분기 안
+
+
+def test_gap_between_attached_partitions_is_422_without_audit():
+    conn = FakeConn(ranges=((quarter_start(2026 * 4), datetime(2026, 4, 1, tzinfo=UTC)), Q4))
+    res = request(app_with(conn), "GET", LIST, params={"from": "2026-03-02", "to": "2026-12-01"})
+    assert (res.status_code, res.json()["error"]["field"]) == (422, "to") and conn.audits == []
+
+
+@pytest.mark.parametrize("to, ranges, status", [
+    ("2027-01-01", (Q4, Q1), 200),  # KST 오늘: 다음 분기 파티션이 붙어 있으면 받음
+    ("2027-01-02", (Q4, Q1), 422),  # KST 내일
+    ("2027-01-01", (Q4,), 422),  # 다음 분기 파티션이 없음
+])
+def test_new_kst_quarter_morning_accepts_today_only_when_partition_attached(clock, to, ranges, status):
+    clock["now"] = datetime(2026, 12, 31, 20, tzinfo=UTC)  # KST 2027-01-01 05:00, UTC 는 아직 Q4
+    conn = FakeConn(ranges=ranges)
+    res = request(app_with(conn), "GET", LIST, params={"from": "2026-12-31", "to": to})
+    assert res.status_code == status, res.text
+    if status == 422:
+        assert res.json()["error"]["field"] == "to" and conn.audits == []
+
+
+def test_logs_sql_binds_every_value():
+    after = (datetime(2026, 12, 1, tzinfo=UTC), UUID(int=5))
+    q = audit.LogQuery(*Q4, {"action": ["doc_view"], "reason": ["not_found"], "actor_user_id": ADMIN,
+                             "target_user_id": UUID(int=3), "doc_id": "IT-1"}, OWN, 101, after)
+    sql, args = audit._logs_sql(q)
+    assert "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($5::text[])" in sql
+    assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($9, $10)" in sql and sql.rstrip().endswith("LIMIT $11")
+    assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", *after, 101]
+    assert "IT-1" not in sql
+
+
+def test_list_audits_first_excludes_own_row_and_pages():
+    conn = FakeConn([row(3), row(2, actor=None), row(1)])
+    res = request(app_with(conn), "GET", LIST, params={"from": "2026-12-01", "to": "2026-12-02", "limit": 2,
+                                                       "action": "doc_view"})
+    assert res.status_code == 200, res.text
+    assert res.headers["cache-control"] == "private, no-store"
+    body = res.json()
+    assert [item["log_id"] for item in body["logs"]] == [str(UUID(int=3)), str(UUID(int=2))]
+    assert body["logs"][0]["created_at"] == "2026-12-02T16:20:11+09:00"
+    assert body["logs"][0]["actor"] == {"user_id": str(ADMIN), "name": "관리자", "dept_code": "FIN", "role": "admin"}
+    assert body["logs"][1]["actor"] is None and body["logs"][0]["detail"]["doc_id"] == "IT-FIN-008"
+    assert body["next_cursor"] == audit_cursor(row(2)["created_at"], UUID(int=2))
+    action, actor, target, detail, ip = conn.audits[0]
+    assert (action, actor, target, ip) == ("audit_log_view", ADMIN, None, "127.0.0.1")
+    assert json.loads(detail) == {"from": "2026-12-01", "to": "2026-12-02", "action": "doc_view",
+                                  "trace_id": body["trace_id"]}
+    assert conn.queries[0][1][2] == OWN and conn.queries[0][1][-1] == 3 and conn.outcome == "commit"
+
+
+def test_query_errors_carry_field_and_skip_db():
+    conn = FakeConn()
+    for params, field in (({"to": "2026-12-02"}, "from"), ({"from": "2026-12-01", "to": "12/02"}, "to"),
+                          ({"from": "2026-12-01", "to": "2026-12-02", "action": "x"}, "action"),
+                          ({"from": "2026-12-01", "to": "2026-12-02", "limit": 501}, "limit"),
+                          ({"from": "2026-12-01", "to": "2026-12-02", "cursor": "x|y"}, "cursor"),
+                          ({"from": "2026-12-01", "to": "2026-12-02", "action": "doc_reject", "reason": "role_required"}, "reason"),
+                          ({"from": "2025-12-01", "to": "2026-12-02"}, "to"),
+                          ({"from": "2026-10-01", "to": "2026-12-02"}, "from")):
+        res = request(app_with(conn), "GET", LIST, params=params)
+        assert (res.status_code, res.json()["error"]["field"]) == (422, field), (params, res.text)
+    res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02", "reason": "x"})
+    assert (res.status_code, res.json()["error"]["field"]) == (422, "reason")
+    assert conn.audits == [] and conn.queries == []
+
+
+@pytest.mark.parametrize("path", [LIST, EXPORT])
+@pytest.mark.parametrize(("day", "field"), [("0001-01-01", "from"), ("9999-12-31", "to")])
+def test_end_dates_without_utc_are_422_before_db(path, day, field):
+    app = app_with(conn := FakeConn([row(1)]))
+    res = request(app, "GET", path, params={"from": day, "to": day})
+    error = res.json()["error"]
+    assert (res.status_code, error["code"], error["field"]) == (422, "VALIDATION_FAILED", field), res.text
+    assert app.state.pool.acquired == 0 and conn.audits == [] and conn.queries == []
+    assert res.headers["content-type"] == "application/json" and "content-disposition" not in res.headers
+
+
+def test_dates_next_to_the_ends_convert_and_missing_side_is_skipped():
+    assert query(**{"from": "0001-01-02", "to": "0001-01-02"}).window() == (
+        datetime(1, 1, 2, tzinfo=KST), datetime(1, 1, 3, tzinfo=KST))
+    assert query(**{"from": "9999-12-30", "to": "9999-12-30"}).window() == (
+        datetime(9999, 12, 30, tzinfo=KST), datetime(9999, 12, 31, tzinfo=KST))
+    assert (kst_range_unconvertible(date.min, None), kst_range_unconvertible(None, date.max)) == ("start", "end")
+    assert kst_range_unconvertible(None, None) is None
+
+
+@pytest.mark.parametrize("path", [LIST, EXPORT])
+def test_admin_only_and_audit_refusal_is_503(path, monkeypatch):
+    res = request(app_with(None, principal="anonymous"), "GET", path, params={"from": "x"})
+    assert (res.status_code, res.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
+    res = request(app_with(None, role="DEPT_MANAGER"), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+    off = app_with(conn := FakeConn([row(1)]))  # 설정 admin_features.audit_logs.roles 를 비워 끈 기능: ADMIN 도 403, 감사 없음
+    off.state.settings_snapshot = SimpleNamespace(
+        active_pack="it_service", admin_features=parse_setting("admin_features", {"audit_logs": {"roles": []}}))
+    res = request(off, "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED") and conn.audits == []
+    with monkeypatch.context() as patch:  # 감사 한도 키가 없는 구판 기본 YAML: 조회 전 503
+        patch.setattr(admin_audit, "AUDIT_LIMIT_DEFAULT", None)
+        conn = FakeConn([row(1)])
+        res = request(app_with(conn), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+        assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+        assert conn.audits == [] and conn.queries == []
+    conn = FakeConn([row(1)], fail=asyncpg.InsufficientPrivilegeError("denied"))
+    res = request(app_with(conn), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
+    assert conn.queries == [] and conn.outcome == "rollback"
+
+
+def test_export_csv_bom_columns_formula_and_audit():
+    conn = FakeConn([row(2, name="=SUM(A1)"), row(1, actor=None)])
+    res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02", "doc_id": "IT-FIN-008"})
+    assert res.status_code == 200, res.text
+    assert res.headers["content-type"] == "text/csv; charset=utf-8"
+    assert res.headers["content-disposition"] == 'attachment; filename="audit_2026-12-01_2026-12-02.csv"'
+    assert res.headers["cache-control"] == "private, no-store"
+    assert res.content.startswith(b"\xef\xbb\xbf")
+    lines = res.content.decode("utf-8-sig").splitlines()
+    assert lines[0] == "created_at,action,actor_user_id,actor_name,actor_dept,target_user_id,ip_address,detail"
+    assert lines[1].startswith(f"2026-12-02T16:20:11+09:00,doc_view,{ADMIN},'=SUM(A1),FIN,,,\"{{\"\"doc_id")
+    assert lines[2].startswith("2026-12-02T16:20:11+09:00,doc_view,,,,,,")
+    assert json.loads(conn.audits[0][3])["export"] is True and conn.queries[0][1][-1] == view.AUDIT_EXPORT_MAX_ROWS + 1
+
+
+def test_export_row_limit_rolls_back_and_commit_failure_sends_nothing(monkeypatch):
+    monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", 1)
+    conn = FakeConn([row(2), row(1)])
+    res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.json()["error"]["field"], conn.outcome) == (422, "to", "rollback")
+    files = []
+    real = view.write_csv
+
+    async def keep(*args):
+        files.append(await real(*args))
+        return files[-1]
+
+    monkeypatch.setattr(view, "write_csv", keep)
+    monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", 5)
+    conn = FakeConn([row(1)], commit_error=asyncpg.SerializationError("synthetic commit failure"))
+    res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02"})
+    assert (res.status_code, res.headers["content-type"]) == (503, "application/json")
+    assert "content-disposition" not in res.headers and files[0].closed

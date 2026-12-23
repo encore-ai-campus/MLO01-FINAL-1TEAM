@@ -67,6 +67,11 @@ class ApiError(Exception):
         self.headers = headers
 
 
+def validation_message(exc: RequestValidationError) -> str:
+    """요청 검증 422 의 글. 위치와 이유만, 입력값은 넣지 않음."""
+    return "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+
+
 class CheckFailed(Exception):
     """검사에 막혀 내는 5xx 의 원인(`raise ApiError(503, …) from CheckFailed("…")`). 글은 값 없는 고정 문구라 처리기가 로그 글에 씀.
     다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
@@ -91,9 +96,7 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> 
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(request: Request, exc: RequestValidationError):
-        # 위치와 이유만. 입력값은 넣지 않음
-        message = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-        return _error(request, 422, "VALIDATION_FAILED", message)
+        return _error(request, 422, "VALIDATION_FAILED", validation_message(exc))
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):  # 없는 주소(404)·맞지 않는 메서드(405)·인증 모듈의 401 등

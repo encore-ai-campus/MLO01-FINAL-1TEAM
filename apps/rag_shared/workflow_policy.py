@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
+from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 UPLOAD_MODES = ("new", "new_version")
@@ -111,6 +111,8 @@ class DesignatedReviewerRule(PolicyModel):
         for code in self.dept_codes:
             if not isinstance(code, str) or not code or code != code.strip():
                 raise ValueError("designated_reviewers.dept_codes entries must be non-blank trimmed strings")
+            if len(code) > DEPT_CODE_MAX or "\x00" in code:
+                raise ValueError(f"designated_reviewers.dept_codes entries must be 1-{DEPT_CODE_MAX} characters without NUL")
         _check_unique(self.dept_codes, "dept_codes")
         if "*" in self.dept_codes and len(self.dept_codes) > 1:
             raise ValueError("designated_reviewers.dept_codes cannot mix '*' with specific dept codes")
