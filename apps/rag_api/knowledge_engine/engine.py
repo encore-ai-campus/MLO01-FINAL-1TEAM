@@ -191,7 +191,7 @@ class KnowledgeEngine:
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
-        vec = asyncio.ensure_future(self._embed(q.text, pack=ctx.active_pack))
+        vec = asyncio.ensure_future(self._embed(q.text, pack=ctx.active_pack, question_text=q.question_text))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
@@ -299,14 +299,15 @@ class KnowledgeEngine:
             log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
             return None
 
-    async def _embed(self, text: str, *, pack: str | None = None) -> list[float] | None:
+    async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
         """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
+            extra = {"question_text": question_text} if question_text else {}
             coro = (
-                asyncio.to_thread(self.embedder.embed_query, text, pack=pack)
+                asyncio.to_thread(self.embedder.embed_query, text, pack=pack, **extra)
                 if self._embedder_accepts_pack
                 else asyncio.to_thread(self.embedder.embed_query, text)
             )

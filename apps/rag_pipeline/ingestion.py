@@ -33,6 +33,8 @@ from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
 from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import security_level, validate_source
@@ -42,7 +44,7 @@ from rag_shared.workflow_policy import (
     can_start_upload,
     can_use_upload_mode,
     evaluate_upload,
-    startup_workflow_policy,
+    request_workflow_policy as _workflow_policy,  # 요청에 고정한 스냅샷의 값
 )
 
 # 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
@@ -226,15 +228,15 @@ def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[
     return text, given
 
 
-def header_pii(meta: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`."""
+def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정)."""
     block, warn = [], []
     for key in HEADER_TEXT_KEYS:
         value = meta.get(key)
         text = " ".join(value) if isinstance(value, list) else value
         if not text:
             continue
-        _, b, w = pii(str(text))
+        _, b, w = pii(str(text), kinds)
         block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
         warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
     return block, warn
@@ -258,21 +260,18 @@ class _UploadDenied(ApiError):
         self.reason = reason
 
 
-def _workflow_policy(request: Request) -> DocumentWorkflowPolicy:
-    return getattr(request.app.state, "workflow_policy", None) or startup_workflow_policy()
-
-
 def _check_access(
     ctx: AuthContext,
     mode: str,
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: DocumentWorkflowPolicy,
-) -> bool:
-    """409·404·403·422 및 검수 필요 여부(requires_review).
+) -> tuple[bool, dict[str, Any]]:
+    """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
     (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 허용되지 않은 문서 유형·등급은 403 선차단).
-    정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 를 돌려줍니다."""
+    정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
+    (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
     rule = policy.upload.roles[ctx.role]
     if mode == "new":
         if meta["doc_type"] not in rule.allowed_doc_types:
@@ -324,7 +323,7 @@ def _check_access(
             raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if not decision.allowed:
         raise ApiError(decision.http_status, decision.error_code, decision.message)
-    return decision.requires_review
+    return decision.requires_review, {"security_level": eff_sec_level, "allowed_depts": list(meta["allowed_depts"])}
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
@@ -353,14 +352,17 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
 
 
 _TEXT = {"type": "string"}
+# Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2). 실제 400 문구는 요청 때 값
+_PII_BLOCK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].block_types)
+_PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 # 올리기 요청 본문(약속서 03E 2절). 본문을 직접 읽어(request.form) FastAPI 가 모르므로 Swagger 에 손으로 적음
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file", "mode"], "properties": {
         "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
         "mode": {"type": "string", "enum": ["new", "new_version"]},
         "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
-        "reason": {"type": "string", "description": "올리는 까닭. 앞 200자만 업로드 기록에. 주민·외국인등록·여권·운전면허·카드·계좌번호 "
-                                                   "모양이면 400, 연락처·급여 모양은 가리고 경고"},
+        "reason": {"type": "string", "description": f"올리는 까닭. 앞 200자만 업로드 기록에. {_PII_BLOCK_TEXT} "
+                                                   f"모양이면 400, {_PII_MASK_TEXT} 모양은 가리고 경고"},
         "effective_to": {"type": "string", "format": "date", "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"},
         # 아래는 파일에 머리말이 없을 때만(있는데 보내면 422). 뜻 · 허용 값은 경계 계약 5.4
         "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)}, "knowledge_pack": _TEXT, "dept_owner": _TEXT,
@@ -370,7 +372,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
 
 
 @router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
-    400: ("VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이 있음", IssuesError),
+    400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
@@ -412,11 +414,12 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if errors:
         raise _invalid(errors)
     meta = source.meta
-    pii_block, pii_warn = header_pii(meta)
-    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""))  # 감사에 넣기 전에 거름(16차 2절 #7)
+    block = request_policy(request, "input_pii_policy").block_types  # 요청에 고정한 PIPE 스냅샷의 값
+    pii_block, pii_warn = header_pii(meta, block)
+    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), block)  # 감사에 넣기 전에 거름(16차 2절 #7)
     if pii_block or reason_block:
         where = "머리말 글 값" if pii_block else "업로드 사유"
-        raise ApiError(400, "VALIDATION_FAILED", f"{where}에 주민·외국인등록·여권·운전면허·카드·계좌번호가 있습니다.",
+        raise ApiError(400, "VALIDATION_FAILED", f"{where}에 {pii_phrase(block)}가 있습니다.",
                        {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
     warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
@@ -432,7 +435,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
     existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review = _check_access(ctx, mode, meta, existing, policy)
+        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -442,7 +445,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review)
+    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
@@ -501,7 +504,7 @@ OwnJob = Annotated[Job, Depends(_own_job)]
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
     403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
-    404: "NOT_FOUND: 없는 job_id, 남의 job_id, 90일 지난 job_id",
+    404: "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
 JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"
 JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)

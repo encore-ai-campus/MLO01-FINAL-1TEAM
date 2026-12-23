@@ -13,7 +13,6 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import Request
-from yaml import YAMLError
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
@@ -227,7 +226,6 @@ class RateLimiter:
 
 
 STORE_FAILURES = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, PolicyUnavailable, ValueError)
-RELOAD_FAILURES = (*STORE_FAILURES, YAMLError)
 
 
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
@@ -254,7 +252,7 @@ async def watch_policy(limiter: RateLimiter) -> None:
         await asyncio.sleep(limiter.reload_seconds)
         try:
             await limiter.verify()
-        except STORE_FAILURES as exc:
+        except Exception as exc:  # 뜻밖의 예외에도 감시는 계속(재시작 전까지 갱신이 끊기지 않게). 취소는 그대로 전달
             log.warning("공용 호출 한도 설정 확인 실패",
                         extra={"event": "rate_limit.sync_failed", "code": type(exc).__name__})
 
@@ -274,7 +272,7 @@ async def watch_settings(limiter: RateLimiter, path: Path, initial: LimitSetting
         await asyncio.sleep(previous.rate.reload_seconds)
         try:
             previous = await _publish_if_changed(limiter, path, previous)
-        except RELOAD_FAILURES as exc:
+        except Exception as exc:  # 뜻밖의 예외(깊은 YAML 의 RecursionError 등)에도 감시는 계속. 취소는 그대로 전달
             log.warning("호출 한도 설정 갱신 실패", extra={"event": "rate_limit.reload_failed", "code": type(exc).__name__})
 
 

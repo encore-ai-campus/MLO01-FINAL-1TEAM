@@ -4,7 +4,9 @@ import hashlib
 import json
 import logging
 
-from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
+from pydantic import ValidationError
+
+from rag_pipeline.chunk_history import purgeable_archived_predicate, read_retention, retention_args
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
@@ -22,12 +24,13 @@ CHUNKS_SQL = """
 SELECT chunk_id, chunk_index, section_path, content FROM chunk_history
 WHERE version_id=$1 AND doc_id=$2 ORDER BY chunk_index, chunk_id
 """
+# $1 문서, $2 · $3 보존 판 수 · 연수(retention_args)
 ARCHIVE_CANDIDATES_SQL = f"""
 SELECT v.version_id, v.doc_version
 FROM document_version v
 JOIN document d ON d.doc_id=v.doc_id
 WHERE v.doc_id=$1 AND v.pii_purged_at IS NULL AND v.chunk_archive_uri IS NULL
-  AND ({PURGEABLE_ARCHIVED_PREDICATE})
+  AND ({purgeable_archived_predicate(2)})
   AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
 """
 
@@ -67,7 +70,8 @@ async def _locked_snapshot(conn, doc_id, version_id):
         SELECT 1 FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, doc_id, version_id):
         return None
-    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$2", doc_id, version_id)
+    keep = retention_args(await read_retention(conn))  # 잠근 뒤 지금 값으로 후보인지 다시 봄
+    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$4", doc_id, *keep, version_id)
     if not version:
         return None
     rows = await conn.fetch(CHUNKS_SQL, version_id, doc_id)
@@ -114,9 +118,21 @@ def _put_unknown(version_id, key):
                 extra={"event": "archive.put_unknown", "raw_id": str(version_id), "code": "OPS:ARCHIVE_PUT_UNKNOWN"})
 
 
+def _retention_invalid() -> None:
+    log.warning("보관 기간 설정이 검증을 통과하지 못해 이번 청크 보관을 건너뜀(다음 바퀴에 다시)",
+                extra={"event": "archive.retention_invalid", "key": "retention_policy", "code": "SETTING_INVALID"})
+
+
 async def archive_document(conn, archive_store: ArchiveStore, doc_id, *, timeout_s: float | None = None):
+    """문서 하나의 보관 후보를 S3 에 고정. 게시 뒤 워커도 부름: 어떤 실패도 올리지 않고 False(게시는 이미 끝남).
+    보존 판 수 · 연수는 부를 때마다 읽음(재시작 없이 반영)."""
     try:
-        candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC", doc_id)
+        keep = retention_args(await read_retention(conn))
+        candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC",
+                                      doc_id, *keep)
+    except ValidationError:
+        _retention_invalid()
+        return False
     except Exception as exc:
         log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": storage_error_name(exc)})
         return False
@@ -136,15 +152,20 @@ async def reconcile_archives(pool, archive_store: ArchiveStore, *, timeout_s: fl
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "chunk-archive") as owns_cycle:
         if not owns_cycle:
             return
+        try:  # 바퀴마다 읽음. 틀린 값이면 이 바퀴는 건너뛰고 다음 바퀴에 다시
+            keep = retention_args(await read_retention(conn))
+        except ValidationError:
+            _retention_invalid()
+            return
         documents = await conn.fetch(f"""
             SELECT DISTINCT v.doc_id
             FROM document_version v
             JOIN document d ON d.doc_id=v.doc_id
             WHERE v.chunk_archive_uri IS NULL AND v.pii_purged_at IS NULL
-              AND ({PURGEABLE_ARCHIVED_PREDICATE})
+              AND ({purgeable_archived_predicate(1)})
               AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
-        """)
+        """, *keep)
         kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
         for doc in documents:
             if not await archive_document(conn, archive_store, doc["doc_id"], **kwargs):

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
+from rag_shared.source_check import _grade_fits_depts
 
 Nonempty = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
 Id = Annotated[Nonempty, Field(max_length=64)]
@@ -161,16 +162,8 @@ def _jsonl(raw, schema):
 def _check_concept_acl(level: str, acl: list[str]) -> None:
     if not acl or len(set(acl)) != len(acl):
         raise ValueError("invalid concept ACL")
-    match level:
-        case "B":
-            if {"PUBLIC", "ALL_EMP"}.intersection(acl):
-                raise ValueError("public ACL for B concept")
-        case "C":
-            if acl != ["ALL_EMP"]:
-                raise ValueError("invalid C concept ACL")
-        case "D":
-            if acl != ["PUBLIC"]:
-                raise ValueError("invalid D concept ACL")
+    if not _grade_fits_depts(level, acl):  # 등급은 모델이 B · C · D 로 거름
+        raise ValueError(f"invalid {level} concept ACL")
 
 
 def _concepts(raw):

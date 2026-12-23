@@ -15,6 +15,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
+    pii_block,
     workflow_policy,
 )
 from rag_api.contracts.common import trace_id
@@ -125,7 +126,8 @@ async def admin_approve_version(request: Request, response: Response, doc_id: Do
                                 ctx: DocReviewer, body: OptionalReasonRequest | None = None) -> RestoreJobAcceptedResponse:
     result = await documents_admin.approve_version(request.app.state.pool, doc_id, version_id,
                                                    body or OptionalReasonRequest(), ctx, trace_id(request),
-                                                   ip=client_ip(request), policy=workflow_policy(request))
+                                                   ip=client_ip(request), policy=workflow_policy(request),
+                                                   pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -144,7 +146,8 @@ async def admin_reject_version(request: Request, response: Response, doc_id: Doc
                                body: RejectVersionRequest, ctx: DocReviewer) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.reject_version(s.pool, doc_id, version_id, body, ctx, s.cfg, trace_id(request),
-                                                  ip=client_ip(request), policy=workflow_policy(request))
+                                                  ip=client_ip(request), policy=workflow_policy(request),
+                                                  pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -163,7 +166,8 @@ async def admin_abandon_document(request: Request, response: Response, doc_id: D
                                  ctx: DocManager, body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.abandon_document(s.pool, doc_id, body or OptionalReasonRequest(), ctx, s.cfg,
-                                                    trace_id(request), ip=client_ip(request), policy=workflow_policy(request))
+                                                    trace_id(request), ip=client_ip(request), policy=workflow_policy(request),
+                                                    pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -182,7 +186,8 @@ async def admin_unpublish_document(request: Request, response: Response, doc_id:
                                    body: UnpublishRequest, ctx: DocManager) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.unpublish_document(s.pool, doc_id, body, ctx, s.cfg, trace_id(request),
-                                                      ip=client_ip(request), policy=workflow_policy(request))
+                                                      ip=client_ip(request), policy=workflow_policy(request),
+                                                      pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -201,7 +206,8 @@ async def admin_extend_document(request: Request, response: Response, doc_id: Do
                                 body: ExtendRequest, ctx: DocManager) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.extend_document(s.pool, doc_id, body, ctx, s.cfg, trace_id(request),
-                                                   ip=client_ip(request), policy=workflow_policy(request))
+                                                   ip=client_ip(request), policy=workflow_policy(request),
+                                                   pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -220,7 +226,8 @@ async def admin_expire_document(request: Request, response: Response, doc_id: Do
                                 ctx: DocManager, body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
     s = request.app.state
     result = await documents_admin.expire_document(s.pool, doc_id, body or OptionalReasonRequest(), ctx, s.cfg,
-                                                   trace_id(request), ip=client_ip(request), policy=workflow_policy(request))
+                                                   trace_id(request), ip=client_ip(request), policy=workflow_policy(request),
+                                                   pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -257,7 +264,8 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
 async def admin_rollback_version(request: Request, response: Response, doc_id: DocIdPath,
                                  body: RollbackVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
     result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
-                                                    ip=client_ip(request))
+                                                    ip=client_ip(request), policy=workflow_policy(request),
+                                                    pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -275,7 +283,8 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
 async def admin_reactivate_version(request: Request, response: Response, doc_id: DocIdPath,
                                    body: ReactivateVersionRequest, ctx: DocAdmin) -> RestoreJobAcceptedResponse:
     result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, ctx, trace_id(request),
-                                                      ip=client_ip(request))
+                                                      ip=client_ip(request), policy=workflow_policy(request),
+                                                      pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -293,7 +302,8 @@ async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPa
                            body: AclUpdateRequest, ctx: DocAdmin) -> AdminDocumentAclResponse:
     s = request.app.state
     result = await documents_admin.update_acl(s.pool, doc_id, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
-                                              policy=workflow_policy(request))
+                                              policy=workflow_policy(request),
+                                   pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -312,7 +322,8 @@ async def admin_rollback_acl(request: Request, response: Response, doc_id: DocId
                              body: AclRollbackRequest, ctx: DocAdmin) -> AdminDocumentAclResponse:
     s = request.app.state
     result = await documents_admin.rollback_acl(s.pool, doc_id, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
-                                                policy=workflow_policy(request))
+                                                policy=workflow_policy(request),
+                                   pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

@@ -12,6 +12,9 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/api/v1/ojt/questions"),
         ("POST", "/api/v1/feedback"),
         ("GET", "/admin/v1/feedback"),
+        ("GET", "/admin/v1/feedback/golden-candidates/export"),
+        ("GET", "/admin/v1/feedback/{feedback_id}"),
+        ("PATCH", "/admin/v1/feedback/{feedback_id}"),
         ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"),
         ("PUT", "/admin/v1/ojt/public-questions"),
         ("GET", "/admin/v1/packs"),
@@ -32,7 +35,22 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/documents/{doc_id}/acl"),
         ("POST", "/admin/v1/documents/{doc_id}/acl/rollback"),
         ("PUT", "/admin/v1/documents/{doc_id}/discoverable"),
+        ("GET", "/admin/v1/ontology/concepts"),
+        ("POST", "/admin/v1/ontology/concepts"),
+        ("PATCH", "/admin/v1/ontology/concepts/{concept_id}"),
+        ("POST", "/admin/v1/ontology/concepts/{concept_id}/revoke"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/admin/v1/audit-logs"),
+        ("GET", "/admin/v1/audit-logs/export"),
+        ("GET", "/admin/v1/settings/policies"),  # 1.0 밖(정책 설정화 계획 0.3)
+        ("PUT", "/admin/v1/settings/policies/{key}"),
+        ("GET", "/admin/v1/ontology/candidates"),  # 1.0 밖(정책 설정화 계획 2.1)
+        ("GET", "/admin/v1/ontology/candidates/{task_id}"),
+        ("POST", "/admin/v1/ontology/candidates/{task_id}/approve"),
+        ("POST", "/admin/v1/ontology/candidates/{task_id}/reject"),
+        ("POST", "/admin/v1/ontology/requests"),  # 1.0 밖(계획 2.2, 빼면 이 세 줄도)
+        ("GET", "/admin/v1/ontology/requests/mine"),
+        ("GET", "/admin/v1/ontology/requests/concepts"),
     },
     "rag_pipeline": {
         ("POST", "/admin/v1/ingestion/uploads"),

@@ -1,26 +1,27 @@
 """문서 작성 · 검수 워크플로우 정책(rag_shared.workflow_policy) 단위 시험."""
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
 import pytest
 import yaml
 from pydantic import ValidationError
-from yaml.constructor import ConstructorError
 
 from rag_shared.auth_context import AuthContext
+from rag_shared.policy_settings import reject_retired_env
 from rag_shared.workflow_policy import (
-    DEFAULT_POLICY_PATH,
+    DEFAULT_WORKFLOW_POLICY,
     DocumentWorkflowPolicy,
-    POLICY_PATH_ENV,
     REVIEW_REASONS,
     can_start_upload,
     can_use_upload_mode,
     capabilities_for,
     evaluate_review,
     evaluate_upload,
-    read_workflow_policy,
-    startup_workflow_policy,
 )
+
+# 지운 apps/rag_shared/document_workflow_policy.yaml(0c9b6a06) 그대로. 기본값 상수가 같은 내용인지 대조
+RETIRED_YAML = Path(__file__).parents[1] / "fixtures" / "retired_document_workflow_policy.yaml"
 
 ADMIN_ID = UUID("00000000-0000-4000-8000-000000000001")
 MGR_ID = UUID("00000000-0000-4000-8000-000000000002")
@@ -45,12 +46,27 @@ def _ctx(role="ADMIN", dept="ENG", *, user_id=ADMIN_ID, status="ACTIVE", princip
 
 
 def _raw_default() -> dict:
-    return yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    return DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
 
 
-def test_default_policy_loads_and_override_env_works(monkeypatch, tmp_path):
-    default = read_workflow_policy(DEFAULT_POLICY_PATH)
-    assert default.version == 1
+def test_default_constant_matches_retired_yaml_without_inner_version():
+    retired = yaml.safe_load(RETIRED_YAML.read_bytes())
+    assert retired.pop("version") == 1  # 판은 DB system_setting.version 열 하나
+    assert DocumentWorkflowPolicy.model_validate(retired) == DEFAULT_WORKFLOW_POLICY
+    with pytest.raises(ValidationError):
+        DocumentWorkflowPolicy.model_validate({**_raw_default(), "version": 1})
+
+
+def test_retired_policy_file_env_stops_startup(monkeypatch):
+    monkeypatch.delenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", raising=False)
+    reject_retired_env()
+    monkeypatch.setenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", "")
+    with pytest.raises(RuntimeError, match=r"system_setting\('document_workflow_policy'\)"):
+        reject_retired_env()
+
+
+def test_default_policy_values():
+    default = DEFAULT_WORKFLOW_POLICY
     assert default.upload.allow_doc_type_change_roles == ("ADMIN",)
     assert default.upload.block_overwrite_pending_review is True
     assert default.upload.roles["EMPLOYEE"].allowed_modes == ("new", "new_version")
@@ -60,25 +76,8 @@ def test_default_policy_loads_and_override_env_works(monkeypatch, tmp_path):
     assert REVIEW_REASONS == ("low_confidence", "sensitive_dept", "manual_review")
 
     custom = _raw_default()
-    custom["version"] = 2
     custom["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
-    path = tmp_path / "workflow.yaml"
-    path.write_text(yaml.safe_dump(custom), encoding="utf-8")
-    monkeypatch.setenv(POLICY_PATH_ENV, str(path))
-    startup_workflow_policy.cache_clear()
-    try:
-        loaded = startup_workflow_policy()
-        assert loaded.version == 2
-        assert loaded.upload.roles["EMPLOYEE"].allowed_modes == ("new",)
-    finally:
-        startup_workflow_policy.cache_clear()
-
-
-def test_unique_key_loader_rejects_duplicate_yaml_keys(tmp_path):
-    bad = tmp_path / "dup.yaml"
-    bad.write_text("version: 1\nversion: 2\n", encoding="utf-8")
-    with pytest.raises(ConstructorError):
-        read_workflow_policy(bad)
+    assert DocumentWorkflowPolicy.model_validate(custom).upload.roles["EMPLOYEE"].allowed_modes == ("new",)
 
 
 def test_schema_validation_enforces_all_invariants():
@@ -108,7 +107,7 @@ def test_schema_validation_enforces_all_invariants():
         DocumentWorkflowPolicy.model_validate(data)
 
     # designated_reviewers dept_codes invariants
-    for bad_depts in ([], [""], [" ENG "], ["ENG", "ENG"], ["*", "ENG"]):
+    for bad_depts in ([], [""], [" ENG "], ["ENG", "ENG"], ["*", "ENG"], ["E" * 33], ["EN\x00G"]):
         data = _raw_default()
         data["review"]["designated_reviewers"] = [
             {
@@ -138,7 +137,7 @@ def test_schema_validation_enforces_all_invariants():
 
 
 def test_evaluate_upload_default_roles_and_p1_2_guards():
-    policy = read_workflow_policy(DEFAULT_POLICY_PATH)
+    policy = DEFAULT_WORKFLOW_POLICY
     admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)
     mgr = _ctx("DEPT_MANAGER", "ENG", user_id=MGR_ID)
     emp = _ctx("EMPLOYEE", "ENG", user_id=EMP_ID)

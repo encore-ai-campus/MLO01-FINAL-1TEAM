@@ -68,8 +68,8 @@ def test_invalid_relative_path(tmp_path, name):
     ([concept(), concept("TEST-PACK-2", "둘째표식", dict_version="v-other")], "expected one dictionary version"),
     ([concept(allowed_depts=[])], "invalid concept ACL"),
     ([concept(allowed_depts=["ALL_EMP", "ALL_EMP"])], "invalid concept ACL"),
-    ([concept(security_level="B", allowed_depts=["FIN", "PUBLIC"])], "public ACL for B concept"),
-    ([concept(security_level="B", allowed_depts=["ALL_EMP"])], "public ACL for B concept"),
+    ([concept(security_level="B", allowed_depts=["FIN", "PUBLIC"])], "invalid B concept ACL"),
+    ([concept(security_level="B", allowed_depts=["ALL_EMP"])], "invalid B concept ACL"),
     ([concept(security_level="C", allowed_depts=["FIN"])], "invalid C concept ACL"),
     ([concept(security_level="D", allowed_depts=["ALL_EMP"])], "invalid D concept ACL"),
 ], ids=["mapping", "empty", "two-versions", "acl-empty", "acl-duplicate", "b-public", "b-all", "c", "d"])

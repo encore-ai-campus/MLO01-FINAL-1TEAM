@@ -1,7 +1,7 @@
 """설정 API 2부 실권한 통합 시험(계획 v0.5 4절 A·C·E · 5절).
 
 실제 PostgreSQL + 실제 `rag_app` · `rag_pipeline` 권한으로 검증:
-- 부서 · 공개 OJT 추천 질문 수정, 권한/폐지 부서 404, 감사 0건, 운영 로그 질문 원문 미기록, 다중 워커 반영(OJT 보기 · QA suggested_questions)
+- 부서 · 공개 OJT 추천 질문 수정, 권한/폐지 부서 404, 이벤트 로그 `ojt_update` 한 줄씩(정책 설정화 계획 1.5), 운영 로그 질문 원문 · 사용자 ID 미기록, 다중 워커 반영(OJT 보기 · QA suggested_questions)
 - 업무 팩 전환: 유효성 422, 무변경 200(감사 0건), 평가 게이트(없음 · DB NOW() 14일 초과 · NULL/qa · 미달 · retrieval 단독 · 보안 위반 절대 차단 · enforce=true),
   강제 전환 사유 공용 `check_reason`(치명 PII 400 · 연락처 마스킹 `WARN:PII_IN_REASON`), 감사 실패 롤백, `FOR UPDATE` 동시 직렬화
 - APP ↔ PIPE 실제 `rag_pipeline` (`department(dept_code, is_active)` 열 제한) 내부 HTTP 동기화(`reload`/`probe`, `synced`/`stale`/`unreachable`, DB 비롤백),
@@ -10,6 +10,7 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
@@ -20,8 +21,9 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from test_api_rate_limits import NOW, http, isolated_db
 
 from rag_api import main as api_main
+from rag_api.adapters.rest import admin_settings, deps
 from rag_api.settings.pipe_sync import PipeSyncClient
-from rag_pipeline import main as pipe_main
+from rag_pipeline import internal_sync, main as pipe_main
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext
 
@@ -192,7 +194,7 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
                     )
                 ).status_code == 422
 
-                # 2. DEPT_MANAGER 자기 부서 수정 → 200, 중복 제거, 감사 0건, 운영 로그 원문 미기록
+                # 2. DEPT_MANAGER 자기 부서 수정 → 200, 중복 제거, 이벤트 로그 한 줄, 운영 로그 원문 미기록
                 with caplog.at_level(logging.INFO):
                     r_dept = await c1.put(
                         DEPT_OJT_URL.format(dept="FIN"),
@@ -220,12 +222,20 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
                 assert pub_body["questions"] == [secret_pub_q, "공개 질문 둘", "공개 질문 셋"]
                 assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'public_ojt_questions'") == 2
 
-                # 감사 로그 0건 + 운영 로그에 질문 원문 없음
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+                # 이벤트 로그 ojt_update 두 줄(같은 트랜잭션) + 운영 로그에 질문 원문 · 사용자 ID 없음(같은 일을 다시 쓰지 않음)
+                rows = await owner.fetch(
+                    "SELECT action, actor_user_id, detail_json::text AS d FROM auth_audit_log ORDER BY created_at, log_id")
+                assert [(r["action"], r["actor_user_id"]) for r in rows] == [("ojt_update", MGR_ID), ("ojt_update", ADMIN_ID)]
+                dept_detail, pub_detail = (json.loads(r["d"]) for r in rows)
+                assert dept_detail == {"scope": "dept", "dept_code": "FIN", "before": dept_detail["before"],
+                                       "after": [secret_dept_q, "두 번째 재무 질문"], "trace_id": body["trace_id"]}
+                assert pub_detail == {"scope": "public", "before_version": 1, "after_version": 2,
+                                      "before": pub_detail["before"], "after": pub_body["questions"], "trace_id": pub_body["trace_id"]}
                 assert secret_dept_q not in caplog.text
                 assert secret_pub_q not in caplog.text
+                assert str(MGR_ID) not in caplog.text and str(ADMIN_ID) not in caplog.text
                 events = {getattr(rec, "event", None) for rec in caplog.records}
-                assert {"ojt.department_updated", "ojt.public_updated"} <= events
+                assert not {"ojt.department_updated", "ojt.public_updated"} & events
 
                 # 4. app1 즉시 반영 + app2 폴링(0.1s) 수렴: OJT 보기 & QA suggested_questions 모두 반영
                 r_view1 = await c1.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})
@@ -269,6 +279,8 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                 return _actor_ctx(request.headers.get("x-actor", "admin"), snap.active_pack)
 
             app = api_main.create_app(auth_resolver=resolver)
+            # 재인증 연동 뒤의 전환 동작(게이트 · 감사 · 동시성 · 동기화)을 보려고 재인증 차단만 관리자 확인으로 바꿈
+            app.dependency_overrides[admin_settings.require_pack_switch_reauth] = deps.require_doc_admin
             async with app.router.lifespan_context(app), http(app) as client:
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
@@ -402,6 +414,10 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
                             ))
                             assert latest_detail["forced"] is False and latest_detail["gate"]["passed"] is True
+                            gate_at = latest_detail["gate"]["evaluated_at"]
+                            assert gate_at.endswith("+09:00") and datetime.fromisoformat(gate_at) == await owner.fetchval(
+                                "SELECT evaluated_at FROM pack_eval_run WHERE eval_id = $1", UUID(latest_detail["gate"]["eval_id"])
+                            )
 
                             # 게이트 8: pack_gate_mode.enforce = true → 미달/없음 시 사유가 있어도 409 차단
                             await owner.execute("""
@@ -456,11 +472,11 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                             # PIPE 미응답 / stale 상태 → partial_sync 반환 + DB 비롤백
                             class StaleClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "stale"
 
                             class DownClient:
-                                async def sync(self, op, target_version):
+                                async def sync(self, op, target_version, policy_key=None):
                                     return "unreachable"
 
                             app.state.pipe_sync_client = DownClient()
@@ -496,6 +512,73 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             assert r_db_auth.json()["sync_details"]["pipe"] == "stale"
                         finally:
                             await pipe_http.aclose()
+
+    asyncio.run(run())
+
+
+def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
+    """재인증 계약 전: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            await owner.execute("""
+                INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                           acl_leak_count, law_mix_count, passed, evaluated_at)
+                VALUES ('ecommerce', 'full', 0.95, 0.96, 0, 0, true, NOW())
+            """)
+            for k, v in _base_app_env(db.dsn("rag_app")).items():
+                monkeypatch.setenv(k, v)
+
+            async def resolver(request):
+                snap = request.app.state.settings_snapshot
+                return _actor_ctx(request.headers.get("x-actor", "admin"), snap.active_pack)
+
+            app = api_main.create_app(auth_resolver=resolver)
+            async with app.router.lifespan_context(app), http(app) as client:
+                for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
+                    monkeypatch.setenv(k, v)
+                pipe_app = pipe_main.create_app()
+                from storage_fakes import MemoryOriginalStore
+                with (
+                    patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)),
+                    patch.object(internal_sync, "reload_pipe_snapshot", wraps=internal_sync.reload_pipe_snapshot) as reload,
+                ):
+                    async with pipe_app.router.lifespan_context(pipe_app), httpx.AsyncClient(
+                        base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe_app),
+                    ) as pipe_http:
+                        app.state.pipe_sync_client = PipeSyncClient(pipe_http, token=SYNC_TOKEN, timeout_s=1.0)
+
+                        async def state():
+                            row = await owner.fetchrow(
+                                "SELECT setting_value::text AS value, version FROM system_setting"
+                                " WHERE setting_key = 'active_packs'"
+                            )
+                            snaps = (app.state.settings_snapshot, pipe_app.state.settings_snapshot)
+                            return (row["value"], row["version"], await owner.fetchval("SELECT count(*) FROM auth_audit_log"),
+                                    [(s.active_pack, s.active_packs_version) for s in snaps], reload.call_count)
+
+                        before = await state()
+                        assert before[3] == [("it_service", 1), ("it_service", 1)]
+                        # 게이트 통과 팩 · 사유 있음 · 본문 검증에 걸릴 팩 모두 본문을 보기 전에 같은 403
+                        for body in ({"active_pack": "ecommerce"}, {"active_pack": "ecommerce", "reason": "전환 승인"},
+                                     {"active_pack": "base"}):
+                            r = await client.put(PACK_ACTIVE_URL, json=body)
+                            assert r.status_code == 403, r.text
+                            assert r.json()["error"]["code"] == "REAUTH_REQUIRED"
+                            assert r.json()["error"]["message"] == "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다."
+                        assert await state() == before
+
+                        # 비관리자는 관리자 확인에서 먼저 ROLE_REQUIRED(기존 그대로)
+                        r_mgr = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"},
+                                                 headers={"x-actor": "dept_manager_fin"})
+                        assert r_mgr.status_code == 403 and r_mgr.json()["error"]["code"] == "ROLE_REQUIRED"
+
+                        # 조회는 그대로 200
+                        r_get = await client.get(PACKS_URL)
+                        assert r_get.status_code == 200 and r_get.json()["active_pack"] == "it_service"
+                        assert await state() == before
 
     asyncio.run(run())
 
@@ -554,6 +637,7 @@ def test_startup_lifecycle_pinning_deprecated_env_missing_key_and_llm_egress(mon
 
             with caplog.at_level(logging.WARNING):
                 app = api_main.create_app(auth_resolver=resolver)
+                app.dependency_overrides[admin_settings.require_pack_switch_reauth] = deps.require_doc_admin  # 전환 뒤 경고를 보려고
                 async with app.router.lifespan_context(app), http(app) as client:
                     # DB 정본 ecommerce 유지 (ACTIVE_PACKS=base,it_service 무시됨)
                     assert app.state.settings_snapshot.active_pack == "ecommerce"

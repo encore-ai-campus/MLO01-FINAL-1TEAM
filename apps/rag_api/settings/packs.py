@@ -1,16 +1,17 @@
 """업무 팩 조회 · 전환 · 평가 게이트(설정 API 명세 v0.5 3.1 · 3.2, 계획 v0.5 4절 E)."""
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
 from rag_api.settings.pipe_sync import sync_pipe
-from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot, parse_gate_enforce
+from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.current_version import KST
 from rag_shared.errors import CheckFailed
 from rag_shared.limit_settings import request_limit
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
@@ -124,7 +125,7 @@ def evaluate_pack_gate(
         "acl_leak_count": acl_leaks,
         "law_mix_count": law_mix,
         "row_passed": bool(eval_row["passed"]),
-        "evaluated_at": evaluated_at.isoformat() if hasattr(evaluated_at, "isoformat") else str(evaluated_at),
+        "evaluated_at": evaluated_at.astimezone(KST).isoformat(),
     }
     return GateEvaluation(security_ok=security_ok, quality_ok=quality_ok, failure_code=failure_code, summary=summary)
 
@@ -138,8 +139,7 @@ async def get_packs(app, pool, trace_id: str) -> PackListResponse:
     """DB `system_setting('active_packs')` 정본과 PIPE `probe` 결과로 업무 팩 · 동기 상태를 반환합니다."""
     async with pool.acquire() as conn:
         available = await list_available(conn)
-        snap = await load_app_snapshot(conn, current=None)
-    apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+        snap = await reload_app_snapshot(app, conn)
     pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "probe", snap.active_packs_version)
     return PackListResponse(
         active_pack=snap.active_pack,
@@ -159,6 +159,7 @@ async def switch_active_pack(
     trace_id: str,
     *,
     ip: str | None,
+    pii_block: Collection[str],
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
     if request_limit("reason_max_chars", required=False) is None:
@@ -219,7 +220,7 @@ async def switch_active_pack(
                             {"reason": gate.failure_code},
                         )
                 forced = not gate.quality_ok
-                masked_reason, warnings = check_reason(body.reason)
+                masked_reason, warnings = check_reason(body.reason, pii_block)
 
                 payload = json.dumps(active_packs_setting_value(target), ensure_ascii=False)
                 target_ver = int(await conn.fetchval(_UPDATE_ACTIVE_PACKS_SQL, payload, ctx.user_id))
@@ -240,8 +241,7 @@ async def switch_active_pack(
                 )
                 changed = True
 
-        snap = await load_app_snapshot(conn, current=None)
-    apply_app_snapshot(app, snap, on_pack_change=getattr(app.state, "on_pack_change", None))
+        await reload_app_snapshot(app, conn)
     pipe_state = await sync_pipe(
         getattr(app.state, "pipe_sync_client", None),
         "reload" if changed else "probe",

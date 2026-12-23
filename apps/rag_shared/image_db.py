@@ -16,11 +16,14 @@ def features(service, apps=APPS):
     if not ((api if service == "APP" else pipe) / "main.py").is_file():
         raise ValueError(f"Missing {service} source")
     selected = _app_features(api) if service == "APP" else _pipe_features(pipe)
+    scope = service == "PIPE" and _writes_accepted_scope(pipe / "intake_store.py")
     snapshot = api / "settings/snapshot.py" if service == "APP" else pipe / "settings_snapshot.py"
     if snapshot.is_file():
         selected.append("settings")
     if (apps / "rag_shared/workflow_policy.py").is_file():
         selected.append("document-review")
+    if scope:
+        selected.append("ingest_accepted_scope")
     return ",".join(selected)
 
 
@@ -35,6 +38,10 @@ def _app_features(api):
 
 def _has_acl_denied(intake):
     return intake.is_file() and "def acl_denied(" in intake.read_text(encoding="utf-8")
+
+
+def _writes_accepted_scope(store):
+    return store.is_file() and "accepted_allowed_depts" in store.read_text(encoding="utf-8")  # 20261220_01 접수 범위 쓰기
 
 
 def _pipe_features(pipe):

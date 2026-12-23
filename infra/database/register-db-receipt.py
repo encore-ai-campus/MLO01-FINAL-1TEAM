@@ -10,6 +10,7 @@ import stat
 import sys
 
 from infra.release.contract import GitHubAttestations, InvalidRelease, read_manifest, read_receipt
+from infra.release.db01 import db_target
 from infra.release.journal import Journal
 from db_receipt import observed_receipt, verify_applied
 from migrate_v21 import HERE, verify_identity
@@ -40,14 +41,22 @@ def main():
         sys.stdout.buffer.write(observed_receipt(container, database, manifest, journal, journal_path.parent))
         return
     receipt = read_receipt(args.receipt.read_bytes(), verifier)
+    register_verified_receipt(container, database, manifest, receipt, journal, journal_path.parent)
+    print(f"DB01 release {manifest.sequence}: {journal.state(manifest, 'DB01')}")
+
+
+def register_verified_receipt(container, database, manifest, receipt, journal, state):
     if receipt.service != "DB01" or len(manifest.targets) != 1:
         raise InvalidRelease("unexpected receipt target")
     if receipt.status == "DEPLOYED":
-        if (journal_path.parent / "recovery-required").exists():
+        if (state / "recovery-required").exists():
             raise InvalidRelease("recovery hold is active")
-        verify_applied(container, database, manifest, verify_catalog=False)
+        # Signed batches are ordered and contiguous. Recheck the live catalog
+        # after independent signing, including successors of the APP grants.
+        # Earlier receipts retain their history-only reconciliation.
+        last = db_target(manifest).artifact.entries[-1][0]
+        verify_applied(container, database, manifest, verify_catalog=last >= "20261209_02")
     journal.finish(manifest, receipt)
-    print(f"DB01 release {manifest.sequence}: {journal.state(manifest, 'DB01')}")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import asyncpg
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
-from rag_shared.cleanse import DEFAULT_PII_TYPES, PII_BLOCK
+from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 
@@ -34,7 +34,8 @@ class ReservationChanged(RuntimeError):
 
 
 def normalize_warning_codes(warnings: list[str]) -> list[str]:
-    """Keep machine-generated warning codes without retaining uploaded field names."""
+    """Keep machine-generated warning codes without retaining uploaded field names.
+    개인정보 종류는 고정 목록(cleanse.LABELS 7종, 계약 값)으로만 거름 — 거부 · 가림 설정을 보지 않음(워커에 스냅샷이 없음)."""
     result = []
     for warning in warnings:
         if warning.startswith("WARN:UNKNOWN_KEY:"):
@@ -43,11 +44,10 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
         else:
             prefix, *parts = warning.split(":")
             if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
-                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in DEFAULT_PII_TYPES
-                    and parts[2] not in PII_BLOCK):
+                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in LABELS):
                 result.append(warning)
             elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
-                    and parts[1] in DEFAULT_PII_TYPES and parts[1] not in PII_BLOCK):
+                    and parts[1] in LABELS):
                 result.append(warning)
     return result
 
@@ -58,6 +58,7 @@ class Reservation:
     source_type: str
     warnings: list[str]
     requires_review: bool = False
+    accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
 
 
 @dataclass
@@ -181,12 +182,14 @@ class PgIntake:
                 raise reservation_conflict()
             ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
                    reservation.warnings, bool(reservation.requires_review)) if reservation else (None, None, None, None, None)
+            scope = reservation.accepted_scope if reservation else None
+            accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids)
+                    reservation_requires_review, accepted_security_level, accepted_allowed_depts)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
@@ -311,7 +314,7 @@ class PgIntake:
                        warnings=row["warnings"] or [], trace_id=row["trace_id"])
         row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
-            return None  # 없거나 90일 보관이 지남
+            return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
         outcome, vs = row["outcome"], row["version_status"]
         if outcome == "done":  # 판의 지금 상태. 게시 뒤 대체되어 archived 여도 published
             status = "pending_review" if vs == "pending_review" else "rejected" if vs in (None, "rejected") else "published"

@@ -14,6 +14,9 @@ from rag_pipeline.main import create_app as create_pipeline_app
 
 UPLOADS = "/admin/v1/ingestion/uploads"
 ADMIN_DOCS = "/admin/v1/documents"
+CONCEPTS = "/admin/v1/ontology/concepts"
+CANDIDATES = "/admin/v1/ontology/candidates"
+REQUESTS = "/admin/v1/ontology/requests"
 # 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
 ADMIN_COMMON = {
@@ -37,6 +40,10 @@ CODES = {
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", "/admin/v1/feedback/golden-candidates/export"): {200: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/feedback/{feedback_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("PATCH", "/admin/v1/feedback/{feedback_id}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {
@@ -45,8 +52,14 @@ CODES = {
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/packs/active"): {
-        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
-    ("GET", ADMIN_DOCS): {200: [], **ADMIN_COMMON},
+        200: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON,
+        403: [*ADMIN_COMMON[403], "REAUTH_REQUIRED"]},
+    ("GET", "/admin/v1/settings/policies"): {200: [], 401: ["UNAUTHENTICATED"],
+                                            403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                            500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("PUT", "/admin/v1/settings/policies/{key}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "VERSION_MISMATCH"], 413: [], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS):{200: [], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/restore-jobs/{job_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
@@ -76,6 +89,26 @@ CODES = {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("PUT", ADMIN_DOCS + "/{doc_id}/discoverable"): {
         200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/audit-logs"): {200: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/audit-logs/export"): {200: [], **ADMIN_COMMON},
+    ("GET", CONCEPTS): {200: [], **ADMIN_COMMON},
+    ("POST", CONCEPTS): {201: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT", "CONCEPT_EXISTS", "TERM_CONFLICT"], 413: [],
+                         **ADMIN_COMMON},
+    ("PATCH", CONCEPTS + "/{concept_id}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                            409: ["CONFLICT", "TERM_CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("POST", CONCEPTS + "/{concept_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                                  409: ["CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES): {200: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES + "/{task_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("POST", CANDIDATES + "/{task_id}/approve"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON,
+        409: ["CONFLICT", "CANDIDATE_DECIDED", "CONCEPT_CHANGED", "SOURCE_UNAVAILABLE", "CANDIDATE_INVALID"]},
+    ("POST", CANDIDATES + "/{task_id}/reject"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "CANDIDATE_DECIDED"], 413: [], **ADMIN_COMMON},
+    ("POST", REQUESTS): {201: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "REQUEST_PENDING"], 413: [],
+                         **ADMIN_COMMON},
+    ("GET", REQUESTS + "/mine"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("GET", REQUESTS + "/concepts"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -213,6 +246,8 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
     from types import SimpleNamespace
+
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -232,7 +267,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"})
+    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
+                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text

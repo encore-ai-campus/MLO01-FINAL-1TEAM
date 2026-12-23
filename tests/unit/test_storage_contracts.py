@@ -11,6 +11,7 @@ from botocore.exceptions import ChecksumError, ClientError, EndpointConnectionEr
 from botocore.stub import ANY, Stubber
 from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
 
+from rag_pipeline.chunk_history import RETENTION_SQL
 from rag_pipeline.storage import (
     S3ArchiveStore,
     S3OriginalStore,
@@ -774,6 +775,8 @@ def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog)
                 self.in_tx = False
 
         async def fetchval(self, sql, *args):
+            if sql == RETENTION_SQL:
+                return None  # 보존 설정 행 없음 → 기본값
             return 1
 
         async def fetchrow(self, sql, *args):
@@ -940,6 +943,8 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             yield
 
         async def fetchval(self, sql, *args):
+            if sql == RETENTION_SQL:
+                return None  # 보존 설정 행 없음 → 기본값
             return 1
 
         async def fetchrow(self, sql, *args):
@@ -988,6 +993,8 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             return []
 
         async def fetchval(self, sql, *args):
+            if sql == RETENTION_SQL:
+                return None  # 보존 설정 행 없음 → 기본값
             return 0
 
         async def execute(self, sql, *args):

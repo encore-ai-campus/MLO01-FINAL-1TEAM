@@ -1,13 +1,14 @@
 """공통 응답·오류 모양(약속서 00 3·4절)과 검색·답변이 같이 쓰는 카드·배지."""
 import calendar
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
+from rag_shared.current_version import KST
 from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
 from rag_shared.source_check import DOC_TYPES  # 단일 출처(search 계약도 이 경로로 다시 내보낸 값을 씀)
 
@@ -38,6 +39,51 @@ def trace_id(request: Request) -> str:
         prefix = next((p for path, p in _PREFIXES if request.url.path.startswith(path)), "req")
         request.state.trace_id = f"{prefix}-{uuid.uuid4().hex}"
     return request.state.trace_id
+
+
+def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
+    """쉼표로 구분한 쿼리 목록. 모두 `allowed` 안이어야 하고, 앞뒤 공백을 떼고 중복은 접음."""
+    def check(value: str) -> str:
+        parts = [part.strip() for part in value.split(",")]
+        if any(part not in allowed for part in parts):
+            raise ValueError("허용된 값을 쉼표로 구분해 입력하세요.")
+        return ",".join(dict.fromkeys(parts))
+    return AfterValidator(check)
+
+
+def cursor_stamp(at: datetime) -> str:
+    """커서에 넣는 시각 글. 한국 시각 마이크로초까지, 시간대 표기 없음(`+` 는 URL 에서 빈칸으로 읽힐 수 있음).
+    되읽은 커서를 다시 만들어 같은지 비교."""
+    return at.astimezone(KST).replace(tzinfo=None).isoformat(timespec="microseconds")
+
+
+def cursor_time(stamp: str) -> datetime:
+    """`cursor_stamp` 를 되읽음: 시간대 표기가 없는 글만 받아 한국 시각으로. 아니면 ValueError, UTC 로 못 바꾸면 OverflowError."""
+    at = datetime.fromisoformat(stamp)
+    if at.tzinfo is not None:
+        raise ValueError("cursor time must not carry an offset")
+    at = at.replace(tzinfo=KST)
+    at.astimezone(UTC)  # 0001-01-01 09시 전은 asyncpg 가 TIMESTAMPTZ 로 못 보냄(DB 전 422)
+    return at
+
+
+def page_cursor(page: str, at: datetime, key: uuid.UUID) -> str:
+    """열쇠 커서 `<page>|<cursor_stamp>|<UUID>`. `page` 는 목록 · 정렬 · 거름이라 다른 쪽의 커서는 `page_key` 가 받지 않음."""
+    return f"{page}|{cursor_stamp(at)}|{key}"
+
+
+def page_key(cursor: str | None, page: str) -> tuple[datetime, uuid.UUID] | None:
+    """`page_cursor` 를 되읽음. 다시 만들어 같지 않으면(모양 · `page` · 날짜 범위) DB 전에 422."""
+    if cursor is None:
+        return None
+    try:
+        _, stamp, identifier = cursor.split("|")
+        at, key = cursor_time(stamp), uuid.UUID(identifier)
+        if page_cursor(page, at, key) == cursor:
+            return at, key
+    except (ValueError, OverflowError):
+        pass
+    raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
 
 
 def add_months(d: date, months: int) -> date:

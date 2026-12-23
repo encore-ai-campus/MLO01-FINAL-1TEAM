@@ -11,7 +11,9 @@ import yaml
 
 from rag_api.shared.config import Config
 from rag_shared.limit_settings import (
-    DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings,
+    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
+    SETTINGS_REQUEST_FIELDS,
+    RequestLimits, request_limit, startup_settings,
 )
 
 
@@ -171,7 +173,7 @@ def test_qa_multiturn_config_defaults_env_and_validation():
 def test_request_limit_defaults_match_existing_contract():
     assert startup_settings().request.model_dump() == {
         "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
-        "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
+        "search_dept_filter_max_items": 10, "dept_code_max_chars": 32, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
         "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500,
@@ -180,7 +182,10 @@ def test_request_limit_defaults_match_existing_contract():
         "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
         "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
         "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
-        "ojt_question_max_chars": 500, "reason_max_chars": 200}
+        "ojt_question_max_chars": 500, "reason_max_chars": 200,
+        "audit_limit_default": 100, "audit_limit_max": 500, "audit_range_max_days": 366, "audit_export_max_rows": 100000,
+        "concept_term_max_chars": 128, "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000,
+        "concept_query_max_chars": 100, "concept_candidate_limit_default": 50, "concept_candidate_limit_max": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -247,7 +252,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                *QA_HISTORY_REQUEST_FIELDS):
+                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
@@ -348,6 +353,16 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                 else:
                     assert listed.status_code == 200
                     assert routes.review.list_feedback.await_args.args[1].limit == 50
+                if unavailable:  # 용어 사전 상한이 없으면 사전 경로만 503
+                    concepts = await client.get("/admin/v1/ontology/concepts")
+                    assert concepts.status_code == 503 and concepts.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    candidates = await client.get("/admin/v1/ontology/candidates")  # 후보 페이지 상한도 없으면 503
+                    assert candidates.status_code == 503 and candidates.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    app.dependency_overrides[get_auth_context] = lambda: AuthContext(
+                        principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN",
+                        active_pack="it_service", snapshot_at=datetime.now(UTC))
+                    mine = await client.get("/admin/v1/ontology/requests/mine")  # 부서 관리자 요청도 같은 상한
+                    assert mine.status_code == 503 and mine.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
         asyncio.run(run())
     """)

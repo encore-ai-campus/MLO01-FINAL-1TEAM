@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, Body, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict
 
-from rag_pipeline.settings_snapshot import load_pipe_snapshot
+from rag_pipeline.settings_snapshot import reload_pipe_snapshot
 from rag_shared.errors import ApiError, CheckFailed
 from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER, normalize_internal_token
 
@@ -42,7 +42,7 @@ async def sync_settings(
     request: Request,
     response: Response,
     body: SyncRequest = Body(default_factory=SyncRequest),
-) -> dict[str, str | int]:
+) -> dict[str, str | int | dict[str, int]]:
     if body.op == "reload":
         pool = getattr(request.app.state, "pool", None)
         if pool is None:
@@ -50,13 +50,13 @@ async def sync_settings(
                 "PIPE DB 풀이 없음"
             )
         async with pool.acquire() as conn:
-            snap = await load_pipe_snapshot(conn, current=None)
-        request.app.state.settings_snapshot = snap
-    else:
-        snap = getattr(request.app.state, "settings_snapshot", None)
-        if snap is None:
-            raise ApiError(503, "SERVICE_UNAVAILABLE", "설정 스냅샷을 확인하지 못했습니다.") from CheckFailed(
-                "PIPE 설정 스냅샷이 없음"
-            )
+            await reload_pipe_snapshot(request.app, conn)
+    # reload 도 지금 적용 중인 스냅샷으로 답함(자기 읽기를 버렸으면 더 나중에 시작한 읽기가 적용한 것)
+    snap = getattr(request.app.state, "settings_snapshot", None)
+    if snap is None:
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "설정 스냅샷을 확인하지 못했습니다.") from CheckFailed(
+            "PIPE 설정 스냅샷이 없음"
+        )
     response.headers["Cache-Control"] = "no-store"
-    return {"active_pack": snap.active_pack, "version": snap.active_packs_version}
+    return {"active_pack": snap.active_pack, "version": snap.active_packs_version,
+            "policy_versions": dict(snap.policy_versions)}

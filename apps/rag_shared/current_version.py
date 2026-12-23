@@ -2,7 +2,7 @@
 
 "오늘"은 앱이 요청마다 한국 날짜로 한 번 계산해 넘깁니다(같은 요청의 배지도 같은 값). DB 의 CURRENT_DATE 는 쓰지 않습니다(DB 시간대에 따라 하루 어긋남).
 """
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from rag_shared.sql import Sql
 
@@ -18,6 +18,22 @@ def quarter(now: datetime) -> str:
     """접수 기록의 `sync_quarter`: 한국 시각 기준 `YYYY-Qn`(16차 3절 #7)."""
     now = now.astimezone(KST)
     return f"{now.year}-Q{(now.month - 1) // 3 + 1}"
+
+
+def kst_date_range(start: date, end: date) -> tuple[datetime, datetime]:
+    """한국 날짜 `start`·`end`(양끝 포함) → 한국 시각(+09:00) `[시작, 끝)`: 시작일 자정부터 종료일 다음 날 자정 전까지.
+    시간대가 붙은 시각이라 UTC 파티션 경계 · DB 시각과 바꾸지 않고 비교됨."""
+    return datetime.combine(start, time(), KST), datetime.combine(end + timedelta(days=1), time(), KST)
+
+
+def kst_range_unconvertible(start: date | None, end: date | None) -> str | None:
+    """구간으로 쓸 수 없는 쪽: 끝이 `date.max`(다음 날이 없음)이면 `"end"`, 시작이 `date.min`(그 한국 자정은 UTC 로 그 전날이라
+    asyncpg 가 TIMESTAMPTZ 로 보낼 때 `DataError: date value out of range`)이면 `"start"`, 아니면 `None`. 없는 쪽(`None`)은 보지 않음."""
+    if start == date.min:
+        return "start"
+    if end == date.max:
+        return "end"
+    return None
 
 
 def current_predicate(today: date, d: str = "d", v: str = "v") -> Sql:

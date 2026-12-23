@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from contextlib import asynccontextmanager
+from unittest.mock import Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
@@ -379,3 +380,20 @@ def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
     env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: None)
     report = asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
     assert report.dry_run is True and migrated == [None] and len(connected) == 1 and conn.closed
+
+
+def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_it(tmp_path):
+    """회신 30차 1-4: PIPE 코드가 접수 범위를 쓰면 기동 확인 기능 `ingest_accepted_scope` 를 고르고, APP 은 고르지 않음.
+    이 기능은 rag_pipeline 전용이라 rag_app 선언은 거부."""
+    from rag_shared import db_contract_v24, image_db
+
+    for name in ("rag_api/main.py", "rag_pipeline/main.py", "rag_pipeline/intake_store.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("", encoding="utf-8")
+    assert "ingest_accepted_scope" not in image_db.features("PIPE", tmp_path).split(",")
+    (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
+    assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
+    assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
+    assert image_db.features("PIPE").split(",")[-1] == "ingest_accepted_scope"  # 이 저장소의 PIPE 코드
+    with pytest.raises(RuntimeError, match="Invalid"):
+        asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))

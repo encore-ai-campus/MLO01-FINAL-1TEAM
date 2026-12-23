@@ -7,14 +7,14 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 import dataclasses
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
-from rag_api.contracts.qa import (Answered, ConflictClause, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
+from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
@@ -27,6 +27,8 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.limit_settings import request_limit
+from rag_shared.policy import denial_reason
+from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
@@ -76,18 +78,18 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
     for doc_id, entries in graph.items():
         for c in entries:
             sides = {doc_id: owners[doc_id], c["target_doc_id"]: c["target_dept_owner"]}
-            dept_docs = {d for d, o in sides.items() if o != "COMMON"}
+            dept_docs = {d for d, o in sides.items() if o != COMMON_DEPT}
             if dept_docs and not {sides[d] for d in dept_docs} & base and not dept_docs & present:
                 continue
             pair = frozenset(sides)
-            if pair not in cards or owners[doc_id] == "COMMON":
+            if pair not in cards or owners[doc_id] == COMMON_DEPT:
                 cards[pair] = c
     return cards
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
                  qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
+                 pool, ip: str | None, pii_block: Collection[str], purpose: Literal["qa", "evaluation"] = "qa",
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
@@ -142,8 +144,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
         hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
         for doc_id, level in hidden.items():
-            reason = "grade_a_denied" if level == "A" else "dept_forbidden"
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", reason, trace_id), ip)
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -158,12 +159,15 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, cfg, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, cfg, pii_block=pii_block, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
+    # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
+    # 순서 지킴: 벡터 채널이 꺼지면 EMBED_BASE_URL 을 검사하지 않아(config.py) embed_is_local 이 예외를 낼 수 있음
+    embed_is_remote = cfg.vector_channel_enabled and not cfg.embed_is_local
     rewrite_history = (
         tuple(t for t in clean_history if t.role == "user")
-        if (clean_history and not llm_is_local) else clean_history
+        if (not llm_is_local or embed_is_remote) else clean_history
     )
     if rewrite_history:
         max_q_chars = request_limit("qa_question_max_chars") or 500
@@ -193,9 +197,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
     orig_tokens = tokenize_ko(req.question)
     is_multi_hop = strategy == "graph_hybrid"
+    question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt,
+                           question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
@@ -208,10 +214,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
                 if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
                     lacking = True
     elif rewrite_res.source == "rule":
-        law_text = req.question if search_query != req.question else None
         res = await engine.retrieve(
             RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
-                           exclude_grade_a=req.from_ojt, law_text=law_text),
+                           exclude_grade_a=req.from_ojt, law_text=question_text, question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
@@ -223,10 +228,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         )
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
-        if lacking and not clean_history and req.previous_query:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
+        # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
+        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], cfg,
+                                 pii_block=pii_block, trace_id=trace_id)
+                if lacking and not clean_history and req.previous_query else ())
+        if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res = await engine.retrieve(
-                RetrievalQuery(f"{req.previous_query} {req.question}", strategy, doc_ids=doc_ids,
-                               exclude_grade_a=req.from_ojt),
+                RetrievalQuery(f"{prev[0].content} {req.question}", strategy, doc_ids=doc_ids,
+                               exclude_grade_a=req.from_ojt, question_text=req.question),
                 ctx, today=today,
             )
             lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
@@ -263,7 +272,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     conflicts = []
     for pair, c in conflict_cards(graph, owners, base, set(owners)).items():
         if pair <= set(owners):
-            a, b = sorted(pair, key=lambda d: owners[d] != "COMMON")  # 전사 공통 쪽이 a
+            a, b = sorted(pair, key=lambda d: owners[d] != COMMON_DEPT)  # 전사 공통 쪽이 a
             conflicts.append({"common_doc_id": a, "common_title": titles[a], "dept_doc_id": b, "dept_title": titles[b],
                               "clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]})
     # 질문자 소속 부서(기준서 2.1 [USER_CONTEXT]): 승인된 계정의 소속 · 겸직. 비로그인 · 승인 전은 없음
