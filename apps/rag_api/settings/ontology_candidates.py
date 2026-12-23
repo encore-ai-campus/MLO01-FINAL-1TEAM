@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
+from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
 from rag_api.contracts.ontology_candidates import (
     CONCEPT_TASK,
@@ -87,11 +88,22 @@ async def _task(conn, ctx, task_id: UUID, *, lock: bool = False) -> dict:
     return rows[0]
 
 
+def next_page(query, rows: list[dict]) -> tuple[list[dict], str | None]:
+    """`limit + 1` 건을 읽은 결과에서 이 쪽과 다음 쪽 커서(뒤가 없으면 None). 사전 후보 목록 · 내 요청이 같이 씀."""
+    page = rows[:query.limit]
+    if len(rows) <= query.limit:
+        return page, None
+    return page, page_cursor(query.page(), page[-1]["created_at"], page[-1]["task_id"])
+
+
 async def list_candidates(pool, query: CandidateListQuery, ctx, trace_id: str) -> CandidateListResponse:
+    filters = Sql("AND t.status = $?", (query.status,))
+    if key := page_key(query.cursor, query.page()):  # 순서(created_at, task_id) 열쇠라 넘기는 사이 결정해도 건너뛰지 않음
+        filters += Sql(" AND (t.created_at, t.task_id) > ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, Sql("AND t.status = $?", (query.status,)),
-                                 Sql(" LIMIT $? OFFSET $?", (query.limit, query.offset)))
-    return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in rows], trace_id=trace_id)
+        rows = await _candidates(conn, ctx, filters, Sql(" LIMIT $?", (query.limit + 1,)))
+    page, cursor = next_page(query, rows)
+    return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def get_candidate(pool, task_id: UUID, ctx, trace_id: str) -> CandidateResponse:

@@ -14,8 +14,6 @@ from rag_shared.source_check import DOC_TYPES  # 단일 출처(search 계약도 
 
 # 요청의 문자열 입력. PostgreSQL text 는 NUL 을 받지 않아(그대로 넘기면 500) 계약에서 422 로 막음
 PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
-# 쪽 넘김 OFFSET. PostgreSQL 은 bigint 로 받아(넘으면 500) 계약에서 422 로 막음
-PageOffset = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
 
 # 값 목록을 Swagger 에만 보임(약속서 00 3 · 5절). 응답 검증은 넓은 타입 그대로 — 예상 밖 값이 와도 500 이 되지 않게(D9)
@@ -67,6 +65,25 @@ def cursor_time(stamp: str) -> datetime:
     at = at.replace(tzinfo=KST)
     at.astimezone(UTC)  # 0001-01-01 09시 전은 asyncpg 가 TIMESTAMPTZ 로 못 보냄(DB 전 422)
     return at
+
+
+def page_cursor(page: str, at: datetime, key: uuid.UUID) -> str:
+    """열쇠 커서 `<page>|<cursor_stamp>|<UUID>`. `page` 는 목록 · 정렬 · 거름이라 다른 쪽의 커서는 `page_key` 가 받지 않음."""
+    return f"{page}|{cursor_stamp(at)}|{key}"
+
+
+def page_key(cursor: str | None, page: str) -> tuple[datetime, uuid.UUID] | None:
+    """`page_cursor` 를 되읽음. 다시 만들어 같지 않으면(모양 · `page` · 날짜 범위) DB 전에 422."""
+    if cursor is None:
+        return None
+    try:
+        _, stamp, identifier = cursor.split("|")
+        at, key = cursor_time(stamp), uuid.UUID(identifier)
+        if page_cursor(page, at, key) == cursor:
+            return at, key
+    except (ValueError, OverflowError):
+        pass
+    raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
 
 
 def add_months(d: date, months: int) -> date:

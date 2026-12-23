@@ -8,11 +8,14 @@ from asgi_client import request
 from pydantic import ValidationError
 
 from rag_api.adapters.rest.admin_ontology_candidates import require_candidate_page
+from rag_api.contracts.common import cursor_stamp, page_cursor
+from rag_api.contracts.feedback_review import review_cursor
 from rag_api.contracts.ontology import term_key
 from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
 from rag_shared.auth_context import AuthContext
+from rag_shared.current_version import KST
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
 
@@ -60,10 +63,11 @@ def test_update_values_keep_only_sent_fields():
 
 
 class Pool:
-    """빈 목록을 돌려주고 연결 수를 셈."""
+    """빈 목록을 돌려주고 연결 수와 넘긴 값을 셈."""
 
     def __init__(self):
         self.acquired = 0
+        self.args = []
 
     @asynccontextmanager
     async def acquire(self):
@@ -71,23 +75,58 @@ class Pool:
         yield self
 
     async def fetch(self, *args):
+        self.args.append(args)
         return []
 
 
-@pytest.mark.parametrize("path", ["/admin/v1/ontology/candidates", "/admin/v1/ontology/requests/mine"])
-def test_page_offset_beyond_bigint_is_422_before_the_db(path):
-    """OFFSET 은 PG bigint: 상한까지는 DB 로, 넘으면(상한 + 1 · 10**30) DB 연결 없이 422."""
+CANDIDATES, MINE = "/admin/v1/ontology/candidates", "/admin/v1/ontology/requests/mine"
+AT, ID = datetime(2026, 12, 23, 14, 0, 0, 5, tzinfo=KST), UUID(int=7)
+
+
+def _app():
     ctx = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN",
                       active_pack="it_service", snapshot_at=datetime.now(UTC))
     app = create_app()
     app.state.pool = pool = Pool()
     app.dependency_overrides |= {require_candidate_page: lambda: ctx, require_requester: lambda: ctx}
-    ok = request(app, "GET", path, params={"offset": 2**63 - 1})
-    assert ok.status_code == 200 and pool.acquired == 1, ok.text
-    for offset in (2**63, 10**30):
-        res = request(app, "GET", path, params={"offset": offset})
-        assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_FAILED", res.text
-    assert pool.acquired == 1
+    return app, pool
+
+
+@pytest.mark.parametrize("path, params, page", [
+    (CANDIDATES, {}, "candidates.pending"), (CANDIDATES, {"status": "rejected"}, "candidates.rejected"), (MINE, {}, "mine")])
+@pytest.mark.parametrize("at", [AT, datetime(1, 1, 1, 9, tzinfo=KST), datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=KST)])
+def test_cursor_of_the_same_list_and_status_reaches_the_db(path, params, page, at):
+    """커서 = `<목록 · status>|<한국 시각>|<task_id>`. 그 목록 · status 의 커서는 DB 로(열쇠를 값으로 넘김), 다음 쪽 없으면 null."""
+    cursor = page_cursor(page, at, ID)
+    assert cursor.startswith(page + "|") and cursor.endswith(f"|{ID}")
+    app, pool = _app()
+    res = request(app, "GET", path, params=params | {"cursor": cursor})
+    assert res.status_code == 200 and pool.acquired == 1 and res.json()["next_cursor"] is None, res.text
+    assert at in pool.args[0] and ID in pool.args[0]
+
+
+def _bad_cursors(page):
+    stamp = cursor_stamp(AT)
+    return ["", "\x00", "x", f"{page}|{stamp}Z|{ID}", f"{page}|{stamp}+09:00|{ID}", f"{page}|{stamp}|not-a-uuid",
+            f"{page}|0001-01-01T00:00:00.000000|{ID}", f"{page}|0001-01-01|{ID}", f"{page}|9999-12-31|{ID}",
+            f"{page}|{stamp}|{str(UUID(int=0xABC)).upper()}",f"{page}|{stamp}|{ID}|x", f"{page}|{stamp}\x00|{ID}",
+            page_cursor(page, AT, ID).replace(".000005", ""), review_cursor("newest", AT, ID)]
+
+
+@pytest.mark.parametrize("path, params", [
+    (CANDIDATES, {"status": "approved", "cursor": page_cursor("candidates.pending", AT, ID)}),  # 다른 status
+    (CANDIDATES, {"cursor": page_cursor("mine", AT, ID)}),  # 다른 목록
+    (MINE, {"cursor": page_cursor("candidates.pending", AT, ID)}),
+    (CANDIDATES, {"offset": "0"}), (MINE, {"offset": "0"}),  # 쪽 넘김은 cursor 만
+    *[(CANDIDATES, {"cursor": c}) for c in _bad_cursors("candidates.pending")],
+    *[(MINE, {"cursor": c}) for c in _bad_cursors("mine")],
+])
+def test_bad_cursors_are_422_before_the_db(path, params):
+    app, pool = _app()
+    res = request(app, "GET", path, params=params)
+    assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_FAILED", res.text
+    assert pool.acquired == 0
+
 
 
 def test_every_origin_has_a_source_type():

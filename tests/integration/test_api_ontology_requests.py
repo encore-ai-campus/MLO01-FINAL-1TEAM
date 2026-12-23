@@ -148,6 +148,39 @@ def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
     asyncio.run(run())
 
 
+def test_my_requests_page_by_cursor_without_overlap_when_a_new_request_comes_in():
+    """검토 P2-1 재현: 내 요청(최근 순) 첫 쪽 뒤 하나 더 내도 다음 쪽에 겹침 · 빠짐 없음(OFFSET 이면 같은 요청이 또 나옴), 끝 쪽
+    (딱 limit 건) next_cursor null. 응답 내용은 저장값 그대로(키 순서 포함)."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                for n in range(6):
+                    assert (await client.post(REQUESTS, json=_create(f"CON-MINE-{n}", f"내요청{n}"), headers=FIN)).status_code == 201
+                newest_first = [r[0] for r in await owner.fetch(
+                    "SELECT task_id::text FROM review_task ORDER BY created_at DESC, task_id DESC")]
+                first = (await client.get(f"{REQUESTS}/mine", params={"limit": 2}, headers=FIN)).json()
+                seen, cursor = [x["task_id"] for x in first["requests"]], first["next_cursor"]
+                late = (await client.post(REQUESTS, json=_create("CON-MINE-LATE", "늦은요청"), headers=FIN)).json()["task_id"]
+                sizes = [len(seen)]
+                while cursor:
+                    page = (await client.get(f"{REQUESTS}/mine", params={"limit": 2, "cursor": cursor}, headers=FIN)).json()
+                    seen += [x["task_id"] for x in page["requests"]]
+                    sizes.append(len(page["requests"]))
+                    cursor = page["next_cursor"]
+                assert seen == newest_first and sizes == [2, 2, 2] and late not in seen, seen
+                _err(await client.get(TASKS, params={"cursor": first["next_cursor"]}), 422, "VALIDATION_FAILED")  # 다른 목록의 커서
+
+                stored = dict(await owner.fetch("SELECT task_id::text, payload_json::text FROM review_task"))
+                every = (await client.get(f"{REQUESTS}/mine", params={"limit": 7}, headers=FIN)).json()
+                assert every["next_cursor"] is None and every["requests"][0]["task_id"] == late
+                for x in every["requests"]:
+                    assert json.dumps(x["payload"]) == json.dumps(json.loads(stored[x["task_id"]])), x["task_id"]
+
+    asyncio.run(run())
+
+
 def test_create_request_does_not_take_related_doc_ids():
     """새 개념 요청은 관련 문서를 받지 않음(값 · 빈 목록 · null 모두 422, error.field). 다른 부서 B급 문서를 단 개념이 승인으로
     생기지 않게 — 관련 문서는 승인 뒤 관리자가 용어 사전 수정으로 붙임. 막힌 제출은 review_task 행도 없음."""

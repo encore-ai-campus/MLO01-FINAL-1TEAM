@@ -12,6 +12,7 @@ import json
 
 import asyncpg
 
+from rag_api.contracts.common import page_key
 from rag_api.contracts.ontology import cleaned, invalid
 from rag_api.contracts.ontology_candidates import TASK_TYPES, Candidate, CandidateResponse, candidate_key
 from rag_api.documents.admin.common import _conflict
@@ -25,7 +26,7 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidate
+from rag_api.settings.ontology_candidates import _candidate, next_page
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql
 
@@ -36,8 +37,10 @@ ROW = ("task_id, task_type, target_type, target_id, target_dept_owner, reason, p
        " decision_note, decided_at, created_at")
 INSERT_SQL = (f"INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json)"
               f" VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING {ROW}")
+# 최근 순 열쇠 커서: 커서가 없으면($4 NULL) 처음부터
 MINE_SQL = (f"SELECT {ROW} FROM review_task WHERE task_type = ANY($1::text[]) AND target_type = $2"
-            " AND payload_json->>'requested_by' = $3 ORDER BY created_at DESC, task_id LIMIT $4 OFFSET $5")
+            " AND payload_json->>'requested_by' = $3 AND ($4::timestamptz IS NULL OR (created_at, task_id) < ($4, $5::uuid))"
+            " ORDER BY created_at DESC, task_id DESC LIMIT $6")
 
 
 def _own_sql(dept: str) -> Sql:
@@ -94,9 +97,11 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
 
 
 async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
+    after = page_key(query.cursor, query.page()) or (None, None)
     async with pool.acquire() as conn:
-        rows = await conn.fetch(MINE_SQL, list(TASK_TYPES), TARGET_TYPE, str(ctx.user_id), query.limit, query.offset)
-    return MineResponse(requests=[Candidate(**_candidate(r)) for r in rows], trace_id=trace_id)
+        rows = await conn.fetch(MINE_SQL, list(TASK_TYPES), TARGET_TYPE, str(ctx.user_id), *after, query.limit + 1)
+    page, cursor = next_page(query, [_candidate(r) for r in rows])
+    return MineResponse(requests=[Candidate(**r) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def concepts(pool, ctx, trace_id: str) -> RequestableConceptList:

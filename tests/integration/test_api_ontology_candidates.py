@@ -230,3 +230,58 @@ def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
                 assert await _audits(owner, "CON-T-B") == []
 
     asyncio.run(run())
+
+
+async def _walk(client, limit, actor="admin"):
+    """사전 후보 목록(pending)을 next_cursor 로 끝까지: 쪽마다 task_id 목록."""
+    pages, cursor = [], None
+    while True:
+        res = await client.get(TASKS, params={"limit": limit} | ({"cursor": cursor} if cursor else {}), headers=_as(actor))
+        assert res.status_code == 200, res.text
+        pages.append([x["task_id"] for x in res.json()["candidates"]])
+        if (cursor := res.json()["next_cursor"]) is None:
+            return pages
+
+
+PENDING_SQL = "SELECT task_id::text FROM review_task WHERE status = 'pending' AND NOT task_id = ANY($1::uuid[]) ORDER BY created_at, task_id"
+
+
+def test_cursor_pages_skip_nothing_when_candidates_are_decided_tied_or_hidden():
+    """검토 P2-1 재현: 부서 관리자 요청 6건, 첫 쪽 3건 반려 뒤 다음 쪽 = 남은 3건(OFFSET 이면 빈 쪽). 한 트랜잭션(같은 시각) 후보를
+    끝까지 넘겨 빠짐 · 겹침 0, 사이의 숨긴 후보(소속 밖 A급 출처)는 limit 에 세지 않음, 다음 쪽이 없으면(딱 limit 건 포함) null."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                for n in range(6):
+                    body = {"op": "create", "reason": "부서 용어",
+                            "values": {"concept_id": f"CON-PAGE-{n}", "canonical_term": f"쪽용어{n}", "description": "설명"}}
+                    made = await client.post("/admin/v1/ontology/requests", json=body, headers=_as("fin"))
+                    assert made.status_code == 201, made.text
+                first = (await client.get(TASKS, params={"limit": 3})).json()
+                decided = [x["task_id"] for x in first["candidates"]]
+                assert len(decided) == 3 and first["next_cursor"], first
+                for t in decided:
+                    assert (await client.post(f"{TASKS}/{t}/reject", json={"reason": "중복"})).status_code == 200
+                second = (await client.get(TASKS, params={"limit": 3, "cursor": first["next_cursor"]})).json()
+                rest = [r[0] for r in await owner.fetch(PENDING_SQL, [])]
+                assert len(rest) == 3 and [x["task_id"] for x in second["candidates"]] == rest, second
+                assert second["next_cursor"] is None  # 딱 limit 건이고 뒤가 없음
+                stale = await client.get(TASKS, params={"status": "rejected", "cursor": first["next_cursor"]})
+                _err(stale, 422, "VALIDATION_FAILED")  # 다른 status 의 커서
+
+                async with owner.transaction():  # 같은 now(): 순서는 task_id 로만, 숨긴 후보가 사이사이에 섞임
+                    for n in range(7):
+                        await _task(owner, "ontology_candidate", candidate_key(f"같은때{n}"), _new(f"CON-TIE-{n}", f"같은때{n}"))
+                    hidden = [await _task(owner, "ontology_candidate", candidate_key(f"숨은{n}"), _new(f"CON-HID-{n}", f"숨은{n}", "ONT-A-HR"))
+                              for n in range(5)]
+                assert await owner.fetchval("SELECT count(DISTINCT created_at) FROM review_task WHERE target_id LIKE '같은때%'") == 1
+                visible, everything = [r[0] for r in await owner.fetch(PENDING_SQL, hidden)], [r[0] for r in await owner.fetch(PENDING_SQL, [])]
+                assert len(visible) == 10 and len(everything) == 15
+                for limit, sizes in ((2, [2] * 5), (3, [3, 3, 3, 1]), (10, [10]), (11, [10])):
+                    pages = await _walk(client, limit)
+                    assert [len(p) for p in pages] == sizes and sum(pages, []) == visible, (limit, pages)
+                assert sum(await _walk(client, 4, "admin_hr"), []) == everything  # 출처를 보는 관리자는 숨긴 후보도
+
+    asyncio.run(run())

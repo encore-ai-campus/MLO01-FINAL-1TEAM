@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.json_schema import SkipJsonSchema
 
-from rag_api.contracts.common import PageOffset, PgText
+from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import RequiredReason
 from rag_api.contracts.ontology import ConceptCreateRequest
 from rag_api.contracts.ontology_candidates import CANDIDATE_LIMIT_DEFAULT, CANDIDATE_LIMIT_MAX, Candidate, CandidateUpdate
@@ -49,11 +49,16 @@ ChangeRequest = Annotated[CreateChange | UpdateChange | RevokeChange, Field(disc
 class MineQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     limit: int = Field(default=CANDIDATE_LIMIT_DEFAULT, ge=1, le=CANDIDATE_LIMIT_MAX)
-    offset: PageOffset = 0
+    cursor: PgText | None = None
+
+    def page(self) -> str:
+        """커서의 목록: 사전 후보 목록의 커서는 422."""
+        return "mine"
 
 
 class MineResponse(BaseModel):
     requests: list[Candidate]
+    next_cursor: str | None
     trace_id: str
 
 
