@@ -8,12 +8,14 @@
 """
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from typing import get_args
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.ontology import (
     Concept,
     ConceptCreateRequest,
+    ConceptLevel,
     ConceptListQuery,
     ConceptListResponse,
     ConceptResponse,
@@ -59,6 +61,7 @@ SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_activ
 GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
 """
 WHOLE_DEPTS = {level: [dept] for dept, level in WHOLE.items()}  # 서버가 채우는 열람 값(명세 3.2 3번, 등급 짝 계약 값)
+DEPT_SCOPED = frozenset(get_args(ConceptLevel)) - set(WHOLE_DEPTS)  # 열람 값이 부서 코드인 사전 등급(B)
 ACL_FIELDS = ("security_level", "allowed_depts")
 SOURCE_FIELDS = ("source_type", "source_doc_id")  # 추가 때만 받는 출처(후보 승인)
 TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
@@ -129,7 +132,7 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
 
 async def _check_depts(conn, row: dict, sent: set[str]) -> None:
     owner = [row["dept_owner"]] if "dept_owner" in sent else []
-    depts = row["allowed_depts"] if row["security_level"] not in WHOLE_DEPTS and sent & set(ACL_FIELDS) else []
+    depts = row["allowed_depts"] if row["security_level"] in DEPT_SCOPED and sent & set(ACL_FIELDS) else []
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
