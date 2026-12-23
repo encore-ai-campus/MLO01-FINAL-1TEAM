@@ -509,3 +509,22 @@ def test_delayed_puts_leave_capacity_for_status_and_sse(monkeypatch):
 
     with rustfs() as (s3, bucket):
         asyncio.run(go(s3, bucket))
+
+
+@pytest.mark.parametrize("warnings", [["WARN:UNKNOWN_KEY:redacted", None], [["WARN:UNKNOWN_KEY:redacted"]]])
+def test_reservation_and_receipt_refuse_null_or_nested_warnings(warnings):
+    """되맞춤(reconcile.py)과 작업 조회(intake_store.get)는 경고를 글자 목록으로 읽음: NULL 원소 · 다차원은 DB 가 받지 않음."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
+            j = job("IT-FIN-975", "unused")
+            with pytest.raises(asyncpg.CheckViolationError) as reserved:
+                await PgIntake(pool).reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id,
+                                             reservation=Reservation(j.intake_id, SOURCE, warnings))
+            with pytest.raises(asyncpg.CheckViolationError) as received:
+                await pool.execute("INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash, warnings)"
+                                   " VALUES ($1, $2, 'x', 'x', $3)", j.doc_id, SOURCE, warnings)
+            assert (reserved.value.constraint_name, received.value.constraint_name) == (
+                "chk_pipeline_job_reservation_warnings_items", "chk_document_intake_warnings_items")
+            assert not await db.owner.fetchval("SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1)", j.doc_id)
+
+    asyncio.run(go())
