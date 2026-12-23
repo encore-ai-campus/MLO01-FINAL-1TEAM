@@ -9,7 +9,7 @@ from typing import Annotated
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Path as RoutePath, Query, Request
+from fastapi import Depends, FastAPI, Path as RoutePath, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,7 +17,7 @@ from jinja2 import TemplateError
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
+from ui.api_client import SESSION_COOKIE, ApiFailure, call, call_pipe, invalid_response, make_client
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
@@ -103,12 +103,58 @@ def _effective_workflow_caps(ctx: dict, *, local_login: bool, extended: bool) ->
     }
 
 
+def session_unavailable():
+    return ApiFailure(503, "SESSION_UNAVAILABLE", "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+
+
+async def verified_session(request: Request):
+    """Only the APP session endpoint can establish identity, including on first visit."""
+    if not request.app.state.local_login_enabled or request.app.state.api is None:
+        raise session_unavailable()
+    try:
+        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+    except ApiFailure as exc:
+        if exc.http_status == 401 and exc.code == "UNAUTHENTICATED":
+            return None
+        raise session_unavailable() from None
+
+    user_id = account.get("user_id")
+    name = account.get("name")
+    if (not request.cookies.get(SESSION_COOKIE)
+            or not isinstance(user_id, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", user_id)
+            or not UUID(user_id).int
+            or not isinstance(name, str) or not name.strip()
+            or account.get("role") not in ("employee", "dept_manager", "admin")):
+        raise session_unavailable()
+    return account
+
+
+async def protect_workspace(request: Request):
+    # Route names are resolved by FastAPI, never taken from user-supplied headers.
+    if not request.app.state.login_required or request.scope["route"].name in ("health", "ready"):
+        return
+    request.state.account = await verified_session(request)
+    if request.state.account is None and request.scope["route"].name not in ("root", "ui-login"):
+        raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+
+
 async def page_context(request: Request) -> dict:
-    data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
+    try:
+        data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
+    except ApiFailure as exc:
+        # A missing or inconsistent context after /me must not bounce through /login.
+        if request.app.state.login_required and exc.http_status in (401, 404):
+            raise session_unavailable() from None
+        raise
     if not isinstance(data.get("departments"), dict):
         raise invalid_response()
     data["account"] = None
-    if request.app.state.local_login_enabled and data.get("authenticated") is True:
+    if request.app.state.login_required:
+        if data.get("authenticated") is not (request.state.account is not None):
+            raise session_unavailable()
+        data["account"] = request.state.account
+    elif request.app.state.local_login_enabled and data.get("authenticated") is True:
         data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
     questions = data.get("ojt_questions")
     data["ojt_questions"] = ([question for question in questions if isinstance(question, str) and question.strip()][:3]
@@ -132,7 +178,8 @@ async def render_result(request, name, data):
         try:
             data = {**await page_context(request), **data}
         except ApiFailure:
-            pass
+            if request.app.state.login_required:
+                raise
     try:
         return render(request, name, data)
     except (TemplateError, TypeError, ValueError):
@@ -192,7 +239,12 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @asynccontextmanager
     async def lifespan(app):
-        upstream = configured_origin(api_origin or os.environ["APP_API_ORIGIN"])
+        raw_api = api_origin or os.environ.get("APP_API_ORIGIN")
+        if not raw_api and app.state.login_required:
+            app.state.api = app.state.pipe_api = None
+            yield
+            return
+        upstream = configured_origin(raw_api or os.environ["APP_API_ORIGIN"])
         raw_pipe = pipe_origin or os.environ.get("PIPE_API_ORIGIN")
         pipe_upstream = configured_origin(raw_pipe) if raw_pipe else None
         ca_file = os.environ.get("APP_API_CA_FILE")
@@ -211,9 +263,14 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                 app.state.pipe_api = None
                 yield
 
-    app = FastAPI(title="Upmutok UI", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="Upmutok UI", lifespan=lifespan, dependencies=[Depends(protect_workspace)],
+                  docs_url=None, redoc_url=None,
                   openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
+    # The official site always requires a session. Isolated previews may opt in
+    # without changing the separate public portal's existing HTTP contract.
+    app.state.login_required = (urlsplit(app.state.public_origin).hostname == "officemanlab.com"
+                                or os.getenv("WEB_LOGIN_REQUIRED") == "true")
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
     app.state.application_status_enabled = os.getenv("WEB_APPLICATION_STATUS_ENABLED") == "true"
     app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
@@ -236,6 +293,24 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.exception_handler(ApiFailure)
     async def api_error(request, error):
+        if app.state.login_required:
+            api_request = (request.method not in ("GET", "HEAD")
+                           or request.headers.get("HX-Request") == "true"
+                           or "application/json" in request.headers.get("Accept", "")
+                           or request.url.path.startswith("/ui/documents/jobs/"))
+            if error.http_status == 401:
+                if api_request:
+                    return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401,
+                                        headers={"HX-Redirect": "/login"})
+                return RedirectResponse("/login", status_code=303)
+            if error.http_status >= 500:
+                headers = {"Retry-After": "5"}
+                if api_request:
+                    failure = session_unavailable()
+                    return JSONResponse({"error": {"code": failure.code, "message": failure.message}},
+                                        status_code=503, headers=headers)
+                return templates.TemplateResponse(request, "session_unavailable.html", {},
+                                                  status_code=503, headers=headers)
         if error.http_status == 401 and app.state.local_login_enabled:
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
@@ -290,6 +365,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     @app.get("/readyz")
     async def ready(request: Request):
         try:
+            if app.state.login_required:
+                request.state.account = await verified_session(request)
             await page_context(request)
         except ApiFailure as error:
             # A probe must never follow the interactive login redirect to a 200.
@@ -297,8 +374,13 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         return {"status": "ok"}
 
     @app.get("/")
+    async def root(request: Request):
+        if app.state.login_required:
+            return await login(request)
+        return RedirectResponse("/ui")
+
     @app.get("/ui/")
-    async def root():
+    async def ui_index():
         return RedirectResponse("/ui")
 
     async def load_public_portal_data(request: Request) -> dict:
@@ -326,6 +408,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     @app.get("/ui/guest", name="ui-guest")
     @app.get("/erp", name="ui-erp")
     async def public_portal(request: Request):
+        if app.state.login_required:
+            return RedirectResponse("/ui", status_code=303)
         ctx = await page_context(request)
         pub = await load_public_portal_data(request)
         return render(request, "live.html", {
@@ -341,14 +425,19 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     @app.get("/login", name="ui-login")
     async def login(request: Request):
+        if app.state.login_required and request.state.account is not None:
+            return RedirectResponse("/ui/groupware", status_code=303)
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
+        if app.state.login_required:
+            return render(request, "login_entry.html", {"session_expired": bool(request.cookies.get(SESSION_COOKIE))})
         return render(request, "login.html", {"application_status_enabled": app.state.application_status_enabled})
 
     async def account_for(request: Request, role: str, *, write: bool = False):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        account = (request.state.account if app.state.login_required
+                   else await call(request, "GET", "/api/v1/auth/me", deadline=5))
         if account.get("role") != role:
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         if account.get("account_management_available") is not True:
@@ -928,6 +1017,9 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     @app.get("/ui/groupware", name="ui-groupware")
     async def groupware(request: Request):
+        if app.state.login_required:
+            ctx, _ = await require_account(request)
+            return render(request, "groupware.html", ctx)
         ctx, _ = await optional_api(page_context(request))
         return render(request, "groupware.html", ctx or {})
 

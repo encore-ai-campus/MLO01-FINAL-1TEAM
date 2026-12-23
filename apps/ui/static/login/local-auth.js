@@ -38,7 +38,10 @@ async function request(path, method, credentials) {
 export async function currentAccount() {
   const account = await request("me", "GET");
   if (account === null) return null;
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(account?.user_id)) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(account?.user_id)
+      || account.user_id === "00000000-0000-0000-0000-000000000000"
+      || !["employee", "dept_manager", "admin"].includes(account.role)
+      || typeof account.name !== "string" || !account.name.trim()) {
     throw new AuthError(missing);
   }
   return account;

@@ -6,6 +6,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -52,7 +53,8 @@ class SyntheticSessions:
         self.users.pop(token, None)
 
 
-def run():
+def run(*, required=True):
+    os.environ['WEB_LOGIN_REQUIRED'] = str(required).lower()
     evidence = Path(tempfile.mkdtemp(prefix='web-login-')) if not os.getenv('WEB_SCREEN_DIR') else Path(os.environ['WEB_SCREEN_DIR'])
     evidence.mkdir(exist_ok=True)
     sock = socket.socket()
@@ -66,6 +68,14 @@ def run():
     api.state.login_origin = origin
     install_error_handlers(api, lambda _: 'chrome-fixture')
     api.include_router(routes.router)
+
+    business_calls = []
+
+    @api.middleware("http")
+    async def track(req, call_next):
+        if not req.url.path.startswith(AUTH):
+            business_calls.append(req.url.path)
+        return await call_next(req)
 
     @api.get('/api/v1/ui/context')
     async def context(req: Request):
@@ -114,12 +124,27 @@ def run():
                 page.clock.install()
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                assert page.goto(origin+'/ui/groupware').status == 200
-                expect(page.get_by_role('link', name='임직원 로그인')).to_be_visible()
-                assert page.request.get(origin+AUTH+'me').status == 401
-                assert page.request.post(origin+'/ui/guest/search',
-                    form={'query': '공개 규정'}, headers={'Origin': origin, 'HX-Request': 'true'}).status == 200
-                page.get_by_role('link', name='임직원 로그인').click()
+                business_calls.clear()
+                if required:
+                    assert page.goto(origin+'/').status == 200
+                    assert page.url == origin+'/'
+                    expect(page.locator('#credentials')).to_be_visible()
+                    assert not page.locator('.gw-shell, #ui-logout, #signup-form').count()
+                    assert not business_calls
+                    assert page.request.get(origin+'/ui/groupware', max_redirects=0).status == 303
+                    assert page.request.post(origin+'/ui/guest/search',
+                        form={'query': '공개 규정'}, headers={'Origin': origin, 'HX-Request': 'true'}).status == 401
+                    page.goto(origin+'/login?tab=signup')
+                    expect(page.locator('#credentials')).to_be_visible()
+                    page.goto(origin+'/login')
+                    assert page.request.get(origin+'/ui/static/login/entry.css').status == 200
+                else:
+                    assert page.goto(origin+'/ui/groupware').status == 200
+                    expect(page.get_by_role('link', name='임직원 로그인')).to_be_visible()
+                    assert page.request.get(origin+AUTH+'me').status == 401
+                    assert page.request.post(origin+'/ui/guest/search',
+                        form={'query': '공개 규정'}, headers={'Origin': origin, 'HX-Request': 'true'}).status == 200
+                    page.get_by_role('link', name='임직원 로그인').click()
                 expect(page.get_by_role('heading', name='사내 계정 로그인')).to_be_visible()
                 assert page.request.get(origin+'/ui/static/login/ui.css').status == 200
                 assert page.request.get(origin+'/ui/static/login/login.js').status == 200
@@ -169,18 +194,29 @@ def run():
                 expect(page.locator('#notice')).to_contain_text('세션')
                 assert page.url == origin+'/login'
                 page.unroute(endpoint)
-                web.state.application_status_enabled = True
-                page.reload()
-                page.locator('#application-status-mode').click()
-                submit('pending', PASSWORD)
-                expect(page.locator('#notice')).to_have_text('승인 대기')
-                assert page.request.get(origin+AUTH+'me').status == 401
-                web.state.application_status_enabled = False
-                page.reload()
+                if not required:
+                    web.state.application_status_enabled = True
+                    page.reload()
+                    page.locator('#application-status-mode').click()
+                    submit('pending', PASSWORD)
+                    expect(page.locator('#notice')).to_have_text('승인 대기')
+                    assert page.request.get(origin+AUTH+'me').status == 401
+                    web.state.application_status_enabled = False
+                    page.reload()
                 submit('limited', PASSWORD)
                 expect(page.locator('#notice')).to_contain_text('19초')
                 assert page.request.post(origin+AUTH+'login', data={'identifier': 'employee', 'password': PASSWORD},
                                          headers={'Origin': 'https://different.invalid'}).status == 403
+
+                assert not business_calls
+
+                def signed_out(tab):
+                    if required:
+                        expect(tab.locator('#credentials')).to_be_visible()
+                        assert tab.url == origin+'/login'
+                        assert not tab.locator('.gw-shell, #ui-logout').count()
+                    else:
+                        expect(tab.get_by_role('link', name='임직원 로그인')).to_be_visible()
 
                 # A second tab must never retain the previous user's privileged view.
                 second = browser.new_page()
@@ -198,6 +234,11 @@ def run():
                 expect(second.get_by_text(ROLES['admin'],exact=False).first).to_be_visible()
                 second.evaluate("sessionStorage.setItem('upmutok.gw.handoff.old','fixture')")
                 page.goto(origin+'/login')
+                if required:
+                    assert page.url == origin+'/ui/groupware'
+                    page.get_by_role('button',name='로그아웃').click()
+                    signed_out(page)
+                    signed_out(second)
                 submit('employee', PASSWORD)
                 page.wait_for_url(origin+'/ui/groupware')
                 expect(second.get_by_text(ROLES['employee'],exact=False).first).to_be_visible()
@@ -207,8 +248,8 @@ def run():
                 assert page.request.get(origin+'/ui/manager',max_redirects=0).status == 403
                 assert page.request.get(origin+'/ui/admin/documents',max_redirects=0).status == 403
                 page.get_by_role('button',name='로그아웃').click()
-                expect(second.get_by_role('link',name='임직원 로그인')).to_be_visible()
-                expect(page.get_by_role('link',name='임직원 로그인')).to_be_visible()
+                signed_out(second)
+                signed_out(page)
                 assert second.request.get(origin+'/ui/manager',max_redirects=0).status == 303
                 second.close()
                 for role, name in ROLES.items():
@@ -248,7 +289,7 @@ def run():
                             expect(page.get_by_text(name, exact=False).first).not_to_be_visible()
                             assert not checks
                             resume.click()
-                        expect(stale.get_by_role('link', name='임직원 로그인')).to_be_visible()
+                        signed_out(stale)
                         expect(stale.get_by_text(name, exact=False)).to_have_count(0)
                         stale.close()
                     else:
@@ -260,11 +301,17 @@ def run():
                             assert page.request.get(origin+AUTH+'me').status == 200
                             page.unroute(endpoint)
                         page.get_by_role('button', name='로그아웃').click()
-                        page.wait_for_url('**/ui/groupware')
-                        expect(page.get_by_role('link', name='임직원 로그인')).to_be_visible()
+                        page.wait_for_url('**/login' if required else '**/ui/groupware')
+                        signed_out(page)
                         assert page.request.get(origin+AUTH+'me').status == 401
                         assert not any(x['name'] == '__Host-upmutok_session' for x in browser.cookies())
-                    expect(page.get_by_role('link', name='임직원 로그인')).to_be_visible()
+                    signed_out(page)
+                    if required:
+                        page.go_back()
+                        expect(page.locator('#credentials')).to_be_visible()
+                        assert not page.locator('.gw-shell, #ui-logout').count()
+                        assert page.reload().status == 200
+                        expect(page.locator('#credentials')).to_be_visible()
                     results['roles'].append({'width': width, 'role': role, 'passed': True})
                 assert page.request.get(origin+AUTH+'me').status == 401
                 assert not errors, errors
@@ -281,4 +328,4 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    run(required='--portal' not in sys.argv)

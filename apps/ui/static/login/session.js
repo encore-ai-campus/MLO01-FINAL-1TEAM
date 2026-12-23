@@ -1,4 +1,4 @@
-import {AuthError, currentAccount, logout} from "./local-auth.js?v=20261221a";
+import {AuthError, currentAccount, logout} from "./local-auth.js?v=20261223b";
 
 const home = "/ui/groupware";
 const changeKey = "upmutok.session-change";
@@ -6,15 +6,21 @@ const channel = "BroadcastChannel" in window ? new BroadcastChannel(changeKey) :
 const account = document.body.dataset.sessionAccountId;
 const loginForm = document.querySelector("#credentials");
 
-function notifyTabs() {
-  if (channel) channel.postMessage("changed");
+const required = document.body.hasAttribute("data-login-required");
+const signedOut = required ? "/login" : home;
+let leaving = false;
+
+function notifyTabs(kind = "expired") {
+  if (channel) channel.postMessage(kind);
   else {
     // Storage fallback carries no account or session information.
-    try { localStorage.setItem(changeKey, String(Date.now())); } catch {}
+    try { localStorage.setItem(changeKey, kind + ":" + Date.now()); } catch {}
   }
 }
 
 function leave(destination) {
+  if (leaving) return;
+  leaving = true;
   document.dispatchEvent(new Event("upmutok:session-change"));
   document.body.hidden = true;
   location.replace(destination);
@@ -28,16 +34,27 @@ export function signedIn(destination) {
     sessionStorage.removeItem("upmutok.login_id");
     sessionStorage.removeItem("upmutok.settings.reauth");
   } catch {}
-  notifyTabs();
+  notifyTabs("signed-in");
   leave(destination === home ? destination : home);
 }
 
-if (channel) channel.addEventListener("message", () => leave(home));
+function changed(kind) {
+  // Do not broadcast again or poll /me from a background tab.
+  if (kind === "signed-in") leave(home);
+  else if (!loginForm) leave(signedOut);
+}
+if (channel) channel.addEventListener("message", event => changed(event.data));
 else window.addEventListener("storage", event => {
-  if (event.key === changeKey) leave(home);
+  if (event.key === changeKey) changed(event.newValue?.split(":")[0]);
+});
+window.addEventListener("pagehide", () => {
+  if (required && account) document.body.hidden = true;
 });
 window.addEventListener("pageshow", event => {
-  if (event.persisted) leave(loginForm ? "/login" : home);
+  if (event.persisted) {
+    leaving = false;
+    leave(required ? "/" : loginForm ? "/login" : home);
+  }
 });
 
 const logoutForm = document.querySelector("#ui-logout");
@@ -49,7 +66,7 @@ logoutForm?.addEventListener("submit", async event => {
   try {
     await logout();
     notifyTabs();
-    leave(logoutForm.dataset.returnUrl === home ? home : "/login");
+    leave(logoutForm.dataset.returnUrl === home ? signedOut : "/login");
   } catch (error) {
     button.disabled = false;
     let notice = logoutForm.querySelector("[role=alert]");
@@ -95,7 +112,7 @@ if (account) {
       const active = await currentAccount();
       // Clear stale views in other tabs only when /me confirms the session is gone.
       if (active === null) notifyTabs();
-      if (active?.user_id !== account) return leave(home);
+      if (active?.user_id !== account) return leave(signedOut);
       clearTimeout(deadline);
       deadline = setTimeout(lockView, idleCheckMs);
       if (lock) {
@@ -108,7 +125,7 @@ if (account) {
         });
       }
     } catch {
-      leave(home);
+      leave(signedOut);
     } finally {
       checking = false;
     }
@@ -120,6 +137,7 @@ if (account) {
     const xhr = event.detail.xhr;
     if (xhr.status === 401 || xhr.getResponseHeader("HX-Redirect") === "/login") {
       event.preventDefault();
+      if (xhr.status === 401) notifyTabs();
       leave("/login");
     }
   });

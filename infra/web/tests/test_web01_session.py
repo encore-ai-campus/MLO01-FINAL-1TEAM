@@ -1,0 +1,132 @@
+"""WEB01's official HTTPS entry must never render a guest workspace."""
+import os
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import UUID
+
+import httpx
+from fastapi.testclient import TestClient
+
+from ui.api_client import SESSION_COOKIE
+from ui.main import create_app
+
+
+ORIGIN = "https://officemanlab.com"
+ME = "/api/v1/auth/me"
+CONTEXT = "/api/v1/ui/context"
+HOME = "/ui/groupware"
+ACCOUNT = dict(user_id=str(UUID(int=1)), name="검증 사용자", role="employee")
+DENIED = {"error": {"code": "UNAUTHENTICATED", "message": "login", "trace_id": "test"}}
+SESSION = {"Cookie": SESSION_COOKIE + "=synthetic"}
+
+
+class Web01Session(TestCase):
+    def setUp(self):
+        self.calls = []
+        self.account = ACCOUNT
+        self.auth_failure = None
+        self.context_failure = None
+        self.client = self.site()
+
+    def site(self, enabled=True, origin="https://app.test"):
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": str(enabled).lower(),
+                                     "WEB_LOGIN_REQUIRED": "false", "APP_API_ORIGIN": "",
+                                     "WEB_EXTENDED_API_ENABLED": "true"}):
+            web = create_app(api_origin=origin, public_origin=ORIGIN, transport=httpx.MockTransport(self.api))
+        return self.enterContext(TestClient(web, base_url=ORIGIN, follow_redirects=False))
+
+    def api(self, req):
+        self.calls.append(req.url.path)
+        valid = req.headers.get("cookie") == SESSION["Cookie"]
+        if req.url.path == ME:
+            if isinstance(self.auth_failure, Exception):
+                raise self.auth_failure
+            if self.auth_failure is not None:
+                return self.auth_failure
+            return httpx.Response(200, json=self.account) if valid else httpx.Response(401, json=DENIED)
+        self.assertEqual(req.url.path, CONTEXT)
+        if self.context_failure is not None:
+            return self.context_failure
+        return httpx.Response(200, json={"departments": {}, "authenticated": valid})
+
+    def closed(self, response, status):
+        self.assertEqual(response.status_code, status)
+        self.assertIn("no-store", response.headers["cache-control"])
+        for marker in ("gw-shell", "gw-portal", "ui-logout", "전사 문서 검수", "embed-widget",
+                       "session-account-id", "js/ui.js", "검증 사용자"):
+            self.assertNotIn(marker, response.text)
+
+    def test_first_visit_has_no_workspace_or_business_requests(self):
+        for token in (None, "expired", "fake"):
+            headers = {"Cookie": SESSION_COOKIE + "=" + token} if token else {}
+            root = self.client.get("/", headers=headers)
+            self.closed(root, 200)
+            self.assertEqual(root.content, self.client.get("/login", headers=headers).content)
+            self.assertIn('id="credentials"', root.text)
+            for selector in ("signup-form", "auth-signup-panel", "공개 문서 포털", "ui/groupware?"):
+                self.assertNotIn(selector, root.text)
+        self.assertEqual(self.calls, [ME] * 6)
+        self.assertEqual(self.client.get("/ui/static/login/login.js").status_code, 200)
+        self.assertEqual(self.client.get("/healthz").status_code, 200)
+        self.assertEqual(self.calls, [ME] * 6)
+
+    def test_protected_aliases_and_requests(self):
+        for path in (HOME, "/ui", "/ui/", "/ui/guest", "/ui/portal", "/erp", "/ui/admin/settings",
+                     "/ui/manager", "/ui/guest/documents/test", "/account-registration/team"):
+            result = self.client.get(path)
+            self.closed(result, 303)
+            self.assertEqual(result.headers["location"], "/login")
+        for path in ("/ui/qa", "/ui/search", "/ui/guest/search", "/ui/admin/settings/pack"):
+            self.closed(self.client.post(path, headers={"Origin": ORIGIN}), 401)
+        for headers in ({"HX-Request": "true"}, {"Accept": "application/json"}):
+            self.closed(self.client.get(HOME, headers=headers), 401)
+        self.assertEqual(set(self.calls), {ME})
+        self.assertEqual(len(self.client.get(HOME, follow_redirects=True).history), 1)
+
+    def test_authenticated_entry_rechecks_session_and_permissions(self):
+        for path in ("/", "/login?next=https://other.invalid"):
+            result = self.client.get(path, headers=SESSION)
+            self.assertEqual((result.status_code, result.headers["location"]), (303, HOME))
+        self.assertEqual(self.calls, [ME, ME])
+        self.client.cookies.set(SESSION_COOKIE, "synthetic")
+        result = self.client.get("/", follow_redirects=True)
+        self.assertEqual(len(result.history), 1)
+        self.assertIn("검증 사용자", result.text)
+        self.assertIn("no-store", result.headers["cache-control"])
+        self.assertEqual(self.calls[-3:], [ME, ME, CONTEXT])
+        for path in ("/ui/admin/settings", "/ui/manager"):
+            self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.post("/ui/qa", headers={"Origin": "https://wrong.invalid"}).status_code, 403)
+        self.auth_failure = httpx.Response(401, json=DENIED)
+        self.closed(self.client.get(HOME), 303)
+        self.closed(self.client.get("/"), 200)
+
+    def test_me_and_context_fail_closed(self):
+        for failure in (httpx.ReadTimeout("fixture"), httpx.ConnectError("fixture"),
+                        httpx.Response(404, json=DENIED), httpx.Response(503, json=DENIED),
+                        httpx.Response(200, text="invalid"), httpx.Response(200, json=ACCOUNT | {"user_id": "bad"}),
+                        httpx.Response(200, json=ACCOUNT | {"role": None}), httpx.Response(200, json=[]),
+                        httpx.Response(401, json={})):
+            self.auth_failure = failure
+            for path in ("/", "/login", HOME):
+                result = self.client.get(path, headers=SESSION)
+                self.closed(result, 503)
+                self.assertIn("다시 시도", result.text)
+            self.assertGreaterEqual(self.client.get("/readyz").status_code, 400)
+        self.assertEqual(set(self.calls), {ME})
+        self.auth_failure = httpx.Response(200, json=ACCOUNT)
+        self.closed(self.client.get("/"), 503)  # 200 without a cookie is inconsistent
+        self.auth_failure = None
+        for bad in (httpx.Response(200, json={"departments": {}, "authenticated": False}),
+                    httpx.Response(401, json=DENIED), httpx.Response(404, json=DENIED),
+                    httpx.Response(200, json={}), httpx.Response(503, json=DENIED)):
+            self.context_failure = bad
+            self.closed(self.client.get(HOME, headers=SESSION), 503)
+            self.assertGreaterEqual(self.client.get("/readyz", headers=SESSION).status_code, 400)
+
+    def test_disabled_or_unconfigured_is_unavailable(self):
+        for client in (self.site(False), self.site(origin=None)):
+            for path in ("/", "/login", HOME, "/ui/portal", "/readyz"):
+                self.closed(client.get(path), 503)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.client.get("/readyz").status_code, 200)

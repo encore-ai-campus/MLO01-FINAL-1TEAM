@@ -1,5 +1,5 @@
-import {authenticate, AuthError} from "./local-auth.js?v=20261221a";
-import {signedIn} from "./session.js?v=20261221a";
+import {authenticate, AuthError} from "./local-auth.js?v=20261223b";
+import {signedIn} from "./session.js?v=20261223b";
 
 const form = document.querySelector("#credentials");
 const password = document.querySelector("#password");
@@ -23,7 +23,7 @@ const signupPanel = document.getElementById("auth-signup-panel");
 const resetModal = document.getElementById("pw-reset-modal");
 
 function setAuthTab(tab) {
-  if (form.getAttribute("aria-busy") === "true") return;
+  if (!signupPanel || !loginPanel || form.getAttribute("aria-busy") === "true") return;
   password.value = "";
   const isSignup = tab === "signup";
   if (loginPanel) loginPanel.hidden = isSignup;
