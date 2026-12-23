@@ -65,8 +65,20 @@ WEB01에서 확인한 로그인과 QA 전달 결과를 WEB02의 검증 근거로
 승인한 APP 리스너를 각각 사용한다. WEB02 전용 리스너에 WEB01을 임의로 추가하지 않는다.
 브라우저에 DB 연결이나 인증 모드 선택을 제공하지 않는다.
 
-- APP의 UI context와 공개 검색이 통과해야 경로를 전환한다. 그룹웨어 단독 200은
-  APP 장애 시에도 가능하다. 준비 상태와 `/ui`가 실패하면 기존 데모 경로를 유지한다.
+- 공식 `WEB_PUBLIC_ORIGIN=https://officemanlab.com`은 항상 로그인을 요구한다.
+  격리 사본에서 다른 주소로 시험할 때만 `WEB_LOGIN_REQUIRED=true`로 같은 정책을 선택할 수 있다.
+  사용자가 보낸 Host나 임의 쿠키로 정책을 선택하지 않는다. 비활성 또는 장애 시 503을 유지한다.
+- 공식 HTTPS 서버에서 기존 루트 rewrite 또는 후보의 `302 /ui`를 제거한 후
+  `web01-local-auth.conf.example`의 원본 URI 전달을 사용한다. 기존 인증서·망 제한·
+  MON01 접근 정책은 유지한다. 구 주소용 후보 파일을 운영 서버에 통째로 적용하지 않는다.
+  로그인과 로그아웃은 POST, 세션 확인은 GET만 APP에서 처리한다. Origin과 Cookie를 보존한다.
+- `/`와 `/login`은 APP 세션이 없으면 동일한 로그인 HTML을 반환한다. 세션이 유효하면
+  `/ui/groupware`로 이동해 세션과 UI context를 재확인한다. 세션이 없는 보호 화면은
+  로그인으로 이동하며 보호 요청은 401이다. 장애 시 데모나 그룹웨어로 우회하지 않는다.
+  `/readyz`는 APP 세션 조회 계약과 UI context를 함께 검사한다. 성공 여부를 리디렉션으로 판단하지 않는다.
+- 별도 공개 검색 계약인 `POST /api/v1/search/documents`와 비공식 공개 포털 설정은 유지한다.
+  로그인 화면은 업무 API를 호출하지 않는다. 공식 호스트의 `/ui/guest/search`도 세션을 요구한다.
+  승인 후 전환 시 모니터링은 비로그인 로그인 폼과 보호 경로의 응답을 구분한다.
 - LOCAL DB 권한과 APP 세션 발급을 승인받고 해당 호스트의 TLS 프록시에서 login·logout
   POST와 me GET을 검증한 뒤 `WEB_LOCAL_LOGIN_ENABLED=true`로 설정한다.
 - `WEB_APPLICATION_STATUS_ENABLED`는 기본 false다. APP과 두 프록시가
@@ -78,4 +90,4 @@ WEB01에서 확인한 로그인과 QA 전달 결과를 WEB02의 검증 근거로
 - 격리 회귀 검증은 WEB·APP 의존성, Playwright, Chrome, OpenSSL이 있는 관리 PC에서
   `PYTHONPATH=apps python infra/web/verify_local_login.py`로 실행한다. 임시 TLS와
   합성 세션을 사용하며 외부 브라우저 요청은 차단한다. 화면은 임시 폴더 또는
-  `WEB_SCREEN_DIR`에 저장한다. 운영 DB, 잠금 횟수, 감사 이력 검증은 별도로 수행한다.
+  `WEB_SCREEN_DIR`에 저장한다. 별도 포털 회귀 시험에는 `--portal`을 붙인다. 운영 DB, 잠금 횟수, 감사 이력 검증은 별도로 수행한다.

@@ -208,7 +208,8 @@ def run(*, required=True):
                 assert page.request.post(origin+AUTH+'login', data={'identifier': 'employee', 'password': PASSWORD},
                                          headers={'Origin': 'https://different.invalid'}).status == 403
 
-                assert not business_calls
+                if required:
+                    assert not business_calls
 
                 def signed_out(tab):
                     if required:

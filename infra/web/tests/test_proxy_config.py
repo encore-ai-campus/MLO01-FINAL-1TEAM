@@ -25,6 +25,18 @@ class SearchProxyConfigTest(TestCase):
             with self.subTest(directive=expected):
                 self.assertIn(expected, directives)
 
+    def test_web01_preserves_entry_uri_and_fails_closed(self):
+        edge = (PROXY / "web01-local-auth.conf.example").read_text()
+        for path in ("/", "/login"):
+            location = edge.split("location = " + path + " {", 1)[1].split("}", 1)[0]
+            self.assertIn("include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;", location)
+            self.assertIn("error_page 500 502 503 504 =503 @entry_unavailable;", location)
+            self.assertIn("deny all;", location)
+            self.assertNotIn("rewrite", location)
+        self.assertIn('add_header Cache-Control "private, no-store" always;', edge)
+        self.assertNotIn("$http_cookie", edge)
+        self.assertNotIn("return 302", edge)
+
     def test_auth_chain_replaces_external_forwarding_headers(self):
         edge = (PROXY / "web01-local-auth.conf.example").read_text()
         app = (PROXY / "app01-internal-tls.conf.example").read_text()

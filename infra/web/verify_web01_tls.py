@@ -52,8 +52,12 @@ def run():
         public = (PROXY/"web01-ui-candidate.conf").read_text()
         public = public.replace("192.168.0.151:443", f"127.0.0.1:{web}").replace("/etc/nginx/ssl/upmutok", str(d/"app"))
         public = public.replace("upmutok.officemanlab.com", "officemanlab.com")
+        old_root = "location = / { return 302 /ui; }"
+        assert public.count(old_root) == 1
+        public = public.replace(old_root, "")
         public = public.replace("include /etc/nginx/snippets/upmutok-pipe/*.conf;",
                                 (PROXY/"web01-local-auth.conf.example").read_text())
+        public = public.replace("allow 192.168.0.0/24;", f"allow {BROWSER};")
         public = public.replace("/etc/nginx/snippets/upmutok-web-ui-proxy.conf", str(d/"ui.inc"))
         public = public.replace("https://APP01_TLS_FQDN:APP01_TLS_PORT", f"https://127.0.0.1:{app}")
         public = public.replace("APP01_TLS_FQDN", fqdn).replace("proxy_ssl_name", f"proxy_bind {WEB}; proxy_ssl_name")
@@ -90,7 +94,14 @@ def run():
                     time.sleep(.04)
             for method, path in (("POST", "login"), ("POST", "logout"), ("GET", "me")):
                 check(web, method, "/api/v1/auth/"+path, BROWSER, 200, BROWSER)
+            check(web, "GET", "/", BROWSER, 200, BROWSER)
+            check(web, "GET", "/", "127.0.0.73", 403)
+            check(web, "POST", "/api/v1/auth/me", BROWSER, 403)
+            check(web, "GET", "/api/v1/auth/login", BROWSER, 403)
+            check(web, "GET", "/api/v1/auth/logout", BROWSER, 403)
             check(web, "GET", "/login", BROWSER, 200, BROWSER)
+            check(web, "GET", "/ui/demo", BROWSER, 404)
+            check(web, "GET", "/ui/demo/", BROWSER, 404)
             check(web, "GET", "/ui/groupware", BROWSER, 200, BROWSER)
             check(web, "POST", "/api/v1/search/documents", BROWSER, 200, BROWSER)
             check(web, "POST", "/api/v1/auth/applications", BROWSER, 404)
