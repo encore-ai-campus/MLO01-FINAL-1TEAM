@@ -233,7 +233,8 @@ class MentionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.q = relay.Queue(str(Path(tmp.name) / "queue"))
         self.owners = [USER]
-        self.members = [{"id": USER}, {"id": OTHER}]
+        self.members = [{"id": USER, "last_name": "하", "first_name": "나"},
+                        {"id": OTHER, "last_name": "둘", "display_name": "tester42"}]
         self.detail = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE}
         self.outputs = {}
         self.cfg = CFG
@@ -295,8 +296,8 @@ class MentionTests(unittest.TestCase):
         self.queue(USER, "내가 남긴 댓글")
         self.send([])
 
-    def test_ignore_text_project_and_unmapped_mentions(self):
-        self.queue(WS, "@둘 <@123456789012345679> " + mention(OTHER, "issue_mention")
+    def test_ignore_partial_project_and_unmapped_mentions(self):
+        self.queue(WS, "@둘extra <@123456789012345679> " + mention(OTHER, "issue_mention")
                    + mention("invalid") + mention(PROJECT) + "<script>" + mention(OTHER) + "</script>")
         self.send([PERSONAL])
 
@@ -339,9 +340,87 @@ class MentionTests(unittest.TestCase):
         self.queue(WS, mention(OTHER), webhook_html="")
         self.send([PERSONAL, SECOND])
 
-    def test_plain_at_name_alone_is_not_a_mention(self):
+    def test_pasted_name(self):
         self.queue(USER, "<p>@둘 SECRET</p>")
+        self.send([SECOND])
+
+    def test_pasted_handle_in_first_paragraph(self):
+        self.queue(USER, "<p>@tester42</p><p>SECRET</p>")
+        with self.q.db() as db:
+            self.assertNotIn("tester42", db.execute("SELECT payload FROM events").fetchone()[0])
+        self.send([SECOND])
+
+    def test_mixed_mentions_with_owner_and_self(self):
+        self.owners = []
+        self.queue(WS, mention(USER) + "@하나, @tester42 @둘.")
+        self.send([PERSONAL, SECOND])
+
+    def test_same_person_formal_and_pasted_once(self):
+        self.queue(USER, mention(OTHER) + "<p>@둘 @tester42 @하나</p>")
+        self.send([SECOND])
+
+    def test_explicit_alias_and_split_text(self):
+        self.cfg = replace(CFG, aliases={"테스터": OTHER})
+        self.queue(USER, "<p>@테<strong>스터</strong> 확인</p>", webhook=False)
+        self.send([SECOND])
+
+    def test_ambiguous_name_even_with_unregistered_member(self):
+        self.members.append({"member": {"id": WS, "display_name": "둘"}})
+        self.queue(USER, "@둘")
         self.send([])
+
+    def test_renamed_handle_before_send(self):
+        self.queue(USER, "@tester42")
+        self.members[1]["display_name"] = "different"
+        self.send([])
+
+    def test_ignored_addresses_links_code_quotes_and_substrings(self):
+        fragment = """a@tester42.org xyz@둘 @둘님 @tester42.dev @tester42-suffix
+            <a href="@둘">@둘</a> <code>@둘</code> <pre>@둘</pre> <blockquote>@둘</blockquote>
+            <strong title="@둘">hello</strong> https://example.invalid/@둘 `@둘` @everyone @here"""
+        self.assertEqual(relay.parse_comment(fragment).tokens, {"둘님", "tester42.dev", "tester42-suffix"})
+        self.queue(USER, fragment)
+        self.send([])
+
+    def test_mention_label_cannot_override_official_id(self):
+        self.queue(USER, mention(USER).replace("</mention-component>", "@둘</mention-component>"))
+        self.send([])
+
+    def test_partial_directory_suppresses_text_only(self):
+        self.members = {"results": self.members, "next_page_results": True}
+        self.queue(WS, "@둘")
+        self.send([PERSONAL])
+
+    def test_alias_upgrade_preserves_routes_and_rejects_conflicts(self):
+        base = Path(self.q.path).parent
+        path = base / "recipients.env"
+        path.write_text(configure.env_text({"PLANE_IDENTIFIER": "TEST", "PLANE_MEMBER_ROUTES": "{}"}))
+        with patch.object(configure, "SETTINGS", base), patch.object(relay.Config, "from_env", return_value=CFG):
+            text = configure.upgrade_aliases(["테스터=둘"])
+            with self.assertRaises(SystemExit):
+                configure.upgrade_aliases(["하나=둘"])
+            with self.assertRaises(SystemExit):
+                configure.upgrade_aliases(["테스터=셋"])
+            self.assertNotIn("PLANE_TEXT_ALIASES", path.read_text())
+            path.write_text(text)
+            updated = configure.saved_values(path)
+            self.assertEqual(json.loads(updated["PLANE_TEXT_ALIASES"]), {"테스터": OTHER})
+            self.assertEqual(updated["PLANE_MEMBER_ROUTES"], "{}")
+
+    def test_read_only_preview_before_and_after(self):
+        self.queue(USER, "<p>@tester42</p><p>SECRET</p>")
+        cfg = replace(CFG, expected_channels=DESTS)
+        with self.q.db() as db:
+            db.execute("UPDATE deliveries SET state='SENDING'")
+        before = Path(self.q.path).read_bytes()
+        with patch.dict(os.environ, PLANE_STATE_DB=self.q.path), patch.object(
+                relay.Config, "from_env", return_value=cfg), patch("builtins.print") as out, patch.object(
+                relay, "exchange", side_effect=AssertionError("unexpected Discord connection")):
+            relay.preview_comment(42, "2026-01-02 01:00:00")
+            out.assert_any_call("개인 수신 예정", "둘")
+            with self.assertRaises(SystemExit):
+                relay.preview_comment(42, "2026-01-02 01:00:01")
+        self.assertEqual(before, Path(self.q.path).read_bytes())
 
     def test_do_not_recover_from_edited_comment(self):
         self.detail["edited_at"] = "2026-01-01T16:00:05Z"

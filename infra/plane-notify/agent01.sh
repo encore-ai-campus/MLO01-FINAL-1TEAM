@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
-if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|upgrade|url]"; exit 1; fi
+if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|upgrade|preview|url]"; exit 1; fi
 etc=/etc/plane-notify
 unit=/etc/systemd/system
 drop=$unit/plane-notify.service.d
@@ -59,6 +59,14 @@ configure_routes() {
         systemd-run --quiet --wait --pipe --collect -p "EnvironmentFile=$etc/relay.env" \
             -p "EnvironmentFile=$etc/recipients.env" -p "WorkingDirectory=$stage" \
             /usr/bin/python3 -ESB -c 'import relay; c = relay.Config.from_env(); print("등록 인원", len(c.routes))'
+        if (( $# > 1 )); then
+            install -m 0600 configure.py "$stage/"
+            rm -f "$etc/recipients.env.next"
+            systemd-run --quiet --wait --pipe --collect -p "EnvironmentFile=$etc/relay.env" \
+                -p "EnvironmentFile=$etc/recipients.env" -p "WorkingDirectory=$stage" \
+                /usr/bin/python3 -ESB "$stage/configure.py" aliases "${@:2}"
+            test -s "$etc/recipients.env.next"
+        fi
     else
         install -m 0600 configure.py "$stage/"
         rm -f "$etc/recipients.env.next"
@@ -87,8 +95,10 @@ configure_routes() {
     trap rollback ERR
     install -m 0644 "$stage/relay.py" "$app.next"
     mv "$app.next" "$app"
-    if [[ "$mode" != upgrade ]]; then
+    if [[ "$mode" != upgrade ]] || (( $# > 1 )); then
         mv "$etc/recipients.env.next" "$etc/recipients.env"
+    fi
+    if [[ "$mode" != upgrade ]]; then
         printf '[Service]\nEnvironmentFile=%s/recipients.env\n' "$etc" > "$drop/60-recipients.conf"
         systemctl daemon-reload
         systemctl enable plane-notify
@@ -107,8 +117,13 @@ configure_routes() {
 case "${1:-all}" in
     all) start_tunnel; configure_routes ;;
     routes) configure_routes ;;
-    upgrade) configure_routes upgrade ;;
+    upgrade) configure_routes "$@" ;;
+    preview)
+        [[ $# == 3 && "$2" =~ ^[0-9]+$ ]] || { echo "preview 번호 'YYYY-MM-DD HH:MM:SS' (KST)"; exit 2; }
+        systemd-run --quiet --wait --pipe --collect -p "EnvironmentFile=$etc/relay.env" \
+            -p "EnvironmentFile=$etc/recipients.env" -p "WorkingDirectory=/opt/plane-notify" \
+            /usr/bin/python3 -ESB -c 'import relay, sys; relay.preview_comment(int(sys.argv[1]), sys.argv[2])' "$2" "$3" ;;
     tunnel) start_tunnel ;;
     url) show_url ;;
-    *) echo "all | routes | upgrade | tunnel | url"; exit 2 ;;
+    *) echo "all | routes | upgrade | preview | tunnel | url"; exit 2 ;;
 esac

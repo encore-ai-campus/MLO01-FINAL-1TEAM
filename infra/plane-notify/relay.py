@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
@@ -87,6 +88,7 @@ class Config:
     names: dict | None = None
     states: dict | None = None
     expected_channels: dict | None = None
+    aliases: dict | None = None
 
     @classmethod
     def from_env(cls):
@@ -129,6 +131,11 @@ class Config:
         if details and (not get("PLANE_API_KEY") or len(expected) != len(routes)
                         or len(set(x[1] for x in routes.values())) != len(routes)):
             raise ValueError("Detailed delivery requires API access and one channel per user")
+        aliases = json.loads(get("PLANE_TEXT_ALIASES", "{}"))
+        if not isinstance(aliases, dict) or any(not valid_label(k)
+                                                or not isinstance(v, str) or not uuid(v)
+                                                for k, v in aliases.items()):
+            raise ValueError("Invalid mention aliases")
         resource = get("PLANE_ITEM_RESOURCE", "work-items")
         if resource not in ("work-items", "issues"):
             raise ValueError("Invalid item resource")
@@ -142,7 +149,7 @@ class Config:
         return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource,
                    page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1",
                    ticket_mode=ticket_mode, personal_details=details, identifier=identifier,
-                   names=names, states=states, expected_channels=expected,
+                   names=names, states=states, expected_channels=expected, aliases=aliases,
                    include_self=get("PLANE_INCLUDE_SELF") == "1")
 
 
@@ -191,7 +198,9 @@ def normalize(payload, config, *, source="webhook"):
         actor = actor or (uuid(activity.get("actor")) if isinstance(activity, dict) else "")
         # Store only IDs, never comment text, even when the webhook contains HTML.
         if isinstance(data.get("comment_html"), str):
-            comment["mentions"] = sorted(parse_comment(data["comment_html"]).mentions)
+            parser = parse_comment(data["comment_html"])
+            comment["mentions"] = sorted(parser.mentions)
+            comment["has_text_mentions"] = bool(parser.tokens)
     seq = data.get("sequence_id")
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
             "actor": actor, "assignees": [] if kind == "page" else assignees(data),
@@ -248,34 +257,76 @@ def verified_destinations(config):
     return {url: cid for cid, url in channels.items()}
 
 
+# Restrict boundaries so email addresses, links, partial names and dotted handles
+# never match an unrelated shorter name. Match Unicode in NFC, without fuzzy matching.
+TOKEN_NAME = r"[\w-]+(?:\.[\w-]+)*"
+TEXT_TOKEN = re.compile(r"(?:^|[\s(\[{,;:!?，、（])@(" + TOKEN_NAME +
+                        r")(?=$|[\s)\]},;:!?，、）。…]|\.(?![\w.-]))")
+
+
+def valid_label(label):
+    return (len(label) <= 80 and label.casefold() not in {"everyone", "here"}
+            and unicodedata.normalize("NFC", label) == label and bool(re.fullmatch(TOKEN_NAME, label)))
+
+
+def text_tokens(text):
+    # Pasted Markdown can contain code delimiters even in ordinary HTML text.
+    text = re.sub(r"(?:https?://|www\.)\S+", " ", text, flags=re.I)
+    chunks = re.split(r"`+|~~~+", unicodedata.normalize("NFC", text))
+    return {s for chunk in chunks[::2] for s in TEXT_TOKEN.findall(chunk) if valid_label(s)}
+
+
 class CommentText(HTMLParser):
-    """Extract Plane user nodes, never infer recipients from display text."""
+    """Separate real mention nodes from visible plain text and preview formatting."""
+    excluded = {"script", "style", "pre", "code", "blockquote", "a", "template"}
+    breaks = {"br", "p", "li", "div", "td", "tr", "hr"}
+
     def __init__(self, names=None):
         super().__init__()
         self.hidden = 0
-        self.parts = []
+        self.excluded_depth = 0
         self.names = names or {}
+        self.parts = []
+        self.visible = []
         self.mentions = set()
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
+        if tag in self.excluded:
+            self.excluded_depth += 1
+            self.visible.append(" ")
+        if tag in ("script", "style", "template"):
             self.hidden += 1
-        if tag == "mention-component" and not self.hidden:
+        if tag == "mention-component" and not self.excluded_depth:
             attrs = dict(attrs)
             member = uuid(attrs.get("entity_identifier"))
             if attrs.get("entity_name") == "user_mention" and member:
                 self.mentions.add(member)
                 self.parts.append(" @" + self.names.get(member, "사용자") + " ")
-        if tag in ("br", "p", "li", "div"):
+            self.visible.append(" ")
+        if tag == "mention-component":
+            self.excluded_depth += 1
+        if tag in self.breaks:
             self.parts.append(" ")
+            self.visible.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style"):
+        if tag in ("script", "style", "template"):
             self.hidden = max(0, self.hidden - 1)
+        if tag in self.excluded or tag == "mention-component":
+            self.excluded_depth = max(0, self.excluded_depth - 1)
+            self.visible.append(" ")
+        if tag in self.breaks:
+            self.visible.append(" ")
 
     def handle_data(self, data):
         if not self.hidden:
             self.parts.append(data)
+        if not self.excluded_depth:
+            self.visible.append(data)
+
+    @property
+    def tokens(self):
+        return text_tokens("".join(self.visible))
 
 
 def parse_comment(html, names=None):
@@ -320,6 +371,7 @@ def private_details(config, event):
             return {}
         parser = parse_comment(data.get("comment_html") or "", config.names)
         return {"comment": safe_text("".join(parser.parts).strip() or data.get("comment_stripped"), 400),
+                "tokens": parser.tokens,
                 "mentions": sorted(parser.mentions), "actor": event_author(data),
                 "edited": bool(data.get("edited_at"))}
     except Exception:
@@ -380,17 +432,51 @@ def lookup_item(config, event, *, required=False, display=None):
         return None if required else event
 
 
-def current_members(config):
-    """Fail closed for mention-only recipients who may have left the project."""
+def mention_directory(config):
+    """Index the current project, including name conflicts with unmapped users."""
+    data = project_read(config, "members/")
+    if isinstance(data, dict):
+        if data.get("next_page_results") or data.get("next"):
+            raise ValueError("Incomplete member directory")
+        data = data.get("results", data.get("data"))
+    if not isinstance(data, list):
+        raise ValueError("Invalid member response")
+    active, owners = set(), {}
+
+    def index(value, uid):
+        label = unicodedata.normalize("NFC", value.strip())
+        if label:
+            owners.setdefault(label, set()).add(uid)
+
+    for row in data:
+        if not isinstance(row, dict) or row.get("is_active") is False:
+            continue
+        user = row["member"] if isinstance(row.get("member"), dict) else row
+        uid = uuid(row.get("member") or row.get("id"))
+        if not uid or user.get("is_active") is False:
+            continue
+        if not user.get("is_bot") and not row.get("is_bot"):
+            active.add(uid)
+        index((user.get("last_name") or "").strip() + (user.get("first_name") or "").strip(), uid)
+        index(user.get("display_name") or "", uid)
+    for name, uid in (config.aliases or {}).items():
+        index(name, uid)
+    unique = {name: next(iter(ids)) for name, ids in owners.items() if len(ids) == 1}
+    return active, {name: uid for name, uid in unique.items() if uid in active and uid in config.routes}
+
+
+def validated_mentions(config, details, *, strict=False):
+    """A text match is always checked against current membership, including on retry."""
     try:
-        data = project_read(config, "members/")
-        if isinstance(data, dict):
-            data = data.get("results", data.get("data"))
-        return {uuid(row.get("member") or row.get("id")) for row in data
-                if isinstance(row, dict) and row.get("is_active") is not False and not row.get("is_bot")}
+        active, directory = mention_directory(config)
     except Exception:
+        if strict:
+            raise SystemExit("프로젝트 멤버를 확인할 수 없습니다.") from None
         LOG.warning("Project membership unavailable")
         return set()
+    official = active.intersection(details.get("mentions", []))
+    typed = {directory[label] for label in details.get("tokens", ()) if label in directory}
+    return official | typed
 
 
 def personal_routes(config, event, destinations):
@@ -413,6 +499,39 @@ def personal_routes(config, event, destinations):
             if channel and channel != destinations[config.archive]:
                 groups.setdefault(channel, {})[member] = uid
     return groups
+
+
+def preview_comment(sequence, when):
+    """Read one saved event and live Plane metadata. Never open a worker or send."""
+    config = Config.from_env()
+    path = Path(os.environ.get("PLANE_STATE_DB", "/var/lib/plane-notify/state.sqlite3"))
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        rows = db.execute(
+            """SELECT payload FROM events WHERE key LIKE 'comment:%'
+               AND CAST(json_extract(payload,'$.sequence') AS INTEGER)=?
+               AND json_extract(payload,'$.time[0]')=? LIMIT 2""",
+            (sequence, when + " KST")).fetchall()
+    finally:
+        db.close()
+    if len(rows) != 1:
+        raise SystemExit("해당 시각에 일치하는 댓글이 하나인지 확인하세요. KST 기준입니다.")
+    event = json.loads(rows[0][0])
+    item = lookup_item(config, event, required=True)
+    details = private_details(config, event)
+    if (not item or not details.get("actor") or details["actor"] != event.get("actor")
+            or details["edited"]):
+        raise SystemExit("원본 댓글과 작성자를 확인할 수 없거나 댓글이 수정되었습니다.")
+    item["mentions"] = sorted(validated_mentions(config, details, strict=True))
+    destinations = {**(config.expected_channels or {}), config.archive: "archive"}
+    groups = personal_routes(config, item, destinations)
+
+    def names(ids):
+        return ", ".join(sorted((config.names or {}).get(uid, "이름 미확인") for uid in ids)) or "없음"
+
+    print("미리보기 · 발송 없음 · 현재 설정 기준")
+    print("멘션 인식", names(item["mentions"]))
+    print("개인 수신 예정", names(uid for group in groups.values() for uid in group))
 
 
 def personal_message(config, event, destinations, hook, channel, users):
@@ -438,9 +557,11 @@ def personal_message(config, event, destinations, hook, channel, users):
         return None
     if event["kind"] == "comment":
         # Only still-present mentions count. Never expand a delivery from an edited comment.
-        present = set(event.get("mentions", [])).intersection(details.get("mentions", []))
+        present = set(event.get("mentions", []))
         if present and set(original).difference(current["assignees"]):
-            present.intersection_update(current_members(config))
+            present.intersection_update(validated_mentions(config, details))
+        else:
+            present.clear()
         current["mentions"] = sorted(present)
     if personal_routes(config, current, destinations).get(channel) != original:
         return None
@@ -540,16 +661,18 @@ class Queue:
         groups = {}
         if event["kind"] != "ticket" or config.ticket_mode != "off":
             event = lookup_item(config, event)
-            if event["kind"] == "comment" and config.routes and (not event.get("mentions") or not event["actor"]):
+            if event["kind"] == "comment" and config.routes and (
+                    event.get("has_text_mentions") or not event.get("mentions") or not event["actor"]):
                 # An empty or stripped HTML string is not proof that no one was tagged.
                 # Do not add recipients from an edit, another author, or a failed lookup.
                 details = private_details(config, event)
                 actor = details.get("actor")
                 event["actor"] = event["actor"] or actor or ""
-                if not event.get("mentions") and actor and actor == event["actor"] and not details.get("edited"):
-                    event["mentions"] = details["mentions"]
-                    if event["mentions"]:
-                        LOG.info("Recovered comment mentions from Plane")
+                if actor and actor == event["actor"] and not details.get("edited"):
+                    targets = set(event.get("mentions", [])) | set(details["mentions"])
+                    if details["tokens"]:
+                        targets.update(validated_mentions(config, details))
+                    event["mentions"] = sorted(targets)
                 elif not details and config.api_key:
                     LOG.warning("Could not verify comment mentions at routing time")
             groups[destinations[config.archive]] = set()

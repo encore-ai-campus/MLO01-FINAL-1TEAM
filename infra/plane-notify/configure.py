@@ -98,6 +98,28 @@ def recover(cfg, identifier, wanted):
     return {uid: next(iter(records)) for uid, records in choices.items() if len(records) == 1}
 
 
+def upgrade_aliases(args):
+    cfg = relay.Config.from_env()
+    values = saved_values(SETTINGS / "recipients.env")
+    if not scoped(values, cfg, cfg.identifier):
+        raise SystemExit("기존 명단과 프로젝트가 다릅니다.")
+    aliases = dict(cfg.aliases or {})
+    added = {}
+    for arg in args:
+        label, _, target = arg.partition("=")
+        matches = [uid for uid, name in (cfg.names or {}).items() if name == target]
+        if (not relay.valid_label(label) or len(matches) != 1 or matches[0] not in cfg.routes
+                or aliases.get(label, matches[0]) != matches[0]):
+            raise SystemExit("별칭=등록이름 형식, 이름 중복 및 기존 수신자 등록 여부를 확인하세요.")
+        aliases[label] = added[label] = matches[0]
+    _, directory = relay.mention_directory(replace(cfg, aliases=aliases))
+    if any(directory.get(label) != uid for label, uid in added.items()):
+        raise SystemExit("프로젝트에 없는 멤버이거나 다른 멤버와 별칭이 겹칩니다.")
+    values["PLANE_TEXT_ALIASES"] = aliases
+    print("별칭 확인", len(added), "건")
+    return env_text(values)
+
+
 def build():
     cfg = relay.Config.from_env()
     path = SETTINGS / "recipients.env"
@@ -174,6 +196,10 @@ def build():
         channels.add(cid)
         discord_ids.add(did)
     settings["PLANE_MEMBER_ROUTES"] = routes
+    settings["PLANE_TEXT_ALIASES"] = {
+        label: uid for label, uid in json.loads(active.get("PLANE_TEXT_ALIASES", "{}")).items()
+        if uid in routes
+    }
     content = env_text(settings)
     for k, v in settings.items():
         os.environ[k] = json.dumps(v) if isinstance(v, dict) else v
@@ -189,9 +215,12 @@ def build():
 
 
 def main():
-    if not sys.stdin.isatty():
+    if sys.argv[1:2] == ["aliases"]:
+        content = upgrade_aliases(sys.argv[2:])
+    elif not sys.stdin.isatty():
         raise SystemExit("대화형 터미널이 필요합니다.")
-    content = build()
+    else:
+        content = build()
     path = SETTINGS / "recipients.env.next"
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
         stream.write(content)
