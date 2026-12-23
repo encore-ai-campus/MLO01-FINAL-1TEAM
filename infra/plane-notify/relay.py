@@ -1,0 +1,467 @@
+"""Isolated Plane creation notifications. No Plane writes, no GitHub credentials."""
+import hashlib
+import fcntl
+import hmac
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+LOG = logging.getLogger("plane-notify")
+KST = timezone(timedelta(hours=9), "KST")
+MAX_BODY = 1024 * 1024
+EVENTS = {"issue": "ticket", "issue_comment": "comment",
+          "workitem.created": "ticket", "workitem.comment.created": "comment",
+          "page.created": "page"}
+LABELS = {"ticket": "신규 티켓", "comment": "신규 댓글", "page": "신규 페이지"}
+COLORS = {"ticket": 0x57F287, "comment": 0x5865F2, "page": 0xFEE75C}
+SNOWFLAKE = re.compile(r"[0-9]{17,20}")
+
+
+def uuid(value):
+    if isinstance(value, dict):
+        value = value.get("id")
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return ""
+
+
+def assignees(data):
+    items = data.get("assignee_ids", data.get("assignees", []))
+    if not isinstance(items, list):
+        return []
+    return sorted({uid for item in items if (uid := uuid(item))})
+
+
+def signed(raw, signature, secret):
+    expected = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    return (isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature) is not None
+            and hmac.compare_digest(expected, signature))
+
+
+def parsed_time(value):
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        raise ValueError
+    return dt
+
+
+def timestamp(value):
+    try:
+        return parsed_time(value).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S KST"), "발생 일시"
+    except (AttributeError, TypeError, ValueError):
+        return datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S KST"), "감지 일시"
+
+
+@dataclass(frozen=True)
+class Config:
+    workspace_id: str
+    project_id: str
+    slug: str
+    base_url: str
+    secret: str
+    archive: str
+    routes: dict
+    api_key: str = ""
+    item_resource: str = "work-items"
+    page_poll: bool = False
+
+    @classmethod
+    def from_env(cls):
+        get = os.environ.get
+        workspace_id, project_id = uuid(get("PLANE_WORKSPACE_ID")), uuid(get("PLANE_PROJECT_ID"))
+        slug, base = get("PLANE_WORKSPACE_SLUG", ""), get("PLANE_BASE_URL", "").rstrip("/")
+        parsed = urlsplit(base)
+        if (not workspace_id or not project_id or not re.fullmatch(r"[A-Za-z0-9_-]+", slug)
+                or parsed.scheme != "https" or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path):
+            raise ValueError("Invalid Plane scope or HTTPS origin")
+        secret, archive = get("PLANE_WEBHOOK_SECRET", ""), get("PLANE_DISCORD_ARCHIVE", "")
+        if not secret or not archive or get("PLANE_AUDIENCE_VERIFIED") != "yes":
+            raise ValueError("Secret/channel or audience verification missing")
+        routes = {}
+        raw_routes = json.loads(get("PLANE_MEMBER_ROUTES", "{}"))
+        for plane_id, record in raw_routes.items():
+            env = record["webhook_env"]
+            uid = record["discord_id"]
+            if (not uuid(plane_id) or not isinstance(uid, str) or not SNOWFLAKE.fullmatch(uid)
+                    or not re.fullmatch(r"PLANE_DISCORD_[A-Z0-9_]+", env) or not get(env)):
+                raise ValueError("Invalid member route")
+            if any(existing_uid == uid and existing_url != get(env)
+                   for existing_url, existing_uid in routes.values()):
+                raise ValueError("Conflicting Discord user route")
+            routes[uuid(plane_id)] = (get(env), uid)
+        resource = get("PLANE_ITEM_RESOURCE", "work-items")
+        if resource not in ("work-items", "issues"):
+            raise ValueError("Invalid item resource")
+        page_poll = get("PLANE_PAGE_POLL", "0") == "1"
+        key = get("PLANE_API_KEY", "")
+        if page_poll and not key:
+            raise ValueError("Page polling requires verified API access")
+        return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource, page_poll)
+
+
+def normalize(payload, config):
+    """Whitelist creation events, scope and identifiers; never retain content or raw payload."""
+    if not isinstance(payload, dict) or uuid(payload.get("workspace_id")) != config.workspace_id:
+        return None
+    event = payload.get("event")
+    if not isinstance(event, str) or event not in EVENTS:
+        return None
+    if event in ("issue", "issue_comment") and payload.get("action") not in ("create", "created"):
+        return None
+    kind = EVENTS[event]
+    data = payload.get("data")
+    if not isinstance(data, dict) or not uuid(data.get("id")):
+        return None
+    ident = uuid(data["id"])
+    project = uuid(data.get("project_id") or data.get("project"))
+    if kind == "page":
+        # Explicit public project pages only; no guessing when access data is absent.
+        if type(data.get("access")) is not int or data["access"] != 0:
+            return None
+        projects = data.get("project_ids") or []
+        if not isinstance(projects, list) or config.project_id not in {project, *map(uuid, projects)}:
+            return None
+    elif project != config.project_id:
+        return None
+    item = uuid(data.get("issue_id") or data.get("issue") or data.get("work_item_id"))
+    if kind == "comment" and not item:
+        return None
+    actor = uuid(data.get("actor") or data.get("created_by_id") or data.get("created_by"))
+    seq = data.get("sequence_id")
+    return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
+            "actor": actor, "assignees": assignees(data),
+            "sequence": seq if type(seq) is int and seq > 0 else None,
+            "time": timestamp(data.get("created_at"))}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def discord_url(value, send=False):
+    p = urlsplit(value)
+    if (p.scheme != "https" or p.netloc not in ("discord.com", "discordapp.com")
+            or not re.fullmatch(r"/api(?:/v[0-9]+)?/webhooks/[0-9]+/[A-Za-z0-9._-]+/?", p.path)
+            or p.query or p.fragment):
+        raise ValueError("Invalid Discord webhook URL")
+    return value + ("?wait=true" if send else "")
+
+
+def exchange(url, message=None, headers=None):
+    data = None if message is None else json.dumps(message, ensure_ascii=False).encode()
+    request = Request(url, data=data, headers={"Content-Type": "application/json",
+                      "User-Agent": "Plane-Notification/0.1", **(headers or {})})
+    with build_opener(NoRedirect).open(request, timeout=8) as result:
+        return json.loads(result.read(MAX_BODY + 1))
+
+
+def verified_destinations(config):
+    """Reject duplicate physical Discord channels or unverified incoming webhooks."""
+    hooks = {config.archive, *(value[0] for value in config.routes.values())}
+    channels = {}
+    for hook in hooks:
+        result = exchange(discord_url(hook))
+        cid = result.get("channel_id")
+        expected = urlsplit(hook).path.rstrip("/").split("/")[-2]
+        if (result.get("type") != 1 or result.get("id") != expected
+                or not isinstance(cid, str) or not SNOWFLAKE.fullmatch(cid)
+                or cid in channels):
+            raise ValueError("Unverified or duplicate Discord channel")
+        channels[cid] = hook
+    if any(url == config.archive for url, _ in config.routes.values()):
+        raise ValueError("Archive and personal routes must be separate")
+    return {url: cid for cid, url in channels.items()}
+
+
+def lookup_item(config, event):
+    if not config.api_key or event["kind"] == "page":
+        return event
+    path = (f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
+            f"{config.item_resource}/{event['item']}/")
+    try:
+        result = exchange(config.base_url + path, headers={"X-API-Key": config.api_key})
+        if uuid(result.get("id")) != event["item"]:
+            raise ValueError("Item mismatch")
+        seq = result.get("sequence_id")
+        return {**event, "assignees": assignees(result),
+                "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
+    except Exception:
+        LOG.warning("Work-item metadata lookup failed; only known routing data will be used")
+        return event
+
+
+def embed(config, event, users=()):
+    kind = event["kind"]
+    if kind == "page":
+        link = f"{config.base_url}/{config.slug}/projects/{config.project_id}/pages/{event['item']}/"
+        title = LABELS[kind]
+    else:
+        link = f"{config.base_url}/{config.slug}/projects/{config.project_id}/issues/{event['item']}/"
+        title = LABELS[kind] + (f" · #{event['sequence']}" if event["sequence"] else "")
+    when, caption = event["time"]
+    users = sorted(set(users))
+    return {"username": "Plane Notification", "content": " ".join(f"<@{uid}>" for uid in users),
+            "allowed_mentions": {"parse": [], "users": users, "roles": []},
+            "embeds": [{"title": title, "url": link, "color": COLORS[kind],
+                        "description": "상세 내용은 Plane에서 확인하세요.",
+                        "fields": [{"name": "이벤트", "value": LABELS[kind], "inline": True},
+                                   {"name": caption, "value": when, "inline": True}]}]}
+
+
+def post_discord(url, payload):
+    try:
+        response = exchange(discord_url(url, True), payload)
+        mid = response.get("id")
+        if isinstance(mid, str) and SNOWFLAKE.fullmatch(mid):
+            actual = {user.get("id") for user in response.get("mentions", [])}
+            if actual == set(payload["allowed_mentions"]["users"]):
+                return "SENT", mid, 0
+        return "UNKNOWN", "", 0
+    except HTTPError as exc:
+        if exc.code == 429:
+            try:
+                delay = max(1, min(86400, float(exc.headers.get("Retry-After", 60))))
+            except (ValueError, TypeError):
+                delay = 60
+            return "RETRY", "", time.time() + delay
+        if exc.code in (400, 401, 403, 404, 405, 413, 415, 422):
+            return "FAILED", "", 0
+    except (ValueError, URLError, OSError, TypeError, AttributeError):
+        pass
+    # Timeout, 5xx, lost ack and unexpected response: never blindly replay.
+    return "UNKNOWN", "", 0
+
+
+class Queue:
+    def __init__(self, path):
+        self.path = path
+        with self.db() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS events
+              (key TEXT PRIMARY KEY, payload TEXT NOT NULL, routed INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS deliveries
+              (event TEXT NOT NULL, channel TEXT NOT NULL, users TEXT NOT NULL,
+               state TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
+               next_try REAL NOT NULL DEFAULT 0, receipt TEXT NOT NULL DEFAULT '',
+               PRIMARY KEY(event, channel));
+            CREATE TABLE IF NOT EXISTS page_baseline (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS flags (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            UPDATE deliveries SET state='UNKNOWN' WHERE state='SENDING';
+            """)
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def enqueue(self, event, db=None):
+        if db is None:
+            with self.db() as conn:
+                return self.enqueue(event, conn)
+        key = f"{event['kind']}:{event['id']}"
+        return bool(db.execute("INSERT OR IGNORE INTO events(key,payload) VALUES (?,?)",
+                               (key, json.dumps(event))).rowcount)
+
+    def route_one(self, config, destinations):
+        with self.db() as db:
+            row = db.execute("SELECT key,payload FROM events WHERE routed=0 ORDER BY rowid LIMIT 1").fetchone()
+        if not row:
+            return False
+        key, data = row
+        event = lookup_item(config, json.loads(data))
+        groups = {destinations[config.archive]: set()}
+        for plane_id in event["assignees"]:
+            if plane_id == event["actor"] or plane_id not in config.routes:
+                continue
+            hook, uid = config.routes[plane_id]
+            groups.setdefault(destinations[hook], set()).add(uid)
+        with self.db() as db:
+            for channel, users in groups.items():
+                db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
+                           (key, channel, json.dumps(sorted(users))))
+            db.execute("UPDATE events SET routed=1,payload=? WHERE key=?", (json.dumps(event), key))
+        return True
+
+    def send_one(self, config, destinations, post=post_discord):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT d.event,d.channel,d.users,d.attempts,e.payload FROM deliveries d
+                JOIN events e ON d.event=e.key WHERE state IN ('PENDING','RETRY') AND next_try<=?
+                ORDER BY d.rowid LIMIT 1""", (time.time(),)).fetchone()
+            if not row:
+                return False
+            key, channel, users, attempts, payload = row
+            db.execute("UPDATE deliveries SET state='SENDING',attempts=attempts+1 WHERE event=? AND channel=?",
+                       (key, channel))
+        hook = next((url for url, cid in destinations.items() if cid == channel), None)
+        state, receipt, next_try = ("FAILED", "", 0)
+        if hook:
+            state, receipt, next_try = post(hook, embed(config, json.loads(payload), json.loads(users)))
+        if state == "RETRY" and attempts >= 4:
+            state = "FAILED"
+        with self.db() as db:
+            db.execute("""UPDATE deliveries SET state=?,receipt=?,next_try=? WHERE event=? AND channel=?""",
+                       (state, receipt, next_try, key, channel))
+        LOG.info("Discord delivery %s", state)
+        return True
+
+    def pages(self, pages, config, scan_started=None):
+        """Baseline a complete read without replay; atomically record only later new public pages."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute("SELECT value FROM flags WHERE key='page_baseline'").fetchone()
+            for page in pages:
+                # Record even invisible pages so a subsequent ACL change is not a creation.
+                ident = uuid(page.get("id"))
+                if not ident:
+                    raise ValueError("Invalid page ID")
+                seen = db.execute("INSERT OR IGNORE INTO page_baseline(id) VALUES (?)", (ident,)).rowcount
+                if seen and active:
+                    # Existing pages newly visible after an ACL change are not creations.
+                    try:
+                        if parsed_time(page.get("created_at")) <= parsed_time(active[0]):
+                            continue
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+                    event = normalize({"workspace_id": config.workspace_id, "event": "page.created",
+                                       "data": {**page, "project_id": config.project_id}}, config)
+                    if event:
+                        self.enqueue(event, db)
+                elif not active:
+                    db.execute("INSERT OR IGNORE INTO events(key,payload,routed) VALUES (?,?,1)",
+                               (f"page:{ident}", "{}"))
+            db.execute("INSERT OR IGNORE INTO flags(key,value) VALUES ('page_baseline',?)",
+                       ((scan_started or datetime.now(timezone.utc)).isoformat(),))
+
+
+def fetch_pages(config):
+    """Optional documented v2 API; unsupported responses must not advance baseline."""
+    base = f"{config.base_url}/api/v2/workspaces/{config.slug}/projects/{config.project_id}/pages/"
+    offset, pages = 0, []
+    while True:
+        query = urlencode({"offset": offset, "per_page": 100, "order_by": "created_at",
+                           "fields": "id,access,created_at,created_by_id,project_ids"})
+        result = exchange(base + "?" + query, headers={"X-API-Key": config.api_key})
+        rows, total = result.get("data"), result.get("total_count")
+        if not isinstance(rows, list) or type(total) is not int or total < 0:
+            raise ValueError("Unsupported page API envelope")
+        if any(not isinstance(row, dict) or not uuid(row.get("id")) for row in rows):
+            raise ValueError("Invalid page response")
+        pages.extend(rows)
+        offset += len(rows)
+        if offset >= total:
+            if len(pages) != total or len({uuid(row["id"]) for row in pages}) != len(pages):
+                raise ValueError("Inconsistent page list")
+            return pages
+        if not rows or offset > 10000:
+            raise ValueError("Incomplete page scan")
+
+
+def handler(config, queue):
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 8
+
+        def log_message(self, *_):
+            pass  # No path, raw payload, token or source IP in application logs.
+
+        def reply(self, code):
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            self.reply(200 if self.path == "/healthz" else 404)
+
+        def do_POST(self):
+            if self.path != "/webhooks/plane":
+                return self.reply(404)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= MAX_BODY or self.headers.get("Transfer-Encoding"):
+                    return self.reply(413)
+                raw = self.rfile.read(size)
+                if not signed(raw, self.headers.get("X-Plane-Signature"), config.secret):
+                    return self.reply(401)
+                event = normalize(json.loads(raw), config)
+                if event:
+                    queue.enqueue(event)
+                return self.reply(202)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return self.reply(400)
+            except sqlite3.Error:
+                return self.reply(503)
+    return Handler
+
+
+def worker(config, queue, destinations, stop):
+    next_poll = 0
+    while not stop.is_set():
+        try:
+            if config.page_poll and time.monotonic() >= next_poll:
+                next_poll = time.monotonic() + 120
+                try:
+                    scan_started = datetime.now(timezone.utc)
+                    queue.pages(fetch_pages(config), config, scan_started)
+                except Exception:
+                    LOG.warning("Page scan failed; existing checkpoint retained")
+            queue.route_one(config, destinations)
+            if not queue.send_one(config, destinations):
+                stop.wait(1)
+        except Exception:
+            LOG.error("Queue processing failed; inspect local state")
+            stop.wait(5)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    os.umask(0o077)
+    try:
+        config = Config.from_env()
+        destinations = verified_destinations(config)
+    except Exception:
+        LOG.error("Startup blocked: configuration or Discord verification failed")
+        raise SystemExit(1) from None
+    state = Path(os.environ.get("PLANE_STATE_DB", "/var/lib/plane-notify/state.sqlite3"))
+    state.parent.mkdir(parents=True, exist_ok=True)
+    # A single instance/worker is required; acquire lock before recovery.
+    lock = open(str(state) + ".lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        LOG.error("Another relay instance is active")
+        raise SystemExit(1) from None
+    queue = Queue(str(state))
+    server = HTTPServer(("127.0.0.1", int(os.environ.get("PLANE_NOTIFY_PORT", "8766"))), handler(config, queue))
+    stop = threading.Event()
+    thread = threading.Thread(target=worker, args=(config, queue, destinations, stop), daemon=True)
+    thread.start()
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+if __name__ == "__main__":
+    main()
