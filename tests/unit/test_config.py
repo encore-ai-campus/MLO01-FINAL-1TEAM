@@ -10,7 +10,10 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, RequestLimits, request_limit, startup_settings
+from rag_shared.limit_settings import (
+    AUDIT_REQUEST_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS,
+    RequestLimits, request_limit, startup_settings,
+)
 
 
 def test_defaults_and_env():
@@ -60,8 +63,13 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     {"DATABASE_URL": "x", "VECTOR_CHANNEL_ENABLED": "yes"},    # bool 은 true/false 만
     {"DATABASE_URL": "x", "PROXIMITY_BOOST_ENABLED": "true"},  # 크기 값 없음
     {"DATABASE_URL": "x", "RERANK_ENABLED": "true"},           # 모델 없음
-    *({"DATABASE_URL": "x", name: v} for name in ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN")
+    *({"DATABASE_URL": "x", name: v} for name in ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN",
+                                                  "R3_EVIDENCE_UNION_MIN", "R3_EVIDENCE_SINGLE_MIN")
       for v in ("-0.01", "1.01", "nan", "inf")),               # 근거 부족 기준값은 0~1
+    *({"DATABASE_URL": "x", "ONTOLOGY_EXPANSION_MODE": v} for v in ("", "weighted", "FLAT")),
+    *({"DATABASE_URL": "x", "R3_MODE": v} for v in ("", "union", "LEGACY")),
+    *({"DATABASE_URL": "x", "RRF_WEIGHT_EXPANSION": v} for v in ("0", "-0.1", "nan", "inf")),
+    *({"DATABASE_URL": "x", "RRF_WEIGHT_RELATED_DOCS": v} for v in ("-0.1", "nan", "inf")),
     *({"DATABASE_URL": "x", name: v} for name in ("TERM_STATS_REFRESH_S", "ONTOLOGY_REFRESH_S") for v in ("0", "-1", "nan", "inf")),  # 갱신 주기도 0 보다 큰 유한값
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1"},                          # 주소가 있는데 모델이 없음
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1", "LLM_MODEL": "m", "LLM_MAX_CONCURRENCY": "0"},  # 슬롯 0
@@ -99,20 +107,84 @@ def test_verify_interval_defaults_and_env():
     assert Config(database_url="x", verify_long_interval_chapters="").long_interval_chapters == ()  # 비우면 긴 주기 없음
 
 
+def test_p1a_expansion_and_r3_config_defaults_env_and_bool_rejection():
+    c = Config(database_url="x")
+    assert (c.ontology_expansion_mode, c.rrf_weight_expansion, c.rrf_weight_related_docs,
+            c.r3_mode, c.r3_evidence_union_min, c.r3_evidence_single_min) == (
+        "flat", 0.4, 0.25, "legacy", 0.50, 0.25
+    )
+    c2 = Config.from_env({
+        "DATABASE_URL": "x",
+        "ONTOLOGY_EXPANSION_MODE": "hierarchical",
+        "RRF_WEIGHT_EXPANSION": "0.35",
+        "RRF_WEIGHT_RELATED_DOCS": "0.0",
+        "R3_MODE": "evidence_set",
+        "R3_EVIDENCE_UNION_MIN": "0.60",
+        "R3_EVIDENCE_SINGLE_MIN": "0.20",
+    })
+    assert (c2.ontology_expansion_mode, c2.rrf_weight_expansion, c2.rrf_weight_related_docs,
+            c2.r3_mode, c2.r3_evidence_union_min, c2.r3_evidence_single_min) == (
+        "hierarchical", 0.35, 0.0, "evidence_set", 0.60, 0.20
+    )
+    for field_name in ("rrf_weight_expansion", "rrf_weight_related_docs",
+                       "r3_evidence_union_min", "r3_evidence_single_min"):
+        with pytest.raises(ValueError):
+            Config(database_url="x", **{field_name: True})
+
+
+def test_qa_multiturn_config_defaults_env_and_validation():
+    c = Config(database_url="x")
+    assert (c.qa_rewrite_mode, c.qa_rewrite_timeout_s, c.qa_rewrite_max_tokens,
+            c.qa_history_prompt_turns, c.qa_history_include_assistant) == ("always", 3.0, 128, 4, True)
+    c2 = Config.from_env({
+        "DATABASE_URL": "x",
+        "LLM_TIMEOUT_S": "10",
+        "QA_REWRITE_MODE": "heuristic",
+        "QA_REWRITE_TIMEOUT_S": "2.5",
+        "QA_REWRITE_MAX_TOKENS": "64",
+        "QA_HISTORY_PROMPT_TURNS": "0",
+        "QA_HISTORY_INCLUDE_ASSISTANT": "false",
+    })
+    assert (c2.qa_rewrite_mode, c2.qa_rewrite_timeout_s, c2.qa_rewrite_max_tokens,
+            c2.qa_history_prompt_turns, c2.qa_history_include_assistant) == ("heuristic", 2.5, 64, 0, False)
+    assert Config.from_env({"DATABASE_URL": "x", "QA_REWRITE_MODE": "off", "QA_REWRITE_MAX_TOKENS": "32"}).qa_rewrite_mode == "off"
+    for bad in (
+        {"qa_rewrite_mode": "auto"},
+        {"qa_rewrite_mode": "ALWAYS"},
+        {"qa_rewrite_timeout_s": 0.0},
+        {"qa_rewrite_timeout_s": -1.0},
+        {"qa_rewrite_timeout_s": float("nan")},
+        {"qa_rewrite_timeout_s": float("inf")},
+        {"qa_rewrite_timeout_s": True},
+        {"llm_timeout_s": 2.0, "qa_rewrite_timeout_s": 3.0},
+        {"qa_rewrite_max_tokens": 31},
+        {"qa_rewrite_max_tokens": True},
+        {"qa_history_prompt_turns": -1},
+        {"qa_history_prompt_turns": True},
+        {"qa_history_include_assistant": 1},
+    ):
+        with pytest.raises(ValueError):
+            Config(database_url="x", **bad)
+
+
 # --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
 
 def test_request_limit_defaults_match_existing_contract():
     assert startup_settings().request.model_dump() == {
         "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
-        "search_dept_filter_max_items": 10, "dept_code_max_chars": 16, "search_doc_types_max_items": 4,
+        "search_dept_filter_max_items": 10, "dept_code_max_chars": 32, "search_doc_types_max_items": 4,
         "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
         "archive_limit_default": 20, "archive_limit_max": 50,
-        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_doc_ids_max_items": 10,
+        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500,
+        "qa_history_max_turns": 6, "qa_history_item_max_chars": 500, "qa_doc_ids_max_items": 10,
         "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
         "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
         "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
         "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
-        "ojt_question_max_chars": 500, "reason_max_chars": 200}
+        "ojt_question_max_chars": 500, "reason_max_chars": 200,
+        "audit_limit_default": 100, "audit_limit_max": 500, "audit_range_max_days": 366, "audit_export_max_rows": 100000,
+        "concept_term_max_chars": 128, "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000,
+        "concept_query_max_chars": 100}
 
 
 def limits_env(tmp_path, **limits):
@@ -178,7 +250,8 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     legacy["version"] = 2
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS):
+                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
+                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
@@ -487,12 +560,21 @@ def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
         PipelineConfig.from_env()
 
 
-def test_law_ef_search_reaches_pg_search_builder():
-    from rag_api.knowledge_engine.pg_backend import build_pg_search
+def test_config_graph_budget_defaults_match_graph_budget():
+    """운영은 Config 값, 직접 생성(시험 · 도구 · MAX_GRAPH_HOPS)은 GraphBudget 기본값을 씀: 한쪽만 바꾸면 여기서 걸림."""
+    from rag_api.knowledge_engine.types import GraphBudget
 
-    cfg = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "120"})
+    assert Config(database_url="x").graph_budget == GraphBudget()
+
+
+@pytest.mark.parametrize("backend", ["pg", "age"])
+def test_law_ef_search_reaches_pg_search_builder(backend):
+    from rag_api.knowledge_engine.pg_backend import build_pg_search, build_search
+
+    cfg = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "120", "GRAPH_BACKEND": backend})
     assert cfg.law_ef_search == 120
     assert build_pg_search(object(), object(), cfg).laws.ef_search == 120
+    assert build_search(object(), object(), cfg).laws.ef_search == 120  # AGE 갈래도 같은 PG 조립을 씀
 
 
 def test_pipeline_operational_constants_env_and_validation(monkeypatch):

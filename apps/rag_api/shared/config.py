@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from rag_api.shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
 from rag_api.shared.llm_policy import TransferPolicy, load_transfer_policy
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
 
@@ -22,6 +23,9 @@ DEFAULT_LAW_EF_SEARCH = 200
 DEFAULT_LLM_MAX_TOKENS = 4096
 DEFAULT_LLM_THINKING = ""
 VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
+VALID_ONTOLOGY_EXPANSION_MODES = frozenset({"flat", "hierarchical"})
+VALID_R3_MODES = frozenset({"legacy", "evidence_set"})
+VALID_QA_REWRITE_MODES = frozenset({"always", "heuristic", "off"})
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,7 @@ class Config:
     embed_max_tokens: int = 1024  # 임베딩 입력 상한(`passage: ` 포함). 바꾸면 조각을 다시 쪼개야 함(3.5)
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
+    ontology_expansion_mode: str = "flat"  # "flat" | "hierarchical" (원본 1.0 · 확장전용 · 대표사규 분리 레인)
     ontology_expansion_max_tokens: int = 20
     ontology_expansion_limit: int = 5  # 확장(동의어 토큰·대표 사규)에 쓰는 개념 수 상한(04 v2.1 4.3 expansion_limit). 개념 칩은 자르지 않음
     keyword_top_k: int = 20
@@ -44,9 +49,19 @@ class Config:
     law_ef_search: int = DEFAULT_LAW_EF_SEARCH  # 법령 벡터 HNSW 후보 폭(pg_backend PgLawIndex)
     rrf_k: int = 60
     rrf_weight_keyword: float = 1.0
+    rrf_weight_expansion: float = 0.4  # hierarchical 확장 전용 토큰 레인 가중치(> 0)
+    rrf_weight_related_docs: float = 0.25  # hierarchical 대표 사규 분리 레인 가중치(>= 0)
     rrf_weight_vector: float = 1.0
     rrf_weight_graph: float = 1.0
     graph_seed_docs: int = 3  # 그래프 채널이 앞뒤 단계를 볼 상위 문서 수
+    graph_max_hops: int = 5  # 그래프 탐색 최대 홉 수(계약 3)
+    graph_max_visited: int = 64  # 그래프 탐색 누적 방문 정점 상한(단일 씨앗 기준)
+    graph_max_edges: int = 256  # 그래프 탐색 수집 간선 총량 상한
+    graph_frontier_limit: int = 32  # Hop 당 프런티어 정점 상한
+    graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
+    graph_path_acl_enabled: bool = False  # 경로 단위 ACL(P0-1, 결정 2 (나): Phase 2A 기본 False)
+    graph_backend: str = "pg"  # 그래프 저장소 백엔드: 'pg' 또는 'age'
+    age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     result_top_n: int = 20
     proximity_boost_enabled: bool = False
     rerank_enabled: bool = False
@@ -66,6 +81,9 @@ class Config:
     insufficient_coverage_min: float = 0.40
     insufficient_cosine_min: float = 0.21  # 관련 법령(related_laws) 노출 하한도 같은 값(18차 회신 2절 2, 검색 · 답변 공통)
     insufficient_coverage_chunks: int = 10
+    r3_mode: str = "legacy"  # "legacy" | "evidence_set" (LLM 투입 상위 5청크 + Multi-hop 합집합 구제)
+    r3_evidence_union_min: float = 0.50  # evidence_set Multi-hop 합집합 덮음 하한(0~1)
+    r3_evidence_single_min: float = 0.25  # evidence_set Multi-hop 단일 청크 최소 덮음(0~1)
     # 검색 응답(약속서 03A, 검색 API 계획 6절)
     snippet_chars: int = 200
     snippets_per_doc: int = 2
@@ -77,6 +95,11 @@ class Config:
     expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
+    qa_rewrite_mode: str = "always"  # "always" | "heuristic" | "off" (멀티턴 후속 질문 Rewrite 모드)
+    qa_rewrite_timeout_s: float = 3.0  # 멀티턴 Query Rewrite 경량 LLM 시간 상한(0 < v <= llm_timeout_s)
+    qa_rewrite_max_tokens: int = 128  # 멀티턴 Query Rewrite 최대 출력 토큰(>= 32)
+    qa_history_prompt_turns: int = 4  # 답변 프롬프트 <CONVERSATION_HISTORY> 포함 최대 턴 수(>= 0)
+    qa_history_include_assistant: bool = True  # 답변 프롬프트 <CONVERSATION_HISTORY>에 assistant 턴 포함 여부
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
     llm_provider: str = "compatible"
     llm_options_profile: str = "standard"
@@ -103,11 +126,22 @@ class Config:
         for name in (
             "insufficient_coverage_min",
             "insufficient_cosine_min",
+            "r3_evidence_union_min",
+            "r3_evidence_single_min",
             "pack_gate_recall5_min",
             "pack_gate_citation_precision_min",
         ):
-            if not 0 <= getattr(self, name) <= 1:
-                raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({getattr(self, name)})")
+            val = getattr(self, name)
+            if isinstance(val, bool) or not (math.isfinite(val) and 0 <= val <= 1):
+                raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({val})")
+        if self.ontology_expansion_mode not in VALID_ONTOLOGY_EXPANSION_MODES:
+            raise ValueError(f"ONTOLOGY_EXPANSION_MODE: flat 또는 hierarchical 이어야 합니다 ({self.ontology_expansion_mode!r})")
+        if self.r3_mode not in VALID_R3_MODES:
+            raise ValueError(f"R3_MODE: legacy 또는 evidence_set 이어야 합니다 ({self.r3_mode!r})")
+        if isinstance(self.rrf_weight_expansion, bool) or not (math.isfinite(self.rrf_weight_expansion) and self.rrf_weight_expansion > 0):
+            raise ValueError(f"RRF_WEIGHT_EXPANSION: 0 보다 큰 유한한 값이어야 합니다 ({self.rrf_weight_expansion})")
+        if isinstance(self.rrf_weight_related_docs, bool) or not (math.isfinite(self.rrf_weight_related_docs) and self.rrf_weight_related_docs >= 0):
+            raise ValueError(f"RRF_WEIGHT_RELATED_DOCS: 0 이상 유한한 값이어야 합니다 ({self.rrf_weight_related_docs})")
         for name in ("term_stats_refresh_s", "ontology_refresh_s", "settings_refresh_s", "pipe_sync_timeout_s"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
@@ -119,6 +153,8 @@ class Config:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
         if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
             raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
+        if self.vector_channel_enabled:
+            origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
             raise ValueError("LLM_PROVIDER must be compatible, openai or anthropic")
         if self.llm_thinking not in VALID_LLM_THINKING:
@@ -140,16 +176,33 @@ class Config:
             _ = self.llm_request_options
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
+        if self.qa_rewrite_mode not in VALID_QA_REWRITE_MODES:
+            raise ValueError(f"QA_REWRITE_MODE: always, heuristic 또는 off 여야 합니다 ({self.qa_rewrite_mode!r})")
+        if isinstance(self.qa_rewrite_timeout_s, bool) or not (
+            math.isfinite(self.qa_rewrite_timeout_s) and 0 < self.qa_rewrite_timeout_s <= self.llm_timeout_s
+        ):
+            raise ValueError(
+                f"QA_REWRITE_TIMEOUT_S: 0 보다 크고 LLM_TIMEOUT_S({self.llm_timeout_s}) 이하인 유한한 값이어야 합니다 ({self.qa_rewrite_timeout_s})"
+            )
+        if isinstance(self.qa_rewrite_max_tokens, bool) or self.qa_rewrite_max_tokens < 32:
+            raise ValueError(f"QA_REWRITE_MAX_TOKENS: 32 이상이어야 합니다 ({self.qa_rewrite_max_tokens})")
+        if isinstance(self.qa_history_prompt_turns, bool) or self.qa_history_prompt_turns < 0:
+            raise ValueError(f"QA_HISTORY_PROMPT_TURNS: 0 이상이어야 합니다 ({self.qa_history_prompt_turns})")
+        if not isinstance(self.qa_history_include_assistant, bool):
+            raise ValueError(f"QA_HISTORY_INCLUDE_ASSISTANT: bool 이어야 합니다 ({self.qa_history_include_assistant!r})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
             raise ValueError(f"LLM_TOP_P: 0 보다 크고 1 이하여야 합니다 ({self.llm_top_p})")
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
         for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
-                     "law_ef_search"):  # 동시 0 이면 모든 답변이 슬롯 초과
+                     "law_ef_search",
+                     "graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):  # 동시 0 이면 모든 답변이 슬롯 초과
             val = getattr(self, name)
             if isinstance(val, bool) or val < 1:
                 raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
+        validate_graph_backend(self.graph_backend)
+        validate_age_graph_name(self.age_graph_name)
         # 크기 값·모델이 아직 없음(설계 §4.4). 켜면 시작하지 않음
         if self.proximity_boost_enabled:
             raise ValueError("PROXIMITY_BOOST_ENABLED: 근접성 보정 크기 값이 없어 켤 수 없습니다")
@@ -173,8 +226,23 @@ class Config:
         return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
 
     @property
+    def embed_is_local(self) -> bool:
+        return is_loopback(origin(self.embed_base_url, env_name="EMBED_BASE_URL"))
+
+    @property
     def long_interval_chapters(self) -> tuple[str, ...]:
         return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
+
+    @property
+    def graph_budget(self):
+        from rag_api.knowledge_engine.types import GraphBudget
+        return GraphBudget(
+            max_hops=self.graph_max_hops,
+            max_visited_vertices=self.graph_max_visited,
+            max_edges=self.graph_max_edges,
+            frontier_limit=self.graph_frontier_limit,
+            statement_timeout_ms=self.graph_timeout_ms,
+        )
 
     def pipe_sync_enabled(self) -> bool:
         """APP → PIPE 내부 동기화 설정 3종은 함께 채우거나 함께 비웁니다(부분 설정 시 기동 실패)."""

@@ -9,9 +9,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from rag_shared.yaml_loader import UniqueKeyLoader
 
 DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
@@ -31,8 +31,16 @@ SETTINGS_REQUEST_FIELDS = {
     "ojt_question_max_chars",
     "reason_max_chars",
 }
+QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
+AUDIT_REQUEST_FIELDS = {"audit_limit_default", "audit_limit_max", "audit_range_max_days", "audit_export_max_rows"}
+CONCEPT_REQUEST_FIELDS = {
+    "concept_term_max_chars",
+    "concept_synonyms_max_items",
+    "concept_description_max_chars",
+    "concept_query_max_chars",
+}
 PROFILE_FEATURES = {
-    "employee": FEATURES - {"upload"}, "manager": FEATURES, "pending": PUBLIC_FEATURES,
+    "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
 
@@ -45,7 +53,7 @@ class RequestLimits(SettingsModel):
     max_body_bytes: Positive
     search_query_max_chars: Positive
     search_dept_filter_max_items: Positive
-    dept_code_max_chars: Positive
+    dept_code_max_chars: Annotated[StrictInt, Field(gt=0, le=32)]  # 부서 코드 DB 열 폭 32(정책 설정화 계획 1.1 D6)
     search_doc_types_max_items: Positive
     search_limit_default: Positive
     search_limit_max: Positive
@@ -54,6 +62,8 @@ class RequestLimits(SettingsModel):
     archive_limit_max: Positive | None = None
     qa_question_max_chars: Positive
     qa_previous_query_max_chars: Positive
+    qa_history_max_turns: Positive | None = None
+    qa_history_item_max_chars: Positive | None = None
     qa_doc_ids_max_items: Positive
     doc_id_max_chars: Positive
     doc_version_max_chars: Positive
@@ -69,6 +79,15 @@ class RequestLimits(SettingsModel):
     ojt_public_questions_max: NonNegative | None = None
     ojt_question_max_chars: Positive | None = None
     reason_max_chars: Positive | None = None
+    # Audit ceilings are the operator's call (no code cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
+    audit_limit_default: Positive | None = None
+    audit_limit_max: Positive | None = None
+    audit_range_max_days: Positive | None = None
+    audit_export_max_rows: Positive | None = None
+    concept_term_max_chars: Annotated[StrictInt, Field(gt=0, le=128)] | None = None
+    concept_synonyms_max_items: Positive | None = None
+    concept_description_max_chars: Positive | None = None
+    concept_query_max_chars: Positive | None = None
 
     @model_validator(mode="after")
     def check_default(self):
@@ -96,6 +115,22 @@ class RequestLimits(SettingsModel):
                 "settings request limits must be supplied together with"
                 " 0 <= ojt_public_questions_min <= ojt_public_questions_max"
             )
+        if self.model_fields_set & QA_HISTORY_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
+        ):
+            raise ValueError("qa history request limits must be supplied together")
+        audit_error = "audit request limits must be supplied together with audit_limit_default <= audit_limit_max"
+        if self.model_fields_set & AUDIT_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in AUDIT_REQUEST_FIELDS
+        ):
+            raise ValueError(audit_error)
+        # The group is complete here whenever audit_limit_default is set.
+        if self.audit_limit_default is not None and self.audit_limit_default > self.audit_limit_max:
+            raise ValueError(audit_error)
+        if self.model_fields_set & CONCEPT_REQUEST_FIELDS and any(
+            getattr(self, name) is None for name in CONCEPT_REQUEST_FIELDS
+        ):
+            raise ValueError("concept request limits must be supplied together")
         return self
 
 
@@ -137,7 +172,10 @@ class RatePolicy(SettingsModel):
     def check_policy(self):
         missing = {"archive", "feedback"} - self.features.keys()
         profiles = {profile: features - missing for profile, features in PROFILE_FEATURES.items()}
-        if set(self.features) != FEATURES - missing or {k: frozenset(v) for k, v in self.limits.items()} != profiles:
+        actual = {k: frozenset(v) for k, v in self.limits.items()}
+        if "employee" in actual and "upload" not in actual["employee"]:
+            profiles["employee"] = profiles["employee"] - {"upload"}
+        if set(self.features) != FEATURES - missing or actual != profiles:
             raise ValueError("features and limits must cover the supported subjects and operations")
         if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.daily_reset):
             raise ValueError("daily_reset must be HH:MM")
@@ -172,10 +210,14 @@ class LimitSettings(SettingsModel):
         return self
 
     def publication_data(self) -> dict:
-        # List page size and settings request bounds are local to API startup. They do not require a new policy version.
+        # List page size and settings, audit and concept request bounds are local to API startup.
+        # They do not require a new policy version.
         omitted = (
             REVIEW_PAGE_FIELDS
             | SETTINGS_REQUEST_FIELDS
+            | QA_HISTORY_REQUEST_FIELDS
+            | AUDIT_REQUEST_FIELDS
+            | CONCEPT_REQUEST_FIELDS
             | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
         )
         return self.model_dump(mode="json", exclude={"request": omitted})
@@ -183,25 +225,6 @@ class LimitSettings(SettingsModel):
 
 def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
-
-
-class UniqueKeyLoader(yaml.SafeLoader):
-    """An operator mapping must specify each key exactly once."""
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, MappingNode):
-            self.flatten_mapping(node)
-            keys = set()
-            for key_node, _ in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                if not isinstance(key, str):
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "mapping keys must be strings", key_node.start_mark)
-                if key in keys:
-                    raise ConstructorError("while loading the API limits file", node.start_mark,
-                                           "duplicate mapping key", key_node.start_mark)
-                keys.add(key)
-        return super().construct_mapping(node, deep=deep)
 
 
 def read_settings(path: Path) -> LimitSettings:
