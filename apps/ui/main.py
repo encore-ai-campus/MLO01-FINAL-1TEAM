@@ -18,6 +18,7 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
+
 from ui.capture import capture_question
 from ui.doc_ids import require_doc_id, valid_doc_id
 from ui.law_impact import impact_context

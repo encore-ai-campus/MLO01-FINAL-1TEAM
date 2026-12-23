@@ -1,5 +1,8 @@
 {% extends "layout.html" %}
 {% block head %}
+{% if capture_enabled and authenticated is sameas true and account and not guest_mode %}
+<script defer src="{{ request.url_for('ui-static', path='js/capture.js') }}?v=20261223c"></script>
+{% endif %}
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
 {% endblock %}
 {% block body %}
@@ -295,5 +298,5 @@
 {% endblock %}
 {% block scripts %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261223c"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}
