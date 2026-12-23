@@ -11,7 +11,8 @@
 """
 import json
 from dataclasses import replace
-from typing import get_args, get_origin
+from types import UnionType
+from typing import Annotated, Literal, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
@@ -72,22 +73,37 @@ def _texts(value) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-def _fits(annotation):
-    """필드 타입이 받는 저장값 꼴: 객체 · 글 목록 · 글(Literal · UUID 포함). 객체가 아닌 칸은 null 도 받음."""
-    origins = {get_origin(a) for a in (annotation, *get_args(annotation))}
-    if dict in origins:
-        return lambda value: isinstance(value, dict)
-    if list in origins:
-        return lambda value: value is None or _texts(value)
-    return lambda value: value is None or isinstance(value, str)
+# 저장값 꼴 → 검사. 객체가 아닌 칸은 null 도 받음
+_SHAPES = {"text": lambda value: value is None or isinstance(value, str), "texts": lambda value: value is None or _texts(value),
+           "object": lambda value: isinstance(value, dict)}
 
 
-def _fields(model: type[BaseModel]) -> dict:
-    return {name: _fits(f.annotation) for name, f in model.model_fields.items()}
+def _shape(annotation, name: str) -> str:
+    """필드 타입이 받는 저장값 꼴: 글(str · 글자 Literal · UUID) · 글 목록 · 객체(None 허용은 무관). 그 밖은 TypeError —
+    표는 import 때 만들어지므로 모델에 모르는 타입을 더하면 기동 · 시험 수집이 멈춤(정상 값이 응답에서 말없이 빠지지 않게)."""
+    origin, args = get_origin(annotation), get_args(annotation)
+    if origin is Annotated:
+        return _shape(args[0], name)
+    if origin in (Union, UnionType) and len(shapes := {_shape(a, name) for a in args if a is not type(None)}) == 1:
+        return shapes.pop()
+    if annotation in (str, UUID) or (origin is Literal and all(isinstance(a, str) for a in args)):
+        return "text"
+    if origin is list and _shape(args[0], name) == "text":
+        return "texts"
+    if dict in (annotation, origin):
+        return "object"
+    raise TypeError(f"사전 후보 응답이 모르는 필드 타입: {name}: {annotation!r}")
+
+
+def _fields(model: type[BaseModel], *, objects: bool = True) -> dict:
+    shapes = {name: _shape(f.annotation, name) for name, f in model.model_fields.items()}
+    if not objects and (inner := [name for name, shape in shapes.items() if shape == "object"]):
+        raise TypeError(f"개념 필드에 객체 꼴(숨길 문서 ID 찾기 SQL 은 한 단계 깊이만): {inner}")
+    return {name: _SHAPES[shape] for name, shape in shapes.items()}
 
 
 PAYLOAD_FIELDS = _fields(CandidatePayload)
-CONCEPT_FIELDS = _fields(ConceptCreateRequest) | {"status": _fits(str)}  # before 의 회수 요청 때 상태
+CONCEPT_FIELDS = _fields(ConceptCreateRequest, objects=False) | {"status": _SHAPES["text"]}  # before 의 회수 요청 때 상태
 
 
 def _picked(data, fields: dict, hidden: set[str]) -> dict:

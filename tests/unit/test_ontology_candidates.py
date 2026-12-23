@@ -2,20 +2,21 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import pytest
 from asgi_client import request
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError, create_model
 
 from rag_api.adapters.rest.admin_ontology_candidates import require_candidate_page
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
-from rag_api.contracts.ontology import term_key
+from rag_api.contracts.ontology import ConceptCreateRequest, term_key
 from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
-from rag_api.settings.ontology_candidates import _shown
+from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 
@@ -146,6 +147,46 @@ def test_shown_payload_keeps_defined_fields_in_stored_order_only():
     kept = _shown({"payload": {"values": {"related_doc_ids": ["H", "D-1"]}}, "hidden_doc_ids": ["H"]})["payload"]
     assert kept == {"values": {"related_doc_ids": ["D-1"]}}
     assert _shown({"payload": ["H"]})["payload"] == {}  # 객체 아닌 내용(DB 제약 전 행)
+
+
+SAMPLES = {"text": "글", "texts": ["글"], "object": {}, "null": None}
+TEXT, TEXTS, OBJECT = {"text", "null"}, {"texts", "null"}, {"object"}
+
+
+def _accepts(fields: dict) -> dict:
+    return {name: {kind for kind, value in SAMPLES.items() if check(value)} for name, check in fields.items()}
+
+
+def test_field_tables_keep_the_shapes_of_the_current_models():
+    assert _accepts(PAYLOAD_FIELDS) == {"op": TEXT, "origin": TEXT, "requested_by": TEXT, "values": OBJECT, "before": OBJECT,
+                                        "source_doc_id": TEXT}
+    texts = {"synonyms", "related_doc_ids", "allowed_depts"}
+    assert _accepts(CONCEPT_FIELDS) == {name: TEXTS if name in texts else TEXT
+                                        for name in [*ConceptCreateRequest.model_fields, "status"]}
+
+
+class _Nested(BaseModel):
+    term: str
+
+
+@pytest.mark.parametrize("annotation", [int, bool, tuple[str, ...], _Nested, list[int], Literal[1, 2], Any])
+def test_unknown_field_types_stop_with_the_field_name(annotation):
+    """모르는 타입을 글로 보아 정상 값이 응답에서 말없이 빠지지 않게(검토 P3-1). 표는 import 때 만들어져 기동 · 시험 수집이 멈춤."""
+    with pytest.raises(TypeError, match="new_field"):
+        _fields(create_model("M", new_field=(annotation | None, None)))
+
+
+def test_object_field_in_concept_table_stops():
+    """개념 필드 안의 객체는 숨길 문서 ID 찾기 SQL(한 단계 깊이)을 지나 나가므로 표 단계에서 멈춤."""
+    model = create_model("M", __base__=ConceptCreateRequest, meta=(dict[str, Any], {}))
+    with pytest.raises(TypeError, match="meta"):
+        _fields(model, objects=False)
+
+
+def test_annotated_text_and_text_list_are_read_through():
+    model = create_model("M", a=(Annotated[str, Field(max_length=3)] | None, None),
+                         b=(Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)] | None, None))
+    assert _accepts(_fields(model)) == {"a": TEXT, "b": TEXTS}
 
 
 def test_every_origin_has_a_source_type():
