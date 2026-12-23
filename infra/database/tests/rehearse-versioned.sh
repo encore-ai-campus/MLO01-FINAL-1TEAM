@@ -242,7 +242,7 @@ SQL
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
             ;;
-        20261217_01_local_auth.sql)
+        20261223_04_local_auth.sql)
             PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
     esac

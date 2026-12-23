@@ -18,14 +18,16 @@ def main(container, db):
         return runner.psql(container, db, sql, stderr=subprocess.PIPE)
 
     root = Path(__file__).resolve().parents[1]
-    versions = json.loads((root / "releases/rag-v2.4.3.json").read_bytes())
-    prepare = (root / "releases/rag-v2.4.3.prepare.sql").read_bytes()
+    versions = json.loads((root / "releases/rag-v2.4.5.json").read_bytes())
+    prepare = (root / "releases/rag-v2.4.5.prepare.sql").read_bytes()
     if prepare.splitlines()[:1] != [b"-- db-release: new-local-auth-schema"]:
         raise AssertionError("Missing temporary CREATE contract")
     history = json.loads(query(runner.HISTORY))
     migrations = runner.read_plan({p.name: p.read_bytes() for p in (root / "migrations/v2.1").glob("*.sql")})
     remaining = runner.pending(migrations, history)
-    if versions != ["20261217_01"] or list(remaining)[:1] != versions:
+    if len(history) != 16 or max(history) != "20261223_02":
+        raise AssertionError("Expected the complete rag-v2.4.4 prefix (16 migrations)")
+    if versions != ["20261223_04"] or list(remaining)[:1] != versions:
         raise AssertionError("Expected the isolated LOCAL batch immediately after the applied prefix")
     plan = {v: remaining[v] for v in versions}
     sentinel = "SELECT handle FROM upmutok_auth.db_cicd_identity"
@@ -96,6 +98,8 @@ def main(container, db):
             raise AssertionError("Rejected preparation changed ACLs, history or schema")
 
     for mutation, reason in (
+        ("UPDATE db_release.migration_history SET filename='unexpected.sql' WHERE version='20261223_04';",
+         "Unexpected LOCAL migration filename"),
         ("GRANT DELETE ON public.auth_audit_log TO rag_auth;", "Unexpected LOCAL audit"),
         ("GRANT UPDATE (action) ON public.auth_audit_log TO rag_auth;", "Unexpected LOCAL audit"),
         ("ALTER TABLE public.user_account DISABLE TRIGGER revoke_inactive_session;", "LOCAL session revocation"),

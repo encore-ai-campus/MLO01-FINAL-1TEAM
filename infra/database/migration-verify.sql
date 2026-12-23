@@ -341,7 +341,7 @@ BEGIN
 END;
 $verify$;
 
--- Match the LOCAL artifact, independent of its as-yet unassigned release number.
+-- Validate LOCAL only after the reviewed rag-v2.4.5 increment.
 -- Old ledgers (including version-only fixtures) have no filename.
 DO $local_auth$
 DECLARE
@@ -358,9 +358,15 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT FROM db_release.migration_history h
-        WHERE (to_jsonb(h)->>'filename') ~ '^([0-9]{8}_[0-9]{2}_local_auth|local-auth)[.]sql$'
+        WHERE h.version='20261223_04'
     ) THEN
         RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM db_release.migration_history h
+        WHERE h.version='20261223_04' AND to_jsonb(h)->>'filename'='20261223_04_local_auth.sql'
+    ) THEN
+        RAISE EXCEPTION 'Unexpected LOCAL migration filename';
     END IF;
 
     IF has_any_column_privilege('rag_auth','public.auth_audit_log','INSERT,UPDATE,REFERENCES')

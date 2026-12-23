@@ -5,6 +5,8 @@ BEGIN
  IF current_user <> 'postgres'
     OR to_regprocedure('pg_temp.fingerprint(jsonb)') IS NULL
     OR to_regclass('db_release.migration_history') IS NULL
+    OR (SELECT count(*) FROM db_release.migration_history) <> 16
+    OR (SELECT max(version) FROM db_release.migration_history) IS DISTINCT FROM '20261223_02'
     OR current_database() <> 'rag_v21_teamdev'
     OR to_regnamespace('upmutok_auth') IS NOT NULL
     OR has_any_column_privilege('rag_auth','public.user_account','INSERT,UPDATE,REFERENCES')

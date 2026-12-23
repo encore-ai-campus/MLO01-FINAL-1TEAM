@@ -8,7 +8,7 @@ BEGIN;
 DO $check$
 BEGIN
     IF NOT EXISTS (SELECT FROM db_release.migration_history
-                   WHERE version='20261217_01' AND filename='20261217_01_local_auth.sql' AND result='success')
+                   WHERE version='20261223_04' AND filename='20261223_04_local_auth.sql' AND result='success')
        OR has_schema_privilege('rag_db_migrator','upmutok_auth','CREATE')
        OR has_schema_privilege('rag_auth','upmutok_auth','CREATE')
        OR has_schema_privilege('rag_app','upmutok_auth','USAGE')
