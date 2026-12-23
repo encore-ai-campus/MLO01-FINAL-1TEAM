@@ -3,7 +3,7 @@
 import asyncio
 import csv
 import io
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -220,6 +220,39 @@ def test_export_rejects_reversed_window():
     assert (caught.value.http_status, caught.value.extra) == (422, {"field": "to"})
     assert export._window(review.Sql("TRUE"), datetime(2026, 12, 1).date(), datetime(2026, 12, 1).date()).args[-2:] == (
         datetime(2026, 11, 30, 15, tzinfo=UTC), datetime(2026, 12, 1, 15, tzinfo=UTC))
+    # 못 쓰는 날짜 바로 옆은 그대로 구간이 됨
+    assert export._window(review.Sql("TRUE"), date(1, 1, 2), date(9999, 12, 30)).args[-2:] == (
+        datetime(1, 1, 1, 15, tzinfo=UTC), datetime(9999, 12, 30, 15, tzinfo=UTC))
+    neighbors = GoldenExportQuery.model_validate({"from": "0001-01-02", "to": "9999-12-30"})
+    with pytest.raises(AssertionError, match="기간 검사 전에 DB 연결"):  # 날짜 검사를 지나 DB 연결까지 감
+        asyncio.run(export.golden_cases(NoDb(), CALLER, neighbors))
+
+
+def test_export_rejects_unconvertible_dates_before_db():
+    """0001-01-01 · 9999-12-31 은 from · to 어느 쪽이든 DB 연결 · `golden_export` 감사 전에 422, field 는 준 쪽(둘 다 못 쓰면 from)."""
+    acquired = []
+
+    class CountingPool:
+        def acquire(self):
+            acquired.append(1)
+            raise AssertionError("날짜 검사 전에 DB 연결")
+
+    app = create_app()
+    app.state.pool, app.state.active_pack = CountingPool(), "it_service"
+
+    async def auth():
+        return admin()
+
+    app.dependency_overrides[get_auth_context] = auth
+    cases = [({field: day}, field) for field in ("from", "to") for day in ("0001-01-01", "9999-12-31")]
+    cases.append(({"from": "0001-01-01", "to": "9999-12-31"}, "from"))
+    for params, field in cases:
+        for fmt in ("json", "csv"):
+            got = request(app, "GET", "/admin/v1/feedback/golden-candidates/export", params={**params, "format": fmt})
+            error = got.json()["error"]
+            assert (got.status_code, error["code"], error["field"]) == (422, "VALIDATION_FAILED", field), (params, fmt, got.text)
+            assert "Content-Disposition" not in got.headers
+    assert acquired == []
 
 
 def test_routes_match_openapi(monkeypatch):

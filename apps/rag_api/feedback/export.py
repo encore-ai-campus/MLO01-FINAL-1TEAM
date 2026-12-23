@@ -15,7 +15,7 @@ from rag_api.feedback import review
 from rag_api.feedback.detail import Caller
 from rag_api.shared.csv_export import write_csv
 from rag_shared import audit
-from rag_shared.current_version import kst_date_range
+from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.errors import ApiError
 from rag_shared.policy import GRADE_A
 from rag_shared.sql import Sql, render
@@ -57,6 +57,9 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
     period = (query.start, query.end)
     if (period[0] or date.min) > (period[1] or date.max):
         raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
+    for field, day in (("from", query.start), ("to", query.end)):  # 한쪽씩: `_window` 는 날마다 양끝을 다 계산함
+        if kst_range_unconvertible(day, day):
+            raise ApiError(422, "VALIDATION_FAILED", f"{field}: 내보낼 수 없는 날짜입니다.", {"field": field})
     ctx = caller.ctx
     at = review.now()
     detail = {"from": query.start and query.start.isoformat(), "to": query.end and query.end.isoformat(),
