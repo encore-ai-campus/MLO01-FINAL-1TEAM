@@ -10,6 +10,7 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
@@ -412,6 +413,10 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
                             ))
                             assert latest_detail["forced"] is False and latest_detail["gate"]["passed"] is True
+                            gate_at = latest_detail["gate"]["evaluated_at"]
+                            assert gate_at.endswith("+09:00") and datetime.fromisoformat(gate_at) == await owner.fetchval(
+                                "SELECT evaluated_at FROM pack_eval_run WHERE eval_id = $1", UUID(latest_detail["gate"]["eval_id"])
+                            )
 
                             # 게이트 8: pack_gate_mode.enforce = true → 미달/없음 시 사유가 있어도 409 차단
                             await owner.execute("""
