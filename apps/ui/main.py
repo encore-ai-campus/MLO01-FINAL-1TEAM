@@ -135,11 +135,16 @@ async def protect_workspace(request: Request):
     if not request.app.state.login_required or request.scope["route"].name in ("health", "ready"):
         return
     request.state.account = await verified_session(request)
-    if request.state.account is None and request.scope["route"].name not in ("root", "ui-login"):
+    if request.state.account is not None:
+        # Validate the same principal before rendering or forwarding any protected action.
+        request.state.workspace_context = await page_context(request)
+    elif request.scope["route"].name not in ("root", "ui-login"):
         raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
 
 
 async def page_context(request: Request) -> dict:
+    if hasattr(request.state, "workspace_context"):
+        return dict(request.state.workspace_context)
     try:
         data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
     except ApiFailure as exc:
@@ -151,9 +156,13 @@ async def page_context(request: Request) -> dict:
         raise invalid_response()
     data["account"] = None
     if request.app.state.login_required:
-        if data.get("authenticated") is not (request.state.account is not None):
+        account = request.state.account
+        if (data.get("authenticated") is not (account is not None)
+                or data.get("account_user_id") != (account and account["user_id"])
+                or data.get("account_role") != (account and account["role"])
+                or data.get("account_dept") != (account and account.get("dept_code"))):
             raise session_unavailable()
-        data["account"] = request.state.account
+        data["account"] = account
     elif request.app.state.local_login_enabled and data.get("authenticated") is True:
         data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
     questions = data.get("ojt_questions")

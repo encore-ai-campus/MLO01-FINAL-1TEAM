@@ -15,7 +15,7 @@ ORIGIN = "https://officemanlab.com"
 ME = "/api/v1/auth/me"
 CONTEXT = "/api/v1/ui/context"
 HOME = "/ui/groupware"
-ACCOUNT = dict(user_id=str(UUID(int=1)), name="검증 사용자", role="employee")
+ACCOUNT = dict(user_id=str(UUID(int=1)), name="검증 사용자", role="employee", dept_code="HR")
 DENIED = {"error": {"code": "UNAUTHENTICATED", "message": "login", "trace_id": "test"}}
 SESSION = {"Cookie": SESSION_COOKIE + "=synthetic"}
 
@@ -47,7 +47,10 @@ class Web01Session(TestCase):
         self.assertEqual(req.url.path, CONTEXT)
         if self.context_failure is not None:
             return self.context_failure
-        return httpx.Response(200, json={"departments": {}, "authenticated": valid})
+        return httpx.Response(200, json={
+            "departments": {}, "authenticated": valid, "account_user_id": ACCOUNT["user_id"] if valid else None,
+            "account_role": ACCOUNT["role"] if valid else None, "account_dept": "HR" if valid else None,
+        })
 
     def closed(self, response, status):
         self.assertEqual(response.status_code, status)
@@ -87,13 +90,13 @@ class Web01Session(TestCase):
         for path in ("/", "/login?next=https://other.invalid"):
             result = self.client.get(path, headers=SESSION)
             self.assertEqual((result.status_code, result.headers["location"]), (303, HOME))
-        self.assertEqual(self.calls, [ME, ME])
+        self.assertEqual(self.calls, [ME, CONTEXT, ME, CONTEXT])
         self.client.cookies.set(SESSION_COOKIE, "synthetic")
         result = self.client.get("/", follow_redirects=True)
         self.assertEqual(len(result.history), 1)
         self.assertIn("검증 사용자", result.text)
         self.assertIn("no-store", result.headers["cache-control"])
-        self.assertEqual(self.calls[-3:], [ME, ME, CONTEXT])
+        self.assertEqual(self.calls[-4:], [ME, CONTEXT, ME, CONTEXT])
         for path in ("/ui/admin/settings", "/ui/manager"):
             self.assertEqual(self.client.get(path).status_code, 403)
         self.assertEqual(self.client.post("/ui/qa", headers={"Origin": "https://wrong.invalid"}).status_code, 403)
@@ -123,6 +126,19 @@ class Web01Session(TestCase):
             self.context_failure = bad
             self.closed(self.client.get(HOME, headers=SESSION), 503)
             self.assertGreaterEqual(self.client.get("/readyz", headers=SESSION).status_code, 400)
+
+    def test_mixed_principals_block_pages_and_writes_before_dispatch(self):
+        valid = {"departments": {}, "authenticated": True, "account_user_id": ACCOUNT["user_id"],
+                 "account_role": ACCOUNT["role"], "account_dept": ACCOUNT["dept_code"]}
+        for key, value in (("account_user_id", str(UUID(int=2))), ("account_role", "admin"),
+                           ("account_dept", "OPS"), ("authenticated", False)):
+            for invalid in (valid | {key: value}, {k: v for k, v in valid.items() if k != key}):
+                with self.subTest(key=key, missing=key not in invalid):
+                    self.context_failure = httpx.Response(200, json=invalid)
+                    for path in ("/", "/login", HOME, "/ui/manager", "/readyz"):
+                        self.closed(self.client.get(path, headers=SESSION), 503)
+                    self.closed(self.client.post("/ui/qa", headers=SESSION | {"Origin": ORIGIN}), 503)
+        self.assertEqual(set(self.calls), {ME, CONTEXT})
 
     def test_disabled_or_unconfigured_is_unavailable(self):
         for client in (self.site(False), self.site(origin=None)):

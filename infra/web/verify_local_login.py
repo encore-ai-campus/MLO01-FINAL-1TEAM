@@ -79,8 +79,10 @@ def run(*, required=True):
 
     @api.get('/api/v1/ui/context')
     async def context(req: Request):
-        return {'departments': {'HR': '인사팀'}, 'authenticated': bool(await routes.current_account(req)),
-                'account_dept': 'HR'}
+        user = await routes.current_account(req)
+        return {'departments': {'HR': '인사팀'}, 'authenticated': bool(user),
+                'account_user_id': user and str(user['user_id']), 'account_role': user and user['role'],
+                'account_dept': user and user['dept_code']}
 
     @api.post('/api/v1/search/documents')
     async def public_search():

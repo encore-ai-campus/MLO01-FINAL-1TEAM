@@ -44,6 +44,8 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     return {
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
+        "account_user_id": str(ctx.user_id) if active and ctx.user_id else None,
+        "account_role": ctx.role.lower() if active and ctx.role else None,
         "authenticated": active,
         "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
     }
