@@ -280,7 +280,7 @@ def test_confirm_after_the_reservation_is_gone_writes_nothing(with_pool):
 
 
 def test_numbering_skips_ids_kept_only_in_the_intake_ledger(with_pool):
-    """작업 결과는 90일 뒤 지워짐. 그 뒤에도 실패 · 포기한 번호를 다시 쓰지 않는 근거는 접수 기록(영구 원장)뿐."""
+    """작업 결과는 보관 기간(기본 90일, retention_policy) 뒤 지워짐. 그 뒤에도 실패 · 포기한 번호를 다시 쓰지 않는 근거는 접수 기록(영구 원장)뿐."""
     async def go(pool):
         uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
         j = job(uploader, "IT-RR-007")
@@ -363,9 +363,8 @@ effective_from: "2026-12-01"
                 " WHERE action = 'acl_denied' AND detail_json->>'trace_id' = ANY($1::text[])",
                 [recorded_tid, failed_tid])
             assert len(rows) == 1 and rows[0]["actor_user_id"] == ctx.user_id
-            role_denied = reason == "role_required"  # 역할 확인은 본문을 읽기 전
             assert json.loads(rows[0]["detail_json"]) == {
-                "via": "upload", "doc_id": None if role_denied else doc_id, "mode": None if role_denied else mode,
+                "via": "upload", "doc_id": doc_id, "mode": mode,
                 "http_status": status, "reason": reason, "trace_id": recorded_tid, "actor_role": role.lower(),
             }
             intake.reserve.assert_not_called()

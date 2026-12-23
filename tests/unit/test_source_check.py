@@ -7,13 +7,14 @@ from rag_shared.source_check import (
     DOC_TYPES,
     HEADER_REQUIRED,
     KNOWN_KEYS,
+    approval_scope_fits,
     is_nonempty_title,
     is_valid_title,
     security_level,
     validate_header_fields,
     validate_source,
 )
-from rag_shared.version_header import parse_source
+from rag_shared.version_header import parse_source, render_header, split_header
 
 DEPTS = {"COMMON": True, "HR": True, "FIN": True, "OLD": False}  # OLD: 폐지된 부서
 SRC = """---
@@ -274,3 +275,31 @@ def test_validate_header_fields_rejects_invalid_values(patch, expected):
         **patch,
     }
     assert expected in validate_header_fields(meta)
+
+
+def _scope(level, *depts):
+    return {"security_level": level, "allowed_depts": list(depts)}
+
+
+@pytest.mark.parametrize(
+    "doc, head, fits",
+    [
+        (_scope("B", "IT"), _scope("B", "IT"), True),  # 일치
+        (_scope("B", "HR", "IT"), _scope("B", "IT", "HR"), True),  # 부서 순서만 다름
+        (_scope("B", "IT", "HR"), _scope("B", "IT"), False),  # 문서가 넓음(부서)
+        (_scope("B", "HR"), _scope("A", "HR"), False),  # B > A: B 는 모든 ADMIN 이 봄
+        (_scope("C", "ALL_EMP"), _scope("B", "HR"), False),  # C > B
+        (_scope("D", "PUBLIC"), _scope("C", "ALL_EMP"), False),  # D > C
+        (_scope("B", "IT"), _scope("B", "IT", "HR"), True),  # 문서가 좁음(부서)
+        (_scope("A", "HR"), _scope("B", "HR"), True),  # 문서가 좁음(등급)
+        (_scope("B", "HR"), _scope("C", "ALL_EMP"), True),
+        (_scope("D", "PUBLIC"), _scope("D", "PUBLIC"), True),
+        (_scope("B", "IT"), _scope("B", "IT", "IT"), True),  # 대기 판 부서 중복
+        (_scope("B", "IT"), {"allowed_depts": ["IT"]}, False),  # security_level 없음(12-01 전 판)
+        (_scope("B", "IT"), split_header(render_header({"doc_id": "X"}))[0], False),  # 값 null
+        (_scope("B", "IT"), {}, False),  # 빈 · 읽을 수 없는 머리말
+        (_scope("B", "IT"), _scope("C", "IT"), False),  # 등급 · 부서 짝 어김
+    ],
+)
+def test_approval_scope_fits_only_when_document_is_within_pending_scope(doc, head, fits):
+    assert approval_scope_fits(doc, head) is fits

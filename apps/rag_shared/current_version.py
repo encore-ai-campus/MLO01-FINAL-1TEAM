@@ -2,7 +2,7 @@
 
 "오늘"은 앱이 요청마다 한국 날짜로 한 번 계산해 넘깁니다(같은 요청의 배지도 같은 값). DB 의 CURRENT_DATE 는 쓰지 않습니다(DB 시간대에 따라 하루 어긋남).
 """
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 
 from rag_shared.sql import Sql
 
@@ -18,6 +18,18 @@ def quarter(now: datetime) -> str:
     """접수 기록의 `sync_quarter`: 한국 시각 기준 `YYYY-Qn`(16차 3절 #7)."""
     now = now.astimezone(KST)
     return f"{now.year}-Q{(now.month - 1) // 3 + 1}"
+
+
+def kst_date_range(start: date, end: date) -> tuple[datetime, datetime]:
+    """한국 날짜 `start`·`end`(양끝 포함) → UTC `[시작, 끝)`: 시작일 KST 자정부터 종료일 다음 날 KST 자정 전까지."""
+    return (datetime.combine(start, time(), KST).astimezone(UTC),
+            datetime.combine(end + timedelta(days=1), time(), KST).astimezone(UTC))
+
+
+def quarter_start(index: int) -> datetime:
+    """UTC 분기 시작 시각. `index` 는 `year * 4 + (month - 1) // 3`(신고 파티션 경계와 같은 UTC 분기)."""
+    year, quarter = divmod(index, 4)
+    return datetime(year, quarter * 3 + 1, 1, tzinfo=UTC)
 
 
 def current_predicate(today: date, d: str = "d", v: str = "v") -> Sql:

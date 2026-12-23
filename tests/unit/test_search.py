@@ -268,7 +268,8 @@ def test_status_concepts_and_no_scores():
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     assert [c.model_dump() for c in r.concepts] == [{"concept_id": "CON-XX-901", "canonical_term": "지출결의서"}]
     text = r.model_dump_json()
-    assert not any(k in text for k in ("bm25", "cosine", "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
+    assert not any(k in text for k in ("bm25", "cosine", "vector_rank", "keyword_rank", "graph_rank",
+                                       "rrf", "final", "lexemes", "keyword", "trace\"", "3.2", "0.036"))
 
 
 @pytest.fixture
@@ -297,7 +298,7 @@ def test_route_anonymous_and_response_shape(app):
 @pytest.mark.parametrize("body", [
     {"query": ""}, {"query": "가" * 201}, {"query": "a\u0000"}, {"limit": 0}, {"limit": 31}, {"doc_types": ["memo"]},
     {"dept_filter": ["FIN\u0000"]}, {"cursor": "x" * 65}, {"query": 3}, {"query": None}, {"query": "   "},
-    {"query": "\u3000\t"}, {"dept_filter": ["FIN"] * 11}, {"dept_filter": ["x" * 17]}, {"doc_types": ["ojt_guide"] * 5}])
+    {"query": "\u3000\t"}, {"dept_filter": ["FIN"] * 11}, {"dept_filter": ["x" * 33]}, {"doc_types": ["ojt_guide"] * 5}])
 def test_bad_request_422(app, body):
     r = post(app, SEARCH, {"query": "정산", **body})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED")

@@ -15,6 +15,7 @@ from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChu
 from rag_api.rules.values import Rules
 from rag_api.settings import ontology
 from rag_shared.current_version import today_kst
+from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import _normalize
 
 TEMPLATE, CASE = "standard_template", "benchmark_reference"  # 사규가 아닌 참고 자료: documents·total 이 아니라 따로(reference_templates·reference_cases)
@@ -54,8 +55,8 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
         if hit:
             cards.append(TermCard(concept_id=c.concept_id, canonical_term=c.canonical_term, definition=c.description,
                                   matched_text=hit, dept_owner=c.dept_owner))
-    mine = {ctx.dept_code, *ctx.extra_depts} - {None, "COMMON"} if ctx.status == "ACTIVE" else set()
-    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != "COMMON", t.concept_id))
+    mine = {ctx.dept_code, *ctx.extra_depts} - {None, COMMON_DEPT} if ctx.status == "ACTIVE" else set()
+    return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != COMMON_DEPT, t.concept_id))
 
 
 async def search_documents(engine: KnowledgeEngine, departments: dict[str, str], rules: Rules, req: SearchRequest,

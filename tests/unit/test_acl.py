@@ -3,8 +3,10 @@ from datetime import date, datetime
 import pytest
 
 from rag_api.auth.context import AuthContext
-from rag_api.knowledge_engine.acl import (AccessFilter, Sql, access_filter, acl_predicate, active_packs, denied_predicate,
-                                          hidden_predicate, predicate, render, visible_predicate, visible_set)
+from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, SearchCriteria, Sql, access_filter,
+                                          acl_predicate, active_packs, authorization_scope, criteria_predicate_sql,
+                                          denied_predicate, hidden_predicate, predicate, render, scope_predicate_sql,
+                                          visible_predicate, visible_set)
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)
@@ -123,10 +125,15 @@ def test_denied_predicate_is_none_for_admin_and_honors_aliases():
 def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
     flt = access_filter(ctx(status="ACTIVE", dept="HR", extra=["FIN"]), ["base", "it_service"], TODAY,
                         dept_filter=("FIN",), doc_types=("official_policy",), doc_ids=("D1", "D2"))
-    assert flt == AccessFilter(("PUBLIC", "ALL_EMP", "HR", "FIN"), (), ("base", "it_service"), TODAY,
-                               ("FIN",), ("official_policy",), ("D1", "D2"))
+    want_scope = AuthorizationScope(("PUBLIC", "ALL_EMP", "HR", "FIN"), (), ("base", "it_service"), TODAY)
+    want_criteria = SearchCriteria(("FIN",), ("official_policy",), ("D1", "D2"))
+    assert flt == AccessFilter(want_scope, want_criteria)
+    assert flt.scope == want_scope and flt.criteria == want_criteria
     assert flt.exclude_benchmark_reference is True
+    assert flt.visible_depts == ("PUBLIC", "ALL_EMP", "HR", "FIN")
+    assert flt.dept_filter == ("FIN",) and flt.doc_types == ("official_policy",) and flt.doc_ids == ("D1", "D2")
     p = predicate(flt)
+    assert p == scope_predicate_sql(want_scope) + criteria_predicate_sql(want_criteria)
     assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                       " AND d.allowed_depts && $?::text[] AND d.dept_owner = ANY($?::text[])"
                       " AND d.doc_type = ANY($?::text[]) AND d.doc_id = ANY($?::text[])")
@@ -140,3 +147,50 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
                                                ["base", "it_service", "benchmark"], TODAY)
     assert access_filter(ctx("system"), ["base"], TODAY).visible_depts == ("PUBLIC", "ALL_EMP")
     assert access_filter(ctx(status="PENDING", dept="HR"), ["base"], TODAY).visible_depts == ("PUBLIC",)
+
+
+def test_authorization_scope_is_immutable_and_criteria_only_narrows():
+    scope = authorization_scope(ctx(status="ACTIVE", dept="FIN"), ["base", "it_service"], TODAY, exclude_grade_a=True)
+    with pytest.raises(AttributeError):
+        scope.visible_depts = None  # type: ignore[misc]
+    narrowed = AccessFilter(scope, SearchCriteria(dept_filter=("HR",), doc_ids=("HR-1",)))
+    base_sql = scope_predicate_sql(scope)
+    full_sql = predicate(narrowed)
+    assert full_sql.text.startswith(base_sql.text + " AND ")
+    assert full_sql.args[:len(base_sql.args)] == base_sql.args
+    assert " OR " not in criteria_predicate_sql(narrowed.criteria).text
+
+
+def test_exclude_grade_a_applies_to_predicate_visible_predicate_and_archive_where():
+    from rag_api.contracts.search import ArchiveSearchRequest
+    from rag_api.search.archive import archive_where
+
+    hr = ctx(status="ACTIVE", dept="HR")
+    admin = ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN")
+
+    hr_flt = access_filter(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert hr_flt.exclude_grade_a is True
+    hr_pred = predicate(hr_flt)
+    assert hr_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                            " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
+    assert hr_pred.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+    assert hr_pred == acl_predicate(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert archive_where(ArchiveSearchRequest(query="정산"), hr, TODAY) == hr_pred
+
+    admin_flt = access_filter(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    admin_pred = predicate(admin_flt)
+    assert admin_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                               " AND d.security_level <> 'A'")
+    assert admin_pred.args == (TODAY, ["base", "it_service"])
+    assert admin_pred == acl_predicate(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert archive_where(ArchiveSearchRequest(query="정산"), admin, TODAY) == admin_pred
+
+    hr_vis = visible_predicate(hr, ["base", "it_service"], exclude_grade_a=True)
+    assert hr_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                           " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
+    assert hr_vis.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
+
+    admin_vis = visible_predicate(admin, ["base", "it_service"], exclude_grade_a=True)
+    assert admin_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
+                              " AND d.security_level <> 'A'")
+    assert admin_vis.args == (["base", "it_service"],)

@@ -4,6 +4,7 @@ import math
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
+import uuid
 from uuid import UUID
 
 import asyncpg
@@ -55,8 +56,14 @@ def cfg(**kw):
     return Config(database_url="x", **kw)
 
 
-def edge(rel, s, o, source_doc_id="SRC", evidence_version_id=None, **cond):
-    return GraphEdge(rel, s, o, json.dumps(cond) if cond else None, source_doc_id, evidence_version_id)
+_AUTO_ID = object()
+
+
+def edge(rel, s, o, source_doc_id="SRC", evidence_version_id=None, assertion_id=_AUTO_ID, **cond):
+    cond_json = json.dumps(cond) if cond else None
+    aid = (uuid.uuid5(uuid.NAMESPACE_URL, f"{rel}:{s}:{o}:{source_doc_id}:{evidence_version_id}:{cond_json}")
+           if assertion_id is _AUTO_ID else assertion_id)
+    return GraphEdge(rel, s, o, cond_json, source_doc_id, evidence_version_id, aid)
 
 
 def law(chunk_id, doc_code, **kw):
@@ -83,8 +90,9 @@ class FakePorts:
 
     def __init__(self, keyword_rows=(), vector_rows=(), rep_rows=(), *, law_kw=(), law_vec=(), edges=(),
                  graph_docs=None, edge_sources=None, graph_targets=(None, None, None), visible_docs=None,
-                 hidden_docs=None, discoverable=(), stale_docs=(), drop_chunk_ids=()):
+                 visible_graph_nodes=None, hidden_docs=None, discoverable=(), stale_docs=(), drop_chunk_ids=()):
         self.calls: dict[str, tuple] = {}
+        self.step_calls: list[tuple] = []
         self.hydrate_calls: list[tuple] = []
         self._kw = [KeywordHit(r["chunk_id"], r["doc_id"], r.get("bm25")) for r in keyword_rows]
         self._vec = [VectorHit(r["chunk_id"], r["doc_id"], r["distance"]) for r in vector_rows]
@@ -97,6 +105,7 @@ class FakePorts:
                               if edge_sources is None else dict(edge_sources))
         self._graph_targets = ({}, {}, {}) if graph_targets == (None, None, None) else graph_targets
         self._visible_docs = dict(visible_docs or {})
+        self._visible_graph_nodes = set(visible_graph_nodes) if visible_graph_nodes is not None else None
         self._hidden_docs = dict(hidden_docs or {})
         self._discoverable = list(discoverable)
         self._stale_docs = set(stale_docs)
@@ -150,9 +159,17 @@ class FakePorts:
         ports = self
 
         class _GRAPH:
-            async def edges(self, flt):
-                ports.calls["edges"] = (flt,)
-                return list(ports._edges)
+            async def step_edges(self, flt, frontier, *, relation_type, direction, limit):
+                call = (flt, list(frontier), relation_type, direction, limit)
+                ports.calls["step_edges"] = call
+                ports.step_calls.append(call)
+                fset = set(frontier)
+                matched = [
+                    e for e in ports._edges
+                    if e.relation_type == relation_type
+                    and ((e.subject_key in fset) if direction == "out" else (e.object_key in fset))
+                ]
+                return matched[:limit]
         return _GRAPH()
 
     @property
@@ -165,16 +182,29 @@ class FakePorts:
                 ports.hydrate_calls.append((flt, list(chunk_ids)))
                 return {cid: ports._chunks[cid] for cid in chunk_ids if cid in ports._chunks}
 
-            async def edge_sources(self, flt, doc_ids):
-                ports.calls["edge_sources"] = (flt, list(doc_ids))
-                return {d: ports._edge_sources[d] for d in doc_ids if d in ports._edge_sources}
+            async def verify_assertions(self, flt, assertion_ids):
+                ports.calls["verify_assertions"] = (flt, list(assertion_ids))
+                wanted = set(assertion_ids)
+                return {
+                    e.assertion_id: e for e in ports._edges
+                    if e.assertion_id is not None and e.assertion_id in wanted
+                    and e.source_doc_id in ports._edge_sources
+                    and (e.evidence_version_id is None or e.evidence_version_id == ports._edge_sources[e.source_doc_id])
+                }
+
+            async def visible_graph_nodes(self, scope, node_ids):
+                ports.calls["visible_graph_nodes"] = (scope, list(node_ids))
+                if ports._visible_graph_nodes is None:
+                    return set(node_ids)
+                return {d for d in node_ids if d in ports._visible_graph_nodes}
 
             async def graph_docs(self, flt, doc_ids):
                 ports.calls["graph_docs"] = (flt, list(doc_ids))
                 return {d: ports._graph_docs[d] for d in doc_ids if d in ports._graph_docs}
 
-            async def graph_targets(self, ctx, packs, target_ids, today):
+            async def graph_targets(self, ctx, packs, target_ids, today, *, exclude_grade_a=False):
                 ports.calls["graph_targets"] = (ctx, list(packs), list(target_ids), today)
+                ports.calls["graph_targets_exclude_grade_a"] = exclude_grade_a
                 return ports._graph_targets
 
             async def visible_docs(self, flt):
@@ -546,16 +576,16 @@ def test_procedure_graph_reads_targets_once_and_verifies_edge_sources():
     assert items == [GraphItem("SRC", filter_graph("SRC", expected_meta, VISIBLE, OWNERS, GRAPH_TITLES))]
     doc_flt, doc_ids = p.calls["graph_docs"]
     assert doc_ids == ["SRC", "NOPE"] and "current_version_id" in predicate(doc_flt).text  # 요청 문서는 현행·열람 조건
-    assert p.calls["edge_sources"] == (doc_flt, ["SRC", "FORBIDDEN_SRC"])  # 명제 출처를 PG 원본에서 재확인
+    assert p.calls["verify_assertions"][0] == doc_flt  # 명제 원본 assertion_id 를 PG 원본에서 재확인
     t_ctx, t_packs, target_ids, target_today = p.calls["graph_targets"]
     assert (t_ctx, t_packs, target_today) == (HR, ["base", "it_service"], D1)
     assert target_ids == ["A", "B", "F", "HIDDEN", "OLD"]  # 단계·서식·충돌 상대를 한 번에(걸러진 명제 대상은 없음)
 
 
-def test_graph_meta_skips_edge_sources_when_no_edges_returned():
+def test_graph_meta_skips_verify_assertions_when_no_edges_returned():
     p = FakePorts(edges=[], graph_docs={"SRC": "W"})
     assert asyncio.run(p.engine().procedure_graph(["SRC"], HR, today=D1)) == []
-    assert "edges" in p.calls and "edge_sources" not in p.calls
+    assert "step_edges" in p.calls and "verify_assertions" not in p.calls
 
 
 TITLES = [{"doc_id": "D1", "title": "급여 지급 규정", "dept_name": "인사·노무", "dept_owner": "HR"},
@@ -597,7 +627,7 @@ def test_doc_ids_reach_every_channel():
                   rep_rows=[row("n", doc_id="N")], graph_docs={"D1": "제목"},
                   edges=[edge("precedes", "D1", "N", source_doc_id="D1")])
     run(p.engine(), RetrievalQuery("지결 기한", strategy="graph_hybrid", doc_ids=("D1", "N")))
-    for name in ("keyword", "vector", "hydrate_chunks", "graph_docs", "edges", "edge_sources", "representative"):
+    for name in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
         flt = p.calls[name][0]
         where = predicate(flt)
         assert flt.doc_ids == ("D1", "N") and "d.doc_id = ANY($?::text[])" in where.text and ["D1", "N"] in where.args, name
@@ -946,3 +976,52 @@ def test_pg_law_vector_widens_hnsw_only_for_laws():
     asyncio.run(PgKeywordIndex(kw_pool).search(flt, "지결", 20))
     asyncio.run(PgLawIndex(law_kw_pool).keyword(D1, "지결", 15))
     assert kw_pool.executed == [] and law_kw_pool.executed == []
+
+
+def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_graph():
+    ev = UUID(int=99)
+    edges = [GraphEdge("precedes", "SRC", "STEP", "{}", "SRC", ev, UUID(int=101)),
+             GraphEdge("conflictsWith", "SRC", "CONF", '{"clause_pair":"a","priority_rule":"b"}', "SRC", ev, UUID(int=102))]
+    p = FakePorts(
+        keyword_rows=[row("SRC-1", "SRC", bm25=2.0)],
+        vector_rows=[row("SRC-1", "SRC", distance=0.1)],
+        rep_rows=[row("SRC-1", "SRC"), row("STEP-1", "STEP")],
+        edges=edges,
+        graph_docs={"SRC": "출처"},
+        edge_sources={"SRC": ev},
+        graph_targets=({"STEP": True, "CONF": True}, {"STEP": "HR", "CONF": "HR"}, {"STEP": "단계", "CONF": "충돌"}),
+        visible_docs={"SRC": "B"},
+    )
+    eng = p.engine()
+    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", exclude_grade_a=True), HR, today=D1))
+    for key in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
+        assert p.calls[key][0].exclude_grade_a is True, key
+
+    asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, exclude_grade_a=True))
+    assert p.calls["visible_docs"][0].exclude_grade_a is True
+
+    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, exclude_grade_a=True))
+    assert p.calls["graph_docs"][0].exclude_grade_a is True
+    assert p.calls["step_edges"][0].exclude_grade_a is True
+    assert p.calls["verify_assertions"][0].exclude_grade_a is True
+    assert p.calls["graph_targets_exclude_grade_a"] is True
+
+    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1))
+    assert p.calls["graph_docs"][0].exclude_grade_a is False
+    assert p.calls["graph_targets_exclude_grade_a"] is False
+
+
+def test_engine_caches_embedder_signature_at_init(monkeypatch):
+    """P3-3: `inspect.signature` 는 `KnowledgeEngine.__init__` 에서 1회만 호출되고 요청마다 반복되지 않습니다."""
+    import rag_api.knowledge_engine.engine as eng_mod
+
+    use_dictionary((), "v1.0:0")
+    p = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
+    eng = p.engine()
+
+    def fail_signature(*args, **kwargs):
+        raise AssertionError("inspect.signature must not be called per request")
+
+    monkeypatch.setattr(eng_mod.inspect, "signature", fail_signature)
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결"), HR, today=D1))
+    assert [c.chunk_id for c in res.chunks] == ["A", "B"]
