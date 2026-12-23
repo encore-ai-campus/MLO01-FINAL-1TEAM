@@ -149,7 +149,10 @@ SELECT pg_temp.expect(r, format('INSERT INTO public.knowledge_assertion (relatio
                       ' ''o'', %L, ''DOC-CHK-BASE'')', p), w)
 FROM unnest(ARRAY['rag_app', 'rag_pipeline']) AS r CROSS JOIN (VALUES
     ('{}', ''), ('{"clause_pair": "제1조 vs 제2조", "priority_rule": "세칙 우선"}', ''),
-    ('[]', '23514 chk_knowledge_assertion_condition_object'), ('null', '23514 chk_knowledge_assertion_condition_object')
+    ('{"clause_pair": "제1조 vs 제2조"}', ''), ('{"priority_rule": "세칙 우선"}', ''),
+    ('[]', '23514 chk_knowledge_assertion_condition_object'), ('null', '23514 chk_knowledge_assertion_condition_object'),
+    ('{"clause_pair": 1}', '23514 chk_knowledge_assertion_condition_object'),
+    ('{"priority_rule": null}', '23514 chk_knowledge_assertion_condition_object')
 ) AS c(p, w);
 ROLLBACK;
 SQL

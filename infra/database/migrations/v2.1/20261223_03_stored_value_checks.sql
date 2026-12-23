@@ -6,8 +6,9 @@
 --   pipeline_job.reservation_warnings (reservation reconcile), document_intake.warnings (upload job status).
 -- JSON objects (any other JSON value is refused):
 --   review_task.payload_json (candidate list, detail and decision), knowledge_assertion.condition_json (conflict edges of
---   the collaboration graph), pipeline_job.restore_payload (restore jobs), pipeline_checkpoint.metadata_json (pack
---   install checkpoints; the archive guard reads keys from it).
+--   the collaboration graph; clause_pair and priority_rule, the two keys the graph reads, are strings when present),
+--   pipeline_job.restore_payload (restore jobs), pipeline_checkpoint.metadata_json (pack install checkpoints; the archive
+--   guard reads keys from it).
 -- CASE keeps array_position away from multi-dimensional arrays (it would raise 0A000 instead of a check violation) and
 -- every result is true or false.
 -- If a stored row already fails a new check the migration stops and names the table and column (never the value).
@@ -55,7 +56,10 @@ ALTER TABLE public.ontology_concept
 
 ALTER TABLE public.knowledge_assertion
     DROP CONSTRAINT IF EXISTS chk_knowledge_assertion_condition_object,
-    ADD CONSTRAINT chk_knowledge_assertion_condition_object CHECK (coalesce(jsonb_typeof(condition_json) = 'object', false))
+    ADD CONSTRAINT chk_knowledge_assertion_condition_object CHECK (coalesce(
+        jsonb_typeof(condition_json) = 'object'
+        AND coalesce(jsonb_typeof(condition_json -> 'clause_pair'), 'string') = 'string'
+        AND coalesce(jsonb_typeof(condition_json -> 'priority_rule'), 'string') = 'string', false))
         NOT VALID;
 
 ALTER TABLE public.review_task
