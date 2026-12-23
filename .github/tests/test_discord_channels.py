@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from textwrap import dedent
+
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import discord_channels as router
+import discord_cards as cards
+import discord_events as events
 import discord_deployment as deployment
 sys.path.pop(0)
 
@@ -41,6 +43,8 @@ class RoutingTest(unittest.TestCase):
         self.posts = []
         self.errors = {}
         self.lookup_errors = set()
+        self.repository = {"full_name": REPO, "private": False, "visibility": "public"}
+        self.enterContext(patch.object(cards, "VERIFIED_ARCHIVES", {(REPO, self.channels[PUBLIC])}))
         self.env = {"DISCORD_USER_MAP": json.dumps(USERS), "PR_MANAGER": ADMIN,
                     "GITHUB_EVENT_PATH": str(self.root / "event.json"), "GITHUB_RUN_ATTEMPT": "1",
                     "GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "fake",
@@ -54,7 +58,7 @@ class RoutingTest(unittest.TestCase):
         self.enterContext(patch.object(router, "exchange", side_effect=self.exchange))
         self.pr = {"number": 42, "title": "Example", "user": {"login": GEONWOO},
                    "head": {"ref": "test", "repo": {"full_name": REPO}},
-                   "base": {"ref": "dev"}, "body": "body", "html_url": "https://example.org/pr",
+                   "base": {"ref": "dev"}, "body": "body", "html_url": "https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/42",
                    "merged": True, "created_at": STAMP, "merged_at": STAMP}
 
     def exchange(self, url, msg=None):
@@ -75,21 +79,27 @@ class RoutingTest(unittest.TestCase):
         return {"id": "123456789012345678", "mentions": [{"id": x} for x in msg["allowed_mentions"]["users"]]}
 
     def workflow(self, name, event):
-        path = ROOT / "workflows" / f"discord-{name}.yml"
-        raw = path.read_text(encoding="utf-8")
-        code = dedent(raw.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        event["repository"] = self.repository
+        if name == "comment-notify":
+            event["issue"]["pull_request"] = {}
+            event["action"] = "created"
+            kind = "issue_comment"
+        elif name == "main-approval":
+            event["action"] = "submitted"
+            event["review"]["state"] = "approved"
+            kind = "pull_request_review"
+        else:
+            kind = "pull_request_review" if event["action"] == "submitted" else "pull_request"
+        os.environ["GITHUB_EVENT_NAME"] = kind
         Path(self.env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
-        with patch("urllib.request.urlopen", return_value=io.StringIO(json.dumps(self.pr))), \
-                self.assertRaises(SystemExit) as stop:
-            exec(compile(code, str(path), "exec"), {})
-        if stop.exception.code != 0:
-            raise stop.exception
+        with patch.object(events, "github", return_value=self.pr):
+            events.main()
 
-    def assert_destinations(self, *recipients, fallback=()):
+    def assert_destinations(self, *recipients):
         self.assertCountEqual([login for login, _ in self.posts], [*recipients, PUBLIC])
         self.assertEqual(self.posts[-1][0], PUBLIC)
         for login, msg in self.posts:
-            ids = list(map(uid, fallback)) if login == PUBLIC else [uid(login)]
+            ids = [] if login == PUBLIC else [uid(login)]
             self.assertEqual(msg["allowed_mentions"], {"parse": [], "users": ids})
             self.assertEqual(msg["content"].count("<@"), len(ids))
             for user in ids:
@@ -107,16 +117,16 @@ class RoutingTest(unittest.TestCase):
                 self.posts.clear()
                 self.workflow("notify", {"action": action, "pull_request": self.pr,
                               "assignee": {"login": HANSOL}, "requested_reviewer": {"login": REVIEWER},
-                              "sender": {"login": ADMIN}, "review": {"state": state, "submitted_at": STAMP,
-                              "body": "review", "html_url": "https://example.org/review"}})
+                              "sender": {"login": ADMIN}, "review": {"id": 7, "state": state, "submitted_at": STAMP,
+                              "body": "review", "html_url": "https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/42#pullrequestreview-7"}})
                 self.assert_destinations(who)
                 embed = self.posts[-1][1]["embeds"][0]
                 self.assertEqual(embed["title"], "PR #42 | Example")
                 self.assertTrue(all(x["inline"] for x in embed["fields"][:2]))
                 if state:
                     self.assertEqual(embed["fields"][1]["value"], KST)
-                    self.assertEqual(embed["fields"][-1]["value"], "review")
-                    self.assertEqual(embed["url"], "https://example.org/review")
+                    self.assertEqual(embed["fields"][-2]["value"], "review")
+                    self.assertEqual(embed["url"], "https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/42#pullrequestreview-7")
 
     def test_main_approval(self):
         self.pr["base"]["ref"] = "main"
@@ -127,7 +137,7 @@ class RoutingTest(unittest.TestCase):
     def comment(self, body):
         self.workflow("comment-notify", {"issue": {"number": 42}, "comment": {"id": 901,
                       "body": body, "author_association": "MEMBER", "created_at": STAMP,
-                      "html_url": "https://example.org/comment", "user": {"type": "User", "login": ADMIN}}})
+                      "html_url": "https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/42#issuecomment-901", "user": {"type": "User", "login": ADMIN}}})
 
     def test_comment_multiple_mentions_duplicates_sender_and_broadcast(self):
         body = "@rlaskaehd @HANSOLSMART @rlaskaehd @gururr-lab @everyone"
@@ -135,8 +145,8 @@ class RoutingTest(unittest.TestCase):
         self.assert_destinations(REVIEWER, HANSOL)
         embeds = self.posts[-1][1]["embeds"]
         self.assertEqual(embeds[0]["fields"][1]["value"], KST)
-        self.assertEqual(embeds[1]["description"], body)
-        self.assertEqual(embeds[0]["url"], "https://example.org/comment")
+        self.assertEqual(embeds[0]["fields"][-2]["value"], body.replace("@", "＠"))
+        self.assertEqual(embeds[0]["url"], "https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/42#issuecomment-901")
 
     def test_comment_without_explicit_mention(self):
         self.comment("please check")
@@ -157,15 +167,19 @@ class RoutingTest(unittest.TestCase):
         self.channels[HANSOL] = self.channels[PUBLIC]
         self.lookup_errors.add(REVIEWER)
         del os.environ["DISCORD_WEBHOOK_GEONWOO"]
-        self.comment("@hansolsmart @rlaskaehd @natural0448")
-        self.assert_destinations(fallback=(HANSOL, REVIEWER, GEONWOO))
+        with self.assertRaisesRegex(SystemExit, "verification"):
+            self.comment("@hansolsmart @rlaskaehd @natural0448")
+        self.assert_destinations()
+        self.assertIn("failed_mentions=3", self.log.getvalue())
 
-    def test_definite_failure_falls_back_only_for_failed_user(self):
+    def test_definite_failure_is_reported_without_public_ping(self):
         for code in [400, 403, 404, 429]:
             self.posts.clear()
             self.errors[HANSOL] = code
-            self.comment("@hansolsmart @rlaskaehd")
-            self.assert_destinations(HANSOL, REVIEWER, fallback=(HANSOL,))
+            with self.assertRaisesRegex(SystemExit, "verification"):
+                self.comment("@hansolsmart @rlaskaehd")
+            self.assert_destinations(HANSOL, REVIEWER)
+            self.assertIn("failed_mentions=1", self.log.getvalue())
         self.assertNotIn("mock-only", self.log.getvalue())
 
     def test_unknown_never_repeats_a_ping(self):
@@ -193,7 +207,7 @@ class RoutingTest(unittest.TestCase):
 
     def deployment(self, kind, requester=GEONWOO):
         run = {"id": 321, "run_number": 4, "run_attempt": 1, "name": "test",
-               "head_branch": "dev", "requester": requester}
+               "head_branch": "dev", "repository": self.repository, "requester": requester}
         item = {"kind": kind, "noticed": 0, "detected": KST, "timestamp": STAMP,
                 "reviewers": [REVIEWER], "review": {"user": {"login": REVIEWER}, "comment": "verified"}}
         (self.root / "discord-claim.txt").write_text("key")
@@ -210,7 +224,7 @@ class RoutingTest(unittest.TestCase):
             self.assert_destinations(*([REVIEWER] if kind == "pending" else [GEONWOO, ADMIN]))
             fields = self.posts[-1][1]["embeds"][0]["fields"]
             self.assertEqual(fields[1]["value"], KST)
-            self.assertEqual(fields[-1]["value"], "verified")
+            self.assertEqual(fields[-2]["value"], "verified")
 
     def test_requester_is_also_manager(self):
         self.deployment("approved", ADMIN)
@@ -235,18 +249,20 @@ class RoutingTest(unittest.TestCase):
         self.assert_destinations(GEONWOO, ADMIN)
         self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key UNKNOWN")
 
-    def test_deployment_definite_rejection_falls_back_once(self):
+    def test_deployment_rejection_preserves_one_silent_archive(self):
         self.errors[GEONWOO] = 403
-        self.deployment("approved")
-        self.assert_destinations(GEONWOO, ADMIN, fallback=(GEONWOO,))
-        self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key SENT")
+        with self.assertRaises(RuntimeError):
+            self.deployment("approved")
+        self.assert_destinations(GEONWOO, ADMIN)
+        self.assertIn("failed_mentions=1", self.log.getvalue())
+        self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key UNKNOWN")
 
     def test_deployment_rollback_uses_original_public_policy(self):
         os.environ.pop("DISCORD_CHANNEL_ROUTING")
         with patch.object(deployment, "post", return_value=("123456789012345678", 1)) as public:
             self.deployment("approved")
         public.assert_called_once()
-        self.assertEqual(public.call_args.args[0]["allowed_mentions"]["users"], [uid(ADMIN)])
+        self.assertEqual(public.call_args.args[0]["allowed_mentions"]["users"], [])
         self.assertFalse(self.posts)
 
     def test_no_redirect_or_credentials_in_diagnostics(self):
@@ -261,19 +277,13 @@ class RoutingTest(unittest.TestCase):
         self.assert_destinations()
         self.assertNotIn("None", self.posts[0][1]["content"])
 
-    def test_unavailable_router_uses_original_public_path_once(self):
-        os.environ["ROUTER_READY"] = "false"
-        event = {"action": "opened", "pull_request": self.pr, "sender": {"login": ADMIN}}
-        Path(self.env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
-        path = ROOT / "workflows" / "discord-notify.yml"
-        code = dedent(path.read_text(encoding="utf-8").split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
-        with patch("urllib.request.urlopen") as post:
-            exec(compile(code, str(path), "exec"), {})
-        self.assertEqual(post.call_count, 1)
-        request = post.call_args.args[0]
-        self.assertEqual(request.full_url, self.urls[PUBLIC])
-        self.assertEqual(json.loads(request.data)["allowed_mentions"]["users"], [uid(ADMIN)])
-        self.assertFalse(self.posts)
+    def test_unavailable_public_metadata_never_leaks_personal_content(self):
+        self.lookup_errors.add(PUBLIC)
+        with self.assertRaisesRegex(SystemExit, "verification"):
+            self.comment("@hansolsmart private text")
+        self.assert_destinations()
+        self.assertNotIn("private text", str(self.posts))
+        self.assertNotIn("Example", str(self.posts))
 
     def test_triggering_actor_preserved_for_scheduled_attempt(self):
         run = {"id": 321, "run_number": 4, "run_attempt": 2, "name": "MON01 모니터링 배포",
@@ -292,11 +302,11 @@ class RoutingTest(unittest.TestCase):
         self.assert_destinations(HANSOL, ADMIN)
 
     def test_secret_scope_and_checkout_ref(self):
-        for name in ("notify", "comment-notify", "main-approval", "deployment"):
+        for name in ("notify", "comment-notify", "main-approval", "deployment", "results"):
             raw = (ROOT / "workflows" / f"discord-{name}.yml").read_text(encoding="utf-8")
             self.assertNotIn("head.sha", raw)
             self.assertIn("persist-credentials: false", raw)
-            if name != "deployment":
+            if name not in ("deployment", "results"):
                 self.assertIn("github.event.pull_request.base.sha || github.sha", raw)
             for suffix in router.CHANNELS.values():
                 self.assertEqual(raw.count("vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_" + suffix),

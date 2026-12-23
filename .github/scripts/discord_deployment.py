@@ -14,6 +14,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
+# The observer runs with -I. Import helpers only from the pinned trusted checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from discord_cards import Card, GREEN, RED, YELLOW, duration, names, public_source
+finally:
+    sys.path.pop(0)
+
 REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
 WEB = f"https://github.com/{REPO}/actions/runs"
 API = f"https://api.github.com/repos/{REPO}"
@@ -454,7 +461,9 @@ def outcome(run, config, review, *, recovering=False):
         finished = [j["completed_at"] for j in (selected or jobs)
                     if j.get("completed_at") and j["conclusion"] in ("success", "failure", "timed_out")]
         return [dict(kind="success" if result == "success" else "failure",
-                     review=review, timestamp=max(finished, default=None), preflight=not selected)]
+                     review=review, timestamp=max(finished, default=None), preflight=not selected,
+                     failed_job=next((j["name"] for j in jobs
+                                      if j["conclusion"] in ("failure", "timed_out")), ""))]
     return []
 
 
@@ -471,21 +480,17 @@ def when(timestamp, detected):
 def payload(run, config, event, users):
     kind = event["kind"]
     title, color = {
-        "pending": ("배포 승인 요청", 3447003),
-        "approved": ("배포 승인 완료", 3066993),
-        "rejected": ("배포 승인 거부", 15158332),
-        "success": ("배포 성공", 3066993),
-        "failure": ("배포 실패", 15158332),
+        "pending": ("배포 승인 요청", YELLOW),
+        "approved": ("배포 승인 완료", GREEN),
+        "rejected": ("배포 승인 거부", RED),
+        "success": ("실제 서버 배포 성공", GREEN),
+        "failure": ("실제 서버 배포 실패", RED),
     }[kind]
     if kind in ("success", "failure"):
         if event.get("preflight"):
             title = "배포 사전 검사 실패"
         elif config.scope != "MON01 배포":
             title = config.scope + (" 성공" if kind == "success" else " 실패")
-
-    def display(login):
-        name = users.get(login.lower(), {}).get("name")
-        return f"{name} ({login})" if name else login
 
     review = event.get("review") or {}
     reviewer = (review.get("user") or {}).get("login")
@@ -516,34 +521,21 @@ def payload(run, config, event, users):
             raise RuntimeError("Missing Discord mapping for required mention")
         print("::warning::Incomplete Discord mapping. Only mapped users can be mentioned.")
 
-    def field(name, value, inline=True):
-        return {"name": name, "value": value[:1000], "inline": inline}
-
-    url = f"{WEB}/{run['id']}"
-    comment = (review.get("comment") or "").strip() or "별도의 승인 코멘트가 없습니다."
-    fields = [
-        field("이벤트", title),
-        field(*when(event.get("timestamp"), event["detected"])),
-        field("Environment", ENVIRONMENT if config.protected else "사용하지 않음"),
-        field("검토자" if kind == "rejected" else "승인자",
-              display(reviewer) if reviewer else ("승인 대기 중" if kind == "pending" else "해당 없음")),
-        field("알림 대상", ", ".join(display(t) for t in targets) or "채널"),
-        field("브랜치", run["head_branch"]),
-        field("워크플로", run["name"]),
-        field("실행 번호", f"#{run['run_number']} · 시도 {run['run_attempt']}"),
-        field("Actions", f"[실행 보기]({url})"),
-        field("승인 코멘트", comment if len(comment) <= 1000 else comment[:970] + "\n… (Actions에서 확인)", False),
-    ]
-    return {
-        "content": " ".join([*(f"<@{uid}>" for uid in ids), title if title.startswith(config.scope)
-                             else f"{title} · {config.scope}"]),
-        "allowed_mentions": {"parse": [], "users": ids},
-        "embeds": [{
-            "title": f"#{run['run_number']} | {run['name']}"[:256],
-            "url": url, "color": color, "fields": fields,
-            "footer": {"text": "TEAM1 GitHub Notifications"},
-        }],
-    }
+    requester = run.get("requester", "")
+    fields = (("서비스 · 서버", "모니터링 · MON01" if config.scope == "MON01 배포" else config.scope),
+              ("요청자", names([requester], users)),
+              ("검토자" if kind == "rejected" else "승인자", names([reviewer], users)),
+              ("알림 대상", names(targets, users)), ("상태", title),
+              ("Environment", ENVIRONMENT if config.protected else ""),
+              ("브랜치", run["head_branch"]), ("실행 시도", str(run["run_attempt"])),
+              ("커밋", run.get("head_sha")), ("릴리스 버전", run.get("release_version")),
+              ("실행 시간", duration(run.get("run_started_at"), event.get("timestamp"))
+               if kind in ("failure", "success") else ""),
+              ("실패 단계", event.get("failed_job")))
+    url = f"{WEB}/{run['id']}/attempts/{run['run_attempt']}"
+    return Card(REPO, public_source(run.get("repository", {})), f"Actions #{run['run_number']}",
+                run["name"], url, title, color, when(event.get("timestamp"), event["detected"]),
+                fields, review.get("comment") or "", tuple(ids), body_name="승인 코멘트")
 
 
 def discord_request(message):
@@ -643,6 +635,7 @@ def send(run, config, temp):
             elapsed = round((time.monotonic() - item["noticed"]) * 1000)
             print(f"ROUTED {context} detection_to_ack_ms={elapsed}")
             return
+        message = message.render(None)
         request = discord_request(message)
         state = "UNKNOWN"
         try:
@@ -747,8 +740,13 @@ def main():
                                           "name", "event", "path")}
         actor = run.get("triggering_actor") or run.get("actor") or {}
         metadata["requester"] = actor.get("login") or (run.get("actor") or {}).get("login") or ""
+        for key in ("head_sha", "run_started_at"):
+            metadata[key] = run.get(key)
+        version = (run.get("inputs") or {}).get("release_version") or (run.get("inputs") or {}).get("version")
+        if isinstance(version, str) and re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][.\w-]+)?", version):
+            metadata["release_version"] = version
         for repo in ("repository", "head_repository"):
-            metadata[repo] = {"full_name": run[repo]["full_name"]}
+            metadata[repo] = {k: run[repo].get(k) for k in ("full_name", "visibility", "private")}
         snapshot.write_text(json.dumps(metadata), encoding="utf-8")
         inspect(run, source(run), phase, temp)
     elif command == "send":

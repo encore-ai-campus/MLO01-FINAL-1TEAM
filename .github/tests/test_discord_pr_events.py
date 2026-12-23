@@ -1,12 +1,10 @@
-import io
 import json
-import os
+import sys
 import unittest
-from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
-from textwrap import dedent
-from unittest.mock import mock_open, patch
+
+from unittest.mock import patch
 
 REPO = "example/project"
 DISCORD_ID = "123456789012345678"
@@ -14,47 +12,16 @@ USER_MAP = json.dumps({
     "author": {"name": "Author", "discord_id": "987654321098765432"},
     "manager": {"name": "Manager", "discord_id": DISCORD_ID},
 })
-WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "discord-notify.yml"
-HEREDOC = WORKFLOW.read_text(encoding="utf-8").split("python3 <<'PY'\n", 1)[1]
-SCRIPT = compile(dedent(HEREDOC.split("\n          PY", 1)[0]), str(WORKFLOW), "exec")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import discord_events as events
+import discord_cards as cards
+sys.path.pop(0)
 
 
 class FixedClock(datetime):
     @classmethod
     def now(cls, zone):
         return cls(2026, 12, 14, 0, 9, tzinfo=timezone.utc).astimezone(zone)
-
-
-def run_workflow(event, webhook_requests):
-    def urlopen(request, *, timeout):
-        if request.get_method() == "POST":
-            webhook_requests.append(request)
-        return WebhookResponse()
-
-    env = {
-        "GITHUB_EVENT_PATH": "event.json",
-        "GITHUB_REPOSITORY": REPO,
-        "GITHUB_API_URL": "https://api.github.com",
-        "GITHUB_TOKEN": "test-token",
-        "DISCORD_WEBHOOK_URL": "https://discord.invalid/webhook",
-        "DISCORD_USER_MAP": USER_MAP,
-        "PR_MANAGER": "manager",
-    }
-    stdout = io.StringIO()
-    namespace = {"__name__": "__main__"}
-    with (
-        patch.dict(os.environ, env, clear=True),
-        patch("builtins.open", mock_open(read_data=json.dumps(event))),
-        patch("datetime.datetime", FixedClock),
-        patch("urllib.request.urlopen", side_effect=urlopen),
-        redirect_stdout(stdout),
-    ):
-        exec(SCRIPT, namespace)
-    return stdout.getvalue()
-
-
-class WebhookResponse(io.StringIO):
-    status = 204
 
 
 class DiscordPrNotificationTest(unittest.TestCase):
@@ -85,16 +52,17 @@ class DiscordPrNotificationTest(unittest.TestCase):
         event = {
             "action": action,
             "pull_request": self.pr,
-            "review": self.review,
+            "repository": {"full_name": REPO, "private": False, "visibility": "public"},
             "assignee": {"login": "manager"},
             "requested_reviewer": {"login": "manager"},
             "sender": {"login": "manager"},
         }
-        requests = []
-        log = run_workflow(event, requests)
-        self.assertIn("Discord API response: 204", log)
-        self.assertEqual(len(requests), 1)
-        return json.loads(requests[0].data)
+        if action == "submitted":
+            event["review"] = dict(self.review, id=42)
+        with patch.object(cards, "datetime", FixedClock):
+            card, _ = events.event_card(event, "pull_request_review" if action == "submitted" else "pull_request",
+                                        json.loads(USER_MAP), "manager")
+        return card.render("personal", card.targets)
 
     def assert_inline_fields(self, payload, event, time_name, time_value):
         self.assertEqual(payload["embeds"][0]["fields"][:2], [
@@ -117,7 +85,7 @@ class DiscordPrNotificationTest(unittest.TestCase):
     def test_pr_merge_uses_merged_timestamp_at_year_boundary(self):
         payload = self.sent_payload("closed")
         self.assertEqual(payload["content"], f"<@{self.author_id}> PR이 정상적으로 병합되었습니다.")
-        self.assert_inline_fields(payload, "머지 완료", "발생 일시", "2027-01-01 00:00:00 KST")
+        self.assert_inline_fields(payload, "병합 완료", "발생 일시", "2027-01-01 00:00:00 KST")
 
     def test_each_review_state_uses_submission_timestamp(self):
         states = {
@@ -151,7 +119,7 @@ class DiscordPrNotificationTest(unittest.TestCase):
     def test_missing_or_invalid_event_timestamp_uses_labeled_send_time(self):
         del self.pr["merged_at"]
         self.assert_inline_fields(self.sent_payload("closed"),
-                                  "머지 완료", "알림 전송 시각", "2026-12-14 09:09:00 KST")
+                                  "병합 완료", "알림 전송 시각", "2026-12-14 09:09:00 KST")
         for timestamp in (None, "", "invalid", "2026-12-14T00:07:00", 1234):
             with self.subTest(timestamp=timestamp):
                 self.review["submitted_at"] = timestamp

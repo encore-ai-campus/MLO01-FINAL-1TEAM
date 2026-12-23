@@ -65,16 +65,7 @@ class Delivery:
 
 
 def send(url, card, channel, users):
-    if isinstance(card, dict):
-        # Transitional support for the protected base's existing inline workflows.
-        payload = card
-        text = re.sub(r"^(?:<@!?\d+>\s*)+", "", payload["content"])
-        message = dict(payload, content=" ".join([*(f"<@{uid}>" for uid in users), text]),
-                       allowed_mentions={"parse": [], "users": users})
-        if users:
-            message["username"] = "GitHub Manager"
-    else:
-        message = card.render(channel, users)
+    message = card.render(channel, users)
     try:
         endpoint(url, True)
     except ValueError:
@@ -108,11 +99,7 @@ def send(url, card, channel, users):
 
 def dispatch(card, users, context):
     # Only IDs selected by the trusted event handler are eligible.
-    legacy = isinstance(card, dict)
-    requested = list(dict.fromkeys(card["allowed_mentions"]["users"] if legacy else card.targets))
-    if not legacy and os.getenv("DISCORD_CHANNEL_ROUTING") != "enabled":
-        requested = []
-    fallback = []
+    requested = list(dict.fromkeys(card.targets)) if os.getenv("DISCORD_CHANNEL_ROUTING") == "enabled" else []
     hooks = {}
     for login, record in users.items():
         route = CHANNELS.get(login.lower())
@@ -130,7 +117,6 @@ def dispatch(card, users, context):
             url = hooks.get(uid)
             channel = destinations.get(url)
             if not public or not channel or channel == public:
-                fallback.append(uid)
                 failed += 1
             else:
                 groups.setdefault(channel, (url, []))[1].append(uid)
@@ -142,7 +128,6 @@ def dispatch(card, users, context):
         for job, ids in jobs:
             delivery = job.result()
             if delivery.state == "FAILED":
-                fallback.extend(ids)
                 failed += len(ids)
                 retry_at = max(retry_at, delivery.retry_at)
             elif delivery.state == "UNKNOWN":
@@ -151,14 +136,13 @@ def dispatch(card, users, context):
                 sent += delivery.confirmed
             print(f"CHANNEL {delivery.state} {context} recipients={len(ids)}")
 
-    # v1 never invokes users in the archive. Keep pre-v1 fallback until cutover. Do not replay
+    # Even on rejection, the archive must never mention a person. Do not replay
     # a partial fan-out. Only a wholly unsent event can use FAILED recovery.
-    log = send(archive, card, public, fallback if legacy else [])
+    log = send(archive, card, public, [])
     state = log.state
-    if unknown or (sent and state != "SENT") or (not legacy and failed and state == "SENT"):
+    if unknown or (sent and state != "SENT") or (failed and state == "SENT"):
         state = "UNKNOWN"
-    sent += log.confirmed
     print(f"{state} {context}: discord_message_id={log.message_id or 'unconfirmed'}, "
           f"requested_mentions={len(requested)}, confirmed_mentions={sent}, "
-          f"failed_mentions={failed}, public_mentions={len(fallback) if legacy else 0}, archive={log.state}")
+          f"failed_mentions={failed}, public_mentions=0, archive={log.state}")
     return Delivery(state, log.message_id, sent, max(retry_at, log.retry_at))

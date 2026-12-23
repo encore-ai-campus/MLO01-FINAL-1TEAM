@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, dev]
     paths:
-      - '.github/scripts/discord_deployment.py'
+      - '.github/scripts/discord_*.py'
       - '.github/workflows/deployment-notification-ci.yml'
       - '.github/workflows/release-approval.yml'
       - '.github/workflows/release-receipts.yml'

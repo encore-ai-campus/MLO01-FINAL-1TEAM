@@ -1,0 +1,38 @@
+name: Discord CI results
+
+on:
+  workflow_run:
+    workflows: [APP CI, WEB CI, Pipeline CI, RAG CI, Database CI, Monitoring CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  result:
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Load notification code from the trusted base
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Deliver GitHub event
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_CHANNEL_ROUTING: ${{ vars.DISCORD_CHANNEL_ROUTING }}
+          DISCORD_WEBHOOK_SEONGMIN: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_SEONGMIN || '' }}
+          DISCORD_WEBHOOK_NAMDONG: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_NAMDONG || '' }}
+          DISCORD_WEBHOOK_HANSOL: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_HANSOL || '' }}
+          DISCORD_WEBHOOK_GEONWOO: ${{ vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_GEONWOO || '' }}
+          DISCORD_USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          PR_MANAGER: ${{ vars.PR_MANAGER }}
+        run: python3 -I .github/scripts/discord_events.py

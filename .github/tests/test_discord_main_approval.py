@@ -1,16 +1,17 @@
-import io
 import json
-import os
+import sys
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from textwrap import dedent
-from unittest.mock import mock_open, patch
+
+from unittest.mock import patch
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "discord-main-approval.yml"
 SOURCE = WORKFLOW.read_text(encoding="utf-8")
-SCRIPT = compile(dedent(SOURCE.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0]),
-                 str(WORKFLOW), "exec")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import discord_events as events
+import discord_cards as cards
+import discord_channels as router
+sys.path.pop(0)
 AUTHOR_ID = "987654321098765432"
 
 
@@ -31,25 +32,14 @@ class MainApprovalTest(unittest.TestCase):
         self.requests = []
 
     def run_step(self):
-        def send(request, *, timeout):
-            self.requests.append(request)
-            return io.StringIO(json.dumps(self.response))
-
-        event = {"action": "submitted", "pull_request": self.pr, "review": self.review}
-        env = {
-            "GITHUB_EVENT_PATH": "event.json",
-            "DISCORD_USER_MAP": json.dumps(self.users),
-            "DISCORD_WEBHOOK_URL": "https://discord.invalid/webhook?wait=false",
-        }
-        output = io.StringIO()
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("builtins.open", mock_open(read_data=json.dumps(event))),
-            patch("urllib.request.urlopen", side_effect=send),
-            redirect_stdout(output),
-        ):
-            exec(SCRIPT, {})
-        return output.getvalue()
+        event = {"action": "submitted", "pull_request": self.pr, "review": self.review,
+                 "repository": {"full_name": "example/project", "private": False, "visibility": "public"}}
+        card, context = events.event_card(event, "pull_request_review", self.users, "manager")
+        self.card = card
+        with patch.object(router, "exchange", return_value=self.response) as send:
+            result = router.send("https://discord.com/api/webhooks/123/mock", card, "personal", list(card.targets))
+        self.requests.append(send.call_args.args[1])
+        return result.state + " " + context
 
     def test_only_submitted_approvals_for_same_repository_main_pr(self):
         self.assertIn("pull_request_review:\n    types: [submitted]", SOURCE)
@@ -63,8 +53,7 @@ class MainApprovalTest(unittest.TestCase):
     def test_author_only_receives_one_approval_with_review_link(self):
         self.assertIn("SENT PR #42, review_id=123", self.run_step())
         self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.requests[0].full_url, "https://discord.invalid/webhook?wait=true")
-        payload = json.loads(self.requests[0].data)
+        payload = self.requests[0]
         self.assertEqual(payload["content"], f"<@{AUTHOR_ID}> PR 리뷰가 승인되었습니다.")
         self.assertEqual(payload["allowed_mentions"], {"parse": [], "users": [AUTHOR_ID]})
         embed = payload["embeds"][0]
@@ -74,27 +63,26 @@ class MainApprovalTest(unittest.TestCase):
             {"name": "이벤트", "value": "리뷰 승인", "inline": True},
             {"name": "발생 일시", "value": "2027-01-01 00:00:00 KST", "inline": True},
         ])
-        self.assertEqual(embed["fields"][-1]["value"], self.review["body"])
+        self.assertEqual(embed["fields"][-2]["value"], self.review["body"].replace("@", "＠"))
 
     def test_missing_review_fields(self):
         for field in ("submitted_at", "body", "html_url"):
             del self.review[field]
         self.run_step()
-        embed = json.loads(self.requests[0].data)["embeds"][0]
+        embed = self.requests[0]["embeds"][0]
         self.assertEqual(embed["url"], self.pr["html_url"])
         self.assertEqual(embed["fields"][1]["name"], "알림 전송 시각")
         self.assertTrue(embed["fields"][1]["value"].endswith(" KST"))
-        self.assertEqual(embed["fields"][-1]["value"], "별도의 리뷰 내용이 없습니다.")
+        self.assertEqual(embed["fields"][-2]["value"], "별도의 리뷰 내용이 없습니다.")
 
-    def test_unmapped_author_is_skipped(self):
+    def test_unmapped_author_never_receives_a_mention(self):
         self.users.clear()
-        with self.assertRaises(SystemExit) as result:
-            self.run_step()
-        self.assertEqual(result.exception.code, 0)
-        self.assertEqual(self.requests, [])
+        self.response["mentions"] = []
+        self.run_step()
+        self.assertEqual(self.card.targets, ())
+        self.assertEqual(self.requests[0]["allowed_mentions"]["users"], [])
 
     def test_missing_confirmation_fails_without_resending(self):
         self.response = {}
-        with self.assertRaisesRegex(SystemExit, "invalid Discord message ID"):
-            self.run_step()
+        self.assertIn("UNKNOWN", self.run_step())
         self.assertEqual(len(self.requests), 1)

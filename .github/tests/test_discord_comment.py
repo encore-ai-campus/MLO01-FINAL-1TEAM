@@ -1,12 +1,10 @@
-import io
 import json
-import os
+import sys
 import unittest
-from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
-from textwrap import dedent
-from unittest.mock import mock_open, patch
+
+from unittest.mock import patch
 
 REPO = "example/project"
 DISCORD_ID = "123456789012345678"
@@ -14,43 +12,16 @@ USER_MAP = json.dumps({
     "author": {"name": "Author", "discord_id": "987654321098765432"},
     "manager": {"name": "Manager", "discord_id": DISCORD_ID},
 })
-WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "discord-comment-notify.yml"
-HEREDOC = WORKFLOW.read_text(encoding="utf-8").split("python3 <<'PY'\n", 1)[1]
-SCRIPT = compile(dedent(HEREDOC.split("\n          PY", 1)[0]), str(WORKFLOW), "exec")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import discord_events as events
+import discord_cards as cards
+sys.path.pop(0)
 
 
 class FixedClock(datetime):
     @classmethod
     def now(cls, zone):
         return cls(2026, 12, 14, 0, 9, tzinfo=timezone.utc).astimezone(zone)
-
-
-def run_workflow(event, responses, webhook_requests):
-    def urlopen(request, *, timeout):
-        if request.get_method() == "POST":
-            webhook_requests.append(request)
-        return io.StringIO(json.dumps(next(responses)))
-
-    env = {
-        "GITHUB_EVENT_PATH": "event.json",
-        "GITHUB_REPOSITORY": REPO,
-        "GITHUB_API_URL": "https://api.github.com",
-        "GITHUB_TOKEN": "test-token",
-        "DISCORD_WEBHOOK_URL": "https://discord.invalid/webhook",
-        "DISCORD_USER_MAP": USER_MAP,
-        "PR_MANAGER": "manager",
-    }
-    stdout = io.StringIO()
-    namespace = {"__name__": "__main__"}
-    with (
-        patch.dict(os.environ, env, clear=True),
-        patch("builtins.open", mock_open(read_data=json.dumps(event))),
-        patch("datetime.datetime", FixedClock),
-        patch("urllib.request.urlopen", side_effect=urlopen),
-        redirect_stdout(stdout),
-    ):
-        exec(SCRIPT, namespace)
-    return stdout.getvalue()
 
 
 class DiscordCommentNotificationTest(unittest.TestCase):
@@ -64,19 +35,21 @@ class DiscordCommentNotificationTest(unittest.TestCase):
         }
         self.event = {"issue": {"number": 7, "pull_request": {}}, "comment": self.comment}
         self.pr = {
-            "title": "Improve notifications",
+            "html_url": "https://github.com/example/project/pull/7", "title": "Improve notifications",
             "user": {"login": "author"},
             "head": {"ref": "fix/notifications", "repo": {"full_name": REPO}},
             "base": {"ref": "dev"},
         }
 
     def sent_payload(self):
-        requests = []
-        log = run_workflow(self.event, iter([self.pr, {"id": DISCORD_ID}]), requests)
-        self.assertIn("SENT PR #7, comment_id=42", log)
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0].full_url, "https://discord.invalid/webhook?wait=true")
-        payload = json.loads(requests[0].data)
+        self.event.update(repository={"full_name": REPO, "private": False, "visibility": "public"}, action="created")
+        with patch.object(cards, "datetime", FixedClock), patch.object(events, "github", return_value=self.pr):
+            result = events.event_card(self.event, "issue_comment", json.loads(USER_MAP), "manager")
+        if not result:
+            return None
+        card, context = result
+        self.assertEqual(context, "PR #7, comment_id=42")
+        payload = card.render("personal", card.targets)
         self.assertEqual(payload["content"], f"<@{DISCORD_ID}> PR에 새로운 댓글이 등록되었습니다.")
         self.assertEqual(payload["embeds"][0]["fields"][0], {
             "name": "이벤트", "value": "PR 일반 댓글", "inline": True,
@@ -96,7 +69,7 @@ class DiscordCommentNotificationTest(unittest.TestCase):
         self.assertEqual(payload["allowed_mentions"], {"parse": [], "users": [DISCORD_ID]})
         self.assertEqual(payload["embeds"][0]["title"], "PR #7 | Improve notifications")
         self.assertEqual(payload["embeds"][0]["url"], self.comment["html_url"])
-        self.assertEqual(payload["embeds"][1]["description"], self.comment["body"])
+        self.assertEqual(payload["embeds"][0]["fields"][-2]["value"], self.comment["body"].replace("@", "＠"))
 
     def test_kst_conversion_at_calendar_boundaries(self):
         cases = [
@@ -120,8 +93,4 @@ class DiscordCommentNotificationTest(unittest.TestCase):
 
     def test_bot_comment_sends_no_notification(self):
         self.comment["user"]["type"] = "Bot"
-        requests = []
-        with self.assertRaises(SystemExit) as skip:
-            run_workflow(self.event, iter([]), requests)
-        self.assertEqual(skip.exception.code, 0)
-        self.assertEqual(requests, [])
+        self.assertIsNone(self.sent_payload())

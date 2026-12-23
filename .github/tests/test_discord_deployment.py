@@ -95,7 +95,10 @@ class DeploymentTest(unittest.TestCase):
                 + d.events(self.run, self.config, "completed"))
 
     def message(self, event):
-        return d.payload(self.run, self.config, dict(event, detected=DETECTED), USERS)
+        run = dict(self.run, repository={"visibility": "public", "private": False})
+        card = d.payload(run, self.config, dict(event, detected=DETECTED), USERS)
+        with patch("discord_cards.VERIFIED_ARCHIVES", {(d.REPO, "test-channel")}):
+            return card.render("test-channel", card.targets)
 
     def test_sources_reject_forks_dispatch_on_wrong_branch_and_untrusted_workflows(self):
         for change in ({"head_branch": "main"}, {"head_repository": None},
@@ -110,7 +113,7 @@ class DeploymentTest(unittest.TestCase):
         d.inspect(self.run, self.config, "requested", self.temp)
         d.send(self.run, self.config, self.temp)
         self.assertEqual(len(self.posts), 1)
-        self.assertEqual(self.posts[0]["allowed_mentions"], {"parse": [], "users": [REVIEWER]})
+        self.assertEqual(self.posts[0]["allowed_mentions"], {"parse": [], "users": []})
         self.assertEqual(self.posts[0]["embeds"][0]["fields"][:2], [
             {"name": "이벤트", "value": "배포 승인 요청", "inline": True},
             {"name": "발생 일시", "value": DETECTED, "inline": True},
@@ -130,13 +133,13 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(f"<@{ADMIN}>", message["content"])
         self.assertNotIn("KST", message["content"])
         embed = message["embeds"][0]
-        self.assertEqual(embed["url"], f"{d.WEB}/123")
-        self.assertEqual(embed["title"], "#7 | " + self.run["name"])
+        self.assertEqual(embed["url"], f"{d.WEB}/123/attempts/1")
+        self.assertEqual(embed["title"], "Actions #7 | " + self.run["name"])
         fields = embed["fields"]
         self.assertEqual(fields[0]["value"], "배포 승인 완료")
         self.assertEqual(fields[1], {"name": "감지 시각", "value": DETECTED, "inline": True})
-        self.assertIn("rlaskaehd", fields[3]["value"])
-        self.assertEqual(fields[-1]["value"], REVIEW["comment"])
+        self.assertIn("rlaskaehd", next(f["value"] for f in fields if f["name"] == "승인자"))
+        self.assertEqual(fields[-2]["value"], "승인 ＠everyone [멘션]")
         self.assertEqual(self.message(result)["allowed_mentions"]["users"], [])
         self.assertEqual(self.message(result)["embeds"][0]["fields"][1]["value"], "2027-01-01 00:00:00 KST")
 
@@ -145,7 +148,8 @@ class DeploymentTest(unittest.TestCase):
         self.run["conclusion"] = "failure"
         events = self.finish()
         self.assertEqual([e["kind"] for e in events], ["rejected"])
-        self.assertEqual(self.message(events[0])["embeds"][0]["fields"][3]["value"], "other")
+        fields = self.message(events[0])["embeds"][0]["fields"]
+        self.assertEqual(next(f["value"] for f in fields if f["name"] == "검토자"), "other")
 
     def test_cancelled_without_review_is_not_rejection(self):
         self.approvals = [dict(REVIEW, environments=[{"name": "unrelated"}])]
@@ -170,7 +174,7 @@ class DeploymentTest(unittest.TestCase):
     def test_monitoring_status_and_preflight(self):
         self.config = d.SOURCES["monitoring-cd.yml"]
         self.jobs[0]["name"] = "MON01 실제 배포"
-        for state, label in (("success", "배포 성공"), ("failure", "배포 실패")):
+        for state, label in (("success", "실제 서버 배포 성공"), ("failure", "실제 서버 배포 실패")):
             self.run["conclusion"] = self.jobs[0]["conclusion"] = state
             self.assertEqual(self.message(self.finish()[0])["embeds"][0]["fields"][0]["value"], label)
         self.jobs[0]["name"] = "validate"
@@ -270,8 +274,8 @@ class DeploymentTest(unittest.TestCase):
         self.approvals = [dict(REVIEW, submitted_at="2026-12-13T15:00:00Z", comment="가" * 1025)]
         fields = self.message(self.finish()[0])["embeds"][0]["fields"]
         self.assertEqual(fields[1]["value"], "2026-12-14 00:00:00 KST")
-        self.assertLessEqual(len(fields[-1]["value"]), 1000)
-        self.assertIn("Actions", fields[-1]["value"])
+        self.assertEqual("".join(f["value"] for f in fields if f["name"].startswith("승인 코멘트")), "가" * 1025)
+        self.assertIn("/actions/runs/123/attempts/1", fields[-1]["value"])
 
     def test_observed_workflow_names_and_gates(self):
         workflows = ROOT / "workflows"
@@ -310,8 +314,7 @@ class DeploymentTest(unittest.TestCase):
                 d.send(self.run, self.config, self.temp)
                 self.assertLessEqual(self.now - offset, 15)
                 self.assertEqual(len(self.posts), 1)
-                self.assertEqual(self.posts[0]["allowed_mentions"]["users"],
-                                 [ADMIN] if state == "approved" else [])
+                self.assertEqual(self.posts[0]["allowed_mentions"]["users"], [])
                 self.assertEqual(self.run["status"], "in_progress")
                 self.assertFalse(d.events(self.run, self.config, "completed"))
 
@@ -416,7 +419,7 @@ class DeploymentTest(unittest.TestCase):
         self.run["head_branch"] = "unsafe"
         self.assertIsNone(d.resolve({}, "decision"))
 
-    def test_cli_handoff_reads_only_local_snapshot_and_preserves_mention(self):
+    def test_cli_handoff_reads_only_local_snapshot_without_archive_mention(self):
         event = self.temp / "event.json"
         event.write_text(json.dumps({"workflow_run": dict(self.run, status="waiting"),
                                      "action": "requested"}), encoding="utf8")
@@ -426,7 +429,7 @@ class DeploymentTest(unittest.TestCase):
             with patch.object(sys, "argv", ["notify", cmd, "decision"]):
                 d.main()
         self.assertEqual(len(self.posts), 1)
-        self.assertEqual(self.posts[0]["allowed_mentions"]["users"], [ADMIN])
+        self.assertEqual(self.posts[0]["allowed_mentions"]["users"], [])
 
     def test_conditional_poll_uses_cached_data_only_on_304(self):
         class Response(io.StringIO):
@@ -545,7 +548,7 @@ class DeploymentTest(unittest.TestCase):
                     d, "read", side_effect=error), self.assertRaises(RuntimeError):
                 d.send(self.run, self.config, self.temp)
             self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=" + expected)
-        for response, expected in [({}, "UNKNOWN"), ({"id": ADMIN, "mentions": []}, "SENT")]:
+        for response, expected in [({}, "UNKNOWN"), ({"id": ADMIN, "mentions": [{"id": ADMIN}]}, "SENT")]:
             with patch.object(d, "read", return_value=response), self.assertRaises(RuntimeError):
                 d.send(self.run, self.config, self.temp)
             self.assertEqual(self.output.read_text().splitlines()[-1], "receipt=" + expected)
@@ -696,7 +699,7 @@ class DeploymentTest(unittest.TestCase):
             d.send(run, cfg, self.temp)
             self.save_state(key, "SENT", 400 + n)
         fields = [p["embeds"][0]["fields"] for p in self.posts]
-        self.assertEqual([f[0]["value"] for f in fields], ["배포 실패", "배포 성공"])
+        self.assertEqual([f[0]["value"] for f in fields], ["실제 서버 배포 실패", "실제 서버 배포 성공"])
         self.assertEqual([f[1]["value"] for f in fields],
                          ["2026-12-14 09:45:00 KST", "2026-12-14 10:10:00 KST"])
         self.assert_recovery()
