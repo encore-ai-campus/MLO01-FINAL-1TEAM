@@ -1,4 +1,4 @@
-"""Route an existing Discord embed without logging webhook credentials or message bodies."""
+"""Route a GitHub card without logging webhook credentials or message bodies."""
 import json
 import os
 import re
@@ -64,12 +64,17 @@ class Delivery:
     retry_at: int = 0
 
 
-def send(url, payload, users):
-    text = re.sub(r"^(?:<@!?\d+>\s*)+", "", payload["content"])
-    message = dict(payload, content=" ".join([*(f"<@{uid}>" for uid in users), text]),
-                   allowed_mentions={"parse": [], "users": users})
-    if users:
-        message["username"] = "GitHub Manager"
+def send(url, card, channel, users):
+    if isinstance(card, dict):
+        # Transitional support for the protected base's existing inline workflows.
+        payload = card
+        text = re.sub(r"^(?:<@!?\d+>\s*)+", "", payload["content"])
+        message = dict(payload, content=" ".join([*(f"<@{uid}>" for uid in users), text]),
+                       allowed_mentions={"parse": [], "users": users})
+        if users:
+            message["username"] = "GitHub Manager"
+    else:
+        message = card.render(channel, users)
     try:
         endpoint(url, True)
     except ValueError:
@@ -101,9 +106,13 @@ def send(url, payload, users):
     return Delivery("UNKNOWN")
 
 
-def dispatch(payload, users, context):
-    # Keep recipient selection in the caller. Never infer mentions from a PR body.
-    requested = list(dict.fromkeys(payload["allowed_mentions"]["users"]))
+def dispatch(card, users, context):
+    # Only IDs selected by the trusted event handler are eligible.
+    legacy = isinstance(card, dict)
+    requested = list(dict.fromkeys(card["allowed_mentions"]["users"] if legacy else card.targets))
+    if not legacy and os.getenv("DISCORD_CHANNEL_ROUTING") != "enabled":
+        requested = []
+    fallback = []
     hooks = {}
     for login, record in users.items():
         route = CHANNELS.get(login.lower())
@@ -116,23 +125,25 @@ def dispatch(payload, users, context):
         destinations = dict(zip(urls, pool.map(destination, urls)))
         public = destinations.get(archive)
         groups = {}
-        fallback = []
+        failed = 0
         for uid in requested:
             url = hooks.get(uid)
             channel = destinations.get(url)
             if not public or not channel or channel == public:
                 fallback.append(uid)
+                failed += 1
             else:
                 groups.setdefault(channel, (url, []))[1].append(uid)
 
-        jobs = [(pool.submit(send, url, payload, ids), ids) for url, ids in groups.values()]
-        retry_at = 0
-        sent = 0
+        jobs = [(pool.submit(send, url, card, channel, ids), ids)
+                for channel, (url, ids) in groups.items()]
+        retry_at = sent = 0
         unknown = False
         for job, ids in jobs:
             delivery = job.result()
             if delivery.state == "FAILED":
                 fallback.extend(ids)
+                failed += len(ids)
                 retry_at = max(retry_at, delivery.retry_at)
             elif delivery.state == "UNKNOWN":
                 unknown = True
@@ -140,13 +151,14 @@ def dispatch(payload, users, context):
                 sent += delivery.confirmed
             print(f"CHANNEL {delivery.state} {context} recipients={len(ids)}")
 
-    # Exactly one public record. Only definite non-deliveries may ping here.
-    log = send(archive, payload, fallback)
+    # v1 never invokes users in the archive. Keep pre-v1 fallback until cutover. Do not replay
+    # a partial fan-out. Only a wholly unsent event can use FAILED recovery.
+    log = send(archive, card, public, fallback if legacy else [])
     state = log.state
-    if unknown or (sent and state != "SENT"):
-        state = "UNKNOWN"  # A partial fan-out must not replay successful destinations.
-    confirmed = sent + log.confirmed
+    if unknown or (sent and state != "SENT") or (not legacy and failed and state == "SENT"):
+        state = "UNKNOWN"
+    sent += log.confirmed
     print(f"{state} {context}: discord_message_id={log.message_id or 'unconfirmed'}, "
-          f"requested_mentions={len(requested)}, confirmed_mentions={confirmed}, "
-          f"public_mentions={len(fallback)}, archive={log.state}")
-    return Delivery(state, log.message_id, confirmed, max(retry_at, log.retry_at))
+          f"requested_mentions={len(requested)}, confirmed_mentions={sent}, "
+          f"failed_mentions={failed}, public_mentions={len(fallback) if legacy else 0}, archive={log.state}")
+    return Delivery(state, log.message_id, sent, max(retry_at, log.retry_at))
