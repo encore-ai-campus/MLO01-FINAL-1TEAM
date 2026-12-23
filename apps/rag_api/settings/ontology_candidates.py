@@ -86,7 +86,9 @@ def _shape(annotation, name: str) -> str:
         return _shape(args[0], name)
     if origin in (Union, UnionType) and len(shapes := {_shape(a, name) for a in args if a is not type(None)}) == 1:
         return shapes.pop()
-    if annotation in (str, UUID) or (origin is Literal and all(isinstance(a, str) for a in args)):
+    if annotation in (str, UUID):
+        return "text"
+    if origin is Literal and all(isinstance(a, str) for a in args):
         return "text"
     if origin is list and _shape(args[0], name) == "text":
         return "texts"
