@@ -320,7 +320,8 @@ def private_details(config, event):
             return {}
         parser = parse_comment(data.get("comment_html") or "", config.names)
         return {"comment": safe_text("".join(parser.parts).strip() or data.get("comment_stripped"), 400),
-                "mentions": sorted(parser.mentions), "actor": event_author(data)}
+                "mentions": sorted(parser.mentions), "actor": event_author(data),
+                "edited": bool(data.get("edited_at"))}
     except Exception:
         LOG.warning("Comment preview unavailable")
         return {}
@@ -539,10 +540,18 @@ class Queue:
         groups = {}
         if event["kind"] != "ticket" or config.ticket_mode != "off":
             event = lookup_item(config, event)
-            if event["kind"] == "comment" and config.routes and ("mentions" not in event or not event["actor"]):
+            if event["kind"] == "comment" and config.routes and (not event.get("mentions") or not event["actor"]):
+                # An empty or stripped HTML string is not proof that no one was tagged.
+                # Do not add recipients from an edit, another author, or a failed lookup.
                 details = private_details(config, event)
-                event.setdefault("mentions", details.get("mentions", []))
-                event["actor"] = event["actor"] or details.get("actor", "")
+                actor = details.get("actor")
+                event["actor"] = event["actor"] or actor or ""
+                if not event.get("mentions") and actor and actor == event["actor"] and not details.get("edited"):
+                    event["mentions"] = details["mentions"]
+                    if event["mentions"]:
+                        LOG.info("Recovered comment mentions from Plane")
+                elif not details and config.api_key:
+                    LOG.warning("Could not verify comment mentions at routing time")
             groups[destinations[config.archive]] = set()
             event["recipients"] = personal_routes(config, event, destinations)
             for channel, recipients in event["recipients"].items():

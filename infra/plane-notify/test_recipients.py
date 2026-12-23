@@ -251,12 +251,12 @@ class MentionTests(unittest.TestCase):
             return {"id": ISSUE, "project": PROJECT, "assignees": self.owners}
         raise ValueError("Unexpected API path")
 
-    def queue(self, author=WS, html=None, webhook=True):
+    def queue(self, author=WS, html=None, webhook=True, webhook_html=None):
         html = mention(OTHER) if html is None else html
         self.detail.update(comment_html=html, actor=author)
         raw = event("issue_comment", id=COMMENT, issue=ISSUE, actor=author, created_by=author, assignees=[])
         if webhook:
-            raw["data"]["comment_html"] = html
+            raw["data"]["comment_html"] = html if webhook_html is None else webhook_html
         item = relay.normalize(raw, self.cfg)
         self.assertTrue(self.q.enqueue(item))
         self.assertFalse(self.q.enqueue(item))
@@ -330,3 +330,25 @@ class MentionTests(unittest.TestCase):
         self.queue(WS, mention(OTHER) + " SECRET")
         self.send([PERSONAL, SECOND])
         self.assertNotIn("SECRET", json.dumps(self.outputs[SECOND]))
+
+    def test_stripped_webhook_recovers_mention_even_when_owner_is_author(self):
+        self.queue(USER, mention(OTHER) + " SECRET", webhook_html="<p>@둘 SECRET</p>")
+        self.send([SECOND])
+
+    def test_empty_html_recovers_recipient_for_third_party(self):
+        self.queue(WS, mention(OTHER), webhook_html="")
+        self.send([PERSONAL, SECOND])
+
+    def test_plain_at_name_alone_is_not_a_mention(self):
+        self.queue(USER, "<p>@둘 SECRET</p>")
+        self.send([])
+
+    def test_do_not_recover_from_edited_comment(self):
+        self.detail["edited_at"] = "2026-01-01T16:00:05Z"
+        self.queue(USER, mention(OTHER), webhook_html="")
+        self.send([])
+
+    def test_no_recovery_from_other_issue(self):
+        self.detail["issue"] = WS
+        self.queue(USER, mention(OTHER), webhook_html="")
+        self.send([])
