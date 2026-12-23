@@ -238,9 +238,13 @@ SQL
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
         20261209_03_settings.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-successors.py "$container" "$db" rag-v2.4.3
             if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
+            ;;
+        20261220_02_audit_policy_ojt_actions.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-successors.py "$container" "$db" rag-v2.4.4
             ;;
     esac
     apply
@@ -303,8 +307,28 @@ SQL
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" document-review
             ;;
         20261220_01_ingest_accepted_scope.sql)
+            check_acl_rejection 'ALTER TABLE public.pipeline_job DROP CONSTRAINT chk_pipeline_job_accepted_scope;' '20261220_01 intake scope'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version='20261208_04';" 'missing a prerequisite'
             check_acl_rejection 'GRANT UPDATE (accepted_allowed_depts) ON public.pipeline_job TO rag_pipeline;' 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" ingest_accepted_scope
+            ;;
+        20261220_02_audit_policy_ojt_actions.sql)
+            check_acl_rejection 'ALTER TABLE public.auth_audit_log DISABLE TRIGGER trg_v21_guard_audit_action;' '20261220_02 audit guard'
+            check_acl_rejection 'ALTER FUNCTION public.v21_guard_audit_action() RESET search_path;' '20261220_02 audit guard'
+            ;;
+        20261221_01_rag_app_feedback_ontology_update.sql)
+            check_acl_rejection 'GRANT UPDATE (is_active) ON public.ontology_concept TO rag_app;' '20261221_01 column grants'
+            check_acl_rejection 'GRANT UPDATE (status) ON public.ontology_concept TO rag_app WITH GRANT OPTION;' '20261221_01 column grants'
+            check_acl_rejection 'REVOKE UPDATE (review_status) ON public.answer_feedback FROM rag_app;' '20261221_01 column grants'
+            ;;
+        20261223_01_retention_policy.sql)
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_purge_pipeline_job_results() TO rag_app;' '20261223_01 retention function'
+            ;;
+        20261223_02_system_setting_checks.sql)
+            check_acl_rejection 'ALTER TABLE public.system_setting DROP CONSTRAINT chk_system_setting_retention_policy;' '20261223_02 setting checks'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO rag_app WITH GRANT OPTION;' '20261223_02 setting checks'
+            check_acl_rejection 'ALTER FUNCTION public.fn_check_setting_admin_features(jsonb) RENAME TO fn_check_setting_unknown;' '20261223_02 setting checks'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO PUBLIC;' '20261223_02 setting checks'
             ;;
     esac
 done
