@@ -285,3 +285,56 @@ def test_cursor_pages_skip_nothing_when_candidates_are_decided_tied_or_hidden():
                 assert sum(await _walk(client, 4, "admin_hr"), []) == everything  # 출처를 보는 관리자는 숨긴 후보도
 
     asyncio.run(run())
+
+
+def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
+    """검토 P3-1: 정의 밖 꼴(관련 문서가 글 · values 가 객체 배열 · 맨 위 키 · 출처가 객체 · 배열 · 설명이 목록)의 숨긴 A급 문서 ID 는
+    HR 아닌 관리자의 목록 · 상세 · 반려 응답에 없음(그 키를 뺌), 승인은 저장값으로 판정(409 CANDIDATE_INVALID). 정상 후보(추가 · 수정 ·
+    회수)의 내용은 저장값 그대로(키 순서 포함)."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            base = _new("CON-SHAPE", "꼴후보")
+            values = base["values"]
+            bad = {
+                "text": (base | {"values": values | {"related_doc_ids": "ONT-A-HR"}}, base),
+                "array": (base | {"values": [values | {"related_doc_ids": ["ONT-A-HR"]}]}, {"op": "create", "origin": "llm"}),
+                "top": (base | {"related_doc_ids": ["ONT-A-HR"]}, base),
+                "src_obj": (base | {"source_doc_id": {"doc_id": "ONT-A-HR"}}, base),
+                "src_arr": (base | {"source_doc_id": ["ONT-A-HR"]}, base),
+                "desc_list": (base | {"values": values | {"description": ["ONT-A-HR"]}},
+                              base | {"values": {k: v for k, v in values.items() if k != "description"}}),
+            }
+            bad_ids = {name: await _task(owner, "ontology_candidate", candidate_key(f"꼴{name}"), stored)
+                       for name, (stored, _) in bad.items()}
+            normal = {
+                "create": ("ontology_candidate", candidate_key("정상추가"), {
+                    "op": "create", "origin": "llm", "source_doc_id": "ONT-C-001", "values": {
+                        "concept_id": "CON-SHAPE-OK", "canonical_term": "정상추가", "synonyms": ["정상"], "description": "설명",
+                        "term_type": "jargon", "dept_owner": "COMMON", "related_doc_ids": ["ONT-C-001"], "knowledge_pack": "base",
+                        "security_level": "C", "allowed_depts": ["ALL_EMP"]}}),
+                "update": ("dict_candidate", "CON-T-REL", {
+                    "op": "update", "origin": "dept_manager", "requested_by": str(ADMIN_UID),
+                    "values": {"description": "새 설명", "synonyms": ["새말"]}, "before": {"description": "설명", "synonyms": ["관련동의어"]}}),
+                "revoke": ("dict_candidate", "CON-T-B", {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}),
+            }
+            normal_ids = {name: await _task(owner, task_type, target, stored) for name, (task_type, target, stored) in normal.items()}
+            stored = dict(await owner.fetch("SELECT task_id::text, payload_json::text FROM review_task"))
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                listed = await client.get(TASKS, params={"limit": 50})
+                assert listed.status_code == 200 and "ONT-A-HR" not in listed.text, listed.text
+                shown = {x["task_id"]: x["payload"] for x in listed.json()["candidates"]}
+                for name, t in bad_ids.items():
+                    detail = await client.get(f"{TASKS}/{t}")
+                    assert detail.status_code == 200 and "ONT-A-HR" not in detail.text, detail.text
+                    assert detail.json()["payload"] == shown[t] == bad[name][1], name
+                    if name != "top":  # 맨 위 키는 CandidatePayload 가 무시해 승인 가능(정의 밖 키, 응답에서만 뺌)
+                        _err(await client.post(f"{TASKS}/{t}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
+                    rej = await client.post(f"{TASKS}/{t}/reject", json={"reason": "형식 오류"})
+                    assert rej.status_code == 200 and rej.json()["status"] == "rejected" and "ONT-A-HR" not in rej.text, rej.text
+                for name, t in normal_ids.items():
+                    detail = (await client.get(f"{TASKS}/{t}")).json()["payload"]
+                    assert json.dumps(detail) == json.dumps(shown[t]) == json.dumps(json.loads(stored[t])), name
+
+    asyncio.run(run())

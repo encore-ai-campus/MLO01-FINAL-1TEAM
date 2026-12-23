@@ -1,7 +1,8 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 소속 밖 A급이면 없는 후보처럼(목록에 없음, 404).
-  판정은 용어 사전 · 문서 관리와 같은 `_non_outside_grade_a_sql`. 내용의 관련 문서 ID 도 같은 판정으로 빼고 보여 줌.
+  판정은 용어 사전 · 문서 관리와 같은 `_non_outside_grade_a_sql`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
+  같은 판정으로 빼고 보여 줌. 변경 요청의 응답도 같은 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -10,6 +11,7 @@
 """
 import json
 from dataclasses import replace
+from typing import get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
@@ -66,13 +68,46 @@ def _candidate(row) -> dict:
             "created_at": _to_kst(row["created_at"])}
 
 
+def _texts(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _fits(annotation):
+    """필드 타입이 받는 저장값 꼴: 객체 · 글 목록 · 글(Literal · UUID 포함). 객체가 아닌 칸은 null 도 받음."""
+    origins = {get_origin(a) for a in (annotation, *get_args(annotation))}
+    if dict in origins:
+        return lambda value: isinstance(value, dict)
+    if list in origins:
+        return lambda value: value is None or _texts(value)
+    return lambda value: value is None or isinstance(value, str)
+
+
+def _fields(model: type[BaseModel]) -> dict:
+    return {name: _fits(f.annotation) for name, f in model.model_fields.items()}
+
+
+PAYLOAD_FIELDS = _fields(CandidatePayload)
+CONCEPT_FIELDS = _fields(ConceptCreateRequest) | {"status": _fits(str)}  # before 의 회수 요청 때 상태
+
+
+def _picked(data, fields: dict, hidden: set[str]) -> dict:
+    """정해진 키 중 꼴이 맞는 것만 저장 순서대로. 객체(values · before)는 개념 필드로, 관련 문서 ID 는 숨길 것을 뺌."""
+    if not isinstance(data, dict):
+        return {}
+    picked = {name: value for name, value in data.items() if name in fields and fields[name](value)}
+    for name, value in picked.items():
+        if isinstance(value, dict):
+            picked[name] = _picked(value, CONCEPT_FIELDS, hidden)
+    if picked.get("related_doc_ids"):
+        picked["related_doc_ids"] = [d for d in picked["related_doc_ids"] if d not in hidden]
+    return picked
+
+
 def _shown(task: dict) -> dict:
-    """응답에 낼 후보: 내용(values · before)의 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌. 승인은 저장값 그대로 씀."""
-    hidden = set(task.pop("hidden_doc_ids"))
-    for part in task["payload"].values():
-        if isinstance(part, dict) and isinstance(part.get("related_doc_ids"), list):
-            part["related_doc_ids"] = [d for d in part["related_doc_ids"] if d not in hidden]
-    return task
+    """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌.
+    승인 판정은 저장값 그대로 씀. 숨길 ID(`hidden_doc_ids`)는 내는 관련 문서 ID 를 모두 덮음(`lax $.*.related_doc_ids[*]`)."""
+    hidden = set(task.pop("hidden_doc_ids", ()))
+    return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
 
 
 async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:

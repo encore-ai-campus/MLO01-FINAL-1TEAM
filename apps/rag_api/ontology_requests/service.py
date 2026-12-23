@@ -26,7 +26,7 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidate, next_page
+from rag_api.settings.ontology_candidates import _candidate, _shown, next_page
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql
 
@@ -93,7 +93,7 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                       json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-    return CandidateResponse(**_candidate(row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
+    return CandidateResponse(**_shown(_candidate(row)), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
 async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
@@ -101,7 +101,7 @@ async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
     async with pool.acquire() as conn:
         rows = await conn.fetch(MINE_SQL, list(TASK_TYPES), TARGET_TYPE, str(ctx.user_id), *after, query.limit + 1)
     page, cursor = next_page(query, [_candidate(r) for r in rows])
-    return MineResponse(requests=[Candidate(**r) for r in page], next_cursor=cursor, trace_id=trace_id)
+    return MineResponse(requests=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def concepts(pool, ctx, trace_id: str) -> RequestableConceptList:

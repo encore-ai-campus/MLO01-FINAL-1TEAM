@@ -1,4 +1,5 @@
 """사전 후보 내용 꼴과 같은 대상 열쇠(정책 설정화 계획 2.1). 경로 · 승인 동작은 통합 시험 test_api_ontology_candidates."""
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import UUID
@@ -14,6 +15,7 @@ from rag_api.contracts.ontology import term_key
 from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
+from rag_api.settings.ontology_candidates import _shown
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 
@@ -127,6 +129,23 @@ def test_bad_cursors_are_422_before_the_db(path, params):
     assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_FAILED", res.text
     assert pool.acquired == 0
 
+
+def test_shown_payload_keeps_defined_fields_in_stored_order_only():
+    """응답 내용은 `CandidatePayload` 키 · 개념 필드 중 꼴이 맞는 것만, 저장 순서대로. 관련 문서 ID 는 숨길 것을 뺌."""
+    normal = {"op": "update", "origin": "llm", "values": {"synonyms": ["새말"], "description": "새 설명"},
+              "before": {"status": "approved", "description": "설명", "related_doc_ids": ["D-1"]},
+              "requested_by": None, "source_doc_id": "D-SRC"}
+    shown = _shown({"payload": json.loads(json.dumps(normal)), "hidden_doc_ids": []})["payload"]
+    assert json.dumps(shown) == json.dumps(normal)
+    bad = {"related_doc_ids": ["H"], "op": "create", "origin": "llm", "source_doc_id": {"id": "H"},
+           "values": {"related_doc_ids": "H", "description": ["H"], "extra": "H", "synonyms": [1], "canonical_term": "용어",
+                      "allowed_depts": None},
+           "before": [{"related_doc_ids": ["H"]}]}
+    assert _shown({"payload": bad, "hidden_doc_ids": ["H"]})["payload"] == {
+        "op": "create", "origin": "llm", "values": {"canonical_term": "용어", "allowed_depts": None}}
+    kept = _shown({"payload": {"values": {"related_doc_ids": ["H", "D-1"]}}, "hidden_doc_ids": ["H"]})["payload"]
+    assert kept == {"values": {"related_doc_ids": ["D-1"]}}
+    assert _shown({"payload": ["H"]})["payload"] == {}  # 객체 아닌 내용(DB 제약 전 행)
 
 
 def test_every_origin_has_a_source_type():
