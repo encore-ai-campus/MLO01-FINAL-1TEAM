@@ -35,13 +35,18 @@ class RecipientTests(unittest.TestCase):
         self.comment = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE,
                         "comment_html": '<p>Hello <strong>@everyone</strong></p><script>secret</script>'}
         self.sent = {}
+        acl = patch.object(relay, "audience_allowed", return_value=True)
+        acl.start()
+        self.addCleanup(acl.stop)
 
     def read(self, config, path):
         if path.endswith("/comments/" + COMMENT + "/"):
-            return self.comment
+            return dict(self.comment, actor=WS)
+        if path == "members/":
+            return [{"id": USER}, {"id": OTHER}]
         if path != "work-items/" + ISSUE + "/":
             raise ValueError("path")
-        return {"id": ISSUE, "project": PROJECT, "assignees": self.owners, "state": WS, "priority": "high",
+        return {"id": ISSUE, "project": PROJECT, "workspace": WS, "assignees": self.owners, "state": WS, "priority": "high",
                 "sequence_id": 99, "name": "Project title"}
 
     def post(self, url, msg):
@@ -75,28 +80,32 @@ class RecipientTests(unittest.TestCase):
             self.assertEqual(message["content"], f"<@{uid}>")
             self.assertEqual(message["allowed_mentions"]["users"], [uid])
             card = message["embeds"][0]
-            self.assertEqual(card["title"], "TEST-99  ·  신규 티켓")
-            self.assertIn("KST", card["footer"]["text"])
-            self.assertIn("Project title", card["description"])
-            left, right, link = card["fields"]
-            self.assertTrue(left["inline"] and right["inline"])
-            self.assertEqual((left["name"], left["value"]), ("등록자", "둘\n\n**상태**\nTo Do"))
-            self.assertEqual((right["name"], right["value"]), ("담당자", "하나, 둘\n\n**우선순위**\nHigh"))
-            self.assertIn("[Plane에서 티켓 확인]", link["value"])
-            self.assertFalse(link["inline"])
-            self.assertEqual(card["color"], 0x57F287)
+            self.assertEqual(card["title"], "TEST-99 | Project title")
+            fields = {f["name"]: f["value"] for f in card["fields"]}
+            self.assertEqual(fields["이벤트"], "신규 티켓")
+            self.assertIn("KST", fields["발생 일시"])
+            self.assertTrue(all(f["inline"] for f in card["fields"][:-1]))
+            self.assertEqual(fields["이벤트 발생자"], "둘")
+            self.assertEqual(fields["담당자"], "하나, 둘")
+            self.assertEqual((fields["상태"], fields["우선순위"]), ("To Do", "high"))
+            self.assertIn("[Plane에서 티켓 확인]", fields["원문"])
+            self.assertFalse(card["fields"][-1]["inline"])
+            self.assertEqual(card["color"], 0x2ECC71)
 
     def test_comment_to_each_filtered(self):
         self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT, actor=WS, assignees=[]))
         for hook in (PERSONAL, SECOND):
             card = self.sent[hook]["embeds"][0]
-            self.assertEqual(card["title"], "TEST-99  ·  신규 댓글")
-            self.assertEqual(card["color"], 0x5865F2)
-            self.assertIn("**Project title**\n작성자 · 셋\n\nHello ＠everyone\n\n[Plane에서 댓글 확인]", card["description"])
+            self.assertEqual(card["title"], "TEST-99 | Project title")
+            self.assertEqual(card["color"], 0x3498DB)
+            fields = {f["name"]: f["value"] for f in card["fields"]}
+            self.assertEqual(fields["이벤트"], "신규 댓글")
+            self.assertEqual(fields["댓글"], "Hello ＠everyone")
+            self.assertEqual(fields["이벤트 발생자"], "셋")
             self.assertTrue(card["url"].endswith(f"/issues/{ISSUE}/#comment-{COMMENT}"))
-            self.assertIn(card["url"], card["description"])
-            self.assertEqual(card["footer"]["text"], "2026-01-02 01:00:00 KST")
-            self.assertNotIn("fields", card)
+            self.assertIn(card["url"], fields["원문"])
+            self.assertEqual(fields["발생 일시"], "2026-01-02 01:00:00 KST")
+            self.assertEqual(card["footer"]["text"], "업무톡 | Plane Notifications")
             self.assertNotIn("@everyone", json.dumps(card))
 
     def check_first_lookup(self, response, held):
@@ -283,6 +292,12 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual((cfg.ticket_mode, cfg.include_self), ("off", False))
         self.assertIsNone(relay.normalize(event(), cfg))
 
+    def test_recipient_wizard_does_not_enable_archive_details(self):
+        self.policy(PLANE_ARCHIVE_DETAILS="0")
+        cfg = self.wizard("3", [U, DESTS[PERSONAL]], [PERSONAL], base_env={"PLANE_ARCHIVE_DETAILS": "1"})
+        self.assertFalse(cfg.archive_details)
+        self.assertEqual(configure.saved_values(self.active)["PLANE_ARCHIVE_DETAILS"], "0")
+
     def test_replace_inherits_relay_policy(self):
         env = {"PLANE_TICKET_MODE": "archive", "PLANE_INCLUDE_SELF": "0"}
         self.policy()
@@ -424,7 +439,8 @@ class MentionTests(unittest.TestCase):
         self.detail = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE}
         self.outputs = {}
         self.cfg = CFG
-        for obj in (patch.object(relay, "exchange", side_effect=metadata),
+        for obj in (patch.object(relay, "audience_allowed", return_value=True),
+                    patch.object(relay, "exchange", side_effect=metadata),
                     patch.object(relay, "project_read", side_effect=self.read)):
             obj.start()
             self.addCleanup(obj.stop)
@@ -435,7 +451,7 @@ class MentionTests(unittest.TestCase):
         if path == f"work-items/{ISSUE}/comments/{COMMENT}/":
             return self.detail
         if path == f"work-items/{ISSUE}/":
-            return {"id": ISSUE, "project": PROJECT, "assignees": self.owners}
+            return {"id": ISSUE, "project": PROJECT, "workspace": WS, "assignees": self.owners}
         raise ValueError("Unexpected API path")
 
     def queue(self, author=WS, html=None, webhook=True, webhook_html=None):
@@ -469,7 +485,7 @@ class MentionTests(unittest.TestCase):
         self.send([SECOND])
 
     def test_third_person_writes_union_and_dedup(self):
-        self.queue(WS, mention(USER) + mention(OTHER) * 2 + " SECRET")
+        self.queue(WS, mention(USER) + mention(OTHER) * 2 + " 일반 메모")
         self.send([PERSONAL, SECOND])
         self.assertIn("＠둘", json.dumps(self.outputs[SECOND], ensure_ascii=False))
 
@@ -516,7 +532,7 @@ class MentionTests(unittest.TestCase):
     def test_wrong_project_holds_mention_only(self):
         self.queue()
         self.detail["project"] = OTHER
-        self.send([PERSONAL])
+        self.send([])  # No original in scope, so also hold owner details.
 
     def test_removed_mention_after_429_rechecked(self):
         self.queue(USER)
@@ -594,6 +610,7 @@ class MentionTests(unittest.TestCase):
         self.send([])
 
     def test_partial_directory_suppresses_text_only(self):
+        self.cfg = replace(CFG, personal_details=False)  # Only summary delivery permits an incomplete directory.
         self.members = {"results": self.members, "next_page_results": True}
         self.queue(WS, "@둘")
         self.send([PERSONAL])
@@ -647,42 +664,50 @@ class CardTests(unittest.TestCase):
         data = dict(issue=ISSUE, id=COMMENT, project=PROJECT, workspace=WS, actor=WS, comment_html=html)
         with patch.object(relay, "project_read", return_value=data):
             details = relay.private_details(cfg, ev)
-        return relay.personal_embed(cfg, ev, [U], {"name": title}, details)["embeds"][0]
+        card = relay.detail_embed(cfg, ev, [U], {"name": title}, details)["embeds"][0]
+        fields = card["fields"]
+        self.assertTrue(all(relay.units(f["value"]) <= 1024 for f in fields))
+        body = "".join(f["value"] for f in fields if f["name"] in ("댓글", "\u200b"))
+        return body, fields[-1]["value"]
 
     def test_preserve_paragraphs_lists_and_breaks(self):
         card = self.render('<p>가<br>나</p><p>다</p><ol start="3"><li><p>넷</p></li><li>끝</li></ol>')
-        self.assertIn("가\n나\n\n다\n\n3. 넷\n4. 끝", card["description"])
+        self.assertIn("가\n나\n\n다\n\n3. 넷\n4. 끝", card[0])
 
     def test_short_default_and_long_opt_in(self):
         html = "<p>" + "확인 " * 200 + "마지막</p>"
-        short = self.render(html)["description"]
+        short, short_link = self.render(html)
         self.assertNotIn("마지막", short)
-        self.assertIn("…\n\n[Plane에서 댓글 전체 확인]", short)
-        self.assertIn("마지막\n\n[Plane에서 댓글 확인]", self.render(html, long=True)["description"])
+        self.assertTrue(short.endswith("…"))
+        self.assertIn("[Plane에서 댓글 전체 확인]", short_link)
+        long, long_link = self.render(html, long=True)
+        self.assertIn("마지막", long)
+        self.assertIn("[Plane에서 댓글 확인]", long_link)
 
     def test_unicode_budget_includes_link(self):
-        body = self.render("🌕" * 3500, long=True, title="📌" * 200)["description"]
-        self.assertLessEqual(relay.units(body), 4096)
+        body, link = self.render("🌕" * 3500, long=True, title="📌" * 200)
+        self.assertLessEqual(relay.units(body + link), 4096)
         self.assertNotIn("�", body)
-        self.assertIn("…\n\n[Plane에서 댓글 전체 확인]", body)
+        self.assertTrue(body.endswith("…"))
+        self.assertIn("[Plane에서 댓글 전체 확인]", link)
 
     def test_exact_utf16_limits_and_split_surrogate(self):
         for long, limit in ((False, 400), (True, 3200)):
             for offset in (-1, 0, 1):
                 with self.subTest(long=long, offset=offset):
                     text = "가" * (limit - 2 + offset) + "🌕"
-                    description = self.render(text, long=long)["description"]
-                    excerpt = description.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
+                    excerpt, link = self.render(text, long=long)
                     self.assertEqual(excerpt, text if offset <= 0 else "가" * (limit - 1) + "…")
-                    self.assertEqual("댓글 전체 확인" in description, offset > 0)
+                    self.assertEqual("댓글 전체 확인" in link, offset > 0)
                     self.assertLessEqual(len(excerpt.encode("utf-16-le")) // 2, limit)
-            split = self.render("가" * (limit - 2) + "🌕끝", long=long)["description"]
-            self.assertIn("가" * (limit - 2) + "…\n\n[Plane에서 댓글 전체 확인]", split)
+            split, link = self.render("가" * (limit - 2) + "🌕끝", long=long)
+            self.assertEqual(split, "가" * (limit - 2) + "…")
+            self.assertIn("[Plane에서 댓글 전체 확인]", link)
             self.assertNotIn("�", split)
 
     def test_display_mention_once_and_neutralize_injected_format(self):
         html = mention(USER).replace("</mention-component>", "@duplicate</mention-component>")
-        body = self.render(html + "<p>@everyone https://invalid.example/secret <b>**text**</b></p>")["description"]
+        body, _ = self.render(html + "<p>@everyone https://invalid.example/secret <b>**text**</b></p>")
         self.assertIn("＠하나", body)
         for word in ("duplicate", "@everyone", "secret", "**text**"):
             self.assertNotIn(word, body)
@@ -692,9 +717,9 @@ class CardTests(unittest.TestCase):
         msg = relay.embed(CFG, ev, [U])
         self.assertEqual(msg["allowed_mentions"]["users"], [])
         card = msg["embeds"][0]
-        self.assertEqual(card["color"], 0xFEE75C)
-        self.assertIn("Plane에서 페이지 확인", card["description"])
-        self.assertIn("감지 일시", card["footer"]["text"])
+        self.assertEqual(card["color"], 0x2ECC71)
+        self.assertIn("Plane에서 페이지 확인", card["fields"][-1]["value"])
+        self.assertEqual("감지 일시", card["fields"][1]["name"])
 
     def test_length_option_preserves_existing_routes_and_detail_choice(self):
         with tempfile.TemporaryDirectory() as t, patch.object(configure, "SETTINGS", Path(t)):

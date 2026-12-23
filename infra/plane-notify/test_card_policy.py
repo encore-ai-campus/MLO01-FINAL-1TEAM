@@ -1,0 +1,239 @@
+"""Synthetic data only. Never read server settings or contact a live webhook."""
+import io
+import json
+import os
+import struct
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import relay
+from test_recipients import CFG, DESTS, ENV, SECOND, mention, metadata
+from test_relay import ARCHIVE, COMMENT, ISSUE, OTHER, PERSONAL, PROJECT, U, USER, WS, event
+
+
+def values(card):
+    return {f["name"]: f["value"] for f in card["fields"]}
+
+
+def preview(card):
+    return "".join(f["value"] for f in card["fields"] if f["name"] in ("댓글", "본문", "\u200b"))
+
+
+class CardPolicy(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.q = relay.Queue(str(Path(tmp.name) / "events.sqlite"))
+        self.cfg = replace(CFG, archive_details=True, project_name="협업 프로젝트", long_comments=True)
+        self.item = dict(id=ISSUE, workspace=WS, project=PROJECT, name="검토할 업무", created_by=OTHER,
+                         state=WS, assignees=[USER], priority="high", sequence_id=204,
+                         description_html="<p>제안 본문</p>")
+        self.data = dict(id=COMMENT, workspace=WS, project=PROJECT, issue=ISSUE, actor=WS,
+                         comment_html="<p>검토 의견</p>")
+        self.active = [USER, OTHER, WS]
+        self.sent = []
+        self.allow = True
+        self.check = self.start(patch.object(relay, "audience_allowed", side_effect=lambda *_: self.allow))
+        self.start(patch.object(relay, "project_read", self.read))
+        self.start(patch.object(relay, "exchange", side_effect=metadata))
+
+    def start(self, mock):
+        self.addCleanup(mock.stop)
+        return mock.start()
+
+    def read(self, cfg, path):
+        if path == "members/":
+            return [{"id": uid} for uid in self.active]
+        if path == f"work-items/{ISSUE}/":
+            return self.item
+        if path == f"work-items/{ISSUE}/comments/{self.data['id']}/":
+            return self.data
+        self.fail("Unexpected read")
+
+    def enqueue(self, ticket=False):
+        raw = event() if ticket else event("issue_comment", **self.data)
+        ev = relay.normalize(raw, self.cfg)
+        self.assertTrue(self.q.enqueue(ev))
+        self.assertFalse(self.q.enqueue(ev))
+        self.assertTrue(self.q.route_one(self.cfg, DESTS))
+        return ev
+
+    def drain(self):
+        def record(hook, msg):
+            self.sent.append((hook, msg))
+            return "SENT", U, 0
+        while self.q.send_one(self.cfg, DESTS, record):
+            pass
+
+    def card(self, dest):
+        return dict(self.sent)[dest]["embeds"][0]
+
+    def test_new_ticket_and_metadata_order(self):
+        self.enqueue(ticket=True)
+        self.drain()
+        card = self.card(ARCHIVE)
+        self.assertEqual(card["title"], "TEST-204 | 검토할 업무")
+        self.assertEqual(list(values(card)), ["이벤트", "발생 일시", "프로젝트", "업무 작성자", "이벤트 발생자",
+                                              "담당자", "상태", "우선순위", "본문", "원문"])
+        self.assertEqual(preview(card), "제안 본문")
+        self.assertNotIn("#comment-", card["url"])
+        self.assertEqual(card["color"], 0x2ECC71)
+        self.assertEqual(self.check.call_count, 2)
+
+    def test_hermes_events_do_not_enter_relay(self):
+        for key in ("assignees", "state"):
+            for name in ("issue", "workitem.updated", "workitem.created"):
+                self.assertIsNone(relay.normalize(event(name, action="updated", **{key: OTHER}), self.cfg))
+        self.assertIsNone(relay.normalize(event(), replace(self.cfg, ticket_mode="off")))
+
+    def test_unknown_or_revoked_read_access(self):
+        self.allow = False
+        self.enqueue()
+        self.drain()
+        self.assertEqual([h for h, _ in self.sent], [ARCHIVE])
+        self.assertEqual(list(values(self.card(ARCHIVE))), ["이벤트", "발생 일시", "원문"])
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM deliveries WHERE channel=?",
+                                        (DESTS[PERSONAL],)).fetchone(), ("HELD",))
+
+    def test_archive_opt_in_is_independent(self):
+        self.cfg = replace(self.cfg, archive_details=False)
+        self.enqueue()
+        self.drain()
+        self.assertNotIn("검토", json.dumps(self.card(ARCHIVE), ensure_ascii=False))
+        self.assertEqual(preview(self.card(PERSONAL)), "검토 의견")
+        self.assertEqual(self.check.call_count, 1)
+
+    def test_private_and_missing_scope_never_disclose(self):
+        for key, value in (("is_private", True), ("access", 1), ("workspace", None)):
+            with self.subTest(key=key), patch.dict(self.item, {key: value}):
+                current = relay.normalize(event(), self.cfg)
+                msg = relay.archive_message(self.cfg, current, DESTS[ARCHIVE])
+                self.assertNotIn("검토할 업무", json.dumps(msg, ensure_ascii=False))
+        self.check.assert_not_called()
+
+    def test_inactive_owner_after_routing(self):
+        self.enqueue()
+        self.active.remove(USER)
+        self.drain()
+        self.assertEqual([h for h, _ in self.sent], [ARCHIVE])
+
+    def test_retry_rechecks_authority_and_does_not_repeat_archive(self):
+        self.enqueue()
+        for result in ("SENT", "RETRY"):
+            self.q.send_one(self.cfg, DESTS, lambda *_: (result, "", 0))
+        self.allow = False
+        self.q = relay.Queue(self.q.path)
+        self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.check.call_count, 3)
+        with self.q.db() as db:
+            self.assertCountEqual(db.execute("SELECT state,attempts FROM deliveries").fetchall(),
+                                  [("SENT", 1), ("HELD", 2)])
+
+    def test_archive_retry_falls_back_to_summary(self):
+        self.enqueue()
+        self.q.send_one(self.cfg, DESTS, lambda *_: ("RETRY", "", 0))
+        self.allow = False
+        self.drain()
+        self.assertEqual(preview(self.card(ARCHIVE)), "")
+
+    def test_multiple_mentions_distinct_comments_and_replay(self):
+        self.data["comment_html"] = mention(USER) + mention(OTHER) * 2 + mention(WS) + " @둘 @here @everyone"
+        self.item["assignees"] = [WS, USER]
+        for cid in (COMMENT, OTHER):
+            self.data["id"] = cid
+            ev = self.enqueue()
+            self.drain()
+            self.q = relay.Queue(self.q.path)
+            self.assertFalse(self.q.enqueue(ev))
+            self.assertFalse(self.q.route_one(self.cfg, DESTS))
+        self.assertCountEqual([h for h, _ in self.sent], [ARCHIVE, PERSONAL, SECOND] * 2)
+        for hook, msg in self.sent:
+            ids = [] if hook == ARCHIVE else [next(uid for h, uid in CFG.routes.values() if h == hook)]
+            self.assertEqual(msg["allowed_mentions"], {"parse": [], "roles": [], "users": ids})
+            self.assertEqual(msg["content"], f"<@{ids[0]}>" if ids else "")
+            self.assertNotIn("@", json.dumps(msg["embeds"]))
+
+    def test_preview_limits_and_full_title(self):
+        for personal, limit in ((False, 200), (True, 3200)):
+            for offset in (-1, 0, 1):
+                with self.subTest(limit=limit, offset=offset):
+                    text = "한" * (limit + offset - 2) + "🌕"
+                    title = "긴 제목🌕" * 70
+                    ev = relay.normalize(event("issue_comment", **self.data), self.cfg)
+                    msg = relay.detail_embed(self.cfg, ev, [U] if personal else [], {"name": title}, {"comment": text})
+                    card = msg["embeds"][0]
+                    self.assertEqual(card["description"], title)
+                    self.assertEqual(preview(card), text if offset <= 0 else "한" * (limit - 1) + "…")
+                    self.assertEqual("전체 확인" in values(card)["원문"], offset > 0)
+                    self.assertTrue(all(0 < relay.units(f["value"]) <= 1024 for f in card["fields"]))
+                    self.assertLessEqual(relay.units(card["title"] + card["description"] + card["footer"]["text"]) +
+                                         sum(relay.units(f["name"] + f["value"]) for f in card["fields"]), 6000)
+
+    def test_private_data_not_in_message_logs_or_database(self):
+        for label in ("api_key", "Token", "DB_PASSWORD", "Authorization", "Bearer", "-----BEGIN PRIVATE KEY-----",
+                      "비밀번호", "Cookie", "pass\nword", "ghp_", "webhook"):
+            self.assertNotIn("sample-value", relay.comment_text(label + " sample-value"))
+        self.item["name"] = "보안 " + self.cfg.api_key
+        self.data["comment_html"] = "<p>API<strong>Key</strong>=sample-value</p>"
+        self.enqueue()
+        with self.assertLogs(relay.LOG, level="INFO") as logs:
+            self.drain()
+        with self.q.db() as db:
+            evidence = json.dumps([m for _, m in self.sent] + logs.output + list(db.iterdump()), ensure_ascii=False)
+        for word in ("sample-value", self.cfg.api_key, self.cfg.secret, PERSONAL, ARCHIVE, "comment_html"):
+            self.assertNotIn(word, evidence)
+
+    def test_neutralize_links_html_markdown_and_role_mentions(self):
+        text = "https://bad.invalid/" + "z" * 6000
+        self.data["comment_html"] = "<p>안내 🌕 [클릭](" + text + ") &lt;@&amp;123&gt; @here @everyone **강조**</p>"
+        self.enqueue()
+        self.drain()
+        for hook in (ARCHIVE, PERSONAL):
+            body = preview(self.card(hook))
+            self.assertIn("안내 🌕", body)
+            for forbidden in ("@", "bad.invalid", "](", "**", "<"):
+                self.assertNotIn(forbidden, body)
+
+    def test_icon_opt_in_and_unknown_archive_mode(self):
+        icon = "https://cdn.discordapp.com/icons/" + U + "/" + "a" * 32 + ".png"
+        with patch.dict(os.environ, ENV, clear=True):
+            cfg = relay.Config.from_env()
+            self.assertFalse(cfg.archive_details)
+            ev = relay.normalize(event("issue_comment", **self.data), cfg)
+            self.assertNotIn("avatar_url", relay.embed(cfg, ev))
+            os.environ["PLANE_ICON_URL"] = icon
+            self.assertEqual(relay.embed(relay.Config.from_env(), ev)["avatar_url"], icon)
+            for key, value in (("PLANE_ICON_URL", icon + "?x=abc"), ("PLANE_ARCHIVE_DETAILS", "yes")):
+                with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
+                    relay.Config.from_env()
+
+
+class AccessContract(unittest.TestCase):
+    def test_scoped_decision_and_untrusted_peer(self):
+        ev = relay.normalize(event(), CFG)
+        with patch.object(relay.socket, "socket") as connect:
+            peer = connect.return_value.__enter__.return_value
+            peer.getsockopt.return_value = struct.pack("3i", 10, 0, 0)
+            def check(**changes):
+                def answer(*_):
+                    scope = json.loads(peer.sendall.call_args.args[0])
+                    self.assertEqual(scope["item"], ISSUE)
+                    self.assertEqual(scope["recipients"], {USER: U})
+                    self.assertNotIn(CFG.api_key, str(scope))
+                    reply = dict(scope=scope, all_viewers_can_read=True, not_private=True, mapping_verified=True)
+                    reply.update(changes)
+                    return io.BytesIO(json.dumps(reply).encode())
+                peer.makefile.side_effect = answer
+                return relay.audience_allowed(CFG, ev, DESTS[PERSONAL], {USER: U})
+            self.assertTrue(check())
+            for key in ("all_viewers_can_read", "not_private", "mapping_verified", "scope"):
+                self.assertFalse(check(**{key: False}))
+            peer.getsockopt.return_value = struct.pack("3i", 10, 1000, 0)
+            self.assertFalse(check())
+            peer.connect.side_effect = OSError()
+            self.assertFalse(check())

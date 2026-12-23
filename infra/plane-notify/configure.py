@@ -141,6 +141,7 @@ def delivery_policy(active):
     policy = {}
     for key, allowed, default in (
         ("PLANE_TICKET_MODE", TICKET_SCOPE, "off"),
+        ("PLANE_ARCHIVE_DETAILS", ("0", "1"), "0"),
         ("PLANE_INCLUDE_SELF", ("0", "1"), "0"),
         ("PLANE_PERSONAL_DETAILS", ("0", "1"), "0"),
         ("PLANE_LONG_COMMENTS", ("0", "1"), "0"),
@@ -179,6 +180,9 @@ def build():
     if active and not scoped(active, cfg, identifier):
         raise SystemExit("기존 명단의 프로젝트가 다릅니다. 설정을 확인하세요.")
     existing = json.loads(active.get("PLANE_MEMBER_ROUTES", "{}"))
+    archive_details = policy["PLANE_ARCHIVE_DETAILS"]
+    if "PLANE_ARCHIVE_DETAILS" not in active:
+        del policy["PLANE_ARCHIVE_DETAILS"]  # Keep following relay.env, never opt in via the wizard.
     settings = {**policy, "PLANE_API_KEY": key, "PLANE_NAMES": names, "PLANE_STATES": states,
                 "PLANE_IDENTIFIER": identifier, "PLANE_ROUTE_PROJECT": cfg.project_id,
                 "PLANE_ROUTE_WORKSPACE": cfg.workspace_id}
@@ -231,7 +235,7 @@ def build():
         label: uid for label, uid in json.loads(active.get("PLANE_TEXT_ALIASES", "{}")).items()
         if uid in routes
     }
-    print("최종 수신자", len(routes), "명 · 댓글은 공용 요약 및 등록된 담당자·멘션 대상 · 댓글 작성자 제외")
+    print("최종 수신자", len(routes), "명 · 댓글은 공용 1건 및 등록된 담당자·멘션 대상 · 댓글 작성자 제외")
     if set(existing) - final:
         print("제외할 수신자", [names.get(uid, uid) for uid in set(existing) - final])
     expanded = False
@@ -251,7 +255,9 @@ def build():
     limit = 3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400
     print(f"PLANE_LONG_COMMENTS={settings['PLANE_LONG_COMMENTS']} · 상세 활성 시 댓글 최대 {limit}자(UTF-16)")
     print("상세 활성 시 제목·작성자·댓글 미리 보기, 신규 티켓은 담당자·상태·우선순위 포함")
-    print("공용에는 제목·원문·작성자·개인 멘션을 보내지 않습니다.")
+    print(f"PLANE_ARCHIVE_DETAILS={archive_details} · 공용 개인 멘션 없음",
+          "열람 권한 확인 시 제목·작성자 및 최대 200자, 미확인 시 요약" if archive_details == "1" else "최소 요약")
+    print("개인 상세 권한 미확인 시 발송 보류")
     print("대상·전송 내용·열람 권한과 기존 티켓 알림 중복 여부를 확인하세요.")
     prompt = "표시된 발송 정책으로 명단 적용 yes" + (", 전체 개인 채널 상세 켜기 details" if detail_mode == "0" else "")
     choice = input(prompt + ", 그 외 취소 > ").strip()

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>업무톡 · Plane 알림 카드 비교</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f8;color:#1d2941;font:15px/1.6 "Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:1180px;padding:42px 26px;margin:auto}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.5px;line-height:1.25;margin:10px 0}
+p{margin:8px 0;color:#485873}small{font-size:12px;letter-spacing:1px;font-weight:700;color:#4052aa}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:22px 0}
+input{position:absolute;opacity:0;pointer-events:none}
+label{padding:8px 16px;border-radius:7px;background:white;cursor:pointer;border:1px solid #d6dbe6;font-weight:600}
+input:checked+label{background:#243554;border-color:#243554;color:white}
+input:focus-visible+label{outline:3px solid #5286fa}
+section{display:none;gap:18px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+main:has(#now:checked) .now,main:has(#safe:checked) .safe,main:has(#old:checked) .old{display:grid}
+article{background:#313338;border-radius:12px;overflow:hidden;color:#edeef4;font-size:14px;min-width:0;box-shadow:0 4px 14px #182b5412}
+header{color:#f3f4f8;background:#27292e;border-bottom:1px solid #1b1d23;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px;padding:14px 18px;font-weight:700}
+header span{color:#b8c2d3;font-weight:400;font-size:12px}
+.row{padding:17px;display:grid;grid-template-columns:36px 1fr;gap:12px}
+.icon{width:36px;height:36px;background:#4263eb;border-radius:50%;display:grid;place-items:center;font:bold 19px Arial;color:white}
+strong{color:#f8f9fc}i{font-size:10px;font-style:normal;color:white;background:#5865f2;padding:2px 4px;border-radius:4px;vertical-align:middle}
+.ping{color:#c9ceff;background:#5865f238;width:fit-content;padding:0 4px;border-radius:4px;margin:5px 0}
+.embed{margin-top:6px;border-left:4px solid;border-radius:4px;background:#2b2d31;padding:14px 16px}
+h2,.link{color:#64c4ff}h2{font-size:16px;margin:0;line-height:1.4}
+.meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px 9px;margin-top:14px}
+.wide{grid-column:1/-1}b{display:block;color:white;margin-bottom:2px;font-size:13px}
+.value,.desc{white-space:pre-line;color:#dadce3}
+.desc{margin-top:9px}footer{font-size:12px;font-weight:600;color:#c4c9d3;margin-top:14px}
+.note{font-size:13px;padding-top:12px}
+main:has(#mobile:checked) section{grid-template-columns:1fr;max-width:380px;margin:auto}
+main:has(#mobile:checked) .meta{grid-template-columns:1fr}
+main:has(#mobile:checked) .row{padding:12px;gap:8px;grid-template-columns:36px minmax(0,1fr)}
+@media(max-width:980px){section{grid-template-columns:1fr}}
+@media(max-width:590px){main{padding:22px 10px}.meta{grid-template-columns:1fr}.row{padding:12px;gap:8px;grid-template-columns:36px minmax(0,1fr)}.embed{padding:12px}label{padding:8px 10px;font-size:13px}}
+</style>
+<main>
+<small>업무톡　/　DISCORD EMBED　·　V1.0</small>
+<h1>Plane 알림 카드 비교</h1>
+<p>같은 댓글이 공용 채널과 개인 채널에 어떻게 보이는지 비교해 보세요.</p>
+<nav aria-label="카드 보기">
+<input type="radio" id="now" name="view" checked><label for="now">승인된 상세</label>
+<input type="radio" id="safe" name="view"><label for="safe">권한 미확인</label>
+<input type="radio" id="old" name="view"><label for="old">변경 전</label>
+<input type="checkbox" id="mobile"><label for="mobile">모바일 폭</label>
+</nav>
+<section class="now">
+<article>
+<header># plane-info <span>공용 상세 선택 · 최대 200자</span></header>
+<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+
+<div class="embed" style="border-color:#3498db">
+<h2>DEMO-204 | 알림 카드의 모바일 표시 점검</h2>
+
+<div class="meta">
+<div><b>이벤트</b><div class="value">신규 댓글</div></div>
+<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
+<div><b>프로젝트</b><div class="value">업무톡 디자인</div></div>
+<div><b>업무 작성자</b><div class="value">윤하늘</div></div>
+<div><b>이벤트 발생자</b><div class="value">서이안</div></div>
+<div><b>담당자</b><div class="value">한가람</div></div>
+<div><b>상태</b><div class="value">진행 중</div></div>
+<div><b>우선순위</b><div class="value">높음</div></div>
+<div class="wide"><b>댓글</b><div class="value">화면 너비에 따른 표시를 확인했습니다. 🌕
+
+1. 업무 번호와 제목이 함께 보입니다.
+2. 작성자와 담당자를 구분했습니다.
+
+• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
+• 모바일에서는 한 줄에 하나씩 표시합니다.…</div></div>
+<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 전체 확인 ↗</span></div></div>
+</div>
+<footer>업무톡 | Plane Notifications</footer>
+</div></div></div>
+</article>
+<article>
+<header># 개인 채널 <span>개인 상세와 긴 댓글 선택 · 최대 3,200자</span></header>
+<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+<div class="ping">@한가람</div>
+<div class="embed" style="border-color:#3498db">
+<h2>DEMO-204 | 알림 카드의 모바일 표시 점검</h2>
+
+<div class="meta">
+<div><b>이벤트</b><div class="value">신규 댓글</div></div>
+<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
+<div><b>프로젝트</b><div class="value">업무톡 디자인</div></div>
+<div><b>업무 작성자</b><div class="value">윤하늘</div></div>
+<div><b>이벤트 발생자</b><div class="value">서이안</div></div>
+<div><b>담당자</b><div class="value">한가람</div></div>
+<div><b>상태</b><div class="value">진행 중</div></div>
+<div><b>우선순위</b><div class="value">높음</div></div>
+<div class="wide"><b>댓글</b><div class="value">화면 너비에 따른 표시를 확인했습니다. 🌕
+
+1. 업무 번호와 제목이 함께 보입니다.
+2. 작성자와 담당자를 구분했습니다.
+
+• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
+• 모바일에서는 한 줄에 하나씩 표시합니다.
+
+추가로 확인할 내용입니다. 제목이 두 줄을 넘거나 긴 댓글에 목록과 이모지가 섞일 때도 링크가 본문 바로 아래에 있는지 확인해 주세요. 전체 내용은 원문 댓글에서 확인할 수 있습니다.</div></div>
+<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 확인 ↗</span></div></div>
+</div>
+<footer>업무톡 | Plane Notifications</footer>
+</div></div></div>
+</article>
+</section>
+<section class="safe">
+<article>
+<header># plane-info <span>최소 정보로 대체</span></header>
+<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+
+<div class="embed" style="border-color:#3498db">
+<h2>DEMO-204</h2>
+
+<div class="meta">
+<div><b>이벤트</b><div class="value">신규 댓글</div></div>
+<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
+<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 확인 ↗</span></div></div>
+</div>
+<footer>업무톡 | Plane Notifications</footer>
+</div></div></div>
+</article>
+<div><h2 style="color:#29395c">개인 상세 발송 보류</h2><p>열람 권한을 확인할 수 없어 개인 상세 건은 HELD로 남습니다. Discord에는 보류 안내나 새 멘션도 전송하지 않습니다.</p></div>
+</section>
+<section class="old">
+<article>
+<header># plane-info <span>0532e963 · 공용</span></header>
+<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+
+<div class="embed" style="border-color:#5865f2">
+<h2>DEMO-204  ·  신규 댓글</h2>
+<div class="desc"><span class="link">Plane에서 티켓 확인 ↗</span></div>
+
+<footer>2026-12-23 17:30:14 KST</footer>
+</div></div></div>
+</article>
+<article>
+<header># 개인 채널 <span>0532e963 · 개인 상세</span></header>
+<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+<div class="ping">@한가람</div>
+<div class="embed" style="border-color:#5865f2">
+<h2>DEMO-204  ·  신규 댓글</h2>
+<div class="desc"><strong>알림 카드의 모바일 표시 점검</strong>
+작성자 · 서이안
+
+화면 너비에 따른 표시를 확인했습니다. 🌕
+
+1. 업무 번호와 제목이 함께 보입니다.
+2. 작성자와 담당자를 구분했습니다.
+
+• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
+• 모바일에서는 한 줄에 하나씩 표시합니다.
+
+추가로 확인할 내용입니다. 제목이 두 줄을 넘거나 긴 댓글에 목록과 이모지가 섞일 때도 링크가 본문 바로 아래에 있는지 확인해 주세요. 전체 내용은 원문 댓글에서 확인할 수 있습니다.
+
+<span class="link">Plane에서 댓글 확인 ↗</span></div>
+
+<footer>2026-12-23 17:30:14 KST</footer>
+</div></div></div>
+</article>
+</section>
+<p class="note">가상 업무와 사용자로 생성한 오프라인 미리보기입니다. P는 예시 아이콘이고 원문 링크는 동작하지 않습니다. 실제 클라이언트에서 열 수와 줄바꿈이 달라질 수 있습니다. 개인 상세 미선택 시 등록된 수신자에게 요약만 표시합니다.</p>
+</main>
+</html>
