@@ -1,7 +1,7 @@
 """신고 인용 판정(9경로 계획 B.1): 세 상태 · 등급 · 거부 사유와 그 위에서 만든 목록 인용 · 답변 가림."""
 import pytest
 
-from rag_api.feedback.review import UNVERIFIED, Judgment, citation, judge
+from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, judge
 
 ROW = {"chunk_id": "D-1::v1.0::c001", "doc_id": "D-1", "title": "제목", "dept_owner": "FIN"}
 
@@ -51,3 +51,10 @@ def test_answer_and_department_masking(judgment, hides, dept):
         assert shown == ROW
     else:
         assert shown == {"chunk_id": ROW["chunk_id"], "doc_id": None, "title": None, "dept_owner": "FIN" if dept else None}
+
+
+def test_null_citation_element_stays_unverified():
+    """배열의 NULL 원소는 버리지 않고 확인하지 못한 인용(답변 가림 · 후보 거절 · 내보내기 제외가 봄)."""
+    stored = {"created_at": 1, "feedback_id": 2, "cited_chunk_ids": [ROW["chunk_id"], None]}
+    visible = Judgment("visible", ("C", "C"))
+    assert cited_of(stored, {(1, 2, ROW["chunk_id"]): (ROW, visible)}) == [(ROW["chunk_id"], ROW, visible), (None, None, UNVERIFIED)]

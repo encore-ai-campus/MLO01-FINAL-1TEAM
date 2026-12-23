@@ -1,4 +1,4 @@
-"""신고 검수의 경계(PR #212 검토): 붙은 정규 분기 밖(DEFAULT 파티션) 행. 실제 PG · `rag_app`."""
+"""신고 검수의 두 경계(PR #212 검토): 붙은 정규 분기 밖(DEFAULT 파티션) 행, 인용 배열의 NULL 원소. 실제 PG · `rag_app`."""
 import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -57,5 +57,45 @@ def test_rows_outside_attached_regular_partitions_are_out_of_scope(clock):
                 listed = [f["feedback_id"] for f in (await client.get("/admin/v1/feedback")).json()["feedback"]]
                 assert not set(outside) & set(listed) and set(edges) <= set(listed)
                 assert {(await client.get(BASE + f)).status_code for f in outside} == {404}
+
+    asyncio.run(run())
+
+
+def test_null_citation_element_is_an_unverified_citation(clock):
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner = db.owner
+            c_doc = await add_doc(owner, "NL-C", "C", pack="it_service")
+            d_doc = await add_doc(owner, "NL-D", "D")
+            mixed = await add_feedback(owner, 701, [c_doc[0], None], [c_doc[1]])
+            mixed_golden = await add_feedback(owner, 702, [c_doc[0], None], [c_doc[1]], golden=True)
+            null_only = await add_feedback(owner, 703, [None], [])
+            normal = await add_feedback(owner, 704, [c_doc[0], d_doc[0]], [c_doc[1], d_doc[1]])
+            api = Api(pool)
+            async with http(api.app) as client:
+                shown = (await client.get(BASE + mixed)).json()
+                assert shown["answer"] is None
+                assert [c["chunk_id"] for c in shown["cited"]] == [e["chunk_id"] for e in shown["evidence"]] == [c_doc[0]]
+                assert shown["evidence"][0]["visible"] is True
+                listed = {f["feedback_id"]: f for f in (await client.get("/admin/v1/feedback")).json()["feedback"]}
+                assert [c["chunk_id"] for c in listed[mixed]["cited"]] == [c_doc[0]]
+                assert listed[null_only]["cited"] == []
+                untouched = dict(await owner.fetchrow(STORED, UUID(mixed)))
+                for feedback_id in (mixed, null_only):
+                    refused = await client.patch(BASE + feedback_id, json={"is_golden_candidate": True})
+                    error = refused.json()["error"]
+                    assert (refused.status_code, error["code"], error["detail"]["reason"]) == (
+                        409, "CONFLICT", "GOLDEN_EVIDENCE_UNVERIFIED")
+                assert dict(await owner.fetchrow(STORED, UUID(mixed))) == untouched
+                alone = (await client.get(BASE + null_only)).json()
+                assert (alone["answer"], alone["cited"], alone["evidence"]) == (None, [], [])
+                # 정상 C · D 만: 답변 보임 · 후보 표시 200 · 내보내기 포함
+                assert (await client.get(BASE + normal)).json()["answer"] == "synthetic answer"
+                marked = await client.patch(BASE + normal, json={"is_golden_candidate": True})
+                assert marked.status_code == 200, marked.text
+                exported = await client.get(EXPORT)
+                as_csv = await client.get(EXPORT, params={"format": "csv"})
+                assert [c["source_feedback_id"] for c in exported.json()["cases"]] == [normal]
+                assert normal in as_csv.text and mixed_golden not in as_csv.text
 
     asyncio.run(run())

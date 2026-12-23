@@ -100,7 +100,7 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
 def detail_fields(loaded: Loaded, departments: Mapping[str, str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
     fields["answer"] = None if any(judgment.hides_answer for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
-    fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited]
+    fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
 
 

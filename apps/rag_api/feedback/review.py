@@ -157,10 +157,11 @@ async def judge_citations(conn, ctx: AuthContext, rows, at: datetime) -> dict:
             for row in await conn.fetch(sql, *args)}
 
 
-def cited_of(row, judged: dict) -> list[tuple[str, object, Judgment]]:
-    """신고 한 건의 인용을 저장 순서대로 (chunk_id, 인용 행 또는 None, Judgment)."""
+def cited_of(row, judged: dict) -> list[tuple[str | None, object, Judgment]]:
+    """신고 한 건의 인용을 저장 순서대로 (chunk_id, 인용 행 또는 None, Judgment). 배열의 NULL 원소도 확인하지 못한 인용(`UNVERIFIED`)으로
+    남김(답변 가림 · 후보 거절 · 내보내기 제외가 보도록). 번호 글이 없는 항목은 응답을 만드는 자리에서만 뺌."""
     return [(chunk_id, *judged.get((row["created_at"], row["feedback_id"], chunk_id), (None, UNVERIFIED)))
-            for chunk_id in row["cited_chunk_ids"] if chunk_id is not None]
+            for chunk_id in row["cited_chunk_ids"]]
 
 
 def _kst(value: datetime | None) -> datetime | None:
@@ -174,7 +175,7 @@ def item_fields(row, cited: list) -> dict:
         feedback_type=row["feedback_type"], review_status=row["review_status"],
         reporter=ReviewReporter(user_id=row["reporter_id"], name=row["reporter_name"], dept_code=row["dept_code"]),
         question=row["query_text"], comment=row["comment"],
-        cited=[citation(chunk_id, cited_row, judgment) for chunk_id, cited_row, judgment in cited],
+        cited=[citation(chunk_id, cited_row, judgment) for chunk_id, cited_row, judgment in cited if chunk_id is not None],
         resolved_by=row["resolved_by"], resolved_at=_kst(row["resolved_at"]),
         resolution_note=row["resolution_note"], is_golden_candidate=row["is_golden_candidate"],
         golden_candidate_at=_kst(row["golden_candidate_at"]),
