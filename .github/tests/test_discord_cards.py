@@ -125,6 +125,45 @@ class CardTest(unittest.TestCase):
         self.assertEqual(msg["content"].count("<@"), 1)
         self.assertEqual(msg["allowed_mentions"]["users"], list(self.card.targets))
 
+    def test_korean_credential_variants_and_ordinary_prose(self):
+        for key in ("비밀번호", "비밀 번호", "비밀_번호", "토큰", "토 큰", "인증키", "인증-키", "인증 키"):
+            for delimiter in (": ", " = ", "：", "\t＝\t", " → ", " | ", " - ", "\t", "  ", ":\n  "):
+                with self.subTest(key=key, delimiter=delimiter):
+                    value = cards.safe(f"요청 내용\n{key}{delimiter}SAMPLE_ONLY\n확인 완료")
+                    self.assertEqual(value, "요청 내용\n[비공개]\n확인 완료")
+        for assignment in ('"인증 키": "SAMPLE_ONLY"', '**토큰**: SAMPLE_ONLY',
+                           '비밀번호 값 = SAMPLE_ONLY', "비밀\u200b번호: 합성값"):
+            self.assertIn("[비공개]", cards.safe(assignment))
+            self.assertNotIn("SAMPLE", cards.safe(assignment))
+            self.assertNotIn("합성값", cards.safe(assignment))
+        prose = "비밀번호 재설정 안내\n\n1. 토큰 갱신을 확인합니다.\n2. 인증 키 발급 방법과 토큰의 만료 일시 🔑"
+        for sentence in (prose, "비밀번호 8자 이상으로 설정하세요", "토큰 3개 발급", "인증키 API 문서"):
+            self.assertEqual(cards.safe(sentence), sentence)
+
+    def test_korean_credentials_before_preview_and_field_boundaries(self):
+        with patch.object(cards, "VERIFIED_ARCHIVES", {(deployment.REPO, "archive")}):
+            for key in ("비밀번호", "토큰", "인증 키"):
+                for limit, ids in ((200, ()), (3200, self.card.targets)):
+                    for kind in ("제목", "본문", "댓글"):
+                        for edge in sorted({limit, 256, 1024, 2048, 3072}):
+                            if edge > limit and kind != "제목":
+                                continue
+                            with self.subTest(key=key, limit=limit, kind=kind, edge=edge):
+                                # If masked too late, a prefix of the synthetic value survives.
+                                label = f"🔑 {key} : "
+                                text = "가" * (edge - cards.units(label) - 4) + label + "SAMPLE_ONLY"
+                                card = replace(self.card, title=text if kind == "제목" else "공개 제목",
+                                               body=text if kind != "제목" else "", body_name=kind)
+                                msg = card.render("archive" if not ids else "personal", ids)
+                                self.assertNotIn("SAMP", json.dumps(msg, ensure_ascii=False))
+                                embed, = msg["embeds"]
+                                visible = (embed.get("description", embed["title"]) if kind == "제목"
+                                           else parts(embed, kind))
+                                if edge <= (1024 if kind == "제목" else limit):
+                                    self.assertIn("[비공개]", visible)
+                                self.assertEqual(msg["allowed_mentions"], {"parse": [], "users": list(ids)})
+                                self.assertTrue(all(cards.units(f["value"]) <= 1024 for f in embed["fields"]))
+
     def test_issue_and_issue_comment(self):
         issue = {"number": 77, "user": {"login": WRITER}, "title": "오류", "html_url": URL + "/issues/77"}
         event = dict(action="opened", repository=REPO, issue=issue)

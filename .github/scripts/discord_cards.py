@@ -54,6 +54,16 @@ CREDENTIAL = re.compile(
     r"cookie|private[_-]?key|webhook(?:_url)?)\b[\"']?\s*(?:[:=]|\s)\s*[^\n]*"
     r"|(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-|AKIA|ASIA)[\w-]{8,}"
     r"|\b[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+")
+# Mask assignments before Markdown escaping, UTF-16 clipping or field splitting.
+# Without a delimiter, distinguish token-like values from prose such as "토큰 갱신".
+KO_CREDENTIAL = re.compile(
+    r"(?:비[\s_-]*밀[\s_-]*번[\s_-]*호|토[\s_-]*큰|인[\s_-]*증[\s_-]*키)"
+    r"(?:[ \t]*값)?[\"'”’\x60*]*"
+    r"(?:\s*[:=：＝|｜→-]\s*"
+    # A quantity with a Korean counter or a short acronym modifying a Korean noun.
+    r"|\s+(?!(?:[0-9]+|[A-Z]{2,4}[ \t]+)[가-힣])(?=[\"'\x60]*[a-zA-Z0-9_./+~-]))"
+    r"[^\n]*"
+)
 PRIVATE = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----.*?(?:-----END [^-\n]*PRIVATE KEY-----|\Z)", re.S)
 LINK = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]{1,15}://|www\.)[^\s<>]+")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200b\u200c\u200e\u200f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
@@ -63,6 +73,7 @@ def safe(value):
     value = CONTROL.sub("", str(value or "").replace("\r\n", "\n").replace("\r", "\n"))
     value = PRIVATE.sub("[비공개]", value)
     value = LINK.sub("[링크]", value)
+    value = KO_CREDENTIAL.sub("[비공개]", value)
     value = CREDENTIAL.sub("[비공개]", value)
     value = re.sub(r"([\\*~|\x60]|\b_\b|(?<!\w)_|_(?!\w)|^[>#])", r"\\\1", value, flags=re.M)
     value = re.sub(r"(?i)\b(?:discord\.gg/|discord(?:app)?\.com/(?:invite|api)/)\S+", "[링크]", value)
