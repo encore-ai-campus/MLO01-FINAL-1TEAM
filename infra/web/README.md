@@ -39,7 +39,26 @@ WEB01 Nginx는 외부 전달 헤더를 제거하고 실제 연결 주소만 WEB�
 - 경로 전환 후 실패하면 먼저 백업한 활성 가상 호스트를 되돌려 `nginx -t` 후 reload합니다. 이전 HTTPS 응답, 8080 시연 경로와 CRL을 다시 확인한 다음 후보 Compose를 중지하거나 이전 Digest를 적용합니다. 신규 UI는 신규 APP context API를 사용하므로 APP을 되돌릴 때도 WEB 경로를 먼저 복구합니다.
 - MON01의 UI 프로브는 전환 확인 후 기존 `site.json`에 승인된 URL 두 개를 추가합니다. 복구 시 이전 사이트 설정을 복원하고 기존 MON01 배포 절차로 다시 검사합니다.
 
+## WEB 이미지 발행 확인
+
+보호된 dev에 정상 push되고 WEB 이미지 입력이 바뀐 경우에만 자동 발행한다.
+API 계약만 바뀐 경우 WEB 검증과 발행 결과를 구분한다. 워크플로 파일 변경만으로 발행하지 않는다.
+최초 이미지가 없거나 변경 없는 WEB을 특정 dev 커밋에 맞춰야 할 때는 독립 검토 후 아래 경로를 사용한다.
+
+1. dev에 SHA 검증을 먼저 반영하고 기본 브랜치 main에 같은 파일명과 입력으로 수동 실행을 등록한다.
+2. Actions에서 `web-ci.yml`의 Run workflow를 선택하고 실행 브랜치를 보호된 dev로 지정한다. 검토한 소문자 16진수 40자리 SHA를 `expected_sha`에 입력한다.
+   CLI를 사용하면 `gh workflow run web-ci.yml --ref dev -f expected_sha="$REVIEWED_SHA"`로 요청한다.
+   입력값이 실행 SHA와 다르거나 보호된 dev 이외의 브랜치를 선택하면 수동 실행은 오류로 종료된다. 브랜치가 이동했다면 새 SHA를 다시 검토한다.
+   요약에는 검증 전용 이벤트, 강제 push, 브랜치 생성 등 미발행 사유가 표시된다. 발행 가능 표시는 발행 성공을 보장하지 않는다.
+3. validate와 Publish reviewed WEB image가 모두 성공하고 발행 증빙의 source_sha, image, digest가 일치하는지 확인한다.
+   검증된 digest를 별도 배포 승인에 사용한다. 이 워크플로는 서버를 전환하지 않는다.
+
 ## WEB01·WEB02 공통 LOCAL 로그인
+
+현재 개발·시연 기준은 **WEB01**이다. 공식 주소는 `https://officemanlab.com`이며,
+WEB01에서 APP01로 연결할 때는 승인된 내부 TLS 경로(`8443`)를 사용한다.
+**WEB02 전용 경로(`8444`)의 보완과 전환은 보류한다.** 기존 설정은 유지하며,
+WEB01에서 확인한 로그인과 QA 전달 결과를 WEB02의 검증 근거로 사용하지 않는다.
 
 같은 이미지에서 `WEB_PUBLIC_ORIGIN`과 `APP_API_ORIGIN`을 호스트별로 지정한다. APP의
 `AUTH_PUBLIC_ORIGIN`은 현재 단일 주소만 비교한다. 도메인이 다르면 해당 Origin을
@@ -55,7 +74,7 @@ WEB01 Nginx는 외부 전달 헤더를 제거하고 실제 연결 주소만 WEB�
   허용 목록에 추가하고 true로 설정한다. 가입·승인 쓰기는 별도로 비활성 상태를 유지한다.
 - 로그인 폼은 `_local_login.html`, 화면 이벤트는 `login.js`, 인증 통신은 `local-auth.js`,
   로그아웃·세션 만료·탭 동기화는 `session.js`에서 관리한다. 쿠키는 APP이 설정한다.
-  브라우저는 HttpOnly 값을 읽지 않고 같은 출처의 `/auth/me`에서 사용자 UUID를 확인한다.
+  브라우저는 HttpOnly 값을 읽지 않고 같은 출처의 `/api/v1/auth/me`에서 사용자 UUID를 확인한다.
 - 격리 회귀 검증은 WEB·APP 의존성, Playwright, Chrome, OpenSSL이 있는 관리 PC에서
   `PYTHONPATH=apps python infra/web/verify_local_login.py`로 실행한다. 임시 TLS와
   합성 세션을 사용하며 외부 브라우저 요청은 차단한다. 화면은 임시 폴더 또는
