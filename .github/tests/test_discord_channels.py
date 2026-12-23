@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import discord_channels as router
+import discord_deployment as deployment
 sys.path.pop(0)
 
 REPO = "encore-ai-campus/MLO01-FINAL-1TEAM"
@@ -43,7 +44,8 @@ class RoutingTest(unittest.TestCase):
         self.env = {"DISCORD_USER_MAP": json.dumps(USERS), "PR_MANAGER": ADMIN,
                     "GITHUB_EVENT_PATH": str(self.root / "event.json"), "GITHUB_RUN_ATTEMPT": "1",
                     "GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "fake",
-                    "GITHUB_API_URL": "https://api.github.com", "DISCORD_WEBHOOK_URL": self.urls[PUBLIC],
+                    "GITHUB_API_URL": "https://api.github.com", "RUNNER_TEMP": str(self.root),
+                    "GITHUB_OUTPUT": str(self.root / "output"), "DISCORD_WEBHOOK_URL": self.urls[PUBLIC],
                     "DISCORD_CHANNEL_ROUTING": "enabled", "ROUTER_READY": "true"}
         for login, suffix in router.CHANNELS.items():
             self.env["DISCORD_WEBHOOK_" + suffix] = self.urls[login]
@@ -189,6 +191,64 @@ class RoutingTest(unittest.TestCase):
         self.assertIn("UNKNOWN PR #42", self.log.getvalue())
         self.assertIn("archive=FAILED", self.log.getvalue())
 
+    def deployment(self, kind, requester=GEONWOO):
+        run = {"id": 321, "run_number": 4, "run_attempt": 1, "name": "test",
+               "head_branch": "dev", "requester": requester}
+        item = {"kind": kind, "noticed": 0, "detected": KST, "timestamp": STAMP,
+                "reviewers": [REVIEWER], "review": {"user": {"login": REVIEWER}, "comment": "verified"}}
+        (self.root / "discord-claim.txt").write_text("key")
+        (self.root / "discord-batch.json").write_text(json.dumps([item]))
+        cfg = deployment.SOURCES["release-approval.yml"]
+        with patch.object(deployment, "current_pending", return_value={
+                "reviewers": [{"type": "User", "reviewer": {"login": REVIEWER}}]}):
+            deployment.send(run, cfg, self.root)
+
+    def test_deployment_request_decisions_and_results(self):
+        for kind in ("pending", "approved", "rejected", "success", "failure"):
+            self.posts.clear()
+            self.deployment(kind)
+            self.assert_destinations(*([REVIEWER] if kind == "pending" else [GEONWOO, ADMIN]))
+            fields = self.posts[-1][1]["embeds"][0]["fields"]
+            self.assertEqual(fields[1]["value"], KST)
+            self.assertEqual(fields[-1]["value"], "verified")
+
+    def test_requester_is_also_manager(self):
+        self.deployment("approved", ADMIN)
+        self.assert_destinations(ADMIN)
+
+    def test_partial_success_does_not_authorize_replay(self):
+        self.errors[PUBLIC] = 403
+        with self.assertRaises(RuntimeError):
+            self.deployment("success")
+        self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key UNKNOWN")
+
+    def test_all_posts_rejected_retain_retry_deadline(self):
+        self.errors.update({ADMIN: 403, GEONWOO: 429, PUBLIC: 403})
+        with self.assertRaises(RuntimeError):
+            self.deployment("failure")
+        self.assertTrue((self.root / "discord-receipt.txt").read_text().startswith("key FAILED-"))
+
+    def test_deployment_unknown_does_not_repeat_requester_mention(self):
+        self.errors[GEONWOO] = TimeoutError()
+        with self.assertRaises(RuntimeError):
+            self.deployment("rejected")
+        self.assert_destinations(GEONWOO, ADMIN)
+        self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key UNKNOWN")
+
+    def test_deployment_definite_rejection_falls_back_once(self):
+        self.errors[GEONWOO] = 403
+        self.deployment("approved")
+        self.assert_destinations(GEONWOO, ADMIN, fallback=(GEONWOO,))
+        self.assertEqual((self.root / "discord-receipt.txt").read_text(), "key SENT")
+
+    def test_deployment_rollback_uses_original_public_policy(self):
+        os.environ.pop("DISCORD_CHANNEL_ROUTING")
+        with patch.object(deployment, "post", return_value=("123456789012345678", 1)) as public:
+            self.deployment("approved")
+        public.assert_called_once()
+        self.assertEqual(public.call_args.args[0]["allowed_mentions"]["users"], [uid(ADMIN)])
+        self.assertFalse(self.posts)
+
     def test_no_redirect_or_credentials_in_diagnostics(self):
         with self.assertRaises(ValueError):
             router.endpoint("https://example.org/invalid")
@@ -215,12 +275,29 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(json.loads(request.data)["allowed_mentions"]["users"], [uid(ADMIN)])
         self.assertFalse(self.posts)
 
+    def test_triggering_actor_preserved_for_scheduled_attempt(self):
+        run = {"id": 321, "run_number": 4, "run_attempt": 2, "name": "MON01 모니터링 배포",
+               "head_branch": "main", "actor": {"login": ADMIN}, "triggering_actor": {"login": HANSOL},
+               "path": ".github/workflows/monitoring-cd.yml", "event": "workflow_dispatch",
+               "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+               "status": "completed", "conclusion": "success"}
+        Path(self.env["GITHUB_EVENT_PATH"]).write_text("{}", encoding="utf-8")
+        os.environ.update(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME="schedule",
+                          SOURCE_ID="321", SOURCE_ATTEMPT="2")
+        with patch.object(deployment, "github", side_effect=[run, {"total_count": 0, "artifacts": []},
+                          {"jobs": [{"name": "MON01 실제 배포", "conclusion": "success", "completed_at": STAMP}]}]):
+            for cmd in ("inspect", "send"):
+                with patch.object(sys, "argv", ["test", cmd, "completed"]):
+                    deployment.main()
+        self.assert_destinations(HANSOL, ADMIN)
+
     def test_secret_scope_and_checkout_ref(self):
-        for name in ("notify", "comment-notify", "main-approval"):
+        for name in ("notify", "comment-notify", "main-approval", "deployment"):
             raw = (ROOT / "workflows" / f"discord-{name}.yml").read_text(encoding="utf-8")
             self.assertNotIn("head.sha", raw)
             self.assertIn("persist-credentials: false", raw)
-            self.assertIn("github.event.pull_request.base.sha || github.sha", raw)
+            if name != "deployment":
+                self.assertIn("github.event.pull_request.base.sha || github.sha", raw)
             for suffix in router.CHANNELS.values():
                 self.assertEqual(raw.count("vars.DISCORD_CHANNEL_ROUTING == 'enabled' && secrets.DISCORD_WEBHOOK_" + suffix),
-                                 1)
+                                 3 if name == "deployment" else 1)
