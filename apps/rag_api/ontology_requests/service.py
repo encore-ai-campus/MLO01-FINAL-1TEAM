@@ -2,7 +2,8 @@
 
 - 제출은 사전 후보 검수(`settings/ontology_candidates`)와 같은 꼴로 `review_task` 에 한 줄(`origin = dept_manager`,
   `target_type = concept_request`, `target_dept_owner` = 요청자 주 부서). 적용은 그쪽 승인 뒤라 여기서는 사전을 바꾸지 않음 →
-  감사 · 운영 로그 없음(요청은 `review_task` 행 한 곳).
+  감사 · 운영 로그 없음(요청은 `review_task` 행 한 곳). 제출 응답 · 내 요청은 사전 후보 목록과 같은 조회(`_candidates`)라
+  출처가 요청자 소속 밖 A급이 된 요청은 없는 요청처럼 빠짐.
 - 자기 부서 몫만: 고칠 개념은 승인된 C · D 와 열람 부서에 자기 부서가 있는 B(소속 밖 A급 출처는 용어 사전과 같이 숨김).
   새 개념의 소관은 요청자 주 부서, 등급 · 열람 부서는 용어 사전의 짝 규칙(`_acl`) 안에서 B 면 자기 부서 하나.
 - 문서 ID 를 내지 않음: 고를 개념은 `RequestableConcept`(관련 · 출처 문서 없음), 수정 요청의 `before` 는 표기 · 동의어 · 설명뿐.
@@ -26,21 +27,15 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidate, _shown, next_page
+from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql
 
 ORIGIN = "dept_manager"
 TARGET_TYPE = "concept_request"  # 야간 LLM 후보 500건 셈에서 빠짐(경계 계약 1.3)
 NEW_TASK, CONCEPT_TASK = TASK_TYPES
-ROW = ("task_id, task_type, target_type, target_id, target_dept_owner, reason, payload_json::text AS payload, status, decided_by,"
-       " decision_note, decided_at, created_at")
-INSERT_SQL = (f"INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json)"
-              f" VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING {ROW}")
-# 최근 순 열쇠 커서: 커서가 없으면($4 NULL) 처음부터
-MINE_SQL = (f"SELECT {ROW} FROM review_task WHERE task_type = ANY($1::text[]) AND target_type = $2"
-            " AND payload_json->>'requested_by' = $3 AND ($4::timestamptz IS NULL OR (created_at, task_id) < ($4, $5::uuid))"
-            " ORDER BY created_at DESC, task_id DESC LIMIT $6")
+INSERT_SQL = ("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json)"
+              " VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING task_id")
 
 
 def _own_sql(dept: str) -> Sql:
@@ -85,22 +80,26 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
 
 async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
     reason, warnings = _pii("reason", body.reason, edit.pii_block)
-    async with edit.pool.acquire() as conn:
+    async with edit.pool.acquire() as conn, conn.transaction():
         task_type, target_id, payload, more = await _change(conn, edit, body)
         payload |= {"origin": ORIGIN, "requested_by": str(edit.ctx.user_id)}
         try:
-            row = await conn.fetchrow(INSERT_SQL, task_type, TARGET_TYPE, target_id, edit.ctx.dept_code, reason,
-                                      json.dumps(payload, ensure_ascii=False))
+            task_id = await conn.fetchval(INSERT_SQL, task_type, TARGET_TYPE, target_id, edit.ctx.dept_code, reason,
+                                          json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-    return CandidateResponse(**_shown(_candidate(row)), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
+        row = await _task(conn, edit.ctx, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+    return CandidateResponse(**_shown(row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
 async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
-    after = page_key(query.cursor, query.page()) or (None, None)
+    """내 요청(최근 순 열쇠 커서). 사전 후보 목록과 같은 조회라 소속 밖 A급 출처의 요청은 `LIMIT` 앞에서 빠짐."""
+    filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(ctx.user_id)))
+    if key := page_key(query.cursor, query.page()):
+        filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await conn.fetch(MINE_SQL, list(TASK_TYPES), TARGET_TYPE, str(ctx.user_id), *after, query.limit + 1)
-    page, cursor = next_page(query, [_candidate(r) for r in rows])
+        rows = await _candidates(conn, ctx, filters, Sql(" LIMIT $?", (query.limit + 1,)), newest_first=True)
+    page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 

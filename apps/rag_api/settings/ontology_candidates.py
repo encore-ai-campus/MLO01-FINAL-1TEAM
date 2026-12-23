@@ -2,7 +2,7 @@
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 소속 밖 A급이면 없는 후보처럼(목록에 없음, 404).
   판정은 용어 사전 · 문서 관리와 같은 `_non_outside_grade_a_sql`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
-  같은 판정으로 빼고 보여 줌. 변경 요청의 응답도 같은 `_shown` 을 지남.
+  같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`_candidates`)와 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -54,7 +54,7 @@ LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json-
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
   {filters}
-ORDER BY t.created_at, t.task_id{tail}
+ORDER BY t.created_at{order}, t.task_id{order}{tail}
 """
 # 출처 문서의 지금 열람 값. A급({grade_a})이거나 현행 판이 없으면 행 없음
 SOURCE_DOC_SQL = """
@@ -128,9 +128,10 @@ def _shown(task: dict) -> dict:
     return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
 
 
-async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:
+async def _candidates(conn, ctx, filters: Sql, tail: Sql, *, newest_first: bool = False) -> list[dict]:
+    """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림."""
     sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=_non_outside_grade_a_sql(ctx, "d"),
-                       filters=filters, tail=tail)
+                       filters=filters, order=Sql(" DESC" if newest_first else ""), tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 

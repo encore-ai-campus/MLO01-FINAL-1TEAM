@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from integration_common import apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONCEPTS, _as, _audits, _err, _make_app, _seed
+from test_api_ontology_candidates import _doc
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_shared.policy_settings import DEFAULTS, parse_setting
@@ -19,6 +20,10 @@ FIN = _as("fin")
 AUDIT_COUNT = "SELECT count(*) FROM auth_audit_log"
 SNAPSHOT = ("(SELECT md5(string_agg(c::text, ',' ORDER BY c.concept_id)) FROM ontology_concept c)"
             " || (SELECT count(*) FROM review_task)::text")
+ADD_CONCEPT = ("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,"
+               " security_level, allowed_depts, source_type, source_doc_id, is_active)"
+               " VALUES ($1, $2, '{}', '원래 설명', 'COMMON', '{}', $3, $4, 'manual', $5, TRUE)")
+SET_DOC = "UPDATE document SET security_level = $2, allowed_depts = $3 WHERE doc_id = $1"
 
 
 def _create(concept_id, term, **values):
@@ -177,6 +182,67 @@ def test_my_requests_page_by_cursor_without_overlap_when_a_new_request_comes_in(
                 assert every["next_cursor"] is None and every["requests"][0]["task_id"] == late
                 for x in every["requests"]:
                     assert json.dumps(x["payload"]) == json.dumps(json.loads(stored[x["task_id"]])), x["task_id"]
+
+    asyncio.run(run())
+
+
+async def _mine_pages(client, limit):
+    """내 요청을 next_cursor 로 끝까지: 쪽마다 task_id 목록."""
+    pages, cursor = [], None
+    while True:
+        res = await client.get(f"{REQUESTS}/mine", params={"limit": limit} | ({"cursor": cursor} if cursor else {}), headers=FIN)
+        assert res.status_code == 200, res.text
+        pages.append([x["task_id"] for x in res.json()["requests"]])
+        if (cursor := res.json()["next_cursor"]) is None:
+            return pages
+
+
+def test_my_requests_hide_those_whose_source_became_outside_grade_a_before_the_limit():
+    """PR #215 변경 요청 1: 제출 뒤 출처가 요청자 소속 밖 A급이 되면 내 요청에서 없는 요청처럼 빠짐(후보 목록과 같은 조회라 LIMIT
+    앞에서 거름, 결정된 요청도). 요청자 부서가 열람 부서에 들거나 다시 C 면 보임. 새 개념 요청의 키가 숨긴 개념 ID 와 같아도 보임.
+    제출하는 사이 출처가 숨길 문서가 되면 404 이고 행도 남지 않음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _doc(owner, "MINE-SRC", "C", ["ALL_EMP"])
+            for n in range(3):
+                await owner.execute(ADD_CONCEPT, f"숨김{n}", f"숨김어{n}", "C", ["ALL_EMP"], "MINE-SRC")
+                await owner.execute(ADD_CONCEPT, f"CON-MV-{n}", f"보임어{n}", "C", ["ALL_EMP"], None)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                async def submit(body):
+                    res = await client.post(REQUESTS, json={"reason": "정리"} | body, headers=FIN)
+                    assert res.status_code == 201, res.text
+                    return res.json()["task_id"]
+
+                hidden = []  # 숨길 요청이 사이사이에(오래된 순 보임 · 숨김 · 보임 · 숨김 · 새 개념 · 보임 · 숨김)
+                for n in range(3):
+                    await submit({"op": "revoke", "concept_id": f"CON-MV-{n}"})
+                    hidden.append(await submit({"op": "update", "concept_id": f"숨김{n}", "values": {"description": "새 설명"}}))
+                    if n == 1:
+                        await submit(_create("CON-MV-NEW", "숨김0"))  # 대상 ID = candidate_key("숨김0") = 숨길 개념 ID
+                assert (await client.post(f"{TASKS}/{hidden[1]}/reject", json={"reason": "중복"})).status_code == 200
+                newest = [r[0] for r in await owner.fetch("SELECT task_id::text FROM review_task ORDER BY created_at DESC, task_id DESC")]
+                for level, depts, shown in (("A", ["HR"], [t for t in newest if t not in hidden]),
+                                            ("A", ["FIN", "HR"], newest), ("C", ["ALL_EMP"], newest)):
+                    await owner.execute(SET_DOC, "MINE-SRC", level, depts)
+                    pages = await _mine_pages(client, 2)
+                    assert sum(pages, []) == shown, (level, depts, pages)
+                    assert [len(p) for p in pages] == [len(shown[i:i + 2]) for i in range(0, len(shown), 2)], pages
+                    every = await client.get(f"{REQUESTS}/mine", params={"limit": 50}, headers=FIN)
+                    assert any(s in every.text for s in ("숨김1", "숨김2", "원래 설명")) == (shown == newest), every.text
+
+                # 제출 INSERT 뒤 같은 트랜잭션에서 출처가 A(HR)가 됨(픽스처 트리거): 제출 응답도 같은 조회라 404, 행 · 문서 그대로
+                await owner.execute("""
+                    CREATE FUNCTION fixture_hide_source() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+                    BEGIN UPDATE document SET security_level = 'A', allowed_depts = ARRAY['HR'] WHERE doc_id = 'MINE-SRC'; RETURN NEW; END $$;
+                    CREATE TRIGGER hide_source AFTER INSERT ON review_task FOR EACH ROW EXECUTE FUNCTION fixture_hide_source();
+                """)
+                _err(await client.post(REQUESTS, json={"op": "revoke", "concept_id": "숨김1", "reason": "정리"}, headers=FIN),
+                     404, "NOT_FOUND")
+                assert await owner.fetchval("SELECT count(*) FROM review_task") == len(newest)
+                assert await owner.fetchval("SELECT security_level FROM document WHERE doc_id = 'MINE-SRC'") == "C"
 
     asyncio.run(run())
 
