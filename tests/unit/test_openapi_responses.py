@@ -37,6 +37,10 @@ CODES = {
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", "/admin/v1/feedback/golden-candidates/export"): {200: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/feedback/{feedback_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("PATCH", "/admin/v1/feedback/{feedback_id}"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {

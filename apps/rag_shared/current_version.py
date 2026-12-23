@@ -2,7 +2,7 @@
 
 "오늘"은 앱이 요청마다 한국 날짜로 한 번 계산해 넘깁니다(같은 요청의 배지도 같은 값). DB 의 CURRENT_DATE 는 쓰지 않습니다(DB 시간대에 따라 하루 어긋남).
 """
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from rag_shared.sql import Sql
 
@@ -34,12 +34,6 @@ def kst_range_unconvertible(start: date | None, end: date | None) -> str | None:
     if end == date.max:
         return "end"
     return None
-
-
-def quarter_start(index: int) -> datetime:
-    """UTC 분기 시작 시각. `index` 는 `year * 4 + (month - 1) // 3`(신고 파티션 경계와 같은 UTC 분기)."""
-    year, quarter = divmod(index, 4)
-    return datetime(year, quarter * 3 + 1, 1, tzinfo=UTC)
 
 
 def current_predicate(today: date, d: str = "d", v: str = "v") -> Sql:

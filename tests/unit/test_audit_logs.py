@@ -16,7 +16,7 @@ from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
 from rag_api.contracts.common import ApiError, cursor_time
 from rag_api.main import create_app
 from rag_shared import audit
-from rag_shared.current_version import KST, kst_range_unconvertible, quarter_start
+from rag_shared.current_version import KST, kst_range_unconvertible
 from rag_shared.policy_settings import parse_setting
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
@@ -169,10 +169,10 @@ def test_outside_field_uses_attached_utc_quarters_only():
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), now=jan) is None  # 분기 걸침
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "to"
     assert field(datetime(2027, 1, 5, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "from"
-    year_ago = quarter_start(2026 * 4)  # 지금 분기와 앞 3분기
+    year_ago = datetime(2026, 1, 1, tzinfo=UTC)  # 지금 분기와 앞 3분기
     assert field(year_ago, end_of_today, ranges=((year_ago, Q4[0]), Q4)) is None
     # 보이는 범위 = 실제 PG 보관(계획 1.4): 이관 전이라 5번째 분기가 붙어 있으면 보이고, 떼어 내면 from
-    fifth = quarter_start(2026 * 4 - 1)
+    fifth = datetime(2025, 10, 1, tzinfo=UTC)
     assert field(fifth, end_of_today, ranges=((fifth, Q4[0]), Q4)) is None
     assert field(fifth, end_of_today, ranges=((year_ago, Q4[0]), Q4)) == "from"
     assert field(Q4[0], end_of_today, ranges=()) == "from"  # 정규 파티션 없음
@@ -182,7 +182,7 @@ def test_outside_field_uses_attached_utc_quarters_only():
 
 
 def test_gap_between_attached_partitions_is_422_without_audit():
-    conn = FakeConn(ranges=((quarter_start(2026 * 4), datetime(2026, 4, 1, tzinfo=UTC)), Q4))
+    conn = FakeConn(ranges=((datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 4, 1, tzinfo=UTC)), Q4))
     res = request(app_with(conn), "GET", LIST, params={"from": "2026-03-02", "to": "2026-12-01"})
     assert (res.status_code, res.json()["error"]["field"]) == (422, "to") and conn.audits == []
 
