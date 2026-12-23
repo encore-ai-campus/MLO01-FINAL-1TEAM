@@ -76,6 +76,46 @@ def main(container, db):
         else:
             raise AssertionError("Unsafe LOCAL preparation was accepted")
 
+    # Inject each bad grant before the reviewed preparation and verify the entire
+    # transaction is rolled back, including namespace, CONNECT and the ledger.
+    audit_acl = ("SELECT relacl FROM pg_class WHERE oid='public.auth_audit_log'::regclass; "
+                 "SELECT attacl FROM pg_attribute WHERE attrelid='public.auth_audit_log'::regclass "
+                 "AND attname='action';")
+    for privilege in ("DELETE", "UPDATE (action)", "INSERT (action)", "TRUNCATE", "TRIGGER", "MAINTAIN"):
+        grant = f"GRANT {privilege} ON public.auth_audit_log TO rag_auth;"
+        before = query(audit_acl)
+        try:
+            query(rollback_sql(prepare, move + grant) + "ROLLBACK;")
+        except subprocess.CalledProcessError as exc:
+            if b"Unexpected database or authentication contract" not in exc.stderr:
+                raise RuntimeError(exc.stderr.decode()) from exc
+        else:
+            raise AssertionError(f"LOCAL accepted audit privilege: {privilege}")
+        after = query(audit_acl)
+        if before != after or json.loads(query(runner.HISTORY)) != history or query(sentinel) != "isolated-identity":
+            raise AssertionError("Rejected preparation changed ACLs, history or schema")
+
+    for mutation, reason in (
+        ("GRANT DELETE ON public.auth_audit_log TO rag_auth;", "Unexpected LOCAL audit"),
+        ("GRANT UPDATE (action) ON public.auth_audit_log TO rag_auth;", "Unexpected LOCAL audit"),
+        ("ALTER TABLE public.user_account DISABLE TRIGGER revoke_inactive_session;", "LOCAL session revocation"),
+        ("DROP TRIGGER revoke_inactive_session ON public.user_account;", "LOCAL session revocation"),
+        ("GRANT EXECUTE ON FUNCTION upmutok_auth.revoke_inactive_session() TO rag_auth;", "LOCAL session revocation"),
+        ("CREATE OR REPLACE FUNCTION upmutok_auth.revoke_inactive_session() RETURNS trigger "
+         "LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ "
+         "BEGIN RETURN NEW; END $$;", "LOCAL session revocation"),
+        ("DROP TRIGGER revoke_inactive_session ON public.user_account; "
+         "CREATE TRIGGER revoke_inactive_session AFTER UPDATE OF status ON public.user_account "
+         "FOR EACH ROW EXECUTE FUNCTION upmutok_auth.revoke_inactive_session();", "LOCAL session revocation"),
+    ):
+        try:
+            trial(prepare, mutation + runner.VERIFY)
+        except subprocess.CalledProcessError as exc:
+            if reason not in exc.stderr.decode():
+                raise RuntimeError(exc.stderr.decode()) from exc
+        else:
+            raise AssertionError(f"Catalog drift accepted: {mutation}")
+
     checks = """
     DO $check$
     DECLARE subject uuid;
@@ -97,6 +137,13 @@ def main(container, db):
         IF NOT EXISTS (SELECT FROM upmutok_auth.session WHERE user_id=subject AND token_hash IS NULL
                        AND revoked_at IS NOT NULL) THEN
             RAISE EXCEPTION 'Password change left an active session';
+        END IF;
+        INSERT INTO upmutok_auth.session(user_id, token_hash, expires_at)
+        VALUES (subject, sha256('ci-provider'::bytea), now() + interval '1 hour');
+        UPDATE public.user_account SET auth_provider='ad' WHERE user_id=subject;
+        IF EXISTS (SELECT FROM upmutok_auth.session WHERE user_id=subject
+                   AND (token_hash IS NOT NULL OR revoked_at IS NULL)) THEN
+            RAISE EXCEPTION 'Provider change left an active session';
         END IF;
     END;
     $check$;

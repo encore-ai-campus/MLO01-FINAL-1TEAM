@@ -9,7 +9,8 @@ BEGIN
     OR to_regnamespace('upmutok_auth') IS NOT NULL
     OR has_any_column_privilege('rag_auth','public.user_account','INSERT,UPDATE,REFERENCES')
     OR has_table_privilege('rag_auth','public.user_account','DELETE,TRUNCATE,TRIGGER')
-    OR has_any_column_privilege('rag_auth','public.auth_audit_log','INSERT')
+    OR has_any_column_privilege('rag_auth','public.auth_audit_log','INSERT,UPDATE,REFERENCES')
+    OR has_table_privilege('rag_auth','public.auth_audit_log','DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     OR has_table_privilege('rag_db_migrator','public.auth_audit_log','INSERT')
     OR NOT EXISTS (SELECT FROM pg_class WHERE oid='public.user_account'::regclass AND relowner='rag_db_migrator'::regrole)
     OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_db_migrator'
