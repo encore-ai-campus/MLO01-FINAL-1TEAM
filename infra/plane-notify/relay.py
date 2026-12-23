@@ -184,12 +184,19 @@ def normalize(payload, config, *, source="webhook"):
             created = parsed_time(data.get("created_at")).isoformat()
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None
-    actor = uuid(data.get("actor") or data.get("created_by_id") or data.get("created_by"))
+    actor = event_author(data)
+    comment = {}
+    if kind == "comment":
+        activity = payload.get("activity")
+        actor = actor or (uuid(activity.get("actor")) if isinstance(activity, dict) else "")
+        # Store only IDs, never comment text, even when the webhook contains HTML.
+        if isinstance(data.get("comment_html"), str):
+            comment["mentions"] = sorted(parse_comment(data["comment_html"]).mentions)
     seq = data.get("sequence_id")
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
             "actor": actor, "assignees": [] if kind == "page" else assignees(data),
             "sequence": seq if type(seq) is int and seq > 0 else None,
-            "time": timestamp(data.get("created_at")),
+            "time": timestamp(data.get("created_at")), **comment,
             **({"created_at": created} if kind == "page" else {})}
 
 
@@ -242,15 +249,23 @@ def verified_destinations(config):
 
 
 class CommentText(HTMLParser):
-    """Keep visible words, discard attributes, markup, scripts and styles."""
-    def __init__(self):
+    """Extract Plane user nodes, never infer recipients from display text."""
+    def __init__(self, names=None):
         super().__init__()
         self.hidden = 0
         self.parts = []
+        self.names = names or {}
+        self.mentions = set()
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.hidden += 1
+        if tag == "mention-component" and not self.hidden:
+            attrs = dict(attrs)
+            member = uuid(attrs.get("entity_identifier"))
+            if attrs.get("entity_name") == "user_mention" and member:
+                self.mentions.add(member)
+                self.parts.append(" @" + self.names.get(member, "사용자") + " ")
         if tag in ("br", "p", "li", "div"):
             self.parts.append(" ")
 
@@ -261,6 +276,18 @@ class CommentText(HTMLParser):
     def handle_data(self, data):
         if not self.hidden:
             self.parts.append(data)
+
+
+def parse_comment(html, names=None):
+    parser = CommentText(names)
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
+def event_author(data):
+    return (uuid(data.get("actor")) or uuid(data.get("actor_id"))
+            or uuid(data.get("created_by_id")) or uuid(data.get("created_by")))
 
 
 def safe_text(value, limit=180):
@@ -280,8 +307,8 @@ def project_read(config, resource):
 
 
 def private_details(config, event):
-    """Never persist private text. Read it only for an already mapped recipient."""
-    if event["kind"] != "comment":
+    """Return ephemeral metadata for a comment within this project and ticket."""
+    if event["kind"] != "comment" or not config.api_key:
         return {}
     try:
         path = f"{config.item_resource}/{event['item']}/comments/{event['id']}/"
@@ -291,10 +318,9 @@ def private_details(config, event):
                 or uuid(data.get("workspace") or data.get("workspace_id")) != config.workspace_id
                 or data.get("deleted_at")):
             return {}
-        parser = CommentText()
-        parser.feed(data.get("comment_html") or "")
-        parser.close()
-        return {"comment": safe_text(data.get("comment_stripped") or "".join(parser.parts), 400)}
+        parser = parse_comment(data.get("comment_html") or "", config.names)
+        return {"comment": safe_text("".join(parser.parts).strip() or data.get("comment_stripped"), 400),
+                "mentions": sorted(parser.mentions), "actor": event_author(data)}
     except Exception:
         LOG.warning("Comment preview unavailable")
         return {}
@@ -353,12 +379,33 @@ def lookup_item(config, event, *, required=False, display=None):
         return None if required else event
 
 
+def current_members(config):
+    """Fail closed for mention-only recipients who may have left the project."""
+    try:
+        data = project_read(config, "members/")
+        if isinstance(data, dict):
+            data = data.get("results", data.get("data"))
+        return {uuid(row.get("member") or row.get("id")) for row in data
+                if isinstance(row, dict) and row.get("is_active") is not False and not row.get("is_bot")}
+    except Exception:
+        LOG.warning("Project membership unavailable")
+        return set()
+
+
 def personal_routes(config, event, destinations):
     """Bind each Discord ID to the Plane member and physical channel at routing time."""
     groups = {}
     if event["kind"] == "comment" or (event["kind"] == "ticket" and config.ticket_mode == "full"):
-        for member in event["assignees"]:
-            if member not in config.routes or (member == event["actor"] and not config.include_self):
+        targets = set(event["assignees"])
+        if event["kind"] == "comment":
+            if not event["actor"]:
+                return {}
+            targets.update(event.get("mentions", []))
+            targets.discard(event["actor"])
+        elif not config.include_self:
+            targets.discard(event["actor"])
+        for member in sorted(targets):
+            if member not in config.routes:
                 continue
             hook, uid = config.routes[member]
             channel = destinations.get(hook)
@@ -379,10 +426,22 @@ def personal_message(config, event, destinations, hook, channel, users):
             return None
     except Exception:
         return None
-    details = private_details(config, event) if config.personal_details else {}
+    details = {}
+    if event["kind"] == "comment" and (config.personal_details or event.get("mentions")):
+        details = private_details(config, event)
+        if details.get("actor") and details["actor"] != event["actor"]:
+            return None
     display = {}
     current = lookup_item(config, event, required=True, display=display)
-    if current is None or personal_routes(config, current, destinations).get(channel) != original:
+    if current is None:
+        return None
+    if event["kind"] == "comment":
+        # Only still-present mentions count. Never expand a delivery from an edited comment.
+        present = set(event.get("mentions", [])).intersection(details.get("mentions", []))
+        if present and set(original).difference(current["assignees"]):
+            present.intersection_update(current_members(config))
+        current["mentions"] = sorted(present)
+    if personal_routes(config, current, destinations).get(channel) != original:
         return None
     if config.personal_details:
         return personal_embed(config, current, users, display, details)
@@ -480,6 +539,10 @@ class Queue:
         groups = {}
         if event["kind"] != "ticket" or config.ticket_mode != "off":
             event = lookup_item(config, event)
+            if event["kind"] == "comment" and config.routes and ("mentions" not in event or not event["actor"]):
+                details = private_details(config, event)
+                event.setdefault("mentions", details.get("mentions", []))
+                event["actor"] = event["actor"] or details.get("actor", "")
             groups[destinations[config.archive]] = set()
             event["recipients"] = personal_routes(config, event, destinations)
             for channel, recipients in event["recipients"].items():

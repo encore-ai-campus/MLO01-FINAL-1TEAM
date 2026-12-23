@@ -178,7 +178,7 @@ def build():
     for k, v in settings.items():
         os.environ[k] = json.dumps(v) if isinstance(v, dict) else v
     relay.verified_destinations(relay.Config.from_env())
-    print("최종 수신자", len(routes), "명 · 본인 작성 포함", settings["PLANE_INCLUDE_SELF"] == "1")
+    print("최종 수신자", len(routes), "명 · 댓글 작성자 제외 · 티켓 등록자 본인 포함", settings["PLANE_INCLUDE_SELF"] == "1")
     if set(existing) - final:
         print("제외할 수신자", [names.get(uid, uid) for uid in set(existing) - final])
     for uid, route in routes.items():

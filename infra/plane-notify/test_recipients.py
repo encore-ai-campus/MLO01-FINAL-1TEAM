@@ -15,7 +15,7 @@ SECOND = "https://discord.com/api/webhooks/3000/synthetic"
 SECOND_ID = "123456789012345679"
 DESTS = {**DEST, SECOND: "100000000000000003"}
 CFG = replace(CONFIG, identifier="TEST", api_key="fixture", include_self=True, personal_details=True,
-              ticket_mode="full", names={USER: "하나", OTHER: "둘"}, states={WS: "To Do"},
+              ticket_mode="full", names={USER: "하나", OTHER: "둘", WS: "셋"}, states={WS: "To Do"},
               routes={USER: (PERSONAL, U), OTHER: (SECOND, SECOND_ID)})
 ENV = {"PLANE_BASE_URL": CFG.base_url, "PLANE_WORKSPACE_SLUG": CFG.slug,
        "PLANE_WORKSPACE_ID": WS, "PLANE_PROJECT_ID": PROJECT, "PLANE_WEBHOOK_SECRET": "test",
@@ -81,7 +81,7 @@ class RecipientTests(unittest.TestCase):
             self.assertEqual([f["value"] for f in card["fields"]], ["둘", "하나, 둘", "To Do", "High"])
 
     def test_comment_to_each_filtered(self):
-        self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT, assignees=[]))
+        self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT, actor=WS, assignees=[]))
         for hook in (PERSONAL, SECOND):
             card = self.sent[hook]["embeds"][0]
             self.assertEqual(card["title"], "TEST-99 (신규 댓글)")
@@ -194,7 +194,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(cfg.routes, {USER: (PERSONAL, U), OTHER: (SECOND, SECOND_ID),
                                       ISSUE: (self.third, self.third_id)})
         self.assertEqual(self.wizard("restore 1 2 3").routes, cfg.routes)
-        routes = relay.personal_routes(cfg, {"kind": "comment", "actor": USER, "assignees": [USER]},
+        routes = relay.personal_routes(cfg, {"kind": "comment", "actor": OTHER, "assignees": [USER]},
                                        self.destinations)
         self.assertEqual(routes, {DESTS[PERSONAL]: {USER: U}})
 
@@ -221,3 +221,112 @@ class RestoreTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.wizard("restore 1 3")
         self.assertEqual(original, self.active.read_bytes())
+
+
+def mention(uid, kind="user_mention"):
+    return f'<mention-component entity_name="{kind}" entity_identifier="{uid}"></mention-component>'
+
+
+class MentionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.q = relay.Queue(str(Path(tmp.name) / "queue"))
+        self.owners = [USER]
+        self.members = [{"id": USER}, {"id": OTHER}]
+        self.detail = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE}
+        self.outputs = {}
+        self.cfg = CFG
+        for obj in (patch.object(relay, "exchange", side_effect=metadata),
+                    patch.object(relay, "project_read", side_effect=self.read)):
+            obj.start()
+            self.addCleanup(obj.stop)
+
+    def read(self, config, path):
+        if path == "members/":
+            return self.members
+        if path == f"work-items/{ISSUE}/comments/{COMMENT}/":
+            return self.detail
+        if path == f"work-items/{ISSUE}/":
+            return {"id": ISSUE, "project": PROJECT, "assignees": self.owners}
+        raise ValueError("Unexpected API path")
+
+    def queue(self, author=WS, html=None, webhook=True):
+        html = mention(OTHER) if html is None else html
+        self.detail.update(comment_html=html, actor=author)
+        raw = event("issue_comment", id=COMMENT, issue=ISSUE, actor=author, created_by=author, assignees=[])
+        if webhook:
+            raw["data"]["comment_html"] = html
+        item = relay.normalize(raw, self.cfg)
+        self.assertTrue(self.q.enqueue(item))
+        self.assertFalse(self.q.enqueue(item))
+        self.q.route_one(self.cfg, DESTS)
+        with self.q.db() as db:
+            payload = db.execute("SELECT payload FROM events").fetchone()[0]
+            self.assertNotIn("mention-component", payload)
+            self.assertNotIn("SECRET", payload)
+
+    def send(self, expected):
+        def post(url, msg):
+            self.assertNotIn(url, self.outputs)
+            self.outputs[url] = msg
+            self.assertEqual(msg["allowed_mentions"]["users"], {ARCHIVE: [], PERSONAL: [U], SECOND: [SECOND_ID]}[url])
+            return "SENT", U, 0
+        while self.q.send_one(self.cfg, DESTS, post):
+            pass
+        self.assertEqual(set(self.outputs), {ARCHIVE, *expected})
+        self.assertNotIn("SECRET", json.dumps(self.outputs[ARCHIVE]))
+
+    def test_owner_writes_only_mentioned_gets_ping(self):
+        self.queue(USER, mention(USER) + mention(OTHER))
+        self.send([SECOND])
+
+    def test_third_person_writes_union_and_dedup(self):
+        self.queue(WS, mention(USER) + mention(OTHER) * 2 + " SECRET")
+        self.send([PERSONAL, SECOND])
+        self.assertIn("＠둘", json.dumps(self.outputs[SECOND], ensure_ascii=False))
+
+    def test_unassigned_multiple_mentions_api_fallback(self):
+        self.owners = []
+        self.queue(WS, mention(USER) + mention(OTHER), webhook=False)
+        self.send([PERSONAL, SECOND])
+
+    def test_no_self_even_with_old_include_self_setting(self):
+        self.queue(USER, "내가 남긴 댓글")
+        self.send([])
+
+    def test_ignore_text_project_and_unmapped_mentions(self):
+        self.queue(WS, "@둘 <@123456789012345679> " + mention(OTHER, "issue_mention")
+                   + mention("invalid") + mention(PROJECT) + "<script>" + mention(OTHER) + "</script>")
+        self.send([PERSONAL])
+
+    def test_membership_and_comment_scope_required(self):
+        self.queue()
+        self.members[1]["is_active"] = False
+        self.send([PERSONAL])
+
+    def test_wrong_project_holds_mention_only(self):
+        self.queue()
+        self.detail["project"] = OTHER
+        self.send([PERSONAL])
+
+    def test_removed_mention_after_429_rechecked(self):
+        self.queue(USER)
+        self.q.send_one(CFG, DESTS, lambda url, msg: ("SENT", U, 0))
+        self.q.send_one(CFG, DESTS, lambda url, msg: ("RETRY", "", 0))
+        self.detail["comment_html"] = "수정"
+        self.q = relay.Queue(self.q.path)
+        self.assertTrue(self.q.send_one(CFG, DESTS, lambda *_: self.fail("stale mention")))
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM deliveries ORDER BY rowid").fetchall(),
+                             [("SENT",), ("HELD",)])
+
+    def test_unverified_author_archive_only(self):
+        self.queue(None)
+        self.send([])
+
+    def test_mentions_without_detail_mode_are_still_verified(self):
+        self.cfg = replace(CFG, personal_details=False)
+        self.queue(WS, mention(OTHER) + " SECRET")
+        self.send([PERSONAL, SECOND])
+        self.assertNotIn("SECRET", json.dumps(self.outputs[SECOND]))

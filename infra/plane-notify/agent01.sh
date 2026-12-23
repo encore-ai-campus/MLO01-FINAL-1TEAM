@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
-if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|url]"; exit 1; fi
+if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|upgrade|url]"; exit 1; fi
 etc=/etc/plane-notify
 unit=/etc/systemd/system
 drop=$unit/plane-notify.service.d
@@ -45,16 +45,27 @@ start_tunnel() {
     return 1
 }
 configure_routes() {
+    local mode=${1:-routes}
     test -f "$app" && test -f "$etc/relay.env" || { echo "기존 Plane Notify 설치를 확인하세요."; exit 1; }
     exec 9>"$etc/configure.lock"
     flock -n 9 || { echo "이미 다른 설정 작업이 실행 중입니다."; exit 1; }
     stage=$(mktemp -d "$etc/setup.XXXXXXXX")
     trap 'rm -f "$stage/configure.py" "$stage/relay.py"; rmdir "$stage"' EXIT
-    install -m 0600 configure.py relay.py "$stage/"
-    rm -f "$etc/recipients.env.next"
-    systemd-run --quiet --wait --pty --collect -p "EnvironmentFile=$etc/relay.env" \
-        -p "WorkingDirectory=$stage" /usr/bin/python3 -ESB "$stage/configure.py"
-    test -s "$etc/recipients.env.next"
+    install -m 0600 relay.py "$stage/"
+    if [[ "$mode" == upgrade ]]; then
+        test -s "$etc/recipients.env" && test -s "$drop/60-recipients.conf" || {
+            echo "개인 알림 설정을 먼저 확인하세요."; exit 1;
+        }
+        systemd-run --quiet --wait --pipe --collect -p "EnvironmentFile=$etc/relay.env" \
+            -p "EnvironmentFile=$etc/recipients.env" -p "WorkingDirectory=$stage" \
+            /usr/bin/python3 -ESB -c 'import relay; c = relay.Config.from_env(); print("등록 인원", len(c.routes))'
+    else
+        install -m 0600 configure.py "$stage/"
+        rm -f "$etc/recipients.env.next"
+        systemd-run --quiet --wait --pty --collect -p "EnvironmentFile=$etc/relay.env" \
+            -p "WorkingDirectory=$stage" /usr/bin/python3 -ESB "$stage/configure.py"
+        test -s "$etc/recipients.env.next"
+    fi
     backup=$(mktemp -d "$etc/previous.XXXXXXXX")
     echo "이전 설정 백업  $backup"
     cp -p "$app" "$backup/relay.py"
@@ -76,15 +87,17 @@ configure_routes() {
     trap rollback ERR
     install -m 0644 "$stage/relay.py" "$app.next"
     mv "$app.next" "$app"
-    mv "$etc/recipients.env.next" "$etc/recipients.env"
-    printf '[Service]\nEnvironmentFile=%s/recipients.env\n' "$etc" > "$drop/60-recipients.conf"
-    systemctl daemon-reload
-    systemctl enable plane-notify
+    if [[ "$mode" != upgrade ]]; then
+        mv "$etc/recipients.env.next" "$etc/recipients.env"
+        printf '[Service]\nEnvironmentFile=%s/recipients.env\n' "$etc" > "$drop/60-recipients.conf"
+        systemctl daemon-reload
+        systemctl enable plane-notify
+    fi
     systemctl restart plane-notify
     for _ in {1..50}; do
         if health 2>/dev/null; then
             trap - ERR
-            echo "Plane Notify 기동 확인 완료. 두 명을 지정한 테스트 티켓에서 확인하세요."
+            echo "Plane Notify 기동 확인 완료. 새 댓글로 확인하세요."
             return 0
         fi
         sleep 1
@@ -94,7 +107,8 @@ configure_routes() {
 case "${1:-all}" in
     all) start_tunnel; configure_routes ;;
     routes) configure_routes ;;
+    upgrade) configure_routes upgrade ;;
     tunnel) start_tunnel ;;
     url) show_url ;;
-    *) echo "all | routes | tunnel | url"; exit 2 ;;
+    *) echo "all | routes | upgrade | tunnel | url"; exit 2 ;;
 esac
