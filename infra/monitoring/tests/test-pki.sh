@@ -49,7 +49,7 @@ if grep -q '^pki_crl_expiry' "$fixture/metrics/pki.prom"; then exit 1; fi
 echo 'PASS: valid CRL accepted; wrong signature and invalid data rejected'
 
 cat >"$fixture/site.json" <<'JSON'
-{"pki":true,"targets":{"web-https":"https://web.example.invalid/","web-ui-health":"https://web.example.invalid/healthz","web-ui-ready":"https://web.example.invalid/readyz","pki-crl":"http://pki.example.invalid:8081/root-ca.crl","mon-system":"127.0.0.1:9100"}}
+{"pki":true,"targets":{"web-https":"https://web.example.invalid/","web-ui-health":"https://web.example.invalid/healthz","web-ui-ready":"https://web.example.invalid/readyz","pki-crl":"http://pki.example.invalid:8081/root-ca.crl","mon-system":"127.0.0.1:9100","dc-dns":"192.168.0.161:53","dc-dns-internal":"192.168.0.161:53","dc-dns-external":"192.168.0.161:53"},"dns":{"name":"_ldap._tcp.example.invalid.","type":"SRV","answer_pattern":"dc.fixture.invalid"}}
 JSON
 python3 infra/monitoring/render.py --site "$fixture/site.json" --output "$fixture/runtime"
 python3 infra/monitoring/render.py --site "$fixture/no-site.json" --output "$fixture/without-pki"
@@ -60,6 +60,8 @@ jq -e '.modules.web_ui_https.http | .valid_status_codes == [200] and .tls_config
 jq -e '.scrape_configs[] | select(.job_name=="http") | any(.relabel_configs[]; .target_label=="__param_module" and .replacement=="web_ui_https")' "$fixture/runtime/prometheus.yml"
 jq -e '.scrape_configs[] | select(.job_name=="linux") | .metric_relabel_configs[0].regex | test("pki_last_check_timestamp_seconds")' "$fixture/runtime/prometheus.yml"
 jq -e '.scrape_configs[] | select(.job_name=="linux") | .metric_relabel_configs[0].regex | test("teamdev_db_schema_info")' "$fixture/runtime/prometheus.yml"
+jq -e '.modules | .site_dns.dns.query_type == "SRV" and .dns_internal_a.dns.recursion_desired == false and .dns_external_a.dns.recursion_desired == true' "$fixture/runtime/blackbox.yml"
+jq -e '.scrape_configs[] | select(.job_name=="dns") | [.relabel_configs[] | select(.source_labels==["check"]) | .replacement] | sort == ["dns_external_a","dns_internal_a"]' "$fixture/runtime/prometheus.yml"
 jq -e '.uid=="infra-pki" and (.panels|length)==8 and all(.panels[]; .datasource.uid=="infra-prometheus")' infra/monitoring/grafana/dashboards/infra-pki.json
 docker run --rm --entrypoint /bin/promtool -v "$fixture/runtime:/etc/monitoring:ro" \
     prom/prometheus:v3.5.3 check config /etc/monitoring/prometheus.yml

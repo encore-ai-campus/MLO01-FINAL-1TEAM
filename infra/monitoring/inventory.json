@@ -29,6 +29,20 @@
       "target": null
     },
     {
+      "check": "dc-dns-internal",
+      "server": "DC01",
+      "job": "dns",
+      "reported_ip": null,
+      "target": null
+    },
+    {
+      "check": "dc-dns-external",
+      "server": "DC01",
+      "job": "dns",
+      "reported_ip": null,
+      "target": null
+    },
+    {
       "check": "dc-ldap",
       "server": "DC01",
       "job": "tcp",

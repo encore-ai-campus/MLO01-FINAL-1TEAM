@@ -5,6 +5,8 @@
     "fw-interfaces": null,
     "dc-system": null,
     "dc-dns": null,
+    "dc-dns-internal": null,
+    "dc-dns-external": null,
     "dc-ldap": null,
     "web-system": null,
     "web-http": null,
