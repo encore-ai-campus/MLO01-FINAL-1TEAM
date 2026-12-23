@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
 from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
-from rag_shared.current_version import kst_date_range
+from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.limit_settings import request_limit
 
 AUDIT_LIMIT_DEFAULT = request_limit("audit_limit_default", required=False)
@@ -51,6 +51,8 @@ class AuditExportQuery(BaseModel):
             raise _invalid("to", "from 보다 앞설 수 없습니다.")
         if self.to - self.from_ >= timedelta(days=AUDIT_RANGE_MAX_DAYS):
             raise _invalid("to", f"기간은 {AUDIT_RANGE_MAX_DAYS}일까지입니다.")
+        if side := kst_range_unconvertible(self.from_, self.to):
+            raise _invalid("from" if side == "start" else "to", "조회할 수 없는 날짜입니다.")
         return kst_date_range(self.from_, self.to)
 
     def conditions(self) -> dict:

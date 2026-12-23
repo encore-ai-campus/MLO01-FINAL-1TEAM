@@ -26,6 +26,16 @@ def kst_date_range(start: date, end: date) -> tuple[datetime, datetime]:
             datetime.combine(end + timedelta(days=1), time(), KST).astimezone(UTC))
 
 
+def kst_range_unconvertible(start: date | None, end: date | None) -> str | None:
+    """`kst_date_range` 가 UTC 로 바꿀 수 없는 쪽: 시작이 `date.min`(KST 자정의 UTC 가 그 전날)이면 `"start"`,
+    끝이 `date.max`(다음 날이 없음)이면 `"end"`, 아니면 `None`. 없는 쪽(`None`)은 보지 않음."""
+    if start == date.min:
+        return "start"
+    if end == date.max:
+        return "end"
+    return None
+
+
 def quarter_start(index: int) -> datetime:
     """UTC 분기 시작 시각. `index` 는 `year * 4 + (month - 1) // 3`(신고 파티션 경계와 같은 UTC 분기)."""
     year, quarter = divmod(index, 4)

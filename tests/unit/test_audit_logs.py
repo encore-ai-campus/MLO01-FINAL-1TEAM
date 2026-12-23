@@ -1,7 +1,7 @@
 """감사 로그 조회 · CSV(audit_logs.md, 감사 조회 계획 v0.3): 계약 · 기간 판정 · SQL 모양 · 두 경로 응답(DB 없이 가짜 연결)."""
 import json
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -16,7 +16,7 @@ from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
 from rag_api.contracts.common import ApiError
 from rag_api.main import create_app
 from rag_shared import audit
-from rag_shared.current_version import quarter_start
+from rag_shared.current_version import kst_range_unconvertible, quarter_start
 from rag_shared.policy_settings import parse_setting
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
@@ -74,10 +74,11 @@ class FakeConn:
 
 class FakePool:
     def __init__(self, conn):
-        self.conn = conn
+        self.conn, self.acquired = conn, 0
 
     @asynccontextmanager
     async def acquire(self):
+        self.acquired += 1
         yield self.conn
 
 
@@ -237,6 +238,26 @@ def test_query_errors_carry_field_and_skip_db():
     res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02", "reason": "x"})
     assert (res.status_code, res.json()["error"]["field"]) == (422, "reason")
     assert conn.audits == [] and conn.queries == []
+
+
+@pytest.mark.parametrize("path", [LIST, EXPORT])
+@pytest.mark.parametrize(("day", "field"), [("0001-01-01", "from"), ("9999-12-31", "to")])
+def test_end_dates_without_utc_are_422_before_db(path, day, field):
+    app = app_with(conn := FakeConn([row(1)]))
+    res = request(app, "GET", path, params={"from": day, "to": day})
+    error = res.json()["error"]
+    assert (res.status_code, error["code"], error["field"]) == (422, "VALIDATION_FAILED", field), res.text
+    assert app.state.pool.acquired == 0 and conn.audits == [] and conn.queries == []
+    assert res.headers["content-type"] == "application/json" and "content-disposition" not in res.headers
+
+
+def test_dates_next_to_the_ends_convert_and_missing_side_is_skipped():
+    assert query(**{"from": "0001-01-02", "to": "0001-01-02"}).window() == (
+        datetime(1, 1, 1, 15, tzinfo=UTC), datetime(1, 1, 2, 15, tzinfo=UTC))
+    assert query(**{"from": "9999-12-30", "to": "9999-12-30"}).window() == (
+        datetime(9999, 12, 29, 15, tzinfo=UTC), datetime(9999, 12, 30, 15, tzinfo=UTC))
+    assert (kst_range_unconvertible(date.min, None), kst_range_unconvertible(None, date.max)) == ("start", "end")
+    assert kst_range_unconvertible(None, None) is None
 
 
 @pytest.mark.parametrize("path", [LIST, EXPORT])
