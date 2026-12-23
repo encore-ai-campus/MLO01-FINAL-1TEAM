@@ -200,7 +200,6 @@ def normalize(payload, config, *, source="webhook"):
         if isinstance(data.get("comment_html"), str):
             parser = parse_comment(data["comment_html"])
             comment["mentions"] = sorted(parser.mentions)
-            comment["has_text_mentions"] = bool(parser.tokens)
     seq = data.get("sequence_id")
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
             "actor": actor, "assignees": [] if kind == "page" else assignees(data),
@@ -661,9 +660,8 @@ class Queue:
         groups = {}
         if event["kind"] != "ticket" or config.ticket_mode != "off":
             event = lookup_item(config, event)
-            if event["kind"] == "comment" and config.routes and (
-                    event.get("has_text_mentions") or not event.get("mentions") or not event["actor"]):
-                # An empty or stripped HTML string is not proof that no one was tagged.
+            if event["kind"] == "comment" and config.routes:
+                # Even a valid mention node can be only a subset of the original comment.
                 # Do not add recipients from an edit, another author, or a failed lookup.
                 details = private_details(config, event)
                 actor = details.get("actor")

@@ -49,6 +49,14 @@ configure_routes() {
     test -f "$app" && test -f "$etc/relay.env" || { echo "기존 Plane Notify 설치를 확인하세요."; exit 1; }
     exec 9>"$etc/configure.lock"
     flock -n 9 || { echo "이미 다른 설정 작업이 실행 중입니다."; exit 1; }
+    # Only an already running relay may be restarted by this operation or rollback.
+    require_running() {
+        systemctl is-active --quiet plane-notify || {
+            echo "Plane Notify 실행 상태를 확인할 수 없어 교체하지 않습니다." >&2
+            exit 1
+        }
+    }
+    require_running
     stage=$(mktemp -d "$etc/setup.XXXXXXXX")
     trap 'rm -f "$stage/configure.py" "$stage/relay.py"; rmdir "$stage"' EXIT
     install -m 0600 relay.py "$stage/"
@@ -74,6 +82,8 @@ configure_routes() {
             -p "WorkingDirectory=$stage" /usr/bin/python3 -ESB "$stage/configure.py"
         test -s "$etc/recipients.env.next"
     fi
+    # Interactive setup or validation may have taken long enough for an operator to stop it.
+    require_running
     backup=$(mktemp -d "$etc/previous.XXXXXXXX")
     echo "이전 설정 백업  $backup"
     cp -p "$app" "$backup/relay.py"

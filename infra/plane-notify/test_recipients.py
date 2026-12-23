@@ -292,6 +292,27 @@ class MentionTests(unittest.TestCase):
         self.queue(WS, mention(USER) + mention(OTHER), webhook=False)
         self.send([PERSONAL, SECOND])
 
+    def test_partial_official_mentions(self):
+        self.owners = []
+        self.queue(WS, mention(USER) + mention(OTHER), webhook_html=mention(USER))
+        self.send([PERSONAL, SECOND])
+
+    def test_partial_official_and_text_mentions(self):
+        self.owners = []
+        self.queue(WS, mention(USER) + "<p>@둘</p>", webhook_html=mention(USER))
+        self.send([PERSONAL, SECOND])
+
+    def test_partial_mentions_exclude_author(self):
+        self.owners = []
+        self.queue(USER, mention(USER) + mention(OTHER), webhook_html=mention(USER))
+        self.send([SECOND])
+
+    def test_partial_mentions_never_expand_from_edit(self):
+        self.owners = []
+        self.detail["edited_at"] = "2026-01-01T16:00:05Z"
+        self.queue(WS, mention(USER) + mention(OTHER) + "<p>@둘</p>", webhook_html=mention(USER))
+        self.send([PERSONAL])
+
     def test_no_self_even_with_old_include_self_setting(self):
         self.queue(USER, "내가 남긴 댓글")
         self.send([])
