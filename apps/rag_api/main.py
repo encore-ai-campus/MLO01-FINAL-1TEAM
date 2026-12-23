@@ -21,13 +21,15 @@ from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
-from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.age_backend import verify_age_ready
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
-from rag_api.settings.snapshot import apply_app_snapshot, load_app_snapshot
+from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
+from rag_api.shared.embed_egress import PolicyCheckedEmbedder
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
@@ -38,6 +40,8 @@ from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
+from rag_shared.policy_settings import reject_retired_env
+from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 # 본문 크기 상한: 받는 도중에 끊고 413(약속서 00 4.2). 앱을 만들 때 정해져 설정값 MAX_BODY_BYTES 를 시작 때 읽음(바꾸면 재시작)
@@ -64,38 +68,39 @@ async def _warm_up_llm(llm: LLMClient) -> None:
         log.warning("LLM 미리 부르기 실패, 그대로 시작: %s", type(e).__name__, extra={"event": "startup.warmup", "code": type(e).__name__})
 
 
-async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float) -> None:
-    """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패해도 다음 주기에."""
+async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit_s: float) -> None:
+    """검색 통계를 TERM_STATS_REFRESH_S 마다 다시 읽음(qa 계획 3.3). 요청마다 읽지 않음. 실패 · 시간 초과(limit_s)여도 다음 주기에."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            await term_stats.refresh(keyword_index)
+            await asyncio.wait_for(term_stats.refresh(keyword_index), limit_s)
         except Exception as e:
             log.warning("검색 통계 갱신 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_ontology(pool, every_s: float) -> None:
+async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
     """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
-    실패해도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
+    실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
+            async with asyncio.timeout(limit_s), pool.acquire() as conn:
                 await ontology.reload_if_changed(conn)
         except Exception as e:
             log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "ontology.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_settings(app: FastAPI, pool, every_s: float, on_pack_change) -> None:
-    """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다."""
+async def _refresh_settings(app: FastAPI, pool, every_s: float, limit_s: float) -> None:
+    """DB `system_setting` · `department` 스냅샷을 `SETTINGS_REFRESH_S` 마다 확인해 바뀌면 원자 교체합니다.
+    한 번의 시도(연결 얻기 + 읽기)는 limit_s 안에. 읽기 트랜잭션 안에서 연결이 답을 멈추면 되돌리기를 기다리느라 이 작업은
+    멈추지만(다른 자리는 기다리지 않음), 연결 얻기에서 멈추면 다음 주기에 다시."""
     while True:
         await asyncio.sleep(every_s)
         try:
-            async with pool.acquire() as conn:
-                snap = await load_app_snapshot(conn, current=getattr(app.state, "settings_snapshot", None))
-            apply_app_snapshot(app, snap, on_pack_change=on_pack_change)
+            async with asyncio.timeout(limit_s), pool.acquire() as conn:
+                await reload_app_snapshot(app, conn)
         except Exception as e:
             log.warning("설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})
@@ -118,9 +123,26 @@ def _warn_llm_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTra
                     *destination, cfg.llm_provider, policy.status, extra={"event": "startup.llm_egress", "code": policy.status})
 
 
+def _warn_embed_egress(cfg: Config, policy: TransferPolicy, additional: ApproveTransfer | None, pack: str) -> None:
+    """비-루프백 원격 임베딩인데 전송 허용이 기동·팩 전환 시 이미 없으면 경고 1줄(계획 2.4절 계약 6)."""
+    if not cfg.vector_channel_enabled or cfg.embed_is_local:
+        return
+    destination = origin(cfg.embed_base_url, env_name="EMBED_BASE_URL")
+    if policy.status == "loaded":
+        blocked = not any(rule.provider == "compatible" and rule.origin == destination and "embedding" in rule.purposes
+                          and pack in rule.packs and "D" in rule.grades and "question" in rule.fields
+                          for rule in policy.rules)
+    else:
+        blocked = policy.status == "unconfigured" and additional is None
+    if blocked:
+        log.warning("원격 임베딩 전송 허용이 없어 검색은 키워드 대체 동작이 됨: %s://%s:%s policy=%s",
+                    *destination, policy.status, extra={"event": "startup.embed_egress", "code": policy.status})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logs.setup("rag_api")
+    reject_retired_env()
     if os.environ.get("ACTIVE_PACKS"):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
@@ -141,14 +163,21 @@ async def lifespan(app: FastAPI):
             refreshers.append(asyncio.create_task(watch_policy(app.state.rate_limiter)))
             refreshers.append(asyncio.create_task(watch_settings(app.state.rate_limiter, settings_path(), startup_settings())))
         async with pool.acquire() as conn:
+            if cfg.graph_backend == "age":
+                await verify_age_ready(conn, cfg.age_graph_name)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
-        if cfg.vector_channel_enabled:
+        if cfg.vector_channel_enabled and cfg.embed_is_local:
             await asyncio.to_thread(_warm_up, cfg)
-        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-        search = build_pg_search(pool, embedder, cfg)
+        embed_approval = policy.approval(app.state.llm_approval)
+        raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+        search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
-        on_pack_change = lambda new_pack: _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)  # noqa: E731
+
+        def on_pack_change(new_pack: str) -> None:
+            _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
+            _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
@@ -163,10 +192,14 @@ async def lifespan(app: FastAPI):
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
+        # 한 번의 시도 상한 = max(그 주기, DB 연결 시간 제한): 새 설정 없이 멈춘 연결에서 풀려 다음 주기에 다시
         refreshers.extend((
-            asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s)),
-            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s)),
-            asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s, on_pack_change)),
+            asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
+                                                    max(cfg.term_stats_refresh_s, cfg.db_connect_timeout_s))),
+            asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s,
+                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s))),
+            asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s,
+                                                  max(cfg.settings_refresh_s, cfg.db_connect_timeout_s))),
         ))
         async with local_auth.lifespan(app):
             yield
@@ -187,11 +220,13 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None) -> FastAPI:
+               pipe_sync_client=None, workflow_policy: DocumentWorkflowPolicy | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
+    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(deps.workflow_policy)
+        app.state.workflow_policy = workflow_policy
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)

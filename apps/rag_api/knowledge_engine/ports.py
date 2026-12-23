@@ -3,10 +3,14 @@
 저장소를 바꿀 때 이 인터페이스 뒤의 어댑터만 갈아 끼웁니다.
 열람 판정은 `acl.py` 가 계산해 `AccessFilter` 로 넘기고 어댑터는 번역만 합니다.
 """
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
+
+RelationType = Literal["precedes", "requiresForm", "conflictsWith"]
+Direction = Literal["out", "in"]
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
@@ -50,13 +54,14 @@ class LawRow:
 
 @dataclass(frozen=True)
 class GraphEdge:
-    """승인·활성 절차/서식/충돌 명제. 출처 문서·근거 판은 PG 원본 저장소에서 다시 확인합니다."""
+    """승인·활성 절차/서식/충돌 명제. `assertion_id` 로 PG 원본 `knowledge_assertion` 을 직접 검증합니다(P0-3)."""
     relation_type: str
     subject_key: str
     object_key: str
     cond: str | None
     source_doc_id: str
     evidence_version_id: UUID | None
+    assertion_id: UUID | None = None
 
 
 class KeywordIndex(Protocol):
@@ -75,7 +80,15 @@ class LawIndex(Protocol):
 
 
 class GraphStore(Protocol):
-    async def edges(self, flt: AccessFilter) -> list[GraphEdge]: ...
+    async def step_edges(
+        self,
+        flt: AccessFilter,
+        frontier: Sequence[str],
+        *,
+        relation_type: RelationType,
+        direction: Direction,
+        limit: int,
+    ) -> list[GraphEdge]: ...
 
 
 class ArchiveSearch(Protocol):
@@ -84,4 +97,5 @@ class ArchiveSearch(Protocol):
 
 
 class Embedder(Protocol):
-    def embed_query(self, text: str) -> list[float]: ...
+    def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
+                    question_text: str | None = None) -> list[float]: ...

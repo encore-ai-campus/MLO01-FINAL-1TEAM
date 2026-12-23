@@ -7,9 +7,12 @@ from fastapi import Request
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from rag_pipeline.config import DEFAULT_AUTH_TIMEOUT_S
 from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import https_origin, internal_https_client
+
+AUTH_TIMEOUT_S = DEFAULT_AUTH_TIMEOUT_S
 
 
 class AppAccount(BaseModel):
@@ -19,8 +22,8 @@ class AppAccount(BaseModel):
     extra_depts: list[str]
 
 
-def app_session_client(app_origin: str, ca_file: str) -> httpx.AsyncClient:
-    return internal_https_client(app_origin, ca_file, setting="PIPE_AUTH_APP_ORIGIN", timeout=3.0)
+def app_session_client(app_origin: str, ca_file: str, *, timeout: float = AUTH_TIMEOUT_S) -> httpx.AsyncClient:
+    return internal_https_client(app_origin, ca_file, setting="PIPE_AUTH_APP_ORIGIN", timeout=timeout)
 
 
 def unavailable() -> ApiError:

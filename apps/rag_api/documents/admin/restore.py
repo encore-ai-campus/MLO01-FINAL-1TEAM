@@ -1,6 +1,6 @@
 """문서 관리 파이프라인 복원 작업 4종(4.1 승인 · 6.1 되돌리기 · 6.2 되살리기 · 6.3 복원 결과)."""
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -28,6 +28,7 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
     scope_predicate,
+    valid_pending_doc_type,
 )
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
@@ -36,6 +37,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
 
 
 def _restore_before_snapshot(doc: Mapping[str, Any], db_cur: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -111,12 +113,17 @@ async def approve_version(
     trace_id: str,
     *,
     ip: str | None,
+    policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """4.1 검수 대기 판 승인(202). DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(
+            conn, ctx, doc_id, lock=True, policy=policy, include_designated=True,
+            require_pending_for_designated=True, exclude_outside_grade_a=False,
+        )
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
             raise not_found()
@@ -129,8 +136,22 @@ async def approve_version(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        if not approval_scope_fits(doc, split_header(target["head"])[0]):
+        target_meta = split_header(target["head"])[0]
+        pending_doc_type = valid_pending_doc_type(target_meta)
+        decision = evaluate_review(
+            policy,
+            ctx,
+            doc_dept_owner=doc["dept_owner"],
+            doc_type=doc["doc_type"],
+            pending_doc_type=pending_doc_type,
+            uploaded_by=target["uploaded_by"],
+            action="approve",
+        )
+        if not decision.allowed:
+            raise ApiError(403, decision.error_code, decision.message)
+        if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
+
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(conn, "approve", doc, db_cur, target, ctx, masked_reason, trace_id, ip)
 
@@ -146,13 +167,15 @@ async def rollback_version(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """6.1 직전 보관 판(N-1)으로 되돌리기(ADMIN 전용, 202). 소속 밖 A급은 404 + acl_denied(via=rollback)."""
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         if doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "rollback", "grade_a_denied", trace_id), ip)
             raise not_found()
@@ -184,15 +207,17 @@ async def reactivate_version(
     *,
     ip: str | None,
     today: date | None = None,
+    policy: DocumentWorkflowPolicy,
+    pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
     """6.2 보관 판 되살리기(ADMIN 전용, 202). 소속 밖 A급은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason)
+    masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True)
+        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         if doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "reactivate", "grade_a_denied", trace_id), ip)
             raise not_found()
@@ -222,9 +247,18 @@ async def get_restore_job(
     job_id: UUID,
     ctx: AuthContext,
     trace_id: str,
+    *,
+    ip: str | None = None,
+    policy: DocumentWorkflowPolicy,
 ) -> RestoreJobStatusResponse:
     """6.3 복원 작업 결과 조회. 작업 표 → 결과 표 순으로 읽고, 종류 · 대상 판 · 요청 시각은 감사에서 읽음."""
-    scope = scope_predicate(ctx)
+    scope = scope_predicate(
+        ctx,
+        policy=policy,
+        include_designated=True,
+        require_pending_for_designated=False,
+        exclude_outside_grade_a=False,
+    )
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         a_sql, a_args = render(GET_ACTIVE_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
         active = await conn.fetchrow(a_sql, *a_args)
@@ -234,7 +268,28 @@ async def get_restore_job(
             finished = await conn.fetchrow(f_sql, *f_args)
             if finished is None:
                 raise not_found()
+        row = active if active is not None else finished
+        outside_grade_a = row["security_level"] == "A" and not (_own_depts(ctx) & set(row["allowed_depts"]))
+        is_own_dept_manager = ctx.role == "DEPT_MANAGER" and row["dept_owner"] == ctx.dept_code
+        if outside_grade_a and ctx.role != "ADMIN" and not is_own_dept_manager:
+            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, row["doc_id"], "review", "grade_a_denied", trace_id), ip)
+            raise not_found()
         req_audit = await audit.get_restore_request_audit(conn, job_id)
+
+    job_kind = req_audit["kind"] if req_audit is not None else None
+    if ctx.role != "ADMIN" and not is_own_dept_manager:
+        if job_kind != "approve":
+            raise not_found()
+        can_approve = evaluate_review(
+            policy,
+            ctx,
+            doc_dept_owner=row["dept_owner"],
+            doc_type=row["doc_type"],
+            uploaded_by=None,
+            action="approve",
+        ).allowed
+        if not can_approve:
+            raise not_found()
 
     if active is not None:
         doc_id = active["doc_id"]

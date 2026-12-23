@@ -68,6 +68,7 @@ def test_llm_timeout_is_200_fallback_not_503(api, monkeypatch):
         s.listen()
         monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{s.getsockname()[1]}/v1")
         monkeypatch.setenv("LLM_TIMEOUT_S", "0.3")
+        monkeypatch.setenv("QA_REWRITE_TIMEOUT_S", "0.3")
 
         async def run(client, conn):
             r = await ask(client, LOGIN["fin"])
@@ -124,7 +125,7 @@ def test_doc_ids_cannot_widen_scope(api):
 def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
     """준비 데이터 T-PUB(COMMON) ↔ T-HR·T-PENDING 충돌(qa 계획 3.6). 근거를 T-PUB 로 좁힘. 카드는 상대의 소관 부서가
     기준 부서(질문자·지목)이고 상대를 볼 수 있는 현행 문서일 때만. T-PUB 본문이 짧아 R3 는 다른 시험이 보고 여기서는 통과로 둠."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
     card = {"source_doc_id": "T-PUB", "target_doc_id": "T-HR", "target_title": "인사 규정", "clause_pair": "제1조 ↔ 제1조",
             "priority_rule": "부서 최신 세칙 우선 적용"}  # 03B 3.2 의 다섯 필드만(엔진 안쪽 target_dept_owner 는 안 냄)
 
@@ -146,7 +147,7 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
 def test_answered_also_gets_discoverable_notice(api, monkeypatch):
     """7차 회신 2.3절: 볼 수 있는 문서로 답해도, 제목이 겹치는 볼 수 없는 존재 공개 문서(T-HR) 안내를 함께.
     T-HR 본문·청크는 근거에 섞이지 않음."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
 
     async def run(client, conn):
         body = (await ask(client, LOGIN["fin"], question="인사 규정 출장비 정산 기준")).json()
@@ -187,7 +188,7 @@ def test_acl_denied_audit_skips_benchmark_pack_doc_hidden_by_dept(api):
     (False, lambda cfg, *, approve=None: FakeLLM(error="LLM_TIMEOUT"), "fallback_excerpts")])
 def test_related_laws_on_every_result_apart_from_evidence(api, monkeypatch, insufficient, llm, outcome, law_tables):
     """세 result 모두 법령이 따로 붙고 근거·발췌·인용·안내에는 없음. 법령 표가 없으면(DB 오류) 200 에 빈 배열(백엔드 결정)."""
-    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: insufficient)
+    monkeypatch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: insufficient)
 
     async def run(client, conn):
         if not law_tables:
@@ -333,7 +334,7 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
 
             # 2) 충돌 카드(conflict_clauses): T-PUB 근거에서 from_ojt=False 는 T-HR-A 카드가 나오고, from_ojt=True 는 0건
             with monkeypatch.context() as patch:
-                patch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a: False)
+                patch.setattr("rag_api.qa.service.term_stats.insufficient", lambda *a, **kw: False)
                 for email, q in ((LOGIN["hr"], "출장비 정산 기준"), (LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준")):
                     plain_c = (await ask(client, email, question=q, doc_ids=["T-PUB"])).json()
                     assert plain_c["result"] == "answered"
@@ -370,3 +371,38 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
             await conn.execute("DELETE FROM document_version WHERE doc_id = 'T-HR-A'")
             await conn.execute("DELETE FROM document WHERE doc_id = 'T-HR-A'")
     api(run)
+
+
+def test_multiturn_history_rest_acl_and_validation(api):
+    """REST /api/v1/qa/answers 멀티턴 history[] 지원 · 요청자 ACL 격리 · R3 오염 차단 · 입력 한도 422 검증."""
+    fake = FakeLLM(rewrite_reply=lambda msgs: (
+        {"standalone_query": "출장비 정산 기준", "is_followup": True}
+        if "기준" in msgs[1]["content"]
+        else {"standalone_query": "출장비 정산 제주도 워크숍 숙박비 특별지원금", "is_followup": True}
+    ))
+
+    async def run(client, conn):
+        # 1) 후속 질문 멀티턴 정상 답변 + 요청자 ACL 준수 + <CONVERSATION_HISTORY> 포함
+        hist = [
+            {"role": "user", "content": "출장비 정산 알려줘"},
+            {"role": "assistant", "content": "출장비 정산 규정은 제1조를 참고하세요."},
+        ]
+        r_ok = await ask(client, LOGIN["fin"], question="그럼 기준은?", history=hist)
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["result"] == "answered"
+        assert {e["doc_id"] for e in body["evidence"]} <= REQUESTERS["fin"][1]
+        assert len(fake.rewrite_calls) == 1 and len(fake.calls) == 1
+        assert "<CONVERSATION_HISTORY>" in fake.calls[0][1]["content"]
+
+        # 2) 미존재 신규 주제 후속 질문: R3 novel AND 게이트 차단
+        r_block = await ask(client, LOGIN["fin"], question="그럼 제주도 워크숍 숙박비 특별지원금은?", history=hist)
+        assert r_block.status_code == 200 and r_block.json()["result"] == "insufficient_evidence"
+        assert len(fake.calls) == 1  # 답변 LLM 미호출
+
+        # 3) 계약 검증: 7턴 초과 · system 역할 · 빈 content -> 422
+        too_many = [{"role": "user", "content": f"질문 {i}"} for i in range(7)]
+        for bad_hist in (too_many, [{"role": "system", "content": "지시"}], [{"role": "user", "content": "   "}]):
+            r_bad = await ask(client, LOGIN["fin"], question="정산", history=bad_hist)
+            assert r_bad.status_code == 422 and r_bad.json()["error"]["code"] == "VALIDATION_FAILED"
+    api(run, llm=lambda _cfg, **_kw: fake)

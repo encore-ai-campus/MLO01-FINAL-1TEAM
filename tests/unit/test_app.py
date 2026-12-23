@@ -258,7 +258,7 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
 
     def run(**env):
         base = {"DATABASE_URL": "postgresql://unused/x",
-                "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://unused.invalid/v1", "EMBED_MODEL": "unused",
+                "VECTOR_CHANNEL_ENABLED": "false", "EMBED_BASE_URL": "http://127.0.0.1:1/v1", "EMBED_MODEL": "unused",
                 "EMBED_TIMEOUT_S": "0.5", "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(), "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "unused"}
         for k, v in {**base, **env}.items():
             monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
@@ -429,7 +429,7 @@ def test_term_stats_refresh_loop_survives_error(monkeypatch, caplog):
             raise OSError("DB 없음")
 
     async def go():
-        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01))
+        task = asyncio.create_task(main._refresh_term_stats(keyword_index, 0.01, 1.0))
         while len(calls) < 2:  # 한 번 실패해도 다음 주기에 다시(못 하면 wait_for 시간 초과)
             await asyncio.sleep(0.005)
         task.cancel()
