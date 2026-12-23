@@ -123,24 +123,103 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(self.q.send_one(CONFIG, DEST, lambda *_: self.fail("early retry")))
 
     def test_page_private_and_missing_access(self):
-        for access in (1, None, False, "0"):
-            self.assertIsNone(relay.normalize(event("page.created", id=PAGE, access=access), CONFIG))
-        self.assertIsNotNone(relay.normalize(event("page.created", id=PAGE, access=0), CONFIG))
+        cfg = replace(CONFIG, page_poll=True, page_webhook=True)
+        self.q.pages([], cfg)
+        for access in (1, None, False, "0", "missing"):
+            fields = {} if access == "missing" else {"access": access}
+            raw = event("page.created", id=PAGE, **fields)
+            for source in ("webhook", "poll"):
+                self.assertIsNone(relay.normalize(raw, cfg, source=source))
+        self.assertIsNotNone(relay.normalize(event("page.created", id=PAGE, access=0), cfg))
+
+    def test_page_switches_from_environment(self):
+        env = {"PLANE_WORKSPACE_ID": WS, "PLANE_PROJECT_ID": PROJECT,
+               "PLANE_WORKSPACE_SLUG": "example", "PLANE_BASE_URL": CONFIG.base_url,
+               "PLANE_WEBHOOK_SECRET": CONFIG.secret, "PLANE_DISCORD_ARCHIVE": ARCHIVE,
+               "PLANE_AUDIENCE_VERIFIED": "yes", "PLANE_API_KEY": "synthetic-read-only"}
+        for wh, poll in ((None, None), ("1", "0"), ("0", "1"), ("1", "1"), ("yes", "true")):
+            overrides = {} if wh is None else {"PLANE_PAGE_POLL": poll, "PLANE_PAGE_WEBHOOK": wh}
+            with patch.dict(relay.os.environ, {**env, **overrides}, clear=True):
+                cfg = relay.Config.from_env()
+                self.assertEqual((cfg.page_webhook, cfg.page_poll), (wh == "1", poll == "1"))
+
+    def test_page_sources_http_and_poll(self):
+        for wh, poll in ((False, False), (True, False), (False, True), (True, True)):
+            for poll_first in (False, True):
+                with self.subTest(webhook=wh, poll=poll, poll_first=poll_first):
+                    cfg = replace(CONFIG, page_webhook=wh, page_poll=poll)
+                    q = relay.Queue(str(Path(self.tmp.name) / f"{wh}-{poll}-{poll_first}.db"))
+                    q.pages([], cfg)
+                    future = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+                    raw = event("page.created", id=PAGE, access=0, created_at=future,
+                                assignees=[USER], assignee_ids=[USER], source="poll")
+                    if poll_first:
+                        q.pages([raw["data"]], cfg)
+                    body = json.dumps(raw).encode()
+                    sig = hmac.new(cfg.secret.encode(), body, hashlib.sha256).hexdigest()
+                    with HTTPServer(("127.0.0.1", 0), relay.handler(cfg, q)) as server:
+                        thread = threading.Thread(target=server.handle_request, daemon=True)
+                        thread.start()
+                        c = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                        c.request("POST", "/webhooks/plane", body, {"X-Plane-Signature": sig})
+                        self.assertEqual(c.getresponse().status, 202)
+                        c.close()
+                        thread.join(2)
+                    with q.db() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                                         int(wh or (poll_first and poll)))
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM flags").fetchone()[0], int(poll))
+                    if not poll_first:
+                        q.pages([raw["data"]], cfg)
+                    self.assertEqual(q.route_one(cfg, DEST), wh or poll)
+                    self.assertFalse(q.route_one(cfg, DEST))
+                    with q.db() as db:
+                        deliveries = db.execute("SELECT channel,users FROM deliveries").fetchall()
+                        self.assertEqual(deliveries, [(DEST[ARCHIVE], "[]")] if wh or poll else [])
+                        for row in db.execute("SELECT payload FROM events"):
+                            self.assertEqual(json.loads(row[0])["assignees"], [])
+
+    def test_page_old_queue_cannot_mention_or_use_personal_channel(self):
+        cfg = replace(CONFIG, page_webhook=True)
+        item = relay.normalize(event("page.created", id=PAGE, access=0), cfg)
+        item["assignees"] = [USER]
+        self.q.enqueue(item)
+        self.q.route_one(cfg, DEST)
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT channel FROM deliveries").fetchall(), [(DEST[ARCHIVE],)])
+            db.execute("INSERT INTO deliveries(event,channel,users) VALUES (?,?,?)",
+                       ("page:" + PAGE, DEST[PERSONAL], json.dumps([U])))
+            db.execute("UPDATE deliveries SET users=?", (json.dumps([U]),))
+        sent = []
+        def post(url, msg):
+            sent.append((url, msg["content"], msg["allowed_mentions"]["users"]))
+            return "SENT", U, 0
+        while self.q.send_one(cfg, DEST, post):
+            pass
+        self.assertEqual(sent, [(ARCHIVE, "", [])])
+
+    def test_disable_pages_suppresses_pending_page(self):
+        cfg = replace(CONFIG, page_webhook=True)
+        self.q.enqueue(relay.normalize(event("page.created", id=PAGE, access=0), cfg))
+        self.q.route_one(cfg, DEST)
+        self.q.send_one(CONFIG, DEST, lambda *_: self.fail("page sent while disabled"))
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM deliveries").fetchone(), ("SKIPPED",))
 
     def test_page_baseline_no_backfill(self):
         old = {"id": PAGE, "access": 0, "created_at": "2020-01-01T00:00:00Z"}
-        self.q.pages([old], CONFIG)
+        self.q.pages([old], replace(CONFIG, page_poll=True))
         self.assertFalse(self.q.route_one(CONFIG, DEST))
         new = {"id": OTHER, "access": 0,
                "created_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()}
-        self.q.pages([old, new], CONFIG)
+        self.q.pages([old, new], replace(CONFIG, page_poll=True))
         self.assertTrue(self.q.route_one(CONFIG, DEST))
-        self.q.pages([old, new], CONFIG)
+        self.q.pages([old, new], replace(CONFIG, page_poll=True))
         self.assertFalse(self.q.route_one(CONFIG, DEST))
 
     def test_old_newly_visible_page_not_notified(self):
-        self.q.pages([], CONFIG)
-        self.q.pages([{"id": PAGE, "access": 0, "created_at": "2020-01-01T00:00:00Z"}], CONFIG)
+        self.q.pages([], replace(CONFIG, page_poll=True))
+        self.q.pages([{"id": PAGE, "access": 0, "created_at": "2020-01-01T00:00:00Z"}], replace(CONFIG, page_poll=True))
         self.assertFalse(self.q.route_one(CONFIG, DEST))
 
     def test_page_scan_envelope_rejects_incomplete(self):

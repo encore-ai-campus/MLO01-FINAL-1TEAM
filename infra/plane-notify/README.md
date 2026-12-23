@@ -55,7 +55,7 @@ sudo install -m 0644 infra/plane-notify/plane-notify.service /etc/systemd/system
 sudo systemctl daemon-reload
 ```
 
-초기에는 환경 파일의 PLANE_AUDIENCE_VERIFIED=no, PLANE_PAGE_POLL=0을 유지하고 서비스 시작하지 않는다.
+초기에는 환경 파일의 PLANE_AUDIENCE_VERIFIED=no, PLANE_PAGE_POLL=0, PLANE_PAGE_WEBHOOK=0을 유지하고 서비스 시작하지 않는다.
 Discord incoming webhook을 준비하고 물리 채널 및 읽기 권한을 검증한다. 개인 라우트는 선택 사항이며 아래와 같은 형식으로 **로컬 파일에만** 작성한다.
 
 ```text
@@ -71,7 +71,16 @@ PLANE_MEMBER_ROUTES='{"00000000-0000-4000-8000-000000000001":{"webhook_env":"PLA
 
 공식 최신 v2는 page.created 및 페이지 목록 API를 명시한다.
 Community Edition의 현재 UI에는 페이지 이벤트가 보이지 않으며, self-hosted 버전에서 API가 404/401을 돌려주는 공개 이슈도 있다.
-따라서 페이지 polling은 기본 OFF로 둔다.
+페이지 조회와 웹훅 수신은 각각 기본값이 0이다. 환경 파일을 변경한 후 서비스를 재시작한다.
+
+| PLANE_PAGE_POLL | PLANE_PAGE_WEBHOOK | 새 공개 페이지 처리 |
+|---|---|---|
+| 0 | 0 | 조회 중단, 서명이 유효한 페이지 웹훅은 202 응답 후 저장하지 않음 |
+| 1 | 0 | API로만 조회 |
+| 0 | 1 | 설치판에서 지원을 확인한 page.created 웹훅만 수신 |
+| 1 | 1 | 두 경로가 같은 페이지 UUID를 감지해도 공용 채널 1건, 멘션 0개 |
+
+페이지의 assignee_ids와 assignees는 무시한다. 이전 버전에서 예약한 페이지 개인 전송과 두 경로를 모두 끈 상태에서 처리한 미발송 페이지 건은 SKIPPED로 남기고 재생하지 않는다. 한 경로라도 켜져 있으면 이전 공용 대기 건은 발송할 수 있다.
 
 - 관리자 승인 하에 서버에서 **최소권한** read-only key로 v2 project pages 목록 GET, pagination 및 public/private access 구분을 검증한다.
 - 문서상 API가 실제로 정상 동작하는 경우에만 PLANE_PAGE_POLL=1을 설정한다.
@@ -83,7 +92,7 @@ Community Edition의 현재 UI에는 페이지 이벤트가 보이지 않으며,
 ## 발송 상태 및 복구
 
 SQLite는 이벤트 종류+UUID, 물리 채널 ID로 중복을 억제한다.
-신규 큐는 트랜잭션으로 저장 후 수신 202를 응답한다. 발송 상태는 PENDING, SENDING, SENT, FAILED, RETRY, UNKNOWN.
+신규 큐는 트랜잭션으로 저장 후 수신 202를 응답한다. 발송 상태는 PENDING, SENDING, SENT, FAILED, RETRY, UNKNOWN, SKIPPED.
 429만 최대 5회 제한으로 Retry-After 이후 자동 재시도한다.
 전송 성공이나 실패가 불명확한 5xx/timeout/응답 유실/프로세스 중단은 UNKNOWN이며 재전송하지 않는다.
 공용/개인 각 상태를 독립적으로 유지한다. 4xx 확정 거절은 FAILED로 기록하고 자동 우회 멘션하지 않는다.

@@ -78,6 +78,7 @@ class Config:
     api_key: str = ""
     item_resource: str = "work-items"
     page_poll: bool = False
+    page_webhook: bool = False
 
     @classmethod
     def from_env(cls):
@@ -111,10 +112,11 @@ class Config:
         key = get("PLANE_API_KEY", "")
         if page_poll and not key:
             raise ValueError("Page polling requires verified API access")
-        return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource, page_poll)
+        return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource,
+                   page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1")
 
 
-def normalize(payload, config):
+def normalize(payload, config, *, source="webhook"):
     """Whitelist creation events, scope and identifiers; never retain content or raw payload."""
     if not isinstance(payload, dict) or uuid(payload.get("workspace_id")) != config.workspace_id:
         return None
@@ -124,6 +126,10 @@ def normalize(payload, config):
     if event in ("issue", "issue_comment") and payload.get("action") not in ("create", "created"):
         return None
     kind = EVENTS[event]
+    if kind == "page":
+        enabled = {"webhook": config.page_webhook, "poll": config.page_poll}
+        if not enabled.get(source, False):
+            return None
     data = payload.get("data")
     if not isinstance(data, dict) or not uuid(data.get("id")):
         return None
@@ -144,7 +150,7 @@ def normalize(payload, config):
     actor = uuid(data.get("actor") or data.get("created_by_id") or data.get("created_by"))
     seq = data.get("sequence_id")
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
-            "actor": actor, "assignees": assignees(data),
+            "actor": actor, "assignees": [] if kind == "page" else assignees(data),
             "sequence": seq if type(seq) is int and seq > 0 else None,
             "time": timestamp(data.get("created_at"))}
 
@@ -209,6 +215,7 @@ def lookup_item(config, event):
 def embed(config, event, users=()):
     kind = event["kind"]
     if kind == "page":
+        users = ()
         link = f"{config.base_url}/{config.slug}/projects/{config.project_id}/pages/{event['item']}/"
         title = LABELS[kind]
     else:
@@ -290,11 +297,12 @@ class Queue:
         key, data = row
         event = lookup_item(config, json.loads(data))
         groups = {destinations[config.archive]: set()}
-        for plane_id in event["assignees"]:
-            if plane_id == event["actor"] or plane_id not in config.routes:
-                continue
-            hook, uid = config.routes[plane_id]
-            groups.setdefault(destinations[hook], set()).add(uid)
+        if event["kind"] in ("ticket", "comment"):
+            for plane_id in event["assignees"]:
+                if plane_id == event["actor"] or plane_id not in config.routes:
+                    continue
+                hook, uid = config.routes[plane_id]
+                groups.setdefault(destinations[hook], set()).add(uid)
         with self.db() as db:
             for channel, users in groups.items():
                 db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
@@ -315,8 +323,12 @@ class Queue:
                        (key, channel))
         hook = next((url for url, cid in destinations.items() if cid == channel), None)
         state, receipt, next_try = ("FAILED", "", 0)
-        if hook:
-            state, receipt, next_try = post(hook, embed(config, json.loads(payload), json.loads(users)))
+        event = json.loads(payload)
+        # Old queues may contain a personal delivery from an earlier release.
+        if event["kind"] == "page" and (hook != config.archive or not (config.page_poll or config.page_webhook)):
+            state = "SKIPPED"
+        elif hook:
+            state, receipt, next_try = post(hook, embed(config, event, json.loads(users)))
         if state == "RETRY" and attempts >= 4:
             state = "FAILED"
         with self.db() as db:
@@ -327,6 +339,8 @@ class Queue:
 
     def pages(self, pages, config, scan_started=None):
         """Baseline a complete read without replay; atomically record only later new public pages."""
+        if not config.page_poll:
+            return
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             active = db.execute("SELECT value FROM flags WHERE key='page_baseline'").fetchone()
@@ -344,7 +358,7 @@ class Queue:
                     except (ValueError, TypeError, AttributeError):
                         continue
                     event = normalize({"workspace_id": config.workspace_id, "event": "page.created",
-                                       "data": {**page, "project_id": config.project_id}}, config)
+                                       "data": {**page, "project_id": config.project_id}}, config, source="poll")
                     if event:
                         self.enqueue(event, db)
                 elif not active:
