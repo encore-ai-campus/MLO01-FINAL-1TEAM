@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -80,6 +81,12 @@ class Config:
     page_poll: bool = False
     page_webhook: bool = False
     ticket_mode: str = "off"
+    personal_details: bool = False
+    include_self: bool = False
+    identifier: str = ""
+    names: dict | None = None
+    states: dict | None = None
+    expected_channels: dict | None = None
 
     @classmethod
     def from_env(cls):
@@ -95,6 +102,7 @@ class Config:
         if not secret or not archive or get("PLANE_AUDIENCE_VERIFIED") != "yes":
             raise ValueError("Secret/channel or audience verification missing")
         routes = {}
+        expected = {}
         raw_routes = json.loads(get("PLANE_MEMBER_ROUTES", "{}"))
         for plane_id, record in raw_routes.items():
             env = record["webhook_env"]
@@ -106,6 +114,21 @@ class Config:
                    for existing_url, existing_uid in routes.values()):
                 raise ValueError("Conflicting Discord user route")
             routes[uuid(plane_id)] = (get(env), uid)
+            if "channel_id" in record:
+                if not isinstance(record["channel_id"], str) or not SNOWFLAKE.fullmatch(record["channel_id"]):
+                    raise ValueError("Invalid channel ID")
+                expected[get(env)] = record["channel_id"]
+        details = get("PLANE_PERSONAL_DETAILS") == "1"
+        identifier = get("PLANE_IDENTIFIER", "")
+        names = json.loads(get("PLANE_NAMES", "{}"))
+        states = json.loads(get("PLANE_STATES", "{}"))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{0,40}", identifier) or not all(
+                isinstance(mapping, dict) and all(uuid(k) and isinstance(v, str) for k, v in mapping.items())
+                for mapping in (names, states)):
+            raise ValueError("Invalid display settings")
+        if details and (not get("PLANE_API_KEY") or len(expected) != len(routes)
+                        or len(set(x[1] for x in routes.values())) != len(routes)):
+            raise ValueError("Detailed delivery requires API access and one channel per user")
         resource = get("PLANE_ITEM_RESOURCE", "work-items")
         if resource not in ("work-items", "issues"):
             raise ValueError("Invalid item resource")
@@ -118,7 +141,9 @@ class Config:
             raise ValueError("Page polling requires verified API access")
         return cls(workspace_id, project_id, slug, base, secret, archive, routes, key, resource,
                    page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1",
-                   ticket_mode=ticket_mode)
+                   ticket_mode=ticket_mode, personal_details=details, identifier=identifier,
+                   names=names, states=states, expected_channels=expected,
+                   include_self=get("PLANE_INCLUDE_SELF") == "1")
 
 
 def normalize(payload, config, *, source="webhook"):
@@ -206,6 +231,8 @@ def verified_destinations(config):
     channels = {}
     for hook in hooks:
         cid = discord_channel(hook)
+        if (config.expected_channels or {}).get(hook, cid) != cid:
+            raise ValueError("Discord channel mismatch")
         if cid in channels:
             raise ValueError("Duplicate Discord channel")
         channels[cid] = hook
@@ -214,19 +241,110 @@ def verified_destinations(config):
     return {url: cid for cid, url in channels.items()}
 
 
-def lookup_item(config, event, *, required=False):
+class CommentText(HTMLParser):
+    """Keep visible words, discard attributes, markup, scripts and styles."""
+    def __init__(self):
+        super().__init__()
+        self.hidden = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.hidden += 1
+        if tag in ("br", "p", "li", "div"):
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.hidden = max(0, self.hidden - 1)
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def safe_text(value, limit=180):
+    if not isinstance(value, str):
+        return ""
+    value = " ".join(value.split())
+    value = re.sub(r"https?://\S+", "[링크]", value, flags=re.I)
+    value = value.translate(str.maketrans({"@": "＠", "<": "＜", ">": "＞", "[": "［", "]": "］",
+                                          "*": "＊", "_": "＿", "~": "～", "`": "｀", "|": "｜",
+                                          "\\": "＼"}))
+    return value[:limit]
+
+
+def project_read(config, resource):
+    path = f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
+    return exchange(config.base_url + path + resource, headers={"X-API-Key": config.api_key})
+
+
+def private_details(config, event):
+    """Never persist private text. Read it only for an already mapped recipient."""
+    if event["kind"] != "comment":
+        return {}
+    try:
+        path = f"{config.item_resource}/{event['item']}/comments/{event['id']}/"
+        data = project_read(config, path)
+        if (uuid(data.get("id")) != event["id"] or uuid(data.get("issue") or data.get("issue_id")) != event["item"]
+                or uuid(data.get("project") or data.get("project_id")) != config.project_id
+                or uuid(data.get("workspace") or data.get("workspace_id")) != config.workspace_id
+                or data.get("deleted_at")):
+            return {}
+        parser = CommentText()
+        parser.feed(data.get("comment_html") or "")
+        parser.close()
+        return {"comment": safe_text(data.get("comment_stripped") or "".join(parser.parts), 400)}
+    except Exception:
+        LOG.warning("Comment preview unavailable")
+        return {}
+
+
+def personal_embed(config, event, users, item, details):
+    msg = embed(config, event, users)
+    card = msg["embeds"][0]
+    kind = event["kind"]
+    seq = event.get("sequence")
+    number = f"{config.identifier}-{seq}" if config.identifier and seq else (f"#{seq}" if seq else "")
+    card["title"] = f"{number} ({LABELS[kind]})" if number else LABELS[kind]
+    fields = []
+    names = config.names or {}
+    actor = names.get(event["actor"])
+    if actor:
+        fields.append(("작성자" if kind == "comment" else "등록자", safe_text(actor, 60)))
+    if kind == "ticket":
+        owners = [safe_text(names.get(uid), 60) or "미등록" for uid in event["assignees"]]
+        fields.append(("담당자", ", ".join(owners)[:400]))
+        state = item.get("state")
+        state_name = state.get("name") if isinstance(state, dict) else (config.states or {}).get(uuid(state))
+        if safe_text(state_name):
+            fields.append(("상태", safe_text(state_name, 80)))
+        if safe_text(item.get("priority")):
+            fields.append(("우선순위", safe_text(item["priority"], 30).capitalize()))
+    elif details.get("comment"):
+        fields.append(("댓글", details["comment"]))
+    text = safe_text(item.get("name"))
+    card["description"] = (f"**{text}**\n" if text else "") + f"[Plane에서 티켓 확인]({card['url']})"
+    card["fields"] = [{"name": key, "value": value, "inline": key != "댓글"} for key, value in fields if value]
+    card["footer"] = {"text": " · ".join(reversed(event["time"]))}
+    return msg
+
+
+def lookup_item(config, event, *, required=False, display=None):
     if not config.api_key or event["kind"] == "page":
         return None if required else event
-    path = (f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
-            f"{config.item_resource}/{event['item']}/")
     try:
-        result = exchange(config.base_url + path, headers={"X-API-Key": config.api_key})
+        result = project_read(config, f"{config.item_resource}/{event['item']}/")
         if uuid(result.get("id")) != event["item"]:
             raise ValueError("Item mismatch")
         for name, expected in (("project", config.project_id), ("workspace", config.workspace_id)):
             for field in (name, name + "_id"):
                 if field in result and uuid(result[field]) != expected:
                     raise ValueError("Item scope mismatch")
+        if result.get("deleted_at"):
+            raise ValueError("Item deleted")
+        if display is not None:
+            display.update({key: result.get(key) for key in ("name", "state", "priority")})
         seq = result.get("sequence_id")
         return {**event, "assignees": assignees(result),
                 "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
@@ -240,7 +358,7 @@ def personal_routes(config, event, destinations):
     groups = {}
     if event["kind"] == "comment" or (event["kind"] == "ticket" and config.ticket_mode == "full"):
         for member in event["assignees"]:
-            if member == event["actor"] or member not in config.routes:
+            if member not in config.routes or (member == event["actor"] and not config.include_self):
                 continue
             hook, uid = config.routes[member]
             channel = destinations.get(hook)
@@ -249,20 +367,26 @@ def personal_routes(config, event, destinations):
     return groups
 
 
-def confirm_personal(config, event, destinations, hook, channel, users):
+def personal_message(config, event, destinations, hook, channel, users):
     # No inference from stored Discord IDs alone, including legacy queued records.
     original = event.get("recipients", {}).get(channel)
     if not original or sorted(set(original.values())) != users or not config.api_key:
-        return False
+        return None
     if not hook or hook == config.archive or personal_routes(config, event, destinations).get(channel) != original:
-        return False
+        return None
     try:
         if discord_channel(hook) != channel:
-            return False
+            return None
     except Exception:
-        return False
-    current = lookup_item(config, event, required=True)
-    return current is not None and personal_routes(config, current, destinations).get(channel) == original
+        return None
+    details = private_details(config, event) if config.personal_details else {}
+    display = {}
+    current = lookup_item(config, event, required=True, display=display)
+    if current is None or personal_routes(config, current, destinations).get(channel) != original:
+        return None
+    if config.personal_details:
+        return personal_embed(config, current, users, display, details)
+    return embed(config, current, users)
 
 
 def embed(config, event, users=()):
@@ -389,8 +513,8 @@ class Queue:
             state = "SKIPPED"
         elif hook == config.archive and (not users or kind == "page"):
             state, receipt, next_try = post(hook, embed(config, event))
-        elif confirm_personal(config, event, destinations, hook, channel, users):
-            state, receipt, next_try = post(hook, embed(config, event, users))
+        elif message := personal_message(config, event, destinations, hook, channel, users):
+            state, receipt, next_try = post(hook, message)
         else:
             state = "HELD"
         if state == "RETRY" and attempts >= 4:

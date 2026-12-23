@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Install only the Plane relay and its dedicated quick tunnel. Never touch other tunnels.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|url]"; exit 1; fi
+etc=/etc/plane-notify
+unit=/etc/systemd/system
+drop=$unit/plane-notify.service.d
+app=/opt/plane-notify/relay.py
+tunnel=plane-notify-tunnel.service
+health() {
+    curl --max-time 3 -fsS -o /dev/null http://127.0.0.1:8766/healthz
+}
+show_url() {
+    local invocation url
+    invocation=$(systemctl show "$tunnel" -p InvocationID --value)
+    [[ "$invocation" =~ ^[a-f0-9]{32}$ ]] || return 1
+    url=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager |
+        grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1) || return 1
+    [[ -n "$url" ]] || return 1
+    echo "Plane Payload URL  $url/webhooks/plane"
+    if curl --max-time 6 -fsS -o /dev/null "$url/healthz" 2>/dev/null; then
+        echo "외부 연결 확인 완료. 기존 Plane 웹후크의 주소만 변경하고 댓글로 시험하세요."
+        return 0
+    fi
+    return 1
+}
+start_tunnel() {
+    command -v cloudflared >/dev/null
+    health
+    systemd-analyze verify ./plane-notify-tunnel.service
+    if [[ -e "$unit/$tunnel" ]]; then
+        cmp -s ./plane-notify-tunnel.service "$unit/$tunnel" || { echo "기존 터널 유닛과 다릅니다. 중지합니다."; exit 1; }
+    else
+        install -m 0644 ./plane-notify-tunnel.service "$unit/$tunnel"
+    fi
+    systemctl daemon-reload
+    systemctl enable --now "$tunnel"
+    for _ in {1..15}; do
+        if show_url; then return 0; fi
+        sleep 2
+    done
+    echo "터널 연결 미확인. 기존 주소를 유지하고 sudo bash agent01.sh url 로 재확인하세요."
+    return 1
+}
+configure_routes() {
+    test -f "$app" && test -f "$etc/relay.env" || { echo "기존 Plane Notify 설치를 확인하세요."; exit 1; }
+    exec 9>"$etc/configure.lock"
+    flock -n 9 || { echo "이미 다른 설정 작업이 실행 중입니다."; exit 1; }
+    stage=$(mktemp -d "$etc/setup.XXXXXXXX")
+    trap 'rm -f "$stage/configure.py" "$stage/relay.py"; rmdir "$stage"' EXIT
+    install -m 0600 configure.py relay.py "$stage/"
+    rm -f "$etc/recipients.env.next"
+    systemd-run --quiet --wait --pty --collect -p "EnvironmentFile=$etc/relay.env" \
+        -p "WorkingDirectory=$stage" /usr/bin/python3 -ESB "$stage/configure.py"
+    test -s "$etc/recipients.env.next"
+    backup=$(mktemp -d "$etc/previous.XXXXXXXX")
+    echo "이전 설정 백업  $backup"
+    cp -p "$app" "$backup/relay.py"
+    install -d -m 0755 "$drop"
+    if [[ -f "$drop/60-recipients.conf" ]]; then cp -p "$drop/60-recipients.conf" "$backup/"; fi
+    if [[ -f "$etc/recipients.env" ]]; then cp -p "$etc/recipients.env" "$backup/"; fi
+    rollback() {
+        trap - ERR
+        echo "새 버전 기동 실패. 이전 설정으로 복구합니다."
+        install -m 0644 "$backup/relay.py" "$app"
+        if [[ -f "$backup/60-recipients.conf" ]]; then cp -p "$backup/60-recipients.conf" "$drop/"
+        else rm -f "$drop/60-recipients.conf"; fi
+        if [[ -f "$backup/recipients.env" ]]; then cp -p "$backup/recipients.env" "$etc/"
+        else rm -f "$etc/recipients.env"; fi
+        systemctl daemon-reload
+        systemctl restart plane-notify
+        exit 1
+    }
+    trap rollback ERR
+    install -m 0644 "$stage/relay.py" "$app.next"
+    mv "$app.next" "$app"
+    mv "$etc/recipients.env.next" "$etc/recipients.env"
+    printf '[Service]\nEnvironmentFile=%s/recipients.env\n' "$etc" > "$drop/60-recipients.conf"
+    systemctl daemon-reload
+    systemctl enable plane-notify
+    systemctl restart plane-notify
+    for _ in {1..50}; do
+        if health 2>/dev/null; then
+            trap - ERR
+            echo "Plane Notify 기동 확인 완료. 두 명을 지정한 테스트 티켓에서 확인하세요."
+            return 0
+        fi
+        sleep 1
+    done
+    rollback
+}
+case "${1:-all}" in
+    all) start_tunnel; configure_routes ;;
+    routes) configure_routes ;;
+    tunnel) start_tunnel ;;
+    url) show_url ;;
+    *) echo "all | routes | tunnel | url"; exit 2 ;;
+esac

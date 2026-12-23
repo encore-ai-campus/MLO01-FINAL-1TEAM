@@ -1,0 +1,22 @@
+[Unit]
+Description=Temporary Cloudflare endpoint for Plane Notify on loopback
+Wants=network-online.target plane-notify.service
+After=network-online.target plane-notify.service
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=plane-notify-tunnel
+WorkingDirectory=/run/plane-notify-tunnel
+Environment=HOME=/run/plane-notify-tunnel
+ExecStart=/usr/bin/env cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8766
+Restart=always
+RestartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

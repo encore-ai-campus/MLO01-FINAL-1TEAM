@@ -1,0 +1,141 @@
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import configure
+import relay
+from test_relay import ARCHIVE, PERSONAL, U, WS, USER, OTHER, ISSUE, PROJECT, COMMENT, DEST, CONFIG, event
+
+
+SECOND = "https://discord.com/api/webhooks/3000/synthetic"
+SECOND_ID = "123456789012345679"
+DESTS = {**DEST, SECOND: "100000000000000003"}
+CFG = replace(CONFIG, identifier="TEST", api_key="fixture", include_self=True, personal_details=True,
+              ticket_mode="full", names={USER: "하나", OTHER: "둘"}, states={WS: "To Do"},
+              routes={USER: (PERSONAL, U), OTHER: (SECOND, SECOND_ID)})
+ENV = {"PLANE_BASE_URL": CFG.base_url, "PLANE_WORKSPACE_SLUG": CFG.slug,
+       "PLANE_WORKSPACE_ID": WS, "PLANE_PROJECT_ID": PROJECT, "PLANE_WEBHOOK_SECRET": "test",
+       "PLANE_DISCORD_ARCHIVE": ARCHIVE, "PLANE_AUDIENCE_VERIFIED": "yes"}
+
+
+def metadata(url, **kwargs):
+    return {"type": 1, "id": url.split("/")[-2], "channel_id": DESTS[url]}
+
+
+class RecipientTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.q = relay.Queue(str(Path(tmp.name) / "queue"))
+        self.owners = [USER, OTHER, OTHER]
+        self.comment = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE,
+                        "comment_html": '<p>Hello <strong>@everyone</strong></p><script>secret</script>'}
+        self.sent = {}
+
+    def read(self, config, path):
+        if path.endswith("/comments/" + COMMENT + "/"):
+            return self.comment
+        if path != "work-items/" + ISSUE + "/":
+            raise ValueError("path")
+        return {"id": ISSUE, "project": PROJECT, "assignees": self.owners, "state": WS, "priority": "high",
+                "sequence_id": 99, "name": "Project title"}
+
+    def post(self, url, msg):
+        self.assertNotIn(url, self.sent)
+        self.sent[url] = msg
+        return "SENT", U, 0
+
+    def deliver(self, raw, after=None):
+        with patch.object(relay, "exchange", side_effect=metadata), patch.object(relay, "project_read", self.read):
+            item = relay.normalize(raw, CFG)
+            self.assertTrue(self.q.enqueue(item))
+            self.assertFalse(self.q.enqueue(item))
+            self.q.route_one(CFG, DESTS)
+            if after is not None:
+                self.owners = after
+            while self.q.send_one(CFG, DESTS, self.post):
+                pass
+        self.assertEqual(self.sent[ARCHIVE]["content"], "")
+        public = json.dumps(self.sent[ARCHIVE], ensure_ascii=False)
+        with self.q.db() as db:
+            persisted = db.execute("SELECT payload FROM events").fetchone()[0]
+        for word in ("Hello", "Project title", "하나", "둘", "synthetic"):
+            self.assertNotIn(word, public)
+            self.assertNotIn(word, json.dumps(json.loads(persisted), ensure_ascii=False))
+
+    def test_ticket_to_each_including_author(self):
+        self.deliver(event())
+        self.assertEqual(set(self.sent), set(DESTS))
+        for hook, uid in ((PERSONAL, U), (SECOND, SECOND_ID)):
+            message = self.sent[hook]
+            self.assertEqual(message["content"], f"<@{uid}>")
+            self.assertEqual(message["allowed_mentions"]["users"], [uid])
+            card = message["embeds"][0]
+            self.assertEqual(card["title"], "TEST-99 (신규 티켓)")
+            self.assertIn("KST", card["footer"]["text"])
+            self.assertIn("Project title", card["description"])
+            self.assertEqual([f["value"] for f in card["fields"]], ["둘", "하나, 둘", "To Do", "High"])
+
+    def test_comment_to_each_filtered(self):
+        self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT, assignees=[]))
+        for hook in (PERSONAL, SECOND):
+            card = self.sent[hook]["embeds"][0]
+            self.assertEqual(card["title"], "TEST-99 (신규 댓글)")
+            self.assertEqual(card["fields"][1]["value"], "Hello ＠everyone")
+            self.assertNotIn("@everyone", json.dumps(card))
+
+    def test_reassignment_keeps_other_delivery(self):
+        self.deliver(event(), after=[OTHER])
+        self.assertEqual(set(self.sent), {ARCHIVE, SECOND})
+
+    def test_unknown_assignee_no_broadcast(self):
+        self.owners = [WS]
+        self.deliver(event())
+        self.assertEqual(set(self.sent), {ARCHIVE})
+
+    def test_bad_comment_scope_omits_preview(self):
+        self.comment["issue"] = OTHER
+        self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT))
+        self.assertNotIn("Hello", json.dumps(self.sent))
+
+    def test_wizard_one_to_one_without_credentials_in_output(self):
+        def project(config, path):
+            return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
+                    "issues/?per_page=1&fields=id": {"results": []},
+                    "work-items/?per_page=1&fields=id": {"results": []},
+                    "members/": [{"id": USER, "display_name": "O'Neil"}, {"id": OTHER, "display_name": "둘"}],
+                    "states/": {"results": [{"id": WS, "name": "To Do"}]}}[path]
+
+        with patch.dict(os.environ, ENV, clear=True), patch("builtins.print") as output, \
+                patch("builtins.input", side_effect=["yes", "1 2", U, DESTS[PERSONAL], SECOND_ID, DESTS[SECOND], "yes"]), \
+                patch("getpass.getpass", side_effect=["fixture", PERSONAL, SECOND]), \
+                patch.object(relay, "project_read", project), patch.object(relay, "exchange", side_effect=metadata):
+            content = configure.build()
+            self.assertNotIn("fixture", str(output.call_args_list))
+            self.assertNotIn("synthetic", str(output.call_args_list))
+            values = {k: v[1:-1] for k, v in (line.split("=", 1) for line in content.splitlines())}
+            os.environ.update(values)
+            c = relay.Config.from_env()
+            self.assertTrue(c.personal_details and c.include_self)
+            self.assertEqual(c.names[USER], "O'Neil")
+            self.assertEqual(c.routes, CFG.routes)
+            self.assertEqual(relay.verified_destinations(c), DESTS)
+            c.expected_channels[PERSONAL] = DESTS[SECOND]
+            with self.assertRaises(ValueError):
+                relay.verified_destinations(c)
+
+    def test_reject_missing_channel_binding_and_shared_webhook(self):
+        for second in (SECOND, PERSONAL):
+            routes = {USER: {"webhook_env": "PLANE_DISCORD_A", "discord_id": U, "channel_id": DESTS[PERSONAL]},
+                      OTHER: {"webhook_env": "PLANE_DISCORD_B", "discord_id": SECOND_ID}}
+            if second == PERSONAL:
+                routes[OTHER]["channel_id"] = DESTS[SECOND]
+            with patch.dict(os.environ, {**ENV, "PLANE_PERSONAL_DETAILS": "1", "PLANE_API_KEY": "fixture",
+                                         "PLANE_DISCORD_A": PERSONAL, "PLANE_DISCORD_B": second,
+                                         "PLANE_MEMBER_ROUTES": json.dumps(routes)}, clear=True):
+                with self.assertRaises(ValueError):
+                    relay.Config.from_env()
