@@ -2,7 +2,7 @@
 set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
-mig_file="infra/database/migrations/v2.1/20261223_03_stored_value_checks.sql"
+mig_file="infra/database/migrations/v2.1/20261223_05_stored_value_checks.sql"
 names="'chk_document_allowed_depts_items','chk_ontology_concept_synonyms_items','chk_ontology_concept_related_doc_ids_items','chk_ontology_concept_allowed_depts_items','chk_review_task_payload_object','chk_knowledge_assertion_condition_object','chk_pipeline_job_reservation_warnings_items','chk_pipeline_job_restore_payload_object','chk_document_intake_warnings_items','chk_pipeline_checkpoint_metadata_object'"
 tables="'public.document'::regclass, 'public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass, 'public.pipeline_job'::regclass, 'public.document_intake'::regclass, 'public.pipeline_checkpoint'::regclass"
 
@@ -48,7 +48,7 @@ DECLARE
     v_got text := pg_temp.attempt(p_role, p_sql);
 BEGIN
     IF v_got IS DISTINCT FROM p_want THEN
-        RAISE EXCEPTION 'contract 20261223_03 % [%]: expected [%], got [%]', p_role, p_sql, p_want, v_got;
+        RAISE EXCEPTION 'contract 20261223_05 % [%]: expected [%], got [%]', p_role, p_sql, p_want, v_got;
     END IF;
 END;
 $f$;
@@ -159,7 +159,7 @@ SQL
 
 # 3. A role that does not own the tables is refused before any change.
 if output=$({ printf 'BEGIN;\nSET LOCAL ROLE rag_app;\n'; cat "$mig_file"; printf '\nROLLBACK;\n'; } | psql_fixture 2>&1); then
-    echo 'contract 20261223_03: a non-owner applied the migration'
+    echo 'contract 20261223_05: a non-owner applied the migration'
     exit 1
 fi
 grep -F 'Stored value checks require public.document to be owned by the migration role' <<<"$output"
@@ -206,12 +206,12 @@ if output=$({
     reapply
     printf '%s\n' 'ROLLBACK;'
 } | psql_fixture 2>&1); then
-    echo 'contract 20261223_03: a stored wrong value did not stop the migration'
+    echo 'contract 20261223_05: a stored wrong value did not stop the migration'
     exit 1
 fi
 grep -F 'Stored rows fail the new value checks for: document.allowed_depts, ontology_concept.synonyms, knowledge_assertion.condition_json, review_task.payload_json, pipeline_job.reservation_warnings, pipeline_job.restore_payload, document_intake.warnings, pipeline_checkpoint.metadata_json.' <<<"$output"
 if grep -F marker_value_7d2a <<<"$output"; then
-    echo 'contract 20261223_03: the migration error printed the stored value'
+    echo 'contract 20261223_05: the migration error printed the stored value'
     exit 1
 fi
 
@@ -222,7 +222,9 @@ rows=$(psql_fixture -c "$rows_sql")
 test "$(catalog)" = "$before"
 test "$(psql_fixture -c "$rows_sql")" = "$rows"
 
-# 6. Migration history.
-test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) = '20261202_01,20261203_01,20261208_00,20261208_01,20261208_02,20261208_03,20261208_04,20261209_01,20261209_02,20261209_03,20261210_01,20261220_01,20261220_02,20261221_01,20261223_01,20261223_02,20261223_03' FROM db_release.migration_history WHERE result='success'")" = t
+# 6. Migration history: every versioned file up to this one, read from the folder so an earlier-numbered increment that
+#    merges later needs no edit here. A missing or extra version still fails.
+expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261223_05 ]] || printf '%s,' "${f:0:11}"; done)
+test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261223_03 stored list and JSON object checks per column under the writing roles, owner gate, stop on a stored wrong value, idempotent\n'
+printf 'PASS: 20261223_05 stored list and JSON object checks per column under the writing roles, owner gate, stop on a stored wrong value, idempotent\n'
