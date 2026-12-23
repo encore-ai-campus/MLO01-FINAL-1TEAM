@@ -146,8 +146,11 @@ def build():
     if active and not scoped(active, cfg, identifier):
         raise SystemExit("기존 명단의 프로젝트가 다릅니다. 설정을 확인하세요.")
     existing = json.loads(active.get("PLANE_MEMBER_ROUTES", "{}"))
+    detail_mode = active.get("PLANE_PERSONAL_DETAILS", "1" if cfg.personal_details else "0")
+    if detail_mode not in ("0", "1"):
+        raise SystemExit("기존 개인 상세 알림 설정을 확인하세요.")
     settings = {"PLANE_API_KEY": key, "PLANE_NAMES": names, "PLANE_STATES": states,
-                "PLANE_IDENTIFIER": identifier, "PLANE_PERSONAL_DETAILS": "1",
+                "PLANE_IDENTIFIER": identifier, "PLANE_PERSONAL_DETAILS": detail_mode,
                 "PLANE_ROUTE_PROJECT": cfg.project_id, "PLANE_ROUTE_WORKSPACE": cfg.workspace_id,
                 "PLANE_TICKET_MODE": active.get("PLANE_TICKET_MODE", "full"),
                 "PLANE_INCLUDE_SELF": active.get("PLANE_INCLUDE_SELF", "1")}
@@ -200,17 +203,24 @@ def build():
         label: uid for label, uid in json.loads(active.get("PLANE_TEXT_ALIASES", "{}")).items()
         if uid in routes
     }
-    content = env_text(settings)
-    for k, v in settings.items():
-        os.environ[k] = json.dumps(v) if isinstance(v, dict) else v
-    relay.verified_destinations(relay.Config.from_env())
     print("최종 수신자", len(routes), "명 · 댓글 작성자 제외 · 티켓 등록자 본인 포함", settings["PLANE_INCLUDE_SELF"] == "1")
     if set(existing) - final:
         print("제외할 수신자", [names.get(uid, uid) for uid in set(existing) - final])
     for uid, route in routes.items():
         print(names[uid], "→", route["discord_id"], "채널", route["channel_id"])
-    if input("대상과 열람 권한을 확인했고 기존 티켓 알림과 중복이 없으면 yes 입력 > ").strip() != "yes":
+    print("위 명단 전체의 개인 채널에 적용할 상세 알림", "켜짐" if detail_mode == "1" else "꺼짐")
+    print("상세 알림은 티켓 제목, 작성자, 담당자, 상태, 우선순위 또는 댓글 최대 400자를 Discord에 전송합니다.")
+    print("대상·전송 내용·열람 권한과 기존 티켓 알림 중복 여부를 확인하세요.")
+    prompt = "현재 설정 유지 yes" + (", 상세 알림 켜기 details" if detail_mode == "0" else "")
+    choice = input(prompt + ", 그 외 취소 > ").strip()
+    if choice == "details" and detail_mode == "0":
+        settings["PLANE_PERSONAL_DETAILS"] = "1"
+    elif choice != "yes":
         raise SystemExit("취소했습니다.")
+    content = env_text(settings)
+    for k, v in settings.items():
+        os.environ[k] = json.dumps(v) if isinstance(v, dict) else v
+    relay.verified_destinations(relay.Config.from_env())
     return content
 
 

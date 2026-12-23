@@ -88,6 +88,57 @@ class RecipientTests(unittest.TestCase):
             self.assertEqual(card["fields"][1]["value"], "Hello ＠everyone")
             self.assertNotIn("@everyone", json.dumps(card))
 
+    def check_first_lookup(self, response, held):
+        raw = event("issue_comment", issue=ISSUE, id=COMMENT, actor=WS, assignees=[])
+        item = relay.normalize(raw, CFG)
+        self.q.enqueue(item)
+        def read(config, path):
+            if path.endswith(f"/{ISSUE}/"):
+                if isinstance(response, Exception):
+                    raise response
+                return response
+            return self.read(config, path)
+        with patch.object(relay, "project_read", read):
+            self.assertTrue(self.q.route_one(CFG, DESTS))
+        # API recovery or reassignment after routing must not fan out on restart.
+        with patch.object(relay, "project_read", self.read), patch.object(relay, "exchange", side_effect=metadata):
+            for _ in range(2):
+                self.q = relay.Queue(self.q.path)
+                self.assertFalse(self.q.enqueue(item))
+                self.assertFalse(self.q.route_one(CFG, DESTS))
+                while self.q.send_one(CFG, DESTS, self.post):
+                    pass
+        self.assertEqual(list(self.sent), [ARCHIVE])
+        self.assertEqual(self.sent[ARCHIVE]["allowed_mentions"]["users"], [])
+        with self.q.db() as db:
+            rows = db.execute("SELECT channel,state,attempts,users FROM deliveries").fetchall()
+        expected = [(DESTS[ARCHIVE], "SENT", 1, "[]")]
+        if held:
+            expected.append(("assignee-lookup", "HELD", 0, "[]"))
+        self.assertCountEqual(rows, expected)
+
+    def test_first_lookup_timeout_is_held(self):
+        self.check_first_lookup(TimeoutError(), True)
+
+    def test_first_lookup_missing_assignees_is_held(self):
+        self.check_first_lookup({"id": ISSUE}, True)
+
+    def test_first_lookup_unassigned_is_not_held(self):
+        self.check_first_lookup({"id": ISSUE, "assignees": []}, False)
+
+    def test_summary_never_contains_private_content(self):
+        cfg = replace(CFG, personal_details=False)
+        item = relay.normalize(event("issue_comment", issue=ISSUE, id=COMMENT, actor=WS, assignees=[]), cfg)
+        self.q.enqueue(item)
+        with patch.object(relay, "project_read", self.read), patch.object(relay, "exchange", side_effect=metadata):
+            self.q.route_one(cfg, DESTS)
+            while self.q.send_one(cfg, DESTS, self.post):
+                pass
+        self.assertEqual(set(self.sent), set(DESTS))
+        for message in self.sent.values():
+            self.assertNotIn("Project title", json.dumps(message))
+            self.assertNotIn("Hello", json.dumps(message))
+
     def test_reassignment_keeps_other_delivery(self):
         self.deliver(event(), after=[OTHER])
         self.assertEqual(set(self.sent), {ARCHIVE, SECOND})
@@ -111,10 +162,11 @@ class RecipientTests(unittest.TestCase):
                     "states/": {"results": [{"id": WS, "name": "To Do"}]}}[path]
 
         with patch.dict(os.environ, ENV, clear=True), patch("builtins.print") as output, \
-                patch("builtins.input", side_effect=["yes", "1 2", U, DESTS[PERSONAL], SECOND_ID, DESTS[SECOND], "yes"]), \
+                patch("builtins.input", side_effect=["yes", "1 2", U, DESTS[PERSONAL], SECOND_ID, DESTS[SECOND], "details"]), \
                 patch("getpass.getpass", side_effect=["fixture", PERSONAL, SECOND]), \
                 patch.object(relay, "project_read", project), patch.object(relay, "exchange", side_effect=metadata):
             content = configure.build()
+            self.assertIn("400자", str(output.call_args_list))
             self.assertNotIn("fixture", str(output.call_args_list))
             self.assertNotIn("synthetic", str(output.call_args_list))
             values = {k: v[1:-1] for k, v in (line.split("=", 1) for line in content.splitlines())}
@@ -203,6 +255,28 @@ class RestoreTests(unittest.TestCase):
         cfg = self.wizard("1", [SECOND_ID, DESTS[SECOND]], [SECOND])
         self.assertEqual(set(cfg.routes), {USER, OTHER, ISSUE})
         self.assertEqual(set(self.wizard("replace 3", [U, DESTS[PERSONAL]], [PERSONAL]).routes), {USER})
+
+    def test_details_preserved_for_add_and_restore(self):
+        for value in ("0", "1"):
+            with self.subTest(details=value):
+                self.save(self.active, ISSUE, self.third, self.third_id)
+                with self.active.open("a") as stream:
+                    stream.write(configure.env_text({"PLANE_PERSONAL_DETAILS": value}))
+                self.save(self.base / "previous.a/recipients.env", OTHER, SECOND, SECOND_ID)
+                added = self.wizard("3", [U, DESTS[PERSONAL]], [PERSONAL])
+                restored = self.wizard("restore 1")
+                self.assertEqual(added.personal_details, value == "1")
+                self.assertEqual(restored.personal_details, value == "1")
+                self.assertEqual(set(restored.routes), {USER, OTHER, ISSUE})
+
+    def test_default_summary_and_explicit_opt_in(self):
+        self.save(self.base / "previous.a/recipients.env", USER, PERSONAL, U)
+        self.assertFalse(self.wizard("restore 3").personal_details)
+        before = self.active.read_bytes()
+        with self.assertRaises(SystemExit):
+            self.wizard("restore 3", confirm="no")
+        self.assertEqual(before, self.active.read_bytes())
+        self.assertTrue(self.wizard("restore 3", confirm="details").personal_details)
 
     def test_conflicting_or_foreign_backups_require_manual_input(self):
         self.save(self.base / "previous.a/recipients.env", USER, PERSONAL, U)

@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
-if (( EUID != 0 )); then echo "sudo bash agent01.sh [all|tunnel|routes|upgrade|preview|url]"; exit 1; fi
+if (( EUID != 0 )); then echo "sudo bash agent01.sh routes|tunnel|upgrade|preview|url"; exit 1; fi
 etc=/etc/plane-notify
 unit=/etc/systemd/system
 drop=$unit/plane-notify.service.d
@@ -19,31 +19,59 @@ show_url() {
     url=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager |
         grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1) || return 1
     [[ -n "$url" ]] || return 1
-    echo "Plane Payload URL  $url/webhooks/plane"
     if curl --max-time 6 -fsS -o /dev/null "$url/healthz" 2>/dev/null; then
+        echo "Plane Payload URL  $url/webhooks/plane"
         echo "외부 연결 확인 완료. 기존 Plane 웹후크의 주소만 변경하고 댓글로 시험하세요."
         return 0
     fi
     return 1
 }
-start_tunnel() {
+start_tunnel() (
     command -v cloudflared >/dev/null
     health
     systemd-analyze verify ./plane-notify-tunnel.service
-    if [[ -e "$unit/$tunnel" ]]; then
+    local created=0 started=0 enabling=0 state fragment
+    cleanup_tunnel() {
+        if (( started )); then systemctl stop "$tunnel" || return 1; fi
+        if (( enabling )); then systemctl disable "$tunnel" || return 1; fi
+        if (( created )); then
+            rm -f -- "$unit/$tunnel"
+            systemctl daemon-reload
+        fi
+    }
+    trap cleanup_tunnel EXIT
+    if [[ -e "$unit/$tunnel" || -L "$unit/$tunnel" ]]; then
         cmp -s ./plane-notify-tunnel.service "$unit/$tunnel" || { echo "기존 터널 유닛과 다릅니다. 중지합니다."; exit 1; }
     else
+        # Do not shadow a unit installed elsewhere.
+        fragment=$(systemctl show "$tunnel" -p FragmentPath --value) || [[ $? == 4 ]]
+        [[ -z "$fragment" ]] || exit 1
         install -m 0644 ./plane-notify-tunnel.service "$unit/$tunnel"
+        created=1
+        systemctl daemon-reload
     fi
-    systemctl daemon-reload
-    systemctl enable --now "$tunnel"
+    state=$(systemctl show "$tunnel" -p ActiveState --value)
+    case "$state" in
+        active) ;;
+        inactive)
+            started=1
+            systemctl start "$tunnel" ;;
+        *) echo "터널 상태를 확인하세요." >&2; exit 1 ;;
+    esac
     for _ in {1..15}; do
-        if show_url; then return 0; fi
+        if show_url; then
+            if (( created )); then
+                enabling=1
+                systemctl enable "$tunnel"
+            fi
+            trap - EXIT
+            return 0
+        fi
         sleep 2
     done
-    echo "터널 연결 미확인. 기존 주소를 유지하고 sudo bash agent01.sh url 로 재확인하세요."
+    echo "터널 연결 미확인. 기존 수신 주소를 유지하세요."
     return 1
-}
+)
 configure_routes() {
     local mode=${1:-routes}
     test -f "$app" && test -f "$etc/relay.env" || { echo "기존 Plane Notify 설치를 확인하세요."; exit 1; }
@@ -124,8 +152,7 @@ configure_routes() {
     done
     rollback
 }
-case "${1:-all}" in
-    all) start_tunnel; configure_routes ;;
+case "${1:-}" in
     routes) configure_routes ;;
     upgrade) configure_routes "$@" ;;
     preview)
@@ -135,5 +162,5 @@ case "${1:-all}" in
             /usr/bin/python3 -ESB -c 'import relay, sys; relay.preview_comment(int(sys.argv[1]), sys.argv[2])' "$2" "$3" ;;
     tunnel) start_tunnel ;;
     url) show_url ;;
-    *) echo "all | routes | upgrade | preview | tunnel | url"; exit 2 ;;
+    *) echo "routes로 설정한 뒤 필요한 경우에만 tunnel을 별도로 실행하세요. routes | upgrade | preview | tunnel | url"; exit 2 ;;
 esac

@@ -5,9 +5,9 @@
 기존 서비스가 127.0.0.1:8766에서 정상이고 cloudflared가 설치된 경우에 사용한다. 설치 전 변경 내용을 검토하고 동일한 커밋의 파일을 사용한다. 서버의 기존 Plane·Discord 설정과 SQLite를 유지한다.
 
 1. 각 담당자 전용 채널의 열람 권한과 Discord 개발자 모드의 사용자 ID, 채널 ID, 수신 웹후크 URL을 확인한다. 채널명으로 사용자를 추정하지 않는다. 담당자별로 서로 다른 사용자와 채널을 사용한다. Plane 프로젝트, 멤버, 티켓, 상태 및 댓글 조회가 가능한 최소 권한 API 키를 준비한다.
-2. 기존 터널을 유지한 채 이 디렉터리에서 `sudo bash agent01.sh all`을 실행한다. 백그라운드 터널만 먼저 시작하려면 `sudo bash agent01.sh tunnel`을 사용한다. 이미 고정 수신 주소가 있다면 `sudo bash agent01.sh routes`로 개인 설정만 진행한다.
+2. 이 디렉터리에서 `sudo bash agent01.sh routes`로 수신자 설정부터 완료한다. 이 단계는 터널을 변경하지 않는다. 인자 생략과 이전 `all` 명령은 사용법을 출력하고 종료한다.
 3. 프로그램이 출력한 주소가 지금 로그인한 Plane과 같은지 확인한다. 특히 임시 도메인이 바뀌었다면 API 키 입력 전에 기존 relay.env의 PLANE_BASE_URL을 수정한다. 프로젝트 멤버 목록에서 수신자 번호를 공백으로 구분해 선택한다. 각 사용자의 Discord 사용자 ID와 채널 ID를 구분해서 입력한다. 개인 웹후크와 API 키는 터미널에서 숨겨진다. 웹후크가 가리키는 실제 채널과 입력한 채널이 다르면 설치하지 않는다. ID 소유자와 열람 권한은 관리자가 확인한다.
-4. 기존 서비스가 동일한 티켓을 발송하지 않는지 확인한다. 새 터널을 사용하면 Plane에서 **기존 알림용 웹후크 하나**의 Payload URL을 출력된 /webhooks/plane 주소로 수정하고 Work items와 Work item comments를 선택한다. 기존 Secret을 유지한다. 새 웹후크를 중복 생성하지 않는다.
+4. 기존 서비스가 동일한 티켓을 발송하지 않는지 확인한다. 별도 승인을 받은 임시 터널이 필요한 경우에만 `sudo bash agent01.sh tunnel`을 실행한다. 이미 고정 수신 주소가 있다면 생략한다. 새 연결 확인 후 Plane에서 **기존 알림용 웹후크 하나**의 Payload URL을 출력된 /webhooks/plane 주소로 수정하고 Work items와 Work item comments를 선택한다. 기존 Secret을 유지한다. 새 웹후크를 중복 생성하지 않는다.
 5. 두 명이 할당된 티켓과 댓글로 시험한다. 공용 요약 1건, 작성자를 제외한 수신자별 개인 채널 각 1건과 해당 사용자만 멘션되는지 확인한다. 확인 후 이전 수동 터널만 종료한다. 상태 확인은 `systemctl is-active plane-notify plane-notify-tunnel`을 쓴다.
 
 ### 댓글 알림 업데이트
@@ -41,10 +41,11 @@
 ### 운영 특성
 
 - relay.env는 유지한다. 60-recipients.conf에서 나중에 읽는 /etc/plane-notify/recipients.env가 멤버 설정과 모드를 덮어쓴다. 파일은 root 전용이다. 명단, 상태명, 사용자 ID, 채널 권한이 바뀌면 routes를 다시 실행한다. 번호만 입력하면 해당 수신자를 추가하거나 갱신하며 나머지는 유지한다. 전체 명단 교체는 `replace 1 2`처럼 지정한다. 번호는 현재 목록의 표시 순서를 따른다. 대기열에 있는 기존 개인 건도 발송 전에 재검사한다.
-- 설정 도우미는 PLANE_TICKET_MODE=full, PLANE_PERSONAL_DETAILS=1, PLANE_INCLUDE_SELF=1로 설정한다. PLANE_INCLUDE_SELF는 신규 티켓 등록자의 개인 알림에만 적용한다. 댓글 작성자는 이 값과 관계없이 제외한다. 미지정 및 미등록 사용자는 다른 채널에 대신 보내지 않는다. 페이지 처리는 공용 전용이고 기본 비활성이다.
+- 설정 도우미는 수신자 추가·교체·복구 시 현재 PLANE_PERSONAL_DETAILS 값을 유지한다. recipients.env에 값이 없으면 relay.env를 따르고 둘 다 없으면 0이다. 백업의 상세 설정은 가져오지 않는다. 최종 확인에서 `yes`는 현재 선택을 유지한다. 꺼져 있을 때는 전송 내용과 **기존 수신자를 포함한 전체 명단**을 확인하고 `details`를 입력해야 켜진다. 그 외 입력은 취소한다. 0이면 개인 채널에서도 제목과 댓글을 제외한다.
+- 수신자 파일에 별도 지정이 없으면 설정 도우미의 기본값은 PLANE_TICKET_MODE=full, PLANE_INCLUDE_SELF=1이다. PLANE_INCLUDE_SELF는 신규 티켓 등록자의 개인 알림에만 적용한다. 댓글 작성자는 이 값과 관계없이 제외한다. 미지정 및 미등록 사용자는 다른 채널에 대신 보내지 않는다. 페이지 처리는 공용 전용이고 기본 비활성이다.
 - 개인 전송 전에 현재 티켓을 다시 조회한다. 티켓 알림에는 번호, 제목, 등록자, 담당자, 상태, 우선순위, 댓글 알림에는 번호, 제목, 작성자, 댓글 미리 보기 최대 400자, 공통으로 티켓 링크와 한국 시각을 표시한다. 조회할 수 없는 필드는 생략한다. 멤버 이름과 상태명은 설치 시점 기준이다. 본문과 제목은 SQLite에 저장하지 않는다. 개인 채널에 전송한 내용은 Discord에 남는다.
 - 설치 전 버전은 /etc/plane-notify/previous.*에 백업하고 기동 실패 시 이전 버전으로 복구한다. 수동 복구 시 서비스를 중지한 뒤 해당 백업의 relay.py, recipients.env, 60-recipients.conf를 원위치로 복사한다. 이전에 개인 설정이 없었다면 추가된 드롭인만 제거한다. daemon-reload 후 서비스를 재시작한다. 수신자 설정에는 비밀값이 있으므로 백업을 외부로 전송하지 않는다.
-- 터널은 로그인과 무관하게 실행되고 부팅 시 다시 시작한다. **Quick Tunnel 주소는 고정되지 않는다.** 재기동 시 `sudo bash agent01.sh url`로 현재 주소를 확인하고 변경되면 Plane에서 갱신한다. 갱신 전 이벤트가 누락될 수 있다. 장기 사용 시 [고정 호스트명 Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)을 구성한다. 기존 주소 대신 고정 주소를 연결하고 확인한 뒤 임시 서비스만 `sudo systemctl disable --now plane-notify-tunnel`로 중지한다.
+- 새 터널은 주소 확인이 성공한 뒤에만 부팅 시 시작하도록 등록한다. 기존 터널의 부팅 설정은 유지한다. 주소 확인 실패 시 이번 실행에서 시작한 터널만 중지하고 새로 설치한 유닛만 제거한다. **Quick Tunnel 주소는 고정되지 않는다.** 재기동 시 `sudo bash agent01.sh url`로 현재 주소를 확인하고 변경되면 Plane에서 갱신한다. 갱신 전 이벤트가 누락될 수 있다. 장기 사용 시 [고정 호스트명 Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)을 구성한다. 기존 주소 대신 고정 주소를 연결하고 확인한 뒤 임시 서비스만 `sudo systemctl disable --now plane-notify-tunnel`로 중지한다.
 
 ## 목적과 범위
 
@@ -152,6 +153,7 @@ PLANE_MEMBER_ROUTES='{"00000000-0000-4000-8000-000000000001":{"webhook_env":"PLA
 
 SQLite는 이벤트 종류+UUID, 물리 채널 ID로 중복을 억제한다.
 신규 큐는 트랜잭션으로 저장 후 수신 202를 응답한다. 발송 상태는 PENDING, SENDING, SENT, FAILED, RETRY, UNKNOWN, SKIPPED, HELD.
+개인 경로가 있고 댓글에 담당자 정보가 없을 때 최초 업무 조회 실패나 불완전한 응답은 공용 대기 건과 함께 `deliveries`에 `channel='assignee-lookup', state='HELD'`로 기록한다. 이 값은 개인 경로 확인 보류를 뜻하는 감사용 식별자다. 실제 채널이나 사용자에게 전송하지 않으며 재시작·중복 수신으로 자동 해제되지 않는다. 조회가 성공하고 담당자 목록이 비어 있으면 이 보류 기록이 생기지 않는다.
 이전 버전에서 저장해 담당자 매핑을 확인할 수 없는 개인 건도 HELD로 보류한다. HELD는 자동 재발송하지 않으며 공용 발송 완료 상태는 유지한다.
 429만 최대 5회 제한으로 Retry-After 이후 자동 재시도한다.
 전송 성공이나 실패가 불명확한 5xx/timeout/응답 유실/프로세스 중단은 UNKNOWN이며 재전송하지 않는다.

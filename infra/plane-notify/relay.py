@@ -421,6 +421,9 @@ def lookup_item(config, event, *, required=False, display=None):
                     raise ValueError("Item scope mismatch")
         if result.get("deleted_at"):
             raise ValueError("Item deleted")
+        owners = result.get("assignee_ids", result.get("assignees"))
+        if not isinstance(owners, list) or any(not uuid(owner) for owner in owners):
+            raise ValueError("Incomplete assignee metadata")
         if display is not None:
             display.update({key: result.get(key) for key in ("name", "state", "priority")})
         seq = result.get("sequence_id")
@@ -658,9 +661,14 @@ class Queue:
         key, data = row
         event = json.loads(data)
         groups = {}
+        lookup_held = False
         if event["kind"] != "ticket" or config.ticket_mode != "off":
-            event = lookup_item(config, event)
-            if event["kind"] == "comment" and config.routes:
+            needs_owners = event["kind"] == "comment" and bool(config.routes) and not event["assignees"]
+            current = lookup_item(config, event, required=needs_owners)
+            lookup_held = current is None
+            if current is not None:
+                event = current
+            if event["kind"] == "comment" and config.routes and not lookup_held:
                 # Even a valid mention node can be only a subset of the original comment.
                 # Do not add recipients from an edit, another author, or a failed lookup.
                 details = private_details(config, event)
@@ -674,13 +682,17 @@ class Queue:
                 elif not details and config.api_key:
                     LOG.warning("Could not verify comment mentions at routing time")
             groups[destinations[config.archive]] = set()
-            event["recipients"] = personal_routes(config, event, destinations)
+            event["recipients"] = {} if lookup_held else personal_routes(config, event, destinations)
             for channel, recipients in event["recipients"].items():
                 groups[channel] = set(recipients.values())
         with self.db() as db:
             for channel, users in groups.items():
                 db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
                            (key, channel, json.dumps(sorted(users))))
+            if lookup_held:
+                # Reserved non-snowflake audit entry. Never address or retry an unknown recipient.
+                db.execute("""INSERT OR IGNORE INTO deliveries(event,channel,users,state)
+                              VALUES (?, 'assignee-lookup', '[]', 'HELD')""", (key,))
             db.execute("UPDATE events SET routed=1,payload=? WHERE key=?", (json.dumps(event), key))
         return True
 
