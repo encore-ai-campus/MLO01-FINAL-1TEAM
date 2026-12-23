@@ -341,6 +341,69 @@ BEGIN
 END;
 $verify$;
 
+-- Validate LOCAL only after the reviewed rag-v2.4.5 increment.
+-- Old ledgers (including version-only fixtures) have no filename.
+DO $local_auth$
+DECLARE
+    prior_path text := current_setting('search_path');
+    expected_trigger constant text :=
+        'CREATE TRIGGER revoke_inactive_session AFTER UPDATE OF status, password_hash, auth_provider '
+        'ON public.user_account FOR EACH ROW WHEN (((((old.status)::text IS DISTINCT FROM (new.status)::text) '
+        'AND ((new.status)::text <> ''active''::text)) OR (old.password_hash IS DISTINCT FROM new.password_hash) '
+        'OR ((old.auth_provider)::text IS DISTINCT FROM (new.auth_provider)::text))) '
+        'EXECUTE FUNCTION upmutok_auth.revoke_inactive_session()';
+BEGIN
+    IF to_regclass('db_release.migration_history') IS NULL THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM db_release.migration_history h
+        WHERE h.version='20261223_04'
+    ) THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM db_release.migration_history h
+        WHERE h.version='20261223_04' AND to_jsonb(h)->>'filename'='20261223_04_local_auth.sql'
+    ) THEN
+        RAISE EXCEPTION 'Unexpected LOCAL migration filename';
+    END IF;
+
+    IF has_any_column_privilege('rag_auth','public.auth_audit_log','INSERT,UPDATE,REFERENCES')
+       OR has_table_privilege('rag_auth','public.auth_audit_log','DELETE,TRUNCATE,TRIGGER,MAINTAIN') THEN
+        RAISE EXCEPTION 'Unexpected LOCAL audit write privilege';
+    END IF;
+
+    -- PostgreSQL 17 deparses the WHEN expression and qualifying schema names
+    -- against search_path. Pin it for comparison, including the update columns.
+    PERFORM set_config('search_path', 'pg_catalog', true);
+    IF NOT EXISTS (
+        SELECT FROM pg_trigger t
+        JOIN pg_proc p ON p.oid=t.tgfoid
+        WHERE t.tgrelid='public.user_account'::regclass
+          AND t.tgname='revoke_inactive_session' AND NOT t.tgisinternal
+          AND t.tgenabled='O' AND pg_get_triggerdef(t.oid)=expected_trigger
+          AND p.oid=to_regprocedure('upmutok_auth.revoke_inactive_session()')
+          AND p.proowner='rag_db_migrator'::regrole AND p.prosecdef
+          AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+          AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          -- Hash only the approved function body, independent of the migration filename.
+          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') =
+              'eab8b88fd5a8631f33d199a396335fa6d533f1e8e21f9f52b22dc93e8584596c'
+          AND NOT EXISTS (
+              SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+              WHERE a.grantee<>p.proowner
+          )
+    ) OR has_schema_privilege('rag_auth','upmutok_auth','CREATE')
+      OR has_schema_privilege('rag_db_migrator','upmutok_auth','CREATE')
+      OR NOT has_function_privilege('rag_auth','upmutok_auth.record_login(uuid,text,text)','EXECUTE')
+    THEN
+        RAISE EXCEPTION 'LOCAL session revocation contract mismatch';
+    END IF;
+    PERFORM set_config('search_path', prior_path, true);
+END;
+$local_auth$;
+
 DO $definers$
 BEGIN
     IF EXISTS (
