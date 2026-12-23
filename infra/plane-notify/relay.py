@@ -89,6 +89,7 @@ class Config:
     states: dict | None = None
     expected_channels: dict | None = None
     aliases: dict | None = None
+    long_comments: bool = False
 
     @classmethod
     def from_env(cls):
@@ -150,6 +151,7 @@ class Config:
                    page_poll=page_poll, page_webhook=get("PLANE_PAGE_WEBHOOK", "0") == "1",
                    ticket_mode=ticket_mode, personal_details=details, identifier=identifier,
                    names=names, states=states, expected_channels=expected, aliases=aliases,
+                   long_comments=get("PLANE_LONG_COMMENTS") == "1",
                    include_self=get("PLANE_INCLUDE_SELF") == "1")
 
 
@@ -286,6 +288,8 @@ class CommentText(HTMLParser):
         self.excluded_depth = 0
         self.names = names or {}
         self.parts = []
+        self.lists = []
+        self.mention_depth = 0
         self.visible = []
         self.mentions = set()
 
@@ -304,13 +308,35 @@ class CommentText(HTMLParser):
             self.visible.append(" ")
         if tag == "mention-component":
             self.excluded_depth += 1
+            self.mention_depth += 1
         if tag in self.breaks:
-            self.parts.append(" ")
             self.visible.append(" ")
+        if self.hidden:
+            return
+        if tag in ("ol", "ul"):
+            start = dict(attrs).get("start") or "1"
+            first = int(start) if re.fullmatch(r"[0-9]{1,6}", start) else 1
+            self.lists.append(first if tag == "ol" else None)
+        if tag == "li":
+            marker = "• "
+            if self.lists and self.lists[-1] is not None:
+                marker = f"{self.lists[-1]}. "
+                self.lists[-1] += 1
+            self.parts.append("\n" + marker)
+        elif tag == "p" and not self.lists:
+            self.parts.append("\n\n")
+        elif tag in ("br", "div", "td", "tr", "hr", "pre", "blockquote", "h1", "h2", "h3", "h4"):
+            self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "template"):
             self.hidden = max(0, self.hidden - 1)
+        if tag == "mention-component":
+            self.mention_depth = max(0, self.mention_depth - 1)
+        if tag in ("ol", "ul") and self.lists and not self.hidden:
+            self.lists.pop()
+        if tag in ("p", "div", "pre", "blockquote", "h1", "h2", "h3", "h4") and not self.hidden and not self.lists:
+            self.parts.append("\n")
         if tag in self.excluded or tag == "mention-component":
             self.excluded_depth = max(0, self.excluded_depth - 1)
             self.visible.append(" ")
@@ -318,7 +344,7 @@ class CommentText(HTMLParser):
             self.visible.append(" ")
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self.hidden and not self.mention_depth:
             self.parts.append(data)
         if not self.excluded_depth:
             self.visible.append(data)
@@ -343,12 +369,39 @@ def event_author(data):
 def safe_text(value, limit=180):
     if not isinstance(value, str):
         return ""
-    value = " ".join(value.split())
+    return clean_discord(" ".join(value.split()))[:limit]
+
+
+def clean_discord(value):
     value = re.sub(r"https?://\S+", "[링크]", value, flags=re.I)
     value = value.translate(str.maketrans({"@": "＠", "<": "＜", ">": "＞", "[": "［", "]": "］",
                                           "*": "＊", "_": "＿", "~": "～", "`": "｀", "|": "｜",
                                           "\\": "＼"}))
-    return value[:limit]
+    return value
+
+
+def comment_text(value):
+    if not isinstance(value, str):
+        return ""
+    lines = [" ".join(line.split()) for line in value.splitlines()]
+    return clean_discord(re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip())
+
+
+def units(value):
+    # Count non-BMP characters conservatively for Discord embed limits.
+    return len(value.encode("utf-16-le", "replace")) // 2
+
+
+def excerpt(value, limit):
+    if units(value) <= limit:
+        return value, False
+    chunk = value.encode("utf-16-le", "replace")[:2 * (limit - 1)].decode("utf-16-le", "ignore")
+    for separator in ("\n", ". ", " "):
+        pos = chunk.rfind(separator)
+        if pos > len(chunk) * 0.6:
+            chunk = chunk[:pos + 1] if separator == ". " else chunk[:pos]
+            break
+    return chunk.rstrip() + "…", True
 
 
 def project_read(config, resource):
@@ -369,7 +422,7 @@ def private_details(config, event):
                 or data.get("deleted_at")):
             return {}
         parser = parse_comment(data.get("comment_html") or "", config.names)
-        return {"comment": safe_text("".join(parser.parts).strip() or data.get("comment_stripped"), 400),
+        return {"comment": comment_text("".join(parser.parts).strip() or data.get("comment_stripped")),
                 "tokens": parser.tokens,
                 "mentions": sorted(parser.mentions), "actor": event_author(data),
                 "edited": bool(data.get("edited_at"))}
@@ -382,29 +435,33 @@ def personal_embed(config, event, users, item, details):
     msg = embed(config, event, users)
     card = msg["embeds"][0]
     kind = event["kind"]
-    seq = event.get("sequence")
-    number = f"{config.identifier}-{seq}" if config.identifier and seq else (f"#{seq}" if seq else "")
-    card["title"] = f"{number} ({LABELS[kind]})" if number else LABELS[kind]
-    fields = []
     names = config.names or {}
-    actor = names.get(event["actor"])
-    if actor:
-        fields.append(("작성자" if kind == "comment" else "등록자", safe_text(actor, 60)))
+    actor = safe_text(names.get(event["actor"]), 60) or "미확인"
+    title = safe_text(item.get("name"))
+    heading = f"**{title}**\n" if title else ""
     if kind == "ticket":
         owners = [safe_text(names.get(uid), 60) or "미등록" for uid in event["assignees"]]
-        fields.append(("담당자", ", ".join(owners)[:400]))
         state = item.get("state")
         state_name = state.get("name") if isinstance(state, dict) else (config.states or {}).get(uuid(state))
-        if safe_text(state_name):
-            fields.append(("상태", safe_text(state_name, 80)))
-        if safe_text(item.get("priority")):
-            fields.append(("우선순위", safe_text(item["priority"], 30).capitalize()))
-    elif details.get("comment"):
-        fields.append(("댓글", details["comment"]))
-    text = safe_text(item.get("name"))
-    card["description"] = (f"**{text}**\n" if text else "") + f"[Plane에서 티켓 확인]({card['url']})"
-    card["fields"] = [{"name": key, "value": value, "inline": key != "댓글"} for key, value in fields if value]
-    card["footer"] = {"text": " · ".join(reversed(event["time"]))}
+        priority = safe_text(item.get("priority"), 30).capitalize() or "미지정"
+        # Two columns on desktop. Each label stays with its value on narrow clients.
+        card.pop("description")
+        if title:
+            card["description"] = heading.strip()
+        card["fields"] = [
+            {"name": "등록자", "value": f"{actor}\n\n**상태**\n{safe_text(state_name, 80) or '미확인'}", "inline": True},
+            {"name": "담당자", "value": f"{excerpt(', '.join(owners), 400)[0] or '미지정'}\n\n**우선순위**\n{priority}", "inline": True},
+            {"name": "\u200b", "value": f"[Plane에서 티켓 확인]({card['url']})", "inline": False},
+        ]
+    elif kind == "comment":
+        card["url"] += f"#comment-{event['id']}"
+        intro = f"{heading}작성자 · {actor}\n\n"
+        more = f"[Plane에서 댓글 전체 확인]({card['url']})"
+        budget = min(3200 if config.long_comments else 400, 4096 - units(intro + "\n\n" + more))
+        if budget > 1:
+            body, clipped = excerpt(details.get("comment") or "", budget)
+            link = more if clipped else f"[Plane에서 댓글 확인]({card['url']})"
+            card["description"] = intro + (body + "\n\n" if body else "") + link
     return msg
 
 
@@ -574,21 +631,24 @@ def personal_message(config, event, destinations, hook, channel, users):
 
 def embed(config, event, users=()):
     kind = event["kind"]
+    project = f"{config.base_url}/{config.slug}/projects/{config.project_id}"
     if kind == "page":
         users = ()
-        link = f"{config.base_url}/{config.slug}/projects/{config.project_id}/pages/{event['item']}/"
-        title = LABELS[kind]
+        link = f"{project}/pages/{event['item']}/"
+        heading, target = "프로젝트 문서", "페이지"
     else:
-        link = f"{config.base_url}/{config.slug}/projects/{config.project_id}/issues/{event['item']}/"
-        title = LABELS[kind] + (f" · #{event['sequence']}" if event["sequence"] else "")
+        link = f"{project}/issues/{event['item']}/"
+        target = "티켓"
+        seq = event.get("sequence")
+        heading = f"{config.identifier}-{seq}" if config.identifier and seq else (f"#{seq}" if seq else "")
     when, caption = event["time"]
+    title = f"{heading}  ·  {LABELS[kind]}" if heading else LABELS[kind]
     users = sorted(set(users))
     return {"username": "Plane Notification", "content": " ".join(f"<@{uid}>" for uid in users),
             "allowed_mentions": {"parse": [], "users": users, "roles": []},
             "embeds": [{"title": title, "url": link, "color": COLORS[kind],
-                        "description": "상세 내용은 Plane에서 확인하세요.",
-                        "fields": [{"name": "이벤트", "value": LABELS[kind], "inline": True},
-                                   {"name": caption, "value": when, "inline": True}]}]}
+                        "description": f"[Plane에서 {target} 확인]({link})",
+                        "footer": {"text": when if caption == "발생 일시" else f"{caption} · {when}"}}]}
 
 
 def post_discord(url, payload):

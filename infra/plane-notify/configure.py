@@ -105,13 +105,24 @@ def upgrade_aliases(args):
         raise SystemExit("기존 명단과 프로젝트가 다릅니다.")
     aliases = dict(cfg.aliases or {})
     added = {}
+    sizes = {"--long-comments": "1", "--short-comments": "0"}
+    if sum(arg in sizes for arg in args) > 1:
+        raise SystemExit("댓글 길이 옵션은 하나만 지정하세요.")
     for arg in args:
+        if arg in sizes:
+            if sizes[arg] == "1" and not cfg.personal_details:
+                raise SystemExit("먼저 routes에서 개인 상세 알림을 명시적으로 설정하세요.")
+            values["PLANE_LONG_COMMENTS"] = sizes[arg]
+            print("개인 상세 채널 전체의 댓글 최대 길이", 3200 if sizes[arg] == "1" else 400)
+            continue
         label, _, target = arg.partition("=")
         matches = [uid for uid, name in (cfg.names or {}).items() if name == target]
         if (not relay.valid_label(label) or len(matches) != 1 or matches[0] not in cfg.routes
                 or aliases.get(label, matches[0]) != matches[0]):
             raise SystemExit("별칭=등록이름 형식, 이름 중복 및 기존 수신자 등록 여부를 확인하세요.")
         aliases[label] = added[label] = matches[0]
+    if not added:
+        return env_text(values)
     _, directory = relay.mention_directory(replace(cfg, aliases=aliases))
     if any(directory.get(label) != uid for label, uid in added.items()):
         raise SystemExit("프로젝트에 없는 멤버이거나 다른 멤버와 별칭이 겹칩니다.")
@@ -154,6 +165,7 @@ def build():
                 "PLANE_ROUTE_PROJECT": cfg.project_id, "PLANE_ROUTE_WORKSPACE": cfg.workspace_id,
                 "PLANE_TICKET_MODE": active.get("PLANE_TICKET_MODE", "full"),
                 "PLANE_INCLUDE_SELF": active.get("PLANE_INCLUDE_SELF", "1")}
+    settings["PLANE_LONG_COMMENTS"] = active.get("PLANE_LONG_COMMENTS", "1" if cfg.long_comments else "0")
     users = list(names)
     print("프로젝트", identifier)
     for n, uid in enumerate(users, 1):
@@ -209,7 +221,8 @@ def build():
     for uid, route in routes.items():
         print(names[uid], "→", route["discord_id"], "채널", route["channel_id"])
     print("위 명단 전체의 개인 채널에 적용할 상세 알림", "켜짐" if detail_mode == "1" else "꺼짐")
-    print("상세 알림은 티켓 제목, 작성자, 담당자, 상태, 우선순위 또는 댓글 최대 400자를 Discord에 전송합니다.")
+    limit = 3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400
+    print(f"상세 알림은 티켓 제목, 작성자, 담당자, 상태, 우선순위 또는 댓글 최대 {limit}자를 Discord에 전송합니다.")
     print("대상·전송 내용·열람 권한과 기존 티켓 알림 중복 여부를 확인하세요.")
     prompt = "현재 설정 유지 yes" + (", 상세 알림 켜기 details" if detail_mode == "0" else "")
     choice = input(prompt + ", 그 외 취소 > ").strip()
