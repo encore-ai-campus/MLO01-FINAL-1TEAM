@@ -6,6 +6,8 @@
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
+  update · revoke 는 요청 때 값(`before`)과 열람 범위(`scope`, `request_scope`)를 잠근 행과 대조해 다르면 409. `scope` 는
+  출처 문서 ID 가 있어 어느 응답에도 내지 않음.
   `origin` 으로 갈라지지 않음(출처 종류 `SOURCE_TYPES` 만 씀) — 부서 관리자 요청 모듈을 빼도 이 승인은 그대로.
 - 반려: 결정 열(`rejected` · 사유)만. 사전을 바꾸지 않아 이벤트 로그 대상이 아님(계획 9.1), 운영 로그에도 쓰지 않음.
 """
@@ -30,6 +32,7 @@ from rag_api.contracts.ontology_candidates import (
     CandidateListResponse,
     CandidatePayload,
     CandidateRejectRequest,
+    CandidateScope,
     CandidateResponse,
     CandidateUpdate,
 )
@@ -98,7 +101,8 @@ def _shape(annotation, name: str) -> str:
 
 
 def _fields(model: type[BaseModel], *, objects: bool = True) -> dict:
-    shapes = {name: _shape(f.annotation, name) for name, f in model.model_fields.items()}
+    """응답에 낼 필드 → 꼴 검사. `Field(exclude=True)` 필드(요청 때 열람 범위 `scope`)는 표에 없어 `_shown` 이 뺌."""
+    shapes = {name: _shape(f.annotation, name) for name, f in model.model_fields.items() if not f.exclude}
     if not objects and (inner := [name for name, shape in shapes.items() if shape == "object"]):
         raise TypeError(f"개념 필드에 객체 꼴(숨길 문서 ID 찾기 SQL 은 한 단계 깊이만): {inner}")
     return {name: _SHAPES[shape] for name, shape in shapes.items()}
@@ -191,10 +195,22 @@ async def _source_acl(conn, doc_id: str) -> dict:
     return {"security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
 
 
-async def _check_before(conn, edit: Edit, concept_id: str, before: dict) -> None:
-    """요청 때 값(`before`)과 지금 저장값이 다르면 409(낡은 요청, 계획 2.1). 잠근 행을 봄."""
-    stored = ontology_admin.stored_values(await ontology_admin.locked_live(conn, edit, concept_id))
-    if any(stored.get(name) != value for name, value in before.items()):
+def request_scope(concept: dict) -> CandidateScope:
+    """요청 때 열람 범위(`CandidatePayload.scope`). `_concepts` 가 돌려준 개념 행 하나만 보는 순수 함수(출처 문서 값은 같은 문장에서
+    읽음) — 제출이 저장하고 승인이 잠근 행으로 다시 만들어 대조함. 부서는 정렬(순서만 다르면 같음)."""
+    source_depts = concept["source_allowed_depts"]
+    return CandidateScope(status=concept["status"], security_level=concept["security_level"],
+                          allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
+                          source_security_level=concept["source_security_level"],
+                          source_allowed_depts=None if source_depts is None else sorted(source_depts))
+
+
+async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:
+    """요청 때 값(`before`)이나 열람 범위(`scope`)가 잠근 행과 하나라도 다르면 409(낡은 요청, 계획 2.1). 무엇이 바뀌었는지는
+    알리지 않음(바뀐 등급 · 부서 · 문서 ID 가 요청한 부서 밖일 수 있음)."""
+    current = await ontology_admin.locked_live(conn, edit, concept_id)
+    stored = ontology_admin.stored_values(current)
+    if request_scope(current) != payload.scope or any(stored.get(name) != value for name, value in payload.before.items()):
         raise _conflict("CONCEPT_CHANGED", "요청 뒤 개념 값이 바뀌었습니다.")
 
 
@@ -212,13 +228,13 @@ async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
-    await _check_before(conn, edit, task["target_id"], payload.before)
+    await _check_before(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_update(conn, edit, task["target_id"], sent), warnings
 
 
 async def _revoke(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     reason, warnings = _pii("reason", task["reason"], edit.pii_block)
-    await _check_before(conn, edit, task["target_id"], payload.before)
+    await _check_before(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_revoke(conn, edit, task["target_id"], reason), warnings
 
 

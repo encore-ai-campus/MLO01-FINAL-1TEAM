@@ -48,6 +48,18 @@ class CandidateUpdate(BaseModel):
         return self
 
 
+class CandidateScope(BaseModel):
+    """update · revoke 의 요청 때 열람 범위: 개념의 상태 · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서(출처가 없으면 null).
+    부서는 정렬해 담음(순서만 다르면 같음). 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: str
+    security_level: str
+    allowed_depts: list[str]
+    source_doc_id: str | None
+    source_security_level: str | None
+    source_allowed_depts: list[str] | None
+
+
 class CandidatePayload(BaseModel):
     """`payload_json` 꼴. 승인 코드는 `op` 만 보고 `origin` 으로 갈라지지 않는다(출처 종류 `SOURCE_TYPES` 만 씀).
     검사 때 `context={"task_type": 행의 작업 종류}` 를 넘김: create ⇔ `ontology_candidate`, update · revoke ⇔ `dict_candidate`."""
@@ -58,6 +70,7 @@ class CandidatePayload(BaseModel):
     values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 CandidateUpdate
     before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409), 비지 않음
     source_doc_id: str | None = None  # LLM 후보의 출처 문서(create 는 승인 때 이 문서의 지금 열람 값을 씀)
+    scope: CandidateScope | None = Field(default=None, exclude=True)  # update · revoke 에만, 응답에 내지 않음
 
     @model_validator(mode="after")
     def check_shape(self, info: ValidationInfo):
@@ -67,6 +80,8 @@ class CandidatePayload(BaseModel):
             raise ValueError("작업 종류와 op 짝이 맞지 않음")
         if on_concept != (self.before is not None) or self.before == {}:
             raise ValueError("before 는 update · revoke 에만, 비지 않게")
+        if on_concept != (self.scope is not None):
+            raise ValueError("scope 는 update · revoke 에만")
         return self
 
 

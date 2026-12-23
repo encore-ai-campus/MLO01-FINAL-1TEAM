@@ -6,7 +6,8 @@
   출처가 요청자 소속 밖 A급이 된 요청은 없는 요청처럼 빠짐.
 - 자기 부서 몫만: 고칠 개념은 승인된 C · D 와 열람 부서에 자기 부서가 있는 B(소속 밖 A급 출처는 용어 사전과 같이 숨김).
   새 개념의 소관은 요청자 주 부서, 등급 · 열람 부서는 용어 사전의 짝 규칙(`_acl`) 안에서 B 면 자기 부서 하나.
-- 문서 ID 를 내지 않음: 고를 개념은 `RequestableConcept`(관련 · 출처 문서 없음), 수정 요청의 `before` 는 표기 · 동의어 · 설명뿐.
+- 문서 ID 를 내지 않음: 고를 개념은 `RequestableConcept`(관련 · 출처 문서 없음), 수정 요청의 `before` 는 표기 · 동의어 · 설명뿐,
+  요청 때 열람 범위 `scope`(출처 문서 ID 포함)는 저장만 하고 응답에 없음.
   문서 ID 를 받지도 않음: 새 개념 요청의 `related_doc_ids` 는 422(관련 문서는 승인 뒤 관리자가 붙임).
 """
 import json
@@ -27,7 +28,7 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page
+from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page, request_scope
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql
 
@@ -56,8 +57,8 @@ async def _own_concept(conn, edit: Edit, concept_id: str) -> dict:
 
 
 async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
-    """(작업 종류, 대상 ID, 내용, 경고). 있는 개념의 before 는 요청 때 값(승인 때 다르면 409). DB 없이 할 수 있는 검사(등급 짝 ·
-    빈 수정 값)는 여기서, 부서 존재 · 표기 충돌은 승인 때 용어 사전 서비스가."""
+    """(작업 종류, 대상 ID, 내용, 경고). 있는 개념의 before · scope 는 요청 때 값 · 열람 범위(승인 때 다르면 409).
+    DB 없이 할 수 있는 검사(등급 짝 · 빈 수정 값)는 여기서, 부서 존재 · 표기 충돌은 승인 때 용어 사전 서비스가."""
     dept = edit.ctx.dept_code
     if isinstance(body, CreateChange):
         if "related_doc_ids" in body.values.model_fields_set:  # 다른 부서 B급 문서를 단 개념이 승인으로 생기지 않게
@@ -68,14 +69,15 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
         _check_own_acl(values["security_level"], values["allowed_depts"], dept)
         return NEW_TASK, candidate_key(values["canonical_term"]), {"op": "create", "values": values}, warnings
     concept = await _own_concept(conn, edit, body.concept_id)
+    scope = request_scope(concept).model_dump()  # 요청 때 열람 범위(승인 때 다르면 409)
     if body.op == "revoke":
-        return CONCEPT_TASK, body.concept_id, {"op": "revoke", "before": {"status": concept["status"]}}, []
+        return CONCEPT_TASK, body.concept_id, {"op": "revoke", "before": {"status": concept["status"]}, "scope": scope}, []
     values = cleaned(body.values.model_dump(exclude_unset=True))
     warnings = []
     if "description" in values:
         values["description"], warnings = _pii("description", values["description"], edit.pii_block)
     before = {name: concept[name] for name in values}
-    return CONCEPT_TASK, body.concept_id, {"op": "update", "values": values, "before": before}, warnings
+    return CONCEPT_TASK, body.concept_id, {"op": "update", "values": values, "before": before, "scope": scope}, warnings
 
 
 async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:

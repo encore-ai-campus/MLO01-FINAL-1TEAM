@@ -39,6 +39,15 @@ def _new(concept_id, term, source=None, origin="llm"):
     return {"op": "create", "origin": origin, "values": values} | ({"source_doc_id": source} if source else {})
 
 
+def _scope(level, depts):
+    """출처 없는 승인 개념의 요청 때 열람 범위(update · revoke 후보의 `scope` 저장값 꼴)."""
+    return {"status": "approved", "security_level": level, "allowed_depts": depts, "source_doc_id": None,
+            "source_security_level": None, "source_allowed_depts": None}
+
+
+SCOPE_B, SCOPE_C = _scope("B", ["HR"]), _scope("C", ["ALL_EMP"])  # 시드의 CON-T-B · CON-T-REL
+
+
 async def _status(owner, task_id):
     return await owner.fetchval("SELECT status FROM review_task WHERE task_id = $1::uuid", task_id)
 
@@ -126,11 +135,17 @@ def test_two_admins_approving_at_once_only_one_wins_and_stale_requests_are_409()
             race = await _task(owner, "ontology_candidate", candidate_key("경합용어"),
                                _new("CON-CAND-RACE", "경합용어", origin="dept_manager"), target_type="concept_request")
             stale = await _task(owner, "dict_candidate", "CON-T-B", {
-                "op": "update", "origin": "llm", "values": {"description": "새 설명"}, "before": {"description": "다른 값"}})
+                "op": "update", "origin": "llm", "values": {"description": "새 설명"}, "before": {"description": "다른 값"},
+                "scope": SCOPE_B})
             revoke = await _task(owner, "dict_candidate", "CON-T-REL", {
-                "op": "revoke", "origin": "llm", "before": {"status": "approved"}}, reason="쓰지 않는 말")
+                "op": "revoke", "origin": "llm", "before": {"status": "approved"}, "scope": SCOPE_C}, reason="쓰지 않는 말")
             bad = await _task(owner, "dict_candidate", "CON-T-B", {"op": "update", "origin": "llm", "values": {"status": "x"},
                                                                    "before": {}}, target_type="concept_request")
+            # scope 가 없거나 꼴이 틀린 저장값(빠진 항목 · 모르는 항목 · 부서가 글)은 승인하지 않음
+            unscoped = [await _task(owner, "dict_candidate", f"CON-T-X{n}", {"op": "revoke", "origin": "llm",
+                                                                            "before": {"status": "approved"}} | scope)
+                        for n, scope in enumerate(({}, {"scope": None}, {"scope": {k: v for k, v in SCOPE_B.items() if k != "source_doc_id"}},
+                                                   {"scope": SCOPE_B | {"extra": 1}}, {"scope": SCOPE_C | {"allowed_depts": "ALL_EMP"}}))]
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 # 첫 요청이 작업 행을 쥐고 사전 잠금에서 기다리는 동안 둘째는 작업 행에서 기다림 → 하나만 200, 나머지 409
                 async with owner.transaction():
@@ -151,7 +166,8 @@ def test_two_admins_approving_at_once_only_one_wins_and_stale_requests_are_409()
                 # 요청 때 값(before)과 지금 값이 다르면 409, 아무것도 안 바뀜
                 _err(await client.post(f"{TASKS}/{stale}/approve"), 409, "CONFLICT", "CONCEPT_CHANGED")
                 assert await _status(owner, stale) == "pending" and await _audits(owner, "CON-T-B") == []
-                _err(await client.post(f"{TASKS}/{bad}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
+                for t in (bad, *unscoped):
+                    _err(await client.post(f"{TASKS}/{t}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
 
                 # 회수 후보: status 권한만으로 승인, 감사 reason 은 작업 행 사유
                 ok = await client.post(f"{TASKS}/{revoke}/approve")
@@ -168,7 +184,7 @@ def test_update_approval_is_503_without_the_content_privilege_and_200_with_it():
             owner = db.owner
             await _setup(db)
             task = await _task(owner, "dict_candidate", "CON-T-B", {
-                "op": "update", "origin": "llm", "values": {"synonyms": ["새말"]}, "before": {"synonyms": []}})
+                "op": "update", "origin": "llm", "values": {"synonyms": ["새말"]}, "before": {"synonyms": []}, "scope": SCOPE_B})
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 r = await client.post(f"{TASKS}/{task}/approve")
                 assert "용어 사전 수정 권한" in _err(r, 503, "SERVICE_UNAVAILABLE")["message"]
@@ -198,7 +214,7 @@ def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
             t_new = await _task(owner, "ontology_candidate", candidate_key("관련후보"), new)
             t_upd = await _task(owner, "dict_candidate", "CON-T-REL", {
                 "op": "update", "origin": "llm", "values": {"description": "새 설명"},
-                "before": {"description": "설명", "related_doc_ids": ["ONT-A-HR", "ONT-C-001"]}})
+                "before": {"description": "설명", "related_doc_ids": ["ONT-A-HR", "ONT-C-001"]}, "scope": SCOPE_C})
             t_mis = await _task(owner, "ontology_candidate", "CON-T-SRCA", {
                 "op": "update", "origin": "llm", "values": {"description": "x"}, "before": {"description": "설명"}})
             t_empty = await _task(owner, "dict_candidate", "CON-T-B", {
@@ -290,7 +306,7 @@ def test_cursor_pages_skip_nothing_when_candidates_are_decided_tied_or_hidden():
 def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
     """검토 P3-1: 정의 밖 꼴(관련 문서가 글 · values 가 객체 배열 · 맨 위 키 · 출처가 객체 · 배열 · 설명이 목록)의 숨긴 A급 문서 ID 는
     HR 아닌 관리자의 목록 · 상세 · 반려 응답에 없음(그 키를 뺌), 승인은 저장값으로 판정(409 CANDIDATE_INVALID). 정상 후보(추가 · 수정 ·
-    회수)의 내용은 저장값 그대로(키 순서 포함)."""
+    회수)의 내용은 저장값 그대로(키 순서 포함), 요청 때 열람 범위(scope)만 어느 응답에도 없음."""
     async def run():
         async with isolated_db() as db:
             owner = db.owner
@@ -316,8 +332,10 @@ def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
                         "security_level": "C", "allowed_depts": ["ALL_EMP"]}}),
                 "update": ("dict_candidate", "CON-T-REL", {
                     "op": "update", "origin": "dept_manager", "requested_by": str(ADMIN_UID),
-                    "values": {"description": "새 설명", "synonyms": ["새말"]}, "before": {"description": "설명", "synonyms": ["관련동의어"]}}),
-                "revoke": ("dict_candidate", "CON-T-B", {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}),
+                    "values": {"description": "새 설명", "synonyms": ["새말"]}, "before": {"description": "설명", "synonyms": ["관련동의어"]},
+                    "scope": SCOPE_C}),
+                "revoke": ("dict_candidate", "CON-T-B", {"op": "revoke", "origin": "llm", "before": {"status": "approved"},
+                                                          "scope": SCOPE_B}),
             }
             normal_ids = {name: await _task(owner, task_type, target, stored) for name, (task_type, target, stored) in normal.items()}
             stored = dict(await owner.fetch("SELECT task_id::text, payload_json::text FROM review_task"))
@@ -333,8 +351,9 @@ def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
                         _err(await client.post(f"{TASKS}/{t}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
                     rej = await client.post(f"{TASKS}/{t}/reject", json={"reason": "형식 오류"})
                     assert rej.status_code == 200 and rej.json()["status"] == "rejected" and "ONT-A-HR" not in rej.text, rej.text
-                for name, t in normal_ids.items():
+                for name, t in normal_ids.items():  # 요청 때 열람 범위(scope)만 빠짐
                     detail = (await client.get(f"{TASKS}/{t}")).json()["payload"]
-                    assert json.dumps(detail) == json.dumps(shown[t]) == json.dumps(json.loads(stored[t])), name
+                    kept = {k: v for k, v in json.loads(stored[t]).items() if k != "scope"}
+                    assert json.dumps(detail) == json.dumps(shown[t]) == json.dumps(kept) and "scope" not in listed.text, name
 
     asyncio.run(run())

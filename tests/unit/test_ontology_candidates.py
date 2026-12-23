@@ -13,14 +13,17 @@ from rag_api.adapters.rest.admin_ontology_candidates import require_candidate_pa
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
 from rag_api.contracts.ontology import ConceptCreateRequest, term_key
-from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateUpdate, candidate_key
+from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateScope, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
-from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown
+from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown, request_scope
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
+SCOPE = {"status": "approved", "security_level": "B", "allowed_depts": ["FIN", "HR"], "source_doc_id": "D-SRC",
+         "source_security_level": "B", "source_allowed_depts": ["FIN", "HR"]}  # 요청 때 열람 범위 저장값(부서 정렬)
+REVOKE = {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}
 
 
 def test_candidate_key_follows_term_key_with_nfc_and_fits_target_id():
@@ -40,6 +43,13 @@ def test_candidate_key_follows_term_key_with_nfc_and_fits_target_id():
     (None, {"op": "create", "origin": "llm"}),  # 작업 종류를 넘기지 않음
     (NEW, {"op": "delete", "origin": "llm"}),
     (NEW, {"op": "create", "origin": "admin"}),
+    (NEW, {"op": "create", "origin": "llm", "scope": SCOPE}),  # create 는 scope 없음
+    (ON_CONCEPT, REVOKE),  # update · revoke 는 scope 필수
+    (ON_CONCEPT, REVOKE | {"scope": None}),
+    (ON_CONCEPT, REVOKE | {"scope": {k: v for k, v in SCOPE.items() if k != "source_doc_id"}}),  # 빠진 항목(null 과 다름)
+    (ON_CONCEPT, REVOKE | {"scope": SCOPE | {"extra": "x"}}),
+    (ON_CONCEPT, REVOKE | {"scope": SCOPE | {"allowed_depts": "FIN"}}),
+    (ON_CONCEPT, REVOKE | {"scope": SCOPE | {"security_level": 2}}),
 ])
 def test_bad_payloads_are_rejected(task_type, payload):
     with pytest.raises(ValidationError):
@@ -48,10 +58,25 @@ def test_bad_payloads_are_rejected(task_type, payload):
 
 @pytest.mark.parametrize("task_type, payload", [
     (NEW, {"op": "create", "origin": "llm"}),
-    (ON_CONCEPT, {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}),
+    (ON_CONCEPT, REVOKE | {"scope": SCOPE}),
+    (ON_CONCEPT, REVOKE | {"scope": SCOPE | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}}),
 ])
 def test_good_payloads_pass(task_type, payload):
-    assert CandidatePayload.model_validate(payload, context={"task_type": task_type}).op == payload["op"]
+    parsed = CandidatePayload.model_validate(payload, context={"task_type": task_type})
+    assert parsed.op == payload["op"] and "scope" not in parsed.model_dump()  # 응답 쪽으로 나가지 않음
+
+
+def test_request_scope_sorts_depts_and_is_the_same_for_submit_and_approval():
+    """제출 · 승인이 같은 함수로 개념 행(출처 문서 값 포함)에서 만듦. 부서 순서만 다르면 같고, 하나라도 다르면 다름."""
+    row = {"status": "approved", "security_level": "B", "allowed_depts": ["HR", "FIN"], "source_doc_id": "D-SRC",
+           "source_security_level": "B", "source_allowed_depts": ["HR", "FIN"], "description": "설명"}
+    assert request_scope(row).model_dump() == SCOPE
+    assert request_scope(row) == CandidateScope.model_validate(SCOPE) == request_scope(row | {"allowed_depts": ["FIN", "HR"]})
+    no_source = row | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}
+    assert request_scope(no_source).source_allowed_depts is None
+    for name, value in (("status", "revoked"), ("security_level", "C"), ("allowed_depts", ["FIN"]), ("source_doc_id", "D-2"),
+                        ("source_security_level", "A"), ("source_allowed_depts", ["FIN", "HR", "SLS"])):
+        assert request_scope(row | {name: value}) != request_scope(row), name
 
 
 @pytest.mark.parametrize("values", [{}, {"related_doc_ids": ["D"]}, {"security_level": "B"}, {"dept_owner": "HR"},
@@ -136,8 +161,8 @@ def test_shown_payload_keeps_defined_fields_in_stored_order_only():
     normal = {"op": "update", "origin": "llm", "values": {"synonyms": ["새말"], "description": "새 설명"},
               "before": {"status": "approved", "description": "설명", "related_doc_ids": ["D-1"]},
               "requested_by": None, "source_doc_id": "D-SRC"}
-    shown = _shown({"payload": json.loads(json.dumps(normal)), "hidden_doc_ids": []})["payload"]
-    assert json.dumps(shown) == json.dumps(normal)
+    shown = _shown({"payload": json.loads(json.dumps(normal | {"scope": SCOPE})), "hidden_doc_ids": []})["payload"]
+    assert json.dumps(shown) == json.dumps(normal)  # 요청 때 열람 범위(출처 문서 ID 포함)는 내지 않음
     bad = {"related_doc_ids": ["H"], "op": "create", "origin": "llm", "source_doc_id": {"id": "H"},
            "values": {"related_doc_ids": "H", "description": ["H"], "extra": "H", "synonyms": [1], "canonical_term": "용어",
                       "allowed_depts": None},

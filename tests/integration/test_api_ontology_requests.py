@@ -7,9 +7,10 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
 from integration_common import apply_increment
-from test_api_ontology_admin import ADMIN_UID, CONCEPTS, _as, _audits, _err, _make_app, _seed
-from test_api_ontology_candidates import _doc
+from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, _as, _audits, _err, _make_app, _seed
+from test_api_ontology_candidates import _doc, _status
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_shared.policy_settings import DEFAULTS, parse_setting
@@ -24,6 +25,18 @@ ADD_CONCEPT = ("INSERT INTO ontology_concept (concept_id, canonical_term, synony
                " security_level, allowed_depts, source_type, source_doc_id, is_active)"
                " VALUES ($1, $2, '{}', '원래 설명', 'COMMON', '{}', $3, $4, 'manual', $5, TRUE)")
 SET_DOC = "UPDATE document SET security_level = $2, allowed_depts = $3 WHERE doc_id = $1"
+SET_CONCEPT = "UPDATE ontology_concept SET security_level = $2, allowed_depts = $3 WHERE concept_id = $1"
+CONCEPT_ROW = "SELECT c::text FROM ontology_concept c WHERE concept_id = $1"
+LOCK_WAITS = "SELECT count(*) FROM pg_locks WHERE NOT granted"
+# 요청 뒤 열람 범위가 바뀌는 경우: (이름, 개념 등급 · 부서, 출처 문서 있음, 요청 뒤 바꾸는 순서 [(문서 · 개념, 등급, 부서)], 승인 관리자, 상태)
+CHANGES = [
+    ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄱ)
+    ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄴ)
+    ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin", 409),  # (ㄷ)
+    ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "admin_hr", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
+    ("back_again", "C", ["ALL_EMP"], True, [("doc", "B", ["HR"]), ("doc", "C", ["ALL_EMP"])], "admin", 200),
+    ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin", 200),
+]
 
 
 def _create(concept_id, term, **values):
@@ -293,5 +306,98 @@ def test_broken_text_is_422_with_field_on_add_update_and_request():
                         res = await client.post(REQUESTS, **raw(body, FIN))
                         assert _err(res, 422, "VALIDATION_FAILED")["field"] == field, (body["op"], field)
             assert await owner.fetchval(f"SELECT {SNAPSHOT}") == before
+
+    asyncio.run(run())
+
+
+async def _approvable(owner, concepts):
+    """승인까지 되는 준비(결정 열 · 내용 열 권한)와 개념들: (개념 ID, 등급, 부서, 출처 문서 ID 또는 None). 출처는 같은 등급 · 부서."""
+    await _seed(owner)
+    for increment in ("20261209_01_review_task_update_grant", CONTENT_INCREMENT):
+        await apply_increment(owner, increment)
+    for concept_id, level, depts, source in concepts:
+        if source:
+            await _doc(owner, source, level, depts)
+        await owner.execute(ADD_CONCEPT, concept_id, f"범위어{concept_id}", level, depts, source)
+
+
+async def _submit(client, op, concept_id):
+    body = {"op": op, "concept_id": concept_id, "reason": "정리"} | ({"values": {"description": "새 설명"}} if op == "update" else {})
+    made = await client.post(REQUESTS, json=body, headers=FIN)
+    assert made.status_code == 201 and "scope" not in made.text, made.text
+    return made.json()["task_id"]
+
+
+@pytest.mark.parametrize("op", ["update", "revoke"])
+def test_requests_whose_reading_scope_changed_are_not_approved(op):
+    """PR #215 변경 요청 2 · 3: 요청 뒤 개념의 등급 · 열람 부서나 출처 문서의 등급 · 부서가 바뀌면 승인 409 CONCEPT_CHANGED(바뀐 값은
+    알리지 않음), 개념 · dict_update · 후보 그대로이고 반려는 됨. 요청 때와 똑같이 돌아오거나 부서 순서만 다르면 200.
+    요청 때 열람 범위(scope)는 제출 · 내 요청 · 승인 · 반려 응답 어디에도 없음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _approvable(owner, [(f"CON-{n}", level, depts, f"SRC-{n}" if source else None)
+                                      for n, level, depts, source, *_ in CHANGES])
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                tasks = {name: await _submit(client, op, f"CON-{name}") for name, *_ in CHANGES}
+                assert "scope" not in (await client.get(f"{REQUESTS}/mine", headers=FIN)).text
+                for name, _, _, _, steps, approver, status in CHANGES:
+                    for target, level, depts in steps:
+                        sql, key = (SET_DOC, f"SRC-{name}") if target == "doc" else (SET_CONCEPT, f"CON-{name}")
+                        await owner.execute(sql, key, level, depts)
+                    row = await owner.fetchval(CONCEPT_ROW, f"CON-{name}")
+                    res = await client.post(f"{TASKS}/{tasks[name]}/approve", headers=_as(approver))
+                    assert res.status_code == status and "scope" not in res.text, (name, res.text)
+                    if status == 200:
+                        assert [a["op"] for a in await _audits(owner, f"CON-{name}")] == [op], name
+                        continue
+                    assert _err(res, 409, "CONFLICT", "CONCEPT_CHANGED")["detail"] == {"reason": "CONCEPT_CHANGED"}
+                    assert (await owner.fetchval(CONCEPT_ROW, f"CON-{name}"), await _audits(owner, f"CON-{name}"),
+                            await _status(owner, tasks[name])) == (row, [], "pending"), name
+                    rej = await client.post(f"{TASKS}/{tasks[name]}/reject", json={"reason": "범위 바뀜"}, headers=_as(approver))
+                    assert rej.status_code == 200 and rej.json()["status"] == "rejected" and "scope" not in rej.text, rej.text
+
+    asyncio.run(run())
+
+
+async def _during_doc_change(owner, doc_id, call):
+    """다른 연결이 출처 문서를 A(HR)로 바꾸고 커밋하지 않은 동안 call 을 부르고, 그 요청이 잠금을 기다리는 것을 본 뒤 커밋."""
+    async with owner.transaction():
+        await owner.execute(SET_DOC, doc_id, "A", ["HR"])
+        pending = asyncio.create_task(call())
+        for _ in range(100):
+            if await owner.fetchval(LOCK_WAITS) == 1:
+                break
+            await asyncio.sleep(0.05)
+        assert await owner.fetchval(LOCK_WAITS) == 1 and not pending.done()
+    return await asyncio.wait_for(pending, 10)
+
+
+@pytest.mark.parametrize("op", ["update", "revoke"])
+def test_approval_and_direct_edit_wait_for_an_open_document_grade_change(op):
+    """잠금 순서(사전 → 출처 문서 행 → 개념 행, 문서 등급 변경과 같은 순서): 다른 연결이 출처 문서를 A(HR)로 바꾸고 커밋하지 않은
+    동안 부른 승인은 기다렸다가 409 CONCEPT_CHANGED(HR 관리자, 교착 없음), 관리자의 바로 고치기 · 회수는 기다렸다가 지금 규칙대로
+    404(HR 아닌 관리자에게 숨긴 개념). 바뀌지 않은 요청을 두 관리자가 함께 승인하면 하나만 200."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _approvable(owner, [("CON-W-APP", "C", ["ALL_EMP"], "SRC-W-APP"), ("CON-W-DIR", "C", ["ALL_EMP"], "SRC-W-DIR"),
+                                      ("CON-W-RACE", "C", ["ALL_EMP"], None)])
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                task = await _submit(client, op, "CON-W-APP")
+                res = await _during_doc_change(owner, "SRC-W-APP", lambda: client.post(f"{TASKS}/{task}/approve", headers=_as("admin_hr")))
+                _err(res, 409, "CONFLICT", "CONCEPT_CHANGED")
+                assert (await _audits(owner, "CON-W-APP"), await _status(owner, task)) == ([], "pending")
+
+                direct = {"update": lambda: client.patch(f"{CONCEPTS}/CON-W-DIR", json={"description": "바로 고침"}),
+                          "revoke": lambda: client.post(f"{CONCEPTS}/CON-W-DIR/revoke", json={"reason": "안 씀"})}[op]
+                _err(await _during_doc_change(owner, "SRC-W-DIR", direct), 404, "NOT_FOUND")
+                assert await _audits(owner, "CON-W-DIR") == []
+
+                race = await _submit(client, op, "CON-W-RACE")
+                results = await asyncio.gather(*(client.post(f"{TASKS}/{race}/approve", headers=_as(a)) for a in ("admin", "admin_hr")))
+                assert sorted(r.status_code for r in results) == [200, 409]
+                _err(next(r for r in results if r.status_code == 409), 409, "CONFLICT", "CANDIDATE_DECIDED")
+                assert [a["op"] for a in await _audits(owner, "CON-W-RACE")] == [op]
 
     asyncio.run(run())

@@ -2,7 +2,8 @@
 
 - 숨김(22차 회신): 요청자가 못 보는 A급 문서(`security_level = 'A'` 이고 허용 부서에 요청자 소속 · 겸직이 없음)만 봄.
   출처가 그런 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 그런 문서는 뺌. 팩 · 문서 종류로는 거르지 않음.
-- 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE → 같은 트랜잭션에서 `dict_update` 감사.
+- 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 출처 문서 행 `FOR SHARE` → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE →
+  같은 트랜잭션에서 `dict_update` 감사.
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
 - 사전 반영은 서버의 5초 지문 재적재(`settings/ontology.py`)가 함. 청크 재태깅은 하지 않음(명세 1절 대체 경로).
 """
@@ -36,18 +37,24 @@ from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.sql import Sql, render
 
-# {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음
+# {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
+# 출처 문서의 등급 · 부서(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        coalesce(c.dept_owner, {common}) AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
              WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
-       c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version
+       c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version,
+       s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts
 FROM ontology_concept c
+LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND NOT {visible}){filters}
 ORDER BY c.concept_id{lock}
 """
 RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_ids}::text[]) AND {visible}"
+# 개념 행보다 먼저 잡는 출처 문서 행 잠금(값은 읽지 않음). 출처 ID 는 바뀌지 않음(추가 때만 씀)
+SOURCE_LOCK_SQL = ("SELECT 1 FROM document WHERE doc_id = (SELECT source_doc_id FROM ontology_concept WHERE concept_id = $1)"
+                   " FOR SHARE OF document")
 # 표기 충돌 후보: 승인 · 활성인 다른 개념 중 등급 · 열람 값(집합)이 같은 것
 SAME_ACL_SQL = """
 SELECT concept_id, canonical_term, synonyms FROM ontology_concept
@@ -218,8 +225,11 @@ def _row_update(concept_id: str, trace_id: str) -> RowUpdate:
 
 
 async def locked_live(conn, edit: Edit, concept_id: str) -> dict:
-    """사전 잠금 → 개념 행 `FOR UPDATE`(숨긴 개념 404, 회수한 개념 409). 같은 트랜잭션에서 다시 불러도 됨(잠금이 겹침)."""
+    """사전 잠금 → 출처 문서 행 `FOR SHARE` → 개념 행 `FOR UPDATE`(숨긴 개념 404, 회수한 개념 409). 문서 등급 변경(문서 행 →
+    트리거로 개념 행)과 같은 순서라 교착이 없고, 커밋하지 않은 등급 변경이 있으면 끝나기를 기다린 뒤 개념 · 출처를 같은 새 값으로
+    봄(팩 설치 · 후보 추가의 출처 잠금과 같은 순서). 같은 트랜잭션에서 다시 불러도 됨(잠금이 겹침)."""
     await lock_dictionary(conn, shared=False)
+    await conn.execute(SOURCE_LOCK_SQL, concept_id)
     current = await _concept(conn, edit.ctx, concept_id, lock=True)
     if current["status"] == "revoked":
         raise _conflict("CONCEPT_REVOKED", "회수한 개념입니다.")
