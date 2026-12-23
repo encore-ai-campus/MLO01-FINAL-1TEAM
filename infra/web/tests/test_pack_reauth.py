@@ -1,0 +1,56 @@
+import json
+import os
+import re
+import unittest
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+from ui.api_client import SESSION_COOKIE
+from ui.main import create_app
+
+ORIGIN = "https://web.test"
+PAGE = "/ui/admin/settings"
+PACK = PAGE + "/pack"
+
+
+class PackFormTests(unittest.TestCase):
+    def test_reauth_before_put_and_no_resubmit(self):
+        actions = []
+
+        def api(req):
+            path = req.url.path
+            if path == "/api/v1/ui/context":
+                return httpx.Response(200, json={"authenticated": True, "departments": {}})
+            if path == "/api/v1/auth/me":
+                return httpx.Response(200, json={"role": "admin", "name": "fixture"})
+            if path == "/admin/v1/packs":
+                return httpx.Response(200, json={"active_pack": "it_service", "available_packs": ["retail"]})
+            self.assertEqual(req.headers["Origin"], ORIGIN)
+            actions.append((req.method, path))
+            if path == "/admin/v1/packs/reauth":
+                if json.loads(req.content)["password"] != "fixture":
+                    return httpx.Response(401, json={"error": {"code": "DENIED", "message": "x", "trace_id": "t"}})
+                return httpx.Response(200, json={"grant": "g" * 43})
+            self.assertEqual(req.headers["X-Pack-Reauth"], "g" * 43)
+            self.assertEqual(json.loads(req.content), {"active_pack": "retail", "reason": None})
+            return httpx.Response(200, json={"active_pack": "retail", "status": "synced"})
+
+        with patch.dict(os.environ, WEB_LOCAL_LOGIN_ENABLED="true"):
+            web = create_app(api_origin="https://app.test", public_origin=ORIGIN, transport=httpx.MockTransport(api))
+        with TestClient(web, base_url=ORIGIN, client=("198.51.100.15", 443)) as client:
+            client.headers.update({"Cookie": f"{SESSION_COOKIE}=admin", "Origin": ORIGIN})
+
+            def form(password):
+                nonce = re.search('name="nonce" value="([^"]+)"', client.get(PAGE).text)[1]
+                return dict(nonce=nonce, password=password, active_pack="retail")
+
+            self.assertEqual(client.post(PACK, data=form("wrong")).status_code, 403)
+            self.assertEqual(actions, [("POST", "/admin/v1/packs/reauth")])
+            data = form("fixture")
+            self.assertEqual(client.post(PACK, data=data, headers={"Origin": "https://other.test"}).status_code, 403)
+            response = client.post(PACK, data=data)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("g" * 43, response.text)
+            self.assertEqual(client.post(PACK, data=data).status_code, 403)
+            self.assertEqual(actions[1:], [("POST", "/admin/v1/packs/reauth"), ("PUT", "/admin/v1/packs/active")])

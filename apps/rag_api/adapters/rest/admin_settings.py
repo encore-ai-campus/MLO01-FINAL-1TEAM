@@ -16,6 +16,7 @@ from rag_api.adapters.rest.deps import (
     require_review_manager,
     require_trusted_active,
 )
+from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
 from rag_api.contracts.feedback_review import ReviewListQuery, ReviewListResponse
@@ -29,9 +30,14 @@ from rag_shared.errors import error_responses
 router = APIRouter()
 
 
-async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
-    """서버 재인증 연동 전에는 관리자 직접 호출도 업무 팩 전환을 막음(WEB 과 같은 403). 관리자 확인 뒤 · 본문 검증 전."""
-    raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+@router.post("/packs/reauth", include_in_schema=False)
+async def reauthenticate_pack(request: Request, response: Response, ctx: DocAdmin):
+    return await pack_reauth.authorize(request, response, ctx.user_id)
+
+
+async def require_pack_switch_reauth(request: Request, ctx: DocAdmin) -> AuthContext:
+    await pack_reauth.consume(request, ctx.user_id)
+    return ctx
 
 
 @router.get("/feedback", summary="신고 검수 목록",
@@ -121,7 +127,7 @@ async def get_packs(request: Request, response: Response,
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
+                    403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 관리자 재인증 필요",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),

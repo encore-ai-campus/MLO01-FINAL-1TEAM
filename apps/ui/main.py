@@ -1,7 +1,10 @@
 """Production Jinja2 + HTMX WEB01 application (업무톡 Enterprise v10.0)."""
 from contextlib import asynccontextmanager
 from datetime import date
+from hashlib import sha256
 from ipaddress import ip_address
+import secrets
+from time import monotonic
 import os
 from pathlib import Path
 import re
@@ -17,7 +20,7 @@ from jinja2 import TemplateError
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
+from ui.api_client import SESSION_COOKIE, ApiFailure, call, call_pipe, invalid_response, make_client
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
@@ -902,12 +905,26 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                    origin=app.state.public_origin, json={"questions": lines[:3]})
         return RedirectResponse("/ui/admin/ojt?saved=dept", status_code=303)
 
+    # One use per rendered form, including double submissions before the first APP reply.
+    pack_forms = {}
+
     @app.get("/ui/admin/settings", name="ui-admin-settings")
     async def admin_settings_page(request: Request):
         ctx, _ = await require_staff(request, ("admin",))
         packs_res, packs_err = await optional_api(call(request, "GET", "/admin/v1/packs", deadline=10))
+        nonce = None
+        session = request.cookies.get(SESSION_COOKIE)
+        if packs_res and session and app.state.public_origin.startswith("https://"):
+            now = monotonic()
+            for key in list(pack_forms):
+                if pack_forms[key][0] <= now:
+                    del pack_forms[key]
+            if len(pack_forms) < 1024:
+                nonce = secrets.token_urlsafe(32)
+                pack_forms[nonce] = (now + 300, sha256(session.encode()).digest())
         return render(request, "admin_settings.html", {
             **ctx,
+            "pack_nonce": nonce,
             "packs": packs_res,
             "packs_error": packs_err,
         })
@@ -916,7 +933,30 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     async def admin_pack_switch(request: Request):
         check_origin(request)
         await require_staff(request, ("admin",))
-        raise ApiFailure(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+        denied = ApiFailure(403, "REAUTH_REQUIRED", "설정을 새로고침하고 관리자 비밀번호를 확인해 주세요.")
+        async with request.form(max_fields=4) as fields:
+            if len(fields.multi_items()) != len(fields) or set(fields) - {"nonce", "password", "active_pack", "reason"}:
+                raise denied
+            entry = pack_forms.pop(fields.get("nonce"), None)
+            session = request.cookies.get(SESSION_COOKIE)
+            password = fields.get("password")
+            if (not entry or entry[0] <= monotonic() or not session or not password
+                    or entry[1] != sha256(session.encode()).digest() or len(password.encode()) > 72):
+                raise denied
+            change = {"active_pack": fields.get("active_pack"), "reason": fields.get("reason") or None}
+        try:
+            verified = await call(request, "POST", "/admin/v1/packs/reauth", origin=app.state.public_origin,
+                                  json={"change": change, "password": password}, deadline=10)
+        except ApiFailure as exc:
+            if exc.http_status in (400, 401, 403, 422):
+                raise denied from None
+            raise
+        ticket = verified.get("grant")
+        if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            raise denied
+        result = await call(request, "PUT", "/admin/v1/packs/active", origin=app.state.public_origin,
+                            pack_grant=ticket, json=change)
+        return JSONResponse({key: result.get(key) for key in ("active_pack", "status", "sync_details")})
 
     # -----------------------------------------------------------------------
     # External Groupware Embed (Live rag_api-connected floating widget!)

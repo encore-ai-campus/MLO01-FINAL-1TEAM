@@ -22,7 +22,9 @@
 
     <main class="workspace-body">
       <div id="settings-protected-content" class="stack" style="gap:16px">
-      <div class="callout is-warning" role="status">현재 업무 팩 설정은 조회만 가능합니다. 서버 재인증 연동 후 변경할 수 있습니다.</div>
+      {% if not pack_nonce %}
+      <div class="callout is-warning" role="status">현재 업무 팩 설정은 조회만 가능합니다.</div>
+      {% endif %}
       {% if packs_error %}
       <div class="callout is-warning" role="status">
         <strong>업무 팩 API 상태:</strong> {{ packs_error.message }} ({{ packs_error.code }}, HTTP {{ packs_error.http_status }})
@@ -45,7 +47,26 @@
               <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status|default('조회 대기', true) if packs else '조회 대기' }} (APP: {{ sync_details.app|default('-', true) }} / PIPE: {{ sync_details.pipe|default('-', true) }})</strong></div>
             </div>
           </section>
-
+          {% if pack_nonce and packs.available_packs %}
+          <form id="pack-switch-form" class="panel panel-padded stack" method="post" action="/ui/admin/settings/pack">
+            <fieldset class="stack">
+              <legend>업무 팩 변경</legend>
+              <input type="hidden" name="nonce" value="{{ pack_nonce }}">
+              <label>변경할 팩
+                <select name="active_pack" required>
+                  <option value="">선택하세요</option>
+                  {% for name in packs.available_packs if name != active_pack %}
+                  <option value="{{ name }}">{{ name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label>변경 사유 <input name="reason" type="text"></label>
+              <label>관리자 비밀번호 <input type="password" name="password" autocomplete="current-password" required></label>
+              <button class="btn btn-primary" type="submit">재인증 후 변경</button>
+            </fieldset>
+            <p id="pack-result" role="status" aria-live="polite"></p>
+          </form>
+          {% endif %}
         </div>
 
         <aside class="stack">
@@ -94,6 +115,7 @@
 
 {% endblock %}
 {% block scripts %}
+{% if pack_nonce %}<script defer src="{{ request.url_for('ui-static', path='js/pack-switch.js') }}"></script>{% endif %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
 <script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
 {% endblock %}

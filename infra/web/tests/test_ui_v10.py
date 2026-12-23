@@ -420,7 +420,7 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn('disabled title="계정 거절·차단 API 미구현"', adm_reg.text)
         self.assertIn("전사 임직원 계정 현황", adm_reg.text)
         adm_set = client.get("/ui/admin/settings", headers=adm)
-        self.assertIn("서버 재인증 연동 후 변경할 수 있습니다", adm_set.text)
+        self.assertIn("현재 업무 팩 설정은 조회만 가능합니다", adm_set.text)
         self.assertNotIn('id="settings-gate-form"', adm_set.text)
         self.assertNotIn('id="pack-switch-form"', adm_set.text)
         self.assertIn("부서 활성 상태 관리", adm_set.text)
