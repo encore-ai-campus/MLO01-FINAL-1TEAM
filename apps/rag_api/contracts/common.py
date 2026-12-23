@@ -8,6 +8,7 @@ from fastapi import Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from rag_api.knowledge_engine.types import DiscoverHint
+from rag_shared.current_version import KST
 from rag_shared.errors import ApiError  # noqa: F401  다시 내보냄(서버 코드는 이 경로로 씀)
 from rag_shared.source_check import DOC_TYPES  # 단일 출처(search 계약도 이 경로로 다시 내보낸 값을 씀)
 
@@ -51,8 +52,19 @@ def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
 
 
 def cursor_stamp(at: datetime) -> str:
-    """커서에 넣는 시각 글. UTC 마이크로초까지, 끝은 `Z`(되읽은 커서를 다시 만들어 같은지 비교)."""
-    return at.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    """커서에 넣는 시각 글. 한국 시각 마이크로초까지, 시간대 표기 없음(`+` 는 URL 에서 빈칸으로 읽힐 수 있음).
+    되읽은 커서를 다시 만들어 같은지 비교."""
+    return at.astimezone(KST).replace(tzinfo=None).isoformat(timespec="microseconds")
+
+
+def cursor_time(stamp: str) -> datetime:
+    """`cursor_stamp` 를 되읽음: 시간대 표기가 없는 글만 받아 한국 시각으로. 아니면 ValueError, UTC 로 못 바꾸면 OverflowError."""
+    at = datetime.fromisoformat(stamp)
+    if at.tzinfo is not None:
+        raise ValueError("cursor time must not carry an offset")
+    at = at.replace(tzinfo=KST)
+    at.astimezone(UTC)  # 0001-01-01 09시 전은 asyncpg 가 TIMESTAMPTZ 로 못 보냄(DB 전 422)
+    return at
 
 
 def add_months(d: date, months: int) -> date:

@@ -1,7 +1,7 @@
 """감사 로그 조회 · CSV(audit_logs.md, 감사 조회 계획 v0.3): 계약 · 기간 판정 · SQL 모양 · 두 경로 응답(DB 없이 가짜 연결)."""
 import json
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -13,10 +13,10 @@ from rag_api.adapters.rest import admin_audit
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
-from rag_api.contracts.common import ApiError
+from rag_api.contracts.common import ApiError, cursor_time
 from rag_api.main import create_app
 from rag_shared import audit
-from rag_shared.current_version import kst_range_unconvertible, quarter_start
+from rag_shared.current_version import KST, kst_range_unconvertible, quarter_start
 from rag_shared.policy_settings import parse_setting
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
@@ -112,8 +112,8 @@ def query(**kw):
 
 
 def test_window_is_kst_inclusive_and_bounded_by_to():
-    assert query().window() == (datetime(2026, 11, 30, 15, tzinfo=UTC), datetime(2026, 12, 2, 15, tzinfo=UTC))
-    assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window()[1] == datetime(2027, 1, 1, 15, tzinfo=UTC)
+    assert query().window() == (datetime(2026, 12, 1, tzinfo=KST), datetime(2026, 12, 3, tzinfo=KST))
+    assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window()[1] == datetime(2027, 1, 2, tzinfo=KST)
     assert query(reason="role_required").window() == query(action="doc_reject,acl_denied", reason="not_found").window()
     with pytest.raises(ApiError) as exc:
         query(action="doc_reject", reason="role_required").window()
@@ -141,8 +141,15 @@ def test_cursor_round_trip_shape_and_window():
     start, end = query().window()
     stamp = datetime(2026, 12, 1, 0, 0, 0, 5, tzinfo=UTC)
     cursor = audit_cursor(stamp, OWN)
+    assert cursor == f"2026-12-01T09:00:00.000005|{OWN}" and len(cursor) <= 64  # 한국 시각, 시간대 표기 없음
     assert query(cursor=cursor).cursor_key(start, end) == (stamp, OWN)
-    for bad in (cursor.replace("Z", ""), audit_cursor(end, OWN), "x|y", cursor[:-1] + "|", cursor.replace("|", "")):
+    assert query(cursor=cursor).cursor_key(start, end)[0].utcoffset() == timedelta(hours=9)
+    assert cursor_time("0001-01-01T09:00:00.000000") == datetime(1, 1, 1, tzinfo=UTC)
+    with pytest.raises(OverflowError):  # UTC 로 서기 1년 전: asyncpg 가 못 보냄
+        cursor_time("0001-01-01T08:59:59.999999")
+    old_z = f"2026-12-01T00:00:00.000005Z|{OWN}"  # 바꾸기 전 UTC 커서: 같은 시각이어도 받지 않음
+    for bad in (old_z, cursor.replace(".000005", ""), audit_cursor(end, OWN), "x|y",
+                cursor[:-1] + "|", cursor.replace("|", "")):
         with pytest.raises(ApiError) as exc:
             query(cursor=bad).cursor_key(start, end)
         assert exc.value.extra == {"field": "cursor"}
@@ -253,9 +260,9 @@ def test_end_dates_without_utc_are_422_before_db(path, day, field):
 
 def test_dates_next_to_the_ends_convert_and_missing_side_is_skipped():
     assert query(**{"from": "0001-01-02", "to": "0001-01-02"}).window() == (
-        datetime(1, 1, 1, 15, tzinfo=UTC), datetime(1, 1, 2, 15, tzinfo=UTC))
+        datetime(1, 1, 2, tzinfo=KST), datetime(1, 1, 3, tzinfo=KST))
     assert query(**{"from": "9999-12-30", "to": "9999-12-30"}).window() == (
-        datetime(9999, 12, 29, 15, tzinfo=UTC), datetime(9999, 12, 30, 15, tzinfo=UTC))
+        datetime(9999, 12, 30, tzinfo=KST), datetime(9999, 12, 31, tzinfo=KST))
     assert (kst_range_unconvertible(date.min, None), kst_range_unconvertible(None, date.max)) == ("start", "end")
     assert kst_range_unconvertible(None, None) is None
 

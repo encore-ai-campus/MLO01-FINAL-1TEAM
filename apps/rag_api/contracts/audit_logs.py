@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
+from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp, cursor_time
 from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
@@ -44,7 +44,7 @@ class AuditExportQuery(BaseModel):
         default=None, description="detail.doc_id 가 이 문서인 기록")
 
     def window(self) -> tuple[datetime, datetime]:
-        """KST 양끝 포함 → UTC `[시작, 끝)`. 순서 · 기간 상한은 `to` 의 422. DB 전에 부르는 검사라 `reason` 짝도 여기서."""
+        """KST 양끝 포함 → 한국 시각 `[시작, 끝)`. 순서 · 기간 상한은 `to` 의 422. DB 전에 부르는 검사라 `reason` 짝도 여기서."""
         if self.reason and "acl_denied" not in (self.action or "acl_denied").split(","):
             raise _invalid("reason", "action 에 acl_denied 가 있어야 합니다.")
         if self.to < self.from_:
@@ -75,7 +75,7 @@ class AuditLogQuery(AuditExportQuery):
             return None
         try:
             stamp, identifier = self.cursor.split("|")
-            created_at, log_id = datetime.fromisoformat(stamp), UUID(identifier)
+            created_at, log_id = cursor_time(stamp), UUID(identifier)
             if audit_cursor(created_at, log_id) == self.cursor and start <= created_at < end:
                 return created_at, log_id
         except (ValueError, OverflowError):

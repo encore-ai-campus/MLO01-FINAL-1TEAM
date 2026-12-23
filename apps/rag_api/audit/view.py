@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID
 
 import asyncpg
@@ -52,7 +52,7 @@ def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[dat
 async def _check_period(conn, start: datetime, end: datetime) -> None:
     ranges = await partition_ranges(conn)  # 카탈로그 한 번: 하한 · 상한도 같은 결과에서(두 번 읽는 사이의 경합 없음)
     kept = (min(lo for lo, _ in ranges), max(hi for _, hi in ranges)) if ranges else None
-    if field := outside_field(kept, ranges, (start, end), datetime.now(UTC)):
+    if field := outside_field(kept, ranges, (start, end), datetime.now(KST)):
         raise ApiError(422, "VALIDATION_FAILED", f"{field}: PG 에 보관된 기간 밖의 날짜입니다.", {"field": field})
 
 

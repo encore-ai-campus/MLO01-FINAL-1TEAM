@@ -334,10 +334,15 @@ def test_review_utc_period_compound_keyset_and_filters():
                 assert (await get(type="like"))[0] == [like]
                 assert (await get(status="dismissed"))[0] == [dismissed]
                 _, cursor = await get(limit="1")
+                direction, stamp, identifier = cursor.split("|")
+                assert "Z" not in stamp and "+" not in stamp
+                old_utc = datetime.fromisoformat(stamp).replace(tzinfo=KST).astimezone(UTC).isoformat(timespec="microseconds")
+                old_cursor = f"{direction}|{old_utc.replace('+00:00', 'Z')}|{identifier}"  # 바꾸기 전 UTC 커서, 같은 시각
 
                 for invalid in (
-                    {"cursor": ""}, {"cursor": "x"}, {"cursor": cursor, "sort": "oldest"},
-                    {"cursor": "newest|2026-02-31T00:00:00.000000Z|" + a}, {"cursor": cursor[:-1] + "z"},
+                    {"cursor": ""}, {"cursor": "x"}, {"cursor": cursor, "sort": "oldest"}, {"cursor": old_cursor},
+                    {"cursor": "newest|2026-02-31T00:00:00.000000|" + a}, {"cursor": cursor[:-1] + "z"},
+                    {"cursor": "newest|0001-01-01T08:59:59.999999|" + a},
                     {"status": "open,"}, {"status": "other"}, {"status": ""}, {"type": "like,,error_report"},
                     {"type": ""}, {"type": "unknown"}, {"sort": "desc"}, {"golden": "yes"}, {"limit": "0"},
                     {"limit": "201"}, {"limit": "1.5"},

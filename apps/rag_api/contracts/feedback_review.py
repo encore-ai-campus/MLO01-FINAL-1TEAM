@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
+from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp, cursor_time
 from rag_shared.limit_settings import request_limit
 
 REVIEW_LIMIT_DEFAULT = request_limit("feedback_review_limit_default", required=False)
@@ -43,10 +43,9 @@ class ReviewListQuery(BaseModel):
             return None
         try:
             direction, stamp, identifier = self.cursor.split("|")
-            created_at, feedback_id = datetime.fromisoformat(stamp), UUID(identifier)
-            if direction == self.sort and created_at.tzinfo is not None:
-                if review_cursor(self.sort, created_at, feedback_id) == self.cursor:
-                    return created_at, feedback_id
+            created_at, feedback_id = cursor_time(stamp), UUID(identifier)
+            if direction == self.sort and review_cursor(self.sort, created_at, feedback_id) == self.cursor:
+                return created_at, feedback_id
         except (ValueError, OverflowError):
             pass
         raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")

@@ -156,7 +156,9 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                 await refused(422, "to", **{"to": "2026-12-21"})  # 미래 날짜(KST 오늘 뒤)
                 for params, field in (({"action": "doc_view,unknown"}, "action"), ({"reason": "other"}, "reason"),
                                       ({"actor_user_id": "x"}, "actor_user_id"), ({"to": "2026-12-1"}, "to"),
-                                      ({"cursor": "2026-12-11T00:00:00.000000Z|" + log_id(1)}, "cursor"), ({"limit": 501}, "limit")):
+                                      ({"cursor": "2026-12-11T09:00:00.000000|" + log_id(1)}, "cursor"),
+                                      ({"cursor": "2026-12-02T07:20:11.123456Z|" + log_id(1)}, "cursor"),  # 예전 UTC 커서
+                                      ({"limit": 501}, "limit")):
                     await refused(422, field, **params)
                 await refused(422, "reason", action="doc_reject", reason="role_required")
                 await refused(422, "reason", path=EXPORT, action="doc_reject", reason="role_required")
