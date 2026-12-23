@@ -929,6 +929,14 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "packs_error": packs_err,
         })
 
+    @app.get("/ui/admin/settings/pack", name="ui-admin-pack-status")
+    async def admin_pack_status(request: Request):
+        # APP rechecks the current session and ADMIN role on every read.
+        if not app.state.local_login_enabled or not request.cookies.get(SESSION_COOKIE):
+            raise ApiFailure(403, "ROLE_REQUIRED", "관리자 로그인이 필요합니다.")
+        result = await call(request, "GET", "/admin/v1/packs", deadline=3)
+        return JSONResponse({key: result.get(key) for key in ("active_pack", "status", "sync_details")})
+
     @app.post("/ui/admin/settings/pack", name="ui-admin-pack-switch")
     async def admin_pack_switch(request: Request):
         check_origin(request)

@@ -25,7 +25,10 @@ class PackFormTests(unittest.TestCase):
             if path == "/api/v1/auth/me":
                 return httpx.Response(200, json={"role": "admin", "name": "fixture"})
             if path == "/admin/v1/packs":
-                return httpx.Response(200, json={"active_pack": "it_service", "available_packs": ["retail"]})
+                self.assertEqual(req.method, "GET")
+                self.assertNotIn("X-Pack-Reauth", req.headers)
+                return httpx.Response(200, json={"active_pack": "it_service", "available_packs": ["retail"],
+                                                 "status": "partial_sync", "sync_details": {"pipe": "stale"}})
             self.assertEqual(req.headers["Origin"], ORIGIN)
             actions.append((req.method, path))
             if path == "/admin/v1/packs/reauth":
@@ -47,6 +50,10 @@ class PackFormTests(unittest.TestCase):
 
             self.assertEqual(client.post(PACK, data=form("wrong")).status_code, 403)
             self.assertEqual(actions, [("POST", "/admin/v1/packs/reauth")])
+            status = client.get(PACK)
+            self.assertEqual(status.json(), {"active_pack": "it_service", "status": "partial_sync",
+                                             "sync_details": {"pipe": "stale"}})
+            self.assertIn("no-store", status.headers["Cache-Control"])
             data = form("fixture")
             self.assertEqual(client.post(PACK, data=data, headers={"Origin": "https://other.test"}).status_code, 403)
             response = client.post(PACK, data=data)
