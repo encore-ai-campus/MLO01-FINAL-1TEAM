@@ -1,6 +1,6 @@
 """Golden QA 후보 내보내기(`api/feedback.md` 6절, 22차 2-1 · 2-2, 9경로 계획 B.2).
 
-PG 에 보관된 분기(`review_scope`)의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
+PG 에 붙은 정규 분기(`review_scope`)의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
 (설정 `feedback_policy.golden_export_levels`, 기본 C · D, A 는 규칙 ① 로 늘 뺌)인 것만,
 표시한 순서로 낸다. 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음).
 결과를 읽기 전에 같은 트랜잭션에서 이벤트 로그 `golden_export` 한 줄(내보내기 조건만, 결과 행 · 질문 · 답변 없음, 경계 계약 1.3)을 먼저 쓰고
@@ -53,7 +53,7 @@ def _window(where: Sql, start: date | None, end: date | None) -> Sql:
 
 async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[GoldenCase]:
     """`caller` 의 내보내기 등급(요청에 고정한 설정), `query.start` · `query.end` 는 후보 표시일(한국 날짜, 양끝 포함, 둘 다 선택).
-    범위는 역할 · 부서와 상관없이 전사(PG 보관 분기 전체, 계획 1.2 — 신고 검수 설정을 따르지 않음)."""
+    범위는 역할 · 부서와 상관없이 전사(PG 에 붙은 정규 분기 전체, 계획 1.2 — 신고 검수 설정을 따르지 않음)."""
     period = (query.start, query.end)
     if (period[0] or date.min) > (period[1] or date.max):
         raise ApiError(422, "VALIDATION_FAILED", "to 는 from 과 같거나 뒤의 날짜여야 합니다.", {"field": "to"})
@@ -67,7 +67,7 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
     # shortcut: 보관 분기의 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
         await audit.record_new_action(conn, "golden_export", ctx.user_id, detail, caller.ip)
-        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, at, "all"), *period))
+        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, "all"), *period))
         rows = await conn.fetch(sql, *args)
         judged = await review.judge_citations(conn, ctx, rows, at)
     cases = []

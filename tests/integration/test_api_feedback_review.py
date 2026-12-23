@@ -26,7 +26,7 @@ STAMP = datetime(2026, 12, 31, 17, tzinfo=UTC)
 GOLDEN_AT = STAMP - timedelta(minutes=17, microseconds=123456)
 RESOLUTION_NOTE = "  합성 처리 메모\n다음 줄  "
 RETAIN_FROM = datetime(2026, 1, 1, tzinfo=UTC)
-RETAIN_TO = datetime(2027, 1, 1, tzinfo=UTC)
+RETAIN_TO = datetime(2027, 7, 1, tzinfo=UTC)  # 덤프에 붙은 마지막 정규 파티션(2027 Q2)의 상한, 이 시각부터 DEFAULT
 
 LIST_GRANTS = """
 GRANT SELECT (feedback_id, created_at, feedback_type, review_status, dept_code, query_text, comment, cited_chunk_ids,
