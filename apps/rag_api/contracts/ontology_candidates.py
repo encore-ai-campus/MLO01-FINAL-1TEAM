@@ -12,6 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
+from rag_api.contracts.common import PageOffset
 from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
 from rag_api.contracts.ontology import Concept, term_key
 from rag_shared.limit_settings import request_limit
@@ -73,7 +74,7 @@ class CandidateListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: CandidateStatus = "pending"
     limit: int = Field(default=CANDIDATE_LIMIT_DEFAULT, ge=1, le=CANDIDATE_LIMIT_MAX)
-    offset: int = Field(default=0, ge=0)
+    offset: PageOffset = 0
 
 
 class CandidateApproveRequest(BaseModel):

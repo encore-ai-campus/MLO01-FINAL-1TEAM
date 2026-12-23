@@ -44,6 +44,8 @@ def test_text_is_trimmed_nfc_and_synonyms_deduplicated():
     ({"canonical_term": "가" * 129}, "canonical_term"),
     ({"description": "줄\n바꿈"}, "description"),  # 제어 문자(Cc)
     ({"description": "널\x00"}, "description"),
+    ({"canonical_term": "깨진\ud800"}, "canonical_term"),  # 짝 없는 서로게이트(Cs)
+    ({"related_doc_ids": ["DOC-1", "\udc00"]}, "related_doc_ids"),
     ({"synonyms": ["정상", "탭\t가운데"]}, "synonyms"),
     ({"synonyms": [f"동의어{i}" for i in range(51)]}, "synonyms"),
     ({"dept_owner": ""}, "dept_owner"),

@@ -41,8 +41,9 @@ def invalid(field: str, message: str) -> ApiError:
 
 def clean_text(field: str, value: str, max_chars: int) -> str:
     text = unicodedata.normalize("NFC", value.strip())
-    if not 0 < len(text) <= max_chars or any(unicodedata.category(ch) == "Cc" for ch in text):
-        raise invalid(field, f"앞뒤 공백을 뺀 1~{max_chars}자, 제어 문자 없이 보내세요.")
+    # Cs(짝 없는 서로게이트)는 UTF-8 로 못 보내 DB 에서 500 이 됨
+    if not 0 < len(text) <= max_chars or any(unicodedata.category(ch) in ("Cc", "Cs") for ch in text):
+        raise invalid(field, f"앞뒤 공백을 뺀 1~{max_chars}자, 제어 문자 · 깨진 글자 없이 보내세요.")
     return text
 
 

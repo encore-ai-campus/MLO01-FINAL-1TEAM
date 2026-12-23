@@ -4,10 +4,11 @@
 2.1 에서 처리, 역할 밖 403, 다른 부서 B 거부, 개인정보 400. 2.2 를 빼면 이 파일도 지운다.
 """
 import asyncio
+import json
 from types import SimpleNamespace
 
 from integration_common import apply_increment
-from test_api_ontology_admin import ADMIN_UID, _as, _audits, _err, _make_app, _seed
+from test_api_ontology_admin import ADMIN_UID, CONCEPTS, _as, _audits, _err, _make_app, _seed
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_shared.policy_settings import DEFAULTS, parse_setting
@@ -16,6 +17,8 @@ REQUESTS = "/admin/v1/ontology/requests"
 TASKS = "/admin/v1/ontology/candidates"
 FIN = _as("fin")
 AUDIT_COUNT = "SELECT count(*) FROM auth_audit_log"
+SNAPSHOT = ("(SELECT md5(string_agg(c::text, ',' ORDER BY c.concept_id)) FROM ontology_concept c)"
+            " || (SELECT count(*) FROM review_task)::text")
 
 
 def _create(concept_id, term, **values):
@@ -159,5 +162,37 @@ def test_create_request_does_not_take_related_doc_ids():
                 assert await owner.fetchval("SELECT count(*) FROM review_task WHERE target_type = 'concept_request'") == 0
                 ok = await client.post(REQUESTS, json=_create("CON-REQ-REL", "관련요청어"), headers=FIN)
                 assert ok.status_code == 201 and "related_doc_ids" not in ok.json()["payload"]["values"], ok.text
+
+    asyncio.run(run())
+
+
+def test_broken_text_is_422_with_field_on_add_update_and_request():
+    """짝 없는 서로게이트(JSON `\\ud800`)는 UTF-8 로 DB 에 못 감: 글자 칸마다 error.field 가 붙은 422, 사전 · 후보 행은 그대로."""
+    bad = "\ud800x"
+
+    def raw(body, headers=None):  # httpx 의 json= 은 서로게이트를 못 보내 escape 한 JSON 을 그대로 보냄
+        return {"content": json.dumps(body).encode(), "headers": {"content-type": "application/json"} | (headers or {})}
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            before = await owner.fetchval(f"SELECT {SNAPSHOT}")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                add = {"concept_id": "CON-BAD-001", "canonical_term": "깨진글자", "description": "설명"}
+                for field in ("canonical_term", "synonyms", "description", "related_doc_ids", "dept_owner"):
+                    value = [bad] if field in ("synonyms", "related_doc_ids") else bad
+                    for method, path, body in (("POST", CONCEPTS, add | {field: value}),
+                                               ("PATCH", f"{CONCEPTS}/CON-T-REL", {field: value})):
+                        res = await client.request(method, path, **raw(body))
+                        assert _err(res, 422, "VALIDATION_FAILED")["field"] == field, (method, field)
+                for field in ("canonical_term", "synonyms", "description"):
+                    value = [bad] if field == "synonyms" else bad
+                    for body in (_create("CON-BAD-002", "깨진요청") | {"values": add | {field: value}},
+                                 {"op": "update", "concept_id": "CON-T-REL", "values": {field: value}, "reason": "정리"}):
+                        res = await client.post(REQUESTS, **raw(body, FIN))
+                        assert _err(res, 422, "VALIDATION_FAILED")["field"] == field, (body["op"], field)
+            assert await owner.fetchval(f"SELECT {SNAPSHOT}") == before
 
     asyncio.run(run())

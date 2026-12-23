@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.json_schema import SkipJsonSchema
 
-from rag_api.contracts.common import PgText
+from rag_api.contracts.common import PageOffset, PgText
 from rag_api.contracts.documents_admin import RequiredReason
 from rag_api.contracts.ontology import ConceptCreateRequest
 from rag_api.contracts.ontology_candidates import CANDIDATE_LIMIT_DEFAULT, CANDIDATE_LIMIT_MAX, Candidate, CandidateUpdate
@@ -49,7 +49,7 @@ ChangeRequest = Annotated[CreateChange | UpdateChange | RevokeChange, Field(disc
 class MineQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     limit: int = Field(default=CANDIDATE_LIMIT_DEFAULT, ge=1, le=CANDIDATE_LIMIT_MAX)
-    offset: int = Field(default=0, ge=0)
+    offset: PageOffset = 0
 
 
 class MineResponse(BaseModel):

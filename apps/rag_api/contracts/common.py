@@ -14,6 +14,8 @@ from rag_shared.source_check import DOC_TYPES  # 단일 출처(search 계약도 
 
 # 요청의 문자열 입력. PostgreSQL text 는 NUL 을 받지 않아(그대로 넘기면 500) 계약에서 422 로 막음
 PgText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
+# 쪽 넘김 OFFSET. PostgreSQL 은 bigint 로 받아(넘으면 500) 계약에서 422 로 막음
+PageOffset = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
 
 # 값 목록을 Swagger 에만 보임(약속서 00 3 · 5절). 응답 검증은 넓은 타입 그대로 — 예상 밖 값이 와도 500 이 되지 않게(D9)
