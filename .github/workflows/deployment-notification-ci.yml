@@ -1,16 +1,8 @@
 name: Deployment notification contract
 
 on:
-  pull_request:
-    branches: [main, dev]
-    paths:
-      - '.github/scripts/discord_deployment.py'
-      - '.github/workflows/deployment-notification-ci.yml'
-      - '.github/workflows/release-approval.yml'
-      - '.github/workflows/release-receipts.yml'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/database-cd.yml'
-      - '.github/workflows/monitoring-cd.yml'
+  # APP scope selects PR contract jobs from the complete Git diff.
+  workflow_call:
 
 permissions:
   contents: read

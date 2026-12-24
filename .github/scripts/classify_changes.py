@@ -29,6 +29,16 @@ APP_INPUTS = {
     "infra/app/Dockerfile.dockerignore",
 }
 DB_FIXTURES = {
+    "infra/database/migrate_v21.py",
+    "infra/database/migration-verify.sql",
+    "infra/database/v23-cutover-readiness.sql",
+    "infra/database/tests/rehearse-versioned.sh",
+    "infra/database/tests/start-fixture.sh",
+    "infra/database/tests/rehearse-app-grants.py",
+    "infra/database/tests/rehearse-local-auth.py",
+    "infra/database/tests/verify-v24-app-container.sh",
+    "infra/database/tests/verify-v24-image-contracts.py",
+    "infra/database/tests/verify_deployment_safety.py",
     "db/init.sql",
     "db/legacy/init-v1.12.sql",
     "infra/database/compose.yml",
@@ -66,7 +76,7 @@ AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                "apps/rag_pipeline/auth.py", "apps/ui/static/login/",
                "apps/ui/templates/login", "apps/ui/templates/_local_login", "apps/ui/templates/session",
                "apps/ui/templates/account", "apps/ui/templates/_account", "apps/ui/static/js/ui.js",
-               "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",
+               "apps/ui/api_client.py", "apps/ui/main.py", "apps/rag_api/adapters/rest/public.py",
                "apps/rag_api/adapters/rest/deps.py")
 
 
@@ -91,7 +101,8 @@ def classify(paths, *, preview=None):
             selected.add("app_ci")
         if path.startswith(("infra/reverse-proxy/pipe01", "infra/reverse-proxy/web01-pipe")):
             selected.add("pipe_ci")
-        if path in {"tests/unit/test_package_boundary.py", "tests/unit/conftest.py", "pytest.ini"}:
+        if path in {"tests/unit/test_package_boundary.py", "tests/unit/conftest.py", "pytest.ini",
+                    "tests/fakes.py", "tests/unit/asgi_client.py"}:
             selected.add("pipe_ci")
         if path.startswith("infra/pipeline/Dockerfile"):
             # APP CI additionally builds PIPE for the upgrade rehearsal.
@@ -99,9 +110,10 @@ def classify(paths, *, preview=None):
         if path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)
         if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
-            ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/adapters/rest/", "apps/rag_api/auth/",
-             "apps/rag_api/contracts/", "apps/rag_shared/", ".github/scripts/")
-        ) or path == "apps/rag_api/main.py":
+            ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/",
+             "apps/rag_shared/", ".github/scripts/")
+        ) or path in {"apps/rag_pipeline/main.py", "apps/rag_pipeline/ingestion.py",
+                      "apps/rag_pipeline/intake_store.py"}:
             selected.add("web_ci")
         if path in WEB_IMAGE_INPUTS or path.startswith("apps/ui/"):
             selected.update(("web_ci", "web_image"))
@@ -119,6 +131,36 @@ def classify(paths, *, preview=None):
             "pytest.ini", ".github/workflows/rag-ci.yml",
         }:
             selected.add("rag_ci")
+    return selected
+
+
+CONTRACT_JOBS = ("monitoring", "release_contract", "discord", "deployment_contract")
+
+
+def contract_jobs(paths):
+    """Select read-only PR checks, including both sides of moves beyond any API page."""
+    selected = set()
+    for path in paths:
+        if path in {".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py",
+                    ".github/scripts/ci_diff.py", ".github/scripts/test_ci_diff.py",
+                    ".github/workflows/app-ci.yml"}:
+            return set(CONTRACT_JOBS)
+        if path.startswith(("infra/monitoring/", "infra/dns/")) or path == ".github/workflows/monitoring-ci.yml":
+            selected.add("monitoring")
+        if path.startswith(("infra/release/", "infra/database/releases/", "infra/database/migrations/")) or path in {
+            "infra/database/release_policy.py", "infra/database/apply-db-release.py",
+            "infra/database/tests/check_migration_plan.py", "infra/database/tests/test_v23_increment.py",
+            ".github/workflows/release-contract-ci.yml",
+        }:
+            selected.add("release_contract")
+        if path.startswith((".github/workflows/discord-", ".github/tests/test_discord_")) or path == ".github/scripts/discord_channels.py":
+            selected.add("discord")
+        if path in {".github/workflows/release.yml", ".github/workflows/release-approval.yml",
+                    ".github/workflows/release-receipts.yml"}:
+            selected.update(("release_contract", "deployment_contract"))
+        if path in {".github/scripts/discord_deployment.py", ".github/workflows/deployment-notification-ci.yml",
+                    ".github/workflows/database-cd.yml", ".github/workflows/monitoring-cd.yml"}:
+            selected.add("deployment_contract")
     return selected
 
 
@@ -152,6 +194,11 @@ def main():
     print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
+            if os.environ.get("CHECK_CONTRACT_INPUTS") == "1":
+                jobs = contract_jobs(paths)
+                for name in CONTRACT_JOBS:
+                    results.append(f"{name}={str(name in jobs).lower()}")
+                print("PR contract jobs:", sorted(jobs))
             stream.write("\n".join(results) + "\n")
     if os.environ.get("CHECK_AUXILIARY_INPUTS") == "1":
         from verify_inputs import verify

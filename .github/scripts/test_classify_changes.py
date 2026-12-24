@@ -106,10 +106,50 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(allow, {"requirements.txt", "apps/", "apps/rag_api/", "apps/rag_api/**",
                                  "apps/rag_shared/", "apps/rag_shared/**", "apps/rag_pipeline/", "apps/rag_pipeline/**"})
 
+    def test_contract_jobs_use_complete_diff_and_reuse_scope(self):
+        from classify_changes import contract_jobs, CONTRACT_JOBS
+        cases = {
+            "infra/monitoring/render.py": {"monitoring"},
+            "infra/dns/README.md": {"monitoring"},
+            "infra/database/migrations/v2.1/001.sql": {"release_contract"},
+            "infra/database/release_policy.py": {"release_contract"},
+            ".github/workflows/release.yml": {"release_contract", "deployment_contract"},
+            ".github/scripts/discord_channels.py": {"discord"},
+            ".github/scripts/discord_deployment.py": {"deployment_contract"},
+            ".github/workflows/discord-notify.yml": {"discord"},
+            ".github/workflows/database-cd.yml": {"deployment_contract"},
+            ".github/tests/test_discord_comment.py": {"discord"},
+            ".github/scripts/ci_diff.py": set(CONTRACT_JOBS),
+            "infra/plane-notify/relay.py": set(),
+        }
+        for path, jobs in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(contract_jobs([path]), jobs)
+        self.assertEqual(contract_jobs([f"docs/{i}.md" for i in range(3100)] + list(cases)[:6]),
+                         set(CONTRACT_JOBS))
+        workflow = (self.root / ".github/workflows/app-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("CHECK_CONTRACT_INPUTS: '1'", workflow)
+        for name in CONTRACT_JOBS:
+            self.assertIn(f"needs.scope.outputs.{name} == 'true'", workflow)
+            self.assertIn(f"steps.scope.outputs.{name}", workflow)
+
+    def test_runtime_dependencies_reach_consumers(self):
+        for path in ("apps/rag_api/documents/service.py", "apps/rag_pipeline/ingestion.py",
+                     "apps/rag_pipeline/main.py", "apps/rag_pipeline/intake_store.py"):
+            self.assertIn("web_ci", classify([path], preview=True))
+        for path in ("tests/fakes.py", "tests/unit/asgi_client.py"):
+            self.assertIn("pipe_ci", classify([path]))
+        for path in ("infra/database/tests/verify-v24-image-contracts.py",
+                     "infra/database/tests/rehearse-versioned.sh", "infra/database/migrate_v21.py"):
+            self.assertEqual(classify([path]), {"app_ci", "rag_ci", "pipe_ci"})
+        self.assertLessEqual({"web_ci", "app_ci", "pipe_ci", "rag_ci"},
+                             classify(["apps/ui/main.py"], preview=True))
+
     def test_input_checks_only_parse_static_files(self):
         from verify_inputs import kind, verify
         self.assertEqual(kind("infra/terraform/web.tf"), "terraform")
         self.assertEqual(kind("infra/ansible/roles/web/tasks/main.yml"), "ansible")
+        self.assertEqual(kind("infra/iac/ansible-vm/tasks/verify.yml"), "ansible")
         self.assertIsNone(kind(".github/workflows/web-ci.yml"))
         self.assertEqual(kind("docs/cicd/README.md"), "docs")
         with patch("verify_inputs.subprocess.run") as run, patch.object(Path, "exists", return_value=True), \

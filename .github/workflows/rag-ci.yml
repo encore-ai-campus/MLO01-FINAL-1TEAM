@@ -32,7 +32,8 @@ jobs:
       - name: 저장소 가져오기
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          # PR scope needs only the merge and its parents. Preserve full history elsewhere.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: 변경 범위 판정

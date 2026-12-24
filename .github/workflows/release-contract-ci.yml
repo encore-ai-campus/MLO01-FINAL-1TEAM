@@ -1,19 +1,8 @@
 name: Release Contract CI
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - 'infra/release/**'
-      - 'infra/database/release_policy.py'
-      - 'infra/database/releases/**'
-      - 'infra/database/apply-db-release.py'
-      - 'infra/database/tests/check_migration_plan.py'
-      - 'infra/database/migrations/**'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/release-approval.yml'
-      - '.github/workflows/release-receipts.yml'
-      - '.github/workflows/release-contract-ci.yml'
+  # APP scope selects PR contract jobs from the complete Git diff.
+  workflow_call:
   push:
     branches: [dev]
     paths:

@@ -11,7 +11,7 @@ def kind(name):
         return "docs"
     if name.endswith((".tf", ".tfvars")):
         return "terraform"
-    if "ansible" in path.parts and name.endswith((".yaml", ".yml")):
+    if {"ansible", "ansible-vm"}.intersection(path.parts) and name.endswith((".yaml", ".yml")):
         return "ansible"
     return None
 

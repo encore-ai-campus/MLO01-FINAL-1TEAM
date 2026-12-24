@@ -1,14 +1,8 @@
 name: Monitoring CI
 
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-    paths:
-      - 'infra/monitoring/**'
-      - 'infra/dns/**'
-      - '.github/workflows/monitoring-ci.yml'
+  # APP scope selects PR contract jobs from the complete Git diff.
+  workflow_call:
   push:
     branches:
       - 'infra/mon01-*'

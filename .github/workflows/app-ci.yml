@@ -49,10 +49,15 @@ jobs:
     timeout-minutes: 5
     outputs:
       app_ci: ${{ steps.scope.outputs.app_ci }}
+      monitoring: ${{ steps.scope.outputs.monitoring }}
+      release_contract: ${{ steps.scope.outputs.release_contract }}
+      discord: ${{ steps.scope.outputs.discord }}
+      deployment_contract: ${{ steps.scope.outputs.deployment_contract }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          fetch-depth: 0
+          # PR scope needs only the merge and its parents. Preserve full history elsewhere.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: Classify service changes
@@ -60,6 +65,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
+          CHECK_CONTRACT_INPUTS: '1'
         run: |
           if [[ "$BASE" == 0000000000000000000000000000000000000000 && "$GITHUB_REF" == refs/heads/infra/app-* ]]; then
             BASE=$(git merge-base origin/dev "$HEAD")
@@ -129,3 +135,23 @@ jobs:
           cd "$legacy"
           docker build -f infra/app/Dockerfile -t rag-api:ci .
           bash infra/app/tests/rehearse-deploy.sh v2.1
+
+  monitoring:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.monitoring == 'true'
+    uses: ./.github/workflows/monitoring-ci.yml
+
+  release_contract:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.release_contract == 'true'
+    uses: ./.github/workflows/release-contract-ci.yml
+
+  discord:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.discord == 'true'
+    uses: ./.github/workflows/discord-notification-ci.yml
+
+  deployment_contract:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.deployment_contract == 'true'
+    uses: ./.github/workflows/deployment-notification-ci.yml

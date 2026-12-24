@@ -30,6 +30,8 @@ def database_input(path):
         return True
     if path.lower().endswith((".md", ".rst", ".adoc")):
         return False
+    if path in {"apps/ui/main.py", "apps/rag_shared/db_contract_v24.py", "apps/rag_shared/image_db.py"}:
+        return True
     if path.startswith(("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                         "apps/ui/static/login/", "apps/ui/templates/login", "apps/ui/templates/_local_login",
                         "apps/ui/templates/session", "apps/ui/templates/account", "apps/ui/templates/_account",
