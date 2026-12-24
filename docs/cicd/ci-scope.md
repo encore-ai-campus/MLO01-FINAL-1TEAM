@@ -1,0 +1,81 @@
+# PR 변경 범위와 CI 실행 비용
+
+2026-12-24 KST · MLO01FINAL-206 · 기준 `dev@6787c137` · 검토용 변경안
+
+## #210에서 왜 여섯 서비스 검사가 돌았나
+
+[Plane 알림 PR](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/210)의 HEAD는 `c74ba5a1`이었다. GitHub가 `6787c137`에 합친 결과는 `f2625563`이었다. 그런데 서비스와 DB 판정기는 이벤트의 이전 기준 `7203e37c`에서 병합 결과까지 비교했다. 그 사이 대상 브랜치에만 반영된 35개 경로가 PR의 15개에 더해졌다.
+
+[1차 PR #216](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/216)은 비교 기준을 바꾼다. 이 문서가 속한 후속 PR은 검사 의존성과 실행 조건을 다룬다. 두 변경을 독립적으로 검토하고 #216을 먼저 통합한다. 아래 결과는 두 변경을 합친 후보 기준이다.
+
+```mermaid
+flowchart TD
+  E["이벤트와 checkout 확인"] --> P{"PR인가?"}
+  P -->|예| H{"병합 SHA와 부모 두 개 및 PR HEAD 일치?"}
+  H -->|아니오| F["판정 실패 및 병합 중지"]
+  H -->|예| D["첫 부모와 병합 결과 비교"]
+  P -->|아니오| B["push 이전 SHA 또는 merge group 기준 사용"]
+  B --> G["전체 Git diff와 이동 전후 경로"]
+  D --> G
+  G --> S["서비스별 검사 선택"]
+  G --> M["같은 기준으로 DB 범위와 이력 확인"]
+  M --> R["필수 DB 상태 보고"]
+  S --> V["검사 결과 및 독립 승인 확인"]
+  R --> V
+```
+
+- PR은 이벤트에 기록된 두 SHA를 확인하고 checkout과 실행 SHA가 일치해야 한다. 임시 병합의 두 번째 부모가 PR HEAD여야 한다. 시험 대상은 계속 병합 트리다. 리베이스·재푸시·대상 변경 때 새로 실행된 이벤트를 기준으로 다시 계산한다. 트리거가 없는 편집만으로 새 실행이 만들어지지는 않는다.
+- 기존 push는 강제 갱신을 포함해 before와 실행 SHA를 직접 비교한다. 새 infra 브랜치에서 기존 APP·DB 예외는 origin/dev와의 공통 조상을 쓴다. 예상하지 못한 0 SHA, 얕은 이력과 조회 오류는 판정 실패로 남긴다. WEB 수동 실행은 보호 dev와 승인 SHA가 일치해야 한다.
+- Git diff는 NUL 구분과 --no-renames로 두 경로를 모두 센다. 파일 API 페이지를 사용하지 않는다. 별도 워크플로의 기존 paths 필터는 이 보장에 포함되지 않는다.
+- APP·WEB·RAG·PIPE·DB는 독립 실행과 기존 검사 이름을 보존한다. `ci_diff.py`는 #216에서 제공한다. 같은 구현을 각 실행에서 호출하므로 전체 판정은 최대 5회다. Composite Action과 재사용 워크플로를 각각 호출해도 실행 사이에 결과가 공유되지는 않는다. 단일 워크플로로 합치면 검사 출처와 발행 증명이 달라질 수 있어 전환하지 않았다.
+
+## PR 영향도
+
+| 입력 | 검사와 근거 |
+| --- | --- |
+| WEB CSS·이미지, ui.js·embed-widget.js, 일반 HTML | WEB 이미지와 실제 WEB–APP HTTP 계약. APP Dockerfile이 복사하는 세 패키지에 UI가 없다. 로그인과 다른 변경의 합집합은 별도로 검사한다. |
+| API·RAG | APP·RAG와 MCP 계약. REST·계약·main·인증은 WEB도 검사한다. 알 수 없는 apps 하위 입력은 기존 APP·RAG 검사를 유지한다. |
+| rag_shared·루트 requirements.txt | APP·WEB·PIPE·RAG·MCP. 루트 의존성은 DB 검사도 포함한다. WEB은 자체 requirements와 루트 테스트 의존성을 구분한다. |
+| PIPE Intake·Worker | PIPE·APP·RAG·DB. APP 이미지도 rag_pipeline을 복사한다. PIPE Dockerfile 수정은 APP 업그레이드 시험도 실행한다. |
+| 로그인·세션 | API auth, 공유 auth_context, PIPE auth, WEB 로그인 경로와 api_client는 APP·RAG·WEB·PIPE·DB로 확대한다. |
+| DB 증분·계약 | Database와 APP·RAG·PIPE 호환 검사. 증분은 Release Contract에도 연결한다. 기존 versioned 허용 목록과 full 조건을 유지한다. |
+| 릴리스 정책·정의 | Database와 Release Contract. 승인·발행·영수증은 별도 절차다. |
+| Nginx·감시 | reverse-proxy는 WEB, app01 또는 로컬 인증 설정은 APP, pipe01·web01-pipe는 PIPE도 검사한다. DNS는 Monitoring CI를 추가로 실행한다. 실제 DNS 변경 검증은 별도다. |
+| Plane·Discord | #210의 Plane Notify CI는 해당 브랜치가 제공한다. Discord 채널·배포 알림 모듈은 기존 전용 검사에서 검증한다. 알림 자체는 변경하지 않는다. |
+| 문서·인프라 코드 | RAG 판정 단계에서 문서 인코딩과 병합 표식을 검사한다. Terraform .tf·.tfvars는 fmt, ansible 디렉터리 YAML은 Psych 파싱만 한다. 기준 dev에는 해당 IaC 입력이 없어 실제 도구 실행은 미검증이다. 도구가 없으면 실패한다. 초기화·plan·서버 접속은 하지 않는다. |
+| 공통 판정기 | 서비스 검사와 DB 전체 검사. 별도 보조 입력 검사기는 RAG 단계에서 실행한다. |
+
+파일 삭제와 이동은 기존 경로의 서비스도 선택한다. 문서와 IaC 정적 검사는 남아 있는 파일에 수행한다. [서비스 코드](../../.github/scripts/classify_changes.py)와 [DB 코드](../../infra/database/tests/classify_database_changes.py)를 함께 검토한다.
+
+## 실측과 추정
+
+12월 23일 실행된 PR #200 `8e298f51`, #201 `d3b79259`, #210 `c74ba5a1`의 최신 시도에서 서비스 CI만 표본으로 골랐다. 알림 발송 실행은 제외했다. 경과 시간은 첫 잡 로그부터 마지막 잡 로그까지, 잡 합계는 각 잡 로그의 시작과 끝 차이를 더한 값이다. 대기열·청구 단위·러너 초기화가 포함된 과금 시간과 차이가 있다. 본시험은 서비스 시험이나 리허설까지 수행한 워크플로 수다.
+
+| 서비스 | 실행 | 본시험 | 평균 경과(초) | 최대 경과(초) | 잡 합계(초) | 원본 실행 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| APP CI | 3 | 2 | 444.4 | 684.0 | 1312.8 | [#201](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300159675) · [#200](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300151488) · [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173014) |
+| WEB CI | 3 | 2 | 28.3 | 41.7 | 84.8 | [#201](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300159696) · [#200](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300151662) · [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173228) |
+| Pipeline CI | 3 | 3 | 85.1 | 86.8 | 255.4 | [#201](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300159883) · [#200](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300151638) · [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173269) |
+| RAG CI | 3 | 2 | 209.0 | 371.2 | 603.8 | [#201](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300159702) · [#200](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300151517) · [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173019) |
+| Database CI | 3 | 2 | 139.0 | 207.9 | 602.3 | [#201](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300159823) · [#200](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51300151521) · [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173526) |
+| Plane Notify CI | 1 | 1 | 8.9 | 8.9 | 8.9 | [#210](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173040) |
+
+PR별로 5·5·6회, 총 16회 중 본시험 12회다. 실행된 잡 31개, 생략 17개, 로그 합계 2,868.0초다. 최신 결과 실패 0건, 동일 HEAD와 워크플로 ID 중복 0건이다. 이전 시도 번호가 없어 재실행 횟수는 확인하지 못했다. push와 PR은 검증 목적이 달라 중복으로 집계하지 않았다.
+
+| #210 | 변경 전 실측 | 후보 재현 또는 추정 |
+| --- | --- | --- |
+| 경로 | 50 | 같은 부모를 로컬에서 재병합해 15개 확인 |
+| 서비스 본시험 | 6개 | Plane Notify 1개 예상. 기존 [격리 시험 127건](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/51291173040/job/158442515574) 성공 |
+| 직접 실행한 Docker build | APP 잡 4회, WEB 1회, PIPE 1회 | 해당 명령 6회 생략 예상. 두 잡에서 현재 PIPE 이미지를 각각 빌드했다. 스크립트 내부 빌드는 제외했다. |
+| DB | versioned 리허설 | none과 필수 결과 보고. 리허설 생략과 시험 성공을 구분한다. |
+| 잡 로그 합계 | 1,188.6초 | APP validate 631.0초, MCP 30.7초, DB 설정 3.4초와 리허설 172.1초 등 독립 잡 837.2초가 생략 대상이다. 나머지 잡의 설치·시험 단축과 판정 오버헤드는 미산정이다. |
+
+837.2초는 기존 로그에 근거한 예상 생략량이다. 병렬 실행이 포함돼 PR 완료 시각이 그만큼 빨라진다는 뜻은 아니다. 같은 PR을 수정 후 Actions에서 다시 실행한 실측은 없다.
+
+## CI와 CD 경계 및 복구
+
+1. 최신 PR에 한해 이전 실행을 취소한다. push·병합 큐·수동 실행에는 개별 실행 ID를 붙인다. DB의 기존 취소 조건은 유지한다. 격리 PostgreSQL은 기존 개별 러너와 임시 환경에 둔다.
+2. PIPE·RAG의 pip 다운로드 캐시 키 입력을 루트 요구사항 파일로 고정한다. WEB·MCP는 각 추가 의존성도 사용한다. 토크나이저는 APP Dockerfile의 고정 체크섬으로 캐시 적중 시에도 검증한다. 불일치하면 실패시키고 원본과 고정 버전을 대조한 뒤 캐시 키를 새로 잡는다.
+3. APP은 과거 두 소비자 소스를 git archive로 읽어 전체 이력이 필요하다. 기존 DB 병렬 리허설과 서비스별 독립 실행을 유지한다. 검증·발행 간 BuildKit 캐시와 이미지 전달을 공유하지 않는다. 별도 서명 절차를 보존하며 기존 증빙 아티팩트와 보존 기간은 변경하지 않는다.
+4. dev 규칙의 [필수 검사](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/rules/28641817?ref=refs%2Fheads%2Fdev)는 Verify versioned DB migrations다. PR 승인 1명과 기존 리뷰 정책을 유지한다. PR에서는 배포하지 않는다. 보호 dev의 적격 push 또는 기존 WEB 수동 승인 경로에서 이미지 검증·발행·Digest 증명을 거친다. [배포 순서](deployment.md)와 [승인 및 추적](security-observability.md)에 따라 릴리스·Environment 승인과 이전 DEPLOYED 영수증을 확인하고 서버가 Pull한다.
+5. 판정 오류가 나면 병합을 멈추고 이벤트와 checkout의 부모, Git 이력, DB base 출력을 대조한다. 불일치한 과거 실행 결과를 재사용하지 않는다. 필요하면 후속 최적화를 먼저 원복하는 PR을 제출하고 #216의 비교 수정은 별도로 판단한다. 실제 서비스 장애는 [기존 복구 절차](recovery.md)를 따른다.
