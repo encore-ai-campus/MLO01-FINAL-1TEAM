@@ -12,6 +12,15 @@ BEGIN
                    AND proowner='rag_db_migrator'::regrole) THEN
     RAISE EXCEPTION 'Unexpected migration target or prerequisite owner';
  END IF;
+ LOCK TABLE public.department IN ACCESS EXCLUSIVE MODE;
+ IF EXISTS (
+    SELECT FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class s ON s.oid=d.objid
+    WHERE d.classid='pg_catalog.pg_class'::regclass AND d.refclassid=d.classid
+    AND d.refobjid='public.department'::regclass AND d.refobjsubid>0
+    AND d.deptype IN ('a','i') AND s.relkind='S'
+ ) THEN
+    RAISE EXCEPTION 'Unexpected sequence dependency on department';
+ END IF;
  IF EXISTS (SELECT FROM pg_class WHERE oid='public.department'::regclass AND relowner='postgres'::regrole) THEN
     ALTER TABLE public.department OWNER TO rag_db_migrator;
  END IF;

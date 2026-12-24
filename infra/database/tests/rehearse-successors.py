@@ -61,14 +61,26 @@ def check(container, db, contract):
         if owner != "postgres":
             raise AssertionError("A needs the original department owner fixture")
         pre = runner.SESSION + "BEGIN;\n" + runner.FINGERPRINT
-        try:
-            query(pre + "ALTER TABLE public.department OWNER TO rag_admin;\n" +
-                  prepare.decode() + "\nROLLBACK;")
-        except subprocess.CalledProcessError as exc:
-            if b"Unexpected migration target or prerequisite owner" not in exc.stderr:
-                raise
-        else:
-            raise AssertionError("Unexpected department owner accepted")
+        for before, after, reason in (
+            ("ALTER TABLE public.department OWNER TO rag_admin;", "",
+             b"Unexpected migration target or prerequisite owner"),
+            ("CREATE SEQUENCE public.guard_seq OWNED BY public.department.dept_code;", "",
+             b"Unexpected sequence dependency on department"),
+            ("ALTER TABLE public.department ADD COLUMN guard_id bigint GENERATED ALWAYS AS IDENTITY;", "",
+             b"Unexpected sequence dependency on department"),
+            ("", "DO $$ BEGIN RAISE EXCEPTION 'abort after ownership'; END; $$;",
+             b"abort after ownership"),
+        ):
+            try:
+                query(pre + before + "\n" + prepare.decode() + "\n" + after + "\nROLLBACK;")
+            except subprocess.CalledProcessError as exc:
+                if reason not in exc.stderr:
+                    raise
+            else:
+                raise AssertionError(f"Expected preparation to abort: {reason!r}")
+            if (query(OWNER).strip() != owner or query(SNAPSHOT) != snapshot
+                    or json.loads(query(runner.HISTORY)) != history):
+                raise AssertionError("Preparation abort changed owner, snapshot or history")
         staged = query(pre + prepare.decode() + "\n" + OWNER + SNAPSHOT + "; ROLLBACK;").splitlines()
         if staged != ["rag_db_migrator", snapshot.strip()]:
             raise AssertionError("Preparation changed unrelated owners, ACLs, constraints or rows")
