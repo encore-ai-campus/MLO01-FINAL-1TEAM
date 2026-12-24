@@ -340,6 +340,10 @@ class Deployment:
             self.state.pop("previous", None)
         else:
             self.state["current"] = previous
+            # Only a fresh APP02 bootstrap can be undone to an empty host.
+            # Keep any real rollback target across a failed upgrade.
+            if getattr(self.runtime, "project", None) == "app02" and self.state.get("previous") is None:
+                self.state.pop("previous", None)
         if target.get("digest"):
             self.state.setdefault("failed", {})[target["digest"]] = target["sha"]
         del self.state["pending"]

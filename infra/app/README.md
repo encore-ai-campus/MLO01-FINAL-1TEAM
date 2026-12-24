@@ -156,5 +156,10 @@ Interrupted transactions take priority over new approvals.
 Drain the node before running `/usr/bin/python3 /opt/app/cd/pull-deploy.py --rollback`.
 First-release rollback on APP02 stops and removes only the verified service container.
 Unexpected ownership or cleanup failure holds recovery for operator review. Later
-upgrades restore the previous image after DB preflight. No rollback changes the database,
+upgrades restore the previous image after DB preflight. If the first upgrade fails and
+the bootstrap image is restored, a further manual rollback reports `No recorded previous
+deployment` and leaves the recovered service running. For recovery performed by an older
+runner, check the audit history before any rollback. A legacy `previous: null` can also
+mean a recovered deployment and must not be used to infer a safe first-release undo.
+No rollback changes the database,
 other hosts or volumes. Never enable the APP01 timer on APP02.
