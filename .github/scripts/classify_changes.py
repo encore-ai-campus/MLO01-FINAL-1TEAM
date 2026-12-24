@@ -69,7 +69,7 @@ MCP_INPUTS = {
 
 
 # WEB copies apps/ui. APP copies only rag_api, rag_shared and rag_pipeline.
-# Limit this exception to previews: protected push publication stays unchanged.
+# Keep cross-service validation separate from image publication.
 WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js)$")
 NOTIFY_ONLY = re.compile(r"\.github/scripts/discord_[^/]+\.py")
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
@@ -92,7 +92,7 @@ def classify(paths, *, preview=None):
             continue
         if path.startswith(AUTH_INPUTS):
             selected.update(("app_ci", "rag_ci", "web_ci", "pipe_ci"))
-        elif preview and WEB_ASSET.fullmatch(path):
+        elif WEB_ASSET.fullmatch(path):
             selected.update(("web_ci", "web_image"))
             continue
         if path.startswith(("infra/database/migrations/", "infra/database/tests/contracts/")):
@@ -107,7 +107,10 @@ def classify(paths, *, preview=None):
         if path.startswith("infra/pipeline/Dockerfile"):
             # APP CI additionally builds PIPE for the upgrade rehearsal.
             selected.add("app_ci")
-        if path in APP_INPUTS or path.startswith("apps/"):
+        if path.startswith("apps/ui/"):
+            # UI can require APP contract tests but is excluded from its Docker context.
+            selected.update(("app_ci", "rag_ci"))
+        elif path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)
         if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
             ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/",
