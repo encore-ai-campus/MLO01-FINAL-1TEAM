@@ -49,6 +49,32 @@ flowchart TD
 
 파일 삭제와 이동은 기존 경로의 서비스도 선택한다. 문서와 IaC 정적 검사는 남아 있는 파일에 수행한다. [서비스 코드](../../.github/scripts/classify_changes.py)와 [DB 코드](../../infra/database/tests/classify_database_changes.py)를 함께 검토한다.
 
+## 병합 전 최종 회귀 점검
+
+**#216을 먼저 반영한다.** 실제 #210의 과거 이벤트를 재생하면 #217 단독은 깊이 2에 7203e37c가 없어 서비스·DB 비교가 모두 실패한다. #216을 합친 트리에서는 같은 깊이로 15개를 판정한다. 깊이 1은 부모를 확인할 수 없어 실패한다. 실패 시 두 판정기 모두 생략을 허용하는 출력을 남기지 않는다. 독립 승인 후 #216이 반영되면 #217에 최신 dev를 반영해 필수 검사를 다시 확인한다.
+
+| 변경 또는 사건 | 실행할 검사 | 생략 가능한 작업 |
+| --- | --- | --- |
+| dev를 먼저 병합해 갱신한 PR, 일반 병합, rebase, squash | PR은 검증한 첫 부모와 통합 트리, push는 before와 결과의 전체 차이로 판정 | dev에만 있던 경로의 중복 검사 |
+| WEB 정적 자산만 변경 | WEB·HTTP 계약 | APP·RAG 본시험과 PIPE·DB 리허설 |
+| WEB 세션·템플릿 | WEB·APP·RAG·PIPE 및 DB full | APP·PIPE 이미지 발행 |
+| APP API 일반 경로 | APP·RAG·MCP·WEB | PIPE·DB는 관련 입력이 없으면 생략 |
+| 공통 requirements.txt | APP·WEB·PIPE·RAG·MCP·DB | WEB 이미지는 자체 의존성만 복사하므로 발행 생략 |
+| PIPE worker | APP·RAG·PIPE·DB | WEB과 MCP는 추가 계약 변경이 없으면 생략 |
+| DB 증분 SQL | Database·APP·PIPE·RAG·Release | 이미지 발행 |
+| MON 또는 공통 릴리스 | Monitoring 또는 Release Contract. infra/release 코드는 DB full도 수행 | 무관한 서비스 빌드 |
+| Plane Notify 또는 Discord 모듈 | #210의 Plane 전용 시험 또는 두 Discord 계약 검사 | PR 서비스 이미지와 DB 리허설 |
+| 일반 문서, Terraform, Ansible | RAG 판정 단계의 문서 검사, fmt 또는 YAML 파싱 | 서비스 본시험·이미지·DB 리허설 |
+
+모든 행에서 PR의 RAG 시험과 Verify versioned DB migrations 상태를 유지한다. 혼합 변경은 합집합을 쓴다. 이름 변경은 이동 전후 두 경로를 반영한다. WEB 수동 실행은 보호 dev와 일치하는 전체 승인 SHA를 요구한다. PR에서는 이미지를 발행하지 않는다.
+
+### 보호된 dev의 이미지와 실행 비용
+
+- UI만 바뀐 경우 WEB 이미지만 발행 대상으로 정한다. [APP Dockerfile](../../infra/app/Dockerfile)은 UI를 복사하지 않는다. 템플릿·세션 변경은 기존 호환성 시험을 계속 수행한다. #220의 6개 경로는 이 조건에 해당한다. API, PIPE 또는 루트 의존성이 함께 바뀌면 해당 이미지도 발행 후보가 된다. 서명·증명·보호 브랜치 조건은 유지한다.
+- DB의 세 고정 backend 스냅샷은 같은 requirements.txt를 사용하지만 루트 파일과는 다르다. 각 잡에서 대상 SHA를 먼저 검증하고 해당 스냅샷의 파일을 pip 다운로드 캐시 키로 쓴다. 캐시 적중 여부와 관계없이 설치를 수행한다. 캐시가 비어 있는 병렬 첫 실행의 절감은 가정하지 않는다.
+- 서비스별 설치 환경과 PostgreSQL은 공유하지 않는다. APP 업그레이드와 PIPE 검증은 서로 다른 러너에서 독립적으로 이미지를 만든다. 릴리스·DB의 공통 시험과 두 Discord 계약의 중복 부분도 독립적인 실패 검출을 위해 유지한다. 배포·마이그레이션·승인·영수증에는 새 취소 정책을 적용하지 않는다. 다섯 CI의 시험 아티팩트 업로드는 없고 별도 발행·승인·영수증 증빙의 보존 설정은 유지한다.
+- 카드 후보 e89921f는 discord-notification-ci.yml 및 deployment-notification-ci.yml의 트리거가 충돌한다. #167의 app-ci.yml은 기존 dev와도 충돌한다. 두 경우 모두 통합 전에 담당자끼리 확인한다.
+
 ## 실측과 추정
 
 12월 23일 실행된 PR #200 `8e298f51`, #201 `d3b79259`, #210 `c74ba5a1`의 최신 시도에서 서비스 CI만 표본으로 골랐다. 알림 발송 실행은 제외했다. 경과 시간은 첫 잡 로그부터 마지막 잡 로그까지, 잡 합계는 각 잡 로그의 시작과 끝 차이를 더한 값이다. 대기열·청구 단위·러너 초기화가 포함된 과금 시간과 차이가 있다. 본시험은 서비스 시험이나 리허설까지 수행한 워크플로 수다.

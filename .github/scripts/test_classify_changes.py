@@ -1,4 +1,5 @@
 from contextlib import chdir
+from functools import partial
 import os
 from pathlib import Path
 import subprocess
@@ -292,5 +293,6 @@ class IntegrationHistoryTests(TestCase):
         self.assert_push_scope()
 
     def test_unavailable_commit_is_not_an_empty_diff(self):
-        with self.assertRaises(subprocess.CalledProcessError):
+        capture = partial(subprocess.check_output, stderr=subprocess.PIPE)
+        with patch("subprocess.check_output", capture), self.assertRaises(subprocess.CalledProcessError):
             changed_paths("e" * 40, self.base)
