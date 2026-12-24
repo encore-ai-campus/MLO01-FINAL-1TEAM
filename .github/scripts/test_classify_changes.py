@@ -1,5 +1,8 @@
+from contextlib import chdir
+from functools import partial
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
@@ -26,13 +29,52 @@ class ChangeScopeTests(TestCase):
         for path in ("apps/pipeline/x.py", "apps/new_app/x.py", "infra/app/Dockerfile", ".dockerignore", "infra/app/Dockerfile.dockerignore"):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), {"app_ci", "rag_ci", "app_image"})
-        self.assertEqual(classify(["apps/ui/static/ui.js"]), app_and_web | {"web_image"})
+        self.assertEqual(classify(["apps/ui/static/ui.js"]), (app_and_web - {"app_image"}) | {"web_image"})
         for path in ("infra/web/Dockerfile", "infra/web/requirements.txt"):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), {"web_ci", "web_image"})
         self.assertEqual(classify(["infra/reverse-proxy/web01.conf"]), {"web_ci"})
-        self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"pipe_ci", "pipe_image"})
-        self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"pipe_ci"})
+        self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"app_ci", "pipe_ci", "pipe_image"})
+        self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"app_ci", "rag_ci", "pipe_ci"})
+
+    def test_web_presentation_preview_preserves_mixed_inputs_and_push(self):
+        for path in ("apps/ui/static/css/upmutok.css", "apps/ui/static/js/embed-widget.js",
+                     "apps/ui/static/images/a.png"):
+            self.assertEqual(classify([path], preview=True), {"web_ci", "web_image"})
+            self.assertEqual(classify([path], preview=False), {"web_ci", "web_image"})
+            for other in ("apps/rag_api/main.py", "apps/rag_pipeline/main.py", "apps/rag_shared/model.py"):
+                self.assertLessEqual(classify([other]), classify([path, other], preview=True))
+
+    def test_ui_push_does_not_publish_app_or_hide_mixed_image_inputs(self):
+        for path in ("apps/ui/main.py", "apps/ui/templates/layout.html", "apps/ui/static/js/ui.js"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path], preview=False),
+                                 {"web_ci", "web_image", "app_ci", "rag_ci", "pipe_ci"})
+                for other in ("apps/rag_api/main.py", "apps/rag_pipeline/worker.py",
+                              "requirements.txt", "infra/app/Dockerfile"):
+                    for pair in ([path, other], [other, path]):
+                        self.assertLessEqual({"app_image", "web_image"}, classify(pair, preview=False))
+
+    def test_template_session_contracts_do_not_depend_on_neighbor_changes(self):
+        for name in ("layout.html", "_sidebar.html", "groupware.html", "live.html",
+                     "partials/document.html", "partials/search.html", "future.html"):
+            path = "apps/ui/templates/" + name
+            with self.subTest(path=path):
+                self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "pipe_ci", "web_image"},
+                                     classify([path], preview=True))
+
+    def test_cross_service_contracts(self):
+        for path in ("apps/rag_api/auth/login.py", "apps/rag_pipeline/auth.py",
+                     "apps/ui/api_client.py", "apps/ui/templates/login.html", "apps/rag_shared/auth_context.py",
+                     "apps/ui/templates/_local_login.html", "apps/ui/templates/login_entry.html",
+                     "apps/ui/templates/session_unavailable.html", "apps/ui/static/js/ui.js",
+                     "apps/ui/templates/account-registration.html", "apps/rag_api/adapters/rest/public.py"):
+            self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "pipe_ci"}, classify([path], preview=True))
+        self.assertIn("pipe_ci", classify(["tests/unit/test_package_boundary.py"]))
+        self.assertIn("pipe_ci", classify(["infra/reverse-proxy/web01-pipe-intake.conf.example"]))
+        self.assertIn("app_ci", classify(["infra/reverse-proxy/app01.conf"]))
+        self.assertEqual(classify([".github/scripts/discord_channels.py"], preview=True), set())
+        self.assertIn("app_ci", classify([".github/scripts/unknown.py"], preview=True))
 
     def test_publication_workflow_changes_only_validate_images(self):
         self.assertEqual(classify([".github/workflows/container-publish.yml"]), {"web_ci", "pipe_ci"})
@@ -85,6 +127,70 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(allow, {"requirements.txt", "apps/", "apps/rag_api/", "apps/rag_api/**",
                                  "apps/rag_shared/", "apps/rag_shared/**", "apps/rag_pipeline/", "apps/rag_pipeline/**"})
 
+    def test_contract_jobs_use_complete_diff_and_reuse_scope(self):
+        from classify_changes import contract_jobs, CONTRACT_JOBS
+        cases = {
+            "infra/monitoring/render.py": {"monitoring"},
+            "infra/dns/README.md": {"monitoring"},
+            "infra/database/migrations/v2.1/001.sql": {"release_contract"},
+            "infra/database/release_policy.py": {"release_contract"},
+            ".github/workflows/release.yml": {"release_contract", "deployment_contract"},
+            ".github/scripts/discord_channels.py": {"discord", "deployment_contract"},
+            ".github/scripts/discord_deployment.py": {"discord", "deployment_contract"},
+            ".github/workflows/discord-notify.yml": {"discord"},
+            ".github/workflows/database-cd.yml": {"deployment_contract"},
+            ".github/tests/test_discord_comment.py": {"discord"},
+            ".github/scripts/ci_diff.py": set(CONTRACT_JOBS),
+            "infra/plane-notify/relay.py": set(),
+        }
+        for path, jobs in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(contract_jobs([path]), jobs)
+        self.assertEqual(contract_jobs([f"docs/{i}.md" for i in range(3100)] + list(cases)[:6]),
+                         set(CONTRACT_JOBS))
+        workflow = (self.root / ".github/workflows/app-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("CHECK_CONTRACT_INPUTS: '1'", workflow)
+        for name in CONTRACT_JOBS:
+            self.assertIn(f"needs.scope.outputs.{name} == 'true'", workflow)
+            self.assertIn(f"steps.scope.outputs.{name}", workflow)
+
+    def test_discord_card_only_and_mixed_pr(self):
+        from classify_changes import contract_jobs
+        for name in ("discord_cards.py", "discord_events.py", "discord_channels.py", "discord_deployment.py"):
+            path = ".github/scripts/" + name
+            self.assertEqual(contract_jobs([path]), {"discord", "deployment_contract"})
+            self.assertEqual(classify([path], preview=True), set())
+            self.assertIn("app_ci", classify([path, "apps/rag_api/main.py"], preview=True))
+            self.assertIn("app_ci", classify([path], preview=False))
+
+    def test_runtime_dependencies_reach_consumers(self):
+        for path in ("apps/rag_api/documents/service.py", "apps/rag_pipeline/ingestion.py",
+                     "apps/rag_pipeline/main.py", "apps/rag_pipeline/intake_store.py"):
+            self.assertIn("web_ci", classify([path], preview=True))
+        for path in ("tests/fakes.py", "tests/unit/asgi_client.py"):
+            self.assertIn("pipe_ci", classify([path]))
+        for path in ("infra/database/tests/verify-v24-image-contracts.py",
+                     "infra/database/tests/rehearse-versioned.sh", "infra/database/migrate_v21.py"):
+            self.assertEqual(classify([path]), {"app_ci", "rag_ci", "pipe_ci"})
+        self.assertLessEqual({"web_ci", "app_ci", "pipe_ci", "rag_ci"},
+                             classify(["apps/ui/main.py"], preview=True))
+
+    def test_input_checks_only_parse_static_files(self):
+        from verify_inputs import kind, verify
+        self.assertEqual(kind("infra/terraform/web.tf"), "terraform")
+        self.assertEqual(kind("infra/ansible/roles/web/tasks/main.yml"), "ansible")
+        self.assertEqual(kind("infra/iac/ansible-vm/tasks/verify.yml"), "ansible")
+        self.assertIsNone(kind(".github/workflows/web-ci.yml"))
+        self.assertEqual(kind("docs/cicd/README.md"), "docs")
+        with patch("verify_inputs.subprocess.run") as run, patch.object(Path, "exists", return_value=True), \
+                patch.object(Path, "read_bytes", return_value=b"---"):
+            verify(["infra/ansible/site.yml", "infra/terraform/web.tf"])
+            self.assertEqual([c.args[0][0] for c in run.call_args_list], ["ruby", "terraform"])
+            self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
+        with patch.object(Path, "read_bytes", return_value=b"<<<<<<< main"):
+            with self.assertRaises(ValueError):
+                verify(["README.md"])
+
     def test_mixed_change_still_builds_the_image(self):
         self.assertEqual(classify(["README.md", "apps/rag_api/main.py",
                                    ".github/workflows/discord-notify.yml"]), {"app_ci", "rag_ci", "app_image", "web_ci"})
@@ -96,7 +202,7 @@ class ChangeScopeTests(TestCase):
 
     def test_mcp_is_an_independent_ci_output(self):
         cases = {
-            "apps/ui/static/ui.js": (True, True, True, True, True, False, False, False),
+            "apps/ui/static/ui.js": (True, True, False, True, True, False, False, False),
             "requirements-mcp.txt": (False, False, False, False, False, False, False, True),
             "requirements.txt": (True, True, True, True, False, True, True, True),
             "apps/rag_api/README.md": (False, False, False, False, False, False, False, False),
@@ -106,9 +212,9 @@ class ChangeScopeTests(TestCase):
             "apps/rag_pipeline/pack_store.py": (True, True, True, False, False, True, True, False),
             "tests/unit/test_mcp_transport.py": (False, True, False, False, False, False, False, True),
             "tests/integration/conftest.py": (False, True, False, False, False, True, False, True),
-            "tests/unit/conftest.py": (False, True, False, False, False, False, False, True),
+            "tests/unit/conftest.py": (False, True, False, False, False, True, False, True),
             "tests/mcp_fixture.py": (False, True, False, False, False, False, False, True),
-            "pytest.ini": (False, True, False, False, False, False, False, True),
+            "pytest.ini": (False, True, False, False, False, True, False, True),
             "scripts/check_mcp.py": (False, True, False, False, False, False, False, True),
             ".github/workflows/rag-ci.yml": (False, True, False, False, False, False, False, True),
             "infra/monitoring/compose.yml": (False, False, False, False, False, False, False, False),
@@ -128,3 +234,65 @@ class ChangeScopeTests(TestCase):
                         output.read_text().splitlines(),
                         [f"{scope}={str(value).lower()}" for scope, value in zip((*SCOPES, "mcp_ci"), expected)],
                     )
+
+
+class IntegrationHistoryTests(TestCase):
+    """Build real local histories. No fetch, credentials or live branch required."""
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+             "-c", "commit.gpgsign=false", *args], text=True,
+        ).strip()
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(chdir(directory))
+        self.git("init", "-q", "-b", "dev")
+        for name in ("apps/rag_pipeline/worker.py", "apps/rag_api/main.py"):
+            path = Path(name)
+            path.parent.mkdir(parents=True)
+            path.write_text(name, encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        self.git("switch", "-qc", "topic")
+        self.git("mv", "apps/rag_pipeline/worker.py", "outside.py")
+        self.git("rm", "-q", "apps/rag_api/main.py")
+        Path("requirements.txt").touch()
+        self.git("add", ".")
+        self.git("commit", "-qm", "move, delete and add")
+        self.git("switch", "-q", "dev")
+        Path("apps/ui").mkdir()
+        Path("apps/ui/main.py").touch()
+        self.git("add", ".")
+        self.git("commit", "-qm", "target advanced")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def assert_push_scope(self):
+        paths = changed_paths(self.base, self.git("rev-parse", "HEAD"))
+        self.assertCountEqual(paths, ["apps/rag_pipeline/worker.py", "outside.py",
+                                      "apps/rag_api/main.py", "requirements.txt"])
+        self.assertEqual(classify(paths, preview=False), set(SCOPES) - {"web_image"})
+
+    def test_merge_after_updating_topic_with_dev(self):
+        self.git("switch", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "dev")
+        self.git("switch", "-q", "dev")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "topic")
+        self.assert_push_scope()
+
+    def test_rebased_push(self):
+        self.git("rebase", "-q", "dev", "topic")
+        self.git("switch", "-q", "dev")
+        self.git("merge", "-q", "--ff-only", "topic")
+        self.assert_push_scope()
+
+    def test_squashed_push(self):
+        self.git("merge", "-q", "--squash", "topic")
+        self.git("commit", "-qm", "squash")
+        self.assert_push_scope()
+
+    def test_unavailable_commit_is_not_an_empty_diff(self):
+        capture = partial(subprocess.check_output, stderr=subprocess.PIPE)
+        with patch("subprocess.check_output", capture), self.assertRaises(subprocess.CalledProcessError):
+            changed_paths("e" * 40, self.base)

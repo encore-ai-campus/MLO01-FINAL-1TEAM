@@ -30,6 +30,13 @@ def database_input(path):
         return True
     if path.lower().endswith((".md", ".rst", ".adoc")):
         return False
+    if path in {"apps/ui/main.py", "apps/rag_shared/db_contract_v24.py", "apps/rag_shared/image_db.py"}:
+        return True
+    if path.startswith(("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+                        "apps/ui/static/login/", "apps/ui/templates/",
+                        "apps/ui/static/js/ui.js", "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",
+                        "apps/rag_api/adapters/rest/deps.py")):
+        return True
     return path.startswith(("db/", "infra/database/", "infra/release/", "infra/rehearsal/fixtures/",
                             "apps/rag_pipeline/", "apps/pipeline/", "tests/integration/")) or path in {
         ".gitattributes", ".github/workflows/database-ci.yml", ".github/workflows/database-cd.yml",
