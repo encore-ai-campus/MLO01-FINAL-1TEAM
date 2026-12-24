@@ -126,7 +126,7 @@ def _unit_salary_spans(units: list[str], offset: int) -> Iterable[tuple[int, int
 
 
 def _is_salary_sentence(unit: str) -> bool:
-    return _SALARY_WORDS.search(unit) and _has_person(unit)
+    return _SALARY_WORDS.search(unit) is not None and _has_person(unit)
 
 
 def _matches(text: str, kind: str) -> Iterable[tuple[int, int]]:

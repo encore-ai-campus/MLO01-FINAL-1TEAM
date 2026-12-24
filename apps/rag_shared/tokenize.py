@@ -66,7 +66,7 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
         for term in (c.canonical_term, *c.synonyms):
             # 사전 용어도 본문과 같이 정규화(경계 계약 2.4, 7차 회신 2절 확정)
             _add_term(_normalize(term), words, spaced)
-    key =(frozenset(words), frozenset(spaced), dict_version)
+    key = (frozenset(words), frozenset(spaced), dict_version)
     if _state is not None and key == _loaded_key:
         return
     kiwi = Kiwi()

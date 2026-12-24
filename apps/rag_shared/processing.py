@@ -73,7 +73,7 @@ def read_source(text: str) -> Source:
 
 
 def _is_doc_id_changed(doc_id, path_doc_id_before: str | None) -> bool:
-    return path_doc_id_before and doc_id != path_doc_id_before
+    return bool(path_doc_id_before) and doc_id != path_doc_id_before
 
 
 def _has_manual_classification(prev: Previous | None) -> bool:
