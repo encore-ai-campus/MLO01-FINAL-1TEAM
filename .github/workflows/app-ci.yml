@@ -68,7 +68,10 @@ jobs:
 
   validate:
     needs: scope
-    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
+    # Preserve failed-scope reporting, but let superseded PR jobs stop.
+    if: >-
+      always() && (github.event_name != 'pull_request' || !cancelled()) &&
+      (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
