@@ -19,7 +19,7 @@ def values(card):
 
 
 def preview(card):
-    return "".join(f["value"] for f in card["fields"] if f["name"] in ("댓글", "본문", "\u200b"))
+    return "".join(f["value"] for f in card["fields"] if f["name"].split(" · ")[0] in ("댓글", "본문"))
 
 
 class CardPolicy(unittest.TestCase):
@@ -272,6 +272,45 @@ class CardPolicy(unittest.TestCase):
                     self.assertLessEqual(relay.units(card["title"] + card["description"] + card["footer"]["text"]) +
                                          sum(relay.units(f["name"] + f["value"]) for f in card["fields"]), 6000)
 
+    def test_korean_credential_labels_before_clipping(self):
+        for key in ("비밀 번호", "토 큰", "인증 키", "인증-키", "API 키", "개인 키", "인증 헤더",
+                    "패스워드", "웹훅 주소", "비밀_키", "액세스 키", "비밀\u200b번호", "인증\n키"):
+            for sep in (": ", "＝", " → ", " | ", ":\n", "\t"):
+                with self.subTest(key=key, sep=sep):
+                    value = key + sep + "SAMPLEONLY"
+                    self.assertNotIn("SAMP", relay.safe_text(value, len(key + sep) + 5))
+                    self.assertNotIn("SAMP", relay.comment_text(value))
+
+    def test_korean_credential_split_html_all_audiences(self):
+        self.item["name"] = "비밀 번호 : SAMPLEONLY"
+        self.data["comment_html"] = "<p>인증<strong> 키</strong> = SAMPLEONLY</p>"
+        self.enqueue()
+        self.drain()
+        for dest in (ARCHIVE, PERSONAL):
+            card = self.card(dest)
+            self.assertNotIn("SAMP", json.dumps(card))
+            self.assertIn("비공개", preview(card))
+            self.assertTrue(card["url"].endswith("#comment-" + COMMENT))
+
+    def test_sensitive_ticket_preview_before_public_and_private_cutoff(self):
+        self.item["description_html"] = "<p>" + "가" * 186 + " API 키 : SAMPLEONLY</p>"
+        self.enqueue(ticket=True)
+        self.drain()
+        for dest in (ARCHIVE, PERSONAL):
+            self.assertNotIn("SAMP", preview(self.card(dest)))
+            self.assertIn("비공개", preview(self.card(dest)))
+
+    def test_continuation_numbering_and_sender(self):
+        self.data["comment_html"] = "<p>" + "가" * 3198 + "🌕</p>"
+        self.enqueue()
+        self.drain()
+        card = self.card(PERSONAL)
+        self.assertEqual([f["name"] for f in card["fields"][-5:]],
+                         ["댓글", "댓글 · 2", "댓글 · 3", "댓글 · 4", "원문"])
+        self.assertEqual(preview(card), "가" * 3198 + "🌕")
+        self.assertNotIn("author", card)
+        self.assertEqual(len(self.sent), 2)
+
     def test_private_data_not_in_message_logs_or_database(self):
         for label in ("api_key", "Token", "DB_PASSWORD", "Authorization", "Bearer", "-----BEGIN PRIVATE KEY-----",
                       "비밀번호", "Cookie", "pass\nword", "ghp_", "webhook"):
@@ -305,7 +344,9 @@ class CardPolicy(unittest.TestCase):
             ev = relay.normalize(event("issue_comment", **self.data), cfg)
             self.assertNotIn("avatar_url", relay.embed(cfg, ev))
             os.environ["PLANE_ICON_URL"] = icon
-            self.assertEqual(relay.embed(relay.Config.from_env(), ev)["avatar_url"], icon)
+            msg = relay.embed(relay.Config.from_env(), ev)
+            self.assertEqual(msg["avatar_url"], icon)
+            self.assertEqual(msg["embeds"][0]["author"], {"name": "Plane", "icon_url": icon})
             for key, value in (("PLANE_ICON_URL", icon + "?x=abc"), ("PLANE_ARCHIVE_DETAILS", "yes")):
                 with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
                     relay.Config.from_env()

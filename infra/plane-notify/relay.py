@@ -393,11 +393,19 @@ SENSITIVE = re.compile(
     r"[\w-]{16,32}\.[\w-]{6,32}\.[\w-]{12,}|\b(?=[a-z0-9+/_=-]{0,64}[0-9])(?=[a-z0-9+/_=-]{0,64}[a-z])[a-z0-9+/_=-]{32,})", re.ASCII)
 
 
+# Match labels on a comparison-only copy. Preserve the original paragraph layout.
+LOCAL_CREDENTIAL = re.compile(
+    r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
+    r"액세스키|접근키|api키|accesskey", re.IGNORECASE)
+
+
 def clean_discord(value):
     value = "".join(c for c in unicodedata.normalize("NFKC", value)
                     if c == "\n" or unicodedata.category(c) not in {"Cf", "Cc", "Cs"})
     value = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]{0,20}://|www\.|discord\.gg/)\S+", "〔링크〕", value)
-    if SENSITIVE.search(value) or re.search(r"(?i)pass\s*word|api\s*key|private\s*key|auth\s*orization", value):
+    compact = re.sub(r"[\s_‐‑–—-]+", "", value)
+    if (SENSITIVE.search(value) or LOCAL_CREDENTIAL.search(compact)
+            or re.search(r"(?i)password|apikey|privatekey|authorization", compact)):
         return "〔민감정보 비공개〕"
     value = re.sub(r"(?m)^(\s*)[-+](?=\s)", r"\1•", value)
     value = re.sub(r"(?<=\w)\.(?=[a-zA-Z])", "．", value)
@@ -467,7 +475,8 @@ def preview_fields(body, label):
             boundary = part.rfind("\n")
             if boundary > len(part) // 2:
                 part = part[:boundary + 1]
-        fields.append({"name": label if not fields else "\u200b", "value": part, "inline": False})
+        name = label if not fields else f"{label} · {len(fields) + 1}"
+        fields.append({"name": name, "value": part, "inline": False})
         body = body[len(part):]
     return fields
 
@@ -508,7 +517,8 @@ def detail_embed(config, event, users, item, details):
     # Leave space for the link, the footer, continuation labels and ellipsis.
     used = units(card["title"] + card.get("description", "") + card["footer"]["text"])
     used += sum(units(f["name"] + f["value"]) for f in [*fields, link])
-    body, clipped = excerpt(protected(text), max(1, min(limit, 6000 - used - 24)))
+    used += units(card.get("author", {}).get("name", ""))
+    body, clipped = excerpt(protected(text), max(1, min(limit, 6000 - used - 64)))
     fields.extend(preview_fields(body, "댓글" if comment else "본문"))
     if clipped and comment:
         link["value"] = f"[Plane에서 댓글 전체 확인]({card['url']})"
@@ -789,6 +799,7 @@ def embed(config, event, users=()):
             "content": " ".join(f"<@{uid}>" for uid in users),
             "allowed_mentions": {"parse": [], "users": users, "roles": []},
             "embeds": [{"title": heading, "url": link, "color": COLORS[kind], "fields": fields,
+                        **({"author": {"name": "Plane", "icon_url": config.icon}} if config.icon else {}),
                         "footer": {"text": "업무톡 | Plane Notifications"}}]}
 
 

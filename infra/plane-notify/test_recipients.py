@@ -667,7 +667,7 @@ class CardTests(unittest.TestCase):
         card = relay.detail_embed(cfg, ev, [U], {"name": title}, details)["embeds"][0]
         fields = card["fields"]
         self.assertTrue(all(relay.units(f["value"]) <= 1024 for f in fields))
-        body = "".join(f["value"] for f in fields if f["name"] in ("댓글", "\u200b"))
+        body = "".join(f["value"] for f in fields if f["name"].split(" · ")[0] == "댓글")
         return body, fields[-1]["value"]
 
     def test_preserve_paragraphs_lists_and_breaks(self):
