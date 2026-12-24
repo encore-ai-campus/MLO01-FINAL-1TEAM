@@ -120,6 +120,7 @@ class ChangeScopeTests(TestCase):
                     self.subTest(changed=changed),
                     patch("sys.argv", ["classify_changes.py", "base", "head"]),
                     patch("classify_changes.changed_paths", return_value=[changed]),
+                    patch("classify_changes.comparison_base", return_value="base"),
                     patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
                 ):
                     output.write_text("")
