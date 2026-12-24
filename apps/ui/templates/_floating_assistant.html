@@ -1,12 +1,10 @@
 {% set _is_workspace = (assistant_mode|default('workspace') == 'workspace') %}
 {% set _default_mode = 'ask' if _is_workspace else 'search' %}
 {% set _asst_welcome = assistant_welcome|default('현재 작업 중인 화면을 벗어나지 않고 사내 규정·절차를 바로 AI에게 질문하세요. 근거 원문과 함께 즉시 답변합니다.') %}
-<div class="gw-fab-wrap{{ ' is-workspace' if _is_workspace else '' }}" id="gw-fab-wrap">
-  <span class="gw-tooltip" role="tooltip">업무톡에 규정 물어보기</span>
-  <button type="button" class="gw-fab-btn" id="gw-fab-btn" aria-label="업무톡 규정 위젯 열기">
-    <img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt="">
-  </button>
-</div>
+{% if not _is_workspace %}
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224a">
+  {% include "_assistant_launcher.html" %}
+{% endif %}
 
 <section class="gw-widget{{ ' is-workspace' if _is_workspace else '' }}" id="gw-widget" data-default-mode="{{ _default_mode }}" aria-label="업무톡 규정 어시스턴트" hidden>
   <div class="gw-widget-head">
@@ -14,7 +12,7 @@
       <span class="brand-logo-box"><img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt=""></span>
       <span class="brand-text">
         <span class="row" style="gap:6px"><span class="brand-name" style="font-size:13.5px">업무톡</span><span class="tag-pill" style="padding:1px 6px;font-size:10px">{{ 'AI 어시스턴트' if _is_workspace else '권한 연동' }}</span></span>
-        <span class="brand-role">Tab 전환 · Ctrl/Cmd+. 열기·닫기</span>
+        <span class="brand-role">Ctrl/Cmd+. 열기·닫기</span>
       </span>
     </div>
     <div class="row" style="gap:4px">
@@ -39,7 +37,7 @@
   </div>
   <div class="gw-widget-foot stack" style="gap:8px">
     <div class="row row-between">
-      <span class="small" id="gw-mode-hint">{{ '기본: AI 근거 답변 (Tab 검색 전환)' if _is_workspace else '기본: 빠른 문서 검색' }}</span>
+      <span class="small" id="gw-mode-hint">{{ 'AI 근거 답변' if _is_workspace else '빠른 문서 검색' }}</span>
       <div class="mode-switch">
         <button type="button" class="mode-btn{{ ' is-active-search' if not _is_workspace else '' }}" style="height:24px;padding:0 8px;font-size:11px" data-gw-mode="search">검색</button>
         <button type="button" class="mode-btn{{ ' is-active-ask' if _is_workspace else '' }}" style="height:24px;padding:0 8px;font-size:11px" data-gw-mode="ask">AI 질문</button>
@@ -51,13 +49,13 @@
     </div>
     <form id="gw-search-form" class="row" style="gap:6px;flex-wrap:nowrap" method="post" action="{{ request.url_for('ui-search') }}"
           hx-post="{{ request.url_for('ui-search') }}" hx-target="#gw-widget-result" hx-sync="#gw-widget-result:drop" hx-disabled-elt="find button[type=submit]"{% if _is_workspace %} hidden{% endif %}>
-      <input class="input" id="gw-search-input" style="height:36px" name="query" placeholder="예: 출장비 정산, 연차 신청..." required>
+      <input class="input" id="gw-search-input" aria-label="사내 규정 검색어" maxlength="200" name="query" placeholder="출장비 정산, 연차 신청 등" required>
       <button type="submit" class="btn btn-primary" style="height:36px;white-space:nowrap" data-idle-label="검색" data-loading-label="검색 중...">검색</button>
     </form>
     <form id="gw-ask-form" class="row" style="gap:6px;flex-wrap:nowrap" method="post" action="{{ request.url_for('ui-qa') }}"
           hx-post="{{ request.url_for('ui-qa') }}" hx-target="#gw-widget-result" hx-sync="#gw-widget-result:drop" hx-disabled-elt="find button[type=submit]"{% if not _is_workspace %} hidden{% endif %}>
       <input type="hidden" name="doc_ids" id="gw-ask-doc-ids" value="">
-      <input class="input" id="gw-ask-input" style="height:36px" name="question" placeholder="예: 연차 휴가 신청 절차나 법인카드 정산 기한은?" required>
+      <input class="input" id="gw-ask-input" aria-label="AI에게 질문" maxlength="500" name="question" placeholder="연차 신청은 어떻게 하나요?" required>
       <button type="submit" class="btn btn-primary" style="height:36px;white-space:nowrap" data-idle-label="질문" data-loading-label="답변 중...">질문</button>
     </form>
     <div class="row row-between">

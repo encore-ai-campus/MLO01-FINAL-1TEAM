@@ -1,0 +1,104 @@
+/* Workspace controls use the existing 업무톡 palette. */
+:is(.app-shell,.gw-shell,.gw-widget) :is(a,button,select):focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+:is(.app-shell,.gw-shell,.gw-widget) :is(h1,h2,h3,p,.kv-row,.breadcrumbs,.gw-msg-user) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.sidebar { height: 100dvh; }
+.sidebar-top { min-height: 0; }
+.sidebar-footer { flex: none; }
+.sidebar.is-collapsed .badge-soon { display: none; }
+.sidebar.is-collapsed .nav-item-label,
+.gw-launch-label {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.sidebar :is(.account-pop-name,.account-pop-email) { overflow-wrap: anywhere; }
+.account-popover { max-height: 65dvh; overflow-y: auto; }
+#profile-modal .modal-foot { flex-wrap: wrap; gap: 12px; }
+#profile-modal .small { flex: 1 1 180px; word-break: keep-all; }
+
+/* Keep the assistant in the navigation rail on edit and review screens.
+   The fixed panel stays outside the rail's stacking and scrolling contexts. */
+.sidebar .gw-fab-wrap.is-workspace { position: static; justify-content: center; }
+.sidebar .gw-fab-btn {
+  border: 1px solid var(--accent-border);
+  box-shadow: none;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  width: 40px;
+  height: 40px;
+  gap: 8px;
+}
+.sidebar .gw-fab-btn img { width: 28px; height: 28px; }
+.sidebar:not(.is-collapsed) .gw-fab-btn { width: 100%; border-radius: var(--radius-md); }
+.sidebar:not(.is-collapsed) .gw-launch-label {
+  position: static;
+  clip-path: none;
+  width: auto;
+  height: auto;
+  font-weight: 700;
+  font-size: 13px;
+}
+.gw-widget { max-height: calc(100dvh - 104px); }
+.gw-widget-body { min-height: 0; overflow-wrap: anywhere; }
+.gw-widget :is(.input,.stack,.row) { min-width: 0; }
+.gw-widget-foot .input { flex: 1 1 0; height: 40px; }
+.gw-widget-foot :is(.btn,.mode-btn) { min-height: 36px; }
+.gw-widget-head .row { flex-shrink: 0; }
+.gw-widget :is(.modal-close,.btn) { min-height: 36px; }
+.gw-shell .guest-search-bar:focus-within {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+@media (max-width: 1120px) {
+  .app-shell :is(.topbar,.subtab-bar), .gw-shell .guest-header {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    gap: 10px;
+  }
+  .app-shell :is(.topbar-right,.breadcrumbs,.subtab-list,.panel-header),
+  .gw-shell :is(.guest-nav-left,.guest-nav-right) {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .app-shell :is(.topbar,.subtab-bar) { position: static; }
+  .app-shell :is(.quick-list-left,.kpi-value-row) { min-width: 0; flex-wrap: wrap; }
+  .app-shell .quick-list-row > svg { flex-shrink: 0; }
+  .app-shell .quick-list-left { gap: 6px; }
+  .app-shell .quick-list-sub { flex-basis: 100%; white-space: normal; }
+  .app-shell .kpi-value { white-space: nowrap; }
+  .app-shell .kpi-sub { white-space: normal; overflow-wrap: anywhere; }
+  .app-shell:has(.desk-chat-stage.is-chat-active) .app-main { height: 100dvh; }
+  .app-shell .desk-chat-stage.is-chat-active { flex: 1 1 auto; min-height: 0; }
+}
+@media (max-width: 720px) {
+  .sidebar:not(.is-collapsed) { position: fixed; box-shadow: var(--shadow-popover); }
+  .app-shell:has(.sidebar:not(.is-collapsed)) .app-main { margin-left: var(--sidebar-collapsed); }
+  .gw-widget, .gw-widget.is-workspace {
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: calc(100vw - 24px);
+    max-width: 416px;
+    max-height: calc(100dvh - 36px);
+  }
+  .gw-widget :is(.gw-widget-head,.gw-widget-foot,.gw-widget-body) { padding: 12px; }
+  .gw-widget-head .brand-role { display: none; }
+  .gw-widget-foot .input { font-size: 16px; }
+  .app-shell .quick-list-title { flex-basis: 100%; white-space: normal; }
+  .app-shell :is(.quick-list-title,.quick-list-sub) { overflow-wrap: anywhere; word-break: keep-all; }
+  .app-shell .kpi-cell { padding: 12px; }
+  .app-shell .kpi-value-row { gap: 4px; }
+  .app-shell .kpi-sub { width: 100%; }
+  .app-shell .data-table :is(th,td) { padding: 8px; overflow-wrap: anywhere; }
+}
