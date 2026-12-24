@@ -2,21 +2,9 @@ name: APP CI
 
 on:
   pull_request:
+    # Retargeting a PR sends edited. Recheck the merge even for the same head.
+    types: [opened, synchronize, reopened, edited]
     branches: [main, dev]
-    paths:
-      # Emit the existing validate check on every PR. The scope job controls
-      # whether the validation steps are needed.
-      - '**'
-      - 'apps/rag_api/**'
-      - 'apps/rag_shared/**'
-      - 'infra/app/**'
-      - 'requirements.txt'
-      - 'db/init.sql'
-      - 'db/legacy/init-v1.12.sql'
-      - 'infra/database/compose.yml'
-      - 'infra/database/schema-v2.1-roles.sql'
-      - 'infra/database/v2.2/login.sql'
-      - '.github/workflows/app-ci.yml'
 
   push:
     branches: [dev, 'infra/app-*']

@@ -47,6 +47,16 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(classify([".github/workflows/app-ci.yml", ".github/workflows/rag-ci.yml"]),
                          {"app_ci", "rag_ci"})
 
+    def test_retargeted_pr_rechecks_the_merge_without_path_filters(self):
+        for service in ("app", "rag", "web", "pipeline", "database"):
+            workflow = (self.root / f".github/workflows/{service}-ci.yml").read_text(encoding="utf-8")
+            trigger = workflow.split("  pull_request:\n", 1)[1].split("\n  push:", 1)[0]
+            with self.subTest(service=service):
+                self.assertIn("types: [opened, synchronize, reopened, edited]", trigger)
+                self.assertNotIn("paths:", trigger)
+                self.assertNotIn("paths-ignore:", trigger)
+                self.assertIn("merge_group:", workflow)
+
     def test_app_workflow_starts_for_db_fixture_and_classifier_pushes(self):
         workflow = (self.root / ".github/workflows/app-ci.yml").read_text(encoding="utf-8")
         push = workflow.split("  push:\n", 1)[1].split("  merge_group:", 1)[0]

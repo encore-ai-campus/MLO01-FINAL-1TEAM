@@ -2,12 +2,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
 from ci_diff import changed_paths, comparison_base
-from classify_changes import classify, classify_mcp
+from classify_changes import SCOPES, classify, classify_mcp
 
 
 class MergeScopeTests(TestCase):
@@ -20,9 +21,28 @@ class MergeScopeTests(TestCase):
                                      GITHUB_EVENT_PATH=str(self.event), GITHUB_SHA="d"*40))
         self.payload("a"*40, "c"*40)
 
-    def payload(self, base, head):
-        pr = {"base": {"sha": base}, "head": {"sha": head}}
-        self.event.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
+    def payload(self, base, head, *, retarget=False):
+        pr = {"base": {"sha": base, "ref": "main" if retarget else "dev"}, "head": {"sha": head}}
+        event = {"action": "synchronize", "pull_request": pr}
+        if retarget:
+            event.update(action="edited", changes={"base": {"ref": {"from": "dev"}}})
+        self.event.write_text(json.dumps(event), encoding="utf-8")
+
+    def assert_cli_outputs(self, event_base, merge, target, services, suite):
+        root = Path(__file__).resolve().parents[2]
+        output = self.root / "outputs"
+
+        def run(script):
+            output.write_text("", encoding="utf-8")
+            subprocess.run([sys.executable, "-B", root / script, event_base, merge],
+                           env=dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_SHA=merge),
+                           check=True, stdout=subprocess.PIPE)
+            return output.read_text(encoding="utf-8").splitlines()
+
+        self.assertCountEqual(run(".github/scripts/classify_changes.py"),
+                              [f"{scope}={str(scope in services).lower()}" for scope in (*SCOPES, "mcp_ci")])
+        self.assertCountEqual(run("infra/database/tests/classify_database_changes.py"),
+                              [f"database={str(suite != 'none').lower()}", f"suite={suite}", f"base={target}"])
 
     def test_pr210_merge_after_base_advanced(self):
         # Construct a real Git history without changing the runner's checkout.
@@ -44,12 +64,20 @@ class MergeScopeTests(TestCase):
             return git("rev-parse", "HEAD")
 
         git("init", "-q", "-b", "dev")
-        git("commit", "--allow-empty", "-qm", "base")
+        for name in ("apps/rag_shared/old.py", "apps/ui/view.js", "db/init.sql"):
+            path = repo / name
+            path.parent.mkdir(parents=True)
+            path.write_text(name, encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "base")
         old = git("rev-parse", "HEAD")
         git("switch", "-qc", "topic")
         topic = commit("infra/plane-notify", 15)
         git("switch", "-q", "dev")
-        target = commit("apps/rag_api", 35)
+        # Include an integration test so the stale diff also selects Database CI.
+        (repo / "tests/integration").mkdir(parents=True)
+        (repo / "tests/integration/test_feature.py").touch()
+        target = commit("apps/rag_api", 34)
         git("merge", "--no-ff", "-qm", "test merge", topic)
         merge = git("rev-parse", "HEAD")
         self.payload(old, topic)
@@ -64,9 +92,26 @@ class MergeScopeTests(TestCase):
             self.assertEqual(set(paths), {f"infra/plane-notify/{i}.py" for i in range(15)})
             self.assertFalse(classify(paths))
             self.assertFalse(classify_mcp(paths))
+            self.assert_cli_outputs(old, merge, target, set(), "none")
             self.payload(old, target)
             with self.assertRaises(ValueError):
                 comparison_base(old, merge)
+
+            # Retarget to a branch that advanced again after the edited event.
+            git("switch", "-q", "topic")
+            git("mv", "apps/rag_shared/old.py", "outside.py")
+            git("rm", "-q", "db/init.sql")
+            (repo / "apps/ui/view.js").write_text("changed", encoding="utf-8")
+            git("commit", "-qam", "move, delete and modify")
+            revision = git("rev-parse", "HEAD")
+            git("switch", "-qc", "main", target)
+            main = commit("infra/database/tests", 1)
+            git("merge", "--no-ff", "-qm", "retarget", revision)
+            updated = git("rev-parse", "HEAD")
+            self.payload(target, revision, retarget=True)
+            self.assertEqual(set(changed_paths(main, updated)) - set(paths),
+                             {"apps/rag_shared/old.py", "outside.py", "db/init.sql", "apps/ui/view.js"})
+            self.assert_cli_outputs(target, updated, main, {*SCOPES, "mcp_ci"}, "full")
 
     def test_invalid_parent_count_revision_or_checkout(self):
         for row in ("d", "db", "dbcx", "dbb", "abc", "d0c"):
