@@ -43,7 +43,7 @@ flowchart TD
 | DB 증분·계약 | Database와 APP·RAG·PIPE 호환 검사. 증분은 Release Contract에도 연결한다. 공유 db_contract_v24와 image_db 변경은 DB 전체 검사로 보낸다. APP이 실행하는 업그레이드 스크립트와 검증 도구도 APP·RAG·PIPE에서 검사한다. 기존 versioned 허용 목록과 full 조건을 유지한다. |
 | 릴리스 정책·정의 | Database와 Release Contract. 승인·발행·영수증은 별도 절차다. |
 | Nginx·감시 | reverse-proxy는 WEB, app01 또는 로컬 인증 설정은 APP, pipe01·web01-pipe는 PIPE도 검사한다. DNS는 Monitoring CI를 추가로 실행한다. 실제 DNS 변경 검증은 별도다. |
-| Plane·Discord | #210의 Plane Notify CI는 해당 브랜치가 제공한다. Discord 채널·배포 알림 모듈은 기존 전용 검사에서 검증한다. 알림 자체는 변경하지 않는다. |
+| Plane·Discord | #210의 Plane Notify CI는 해당 브랜치가 제공한다. Discord 모듈(.github/scripts/discord_*.py)은 카드 하나만 바뀌어도 두 알림 계약 검사를 모두 실행한다. 카드 브랜치를 통합할 때 두 CI 파일의 workflow_call을 유지하고 PR paths를 중복 등록하지 않는다. 알림 자체는 변경하지 않는다. |
 | 문서·인프라 코드 | RAG 판정 단계에서 문서 인코딩과 병합 표식을 검사한다. Terraform .tf·.tfvars는 fmt, ansible·ansible-vm 디렉터리 YAML은 Psych 파싱만 한다. 기준 dev에는 해당 IaC 입력이 없다. 별도 IaC 후보 d8a1bc24를 임시 폴더에 추출해 Terraform 1.14.3으로 12개, Ruby 3.3.8 Psych로 31개를 확인했다. 플레이북 3개는 로컬에서 별도로 syntax-check를 통과했다. GitHub 러너의 도구 가용성은 미검증이다. 도구가 없으면 실패한다. 초기화·plan·서버 접속은 하지 않는다. |
 | 공통 판정기 | 서비스 검사와 DB 전체 검사. 별도 보조 입력 검사기는 RAG 단계에서 실행한다. |
 

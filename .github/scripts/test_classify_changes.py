@@ -122,8 +122,8 @@ class ChangeScopeTests(TestCase):
             "infra/database/migrations/v2.1/001.sql": {"release_contract"},
             "infra/database/release_policy.py": {"release_contract"},
             ".github/workflows/release.yml": {"release_contract", "deployment_contract"},
-            ".github/scripts/discord_channels.py": {"discord"},
-            ".github/scripts/discord_deployment.py": {"deployment_contract"},
+            ".github/scripts/discord_channels.py": {"discord", "deployment_contract"},
+            ".github/scripts/discord_deployment.py": {"discord", "deployment_contract"},
             ".github/workflows/discord-notify.yml": {"discord"},
             ".github/workflows/database-cd.yml": {"deployment_contract"},
             ".github/tests/test_discord_comment.py": {"discord"},
@@ -140,6 +140,15 @@ class ChangeScopeTests(TestCase):
         for name in CONTRACT_JOBS:
             self.assertIn(f"needs.scope.outputs.{name} == 'true'", workflow)
             self.assertIn(f"steps.scope.outputs.{name}", workflow)
+
+    def test_discord_card_only_and_mixed_pr(self):
+        from classify_changes import contract_jobs
+        for name in ("discord_cards.py", "discord_events.py", "discord_channels.py", "discord_deployment.py"):
+            path = ".github/scripts/" + name
+            self.assertEqual(contract_jobs([path]), {"discord", "deployment_contract"})
+            self.assertEqual(classify([path], preview=True), set())
+            self.assertIn("app_ci", classify([path, "apps/rag_api/main.py"], preview=True))
+            self.assertIn("app_ci", classify([path], preview=False))
 
     def test_runtime_dependencies_reach_consumers(self):
         for path in ("apps/rag_api/documents/service.py", "apps/rag_pipeline/ingestion.py",

@@ -71,7 +71,7 @@ MCP_INPUTS = {
 # WEB copies apps/ui. APP copies only rag_api, rag_shared and rag_pipeline.
 # Limit this exception to previews: protected push publication stays unchanged.
 WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js)$")
-NOTIFY_ONLY = {".github/scripts/discord_channels.py", ".github/scripts/discord_deployment.py"}
+NOTIFY_ONLY = re.compile(r"\.github/scripts/discord_[^/]+\.py")
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                "apps/rag_pipeline/auth.py", "apps/ui/static/login/",
                # Templates share layouts, account state, role checks and session cookies.
@@ -87,8 +87,8 @@ def classify(paths, *, preview=None):
     for path in paths:
         if path.lower().endswith(DOC_SUFFIXES):
             continue
-        if preview and path in NOTIFY_ONLY:
-            # Dedicated notification workflows cover these two modules.
+        if preview and NOTIFY_ONLY.fullmatch(path):
+            # Both notification contracts cover the shared Discord modules.
             continue
         if path.startswith(AUTH_INPUTS):
             selected.update(("app_ci", "rag_ci", "web_ci", "pipe_ci"))
@@ -153,12 +153,14 @@ def contract_jobs(paths):
             ".github/workflows/release-contract-ci.yml",
         }:
             selected.add("release_contract")
-        if path.startswith((".github/workflows/discord-", ".github/tests/test_discord_")) or path == ".github/scripts/discord_channels.py":
+        if NOTIFY_ONLY.fullmatch(path):
+            selected.update(("discord", "deployment_contract"))
+        if path.startswith((".github/workflows/discord-", ".github/tests/test_discord_")):
             selected.add("discord")
         if path in {".github/workflows/release.yml", ".github/workflows/release-approval.yml",
                     ".github/workflows/release-receipts.yml"}:
             selected.update(("release_contract", "deployment_contract"))
-        if path in {".github/scripts/discord_deployment.py", ".github/workflows/deployment-notification-ci.yml",
+        if path in {".github/workflows/deployment-notification-ci.yml",
                     ".github/workflows/database-cd.yml", ".github/workflows/monitoring-cd.yml"}:
             selected.add("deployment_contract")
     return selected
