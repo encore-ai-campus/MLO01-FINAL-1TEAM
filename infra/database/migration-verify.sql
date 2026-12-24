@@ -22,8 +22,9 @@ BEGIN
         -- Legacy ledgers have no result column. Rows are committed only on success.
     END IF;
     FOREACH version IN ARRAY ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
-                                  '20261208_02','20261208_03','20261209_01','20261209_02',
-                                  '20261209_03','20261210_01'] LOOP
+                                  '20261208_02','20261208_03','20261208_04','20261209_01','20261209_02',
+                                  '20261209_03','20261210_01','20261220_01','20261220_02',
+                                  '20261221_01','20261223_01','20261223_02'] LOOP
         IF version = ANY(applied) AND NOT expected <@ applied THEN
             RAISE EXCEPTION 'Migration history is missing a prerequisite for %', version;
         END IF;
@@ -59,6 +60,89 @@ BEGIN
     END IF;
     -- Check effective rights (including inherited and column grants) only once
     -- the restore-results migration is part of the applied history.
+    -- Only enforce a new contract once its migration is in the committed batch.
+    IF '20261220_02' = ANY(applied) AND NOT EXISTS (
+        SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+        WHERE t.tgrelid='public.auth_audit_log'::regclass AND t.tgenabled IN ('O','A')
+          AND t.tgname='trg_v21_guard_audit_action'
+          AND t.tgtype=7 AND t.tgqual IS NULL  -- BEFORE INSERT FOR EACH ROW, no WHEN filter
+          AND p.proconfig @> ARRAY['search_path=pg_catalog']
+          AND p.oid=to_regprocedure('public.v21_guard_audit_action()')
+          AND NOT p.prosecdef AND p.proowner='rag_db_migrator'::regrole
+          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') =
+              '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41'
+    ) THEN
+        RAISE EXCEPTION '20261220_02 audit guard contract mismatch';
+    END IF;
+    IF '20261221_01' = ANY(applied) AND EXISTS (
+        SELECT FROM (VALUES
+            ('public.answer_feedback'::regclass, ARRAY['is_golden_candidate','golden_candidate_at',
+                'review_status','resolved_by','resolved_at','resolution_note']),
+            ('public.ontology_concept'::regclass, ARRAY['status','allowed_depts','canonical_term',
+                'synonyms','description','term_type','dept_owner','related_doc_ids','knowledge_pack','security_level'])
+        ) AS rules(rel, cols)
+        JOIN pg_class r ON r.oid=rules.rel
+        WHERE r.relowner <> 'rag_db_migrator'::regrole
+           OR has_table_privilege('rag_app',r.oid,'UPDATE,DELETE,TRUNCATE')
+           OR NOT has_table_privilege('rag_app',r.oid,'SELECT')
+           OR NOT has_table_privilege('rag_app',r.oid,'INSERT')
+           OR has_any_column_privilege('rag_app',r.oid,'UPDATE WITH GRANT OPTION')
+           OR ARRAY(SELECT a.attname::text FROM pg_attribute a
+                    WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped
+                      AND has_column_privilege('rag_app',r.oid,a.attnum,'UPDATE') ORDER BY 1)
+                <> ARRAY(SELECT unnest(rules.cols) ORDER BY 1)
+    ) THEN
+        RAISE EXCEPTION '20261221_01 column grants contract mismatch';
+    END IF;
+    IF '20261223_01' = ANY(applied) AND EXISTS (
+        SELECT FROM (VALUES
+            ('public.fn_get_retention_setting(text,integer,integer,integer)',false),
+            ('public.fn_purge_doc_chunks(varchar)',true),
+            ('public.fn_detach_archived_partition(text,text)',true),
+            ('public.fn_purge_pipeline_job_results()',true)
+        ) AS rules(signature,batch_allowed)
+        LEFT JOIN pg_proc p ON p.oid=to_regprocedure(rules.signature)
+        WHERE p.oid IS NULL OR NOT p.prosecdef OR p.proowner <> 'rag_db_migrator'::regrole
+           OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+           OR has_function_privilege('rag_batch',p.oid,'EXECUTE') <> rules.batch_allowed
+           OR EXISTS (SELECT FROM unnest(ARRAY['rag_app','rag_pipeline','rag_auth','rag_monitor','rag_admin']) r
+                      WHERE has_function_privilege(r,p.oid,'EXECUTE'))
+           OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                      WHERE a.grantee=0 OR (a.grantee<>p.proowner AND a.is_grantable))
+    ) THEN
+        RAISE EXCEPTION '20261223_01 retention function contract mismatch';
+    END IF;
+    IF '20261223_02' = ANY(applied) AND (
+        (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.system_setting')
+          AND contype='c' AND convalidated AND conname IN (
+              SELECT 'chk_system_setting_' || k FROM unnest(ARRAY['active_packs','public_ojt_questions',
+                'pack_gate_mode','document_workflow_policy','admin_features','feedback_policy',
+                'input_pii_policy','ontology_policy','retention_policy']) k)) <> 9
+        OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
+              AND p.oid IN (SELECT to_regprocedure(signature) FROM unnest(ARRAY[
+                   'public.fn_setting_is_object(jsonb,text[],text[])',
+                   'public.fn_setting_is_choice(jsonb,text[])',
+                   'public.fn_setting_is_trimmed(jsonb,int)',
+                   'public.fn_setting_is_int(jsonb,int,int)',
+                   'public.fn_setting_is_list(jsonb,text[],int)',
+                   'public.fn_check_setting_active_packs(jsonb)',
+                   'public.fn_check_setting_public_ojt_questions(jsonb)',
+                   'public.fn_check_setting_document_workflow_policy(jsonb)',
+                   'public.fn_check_setting_admin_features(jsonb)',
+                   'public.fn_check_setting_feedback_policy(jsonb)',
+                   'public.fn_check_setting_input_pii_policy(jsonb)',
+                   'public.fn_check_setting_ontology_policy(jsonb)'
+              ]) AS signatures(signature))
+              AND p.prorettype='boolean'::regtype
+              AND NOT has_function_privilege('rag_app',p.oid,'EXECUTE WITH GRANT OPTION')
+              AND p.provolatile='i' AND NOT p.prosecdef AND p.proowner='rag_db_migrator'::regrole
+              AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+              AND has_function_privilege('rag_app',p.oid,'EXECUTE')
+              AND NOT EXISTS (SELECT FROM unnest(ARRAY['rag_pipeline','rag_batch','rag_auth','rag_monitor','rag_admin']) r
+                              WHERE has_function_privilege(r,p.oid,'EXECUTE'))) <> 12
+    ) THEN
+        RAISE EXCEPTION '20261223_02 setting checks contract mismatch';
+    END IF;
     IF '20261209_02' = ANY(applied) THEN
         IF NOT EXISTS (
             SELECT FROM pg_class c
@@ -337,6 +421,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'api_rate table or purge grants differ from the approved contract';
         END IF;
+    END IF;
+    -- Report staged pipeline ACL failures before the supplemental scope checks.
+    IF '20261220_01' = ANY(applied) AND (
+        NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.pipeline_job')
+            AND conname='chk_pipeline_job_accepted_scope' AND contype='c' AND convalidated)
+        OR (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.pipeline_job')
+            AND NOT attisdropped AND NOT attnotnull AND attacl IS NULL
+            AND (attname,format_type(atttypid,atttypmod)) IN
+                (('accepted_security_level','character(1)'),('accepted_allowed_depts','text[]'))) <> 2
+    ) THEN
+        RAISE EXCEPTION '20261220_01 intake scope contract mismatch';
     END IF;
 END;
 $verify$;
