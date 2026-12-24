@@ -36,11 +36,19 @@ class ChangeScopeTests(TestCase):
 
     def test_web_presentation_preview_preserves_mixed_inputs_and_push(self):
         for path in ("apps/ui/static/css/upmutok.css", "apps/ui/static/js/embed-widget.js",
-                     "apps/ui/templates/groupware.html", "apps/ui/static/images/a.png"):
+                     "apps/ui/static/images/a.png"):
             self.assertEqual(classify([path], preview=True), {"web_ci", "web_image"})
             self.assertIn("app_image", classify([path], preview=False))
             for other in ("apps/rag_api/main.py", "apps/rag_pipeline/main.py", "apps/rag_shared/model.py"):
                 self.assertLessEqual(classify([other]), classify([path, other], preview=True))
+
+    def test_template_session_contracts_do_not_depend_on_neighbor_changes(self):
+        for name in ("layout.html", "_sidebar.html", "groupware.html", "live.html",
+                     "partials/document.html", "partials/search.html", "future.html"):
+            path = "apps/ui/templates/" + name
+            with self.subTest(path=path):
+                self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "pipe_ci", "web_image"},
+                                     classify([path], preview=True))
 
     def test_cross_service_contracts(self):
         for path in ("apps/rag_api/auth/login.py", "apps/rag_pipeline/auth.py",

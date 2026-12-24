@@ -70,12 +70,12 @@ MCP_INPUTS = {
 
 # WEB copies apps/ui. APP copies only rag_api, rag_shared and rag_pipeline.
 # Limit this exception to previews: protected push publication stays unchanged.
-WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js|templates/.*\.html)$")
+WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js)$")
 NOTIFY_ONLY = {".github/scripts/discord_channels.py", ".github/scripts/discord_deployment.py"}
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                "apps/rag_pipeline/auth.py", "apps/ui/static/login/",
-               "apps/ui/templates/login", "apps/ui/templates/_local_login", "apps/ui/templates/session",
-               "apps/ui/templates/account", "apps/ui/templates/_account", "apps/ui/static/js/ui.js",
+               # Templates share layouts, account state, role checks and session cookies.
+               "apps/ui/templates/", "apps/ui/static/js/ui.js",
                "apps/ui/api_client.py", "apps/ui/main.py", "apps/rag_api/adapters/rest/public.py",
                "apps/rag_api/adapters/rest/deps.py")
 

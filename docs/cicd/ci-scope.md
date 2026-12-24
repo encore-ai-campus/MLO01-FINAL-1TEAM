@@ -35,16 +35,16 @@ flowchart TD
 
 | 입력 | 검사와 근거 |
 | --- | --- |
-| WEB CSS·이미지, embed-widget.js, 일반 HTML | WEB 이미지와 실제 WEB–APP HTTP 계약. APP Dockerfile이 복사하는 세 패키지에 UI가 없다. 로그인과 다른 변경의 합집합은 별도로 검사한다. |
+| WEB static/css·static/images, embed-widget.js | WEB 이미지와 실제 WEB–APP HTTP 계약. APP Dockerfile이 복사하는 세 패키지에 UI가 없다. 로그인과 다른 변경의 합집합은 별도로 검사한다. |
 | API·RAG | APP·RAG와 MCP 계약. WEB의 HTTP 계약 시험이 실제 API를 생성하므로 API 패키지 변경은 WEB도 검사한다. 알 수 없는 apps 하위 입력은 기존 APP·RAG 검사를 유지한다. |
 | rag_shared·루트 requirements.txt | APP·WEB·PIPE·RAG·MCP. 루트 의존성은 DB 검사도 포함한다. WEB은 자체 requirements와 루트 테스트 의존성을 구분한다. |
 | PIPE Intake·Worker | PIPE·APP·RAG·DB. APP 이미지도 rag_pipeline을 복사한다. Intake 진입점·ingestion·intake_store는 WEB도 검사한다. PIPE Dockerfile 수정은 APP 업그레이드 시험도 실행한다. tests/fakes.py와 tests/unit/asgi_client.py는 PIPE 시험 입력이다. |
-| 로그인·세션 | API auth, 공유 auth_context, PIPE auth, API public·deps, WEB 로그인·계정·세션 경로와 ui.js·api_client·UI main는 APP·RAG·WEB·PIPE·DB로 확대한다. |
+| 로그인·세션 | API auth, 공유 auth_context, PIPE auth, API public·deps, WEB 로그인 자산·전체 템플릿과 ui.js·api_client·UI main는 APP·RAG·WEB·PIPE·DB로 확대한다. layout·_sidebar·groupware·문서와 검색 부분 템플릿도 역할, 로그인 또는 세션 쿠키를 참조하므로 HTML을 일괄 생략하지 않는다. |
 | DB 증분·계약 | Database와 APP·RAG·PIPE 호환 검사. 증분은 Release Contract에도 연결한다. 공유 db_contract_v24와 image_db 변경은 DB 전체 검사로 보낸다. APP이 실행하는 업그레이드 스크립트와 검증 도구도 APP·RAG·PIPE에서 검사한다. 기존 versioned 허용 목록과 full 조건을 유지한다. |
 | 릴리스 정책·정의 | Database와 Release Contract. 승인·발행·영수증은 별도 절차다. |
 | Nginx·감시 | reverse-proxy는 WEB, app01 또는 로컬 인증 설정은 APP, pipe01·web01-pipe는 PIPE도 검사한다. DNS는 Monitoring CI를 추가로 실행한다. 실제 DNS 변경 검증은 별도다. |
 | Plane·Discord | #210의 Plane Notify CI는 해당 브랜치가 제공한다. Discord 채널·배포 알림 모듈은 기존 전용 검사에서 검증한다. 알림 자체는 변경하지 않는다. |
-| 문서·인프라 코드 | RAG 판정 단계에서 문서 인코딩과 병합 표식을 검사한다. Terraform .tf·.tfvars는 fmt, ansible·ansible-vm 디렉터리 YAML은 Psych 파싱만 한다. 기준 dev에는 해당 IaC 입력이 없어 실제 도구 실행은 미검증이다. 도구가 없으면 실패한다. 초기화·plan·서버 접속은 하지 않는다. |
+| 문서·인프라 코드 | RAG 판정 단계에서 문서 인코딩과 병합 표식을 검사한다. Terraform .tf·.tfvars는 fmt, ansible·ansible-vm 디렉터리 YAML은 Psych 파싱만 한다. 기준 dev에는 해당 IaC 입력이 없다. 별도 IaC 후보 d8a1bc24를 임시 폴더에 추출해 Terraform 1.14.3으로 12개, Ruby 3.3.8 Psych로 31개를 확인했다. 플레이북 3개는 로컬에서 별도로 syntax-check를 통과했다. GitHub 러너의 도구 가용성은 미검증이다. 도구가 없으면 실패한다. 초기화·plan·서버 접속은 하지 않는다. |
 | 공통 판정기 | 서비스 검사와 DB 전체 검사. 별도 보조 입력 검사기는 RAG 단계에서 실행한다. |
 
 파일 삭제와 이동은 기존 경로의 서비스도 선택한다. 문서와 IaC 정적 검사는 남아 있는 파일에 수행한다. [서비스 코드](../../.github/scripts/classify_changes.py)와 [DB 코드](../../infra/database/tests/classify_database_changes.py)를 함께 검토한다.
