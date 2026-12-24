@@ -6,6 +6,8 @@ import socket
 import time
 from uuid import UUID, uuid4
 
+from rag_api.auth.login import digest
+
 
 class Refused(Exception):
     """Fail closed. Never include credentials or account data in errors."""
@@ -52,13 +54,13 @@ async def department(conn, approval, requested):
         raise Refused("Invalid scope")
 
 
-async def audit(conn, target, ref, action, event):
+async def audit(conn, target, ref, action, event, *, actor=None):
     # Bootstrap has no logged-in actor. Record the offline decision reference.
     await conn.execute("""
-        INSERT INTO public.auth_audit_log(action,target_user_id,detail_json)
+        INSERT INTO public.auth_audit_log(action,target_user_id,detail_json,actor_user_id)
         VALUES ($1,$2,jsonb_build_object('source','first_admin_lab',
-                'event',$3::text,'approval',$4::uuid))
-    """, action, target, event, ref)
+                'event',$3::text,'approval',$4::uuid),$5)
+    """, action, target, event, ref, actor)
 
 
 @dataclass
@@ -138,14 +140,44 @@ async def issue(conn, approval, requested, deliver):
     return pending
 
 
-async def withdraw(conn, approval, uid, *, disable):
+async def require_successor(conn, uid, token):
+    # Validate a different administrator's own session without refreshing its idle timeout.
+    if not isinstance(token, str) or len(token) != 43:
+        raise Refused("An authenticated successor is required")
+    actor = await conn.fetchval("""
+        SELECT a.user_id
+          FROM public.user_account a
+          JOIN public.department d USING (dept_code)
+          JOIN upmutok_auth.session s ON a.user_id=s.user_id
+         WHERE a.user_id<>$1 AND a.role='admin' AND a.status='active'
+           AND a.auth_provider='local' AND a.password_hash IS NOT NULL AND d.is_active
+           AND s.token_hash=$2 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+         FOR SHARE OF a,d,s
+    """, uid, digest(token))
+    if actor is None:
+        raise Refused("Cannot remove the last active administrator")
+    return actor
+
+
+async def withdraw(conn, approval, uid, *, disable, successor_token=None):
     """Deprivilege the isolated first admin or deactivate it, keeping UUID and audit links."""
-    async with conn.transaction():
+    if conn.is_in_transaction():
+        raise Refused("Own transaction required")
+    async with conn.transaction(isolation="read_committed"):
         await check_lab(conn)
+        # Serialize changes with reservations and other withdrawals, then re-read state.
+        await conn.execute("LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE")
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{uid}")
         await department(conn, approval, approval.department)
         if not isinstance(disable, bool):
             raise Refused("Expected an explicit withdrawal mode")
+        actor = await require_successor(conn, uid, successor_token)
+        if await conn.fetchval("""
+            SELECT EXISTS (SELECT FROM public.auth_audit_log
+                           WHERE detail_json->>'source'='first_admin_lab'
+                             AND detail_json->>'approval'=($1::uuid)::text)
+        """, approval.reference):
+            raise Refused("Approval already used")
         target = await conn.fetchval("""
             UPDATE public.user_account a SET role='employee',
                 status=CASE WHEN $2 THEN 'inactive' ELSE status END,
@@ -165,4 +197,4 @@ async def withdraw(conn, approval, uid, *, disable):
             WHERE user_id=$1 AND token_hash IS NOT NULL
         """, uid)
         await audit(conn, uid, approval.reference, "deactivate" if disable else "role_dept_change",
-                    "account_disabled" if disable else "admin_removed")
+                    "account_disabled" if disable else "admin_removed", actor=actor)

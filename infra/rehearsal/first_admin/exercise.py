@@ -118,17 +118,52 @@ async def run(name, scenario):
                 second = await signin(new)
                 assert await service.session(first) is None
                 print("PASS no session before change, proof and replay checks, real LOCAL login")
-                await denied(withdraw(a, approval, uuid4(), disable=False))
+                decision = replace(approval, reference=uuid4())
+                for mode in (True, False):
+                    for proof in (None, second, secrets.token_urlsafe(32)):
+                        await denied(withdraw(a, decision, uid, disable=mode, successor_token=proof))
+                assert (await service.session(second))["role"] == "admin"
+                print("PASS last administrator protected from self-demotion and deactivation")
+
+                # A separate synthetic successor is a fixture prerequisite, never a supply path.
+                peer = uuid4()
+                peer_login = "lab" + peer.hex[:18]
+                peer_password = secrets.token_urlsafe(28)
+                await a.execute("""
+                    INSERT INTO public.user_account
+                        (user_id,login_id,email,name,auth_provider,status,dept_code,role,password_hash)
+                    VALUES ($1,$2,$3,'Successor fixture','local','active',$4,'employee',
+                            public.crypt($5,public.gen_salt('bf',12)))
+                """, peer, peer_login, peer_login+"@example.invalid", dept, peer_password)
+                proof = await service.verify(peer_login, peer_password, "127.0.0.73", trace_id="fixture")
+                await denied(withdraw(a, decision, uid, disable=False, successor_token=proof))
+                await service.logout(proof)
+                await a.execute("UPDATE public.user_account SET role='admin' WHERE user_id=$1", peer)
+                await denied(withdraw(a, decision, uid, disable=True, successor_token=proof))
+                proof = await service.verify(peer_login, peer_password, "127.0.0.73", trace_id="fixture")
+                await denied(withdraw(a, approval, uid, disable=False, successor_token=proof))
+                await denied(withdraw(a, decision, uuid4(), disable=False, successor_token=proof))
                 assert await service.session(second)
                 with patch("candidate.audit", side_effect=RuntimeError("fixture audit unavailable")):
-                    await denied(withdraw(a, approval, uid, disable=False), RuntimeError)
+                    await denied(withdraw(a, decision, uid, disable=False, successor_token=proof), RuntimeError)
                 assert (await service.session(second))["role"] == "admin"
                 print("PASS failed audit rolls back demotion and revocation together")
-                await withdraw(a, replace(approval, reference=uuid4()), uid, disable=False)
+                outcomes = await asyncio.gather(
+                    withdraw(a, decision, uid, disable=False, successor_token=proof),
+                    withdraw(b, decision, uid, disable=False, successor_token=proof), return_exceptions=True)
+                assert outcomes.count(None) == 1 and sum(isinstance(x, Refused) for x in outcomes) == 1
+                assert (await service.session(proof))["role"] == "admin"
+                await denied(withdraw(a, decision, uid, disable=True, successor_token=proof))
+                print("PASS non-admin and revoked proofs denied; simultaneous withdrawals commit once")
                 assert await service.session(second) is None
                 third = await signin(new)
                 assert (await service.session(third))["role"] == "employee"
-                await withdraw(a, replace(approval, reference=uuid4()), uid, disable=True)
+                await withdraw(a, replace(approval, reference=uuid4()), uid, disable=True, successor_token=proof)
+                assert (await service.session(proof))["role"] == "admin"
+                assert await a.fetchval("""SELECT count(*) FROM public.auth_audit_log
+                    WHERE target_user_id=$1 AND actor_user_id=$2 AND action IN ('role_dept_change','deactivate')
+                    """, uid, peer) == 2
+                await service.logout(proof)
                 assert await service.session(third) is None
                 await denied(signin(new), ApiError)
                 await denied(issue(a, approval, dept, inbox.append))
@@ -141,7 +176,7 @@ async def run(name, scenario):
                 assert [r["action"] for r in records] == [
                     "signup", "approve", "login", "login", "role_dept_change", "login", "deactivate"]
                 assert all(value not in r["details"] for r in records for value in
-                           (temporary, new, first, second, third))
+                           (temporary, new, first, second, third, peer_password, proof))
                 print("PASS demotion, deactivation, all sessions revoked, same UUID, 7 audit events")
 
 
