@@ -1,15 +1,20 @@
 {% set role_key = (account.role|lower) if (local_login_enabled and authenticated and account and account.role) else ('guest' if local_login_enabled else 'open') %}
 {% set role_label = {'dept_manager': '부서장', 'admin': '전사 관리자', 'employee': '일반 직원', 'new_hire': '신입 사원', 'open': '사내 지식 워크스페이스'}.get(role_key, '임직원') %}
 {% set acct_name = account.name if (account and account.name) else '업무톡 사용자' %}
-{% set dept_label = departments.get(account_dept, '전사 공개 · 열람 가능 전체') if account_dept else '전사 공개 · 열람 가능 전체' %}
+{% set dept_label = (departments or {}).get(account_dept) or '소속 정보 없음' %}
 {% set acct_mgmt = (account and account.account_management_available is sameas true) %}
 {% set wf = workflow_capabilities or {} %}
 {% set can_upload = wf.can_upload is sameas true %}
 {% set can_review = wf.can_review is sameas true %}
+{% set has_assistant = active_nav|default('') not in ('search', 'groupware') and (not local_login_enabled or authenticated) %}
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224b">
+{% if local_login_enabled and authenticated %}
+<script defer src="{{ request.url_for('ui-static', path='js/workspace-controls.js') }}?v=20261224b"></script>
+{% endif %}
 <aside class="sidebar" id="app-sidebar" aria-label="주 메뉴">
   <div class="sidebar-top">
     <div class="brand-row">
-      <a class="brand-lockup" href="{{ request.url_for('ui-home') }}">
+      <a class="brand-lockup" href="{{ request.url_for('ui-home') }}" aria-label="업무톡 문서 검색">
         <span class="brand-logo-box"><img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt=""></span>
         <span class="brand-text">
           <span class="brand-name">업무톡</span>
@@ -186,8 +191,9 @@
   </div>
 
   <div class="sidebar-footer">
-    {% if role_key == 'admin' %}
-    <div class="sidebar-pack-pill" title="현재 활성 지식 패키지">IT 서비스 팩 · 운영 중</div>
+    {% if has_assistant %}
+      {% set assistant_mode = 'workspace' %}
+      {% include "_assistant_launcher.html" %}
     {% endif %}
     {% if local_login_enabled %}
       {% if authenticated %}
@@ -204,10 +210,12 @@
           <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           알림 · 화면 설정 <span class="badge-soon" style="margin-left:auto">미연동</span>
         </button>
+        {% if not request.app.state.login_required|default(false) %}
         <a class="account-pop-btn" href="{{ request.url_for('ui-portal') }}" role="menuitem">
           <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/></svg>
           공개 문서 포털 보기
         </a>
+        {% endif %}
         <div class="account-pop-sep"></div>
         <form method="post" action="/api/v1/auth/logout" id="ui-logout">
           <button class="account-pop-btn is-danger" type="submit" role="menuitem">
@@ -216,7 +224,7 @@
           </button>
         </form>
       </div>
-      <button type="button" class="user-card" id="user-card-btn" aria-haspopup="menu" aria-expanded="false">
+      <button type="button" class="user-card" id="user-card-btn" aria-label="{{ acct_name }} 계정 메뉴" aria-haspopup="menu" aria-expanded="false">
         <span class="avatar">{{ acct_name[0] if acct_name else '업' }}</span>
         <span class="user-card-meta">
           <span class="user-card-name" id="ui-session-name">{{ acct_name }}</span>
@@ -247,7 +255,7 @@
         <span class="modal-icon"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
         <div>
           <h2 class="modal-title" id="profile-modal-title">내 프로필 · 계정 정보</h2>
-          <p class="modal-sub">사내 계정 정보와 현재 문서 열람 권한 범위를 확인합니다.</p>
+          <p class="modal-sub">현재 로그인한 계정의 소속과 역할을 확인합니다.</p>
         </div>
       </div>
       <button type="button" class="modal-close" data-close-modal="profile-modal" aria-label="닫기">✕</button>
@@ -256,22 +264,16 @@
       <div class="kv-box">
         <div class="kv-row"><span>이름</span><strong>{{ acct_name }}</strong></div>
         <div class="kv-row"><span>계정 권한 역할</span><span class="tag-pill">{{ role_label }}</span></div>
-        <div class="kv-row"><span>문서 열람 범위</span><strong>{{ dept_label }}</strong></div>
-        <div class="kv-row"><span>세션 보안 정책</span><strong>8시간 자동 만료</strong></div>
-        <div class="kv-row"><span>계정 상태</span><span class="status-dot is-success">활성</span></div>
+        <div class="kv-row"><span>소속 부서</span><strong>{{ dept_label }}</strong></div>
       </div>
     </div>
     <div class="modal-foot">
-      <button type="button" class="btn btn-secondary" disabled title="비밀번호 변경 API 미연동">비밀번호 변경 <span class="badge-soon" style="margin-left:4px">미연동</span></button>
+      <span class="small">비밀번호 초기화는 소속 부서장 또는 전사 관리자에게 요청해 주세요.</span>
       <button type="button" class="btn btn-primary" data-close-modal="profile-modal">닫기</button>
     </div>
   </div>
 </div>
-{% if role_key == 'admin' %}
-
 {% endif %}
-{% endif %}
-{% if active_nav|default('') not in ('search', 'groupware') and (not local_login_enabled or authenticated) %}
-  {% set assistant_mode = 'workspace' %}
+{% if has_assistant %}
   {% include "_floating_assistant.html" %}
 {% endif %}

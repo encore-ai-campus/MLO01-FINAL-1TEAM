@@ -98,7 +98,7 @@
     {% endfor %}
     {{ cards.notices(result.notices) }}
   {% else %}
-    <p class="state-note">{{ result.message }}</p>
+    <p class="state-note" role="status">{{ result.message|default('답변에 필요한 근거를 확인하지 못했습니다. 질문을 구체화하거나 문서를 검색해 주세요.', true) }}</p>
     {% if result.suggested_questions %}
       <div class="stack" style="gap:8px">
         <h3 style="margin:0;font-size:13.5px;font-weight:700">추천 질문</h3>
