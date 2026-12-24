@@ -4,7 +4,8 @@ import argparse
 import os
 from pathlib import Path
 import re
-import subprocess
+
+from ci_diff import changed_paths, comparison_base
 
 
 SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci", "web_image", "pipe_ci", "pipe_image")
@@ -20,7 +21,7 @@ PIPE_IMAGE_INPUTS = {
 PIPE_CI_PATHS = re.compile(
     r"^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|db/|tests/integration/|"
     r"tests/unit/test_(ingestion|reconcile|pipeline_auth)|infra/reverse-proxy/app01-internal-tls\.conf\.example$|"
-    r"\.github/scripts/(classify_changes|test_classify_changes)\.py$)"
+    r"\.github/scripts/(classify_changes|test_classify_changes|ci_diff|test_ci_diff)\.py$)"
 )
 APP_INPUTS = {
     ".dockerignore",
@@ -39,6 +40,7 @@ DB_FIXTURES = {
 # MCP test files and their dependencies. CI runs contract mode only, so app code used only by
 # integration (apps/rag_pipeline) is not listed.
 MCP_INPUTS = {
+    ".github/scripts/ci_diff.py", ".github/scripts/test_ci_diff.py",
     ".github/scripts/classify_changes.py",
     ".github/scripts/test_classify_changes.py",
     ".github/workflows/rag-ci.yml",
@@ -98,26 +100,17 @@ def classify_mcp(paths):
     )
 
 
-def changed_paths(base, head):
-    for commit in (base, head):
-        if not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0" * 40:
-            raise ValueError("Cannot classify changes without both Git commits")
-    # Include both sides of a rename, so moving a runtime file outside its
-    # previous path still validates the service that lost it.
-    paths = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
-    return os.fsdecode(paths).split("\0")[:-1]
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base")
     parser.add_argument("head")
     args = parser.parse_args()
-    paths = changed_paths(args.base, args.head)
+    base = comparison_base(args.base, args.head)
+    paths = changed_paths(base, args.head)
     selected = classify(paths)
     results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
     results.append(f"mcp_ci={str(classify_mcp(paths)).lower()}")
-    print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
+    print(f"{base}..{args.head} Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
             stream.write("\n".join(results) + "\n")
