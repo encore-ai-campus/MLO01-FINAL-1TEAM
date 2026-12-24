@@ -7,6 +7,7 @@ on:
       - dev
     paths:
       - 'infra/monitoring/**'
+      - 'infra/dns/**'
       - '.github/workflows/monitoring-ci.yml'
   push:
     branches:

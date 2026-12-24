@@ -58,12 +58,41 @@ MCP_INPUTS = {
 }
 
 
-def classify(paths):
+# WEB copies apps/ui. APP copies only rag_api, rag_shared and rag_pipeline.
+# Limit this exception to previews: protected push publication stays unchanged.
+WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/(ui|embed-widget)\.js|templates/.*\.html)$")
+NOTIFY_ONLY = {".github/scripts/discord_channels.py", ".github/scripts/discord_deployment.py"}
+AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+               "apps/rag_pipeline/auth.py", "apps/ui/static/login/",
+               "apps/ui/templates/login.html", "apps/ui/api_client.py")
+
+
+def classify(paths, *, preview=None):
+    if preview is None:
+        preview = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
     selected = set()
     for path in paths:
         if path.lower().endswith(DOC_SUFFIXES):
             continue
-        # Dockerfile.dockerignore re-includes all of apps/ (`!apps/`), so every app folder is in the build context.
+        if preview and path in NOTIFY_ONLY:
+            # Dedicated notification workflows cover these two modules.
+            continue
+        if path.startswith(AUTH_INPUTS):
+            selected.update(("app_ci", "rag_ci", "web_ci", "pipe_ci"))
+        elif preview and WEB_ASSET.fullmatch(path):
+            selected.update(("web_ci", "web_image"))
+            continue
+        if path.startswith(("infra/database/migrations/", "infra/database/tests/contracts/")):
+            selected.update(("app_ci", "rag_ci", "pipe_ci"))
+        if path.startswith(("infra/reverse-proxy/app01", "infra/reverse-proxy/web01-local-auth")):
+            selected.add("app_ci")
+        if path.startswith(("infra/reverse-proxy/pipe01", "infra/reverse-proxy/web01-pipe")):
+            selected.add("pipe_ci")
+        if path in {"tests/unit/test_package_boundary.py", "tests/unit/conftest.py", "pytest.ini"}:
+            selected.add("pipe_ci")
+        if path.startswith("infra/pipeline/Dockerfile"):
+            # APP CI additionally builds PIPE for the upgrade rehearsal.
+            selected.add("app_ci")
         if path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)
         if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
@@ -121,6 +150,9 @@ def main():
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
             stream.write("\n".join(results) + "\n")
+    if os.environ.get("CHECK_AUXILIARY_INPUTS") == "1":
+        from verify_inputs import verify
+        verify(paths)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Only a superseded PR revision may be cancelled. Push and manual runs are unique.
+concurrency:
+  group: ci-rag-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit-test:
     name: RAG 시험
@@ -37,7 +42,7 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           python3 -m unittest discover -s .github/scripts -v
-          python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
+          CHECK_AUXILIARY_INPUTS=1 python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
 
       - name: Python 3.14 설치
         if: steps.scope.outputs.rag_ci == 'true'
@@ -45,6 +50,7 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: 의존성 설치
         if: steps.scope.outputs.rag_ci == 'true'
@@ -56,7 +62,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/kure-v3
-          key: kure-v3-tokenizer-5b0494e8
+          key: kure-v3-tokenizer-5b0494e8-bed0c218
 
       - name: 토크나이저 받기
         if: steps.scope.outputs.rag_ci == 'true'
@@ -64,6 +70,7 @@ jobs:
           mkdir -p ~/kure-v3
           [ -f ~/kure-v3/tokenizer.json ] || curl -fsSL -o ~/kure-v3/tokenizer.json \
             https://huggingface.co/nlpai-lab/KURE-v3/resolve/5b0494e801cd5cc21234012df1b83cfdb42b2065/tokenizer.json
+          echo "bed0c218bf2a85500014ecadb69d0f83c94b30526235f4bf2cac6d5c40bb5ced  $HOME/kure-v3/tokenizer.json" | sha256sum -c -
           echo "EMBED_TOKENIZER_PATH=$HOME/kure-v3/tokenizer.json" >> "$GITHUB_ENV"
 
       - name: 시험 (DB 없이, unit·security)

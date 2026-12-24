@@ -31,8 +31,26 @@ class ChangeScopeTests(TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), {"web_ci", "web_image"})
         self.assertEqual(classify(["infra/reverse-proxy/web01.conf"]), {"web_ci"})
-        self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"pipe_ci", "pipe_image"})
-        self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"pipe_ci"})
+        self.assertEqual(classify(["infra/pipeline/Dockerfile.dockerignore"]), {"app_ci", "pipe_ci", "pipe_image"})
+        self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"app_ci", "rag_ci", "pipe_ci"})
+
+    def test_web_presentation_preview_preserves_mixed_inputs_and_push(self):
+        for path in ("apps/ui/static/css/upmutok.css", "apps/ui/static/js/ui.js",
+                     "apps/ui/templates/groupware.html", "apps/ui/static/images/a.png"):
+            self.assertEqual(classify([path], preview=True), {"web_ci", "web_image"})
+            self.assertIn("app_image", classify([path], preview=False))
+            for other in ("apps/rag_api/main.py", "apps/rag_pipeline/main.py", "apps/rag_shared/model.py"):
+                self.assertLessEqual(classify([other]), classify([path, other], preview=True))
+
+    def test_cross_service_contracts(self):
+        for path in ("apps/rag_api/auth/login.py", "apps/rag_pipeline/auth.py",
+                     "apps/ui/api_client.py", "apps/ui/templates/login.html", "apps/rag_shared/auth_context.py"):
+            self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "pipe_ci"}, classify([path], preview=True))
+        self.assertIn("pipe_ci", classify(["tests/unit/test_package_boundary.py"]))
+        self.assertIn("pipe_ci", classify(["infra/reverse-proxy/web01-pipe-intake.conf.example"]))
+        self.assertIn("app_ci", classify(["infra/reverse-proxy/app01.conf"]))
+        self.assertEqual(classify([".github/scripts/discord_channels.py"], preview=True), set())
+        self.assertIn("app_ci", classify([".github/scripts/unknown.py"], preview=True))
 
     def test_publication_workflow_changes_only_validate_images(self):
         self.assertEqual(classify([".github/workflows/container-publish.yml"]), {"web_ci", "pipe_ci"})
@@ -85,6 +103,21 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(allow, {"requirements.txt", "apps/", "apps/rag_api/", "apps/rag_api/**",
                                  "apps/rag_shared/", "apps/rag_shared/**", "apps/rag_pipeline/", "apps/rag_pipeline/**"})
 
+    def test_input_checks_only_parse_static_files(self):
+        from verify_inputs import kind, verify
+        self.assertEqual(kind("infra/terraform/web.tf"), "terraform")
+        self.assertEqual(kind("infra/ansible/roles/web/tasks/main.yml"), "ansible")
+        self.assertIsNone(kind(".github/workflows/web-ci.yml"))
+        self.assertEqual(kind("docs/cicd/README.md"), "docs")
+        with patch("verify_inputs.subprocess.run") as run, patch.object(Path, "exists", return_value=True), \
+                patch.object(Path, "read_bytes", return_value=b"---"):
+            verify(["infra/ansible/site.yml", "infra/terraform/web.tf"])
+            self.assertEqual([c.args[0][0] for c in run.call_args_list], ["ruby", "terraform"])
+            self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
+        with patch.object(Path, "read_bytes", return_value=b"<<<<<<< main"):
+            with self.assertRaises(ValueError):
+                verify(["README.md"])
+
     def test_mixed_change_still_builds_the_image(self):
         self.assertEqual(classify(["README.md", "apps/rag_api/main.py",
                                    ".github/workflows/discord-notify.yml"]), {"app_ci", "rag_ci", "app_image", "web_ci"})
@@ -106,9 +139,9 @@ class ChangeScopeTests(TestCase):
             "apps/rag_pipeline/pack_store.py": (True, True, True, False, False, True, True, False),
             "tests/unit/test_mcp_transport.py": (False, True, False, False, False, False, False, True),
             "tests/integration/conftest.py": (False, True, False, False, False, True, False, True),
-            "tests/unit/conftest.py": (False, True, False, False, False, False, False, True),
+            "tests/unit/conftest.py": (False, True, False, False, False, True, False, True),
             "tests/mcp_fixture.py": (False, True, False, False, False, False, False, True),
-            "pytest.ini": (False, True, False, False, False, False, False, True),
+            "pytest.ini": (False, True, False, False, False, True, False, True),
             "scripts/check_mcp.py": (False, True, False, False, False, False, False, True),
             ".github/workflows/rag-ci.yml": (False, True, False, False, False, False, False, True),
             "infra/monitoring/compose.yml": (False, False, False, False, False, False, False, False),

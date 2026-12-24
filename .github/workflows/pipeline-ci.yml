@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Only a superseded PR revision may be cancelled. Push and manual runs are unique.
+concurrency:
+  group: ci-pipeline-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -31,6 +36,7 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+          cache-dependency-path: requirements.txt
       - name: Verify intake, reconciliation and package boundary
         if: steps.scope.outputs.pipe_ci == 'true'
         run: |
