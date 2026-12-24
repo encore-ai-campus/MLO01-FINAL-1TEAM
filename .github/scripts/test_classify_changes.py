@@ -35,7 +35,7 @@ class ChangeScopeTests(TestCase):
         self.assertEqual(classify(["infra/database/migrations/v2.1/20261203_01_rag_v23.sql"]), {"app_ci", "rag_ci", "pipe_ci"})
 
     def test_web_presentation_preview_preserves_mixed_inputs_and_push(self):
-        for path in ("apps/ui/static/css/upmutok.css", "apps/ui/static/js/ui.js",
+        for path in ("apps/ui/static/css/upmutok.css", "apps/ui/static/js/embed-widget.js",
                      "apps/ui/templates/groupware.html", "apps/ui/static/images/a.png"):
             self.assertEqual(classify([path], preview=True), {"web_ci", "web_image"})
             self.assertIn("app_image", classify([path], preview=False))
@@ -44,7 +44,10 @@ class ChangeScopeTests(TestCase):
 
     def test_cross_service_contracts(self):
         for path in ("apps/rag_api/auth/login.py", "apps/rag_pipeline/auth.py",
-                     "apps/ui/api_client.py", "apps/ui/templates/login.html", "apps/rag_shared/auth_context.py"):
+                     "apps/ui/api_client.py", "apps/ui/templates/login.html", "apps/rag_shared/auth_context.py",
+                     "apps/ui/templates/_local_login.html", "apps/ui/templates/login_entry.html",
+                     "apps/ui/templates/session_unavailable.html", "apps/ui/static/js/ui.js",
+                     "apps/ui/templates/account-registration.html", "apps/rag_api/adapters/rest/public.py"):
             self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "pipe_ci"}, classify([path], preview=True))
         self.assertIn("pipe_ci", classify(["tests/unit/test_package_boundary.py"]))
         self.assertIn("pipe_ci", classify(["infra/reverse-proxy/web01-pipe-intake.conf.example"]))

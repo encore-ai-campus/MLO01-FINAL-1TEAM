@@ -24,7 +24,9 @@ class DatabaseChangeTests(TestCase):
 
     def test_auth_contracts_reach_database(self):
         for path in ("apps/rag_api/auth/login.py", "apps/rag_shared/auth_context.py",
-                     "apps/ui/templates/login.html", "apps/ui/api_client.py"):
+                     "apps/ui/templates/login.html", "apps/ui/api_client.py", "apps/ui/static/js/ui.js",
+                     "apps/ui/templates/_local_login.html", "apps/ui/templates/login_entry.html",
+                     "apps/ui/templates/session_unavailable.html", "apps/rag_api/adapters/rest/public.py"):
             self.assertEqual(classify([path], allow_scoped=True), "full")
         self.assertEqual(classify(["apps/ui/static/css/upmutok.css", "infra/plane-notify/relay.py"]), "none")
 

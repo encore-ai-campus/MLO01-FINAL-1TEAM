@@ -33,11 +33,11 @@ flowchart TD
 
 | 입력 | 검사와 근거 |
 | --- | --- |
-| WEB CSS·이미지, ui.js·embed-widget.js, 일반 HTML | WEB 이미지와 실제 WEB–APP HTTP 계약. APP Dockerfile이 복사하는 세 패키지에 UI가 없다. 로그인과 다른 변경의 합집합은 별도로 검사한다. |
+| WEB CSS·이미지, embed-widget.js, 일반 HTML | WEB 이미지와 실제 WEB–APP HTTP 계약. APP Dockerfile이 복사하는 세 패키지에 UI가 없다. 로그인과 다른 변경의 합집합은 별도로 검사한다. |
 | API·RAG | APP·RAG와 MCP 계약. REST·계약·main·인증은 WEB도 검사한다. 알 수 없는 apps 하위 입력은 기존 APP·RAG 검사를 유지한다. |
 | rag_shared·루트 requirements.txt | APP·WEB·PIPE·RAG·MCP. 루트 의존성은 DB 검사도 포함한다. WEB은 자체 requirements와 루트 테스트 의존성을 구분한다. |
 | PIPE Intake·Worker | PIPE·APP·RAG·DB. APP 이미지도 rag_pipeline을 복사한다. PIPE Dockerfile 수정은 APP 업그레이드 시험도 실행한다. |
-| 로그인·세션 | API auth, 공유 auth_context, PIPE auth, WEB 로그인 경로와 api_client는 APP·RAG·WEB·PIPE·DB로 확대한다. |
+| 로그인·세션 | API auth, 공유 auth_context, PIPE auth, API public·deps, WEB 로그인·계정·세션 경로와 ui.js·api_client는 APP·RAG·WEB·PIPE·DB로 확대한다. |
 | DB 증분·계약 | Database와 APP·RAG·PIPE 호환 검사. 증분은 Release Contract에도 연결한다. 기존 versioned 허용 목록과 full 조건을 유지한다. |
 | 릴리스 정책·정의 | Database와 Release Contract. 승인·발행·영수증은 별도 절차다. |
 | Nginx·감시 | reverse-proxy는 WEB, app01 또는 로컬 인증 설정은 APP, pipe01·web01-pipe는 PIPE도 검사한다. DNS는 Monitoring CI를 추가로 실행한다. 실제 DNS 변경 검증은 별도다. |
