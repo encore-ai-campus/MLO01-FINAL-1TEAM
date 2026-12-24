@@ -16,6 +16,9 @@ BATCHES = {
 # Compare independent objects and the grantees of service privileges separately.
 SNAPSHOT = """
 SELECT jsonb_build_array(
+  (SELECT jsonb_object_agg(oid,jsonb_build_array(conname,pg_get_constraintdef(oid),convalidated))
+   FROM pg_constraint
+   WHERE conrelid='public.department'::regclass OR confrelid='public.department'::regclass),
   (SELECT jsonb_object_agg(oid,relowner) FROM pg_class
     WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','p','S','m','f')
       AND oid <> 'public.department'::regclass),
@@ -68,7 +71,7 @@ def check(container, db, contract):
             raise AssertionError("Unexpected department owner accepted")
         staged = query(pre + prepare.decode() + "\n" + OWNER + SNAPSHOT + "; ROLLBACK;").splitlines()
         if staged != ["rag_db_migrator", snapshot.strip()]:
-            raise AssertionError("Preparation changed unrelated owners, ACLs or rows")
+            raise AssertionError("Preparation changed unrelated owners, ACLs, constraints or rows")
     layout = query(runner.LAYOUT)
     fp = query(runner.SESSION + runner.FINGERPRINT +
                f"SELECT pg_temp.fingerprint({runner.sql_literal(layout)}::jsonb);")
