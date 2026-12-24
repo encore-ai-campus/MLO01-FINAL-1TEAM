@@ -558,6 +558,34 @@ def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok)
     assert (res["outcome"], res["result_code"]) == ("skipped", "SKIP:SUPERSEDED")
 
 
+def test_listing_lag_store_reads_run_outside_the_jobs_transaction(with_pool, tok):
+    """목록 늦음 확인(§2.3): read_version · versions · has_version 은 작업 연결의 트랜잭션 밖에서 불린다(저장소 지연이 DB 잠금을 잡지 않음)."""
+    async def go(pool):
+        store = MemoryOriginalStore()
+        old = await upload(pool, store, doc("IT-FIN-839", title="옛 판"), "IT-FIN-839")
+        new = await upload(pool, store, doc("IT-FIN-839", title="새 판"), "IT-FIN-839")
+        await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
+        w = make(pool, store, tok)
+        async with pool.acquire() as conn:
+            await w.run_once(conn)  # 새 판 게시
+        store.hide_from_listing("IT-FIN-839", new.object_version)
+        seen = []  # (불린 함수, 그때 작업 연결이 트랜잭션 안인가)
+        async with pool.acquire() as conn:
+            for name in ("read_version", "versions", "has_version"):
+                real = getattr(store, name)
+
+                def spy(*a, _real=real, _name=name):
+                    seen.append((_name, conn.is_in_transaction()))
+                    return _real(*a)
+                setattr(store, name, spy)
+            await w.run_once(conn)  # 옛 판: 끝난 새 판이 목록에 없음 → has_version → TEMP:STORE_READ
+        job = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(old.job_id))
+        return seen, dict(job)
+    seen, job = with_pool(go)
+    assert seen == [("read_version", False), ("versions", False), ("has_version", False)]
+    assert (job["job_status"], job["attempt_count"]) == ("pending", 1)
+
+
 def test_old_version_on_a_later_listing_page_does_not_skip_the_new_version(with_pool, tok):
     """판 목록은 끝 쪽까지 읽음(팀 리뷰 3): 게시된 옛 판이 뒤쪽에 있어도 새 판은 SKIP:SUPERSEDED 가 아니라 게시됨."""
     async def go(pool):

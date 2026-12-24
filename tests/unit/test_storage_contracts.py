@@ -389,22 +389,21 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     class FakeConn:
         def __init__(self, done: list[str]) -> None:
             self.done = done
-            self.in_tx = False
-            self.fetch_in_tx: list[bool] = []
+            self.fetches = 0
 
         async def fetch(self, sql, *args):
-            self.fetch_in_tx.append(self.in_tx)
+            self.fetches += 1
             return [{"object_version_id": vid} for vid in self.done]
 
     def job_for(ref: VersionRef, raw: bytes, trace: str) -> Claimed:
         return Claimed(uuid.uuid4(), doc_id, 0, trace, uuid.uuid4(), ref.uri, ref.version_id, _sha(raw), uuid.uuid4())
 
-    has_calls: list[tuple[str, str, bool]] = []
+    # 트랜잭션 밖인지는 가짜 연결로 볼 수 없어 실제 PG 시험(test_pipeline_worker.py)이 맡는다.
+    has_calls: list[tuple[str, str]] = []
     real_has_version = store.has_version
-    conn_holder: list[FakeConn] = []
 
     def spy_has_version(d: str, vid: str) -> bool:
-        has_calls.append((d, vid, conn_holder[-1].in_tx))
+        has_calls.append((d, vid))
         return real_has_version(d, vid)
 
     store.has_version = spy_has_version
@@ -412,17 +411,15 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
 
     # (라) 목록 정상: 새 판 v3(목록 0번)는 통과하고 건너뛰지 않음, 옛 판 v2(목록 1번)는 v3(목록 0번)에 의해 SKIP:SUPERSEDED + 근거 로그.
     conn_norm = FakeConn([v2.version_id])
-    conn_holder.append(conn_norm)
     text, order = asyncio.run(worker._read(conn_norm, job_for(v3, body3, "trace-normal-new")))
     assert text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
-    assert conn_norm.fetch_in_tx == [False] and has_calls == []
+    assert conn_norm.fetches == 1 and has_calls == []
     caplog.clear()
     with caplog.at_level("INFO"):
         assert asyncio.run(worker._superseded(conn_norm, job_for(v3, body3, "trace-normal-new"), order)) is False
     assert not [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
 
     conn_old = FakeConn([v3.version_id])
-    conn_holder.append(conn_old)
     text_old, order_old = asyncio.run(worker._read(conn_old, job_for(v2, body2, "trace-normal-old")))
     assert text_old == body2.decode() and has_calls == []
     caplog.clear()
@@ -440,30 +437,27 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     # (가) 자기 판을 hide_from_listing → has_version 없이 즉시 TEMP:STORE_READ.
     hide(doc_id, v3.version_id)
     conn_self = FakeConn([v2.version_id])
-    conn_holder.append(conn_self)
     with pytest.raises(JobError) as self_err:
         asyncio.run(worker._read(conn_self, job_for(v3, body3, "trace-self-hidden")))
     assert self_err.value.code == "TEMP:STORE_READ"
-    assert conn_self.fetch_in_tx == [] and has_calls == []
+    assert conn_self.fetches == 0 and has_calls == []
 
-    # (나) 끝난 판(v3)을 목록에서만 숨김(직접 has_version 은 True) → 트랜잭션 밖에서 확인 후 TEMP:STORE_READ.
+    # (나) 끝난 판(v3)을 목록에서만 숨김(직접 has_version 은 True) → has_version 으로 확인 후 TEMP:STORE_READ.
     conn_done_hidden = FakeConn([v3.version_id])
-    conn_holder.append(conn_done_hidden)
     with pytest.raises(JobError) as done_err:
         asyncio.run(worker._read(conn_done_hidden, job_for(v2, body2, "trace-done-hidden")))
     assert done_err.value.code == "TEMP:STORE_READ"
-    assert conn_done_hidden.fetch_in_tx == [False]
-    assert has_calls == [(doc_id, v3.version_id, False)]
+    assert conn_done_hidden.fetches == 1
+    assert has_calls == [(doc_id, v3.version_id)]
 
     # (다) 끝난 판(v3)이 저장소에서도 정말 없음 → _read 통과 후 _superseded=True(SKIP:SUPERSEDED) + prior_pos=missing 로그.
     has_calls.clear()
     _remove_original(backend, store, doc_id, v3.version_id)
     conn_gone = FakeConn([v3.version_id])
-    conn_holder.append(conn_gone)
     text_gone, order_gone = asyncio.run(worker._read(conn_gone, job_for(v2, body2, "trace-done-gone")))
     assert text_gone == body2.decode() and order_gone == [v2.version_id, v1.version_id]
-    assert conn_gone.fetch_in_tx == [False]
-    assert has_calls == [(doc_id, v3.version_id, False)]
+    assert conn_gone.fetches == 1
+    assert has_calls == [(doc_id, v3.version_id)]
     caplog.clear()
     with caplog.at_level("INFO"):
         assert asyncio.run(worker._superseded(conn_gone, job_for(v2, body2, "trace-done-gone"), order_gone)) is True
