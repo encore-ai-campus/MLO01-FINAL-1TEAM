@@ -89,6 +89,40 @@ class DeploymentTest(unittest.TestCase):
             self.assertNotIn("current", state)
             self.assertEqual(state["failed"][DIGEST], SHA)
 
+    def test_app02_rollback_after_failed_first_upgrade_preserves_bootstrap(self):
+        self.runtime.project = "app02"
+        first = {**OLD, "sha": "c" * 40, "digest": "sha256:" + "d" * 64}
+        with (patch.object(self.runtime, "require_empty", create=True),
+              patch.object(self.runtime, "candidate", return_value=first)):
+            self.deploy("bootstrap", {"sha": first["sha"], "digest": first["digest"]})
+        self.runtime.api_error = True
+        with patch.object(self.runtime, "undo_initial", create=True) as remove:
+            with self.assertRaisesRegex(RuntimeError, "API failed"):
+                self.deploy()
+            with self.assertRaisesRegex(RuntimeError, "No recorded previous deployment"):
+                self.deploy("rollback", None)
+            remove.assert_not_called()
+        state = cd.read_state(self.path / "state.json")
+        self.assertEqual(state["current"], first)
+        self.assertEqual(state["failed"], {DIGEST: SHA})
+        self.assertNotIn("previous", state)
+        self.assertNotIn("pending", state)
+        self.assertEqual(self.runtime.switches, [first, NEW, first])
+        self.assertEqual(self.runtime.active, first)
+
+    def test_app02_interrupted_upgrade_recovery_keeps_real_rollback_target(self):
+        self.runtime.project = "app02"
+        earlier = {"image_id": "sha256:" + "3" * 64, "ref": "rag-api:earlier"}
+        cd.write_state(self.path / "state.json", {"current": OLD, "previous": earlier})
+        self.runtime.interrupted = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.deploy()
+        state = self.deploy(approved=None)
+        self.assertEqual(state["current"], OLD)
+        self.assertEqual(state["previous"], earlier)
+        self.assertEqual(self.deploy("rollback", None)["current"], earlier)
+        self.assertEqual(self.runtime.switches, [NEW, OLD, earlier])
+
     def test_bootstrap_requires_explicit_approval_and_empty_host(self):
         self.runtime.project = "app02"
         with self.assertRaises(RuntimeError):

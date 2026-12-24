@@ -111,6 +111,38 @@ file. Use mode 0600 and exact image IDs, for example
 the same image against its DB in an approved rehearsal. An unknown image
 contract leaves recovery held before Compose changes any container.
 
+Keep the GitHub read credential in `/opt/app/cd/gh-token` (root, 0600).
+The runner uses it for the Actions run and job lookups and the attestation
+CLI. Grant only metadata, Actions and attestations read on this repository.
+An absent file allows public CI lookup only. A rejected credential fails
+closed. For a dedicated GHCR store, install `/opt/app/cd/ghcr/config.json`
+(root 0600 in a root 0700 directory). Buildx, pull and OCI verification use
+that directory. Only hosts without the directory retain the default Docker
+store. A registry denial is never retried with other credentials. Neither
+credential belongs in a service environment or database profile.
+
+For an approved database transition, install the matching Compose file with
+the runner and prepare a private root-owned directory at
+`/opt/app/db-profiles` (0700). Each local image ID needs a complete service
+environment in `<64 lowercase hex digits>.env` (0600, regular file, no links).
+Use literal values and include `DATABASE_URL`, `RAG_DB_NAME` and
+`RAG_DB_CONTRACT`. Keep deployment credentials and image selectors out of these
+files. Keep both profiles immutable while referenced by current, previous or
+pending state. The runner pins the file hash, preflights the live fallback
+before switching, and selects the same profile for Compose run and up.
+The live binding check also compares the authentication mode, required flag,
+database bindings, account write flag, public origin, HMAC key and trusted
+proxy list without logging their values. If the image supplies one of these
+defaults explicitly, specify the same setting in the protected profile.
+An already deployed digest is a no-op. Do not edit a pinned profile in place
+to activate login. Use a distinct approved image ID for the LOCAL step and
+keep the previous profile available for rollback.
+An absent directory retains legacy `.env` behavior only for unpinned targets.
+Do not use a manual Compose up to recover a paired deployment. If a profile
+is lost, restore the verified exact file from the restricted backup first.
+This restores application bindings only. Reconcile any writes to the other
+database separately before reopening traffic.
+
 To roll back by hand, stop the timer to pause new updates and run:
 
 ```sh
@@ -156,5 +188,10 @@ Interrupted transactions take priority over new approvals.
 Drain the node before running `/usr/bin/python3 /opt/app/cd/pull-deploy.py --rollback`.
 First-release rollback on APP02 stops and removes only the verified service container.
 Unexpected ownership or cleanup failure holds recovery for operator review. Later
-upgrades restore the previous image after DB preflight. No rollback changes the database,
+upgrades restore the previous image after DB preflight. If the first upgrade fails and
+the bootstrap image is restored, a further manual rollback reports `No recorded previous
+deployment` and leaves the recovered service running. For recovery performed by an older
+runner, check the audit history before any rollback. A legacy `previous: null` can also
+mean a recovered deployment and must not be used to infer a safe first-release undo.
+No rollback changes the database,
 other hosts or volumes. Never enable the APP01 timer on APP02.
