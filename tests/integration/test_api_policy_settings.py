@@ -7,12 +7,12 @@
 import asyncio
 import json
 import logging
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 import pytest
 from integration_common import INCREMENTS, MIGRATIONS, apply_increment, drop_setting_checks
+from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db, role_pool
 from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
 
@@ -25,7 +25,10 @@ from rag_shared.policy_settings import DEFAULTS, KEYS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 UI_URL = "/api/v1/ui/context"
-OBJECT_STORE = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
+
+
+def _memory_store(cfg):
+    return MemoryOriginalStore(cfg.raw_bucket)
 
 
 def _employee_upload_off() -> str:
@@ -64,7 +67,7 @@ def test_wrong_value_put_in_db_stops_app_and_pipe_startup_by_key(monkeypatch):
             for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                 monkeypatch.setenv(k, v)
             pipe = pipe_main.create_app()
-            with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE), \
+            with patch.object(pipe_main, "build_original_store", side_effect=_memory_store), \
                     pytest.raises(RuntimeError, match=r"system_setting\('input_pii_policy'\)"):
                 async with pipe.router.lifespan_context(pipe):
                     pass
@@ -86,7 +89,7 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
                 pipe = pipe_main.create_app()
-                with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+                with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
                     async with pipe.router.lifespan_context(pipe):
                         before = await client.get(UI_URL, headers={"x-actor": "employee_fin"})
                         assert before.json()["workflow_capabilities"]["can_upload"] is True
@@ -175,7 +178,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
                 pipe = pipe_main.create_app()
-                with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+                with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
                     async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(
                             base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe)) as pipe_http:
                         app.state.pipe_sync_client = PipeSyncClient(pipe_http, token=SYNC_TOKEN, timeout_s=1.0)

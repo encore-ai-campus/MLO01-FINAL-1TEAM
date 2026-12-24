@@ -38,6 +38,23 @@ def _strip_symbols(token: str) -> str:
     return "".join(ch for ch in token if ch.isalnum() or ch in ".,")
 
 
+def _add_term(term: str, words: set[str], spaced: set[str]) -> None:
+    """정규화한 용어 하나를 사전 낱말(`words`)과 띄어쓰기 든 용어(`spaced`)에 더함."""
+    joined = "".join(term.split())
+    if len(joined) < 2:  # 한 글자 용어는 넣지 않음
+        return
+    words.add(joined)
+    stripped = _strip_symbols(joined)  # 기호 든 용어는 기호 뺀 형태도
+    if len(stripped) >= 2:
+        words.add(stripped)
+    if joined == term:
+        return
+    spaced.add(" ".join(term.split()))
+    bare = " ".join(filter(None, map(_strip_symbols, term.split())))
+    if " " in bare:  # 띄어 쓴 기호 용어는 기호 뺀 꼴도 접음(경계 계약 2.4, 7차 회신 2절 확정)
+        spaced.add(bare)
+
+
 def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     """사용자 사전(2.4)으로 새 Kiwi 를 다 만든 뒤 프로세스 전역 참조만 바꿉니다.
     넣을 용어 집합과 `dict_version` 이 지금 올라온 것과 같으면 아무것도 하지 않습니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
@@ -47,19 +64,8 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     spaced: set[str] = set()
     for c in concepts:
         for term in (c.canonical_term, *c.synonyms):
-            term = _normalize(term)  # 사전 용어도 본문과 같이 정규화(경계 계약 2.4, 7차 회신 2절 확정)
-            joined = "".join(term.split())
-            if len(joined) < 2:  # 한 글자 용어는 넣지 않음
-                continue
-            words.add(joined)
-            stripped = _strip_symbols(joined)  # 기호 든 용어는 기호 뺀 형태도
-            if len(stripped) >= 2:
-                words.add(stripped)
-            if joined != term:
-                spaced.add(" ".join(term.split()))
-                bare = " ".join(filter(None, map(_strip_symbols, term.split())))
-                if " " in bare:  # 띄어 쓴 기호 용어는 기호 뺀 꼴도 접음(경계 계약 2.4, 7차 회신 2절 확정)
-                    spaced.add(bare)
+            # 사전 용어도 본문과 같이 정규화(경계 계약 2.4, 7차 회신 2절 확정)
+            _add_term(_normalize(term), words, spaced)
     key = (frozenset(words), frozenset(spaced), dict_version)
     if _state is not None and key == _loaded_key:
         return

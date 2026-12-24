@@ -25,11 +25,15 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
 
 
+def _is_quoted(val: str, quote: str) -> bool:
+    return val.startswith(quote) and val.endswith(quote)
+
+
 def _scalar_or_list(raw: str) -> Any:
     val = raw.strip()
     if val.startswith("[") and val.endswith("]"):
         return [item for part in val[1:-1].split(",") if (item := part.strip().strip('"').strip("'"))]
-    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):  # 스크립트 그대로(`"` 한 글자면 빈 값)
+    if _is_quoted(val, '"') or _is_quoted(val, "'"):  # 스크립트 그대로(`"` 한 글자면 빈 값)
         return val[1:-1]
     return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
@@ -44,7 +48,9 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
     meta: dict[str, Any] = {}
     for line in m[1].splitlines():
         s = line.strip()
-        if not s or s.startswith("#") or ":" not in s:
+        if not s or s.startswith("#"):
+            continue
+        if ":" not in s:
             continue
         key, val = s.split(":", 1)
         val = val.strip()

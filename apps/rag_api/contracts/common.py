@@ -67,6 +67,25 @@ def cursor_time(stamp: str) -> datetime:
     return at
 
 
+def page_cursor(page: str, at: datetime, key: uuid.UUID) -> str:
+    """열쇠 커서 `<page>|<cursor_stamp>|<UUID>`. `page` 는 목록 · 정렬 · 거름이라 다른 쪽의 커서는 `page_key` 가 받지 않음."""
+    return f"{page}|{cursor_stamp(at)}|{key}"
+
+
+def page_key(cursor: str | None, page: str) -> tuple[datetime, uuid.UUID] | None:
+    """`page_cursor` 를 되읽음. 다시 만들어 같지 않으면(모양 · `page` · 날짜 범위) DB 전에 422."""
+    if cursor is None:
+        return None
+    try:
+        _, stamp, identifier = cursor.split("|")
+        at, key = cursor_time(stamp), uuid.UUID(identifier)
+        if page_cursor(page, at, key) == cursor:
+            return at, key
+    except (ValueError, OverflowError):
+        pass
+    raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
+
+
 def add_months(d: date, months: int) -> date:
     """달력 개월 더하기. 달 끝은 그달 마지막 날로 맞춤(2026-08-31 + 6 = 2027-02-28)."""
     year, month = divmod(d.month - 1 + months, 12)

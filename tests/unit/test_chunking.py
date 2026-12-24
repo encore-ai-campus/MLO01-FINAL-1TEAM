@@ -1,5 +1,6 @@
 """공유 청킹 함수(경계 계약 5.3). 합성 원문으로 경계 사례를 봅니다. 길이는 글자 수 그대로 맞춰 경계 한 글자 차이를 가립니다.
 마지막 시험은 메인기획 정제 원문·조각 파일이 있을 때만 돕니다(환경 변수, 없으면 건너뜀. CI 는 건너뜀)."""
+import hashlib
 import json
 import os
 import random
@@ -10,6 +11,13 @@ import pytest
 import yaml
 
 from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, _fit_cut, chunk_markdown
+from rag_shared.chunk_split import (
+    _sections,
+    _split_paragraph,
+    _split_table,
+    split_block as _split_block,
+    split_tokens as _split_tokens,
+)
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 
@@ -424,3 +432,167 @@ def test_random_documents_match_the_spec(seed):
     body = _random_body(rng)
     assert _ours(meta, body) == _ref_chunks(meta, body)
     assert all(len(TOK.encode("passage: " + c[3]).ids) <= 1024 for c in _ours(meta, body))
+
+
+# --- 분리 전 특성 시험: 기존 시험이 안 지나는 줄을 지나는 입력. 기대값은 쪼개기 책임 분리 전 결과 ---
+
+LAW_META = {**META, "doc_id": "LAW-API-T-001"}
+
+
+def _table(rows, head="| 항목 | 기준 |\n|---|---|"):
+    return "\n".join([head, *rows])
+
+
+def _sha_json(value):
+    """test_chunking_corpus.py 의 sha_json 과 같은 직렬화."""
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize(("meta", "body", "n"), [
+    pytest.param(META, doc("| " + "가" * 1200 + " |\n|---|"), 1, id="two-line-table-over-1100"),
+    pytest.param(META, doc("가" * 300 + " " + "나" * 1000), 2, id="last-space-before-half-cuts-by-chars"),
+    pytest.param(META, doc(_table(["| " + "나" * 100 + " |"] * 10)), 2, id="table-within-1100-over-token-budget"),
+    pytest.param(LAW_META, "## 제1장 총칙\n### 제1조(목적)\n제1조 이 규정은 목적을 정한다.\n\n" + _table(["| " + "가" * 1400 + " |"]),
+                 1, id="law-short-first-part-is-dropped"),
+    pytest.param(META, "## " + "나" * 700 + "\n" + "가나다 라마바 사아자 차카타 파하. " * 30, 2, id="sentence-within-budget"),
+    pytest.param(META, "## " + "나" * 700 + "\n" + "읬닭 " * 280, 4, id="words-grouped-to-budget"),
+])
+def test_rare_paths_still_match_the_spec(meta, body, n):
+    ours = _ours(meta, body)
+    assert ours == _ref_chunks(meta, body) and len(ours) == n
+
+
+P188_HEAD = "| 항목 | 기준 |\n|---|---|"
+P188_ROWS = ["| 짧은 행 |", "| " + " ".join(["나나나나"] * 80) + " |"]
+
+
+@pytest.mark.parametrize(("body", "n", "sha"), [
+    pytest.param(doc(_table(P188_ROWS), chapter="나" * 800), 4,
+                 "a9723882cb6d221b0a22d57b4ec776fa4dae53805e915b211197775ce7aa5b4f", id="long-row-after-a-short-row"),
+    pytest.param("## " + "나" * 800 + "\n" + "가" * 2000, 7,
+                 "69c4cc8370633db8acaedf000fb2666258e7a9c66e790ca6c9952bdc7d2f75b6", id="half-token-chars-at-min-budget"),
+    pytest.param("## " + "나" * 770 + "\n" + "🍒다" * 700, 28,
+                 "8107e589c8708876cd68fd1c5acb8206d736da28770ecb290fd8154588fdc539", id="bpe-offsets-need-binary-search"),
+])
+def test_repaired_inputs_keep_their_result(body, n, sha):
+    """최종 상한 보정이 도는 입력이라 규격과 다른 것이 정상. 결과 전체는 해시로, 실패 원인은 경로 · 상한 · 본문 단언으로 봄."""
+    rows = _ours(META, body)
+    chapter, text = body.split("\n", 1)
+    path = chapter[3:] + (" > 조0" if text.startswith("### 조0\n") else "")
+    assert [r[1] for r in rows] == [f"{path} (분할 {i}/{n})" for i in range(1, n + 1)]
+    assert max(count_embed_tokens(TOK, r[3]) for r in rows) <= 1024 and rows != _ref_chunks(META, body)
+    if text.startswith("### 조0\n"):  # 표: 조각마다 머리 2줄, 낱말 순서는 원문 그대로
+        assert all(r[2].startswith(P188_HEAD + "\n") for r in rows)
+        assert " ".join(r[2][len(P188_HEAD):].replace("|", " ") for r in rows).split() == " ".join(P188_ROWS).replace("|", " ").split()
+    else:
+        assert "".join(r[2] for r in rows) == text
+    assert _sha_json([list(r) for r in rows]) == sha
+
+
+def test_fit_cut_direct_results():
+    assert _fit_cut(" \n ", lambda t: "[h]\n" + t, TOK, 1024) == 0  # 공백뿐
+    assert _fit_cut("었aingΩthe👍다.섰Ω었습니다🍒1리Ω빨다.1", lambda t: "[h]\n" + t, TOK, 22) == 16  # 이분 탐색이 줄이는 쪽
+
+
+@pytest.mark.parametrize(("body", "max_tokens", "error", "message"), [
+    pytest.param("## 장\n" + "\n\n".join(["가" * 870] * 1000), 1024, TooManyChunks, "T-DOC-001: 조각 1000개 > 999",
+                 id="one-section-1000-parts"),
+    pytest.param("## " + "절" * 9 + "\n" + "다" * 12000, 40, TooManyChunks, "T-DOC-001: 조각 1000개 > 999",
+                 id="repair-passes-999"),
+    pytest.param("## " + "나" * 1008 + "\n다다", 1024, ChunkTokenLimitExceeded, "T-DOC-001: embedding input exceeds 1024 tokens",
+                 id="no-cut-fits"),
+])
+def test_failures_keep_type_and_whole_message(body, max_tokens, error, message):
+    with pytest.raises(error) as caught:
+        chunk_markdown(META, body, TOK, max_tokens)
+    assert type(caught.value) is error and str(caught.value) == message
+
+
+def test_hook_repair_that_never_fits_ends_with_the_limit_error(monkeypatch):
+    """시험 훅: `_split_overflow` 를 '늘 다 맞음'으로 바꿔야만 보정 고리 끝의 예외에 닿음(정상 흐름으로는 안 닿음)."""
+    monkeypatch.setattr("rag_shared.chunking._split_overflow", lambda part, *_: (part, ""))
+    with pytest.raises(ChunkTokenLimitExceeded) as caught:
+        chunks("## " + "나" * 1008 + "\n다다")
+    assert type(caught.value) is ChunkTokenLimitExceeded and str(caught.value) == "T-DOC-001: embedding input exceeds 1024 tokens"
+
+
+# --- 함수 단위 규격 대조: 글 나누기 함수 하나하나를 규격 사본의 같은 함수와 씨앗 고정 무작위 입력으로 대조 ---
+
+_WORDS = ["연차", "휴가는", "신청서를", "제출한다.", "승인", "받아야", "합니다.", "다만", "부서장은", "예외를", "둘", "수", "있다.",
+          "Policy", "ERP-01", "1,000원", "(별표", "1)", "「규정」", "요.", "나나나나", "읬닭"]
+
+
+def _words(rng, n):
+    return " ".join(rng.choice(_WORDS) for _ in range(n))
+
+
+def _gen_body(rng):
+    """제목 줄 변형(`# ` · `####` · 공백 없음 · 들여쓰기 · 빈 제목)이 섞인 본문."""
+    heads = ["# 문서", "## " + _words(rng, 2), "### " + _words(rng, 1), "#### 소제목", "##붙은 제목", "## ", "### ", "  ## 들여씀"]
+    lines = [rng.choice(heads) if rng.random() < 0.3 else _words(rng, rng.randint(0, 12)) for _ in range(rng.randint(1, 40))]
+    return ("\n".join(lines),)
+
+
+def _gen_table(rng):
+    """머리 2줄 · 1줄 · 없음, 행 수 · 길이, 빈 줄이 섞인 표(1,100 자 앞뒤)."""
+    head = rng.choice([["| 항목 | 기준 |", "|---|---|"], ["| 항목 | 기준 |"], []])
+    rows = [f"| {_words(rng, rng.randint(1, 6))} | {_words(rng, rng.choice([1, 5, 30, 90, 200]))} |" for _ in range(rng.randint(0, 30))]
+    lines = head + rows
+    if lines and rng.random() < 0.2:
+        lines.insert(rng.randrange(len(lines)), "  ")
+    return ("\n".join(lines) or "| 빈 |",)
+
+
+def _gen_line(rng):
+    k = rng.random()
+    if k < 0.2:
+        return "".join(rng.choice("가나다라마바사") for _ in range(rng.randint(100, 2000)))  # 공백 없음
+    if k < 0.3:
+        return "가" * rng.randint(100, 500) + " " + "나" * rng.randint(500, 1500)  # 마지막 공백이 절반 앞
+    return _words(rng, rng.choice([3, 20, 80, 250, 400]))
+
+
+def _gen_paragraph(rng):
+    """부르는 쪽 조건대로 880 자를 넘는 표 아닌 문단."""
+    lines = [_gen_line(rng)]
+    while len("\n".join(lines)) <= 880:
+        lines.append(_gen_line(rng))
+    return ("\n".join(lines).strip(),)
+
+
+def _gen_block(rng):
+    kinds = [lambda: _gen_table(rng)[0], lambda: "\n".join(_gen_line(rng) for _ in range(rng.randint(1, 3))),
+             lambda: "#### " + _words(rng, 2), lambda: _words(rng, rng.randint(1, 15))]
+    return ("\n\n".join(rng.choice(kinds)() for _ in range(rng.randint(1, 8))),)
+
+
+def _gen_part(rng):
+    """작은 예산(180-400)으로 표 갈래(긴 행 낱말 자르기)와 글 갈래(문장 · 낱말 · 글자)를 모두 지나게."""
+    if rng.random() < 0.5:
+        rows = [f"| {_words(rng, rng.randint(1, 4))} | {_words(rng, rng.choice([2, 10, 40, 150, 300]))} |" for _ in range(rng.randint(1, 8))]
+        part = "\n".join(["| 항목 | 기준 |", "|---|---|", *rows])
+    else:
+        part = "\n".join(_gen_line(rng) for _ in range(rng.randint(1, 3)))
+    return (part, rng.randint(180, 400))
+
+
+def _spec_pairs(ref):
+    return {
+        "sections": (_gen_body, ref.split_sections, _sections, 300),
+        "table": (_gen_table, lambda t: ref.split_oversized_table(t, 1100), _split_table, 300),
+        "paragraph": (_gen_paragraph, lambda p: ref.split_single_paragraph(p, 880), _split_paragraph, 200),
+        "block": (_gen_block, lambda t: ref.split_oversized_block(t, 880), _split_block, 200),
+        "tokens": (_gen_part, ref.split_to_token_budget, lambda part, budget: _split_tokens(TOK, part, budget), 60),
+    }
+
+
+@pytest.mark.parametrize("name", ["sections", "table", "paragraph", "block", "tokens"])
+def test_split_functions_match_the_spec_one_by_one(name):
+    from reference import chunking_reference as ref
+    ref.set_tokenizer(TOK)
+    make, spec, ours, count = _spec_pairs(ref)[name]
+    rng = random.Random(20261220)
+    for i in range(count):
+        args = make(rng)
+        assert ours(*args) == spec(*args), (name, i)

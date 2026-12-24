@@ -17,6 +17,7 @@ from test_retention_policy import FIXTURE_SQL
 
 from rag_pipeline import chunk_history_migrate, document_archive as archives, worker
 from rag_pipeline.chunk_history_migrate import BACKFILL_CANDIDATES_SQL
+from rag_pipeline.storage import S3ArchiveStore, S3OriginalStore
 
 __all__ = ["tokenizer"]
 
@@ -88,7 +89,7 @@ def test_wrong_value_skips_archive_rounds_but_not_publishing_and_a_fixed_value_a
             await prepare(owner)
             await drop_setting_checks(owner, "retention_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
             await owner.execute(SET_SQL, retention(777))
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
             with caplog.at_level(logging.WARNING):
                 for index in range(3):
                     j = await upload(pool, s3, raw, doc(DOC, title="보관 기간", start=f"{2022 + index}-01-01",
@@ -108,14 +109,14 @@ def test_wrong_value_skips_archive_rounds_but_not_publishing_and_a_fixed_value_a
 
             caplog.clear()
             with caplog.at_level(logging.WARNING):
-                await archives.reconcile_archives(pool, s3, bucket)  # 틀린 값: 이 바퀴는 건너뜀
+                await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))  # 틀린 값: 이 바퀴는 건너뜀
             assert await pinned() == []
             assert [getattr(r, "event", None) for r in caplog.records] == ["archive.retention_invalid"]
             await owner.execute(SET_SQL, retention())  # 기본값: v1.0 은 최근 5판 안
-            await archives.reconcile_archives(pool, s3, bucket)
+            await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))
             assert await pinned() == []
             await owner.execute(SET_SQL, retention(1, 1))  # 재시작 없이 다음 바퀴: v1.0 은 1판 · 1년 밖
-            await archives.reconcile_archives(pool, s3, bucket)
+            await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))
             assert await pinned() == ["v1.0"]
 
     with rustfs() as fixture:
@@ -138,7 +139,7 @@ def test_migration_tool_refuses_a_wrong_value_and_refills_purged_versions_after_
             async def migrate(dry_run=False):
                 async with pool.acquire() as conn:
                     return await chunk_history_migrate.migrate_chunk_history(
-                        conn, s3=s3, archive_bucket=bucket, embedder=embedder, tok=tokenizer, dry_run=dry_run)
+                        conn, archive_store=S3ArchiveStore(s3, bucket), embedder=embedder, tok=tokenizer, dry_run=dry_run)
 
             total = await owner.fetchval("SELECT count(*) FROM chunk_history")
             await owner.execute(SET_SQL, '{"chunk_keep_versions": 10, "chunk_keep_years": 3, "audit_db_keep_quarters": 4}')

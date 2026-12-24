@@ -15,7 +15,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from rag_shared.embed_tokens import count_embed_tokens
-from rag_shared.pack_validation import checked_embed_text, group_chunks, law_header, unique_index
+from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 from rag_shared.source_check import _grade_fits_depts
 
 Nonempty = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
@@ -127,17 +127,28 @@ class PackYaml(yaml.SafeLoader):
 def _read(root: int, name: str) -> bytes:
     """Open descendants under the mounted directory without following symlinks."""
     parts = name.split("/")
-    if any(p in ("", ".", "..") or "\\" in p or "\x00" in p for p in parts):
+    if any(_is_bad_part(p) for p in parts):
         raise ValueError("invalid relative file path")
     with ExitStack() as stack:
         fd = root
         for parent in parts[:-1]:
             fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             stack.callback(os.close, fd)
-        with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                raise ValueError("expected a regular file")
-            return f.read()
+        return _read_regular(fd, parts[-1])
+
+
+def _is_bad_part(part: str) -> bool:
+    if part in ("", ".", ".."):
+        return True
+    return "\\" in part or "\x00" in part
+
+
+def _read_regular(dir_fd: int, name: str) -> bytes:
+    """`dir_fd` 바로 아래 일반 파일만(심볼릭 링크 · FIFO 등 거절)."""
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("expected a regular file")
+        return f.read()
 
 
 def _jsonl(raw, schema):
@@ -146,6 +157,13 @@ def _jsonl(raw, schema):
     if not rows:
         raise ValueError("required JSONL must contain rows")
     return rows
+
+
+def _check_concept_acl(level: str, acl: list[str]) -> None:
+    if not acl or len(set(acl)) != len(acl):
+        raise ValueError("invalid concept ACL")
+    if not _grade_fits_depts(level, acl):  # 등급은 모델이 B · C · D 로 거름
+        raise ValueError(f"invalid {level} concept ACL")
 
 
 def _concepts(raw):
@@ -159,11 +177,7 @@ def _concepts(raw):
     for row in rows:
         for key in ("source_doc_id", "parent_concept_id"):
             row[key] = row[key] or None
-        acl = row["allowed_depts"]
-        if not acl or len(set(acl)) != len(acl):
-            raise ValueError("invalid concept ACL")
-        if not _grade_fits_depts(row["security_level"], acl):  # 등급은 모델이 B · C · D 로 거름
-            raise ValueError(f"invalid {row['security_level']} concept ACL")
+        _check_concept_acl(row["security_level"], row["allowed_depts"])
     order = []
     while by_id:
         ready = [r for r in by_id.values() if r["parent_concept_id"] not in by_id]
@@ -184,6 +198,24 @@ def check_active_periods(laws):
         ends[code] = row["effective_to"] or date.max
 
 
+def _read_listed(fd: int, names: dict[str, str], digests: dict[str, str]) -> dict[str, bytes]:
+    data = {}
+    for name, path in names.items():
+        data[name] = _read(fd, path)
+        if hashlib.sha256(data[name]).hexdigest() != digests[path]:
+            raise ValueError("pack file checksum mismatch")
+    return data
+
+
+def _has_valid_law_fields(row: dict) -> bool:
+    """수집 시각에 시간대가 있고, 시행 기간이 뒤집히지 않았고(끝이 없으면 현행), 본문 해시가 맞음."""
+    if row["collected_at"].utcoffset() is None:
+        return False
+    if row["effective_to"] and row["effective_from"] > row["effective_to"]:
+        return False
+    return hashlib.sha256(row["content_markdown"].encode()).hexdigest() == row["content_hash"]
+
+
 def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -191,11 +223,7 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
         names = {Path(path).name: path for path in manifest.files}
         if set(names) != REQUIRED[manifest.kind] or len(manifest.files) != len(names):
             raise ValueError("manifest does not list exactly the required files")
-        data = {}
-        for name, path in names.items():
-            data[name] = _read(fd, path)
-            if hashlib.sha256(data[name]).hexdigest() != manifest.files[path]:
-                raise ValueError("pack file checksum mismatch")
+        data = _read_listed(fd, names, manifest.files)
     finally:
         os.close(fd)
     digest = hashlib.sha256(json.dumps(manifest.model_dump(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -211,9 +239,7 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
         for key in ("promulgated_date", "effective_from", "effective_to"):
             row[key] = date.fromisoformat(row[key]) if row[key] else None
         row["collected_at"] = datetime.fromisoformat(row["collected_at"])
-        if (row["collected_at"].utcoffset() is None
-                or (row["effective_to"] and row["effective_from"] > row["effective_to"])
-                or hashlib.sha256(row["content_markdown"].encode()).hexdigest() != row["content_hash"]):
+        if not _has_valid_law_fields(row):
             raise ValueError("invalid law dates, collection timezone or content hash")
         for key in ("source_org", "raw_uri"):
             row[key] = row[key] or None
@@ -222,15 +248,14 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
     versions = unique_index(laws, itemgetter("law_version_id"), "law UUID")
     for c in chunks:
         c["law_version_id"] = UUID(c["law_version_id"])
-    grouped = group_chunks(chunks, versions, id_key="law_chunk_id", version_key="law_version_id",
-                           owner_key="doc_code", version_label="law_version")
+    grouped = group_chunks(chunks, versions, LAW_CHUNK_KEYS)
     if grouped.keys() != versions.keys():
         raise ValueError("law version missing chunks")
     for c in chunks:
         title = versions[c["law_version_id"]]["title"]
         if c["law_chunk_id"] != f"{c['doc_code']}::{c['law_version']}::c{c['chunk_index']:03d}":
             raise ValueError("invalid law chunk identifier")
-        text = checked_embed_text(c, title, *law_header(c, title), "law_chunk_id")
+        text = checked_embed_text(c, title, law_header(c, title), "law_chunk_id")
         if count_embed_tokens(tokenizer, text) > max_tokens:
             raise ValueError("law chunk exceeds embedding token limit")
     return Pack(manifest, digest, laws=tuple(laws), chunks=grouped)

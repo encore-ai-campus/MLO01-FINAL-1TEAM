@@ -19,6 +19,7 @@ from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
+from rag_pipeline.storage import S3OriginalStore
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
@@ -58,7 +59,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
             owner = db.owner
             await _prepare_both(owner)
             await drop_setting_checks(owner, "document_workflow_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            w = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, retry_delays_s=(7, 11))
+            w = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, retry_delays_s=(7, 11))
             await _run_due(owner, w, pool, await _review_upload(pool, s3, raw, 1))  # 검수 대기 판 하나(정책은 아직 안 읽음)
             await owner.execute(SET_POLICY, "[1, 2]")
             second = await _review_upload(pool, s3, raw, 2)
@@ -78,7 +79,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
             # 이제 들고 있는 값이 있음: 다시 틀려도 그 값으로 처리(같은 프로세스의 다른 워커도 같은 값을 씀)
             await owner.execute(SET_POLICY, "null")
             third = await _review_upload(pool, s3, raw, 3)
-            await one(worker.Worker(pool, s3, CountingEmbedder(), tokenizer, last_policy=w.last_policy), pool)
+            await one(worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, last_policy=w.last_policy), pool)
             done = await outcome(owner, third)
             assert done["outcome"] == "done"
             assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id = $1",

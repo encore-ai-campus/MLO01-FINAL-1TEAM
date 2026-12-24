@@ -61,7 +61,7 @@ class _Conn:
 
 
 def _worker(**kw):
-    return Worker(pool=None, s3=None, embedder=None, tok=None, **kw)
+    return Worker(pool=None, original_store=None, embedder=None, tok=None, **kw)
 
 
 def test_worker_reads_the_setting_row_for_each_job():

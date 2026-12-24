@@ -7,7 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
 import httpx
-from test_api_policy_settings import OBJECT_STORE, _employee_upload_off, _put_setting, _resolver
+from test_api_policy_settings import _employee_upload_off, _memory_store, _put_setting, _resolver
 from test_api_rate_limits import isolated_db, role_pool
 from test_api_settings import SYNC_TOKEN, _base_pipe_env, _seed_base
 
@@ -75,7 +75,7 @@ async def _pipe(monkeypatch, refresh_s: float):
         for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": str(refresh_s)}).items():
             monkeypatch.setenv(k, v)
         pipe = pipe_main.create_app(auth_resolver=_resolver())
-        with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+        with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
             async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(
                 base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe),
             ) as client:

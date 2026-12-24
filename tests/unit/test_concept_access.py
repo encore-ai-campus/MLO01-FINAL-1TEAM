@@ -35,3 +35,37 @@ def test_levels_by_visible_set(who):
                                      replace(A, allowed_depts=("PUBLIC",)), C("E", ("PUBLIC",))])
 def test_not_approved_inactive_or_not_bcd_is_never_used(concept):
     assert not any(usable_concept(concept, s) for s in SETS.values())
+
+
+@pytest.mark.parametrize("status", ["approved", "candidate"])
+@pytest.mark.parametrize("is_active", [True, False])
+@pytest.mark.parametrize("level", ["A", "B", "D", "E"])
+@pytest.mark.parametrize("depts", [("HR",), ("PUBLIC",), ()])
+@pytest.mark.parametrize("visible", [None, ["PUBLIC"], []])
+def test_truth_table_of_five_conditions(status, is_active, level, depts, visible):
+    """다섯 조건(상태 · 활성 · 등급 · 열람 집합 None · 부서 겹침)의 모든 조합 — 결과는 늘 bool."""
+    want = (status == "approved" and is_active and level in ("B", "C", "D")
+            and (visible is None or bool(set(depts) & set(visible))))
+    assert usable_concept(C(level, depts, status, is_active), visible) is want
+
+
+class _Trap:
+    """적은 속성만 있음. 그 밖의 속성을 읽으면 실패 — 앞 조건이 거짓이면 뒤 조건을 읽지 않는지 봄."""
+
+    def __init__(self, **known):
+        self.__dict__.update(known)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):  # pytest 가 매개변수 이름을 지을 때 읽는 dunder
+            raise AttributeError(name)
+        raise AssertionError(f"{name} 를 읽음")
+
+
+@pytest.mark.parametrize("concept, visible, want", [
+    (_Trap(status="candidate"), ["PUBLIC"], False),
+    (_Trap(status="approved", is_active=False), ["PUBLIC"], False),
+    (_Trap(status="approved", is_active=True, security_level="A"), ["PUBLIC"], False),
+    (_Trap(status="approved", is_active=True, security_level="B"), None, True),  # ADMIN 은 부서를 읽지 않음
+])
+def test_later_conditions_are_not_read_when_an_earlier_one_decides(concept, visible, want):
+    assert usable_concept(concept, visible) is want

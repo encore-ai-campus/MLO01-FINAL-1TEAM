@@ -104,7 +104,7 @@ def test_server_and_worker_pass_the_check_with_the_increment(monkeypatch):
         async with _pipe_db(with_scope=True) as db:
             _env(monkeypatch, db)
             monkeypatch.setattr(pipeline_main, "create_limiter", stop)  # 서버: 확인 바로 뒤 단계
-            monkeypatch.setattr(worker.boto3, "client", stop_sync)  # 워커: 확인 바로 뒤 단계
+            monkeypatch.setattr(worker, "build_original_store", stop_sync)  # 워커: 확인 바로 뒤 단계
             for start in (_serve, worker.main):
                 with pytest.raises(Stop):
                     await start()

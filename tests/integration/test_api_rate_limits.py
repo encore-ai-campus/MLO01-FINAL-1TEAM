@@ -20,6 +20,7 @@ from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment
 from openapi_check import check, sse_items
+from storage_fakes import MemoryOriginalStore
 
 from rag_api import main as api_main
 from rag_api.adapters.rest import routes
@@ -35,7 +36,8 @@ from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS,
+    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
+    SETTINGS_REQUEST_FIELDS,
     LimitSettings, request_limit, startup_settings,
 )
 from rag_shared.logs import JsonFormatter
@@ -79,6 +81,7 @@ async def isolated_db(increments=(
     "20261220_02_audit_policy_ojt_actions",
     "20261223_01_retention_policy",
     "20261223_02_system_setting_checks",
+    "20261223_05_stored_value_checks",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -214,8 +217,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             pipe.state.departments = {"FIN": True, "HR": True}
             pipe.state.lookup_doc = ingestion.pg_lookup(pipeline_pool)
             pipe.state.intake = ingestion.PgIntake(pipeline_pool)
-            pipe.state.s3 = Mock()
-            pipe.state.s3.put_object.side_effect = lambda **_: {"VersionId": uuid.uuid4().hex}
+            pipe.state.original_store = MemoryOriginalStore("raw")
 
             async with http(app) as client, http(other_app) as other, http(pipe) as uploads:
                 assert (await client.post(SEARCH, json={"query": "x"}, headers=as_context("invalid"))).status_code == 401
@@ -259,7 +261,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
                 assert (await upload("IT-FIN-901")).status_code == 409  # reserved/pending conflict: charged
                 assert_429(await upload("IT-FIN-901"))
                 assert_429(await upload("IT-FIN-902"))
-                assert pipe.state.s3.put_object.call_count == 1
+                assert len(pipe.state.original_store.stored) == 1
                 assert await db.owner.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key LIKE 'IT-FIN-90%'") == 1
                 response = accepted.json()
                 assert (await uploads.get(response["status_url"])).status_code == 200
@@ -629,9 +631,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
             monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
             monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-            fake_s3 = Mock()
-            fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
-            monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
+            monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
             # Admissions are charged even when the downstream service fails.
             monkeypatch.setattr(search_service, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
@@ -805,7 +805,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                  "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
                  "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                 *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS):
+                 *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
         del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]
@@ -831,9 +831,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
     monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-    fake_s3 = Mock()
-    fake_s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
-    monkeypatch.setattr(pipeline_main.boto3, "client", Mock(return_value=fake_s3))
+    monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
     search = AsyncMock(wraps=archive_search.search)
     monkeypatch.setattr(archive_search, "search", search)
     fetchval = asyncpg.pool.PoolConnectionProxy.fetchval

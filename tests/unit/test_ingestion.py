@@ -1,6 +1,5 @@
-"""통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, boto3 Stubber)."""
+"""통합 적재 API(약속서 03E v0.2): 권한·입력 검사·머리말 쓰기·원본 저장·접수·진행 상태. DB·저장소 없이(가짜 조회, 포트 가짜)."""
 import asyncio
-import base64
 import hashlib
 import json
 import uuid
@@ -8,14 +7,14 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
-import boto3
 import pytest
 from asgi_client import request
-from botocore.stub import ANY, Stubber
+from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
+from rag_pipeline.storage import StorageAccessError, StorageTransientError
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.version_header import parse_source
 
@@ -42,7 +41,7 @@ def make_app(*, auth_resolver=None):
         return docs.get(doc_id)
     app.state.cfg = Config("x", "raw")
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
-    app.state.s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+    app.state.original_store = MemoryOriginalStore(bucket="raw")
     app.state.intake = MemoryIntake(docs)
     return app
 
@@ -61,22 +60,19 @@ def act_as(app, ctx: AuthContext):
 
 
 def upload(app, text: str | bytes = DOC, mode="new", name="a.md", stored: list | None = None, **form):
-    """올리기. `stored` 를 주면 저장소가 받은 put_object 인자를 담음(주지 않으면 저장소를 부르면 안 됨)."""
+    """올리기. `stored` 를 주면 저장소 포트가 받은 기록을 담음(주지 않으면 저장소를 부르면 안 됨)."""
     data = text.encode() if isinstance(text, str) else text
-    with Stubber(app.state.s3) as stub:
-        if stored is not None:
-            stub.add_response("put_object", {"VersionId": "ver-1"}, {k: ANY for k in (
-                "Bucket", "Key", "Body", "ContentType", "ChecksumSHA256", "Metadata",
-                *(("ServerSideEncryption", "SSEKMSKeyId") if app.state.cfg.kms_key_id else ()))})
-            stub_hook(app, stored)
-        res = request(app, "POST", URL, files={"file": (name, data, "text/markdown")}, data={"mode": mode, **form})
+    store = app.state.original_store
+    before = len(store.stored)
+    res = request(app, "POST", URL, files={"file": (name, data, "text/markdown")}, data={"mode": mode, **form})
+    added = store.stored[before:]
+    if stored is None:
+        assert added == [], f"거부된 요청이 저장소를 호출함: {added}"
+    else:
+        stored.extend(added)
         if res.status_code == 202:
-            stub.assert_no_pending_responses()
+            assert len(added) == 1
     return res
-
-
-def stub_hook(app, stored: list):
-    app.state.s3.meta.events.register("before-parameter-build.s3.PutObject", lambda params, **_: stored.append(dict(params)))
 
 
 def issues(res) -> list[str]:
@@ -85,10 +81,12 @@ def issues(res) -> list[str]:
 
 def test_no_version_id_from_raw_bucket_is_not_accepted(app):
     """저장소가 판 ID 를 돌려주지 않으면(버전 관리 꺼짐) 접수하지 않음 — 운영 오류 500(경계 계약 v2.1 1.1)."""
-    with Stubber(app.state.s3) as stub:
-        stub.add_response("put_object", {}, None)
+    app.state.original_store.fail["put"] = RuntimeError("원천 버킷이 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
+    try:
         res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
                       data={"mode": "new"})
+    finally:
+        app.state.original_store.fail.clear()
     assert res.status_code == 500, res.text
     assert app.state.intake.jobs == {}
 
@@ -105,19 +103,20 @@ def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
     assert body["doc_id"] == "IT-FIN-010" and body["trace_id"].startswith("adm-")
     put = stored[0]
     data = DOC.replace("IT-FIN-008", "IT-FIN-010").encode()
-    assert (put["Bucket"], put["Key"], put["Body"]) == ("raw", "IT-FIN-010.md", data)  # 올린 바이트 그대로
-    assert put["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(data).digest()).decode()
+    assert (put["doc_id"], put["key"], put["data"]) == ("IT-FIN-010", "IT-FIN-010.md", data)  # 올린 바이트 그대로
+    assert put["sha256"] == hashlib.sha256(data).hexdigest()
     job = app.state.intake.jobs[body["job_id"]]
     # 메타데이터는 대조용 접수 기록 ID · 올린 사람만. 사유는 감사에만(16차 2절 #7, pipeline.md §9)
-    assert put["Metadata"] == {"intake_id": job.intake_id, "uploaded_by": str(uuid.UUID(int=1))} and job.intake_id != job.job_id
+    assert (put["reservation"].intake_id, put["reservation"].uploaded_by) == (job.intake_id, str(uuid.UUID(int=1)))
+    assert job.intake_id != job.job_id
     assert (job.object_uri, job.object_version, job.sha256, job.doc_id) == (
-        "s3://raw/IT-FIN-010.md", "ver-1", hashlib.sha256(data).hexdigest(), "IT-FIN-010")
+        "s3://raw/IT-FIN-010.md", put["version_id"], hashlib.sha256(data).hexdigest(), "IT-FIN-010")
 
 
 def test_form_fields_become_the_header(app):
     stored: list = []
     assert upload(app, "# 외주 대금\n\n본문.\n", stored=stored, **FORM, effective_to="2027-06-30").status_code == 202
-    meta, body = parse_source(stored[0]["Body"].decode())
+    meta, body = parse_source(stored[0]["data"].decode())
     expect = {**FORM, "source_tier": 1, "allowed_depts": ["FIN", "HR"], "effective_to": "2027-06-30"}
     assert {k: meta[k] for k in expect} == expect and body == "# 외주 대금\n\n본문."
 
@@ -128,7 +127,7 @@ def test_every_document_type_goes_to_one_key_doc_id_md(app):
     form = {**FORM, "doc_type": "standard_template", "source_tier": "2"}
     form.pop("effective_from")
     assert upload(app, "양식 본문\n", stored=stored, **form).status_code == 202
-    assert stored[0]["Key"] == "IT-FIN-009.md"
+    assert stored[0]["key"] == "IT-FIN-009.md"
 
 
 # --- 문서 ID 자동 채번(명세 v0.5 2절) ---------------------------------------------------------------------------
@@ -142,8 +141,8 @@ def test_headerless_new_document_gets_the_next_number_of_its_prefix_and_departme
         stored: list = []
         res = upload(app, "# 본문\n\n내용.\n", stored=stored, **{**form, "doc_type": doc_type, **extra})
         assert res.status_code == 202, res.text
-        meta = parse_source(stored[0]["Body"].decode())[0]
-        assert meta["doc_id"] == res.json()["doc_id"] and stored[0]["Key"] == f"{meta['doc_id']}.md"
+        meta = parse_source(stored[0]["data"].decode())[0]
+        assert meta["doc_id"] == res.json()["doc_id"] and stored[0]["key"] == f"{meta['doc_id']}.md"
         assert app.state.intake.jobs[res.json()["job_id"]].doc_id == meta["doc_id"]
         got.append(meta["doc_id"])
     assert got == ["IT-FIN-009", "IT-FIN-010", "IT-FIN-011", "STD-FIN-001", "BM-FIN-001"]  # IT-FIN-008 이 이미 있음
@@ -169,11 +168,13 @@ def test_typed_doc_id_that_exists_is_409(app):
 
 
 def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
-    """S3 저장 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
-    with Stubber(app.state.s3) as stub:
-        stub.add_client_error("put_object", "AccessDenied", http_status_code=403)
+    """확실한 저장소 PUT 실패: 작업 결과 abandoned + 작업 행 지움 + 503(pipeline.md §3.1 10). 접수 확정은 하지 않음."""
+    app.state.original_store.fail["put"] = StorageAccessError("AccessDenied", definitive_put_failure=True)
+    try:
         res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode(), "text/markdown")},
                       data={"mode": "new"})
+    finally:
+        app.state.original_store.fail.clear()
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert app.state.intake.jobs == {} and app.state.intake.reserved == {}
     assert list(app.state.intake.abandoned.values()) == [("IT-FIN-010", "OPS:RAW_PUT_FAILED")]
@@ -181,20 +182,21 @@ def test_raw_bucket_failure_abandons_the_reserved_job_and_is_503(app):
 
 
 def test_ambiguous_s3_failure_leaves_reservation_for_reconcile(app):
-    with Stubber(app.state.s3) as stub:
-        stub.add_client_error("put_object", "InternalError", http_status_code=500)
+    app.state.original_store.fail["put"] = StorageTransientError("InternalError", definitive_put_failure=False)
+    try:
         res = request(app, "POST", URL, files={"file": ("a.md", DOC.replace("IT-FIN-008", "IT-FIN-010").encode())},
                       data={"mode": "new"})
+    finally:
+        app.state.original_store.fail.clear()
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert list(app.state.intake.reserved.values()) == ["IT-FIN-010"]
     assert not app.state.intake.jobs and not app.state.intake.abandoned
 
 
-
 def test_effective_to_is_written_into_an_existing_header(app):
     stored: list = []
     assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored, effective_to="2027-01-31").status_code == 202
-    assert parse_source(stored[0]["Body"].decode())[0]["effective_to"] == "2027-01-31"
+    assert parse_source(stored[0]["data"].decode())[0]["effective_to"] == "2027-01-31"
     other = DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n#", 'effective_to: "2027-03-31"\n---\n#')
     res = upload(app, other, effective_to="2027-01-31")
     assert res.status_code == 422 and issues(res) == ["DATA:INVALID_VALUE:effective_to"]
@@ -448,13 +450,6 @@ def test_dept_manager_uploads_own_department(app):
     act_as(app, who("DEPT_MANAGER", "FIN"))
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
     assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[]).status_code == 202
-
-
-def test_kms_key_is_sent_when_configured(app):
-    app.state.cfg = Config("x", "raw", kms_key_id="arn:aws:kms:key/1")
-    stored: list = []
-    assert upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=stored).status_code == 202
-    assert (stored[0]["ServerSideEncryption"], stored[0]["SSEKMSKeyId"]) == ("aws:kms", "arn:aws:kms:key/1")
 
 
 # --- 진행 상태 -------------------------------------------------------------------------------------------------

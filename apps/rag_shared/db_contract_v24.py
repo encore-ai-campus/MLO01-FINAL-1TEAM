@@ -152,7 +152,8 @@ async def verify_pipeline_release(pool):
     expected = os.getenv("RAG_DB_CONTRACT")
     declared = os.getenv("PIPE_IMAGE_DB_CONTRACT")
     features = os.getenv("PIPE_IMAGE_DB_FEATURES", "")
-    if expected != "v2.4" and declared != "v2.4" and not features:
+    neither_v24 = expected != "v2.4" and declared != "v2.4"
+    if neither_v24 and not features:
         return
     if expected != "v2.4" or declared != "v2.4":
         raise RuntimeError("PIPE image and configured database contract differ")

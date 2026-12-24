@@ -7,7 +7,6 @@ v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고
 반영(정제·마스킹·청크 분할·임베딩·게시)은 문서 처리 작업이 뒤에서 합니다. 여기서는 받기만 합니다.
 """
 import asyncio
-import base64
 import contextlib
 import hashlib
 import re
@@ -18,7 +17,6 @@ from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 import asyncpg
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
@@ -28,6 +26,7 @@ from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes, reservation_conflict)
 from rag_pipeline.settings_snapshot import request_pipe_departments
+from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
@@ -243,31 +242,13 @@ def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
     return block, warn
 
 
-async def put_raw(state, key: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str) -> str:
-    """원천 버킷에 사전 확정한 SHA-256과 원본을 보내 객체 버전을 받습니다. 키는 `{doc_id}.md` 하나(16차 3절 #10).
+async def put_raw(state, doc_id: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str) -> VersionRef:
+    """원천 저장소에 사전 확정한 SHA-256 과 원본을 저장해 주소·판 ID 를 받습니다.
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
-    kw: dict[str, Any] = {"Bucket": state.cfg.raw_bucket, "Key": key, "Body": data, "ContentType": "text/markdown; charset=utf-8",
-                          "ChecksumSHA256": base64.b64encode(bytes.fromhex(sha256)).decode(),
-                          "Metadata": {"intake_id": intake_id, "uploaded_by": uploaded_by}}
-    if state.cfg.kms_key_id:  # 운영 S3: 버킷 정책이 이 키의 SSE-KMS 가 아닌 업로드를 거부(재설계 v0.6 2.1 표). RustFS 시험은 없음
-        kw |= {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": state.cfg.kms_key_id}
     timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
+    reservation = UploadReservation(intake_id=intake_id, uploaded_by=uploaded_by, size=len(data), sha256=sha256)
     async with asyncio.timeout(timeout_s):
-        res = await asyncio.to_thread(state.s3.put_object, **kw)
-    if not res.get("VersionId") or res["VersionId"] == "null":  # 판을 지정해 읽고 같은 판 중복 접수를 막는 데 필요(경계 계약 v2.1 1.1). 운영 오류 → 500
-        raise RuntimeError("원천 버킷이 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
-    return res["VersionId"]
-
-
-def definitive_put_failure(exc: Exception) -> bool:
-    if not isinstance(exc, ClientError):
-        return False
-    response = exc.response.get("ResponseMetadata", {})
-    status = response.get("HTTPStatusCode", 0)
-    code = exc.response.get("Error", {}).get("Code", "")
-    # A later rejection cannot prove what happened on an earlier SDK attempt.
-    return (not response.get("RetryAttempts") and 400 <= status < 500 and status not in (408, 429)
-            and code not in ("RequestTimeout", "RequestTimeoutException"))
+        return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, sha256)
 
 
 class _UploadDenied(ApiError):
@@ -473,21 +454,20 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             if assign:
                 text, given = _with_header(raw, form, doc_id)
             data = text.encode("utf-8") if given else await _original(file)
-            key = f"{doc_id}.md"
+            key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()
             await session.prepare_put(job_id, sha, len(data))
             try:
-                object_version = await put_raw(request.app.state, key, data, uploaded_by=uploader, intake_id=intake_id,
-                                               sha256=sha)
+                ref = await put_raw(request.app.state, doc_id, data, uploaded_by=uploader, intake_id=intake_id, sha256=sha)
             except Exception as exc:
-                if definitive_put_failure(exc):
+                if isinstance(exc, StorageError) and exc.definitive_put_failure:
                     await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
                 if isinstance(exc, RuntimeError):
                     raise
                 raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
-            job = Job(job_id, uploader, doc_id, f"s3://{request.app.state.cfg.raw_bucket}/{key}", object_version, sha, intake_id,
+            job = Job(job_id, uploader, doc_id, ref.uri, ref.version_id, sha, intake_id,
                       warnings=warnings, trace_id=tid, requires_review=requires_review)
-            detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": object_version,
+            detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": ref.version_id,
                       "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
                       "requires_review": requires_review, "trace_id": tid}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))

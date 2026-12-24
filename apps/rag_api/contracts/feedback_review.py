@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp, cursor_time
+from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.contracts.documents_admin import StrictDate
 from rag_api.contracts.feedback import COMMENT_MAX, Normalized
 from rag_shared.limit_settings import request_limit
@@ -21,7 +21,7 @@ ExportFormat = Literal["json", "csv"]
 
 
 def review_cursor(sort: ReviewSort, created_at: datetime, feedback_id: UUID) -> str:
-    return f"{sort}|{cursor_stamp(created_at)}|{feedback_id}"
+    return page_cursor(sort, created_at, feedback_id)
 
 
 class ReviewListQuery(BaseModel):
@@ -42,16 +42,7 @@ class ReviewListQuery(BaseModel):
         return value
 
     def cursor_key(self) -> tuple[datetime, UUID] | None:
-        if self.cursor is None:
-            return None
-        try:
-            direction, stamp, identifier = self.cursor.split("|")
-            created_at, feedback_id = cursor_time(stamp), UUID(identifier)
-            if direction == self.sort and review_cursor(self.sort, created_at, feedback_id) == self.cursor:
-                return created_at, feedback_id
-        except (ValueError, OverflowError):
-            pass
-        raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
+        return page_key(self.cursor, self.sort)
 
 
 class ReviewReporter(BaseModel):

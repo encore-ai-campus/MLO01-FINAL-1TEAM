@@ -3,7 +3,6 @@ T1 · T5 · T11 · T12 · T14 · T16 · T18(§12), 끝까지 잇기(업로드 �
 원천 버킷은 판을 매기는 가짜(메모리), 임베딩은 가짜(바깥 연결 없음)."""
 import asyncio
 import hashlib
-import io
 import json
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -12,17 +11,23 @@ import asyncpg
 import httpx
 import openai
 import pytest
-from botocore.exceptions import ClientError
 from integration_accounts import LOGIN
 from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
 from requester import headers, install, requester
+from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import worker as W
 from rag_pipeline.config import Config as PipelineConfig
 from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
+from rag_pipeline.storage import (
+    StorageAccessError,
+    StorageNotFoundError,
+    StorageRequestError,
+    StorageTransientError,
+)
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 
@@ -33,51 +38,6 @@ def doc(doc_id, *, title="외주 대금 정산 안내", body="## 제1조 (목적
         doc_type="official_policy", dept="FIN", start="2026-12-01", extra="") -> str:
     return (f'---\ndoc_id: {doc_id}\ntitle: "{title}"\ndoc_type: {doc_type}\nsource_tier: 1\nknowledge_pack: it_service\n'
             f'dept_owner: {dept}\nallowed_depts: [{dept}]\neffective_from: "{start}"\n{extra}---\n# {title}\n\n{body}')
-
-
-class FakeS3:
-    """판을 매기는 원천 버킷. `fail` 을 주면 그 동작에서 그 오류. 판 목록은 S3 처럼 쪽으로 나눔(`page_size`, S3 기본 1,000):
-    키 순, 한 키 안에서는 새 판부터. list_object_versions 한 번은 첫 쪽만, paginator 는 끝 쪽까지."""
-
-    def __init__(self, page_size: int = 1000):
-        self.versions: dict[str, list[tuple[str, bytes, datetime]]] = {}
-        self.fail: dict[str, Exception] = {}
-        self.t = datetime(2026, 12, 2, tzinfo=timezone.utc)
-        self.page_size = page_size
-
-    def put(self, key: str, data: bytes) -> str:
-        self.t += timedelta(seconds=1)
-        vid = uuid.uuid4().hex
-        self.versions.setdefault(key, []).append((vid, data, self.t))
-        return vid
-
-    def put_object(self, *, Key, Body, **_):
-        return {"VersionId": self.put(Key, Body)}
-
-    def get_object(self, Bucket, Key, VersionId):
-        if e := self.fail.get("get"):
-            raise e
-        for vid, data, _ in self.versions.get(Key, []):
-            if vid == VersionId:
-                return {"Body": io.BytesIO(data)}
-        raise ClientError({"Error": {"Code": "NoSuchVersion"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject")
-
-    def _pages(self, Prefix):
-        rows = sorted(((k, v, t) for k, vs in self.versions.items() if k.startswith(Prefix) for v, _, t in vs),
-                      key=lambda r: (r[0], -r[2].timestamp()))
-        for i in range(0, max(len(rows), 1), self.page_size):
-            yield {"Versions": [{"Key": k, "VersionId": v, "LastModified": t} for k, v, t in rows[i:i + self.page_size]],
-                   "IsTruncated": i + self.page_size < len(rows)}
-
-    def list_object_versions(self, Bucket, Prefix):
-        return next(self._pages(Prefix))
-
-    def get_paginator(self, operation):  # boto3: client.get_paginator("list_object_versions").paginate(Bucket=…, Prefix=…)
-        assert operation == "list_object_versions"
-        return self
-
-    def paginate(self, Bucket, Prefix):
-        yield from self._pages(Prefix)
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -118,17 +78,18 @@ def _own_rows(test_dsn):
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
 
-async def upload(pool, s3: FakeS3, text: str, doc_id: str) -> Job:
-    """업로드 접수(B1 의 PgIntake)와 같은 길: 예약 → S3 판 → 확정."""
+async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str) -> Job:
+    """업로드 접수(B1 의 PgIntake)와 같은 길: 예약 → 저장소 판 → 확정."""
     uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
     data = text.encode()
-    job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://raw/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
+    job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://{store.bucket}/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
               trace_id="adm-w")
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
                               reservation=Reservation(job.intake_id, "official_policy", job.warnings))
         await session.prepare_put(job.job_id, job.sha256, len(data))
-        job.object_version = s3.put(f"{doc_id}.md", data)
+        ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
+        job.object_uri, job.object_version = ref.uri, ref.version_id
         await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
     return job
 
@@ -145,8 +106,8 @@ async def result(pool, job: Job):
     return await pool.fetchrow("SELECT * FROM pipeline_job_result WHERE job_id = $1", uuid.UUID(job.job_id))
 
 
-def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
-    return W.Worker(pool, s3, embedder or CountingEmbedder(), tok, **kw)
+def make(pool, store, tok, embedder=None, **kw) -> W.Worker:
+    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **kw)
 
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [
@@ -157,16 +118,16 @@ def make(pool, s3, tok, embedder=None, **kw) -> W.Worker:
 ])
 def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc_id, body, limit, reason, expected_chunks):
     async def go(pool):
-        s3 = FakeS3()
+        store = MemoryOriginalStore()
         app = create_app()
         app.dependency_overrides[get_auth_context] = requester
         app.state.pool = pool
         app.state.active_pack = "it_service"
-        app.state.cfg = PipelineConfig("unused", "base,it_service", "raw", embed_max_tokens=limit)
+        app.state.cfg = PipelineConfig("unused", "raw", embed_max_tokens=limit)
         app.state.departments = {"FIN": True}
         app.state.lookup_doc = pg_lookup(pool)
         app.state.intake = PgIntake(pool)
-        app.state.s3 = s3
+        app.state.original_store = store
         warning = ["WARN:UNKNOWN_KEY:redacted"]
         source = doc(doc_id, title="시험 규정", body=body,
                      extra="chapter_id: ch01\nchapter_name: 시험 장\nextra_field: synthetic\n").encode()
@@ -175,7 +136,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
         async def before_publish(conn, job, processed):
             published.append(processed.version_id)
 
-        w = make(pool, s3, tok, embed_max_tokens=app.state.cfg.embed_max_tokens, hooks={"before_publish": before_publish})
+        w = make(pool, store, tok, embed_max_tokens=app.state.cfg.embed_max_tokens, hooks={"before_publish": before_publish})
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
         async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["admin"])) as client:
             response = await client.post("/admin/v1/ingestion/uploads", data={"mode": "new", "doc_id": doc_id},
@@ -186,7 +147,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
             assert accepted["status"] == "accepted" and accepted["warnings"] == warning
             pending = (await client.get(accepted["status_url"])).json()
             assert pending["status"] == "accepted" and pending["warnings"] == warning and pending["errors"] == []
-            assert s3.versions[f"{doc_id}.md"][0][1] == source
+            assert store.raw_bytes(doc_id) == source
 
             assert await run_all(pool, w) == 1
             polling = await client.get(accepted["status_url"])
@@ -224,7 +185,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
 
 def test_new_document_is_published_in_one_transaction_with_its_result(with_pool, tok):
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-801", extra="step_next: [T-FIN]\nrequired_form_id: T-HR\n"), "IT-FIN-801")
         w = make(pool, s3, tok)
         assert await run_all(pool, w) == 1
@@ -258,7 +219,7 @@ def test_new_version_archives_the_old_rejects_pending_reuses_embeddings_and_chan
     """개정(4.3): 이전 현행 archived · 종료일 = 새 시행일 - 1일, 검수 대기 rejected, 같은 조각은 임베딩 재사용(3.5),
     문서 종류가 바뀐 새 판은 같은 키의 다음 판으로 게시되고 document.doc_type 이 바뀜(T18), 규칙 엣지는 새 판으로."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-802", extra="step_next: [T-FIN]\n"), "IT-FIN-802")
         w = make(pool, s3, tok)
         await run_all(pool, w)
@@ -285,7 +246,7 @@ def test_new_version_archives_the_old_rejects_pending_reuses_embeddings_and_chan
 
 def test_same_content_again_is_skipped(with_pool, tok):
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-803"), "IT-FIN-803")
         w = make(pool, s3, tok)
         await run_all(pool, w)
@@ -297,25 +258,30 @@ def test_same_content_again_is_skipped(with_pool, tok):
     assert (r["outcome"], r["result_code"], n, status) == ("skipped", "SKIP:UNCHANGED", 1, "skipped")
 
 
-def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool, tok):
+def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool, tok, caplog):
     """T1: 같은 키의 두 판에서 새 판이 먼저 처리되면, 늦게 온 옛 판은 현행이 되지 않음(SKIP:SUPERSEDED, 불변식 8)."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         old = await upload(pool, s3, doc("IT-FIN-804", title="옛 판"), "IT-FIN-804")
         new = await upload(pool, s3, doc("IT-FIN-804", title="새 판"), "IT-FIN-804")
         # 옛 판 접수가 늦게 커밋된 것처럼: 옛 작업을 뒤로 미뤄 새 판이 먼저 처리되게
         await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
-        await run_all(pool, make(pool, s3, tok))
+        with caplog.at_level("INFO"):
+            await run_all(pool, make(pool, s3, tok))
         title = await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-804'")
-        return await result(pool, new), await result(pool, old), title
-    new, old, title = with_pool(go)
-    assert new["outcome"] == "done" and (old["outcome"], old["result_code"]) == ("skipped", "SKIP:SUPERSEDED") and title == "새 판"
+        return await result(pool, new), await result(pool, old), title, old.object_version, new.object_version
+    new, old, title, old_ver, new_ver = with_pool(go)
+    assert (new["outcome"], new["result_code"]) == ("done", None)
+    assert (old["outcome"], old["result_code"]) == ("skipped", "SKIP:SUPERSEDED") and title == "새 판"
+    recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.superseded"]
+    assert len(recs) == 1 and getattr(recs[0], "code", None) == "SKIP:SUPERSEDED"
+    assert f"version={old_ver}" in recs[0].getMessage() and f"prior={new_ver}" in recs[0].getMessage()
 
 
 def test_document_created_by_someone_else_meanwhile_makes_the_worker_plan_again(with_pool, tok):
     """T5: 같은 새 문서를 다른 쪽(워커 · 팩)이 먼저 만들면, 이 워커는 잠근 뒤 계획이 틀림을 보고 다시 계획(문서 행 하나)."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-805"), "IT-FIN-805")
         seen = []
 
@@ -333,7 +299,7 @@ def test_document_created_by_someone_else_meanwhile_makes_the_worker_plan_again(
 def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails_at_once(with_pool, tok):
     """T11: 시간 초과는 pending + 시도 수 + 다음 시각으로 되돌리고, 상한을 넘으면 TEMP:RETRY_EXHAUSTED. 차원 오류는 OPS 로 바로 끝. 현행 그대로."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         timeout = openai.APITimeoutError(request=None)
         j = await upload(pool, s3, doc("IT-FIN-806"), "IT-FIN-806")
         w = make(pool, s3, tok, CountingEmbedder(fail=timeout))
@@ -358,19 +324,19 @@ def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails
 def test_no_permission_on_s3_or_pg_fails_without_retry(with_pool, tok):
     """T12: 권한 없음은 OPS 로 바로 끝(다시 하지 않음)."""
     async def go(pool):
-        s3 = FakeS3()
-        a = await upload(pool, s3, doc("IT-FIN-808"), "IT-FIN-808")
-        s3.fail["get"] = ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject")
-        await run_all(pool, make(pool, s3, tok))
-        s3.fail.clear()
-        b = await upload(pool, s3, doc("IT-FIN-809"), "IT-FIN-809")
+        store = MemoryOriginalStore()
+        a = await upload(pool, store, doc("IT-FIN-808"), "IT-FIN-808")
+        store.fail["read"] = StorageAccessError("AccessDenied")
+        await run_all(pool, make(pool, store, tok))
+        store.fail.clear()
+        b = await upload(pool, store, doc("IT-FIN-809"), "IT-FIN-809")
 
         async def denied(conn, job, p):
             raise asyncpg.InsufficientPrivilegeError("permission denied for table chunk")
-        await run_all(pool, make(pool, s3, tok, hooks={"before_publish": denied}))
+        await run_all(pool, make(pool, store, tok, hooks={"before_publish": denied}))
         return await result(pool, a), await result(pool, b)
     a, b = with_pool(go)
-    assert (a["outcome"], a["result_code"], a["attempt_count"]) == ("failed", "OPS:S3_ACCESS", 0)
+    assert (a["outcome"], a["result_code"], a["attempt_count"]) == ("failed", "OPS:STORE_ACCESS", 0)
     assert (b["outcome"], b["result_code"]) == ("failed", "OPS:PG_PERMISSION")
 
 
@@ -378,7 +344,7 @@ def test_no_permission_on_s3_or_pg_fails_without_retry(with_pool, tok):
 def test_title_only_document_is_not_published(with_pool, tok, body, code):
     """T14: 제목만 있는 문서(청크 0)는 게시하지 않음."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         doc_id = f"IT-FIN-81{len(body)}"
         j = await upload(pool, s3, doc(doc_id, body=body), doc_id)
         await run_all(pool, make(pool, s3, tok))
@@ -389,12 +355,12 @@ def test_title_only_document_is_not_published(with_pool, tok, body, code):
 
 def test_checksum_mismatch_and_missing_source_fail(with_pool, tok):
     async def go(pool):
-        s3 = FakeS3()
-        a = await upload(pool, s3, doc("IT-FIN-820"), "IT-FIN-820")
+        store = MemoryOriginalStore()
+        a = await upload(pool, store, doc("IT-FIN-820"), "IT-FIN-820")
         await pool.execute("UPDATE document_intake SET file_hash = $1 WHERE intake_id = $2", "0" * 64, uuid.UUID(a.intake_id))
-        b = await upload(pool, s3, doc("IT-FIN-821"), "IT-FIN-821")
-        s3.versions["IT-FIN-821.md"].clear()
-        await run_all(pool, make(pool, s3, tok))
+        b = await upload(pool, store, doc("IT-FIN-821"), "IT-FIN-821")
+        store.clear_versions("IT-FIN-821")
+        await run_all(pool, make(pool, store, tok))
         return await result(pool, a), await result(pool, b)
     a, b = with_pool(go)
     assert a["result_code"] == "DATA:CHECKSUM_MISMATCH" and b["result_code"] == "DATA:SOURCE_MISSING"
@@ -403,7 +369,7 @@ def test_checksum_mismatch_and_missing_source_fail(with_pool, tok):
 def test_dept_owner_changed_by_the_admin_screen_fails_the_new_version(with_pool, tok):
     """경계 계약 1.2: 소관 부서는 관리 화면만 바꿈. 처리하는 동안 바뀌었으면 DATA:DEPT_OWNER_CHANGED, 현행 그대로."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-822"), "IT-FIN-822")
         await run_all(pool, make(pool, s3, tok))
         await pool.execute("UPDATE document SET dept_owner = 'HR' WHERE doc_id = 'IT-FIN-822'")
@@ -417,7 +383,7 @@ def test_dept_owner_changed_by_the_admin_screen_fails_the_new_version(with_pool,
 def test_claim_waits_for_earlier_job_of_the_same_lineage_and_skips_locked_lineage(with_pool, tok):
     """같은 계보는 한 번에 하나, 먼저 온 작업이 다시 시도를 기다리면 뒤 작업도 기다림(불변식 9, §4.6). 다른 세션이 계보 잠금을 쥐면 넘어감."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         first = await upload(pool, s3, doc("IT-FIN-823"), "IT-FIN-823")
         second = await upload(pool, s3, doc("IT-FIN-823", title="둘째"), "IT-FIN-823")
         await pool.execute("UPDATE pipeline_job SET next_run_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(first.job_id))
@@ -439,7 +405,7 @@ def test_claim_waits_for_earlier_job_of_the_same_lineage_and_skips_locked_lineag
 
 def test_processing_job_without_a_live_owner_is_taken_over(with_pool, tok):
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-825"), "IT-FIN-825")
         w = make(pool, s3, tok)
         async with pool.acquire() as owner:
@@ -457,7 +423,7 @@ def test_processing_job_without_a_live_owner_is_taken_over(with_pool, tok):
 def test_finishing_a_job_that_was_taken_over_writes_nothing(with_pool, tok):
     """불변식 6: 결과는 한 번. 작업 행이 이미 processing 이 아니면 게시 트랜잭션을 되돌림."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-826"), "IT-FIN-826")
 
         async def stolen(conn, job, p):
@@ -506,7 +472,7 @@ def test_upload_to_worker_to_published_to_search(api, monkeypatch, tok, test_dsn
     async def run(client, conn):
         pool = await asyncpg.create_pool(test_dsn)
         try:
-            s3 = FakeS3()
+            s3 = MemoryOriginalStore()
             j = await upload(pool, s3, doc("IT-FIN-830", title="시연 소모품 정산 안내",
                                            body="## 제1조 (정산)\n소모품 구매 비용은 구매일로부터 10영업일 안에 정산한다.\n"), "IT-FIN-830")
             before = (await client.post("/api/v1/search/documents", json={"query": "소모품 정산", "limit": 30},
@@ -526,7 +492,7 @@ def test_upload_to_worker_to_published_to_search(api, monkeypatch, tok, test_dsn
 def test_state_changed_after_planning_makes_the_worker_plan_again(with_pool, tok):
     """§4.4 ⑤-2: 처리하는 동안 서버가 상태를 바꾸면(여기서는 검수 대기 판이 생김) 잠근 뒤 다르다는 것을 보고 다시 계획."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-831"), "IT-FIN-831")
         await run_all(pool, make(pool, s3, tok))
         j = await upload(pool, s3, doc("IT-FIN-831", title="개정"), "IT-FIN-831")
@@ -547,7 +513,7 @@ def test_state_changed_after_planning_makes_the_worker_plan_again(with_pool, tok
 def test_new_version_keeps_the_documents_acl_and_grade_a_gets_no_edges(with_pool, tok):
     """열람 값은 문서 값(16차 4절 #8): 관리 화면이 넓힌 값을 새 판이 되돌리지 않고, 판 머리말에도 문서 값을 적음. A급은 규칙 엣지 없음."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-832"), "IT-FIN-832")
         w = make(pool, s3, tok)
         await run_all(pool, w)
@@ -568,30 +534,66 @@ def test_new_version_keeps_the_documents_acl_and_grade_a_gets_no_edges(with_pool
 
 
 def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok):
-    """판 목록을 읽은 뒤 올라온 판(목록에 없음)은 더 새 판으로 봄(불변식 8). 여기서는 새 판이 목록에서 빠진 것으로 흉내."""
+    """목록 늦음(직접 열면 존재)은 TEMP:STORE_READ 재시도, 저장소에도 정말 없는 끝난 판은 SKIP:SUPERSEDED(불변식 8 · §2.3)."""
     async def go(pool):
-        s3 = FakeS3()
-        old = await upload(pool, s3, doc("IT-FIN-834", title="옛 판"), "IT-FIN-834")
-        new = await upload(pool, s3, doc("IT-FIN-834", title="새 판"), "IT-FIN-834")
+        store = MemoryOriginalStore()
+        old = await upload(pool, store, doc("IT-FIN-834", title="옛 판"), "IT-FIN-834")
+        new = await upload(pool, store, doc("IT-FIN-834", title="새 판"), "IT-FIN-834")
         await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
-        w = make(pool, s3, tok)
+        w = make(pool, store, tok)
         async with pool.acquire() as conn:
-            await w.run_once(conn)  # 새 판
-        s3.versions["IT-FIN-834.md"] = [v for v in s3.versions["IT-FIN-834.md"] if v[0] != new.object_version]
+            await w.run_once(conn)  # 새 판 게시
+        # 1) 끝난 판을 목록에서만 숨김(직접 열면 존재) → 건너뛰지 않고 TEMP:STORE_READ 재시도 대기.
+        store.hide_from_listing("IT-FIN-834", new.object_version)
+        async with pool.acquire() as conn:
+            await w.run_once(conn)
+        pending = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(old.job_id))
+        # 2) 저장소에서도 정말 없어진 경우 → 지금처럼 SKIP:SUPERSEDED.
+        store.remove_version("IT-FIN-834", new.object_version)
+        await pool.execute("UPDATE pipeline_job SET next_run_at = now() - interval '1 second' WHERE job_id = $1", uuid.UUID(old.job_id))
         await run_all(pool, w)
-        return await result(pool, old)
-    assert with_pool(go)["result_code"] == "SKIP:SUPERSEDED"
+        return dict(pending), await result(pool, old)
+    pending, res = with_pool(go)
+    assert (pending["job_status"], pending["attempt_count"]) == ("pending", 1)
+    assert (res["outcome"], res["result_code"]) == ("skipped", "SKIP:SUPERSEDED")
+
+
+def test_listing_lag_store_reads_run_outside_the_jobs_transaction(with_pool, tok):
+    """목록 늦음 확인(§2.3): read_version · versions · has_version 은 작업 연결의 트랜잭션 밖에서 불린다(저장소 지연이 DB 잠금을 잡지 않음)."""
+    async def go(pool):
+        store = MemoryOriginalStore()
+        old = await upload(pool, store, doc("IT-FIN-839", title="옛 판"), "IT-FIN-839")
+        new = await upload(pool, store, doc("IT-FIN-839", title="새 판"), "IT-FIN-839")
+        await pool.execute("UPDATE pipeline_job SET created_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(old.job_id))
+        w = make(pool, store, tok)
+        async with pool.acquire() as conn:
+            await w.run_once(conn)  # 새 판 게시
+        store.hide_from_listing("IT-FIN-839", new.object_version)
+        seen = []  # (불린 함수, 그때 작업 연결이 트랜잭션 안인가)
+        async with pool.acquire() as conn:
+            for name in ("read_version", "versions", "has_version"):
+                real = getattr(store, name)
+
+                def spy(*a, _real=real, _name=name):
+                    seen.append((_name, conn.is_in_transaction()))
+                    return _real(*a)
+                setattr(store, name, spy)
+            await w.run_once(conn)  # 옛 판: 끝난 새 판이 목록에 없음 → has_version → TEMP:STORE_READ
+        job = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(old.job_id))
+        return seen, dict(job)
+    seen, job = with_pool(go)
+    assert seen == [("read_version", False), ("versions", False), ("has_version", False)]
+    assert (job["job_status"], job["attempt_count"]) == ("pending", 1)
 
 
 def test_old_version_on_a_later_listing_page_does_not_skip_the_new_version(with_pool, tok):
-    """판 목록은 끝 쪽까지 읽음(팀 리뷰 3): 게시된 옛 판이 둘째 쪽에 있어도 새 판은 SKIP:SUPERSEDED 가 아니라 게시됨.
-    첫 쪽만 읽으면 목록에 없는 끝난 판(옛 판)을 더 새 판으로 봐서 새 판을 건너뜀."""
+    """판 목록은 끝 쪽까지 읽음(팀 리뷰 3): 게시된 옛 판이 뒤쪽에 있어도 새 판은 SKIP:SUPERSEDED 가 아니라 게시됨."""
     async def go(pool):
-        s3 = FakeS3(page_size=1)  # 쪽마다 한 판: 새 판이 첫 쪽, 옛 판이 둘째 쪽
-        old = await upload(pool, s3, doc("IT-FIN-851", title="옛 판"), "IT-FIN-851")
-        w = make(pool, s3, tok)
+        store = MemoryOriginalStore()
+        old = await upload(pool, store, doc("IT-FIN-851", title="옛 판"), "IT-FIN-851")
+        w = make(pool, store, tok)
         assert await run_all(pool, w) == 1
-        new = await upload(pool, s3, doc("IT-FIN-851", title="새 판"), "IT-FIN-851")
+        new = await upload(pool, store, doc("IT-FIN-851", title="새 판"), "IT-FIN-851")
         assert await run_all(pool, w) == 1
         title = await pool.fetchval("SELECT title FROM document WHERE doc_id = 'IT-FIN-851'")
         return await result(pool, old), await result(pool, new), title
@@ -601,7 +603,7 @@ def test_old_version_on_a_later_listing_page_does_not_skip_the_new_version(with_
 
 def test_source_without_header_or_with_another_doc_id_fails(with_pool, tok):
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         a = await upload(pool, s3, "# 머리말 없는 문서\n\n본문.\n", "IT-FIN-835")
         b = await upload(pool, s3, doc("IT-FIN-899"), "IT-FIN-836")
         c = await upload(pool, s3, doc("IT-FIN-837", doc_type="standard_template", start="").replace('effective_from: ""\n', ""),
@@ -620,20 +622,20 @@ def test_jobs_other_than_ingest_are_left_alone(with_pool, tok):
     async def go(pool):
         await pool.execute("INSERT INTO pipeline_job (job_type, doc_lineage_key) VALUES ('delete', 'IT-FIN-838')")
         async with pool.acquire() as conn:
-            got = await make(pool, FakeS3(), tok).claim(conn)
+            got = await make(pool, MemoryOriginalStore(), tok).claim(conn)
         await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-838'")
         return got
     assert with_pool(go) is None
 
 
 @pytest.mark.parametrize("err, code", [
-    (ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"), "DATA:SOURCE_MISSING"),
-    (ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "GetObject"), "OPS:S3_ACCESS"),
-    (ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "GetObject"), "TEMP:S3_READ"),
-    (ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "GetObject"), "OPS:S3_REQUEST"),
+    (StorageNotFoundError("NoSuchKey"), "DATA:SOURCE_MISSING"),
+    (StorageAccessError("AccessDenied"), "OPS:STORE_ACCESS"),
+    (StorageTransientError("InternalError"), "TEMP:STORE_READ"),
+    (StorageRequestError("InvalidArgument"), "OPS:STORE_REQUEST"),
 ])
 def test_s3_errors_are_sorted_into_data_ops_and_temp(err, code):
-    assert W._s3_code(err) == code
+    assert W._store_code(err) == code
 
 
 def test_embedding_and_pg_errors_are_sorted():
@@ -653,7 +655,7 @@ def test_resident_loop_processes_jobs_and_survives_a_bad_one(with_pool, tok, tes
     monkeypatch.setattr(W, "POLL_S", 0.05)
 
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         a = await upload(pool, s3, doc("IT-FIN-840"), "IT-FIN-840")
         b = await upload(pool, s3, doc("IT-FIN-841"), "IT-FIN-841")
         boom = []
@@ -678,7 +680,7 @@ def test_resident_loop_processes_jobs_and_survives_a_bad_one(with_pool, tok, tes
 def test_older_version_after_a_newer_one_was_skipped_is_superseded(with_pool, tok):
     """더 새 판이 건너뛰어진 경우(skipped)도 '이미 처리됨'(§4.4 ⑤-3). 현행과 같은 내용의 새 판이 건너뛰어진 뒤 늦게 온 옛 판이 현행을 덮지 않음."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-842", title="현행"), "IT-FIN-842")
         w = make(pool, s3, tok)
         await run_all(pool, w)
@@ -694,7 +696,7 @@ def test_older_version_after_a_newer_one_was_skipped_is_superseded(with_pool, to
 def test_error_message_keeps_only_codes_so_status_errors_are_codes(with_pool, tok):
     """§4.6: 결과의 error_message 에는 코드만. 진행 상태의 errors 는 그 낱말들이라, 글이 섞이면 낱말로 쪼개져 API 에 나감(1차 검토 참고 4)."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-843"), "IT-FIN-843")
 
         async def wordy(conn, job, p):
@@ -716,7 +718,7 @@ ADVISORY = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = 
 def test_run_once_leaves_no_session_lock_behind(with_pool, tok):
     """한 작업이 끝나면(게시 · 실패 · 다시 시도 모두) 전용 연결의 작업 잠금(2) · 계보 잠금(4) · 임베딩 몫(3)이 남지 않음(2차 검토 참고 1)."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-845"), "IT-FIN-845")
         await upload(pool, s3, doc("IT-FIN-846", body=""), "IT-FIN-846")
         out = []
@@ -737,7 +739,7 @@ def test_job_without_intake_record_fails_and_does_not_keep_locks(with_pool, tok)
     async def go(pool):
         jid = await pool.fetchval("INSERT INTO pipeline_job (job_type, doc_lineage_key) VALUES ('ingest', 'IT-FIN-848') RETURNING job_id")
         async with pool.acquire() as conn:
-            did = await make(pool, FakeS3(), tok).run_once(conn)
+            did = await make(pool, MemoryOriginalStore(), tok).run_once(conn)
             locks = await conn.fetchval(ADVISORY)
         r = await pool.fetchrow("SELECT outcome, result_code, intake_id FROM pipeline_job_result WHERE job_id = $1", jid)
         return did, locks, r, await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE job_id = $1", jid)
@@ -748,7 +750,7 @@ def test_job_without_intake_record_fails_and_does_not_keep_locks(with_pool, tok)
 def test_claim_releases_session_locks_when_a_step_after_locking_fails(with_pool, tok, monkeypatch):
     """잠금을 잡은 뒤 단계(processing 으로 바꾸기 · 작업 읽기)에서 예외가 나면 두 잠금을 풀고 작업은 pending 그대로(2차 검토 P2-2)."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         j = await upload(pool, s3, doc("IT-FIN-849"), "IT-FIN-849")
         monkeypatch.setattr(W, "JOB_SQL", "SELECT 1 / 0 WHERE $1::uuid IS NOT NULL")
         async with pool.acquire() as conn:
@@ -770,7 +772,7 @@ def test_claim_releases_session_locks_when_a_step_after_locking_fails(with_pool,
 def test_new_version_of_an_abandoned_document_clears_the_abandoned_mark(with_pool, tok):
     """경계 계약 4.5 · 16차 4절 #7: 버린 문서(is_abandoned)도 같은 문서 ID 의 새 판이 게시되면 is_abandoned = false · abandoned_at = NULL."""
     async def go(pool):
-        s3 = FakeS3()
+        s3 = MemoryOriginalStore()
         await upload(pool, s3, doc("IT-FIN-850"), "IT-FIN-850")
         w = make(pool, s3, tok)
         await run_all(pool, w)

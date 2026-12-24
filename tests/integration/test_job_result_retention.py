@@ -17,6 +17,7 @@ from test_pipeline_worker import CountingEmbedder, doc
 from rag_pipeline import worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.reconcile import reconcile_reservations
+from rag_pipeline.storage import S3OriginalStore
 
 __all__ = ["tokenizer"]
 
@@ -48,7 +49,7 @@ async def recover_late(owner, pool, s3, raw, task, job: Job):
     """예약 대조가 옛 원본을 찾아 작업으로 올림(늦게) → 워커가 처리. 그 결과 행을 돌려줌."""
     await owner.execute("UPDATE pipeline_job SET reservation_put_started_at = clock_timestamp() - interval '11 minutes'"
                         " WHERE job_id = $1", UUID(job.job_id))
-    await reconcile_reservations(pool, s3, raw)
+    await reconcile_reservations(pool, S3OriginalStore(s3, raw))
     assert await owner.fetchval("SELECT job_status FROM pipeline_job WHERE job_id = $1", UUID(job.job_id)) == "pending"
     await one(task, pool)
     return await outcome(owner, UUID(job.job_id))
@@ -66,7 +67,7 @@ def test_late_old_upload_stays_superseded_while_its_reservation_keeps_the_newer_
                    role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
             old = await dangling_upload(pool, s3, raw, doc(DOC, title="결과 보관", start="2025-01-01", body="## 제1조\n옛 내용.\n"))
             new = await upload(pool, s3, raw, doc(DOC, title="결과 보관", start="2026-01-01", body="## 제1조\n새 내용.\n"))
             await one(task, pool)
@@ -94,7 +95,7 @@ def test_reupload_of_the_current_content_still_supersedes_a_late_reservation_aft
                    role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
             a_text = doc(DOC, title="결과 보관", start="2026-01-01", body="## 제1조\n현행 내용.\n")
             first = await upload(pool, s3, raw, a_text)
             await one(task, pool)
@@ -130,7 +131,7 @@ def test_upload_after_a_source_version_is_deleted_publishes_once_result_rows_are
                    role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
             jobs = []
             for start, body in (("2025-01-01", "첫째"), ("2025-06-01", "둘째")):
                 jobs.append(await upload(pool, s3, raw, doc(DOC, title="판 지움", start=start, body=f"## 제1조\n{body} 내용.\n")))

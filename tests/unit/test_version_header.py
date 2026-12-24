@@ -125,3 +125,12 @@ def test_parse_source_turns_old_version_key_into_doc_version_once():
     assert old == new and old["doc_version"] == "v1.2" and "version_tag" not in old
     both, _ = parse_source(SRC.replace("version_tag: v1.2", "doc_version: v2.0\nversion_tag: v1.2"))
     assert both["doc_version"] == "v2.0"  # 둘 다 있으면 새 키
+
+
+@pytest.mark.parametrize("extra", ["", "   ", "# doc_id: X", "  # title: 주석", "콜론 없는 줄"],
+                         ids=["blank", "spaces", "comment", "indented-comment", "no-colon"])
+def test_parse_source_skips_blank_comment_and_colonless_header_lines(extra):
+    """머리말 안의 빈 줄 · 주석 줄 · 콜론 없는 줄은 키를 만들지 않음."""
+    plain, plain_body = parse_source(SRC)
+    meta, body = parse_source(SRC.replace("version_tag: v1.2", f"version_tag: v1.2\n{extra}"))
+    assert (meta, body) == (plain, plain_body)

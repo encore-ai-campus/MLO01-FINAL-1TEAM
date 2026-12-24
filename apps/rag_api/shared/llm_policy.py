@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 
 from rag_api.shared.llm_options import OFFICIAL_URLS, origin
@@ -14,12 +14,14 @@ GRADES = frozenset({"A", "B", "C", "D"})
 BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})
 REWRITE_FIELDS = frozenset({"question", "history"})
 FIELDS = BASE_FIELDS | {"conflicts", "history"}
+Purpose = Literal["qa", "evaluation", "embedding", "qa_rewrite"]
+PURPOSES = frozenset(get_args(Purpose))
 log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class InputScope:
-    purpose: Literal["qa", "evaluation", "embedding", "qa_rewrite"]
+    purpose: Purpose
     trace_id: str
     pack: str
     grades: tuple[str | None, ...]
@@ -99,7 +101,7 @@ def _rule(obj) -> Rule:
         raise ValueError("expected an origin without a path, query or fragment")
     if provider in OFFICIAL_URLS and destination != origin(OFFICIAL_URLS[provider]):
         raise ValueError("invalid official provider origin")
-    return Rule(provider, destination, _strings(obj["purposes"], {"qa", "evaluation", "embedding", "qa_rewrite"}),
+    return Rule(provider, destination, _strings(obj["purposes"], PURPOSES),
                 _strings(obj["packs"]), _strings(obj["grades"], GRADES), _strings(obj["fields"], FIELDS))
 
 

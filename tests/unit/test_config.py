@@ -11,7 +11,8 @@ import yaml
 
 from rag_api.shared.config import Config
 from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS,
+    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
+    SETTINGS_REQUEST_FIELDS,
     RequestLimits, request_limit, startup_settings,
 )
 
@@ -184,7 +185,7 @@ def test_request_limit_defaults_match_existing_contract():
         "ojt_question_max_chars": 500, "reason_max_chars": 200,
         "audit_limit_default": 100, "audit_limit_max": 500, "audit_range_max_days": 366, "audit_export_max_rows": 100000,
         "concept_term_max_chars": 128, "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000,
-        "concept_query_max_chars": 100}
+        "concept_query_max_chars": 100, "concept_candidate_limit_default": 50, "concept_candidate_limit_max": 200}
 
 
 def limits_env(tmp_path, **limits):
@@ -251,7 +252,7 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
     for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS):
+                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
         del legacy["request"][key]
     for feature in ("archive", "feedback"):
         del legacy["rate"]["features"][feature]
@@ -352,6 +353,16 @@ def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_def
                 else:
                     assert listed.status_code == 200
                     assert routes.review.list_feedback.await_args.args[1].limit == 50
+                if unavailable:  # 용어 사전 상한이 없으면 사전 경로만 503
+                    concepts = await client.get("/admin/v1/ontology/concepts")
+                    assert concepts.status_code == 503 and concepts.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    candidates = await client.get("/admin/v1/ontology/candidates")  # 후보 페이지 상한도 없으면 503
+                    assert candidates.status_code == 503 and candidates.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                    app.dependency_overrides[get_auth_context] = lambda: AuthContext(
+                        principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN",
+                        active_pack="it_service", snapshot_at=datetime.now(UTC))
+                    mine = await client.get("/admin/v1/ontology/requests/mine")  # 부서 관리자 요청도 같은 상한
+                    assert mine.status_code == 503 and mine.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
         asyncio.run(run())
     """)
@@ -380,10 +391,14 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
     code = dedent("""
         import asyncio
         import sys
+        from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
         from rag_pipeline import worker
 
-        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"), patch.object(worker.boto3, "client"),
+        store = SimpleNamespace(check=lambda: None, close=lambda: None)
+        with (patch("rag_shared.embed_tokens.load_verified_tokenizer"),
+              patch.object(worker, "build_original_store", return_value=store),
+              patch.object(worker, "build_archive_store", return_value=None),
               patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
               patch.object(worker, "Worker") as task):
             connect.return_value.close = AsyncMock()
@@ -532,7 +547,9 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     monkeypatch.setattr(worker.logs, "setup", Mock())
     monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
     monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
-    monkeypatch.setattr(worker.boto3, "client", Mock())
+    from storage_fakes import MemoryOriginalStore
+    monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: MemoryOriginalStore())
+    monkeypatch.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     client = Mock()
     monkeypatch.setattr(worker, "OpenAIEmbeddingClient", client)
 

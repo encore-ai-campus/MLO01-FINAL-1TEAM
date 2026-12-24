@@ -73,15 +73,39 @@ def identify(ctx: AuthContext, host: str | None) -> Subject:
         return Subject("system", "system", "mcp")
     elif ctx.principal_type == "anonymous" and host:
         try:
-            address = ip_address(host)
-            if isinstance(address, IPv6Address):
-                if address.scope_id is not None:
-                    raise ValueError("scoped address")
-                address = address.ipv4_mapped or address
-            return Subject("ip", "anonymous", address.compressed)
+            return Subject("ip", "anonymous", _client_address(host))
         except ValueError:
             pass
     raise PolicyUnavailable("invalid authentication context or unavailable client address")
+
+
+def _client_address(host: str) -> str:
+    """ValueError: 주소가 아니거나 범위(scope) 붙은 IPv6. IPv4 대응 IPv6 는 IPv4 로."""
+    address = ip_address(host)
+    if isinstance(address, IPv6Address):
+        if address.scope_id is not None:
+            raise ValueError("scoped address")
+        address = address.ipv4_mapped or address
+    return address.compressed
+
+
+def _is_stale(version: int, digest: str, row) -> bool:
+    """게시하려는 판이 저장된 판보다 낮거나, 같은 판인데 내용이 다름."""
+    if version < row["version"]:
+        return True
+    return version == row["version"] and digest != row["digest"]
+
+
+def _is_foreign(stored: str | None, fingerprint: str | None) -> bool:
+    return stored is not None and stored != fingerprint
+
+
+async def _is_exempt(conn, policy: RatePolicy, user_id) -> bool:
+    exemption = next((entry for entry in policy.exemptions if entry.user_id == user_id), None)
+    if exemption is None:
+        return False
+    now = await conn.fetchval("SELECT clock_timestamp()")
+    return exemption.expires_at is None or exemption.expires_at > now
 
 
 @lru_cache(maxsize=16)
@@ -111,8 +135,18 @@ class RateLimiter:
             self.reload_seconds = policy.reload_seconds
 
     def _check_key(self, row, enabled: bool) -> None:
-        if enabled and (not self.key or row["key_fingerprint"] != self.fingerprint):
+        if not enabled:
+            return
+        if not self.key or row["key_fingerprint"] != self.fingerprint:
             raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+
+    def _published_fingerprint(self, enabled: bool, stored: str | None) -> str | None:
+        """켜진 정책은 이 키의 지문을 등록, 꺼진 정책은 등록된 지문을 그대로 둠."""
+        if not enabled:
+            return stored
+        if not self.key or _is_foreign(stored, self.fingerprint):
+            raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+        return self.fingerprint
 
     async def publish(self, settings: LimitSettings) -> None:
         """Compare and publish atomically; a disabled policy retains the registered key."""
@@ -121,23 +155,19 @@ class RateLimiter:
         policy = settings.rate
         digest = hashlib.sha256(json.dumps(settings.publication_data(), sort_keys=True).encode()).hexdigest()
         payload = policy.model_dump_json()
-        async with asyncio.timeout(self.policy_sync_timeout_ms / 1000):
-            async with self.pool.acquire() as conn, conn.transaction():
+        async with (asyncio.timeout(self.policy_sync_timeout_ms / 1000), self.pool.acquire() as conn,
+                    conn.transaction()):
+            await conn.execute(
+                "INSERT INTO api_rate.policy (singleton,version,digest,settings) VALUES (true,$1,$2,$3)"
+                " ON CONFLICT (singleton) DO NOTHING", settings.version, digest, payload)
+            row = await conn.fetchrow(READ_POLICY + " FOR UPDATE")
+            if _is_stale(settings.version, digest, row):
+                raise PolicyRejected("older policy or conflicting policy version")
+            fingerprint = self._published_fingerprint(policy.enabled, row["key_fingerprint"])
+            if settings.version != row["version"] or fingerprint != row["key_fingerprint"]:
                 await conn.execute(
-                    "INSERT INTO api_rate.policy (singleton,version,digest,settings) VALUES (true,$1,$2,$3)"
-                    " ON CONFLICT (singleton) DO NOTHING", settings.version, digest, payload)
-                row = await conn.fetchrow(READ_POLICY + " FOR UPDATE")
-                if settings.version < row["version"] or (settings.version == row["version"] and digest != row["digest"]):
-                    raise PolicyRejected("older policy or conflicting policy version")
-                fingerprint = row["key_fingerprint"]
-                if policy.enabled:
-                    if not self.key or (fingerprint is not None and fingerprint != self.fingerprint):
-                        raise PolicyUnavailable("rate-limit key fingerprint mismatch")
-                    fingerprint = self.fingerprint
-                if settings.version != row["version"] or fingerprint != row["key_fingerprint"]:
-                    await conn.execute(
-                        "UPDATE api_rate.policy SET version=$1,digest=$2,settings=$3,key_fingerprint=$4 WHERE singleton",
-                        settings.version, digest, payload, fingerprint)
+                    "UPDATE api_rate.policy SET version=$1,digest=$2,settings=$3,key_fingerprint=$4 WHERE singleton",
+                    settings.version, digest, payload, fingerprint)
         self._observe(settings.version, policy)
 
     async def _read(self, conn) -> tuple[RatePolicy, asyncpg.Record]:
@@ -164,39 +194,35 @@ class RateLimiter:
     async def consume(self, feature: Feature, ctx: AuthContext, host: str | None) -> tuple[Decision, Subject | None]:
         loop = asyncio.get_running_loop()
         started = loop.time()
-        async with asyncio.timeout_at(started + self.timeout_ms / 1000) as budget:
-            async with self.pool.acquire() as conn, conn.transaction():
-                policy, row = await self._read(conn)
-                self._observe(row["version"], policy)
-                budget.reschedule(started + policy.timeout_ms / 1000)
-                if loop.time() >= budget.when():
-                    raise TimeoutError("rate-limit budget elapsed")
-                if not policy.enabled:
-                    return Decision(), None
-                if feature not in policy.features:
-                    raise PolicyUnavailable("rate-limit policy has no quota for this operation")
-                if not policy.features[feature]:
-                    return Decision(), None
-                self._check_key(row, True)
-                subject = identify(ctx, host)
-                if feature not in policy.limits[subject.profile]:
-                    raise PolicyUnavailable("route admitted an unexpected subject")
-                if subject.kind == "user":
-                    exemption = next((entry for entry in policy.exemptions if entry.user_id == ctx.user_id), None)
-                    if exemption is not None:
-                        now = await conn.fetchval("SELECT clock_timestamp()")
-                        if exemption.expires_at is None or exemption.expires_at > now:
-                            return Decision(), subject
+        async with (asyncio.timeout_at(started + self.timeout_ms / 1000) as budget, self.pool.acquire() as conn,
+                    conn.transaction()):
+            policy, row = await self._read(conn)
+            self._observe(row["version"], policy)
+            budget.reschedule(started + policy.timeout_ms / 1000)
+            if loop.time() >= budget.when():
+                raise TimeoutError("rate-limit budget elapsed")
+            if not policy.enabled:
+                return Decision(), None
+            if feature not in policy.features:
+                raise PolicyUnavailable("rate-limit policy has no quota for this operation")
+            if not policy.features[feature]:
+                return Decision(), None
+            self._check_key(row, True)
+            subject = identify(ctx, host)
+            if feature not in policy.limits[subject.profile]:
+                raise PolicyUnavailable("route admitted an unexpected subject")
+            if subject.kind == "user" and await _is_exempt(conn, policy, ctx.user_id):
+                return Decision(), subject
 
-                key = hmac.digest(self.key, f"{subject.kind}:{subject.identifier}".encode(), "sha256").hex()
-                stored = await conn.fetchval(LOCK_COUNTER, key)
-                if stored is None:
-                    stored = await conn.fetchval(UPSERT_COUNTER, key)
-                state = json.loads(stored)
-                now = await conn.fetchval("SELECT clock_timestamp()")  # after locking this subject
-                decision = account(state, feature, subject.profile, policy, now)
-                await conn.execute(WRITE_COUNTER, key, json.dumps(state), now, retention_deadline(state, policy, now))
-                return decision, subject
+            key = hmac.digest(self.key, f"{subject.kind}:{subject.identifier}".encode(), "sha256").hex()
+            stored = await conn.fetchval(LOCK_COUNTER, key)
+            if stored is None:
+                stored = await conn.fetchval(UPSERT_COUNTER, key)
+            state = json.loads(stored)
+            now = await conn.fetchval("SELECT clock_timestamp()")  # after locking this subject
+            decision = account(state, feature, subject.profile, policy, now)
+            await conn.execute(WRITE_COUNTER, key, json.dumps(state), now, retention_deadline(state, policy, now))
+            return decision, subject
 
 
 STORE_FAILURES = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, PolicyUnavailable, ValueError)
@@ -231,15 +257,21 @@ async def watch_policy(limiter: RateLimiter) -> None:
                         extra={"event": "rate_limit.sync_failed", "code": type(exc).__name__})
 
 
+async def _publish_if_changed(limiter: RateLimiter, path: Path, previous: LimitSettings) -> LimitSettings:
+    """바뀐 설정 파일을 게시하고 새 기준을 돌려줌. 게시가 실패하면 예외(기준은 그대로)."""
+    candidate = await asyncio.to_thread(read_settings, path)
+    if candidate != previous:
+        await limiter.publish(candidate)
+        return candidate
+    return previous
+
+
 async def watch_settings(limiter: RateLimiter, path: Path, initial: LimitSettings) -> None:
     previous = initial
     while True:
         await asyncio.sleep(previous.rate.reload_seconds)
         try:
-            candidate = await asyncio.to_thread(read_settings, path)
-            if candidate != previous:
-                await limiter.publish(candidate)
-                previous = candidate
+            previous = await _publish_if_changed(limiter, path, previous)
         except Exception as exc:  # 뜻밖의 예외(깊은 YAML 의 RecursionError 등)에도 감시는 계속. 취소는 그대로 전달
             log.warning("호출 한도 설정 갱신 실패", extra={"event": "rate_limit.reload_failed", "code": type(exc).__name__})
 
