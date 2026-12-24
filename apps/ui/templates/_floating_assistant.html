@@ -2,7 +2,7 @@
 {% set _default_mode = 'ask' if _is_workspace else 'search' %}
 {% set _asst_welcome = assistant_welcome|default('현재 작업 중인 화면을 벗어나지 않고 사내 규정·절차를 바로 AI에게 질문하세요. 근거 원문과 함께 즉시 답변합니다.') %}
 {% if not _is_workspace %}
-  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224a">
+  <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224b">
   {% include "_assistant_launcher.html" %}
 {% endif %}
 

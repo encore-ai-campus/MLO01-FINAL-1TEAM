@@ -102,3 +102,77 @@
   .app-shell .kpi-sub { width: 100%; }
   .app-shell .data-table :is(th,td) { padding: 8px; overflow-wrap: anywhere; }
 }
+
+/* Match optional management forms to the existing workspace controls. */
+#pack-switch-form fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+#pack-switch-form legend {
+  padding: 0;
+  margin-bottom: 14px;
+  font-size: 16px;
+  font-weight: 700;
+}
+#pack-switch-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+#pack-switch-form :is(select,input:not([type=hidden])) {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 400;
+}
+#pack-switch-form button { min-height: 42px; }
+#pack-switch-form :disabled { cursor: not-allowed; }
+#pack-result:empty { display: none; }
+#pack-result:not(:empty), .app-shell .state-note[role=status] {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-bg);
+  color: var(--text-secondary);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+#profile-modal .modal-dialog { max-height: 90dvh; overflow-y: auto; }
+#profile-modal .modal-head, #profile-modal .modal-foot { flex-shrink: 0; }
+.app-shell :is(.kv-row,.stack,.panel,.data-table td) { min-width: 0; }
+.app-shell :is(.callout,.state-note,.source-card,.data-table td,.gw-msg-loading) {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.app-shell :is(input,textarea):focus-visible, #profile-modal button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+@media (max-width: 720px) {
+  #pack-switch-form :is(select,input:not([type=hidden])) { font-size: 16px; }
+  #profile-modal :is(.modal-close,.btn), .app-shell :is(.subtab-bar .btn,.panel-header .btn,.topbar-right .btn,.capture-tools .btn) {
+    min-height: 38px;
+    min-width: 38px;
+  }
+  #profile-modal .modal-close { flex: 0 0 38px; }
+  .app-shell .subtab-bar { height: auto; flex-wrap: wrap; }
+  .app-shell .subtab-bar :is(input,select) { min-height: 38px; max-width: 100%; }
+  .app-shell .impact-editions { gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.app-shell,.gw-shell,.gw-widget) :is(.sidebar,.btn,.gw-msg-loading,.gw-msg-loading *) {
+    animation: none;
+    transition: none;
+  }
+}

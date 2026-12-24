@@ -7,7 +7,10 @@
 {% set can_upload = wf.can_upload is sameas true %}
 {% set can_review = wf.can_review is sameas true %}
 {% set has_assistant = active_nav|default('') not in ('search', 'groupware') and (not local_login_enabled or authenticated) %}
-<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224a">
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/workspace.css') }}?v=20261224b">
+{% if local_login_enabled and authenticated %}
+<script defer src="{{ request.url_for('ui-static', path='js/workspace-controls.js') }}?v=20261224b"></script>
+{% endif %}
 <aside class="sidebar" id="app-sidebar" aria-label="주 메뉴">
   <div class="sidebar-top">
     <div class="brand-row">

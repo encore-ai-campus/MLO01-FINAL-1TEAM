@@ -54,6 +54,19 @@ class WorkspaceControls(unittest.TestCase):
                     self.assertLess(html.index('</aside>'), html.index('id="gw-widget"'))
         self.assertEqual(self.client.get("/ui/static/css/workspace.css").status_code, 200)
 
+    def test_profile_keyboard_controls_only_load_on_workspace_pages(self):
+        for path in ("/ui", "/ui/admin/settings"):
+            with self.subTest(path=path):
+                html = self.client.get(path).text
+                self.assertEqual(html.count("/js/workspace-controls.js"), 1)
+                self.assertIn('id="user-card-btn"', html)
+                self.assertIn('id="profile-modal"', html)
+        self.assertNotIn("/js/workspace-controls.js", self.client.get("/login").text)
+        script = self.client.get("/ui/static/js/workspace-controls.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("visibilitychange", script.text)
+        self.assertIn("upmutok:session-change", script.text)
+
     def test_empty_message_has_a_next_step_and_api_message_wins(self):
         for self.message in (None, "", "근거 범위를 확인하세요."):
             response = self.client.post("/ui/qa", data={"question": "출장"},
