@@ -130,6 +130,13 @@ Use literal values and include `DATABASE_URL`, `RAG_DB_NAME` and
 files. Keep both profiles immutable while referenced by current, previous or
 pending state. The runner pins the file hash, preflights the live fallback
 before switching, and selects the same profile for Compose run and up.
+The live binding check also compares the authentication mode, required flag,
+database bindings, account write flag, public origin, HMAC key and trusted
+proxy list without logging their values. If the image supplies one of these
+defaults explicitly, specify the same setting in the protected profile.
+An already deployed digest is a no-op. Do not edit a pinned profile in place
+to activate login. Use a distinct approved image ID for the LOCAL step and
+keep the previous profile available for rollback.
 An absent directory retains legacy `.env` behavior only for unpinned targets.
 Do not use a manual Compose up to recover a paired deployment. If a profile
 is lost, restore the verified exact file from the restricted backup first.

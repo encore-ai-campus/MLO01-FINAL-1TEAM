@@ -82,6 +82,29 @@ class ProfileTest(unittest.TestCase):
                 self.runtime.check_live_database(self.old)
             self.assertNotIn("fixture-only", str(err.exception))
 
+    @patch.object(cd, "command")
+    def test_auth_drift_is_rejected_even_with_same_rag_database(self, command):
+        self.runtime.service_env(self.new, pin=True)
+        profile = dict(DATABASE_URL="fixture-only", RAG_DB_NAME="rag_v21_teamdev",
+                       RAG_DB_CONTRACT="v2.4", AUTH_DATABASE_URL="auth-fixture",
+                       AUTH_PUBLIC_ORIGIN="https://example.invalid", AUTH_MODE="local",
+                       AUTH_HMAC_KEY="fixture-key", AUTH_REQUIRED="true",
+                       AUTH_ACCOUNT_WRITES_ENABLED="false", FORWARDED_ALLOW_IPS="127.0.0.1")
+        cfg = json.dumps({"services": {"rag-api": {"environment": profile}}})
+
+        def inspect(values):
+            command.side_effect = [cfg, json.dumps([f"{k}={v}" for k, v in values.items()])]
+            self.runtime.check_live_database(self.new)
+
+        inspect(profile)
+        for key in [*profile, "AUTH_ACCOUNT_DATABASE_URL"]:
+            if key.startswith("AUTH_") or key == "FORWARDED_ALLOW_IPS":
+                with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "authentication") as err:
+                    inspect({**profile, key: "unapproved-fixture"})
+                self.assertNotIn("fixture", str(err.exception))
+        with self.assertRaisesRegex(RuntimeError, "authentication"):
+            inspect({k: v for k, v in profile.items() if k != "AUTH_MODE"})
+
     def test_recovery_after_restart_blocks_changed_profile_then_restores_pair(self):
         rt = self.runtime
         rt.service_env(self.old, pin=True)

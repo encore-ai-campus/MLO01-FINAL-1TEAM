@@ -298,6 +298,13 @@ class Runtime:
                               ("RAG_DB_CONTRACT", "v1.12")):
             if not actual.get(name, default) or actual.get(name, default) != desired.get(name, default):
                 raise RuntimeError("Running database binding differs from the selected profile")
+        # The RAG connection alone does not identify the active login service.
+        # Compare in memory only. Never persist the separate auth DSN or key.
+        for name in ("AUTH_MODE", "AUTH_REQUIRED", "AUTH_DATABASE_URL", "AUTH_PUBLIC_ORIGIN",
+                     "AUTH_ACCOUNT_DATABASE_URL", "AUTH_ACCOUNT_WRITES_ENABLED", "AUTH_HMAC_KEY",
+                     "FORWARDED_ALLOW_IPS"):
+            if actual.get(name) != desired.get(name):
+                raise RuntimeError("Running authentication settings differ from the selected profile")
 
     def preserve(self):
         image, _ = self.live()
