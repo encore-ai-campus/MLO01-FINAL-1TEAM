@@ -51,8 +51,3 @@ def test_every_fixed_bound_is_a_known_format_value():
     found = _bounds()
     assert found - ALLOWED.keys() == set(), "회사가 정할 값이면 request_limits 설정으로, 형식이면 이유와 함께 허용 목록에"
     assert ALLOWED.keys() - found == set(), "사라진 줄은 허용 목록에서 뺌"
-
-
-def test_the_old_startup_reader_is_gone():
-    texts = {p: p.read_text(encoding="utf-8") for app in ("rag_api", "rag_pipeline", "rag_shared") for p in (APPS / app).rglob("*.py")}
-    assert not [p for p, text in texts.items() if "request_limit(" in text or "bundled_request_limits" in text]

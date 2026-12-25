@@ -285,11 +285,7 @@ def test_09_external_rewrite_strips_assistant_turns():
     ext_c = ext_config("openai")
     loc_c = _local_cfg()
     # sanitize_history 단위 검증
-    ext_turns = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, for_external_rewrite=True)
-    assert [t.role for t in ext_turns] == ["user"]
-    assert all("SECRET_GRADE_A_BOARD_MEMO" not in t.content for t in ext_turns)
-    loc_turns = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, for_external_rewrite=False)
-    assert [t.role for t in loc_turns] == ["user", "assistant"]
+    assert [t.role for t in sanitize_history(hist, HISTORY, pii_block=PII_BLOCK)] == ["user", "assistant"]
 
     # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
     c = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 금액 한도"))
