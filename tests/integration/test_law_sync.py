@@ -32,7 +32,7 @@ from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.law.ports import LawSourceError
 from rag_pipeline.law.source import LawGoKrSource
 from rag_pipeline.law.store import old_laws, stored_versions
-from rag_pipeline.law.sync import LawTools, identify, sync_law
+from rag_pipeline.law.sync import LawTools, drop_law, identify, sync_law, use_stored
 from rag_pipeline.law.versions import LawRejected, version_name
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_input import load_pack
@@ -225,6 +225,49 @@ def test_version_whose_chunks_were_removed_is_stored_again(run):
         again = await bench.sync(world.on("2027-01-17", BASE + [X]))
         assert again.added == ("20270301-200.2", "20270610-101.3", "20280101-102.3")
         await bench.expect(BASE + [X], ["2027-03-01", "2027-07-01", "2028-03-01"])
+    run(check)
+
+
+ONLY = ("2027-04-28", "2026-11-01", 300, "")  # 앞날 판뿐이던 법
+REPLACED = {  # 밀려난 판이 저장된 기간만으로는 쓰던 판처럼 보이는 경우
+    "폐지 뒤 날짜로 예정됐다가 취소됨": [("2026-12-25", [C, ("2027-10-01", "2026-12-01", 200, "")]),
+                          ("2026-12-26", [C, ("2027-09-01", "2026-12-26", 230, REPEAL)])],
+    "같은 날의 뒤 판이 취소됨": [("2026-12-25", [C, F1]), ("2026-12-26", [C, F1, ("2027-01-01", "2026-12-25", 210, "")]), ("2026-12-27", [C, F1])],
+    "앞날 판뿐이던 법이 미뤄짐": [("2026-12-25", [ONLY]), ("2026-12-26", [("2028-01-01", *ONLY[1:])])],
+    "앞날 판뿐이던 법이 시행 전에 폐지됨": [("2026-12-25", [ONLY]), ("2026-12-27", [("2020-01-01", "2019-12-01", 5, ""), ("2026-12-26", "2026-12-26", 230, REPEAL)])],
+}
+
+
+@pytest.mark.parametrize("purged", [False, True])
+@pytest.mark.parametrize("name", REPLACED)
+def test_replaced_versions_do_not_come_back_with_the_law(run, name, purged):
+    """법제처에 묻지 않고 뺐다가 다시 쓰면 빼기 전과 같음. 밀려난 판의 청크를 아직 지우지 않았어도."""
+    async def check(bench):
+        world = World(LAW, [], "2026-12-25")
+        for today, items in REPLACED[name]:
+            await bench.sync(world.on(today, items))
+            if purged:
+                await bench.owner.fetchval("SELECT fn_purge_law_chunks()")
+        rows = "SELECT law_version, status, effective_to FROM law_reference ORDER BY law_version_id"
+        before = await bench.owner.fetch(rows)
+        assert [r for r in before if r["status"] == "repealed"]
+        assert await use_stored(bench.conn, LAW, [], day(today)) == 0  # 뺀 적이 없으면 그대로
+        await drop_law(bench.conn, LAW)
+        await use_stored(bench.conn, LAW, [], day(today))
+        assert await bench.owner.fetch(rows) == before
+    run(check)
+
+
+def test_version_replaced_while_the_company_had_dropped_the_law_does_not_come_back(run):
+    """뺀 동안 밀려난 판은 다시 받을 때 이미 꺼져 있음: 그때도 밀려난 것으로 적어야 다음에 뺐다가 켤 때 섞이지 않음."""
+    async def check(bench):
+        await bench.sync(world := World(LAW, [C, X], "2026-12-25"))
+        await drop_law(bench.conn, LAW)
+        await bench.sync(world.on("2026-12-27", [C, F1]))
+        before = await bench.answers("2027-03-01")
+        await drop_law(bench.conn, LAW)
+        await use_stored(bench.conn, LAW, [], day("2026-12-27"))
+        assert await bench.answers("2027-03-01") == before == [(CODE, "20270101-90")] and await most_versions_on_a_day(bench.conn, CODE) == 1
     run(check)
 
 

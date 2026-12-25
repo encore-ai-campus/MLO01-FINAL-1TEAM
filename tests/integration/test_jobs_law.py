@@ -1,6 +1,7 @@
 """`law_sync` · `purge_law_chunks` 를 명령으로(실제 PG, 실제 계정). 법제처 · 저장소 · 임베딩은 가짜."""
 import asyncio
 import json
+from dataclasses import replace
 from functools import partial
 
 import asyncpg
@@ -19,6 +20,7 @@ from rag_api.laws.service import load
 from rag_pipeline.index_dictionary import dictionary_fingerprint, index_concepts
 from rag_pipeline.jobs import __main__ as jobs
 from rag_pipeline.jobs import law as job
+from rag_pipeline.jobs.registry import JOBS
 from rag_pipeline.pack_store import INSTALL_KEY
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.current_version import today_kst
@@ -355,6 +357,27 @@ def test_the_day_a_rule_ends_is_told_before_any_other_failure(run, caplog, also)
         today.source.down = False
         await today.set()
         assert await today.sync() == (jobs.OK, 0, 0)
+    run(check)
+
+
+def test_the_error_hidden_by_the_end_of_a_rule_is_still_logged(run, caplog, monkeypatch):
+    """시간 상한에 걸려도 종료 코드는 2 이지만, 남은 법을 보지 못했다는 기록이 남음."""
+    async def check(today):
+        rule = RuleWorld("777", ("2026-12-10", 1))
+        today.source = LawGoKr(rule)
+        await today.set(extra_law_ids=["ADM-777", "ADM-888"])
+        await today.sync()
+        rule.now, rule.repealed = None, {1: "2026-12-10"}
+        real = today.source.rule
+
+        async def stuck(number):
+            return await (real(number) if number == "777" else asyncio.sleep(60))
+        today.source.rule = stuck
+        monkeypatch.setitem(JOBS, "law_sync", replace(JOBS["law_sync"], limit_s=1.5))
+        caplog.clear()
+        assert (await today.sync())[:2] == (jobs.MISCONFIGURED, 1)
+        cut = [r for r in caplog.records if getattr(r, "event", None) == "law_sync.cut"]
+        assert [(r.code, bool(r.exc_info)) for r in cut] == [("CancelledError", True)] and "없어진 행정규칙: ADM-777. " in caplog.text
     run(check)
 
 

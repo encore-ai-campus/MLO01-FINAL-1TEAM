@@ -29,7 +29,7 @@ class Stored:
     entry: Entry
     revision: int
     on: bool
-    end: date | None
+    end: date | None  # 시작보다 앞이면 밀려난 줄
     digest: str  # 글의 SHA-256
     searchable: bool  # 청크가 있음. 지워진 줄은 다시 켜지 않고 새로 넣음
 
@@ -81,15 +81,8 @@ def refetch_from(line: Sequence[Entry], rows: Sequence[Stored], today: date) -> 
 
 
 def last_used(rows: Sequence[Stored]) -> list[Stored]:
-    """모두 꺼진 법에서 끄기 전에 쓰던 판. 끌 때 끝은 그대로 두므로 저장된 기간을 잇달아 따라감: 앞 판의 기간 안에서 시작하는 줄은 밀려났던
-    판이고, 같은 날의 줄은 뒤의 것. 청크가 지워진 줄도 밀려났던 판."""
-    ordered = sorted((r for r in rows if r.searchable), key=lambda r: (r.entry.effective, r.entry.promulgated, r.entry.serial, r.revision))
-    line: list[Stored] = []
-    for day, row in {r.entry.effective: r for r in ordered}.items():
-        end = line[-1].end if line else date.min
-        if end and end < day:
-            line.append(row)
-    return line
+    """모두 꺼진 법에서 끄기 전에 쓰던 판. 개정으로 밀려난 줄은 끌 때 끝을 시작 하루 전으로 적으므로(`store.switch_versions`) 그 표시로 가려냄."""
+    return [r for r in rows if r.end is None or r.end >= r.entry.effective]
 
 
 def _pick(entry: Entry, rows: Sequence[Stored], digest: str | None) -> tuple[Stored | None, int]:

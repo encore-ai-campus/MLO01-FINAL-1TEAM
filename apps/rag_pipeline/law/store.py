@@ -6,7 +6,7 @@ import asyncio
 import math
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
@@ -106,12 +106,14 @@ async def stored_text(conn, row: Stored) -> str:
 
 
 async def switch_versions(conn, slots: Sequence[Slot], rows: Sequence[Stored]) -> int:
-    """있는 줄의 켜짐과 끝을 맞춤. 다른 줄만 쓰고 그 수를 돌려줌. 다시 켠 판은 꺼져 있는 동안 밤 재표시가 건너뛰었으므로 지금 사전으로
+    """있는 줄의 켜짐과 끝을 맞춤. 다른 줄만 쓰고 그 수를 돌려줌. 밀려난 줄은 끝을 시작 하루 전으로 적어 회사가 뺀 줄(`turn_off`, 끝을
+    그대로 둠)과 구별되게 함(`versions.last_used`). 다시 켠 판은 꺼져 있는 동안 밤 재표시가 건너뛰었으므로 지금 사전으로
     다시 표시함(부르는 쪽이 사전을 먼저 잠금)."""
     wanted = {s.stored.law_version_id: s.end for s in slots if s.stored}
     changes = [(r.law_version_id, "active", wanted[r.law_version_id]) for r in rows
                if r.law_version_id in wanted and (r.on, r.end) != (True, wanted[r.law_version_id])]
-    changes += [(r.law_version_id, "repealed", r.end) for r in rows if r.on and r.law_version_id not in wanted]
+    replaced = [(r, r.entry.effective - timedelta(days=1)) for r in rows if r.law_version_id not in wanted]
+    changes += [(r.law_version_id, "repealed", end) for r, end in replaced if (r.on, r.end) != (False, end)]
     await conn.executemany("UPDATE law_reference SET status = $2, effective_to = $3 WHERE law_version_id = $1", changes)
     if back := [r for r in rows if r.law_version_id in wanted and not r.on]:
         dictionary = await IndexDictionary.load(conn)

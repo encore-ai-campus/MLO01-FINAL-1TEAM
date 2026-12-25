@@ -43,7 +43,7 @@ ROWS = [  # (doc_code, 판, 시행일, 끝, 상태, 글)
     (LAW, f"{day(-400):%Y%m%d}-11", day(-400), day(-11), "active", NOW.replace("열흘", "닷새")),
     (LAW, f"{day(-10):%Y%m%d}-12", day(-10), day(29), "active", NOW),
     (LAW, f"{day(30):%Y%m%d}-13", day(30), None, "active", NEXT),
-    (LAW, f"{day(30):%Y%m%d}-10", day(30), None, "repealed", NEXT.replace("스무날", "가려진 날")),
+    (LAW, f"{day(30):%Y%m%d}-10", day(30), day(29), "repealed", NEXT.replace("스무날", "가려진 날")),
     (GONE, f"{day(-400):%Y%m%d}-21", day(-400), day(-1), "active", text_of(("제1조 (해오름휴가)", "해오름휴가를 없앤 법."))),
     (RULE, f"{day(-10):%Y%m%d}-31", day(-10), None, "active", text_of(("제4-5조 (물안개표)", "제4-5조(물안개표) 물안개표는 두 장을 낸다."))),
     (CELL, f"{day(-10):%Y%m%d}-32", day(-10), None, "active", "# 시험지침\n\n### Ⅱ (정의)\n솔바람지표란 비율이다.\n"),
