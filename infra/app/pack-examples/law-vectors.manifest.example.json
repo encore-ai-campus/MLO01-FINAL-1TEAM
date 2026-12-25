@@ -13,6 +13,7 @@
     "model": "nlpai-lab/KURE-v3",
     "revision": "<model revision>",
     "tokenizer_sha256": "<sha256>",
+    "input_sha256": "<sha256>",
     "dimension": 1024,
     "dtype": "float16"
   }

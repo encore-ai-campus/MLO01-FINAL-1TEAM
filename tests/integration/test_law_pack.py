@@ -62,8 +62,7 @@ def made(tmp_path_factory):
                 patch.setenv("DATABASE_URL", db.dsn("rag_pipeline"))
                 await build(args)
             again = root.with_name("again")
-            await write_files(conn, again)
-            write_manifest(again, args)
+            write_manifest(again, args, (await write_files(conn, again))[1])
             assert {p.name: p.read_bytes() for p in root.iterdir()} == {p.name: p.read_bytes() for p in again.iterdir()}  # 같은 DB 면 같은 바이트
             with pytest.raises(FileExistsError):
                 await write_files(conn, root)

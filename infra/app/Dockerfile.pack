@@ -7,5 +7,8 @@ COPY --chown=10001:10001 . /packs
 ENV RAG_PACK_DIR=/packs \
     RAG_PACK_TOKENIZER_PATH=/app/model/tokenizer.json
 
+# 이미지 안의 토크나이저로 확인. DB 에는 붙지 않음. 적히지 않은 파일이 딸려 왔으면 빌드가 멈춤
+RUN python -m rag_pipeline.install_pack --check
+
 ENTRYPOINT ["python", "-m", "rag_pipeline.install_pack"]
 CMD ["--apply"]

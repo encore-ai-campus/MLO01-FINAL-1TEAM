@@ -7,19 +7,25 @@ import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fakes_pack import law, write_pack
 
-from rag_pipeline.pack_input import load_pack
-from rag_pipeline.pack_vectors import read_vectors, vector_text
+from rag_pipeline import install_pack
+from rag_pipeline.pack_input import PackRejected, load_pack
+from rag_pipeline.pack_vectors import input_digest, read_vectors, vector_text
 from rag_shared.embed_tokens import load_tokenizer
 
 ROW = struct.pack("<1024e", 0.6, -0.8, *[0.0] * 1022)
 SHA = tiny_tokenizer_sha256()
 
 
+def texts(root):
+    return [json.loads(line)["embed_text"] for line in (root / "law_chunk_v2_1.jsonl").read_text().splitlines()] if (root / "law_chunk_v2_1.jsonl").exists() else []
+
+
 def add_vectors(root, raw, **info):
     (root / "vectors.f16").write_bytes(raw)
     manifest = json.loads((root / "manifest.json").read_text())
     manifest["files"]["vectors.f16"] = hashlib.sha256(raw).hexdigest()
-    manifest["vectors"] = {"file": "vectors.f16", "model": "m", "revision": "r", "tokenizer_sha256": SHA, "dimension": 1024, "dtype": "float16"} | info
+    manifest["vectors"] = {"file": "vectors.f16", "model": "m", "revision": "r", "tokenizer_sha256": SHA, "input_sha256": input_digest(texts(root)),
+                           "dimension": 1024, "dtype": "float16"} | info
     (root / "manifest.json").write_text(json.dumps(manifest))
     return root
 
@@ -50,6 +56,50 @@ def test_vectors_follow_the_order_of_the_chunk_file(tmp_path):
 def test_a_vector_file_that_does_not_fit_is_refused(tmp_path, raw, info):
     with pytest.raises(ValueError):
         load(add_vectors(write_pack(tmp_path, "law", laws=[law()]), raw, **info))
+
+
+def test_vectors_of_other_texts_are_refused(tmp_path):
+    """청크 글 한 자를 바꾸고 파일의 해시만 맞춘 팩."""
+    root = add_vectors(write_pack(tmp_path, "law", laws=[law()]), ROW)
+    assert load(root).vectors
+    chunks = root / "law_chunk_v2_1.jsonl"
+    chunks.write_text(chunks.read_text().replace("합성 법령 본문", "합성 법령 본뭄"))
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["files"][chunks.name] = hashlib.sha256(chunks.read_bytes()).hexdigest()
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(PackRejected, match="other chunk texts"):
+        load(root)
+
+
+@pytest.mark.parametrize("extra", ["notes.txt", ".DS_Store", "old/", "old/law_reference_v2_1.jsonl", "link"])
+def test_files_the_manifest_does_not_list_are_refused(tmp_path, extra, capsys, monkeypatch):
+    root = write_pack(tmp_path / "pack", "law", laws=[law()])
+    assert load(root)
+    path = root / extra
+    if extra == "link":
+        path.symlink_to(tmp_path)
+    elif extra.endswith("/"):
+        path.mkdir()
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("고객에게 가면 안 되는 글")
+    with pytest.raises(PackRejected, match="does not list"):
+        load(root)
+    monkeypatch.setenv("RAG_PACK_TOKENIZER_PATH", tiny_tokenizer_path())
+    monkeypatch.setenv("RAG_PACK_TOKENIZER_SHA256", SHA)
+    assert install_pack.main(["--check", "--pack-dir", str(root)]) == 1
+    assert extra.split("/")[0] in capsys.readouterr().err
+
+
+def test_listed_files_may_be_in_a_folder(tmp_path):
+    root = write_pack(tmp_path, "law", laws=[law()])
+    (root / "data").mkdir()
+    manifest = json.loads((root / "manifest.json").read_text())
+    for name in manifest["files"]:
+        (root / name).rename(root / "data" / name)
+    manifest["files"] = {f"data/{name}": sha for name, sha in manifest["files"].items()}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    assert len(load(root).laws) == 1
 
 
 def test_an_unlisted_vector_file_and_vectors_of_an_ontology_pack_are_refused(tmp_path):

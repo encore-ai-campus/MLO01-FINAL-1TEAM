@@ -1,8 +1,9 @@
 """팩이 담아 온 임베딩: 16비트 실수(리틀 엔디언)를 청크 파일과 같은 순서로 이어 붙인 파일 하나. 팩의 종류에 매이지 않음."""
 import asyncio
+import hashlib
 import math
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
@@ -12,6 +13,7 @@ from rag_shared.embedding import EMBED_DIM
 
 SAMPLES = 4  # 서버의 값과 견줄 청크 수
 MIN_COSINE = 0.98  # 같은 모델이면 실행 환경 · 양자화가 달라도 이보다 가깝고, 다른 모델이면 0 에 가까움
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _ROW = struct.Struct(f"<{EMBED_DIM}e")
 
 
@@ -21,9 +23,19 @@ class VectorInfo(BaseModel):
     file: str  # `files` 의 이름 하나
     model: str
     revision: str
-    tokenizer_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    tokenizer_sha256: Sha256
+    input_sha256: Sha256  # 벡터를 만든 글의 지문(`input_digest`)
     dimension: Literal[EMBED_DIM]
     dtype: Literal["float16"]
+
+
+def input_digest(texts: Iterable[str]) -> str:
+    """입력 글마다의 SHA-256(32바이트)을 청크 순서로 이은 것의 SHA-256. 팩을 만드는 쪽은 벡터를 계산하거나 가져올 때 쓴 글로 적음:
+    청크 글을 고치고 벡터를 그대로 두면 `load_pack` 의 값과 달라짐."""
+    whole = hashlib.sha256()
+    for text in texts:
+        whole.update(hashlib.sha256(text.encode()).digest())
+    return whole.hexdigest()
 
 
 def read_vectors(raw: bytes, chunk_ids: Sequence[str]) -> dict[str, bytes]:

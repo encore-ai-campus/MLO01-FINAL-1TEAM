@@ -2,7 +2,7 @@
 
 The APP Dockerfile builds one image for the ordinary API and the one-shot pack importer. Unzip the delivered pack on the host. Put `manifest.json` at the root and use the matching [ontology example](pack-examples/ontology.manifest.example.json) or [law example](pack-examples/law.manifest.example.json). Replace each SHA placeholder with the SHA-256 of the unchanged file listed in the incoming checksum manifest. The names in the examples show the delivery's relative paths.
 
-Set `RAG_IMAGE` and `RAG_PACK_DIR` in the shell or an explicit Compose environment file. For a law pack, place the verified KURE-v3 tokenizer at a separate path under the host pack directory and set `RAG_PACK_TOKENIZER_PATH` to its container path, for example `/packs/tokenizer.json`. The tokenizer has its own SHA and is not part of the pack data fingerprint.
+Set `RAG_IMAGE` and `RAG_PACK_DIR` in the shell or an explicit Compose environment file. A law pack is checked with the KURE-v3 tokenizer inside the image; `RAG_PACK_TOKENIZER_PATH` replaces its path. The pack folder may hold only `manifest.json` and the files listed there: a tokenizer, a hidden file or an extra folder in it is rejected.
 
 ```sh
 docker build -f infra/app/Dockerfile -t "$RAG_IMAGE" .
@@ -15,7 +15,7 @@ Direct invocation uses the same entry point, for example `PYTHONPATH=apps python
 
 ## One image per pack
 
-`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself: it holds `manifest.json` and the files listed there, and nothing else that should stay private. Build a separate image for each pack from the same file.
+`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself. The build runs `--check` and stops when the folder holds a file that the manifest does not list. Build a separate image for each pack from the same file.
 
 ```sh
 docker build -f infra/app/Dockerfile.pack --build-arg APP_IMAGE="$RAG_IMAGE" -t "$RAG_PACK_IMAGE" "$RAG_PACK_DIR"
@@ -26,7 +26,7 @@ Append `--check` to verify the files without a database. The exit code is 0 when
 
 ## Packs that carry their embeddings
 
-A law pack may list one more file with its vectors and describe them in the manifest's `vectors` entry (see the [law example](pack-examples/law-vectors.manifest.example.json)). The file holds 16-bit little-endian floats, 1,024 per chunk, in the order of the chunk file. A pack without the entry installs as before and its chunks are embedded during the installation.
+A law pack may list one more file with its vectors and describe them in the manifest's `vectors` entry (see the [law example](pack-examples/law-vectors.manifest.example.json)). The file holds 16-bit little-endian floats, 1,024 per chunk, in the order of the chunk file. `input_sha256` is the SHA-256 of the concatenated 32-byte SHA-256 digests of the texts that were embedded (`embed_text`), in the same order; the installer computes it again from the chunk file and rejects vectors that belong to other texts. A pack without the entry installs as before and its chunks are embedded during the installation.
 
 | `RAG_PACK_EMBED_BASE_URL` | What the installer does | `vectors` in the result |
 |---|---|---|

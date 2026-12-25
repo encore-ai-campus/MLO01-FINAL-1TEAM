@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -14,7 +15,7 @@ from uuid import UUID
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from rag_pipeline.pack_vectors import VectorInfo, read_vectors
+from rag_pipeline.pack_vectors import VectorInfo, input_digest, read_vectors
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, count_embed_tokens
 from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 from rag_shared.source_check import _grade_fits_depts
@@ -110,6 +111,10 @@ class Pack:
     chunks: dict[UUID, list[dict]] | None = None
     dictionary_sha256: str | None = None
     vectors: dict[str, bytes] | None = None  # 청크 ID → 담아 온 벡터
+
+
+class PackRejected(ValueError):
+    """팩을 받지 않는 까닭. 글에는 파일 이름까지만(팩의 내용은 넣지 않음)."""
 
 
 def _unique(pairs):
@@ -219,6 +224,23 @@ def _has_valid_law_fields(row: dict) -> bool:
     return hashlib.sha256(row["content_markdown"].encode()).hexdigest() == row["content_hash"]
 
 
+def _refuse_extra_files(root: Path, listed: Iterable[str]) -> None:
+    """`manifest.json` 과 적힌 파일만: 폴더를 통째로 담는 이미지에 다른 것이 딸려 가지 않게(숨은 파일 · 빈 폴더 · 링크도)."""
+    known = {Path("manifest.json"), *map(Path, listed)}
+    known |= {folder for path in known for folder in path.parents}
+    extra = sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.relative_to(root) not in known)
+    if extra:
+        raise PackRejected(f"files that the manifest does not list: {', '.join(extra[:5])}")
+
+
+def _read_packed(manifest: Manifest, data: dict[str, bytes], chunks: list[dict]) -> dict[str, bytes] | None:
+    if (info := manifest.vectors) is None:
+        return None
+    if input_digest(c["embed_text"] for c in chunks) != info.input_sha256:
+        raise PackRejected("the vectors were made from other chunk texts")
+    return read_vectors(data[Path(info.file).name], [c["law_chunk_id"] for c in chunks])
+
+
 def _check_files(manifest: Manifest, names: dict[str, str], tokenizer_sha256: str) -> None:
     """종류가 요구하는 파일과, 벡터 정보가 있으면 그 파일까지만."""
     required = set(REQUIRED[manifest.kind])
@@ -226,7 +248,7 @@ def _check_files(manifest: Manifest, names: dict[str, str], tokenizer_sha256: st
         if manifest.kind != "law" or vectors.file not in manifest.files:
             raise ValueError("vectors must name a listed file of a law pack")
         if vectors.tokenizer_sha256 != tokenizer_sha256:
-            raise ValueError("pack vectors were made with another tokenizer")
+            raise PackRejected("the vectors were made with another tokenizer")
         required.add(Path(vectors.file).name)
     if set(names) != required or len(manifest.files) != len(names):
         raise ValueError("manifest does not list exactly the required files")
@@ -238,6 +260,7 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=K
         manifest = Manifest.model_validate(json.loads(_read(fd, "manifest.json"), object_pairs_hook=_unique))
         names = {Path(path).name: path for path in manifest.files}
         _check_files(manifest, names, tokenizer_sha256)
+        _refuse_extra_files(root, manifest.files)
         data = _read_listed(fd, names, manifest.files)
     finally:
         os.close(fd)
@@ -274,5 +297,4 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=K
         text = checked_embed_text(c, title, law_header(c, title), "law_chunk_id")
         if count_embed_tokens(tokenizer, text) > max_tokens:
             raise ValueError("law chunk exceeds embedding token limit")
-    vectors = read_vectors(data[Path(manifest.vectors.file).name], [c["law_chunk_id"] for c in chunks]) if manifest.vectors else None
-    return Pack(manifest, digest, laws=tuple(laws), chunks=grouped, vectors=vectors)
+    return Pack(manifest, digest, laws=tuple(laws), chunks=grouped, vectors=_read_packed(manifest, data, chunks))
