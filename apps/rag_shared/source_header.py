@@ -1,5 +1,6 @@
 """화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
 import contextlib
+from collections.abc import Mapping
 from typing import Any
 
 from rag_shared.errors import ApiError
@@ -8,6 +9,9 @@ from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to")
+# 개정에서 화면이 보내지 않으면 앞 판의 머리말에서 잇는 값. 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
+KEPT_KEYS = ("source_tier", "knowledge_pack", "chapter_id", "chapter_name", "source_org", "source_url", "step_prev", "step_next",
+             "required_form_id")
 
 
 def invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
@@ -19,6 +23,11 @@ def _line(key: str, value: Any) -> str:
     if isinstance(value, list):
         return f"{key}: [{', '.join(value)}]"
     return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
+
+
+def _unsent_line(key: str, value: Any) -> str:
+    """이은 값 한 줄. 앞 판이 갖고 있던 큰따옴표는 작은따옴표로 감싸야 같은 값으로 읽힘."""
+    return f"{key}: '{value}'" if isinstance(value, str) and '"' in value else _line(key, value)
 
 
 def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
@@ -47,9 +56,10 @@ def _parse(text: str) -> dict[str, Any]:
         raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
-def with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
+def with_header(text: str, form, doc_id: str | None = None, *, unsent: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
-    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
+    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID.
+    `unsent` 는 머리말이 없을 때 화면이 칸째 보내지 않은 값을 채울 값. 빈 글자로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
     given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
@@ -66,7 +76,10 @@ def with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[s
             raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
         text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
     else:
-        text = "---\n" + "\n".join(_line(k, v) for k, v in given.items()) + "\n---\n" + text
+        filled = {k: v for k, v in (unsent or {}).items() if k not in form and v not in (None, "", [])}
+        lines = [*(_line(k, v) for k, v in given.items()), *(_unsent_line(k, v) for k, v in filled.items())]
+        text = "---\n" + "\n".join(lines) + "\n---\n" + text
+        given |= filled
     parsed = _parse(text)
     if bad := [k for k, v in given.items() if parsed.get(k) != v]:
         raise invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])

@@ -759,6 +759,96 @@ def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(
     assert lookup_calls == []
 
 
+PREVIOUS = {"title": "지금 제목", "doc_type": "official_policy", "dept_owner": "FIN", "allowed_depts": ["FIN"], "source_tier": 1,
+            "knowledge_pack": "ecommerce", "chapter_id": "ch03", "chapter_name": "정산", "source_org": '"가나" 협회',
+            "source_url": "https://example.test/a", "step_prev": ["IT-FIN-001"], "step_next": ["IT-FIN-002", "IT-FIN-003"],
+            "required_form_id": "STD-FIN-001"}
+
+
+def with_previous(app, doc_id="IT-FIN-008", info=DocInfo("FIN", ("FIN",), "B", previous=PREVIOUS)) -> list[str]:
+    """그 문서의 조회 결과를 바꿔 끼움. 조회한 문서 ID 를 담는 목록을 돌려줌."""
+    calls = []
+
+    async def lookup(asked):
+        calls.append(asked)
+        return info if asked == doc_id else None
+    app.state.lookup_doc = lookup
+    return calls
+
+
+def test_new_document_without_a_pack_takes_the_pack_the_company_turned_on(app):
+    act_as(app, who().model_copy(update={"active_pack": "ecommerce"}))
+    form, stored = {k: v for k, v in FORM.items() if k != "knowledge_pack"}, []
+    res = upload(app, "본문\n", stored=stored, **form)
+    assert res.status_code == 202, res.text
+    assert parse_source(app.state.original_store.raw_bytes("IT-FIN-009").decode())[0]["knowledge_pack"] == "ecommerce"
+    # 서버가 번호를 매기는 새 문서도 같고, 보낸 값은 그대로, 빈 글자는 지금처럼 빠진 값
+    res = upload(app, "본문\n", stored=[], **{k: v for k, v in form.items() if k != "doc_id"})
+    assert parse_source(app.state.original_store.raw_bytes(res.json()["doc_id"]).decode())[0]["knowledge_pack"] == "ecommerce"
+    upload(app, "본문\n", stored=[], **{**FORM, "doc_id": "IT-FIN-020"})
+    assert parse_source(app.state.original_store.raw_bytes("IT-FIN-020").decode())[0]["knowledge_pack"] == "it_service"
+    assert issues(upload(app, "본문\n", **{**form, "doc_id": "IT-FIN-021"}, knowledge_pack="")) == ["DATA:MISSING_FIELD:knowledge_pack"]
+
+
+def test_revision_keeps_unsent_values_of_the_previous_version(app):
+    calls = with_previous(app)
+    base = {"mode": "new_version", "doc_id": "IT-FIN-008", "effective_from": "2027-01-01"}
+
+    def stored_meta(**form):
+        stored = []
+        res = upload(app, "본문\n", stored=stored, **base, **form)
+        assert res.status_code == 202, res.text
+        return parse_source(stored[0]["data"].decode())[0]
+    kept = stored_meta()
+    assert {k: kept[k] for k in PREVIOUS} == PREVIOUS and kept["effective_from"] == "2027-01-01"
+    assert kept["effective_to"] == "" and "security_level" not in kept
+    assert calls == ["IT-FIN-008"]  # 한 번만 조회
+    # 보낸 값은 보낸 대로, 빈 글자는 비움. 나머지는 이음
+    changed = stored_meta(title="새 제목", source_org="", source_url="", chapter_name="")
+    assert (changed["title"], changed["source_org"], changed["source_url"]) == ("새 제목", "", "")
+    assert changed["chapter_name"] == "공통·미분류" and changed["step_next"] == PREVIOUS["step_next"]
+    # 필수 칸을 빈 글자로 보내면 지금처럼 422, 시행일은 잇지 않음
+    for key in ("title", "doc_type", "dept_owner", "allowed_depts", "source_tier", "knowledge_pack"):
+        assert issues(upload(app, "본문\n", **base, **{key: ""})) == [f"DATA:MISSING_FIELD:{key}"]
+    assert issues(upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008")) == ["DATA:MISSING_FIELD:effective_from"]
+
+
+def test_file_with_header_takes_nothing_from_the_previous_version(app):
+    with_previous(app)
+    assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+    assert app.state.original_store.raw_bytes("IT-FIN-008") == DOC.encode()
+
+
+@pytest.mark.parametrize("role, dept, level", [("DEPT_MANAGER", "HR", "B"), ("EMPLOYEE", "LGL", "A"), ("ADMIN", "LGL", "A")])
+def test_unsent_values_do_not_reveal_a_hidden_document(app, role, dept, level):
+    """볼 수 없는 문서와 없는 문서는 칸을 빼고 올려도 상태 · 본문 · 감사가 같음."""
+    act_as(app, who(role, "FIN"))
+    seen = []
+    for info in (DocInfo(dept, (dept,), level, previous={**PREVIOUS, "dept_owner": dept, "allowed_depts": [dept]}), None):
+        with_previous(app, info=info)
+        res = upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008", effective_from="2027-01-01")
+        body = res.json()
+        body["error"].pop("trace_id")
+        seen.append((res.status_code, body))
+    assert seen[0] == seen[1] and seen[0][0] == 422 and app.state.intake.denied == []
+    assert seen[0][1]["error"]["issues"] == [f"DATA:MISSING_FIELD:{k}" for k in
+                                             ("title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")]
+
+
+def test_revision_without_header_looks_up_only_allowed_modes_and_real_ids(app):
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+
+    calls = with_previous(app)
+    assert issues(upload(app, "본문\n", mode="new_version", doc_id="it fin\x00", **{k: v for k, v in FORM.items() if k != "doc_id"})) == [
+        "DATA:INVALID_VALUE:doc_id"]
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    act_as(app, who("EMPLOYEE", "FIN"))
+    assert upload(app, "본문\n", mode="new_version", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 403
+    assert calls == []
+
+
 def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app):
     async def lookup_pending(doc_id):
         if doc_id == "IT-FIN-008":
