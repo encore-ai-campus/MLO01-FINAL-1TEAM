@@ -144,7 +144,7 @@ def test_golden_candidate_guard():
 def loaded(*cited, answer="저장 답변"):
     row = {**feedback(), "dept_code": "HR", "query_text": "q", "comment": None, "reporter_id": None, "reporter_name": None,
            "answer_snapshot": answer, "cited_chunk_ids": [c[0] for c in cited]}
-    bodies = {c[0]: {"raw_markdown": "---\nsecurity_level: C\n---\n본문 앞\n\n조각 글\n", "section_path": "제1조",
+    bodies = {c[0]: {"raw_markdown": "---\nsecurity_level: C\neffective_from: 2026-13-45\n---\n본문 앞\n\n조각 글\n", "section_path": "제1조",
                      "content": "조각 글"} for c in cited if c[2].state == "visible"}
     return detail.Loaded(row, list(cited), bodies)
 

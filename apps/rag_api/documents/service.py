@@ -22,7 +22,7 @@ from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy import denial_reason
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
-from rag_shared.version_header import HEAD_CHARS, split_header
+from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
 
@@ -145,8 +145,8 @@ def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] =
     머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
     `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
     읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정.
-    `meta` 는 같은 `head` 를 이미 읽은 `split_header(head)[0]`(주면 다시 읽지 않음)."""
-    meta = split_header(head)[0] if meta is None else meta
+    `meta` 는 같은 `head` 를 이미 읽은 머리말(주면 다시 읽지 않음)."""
+    meta = header_or_empty(head) if meta is None else meta
     if not meta:
         return False
     if depts is None and version_level(meta, doc_level) != "A":
@@ -229,7 +229,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
-        meta = split_header(wanted["head"])[0]
+        meta = header_or_empty(wanted["head"])
         reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
         _audit_denial(pool, ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
         raise not_found()
@@ -239,7 +239,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     if body_row is None:  # 판 목록을 읽은 뒤 바뀜
         raise not_found()
 
-    body = split_header(body_row["raw_markdown"])[1]
+    body = body_of(body_row["raw_markdown"])
     location = None
     if chunk_id:
         found = body_row["chunk_id"] is not None
@@ -267,7 +267,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
         versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
-    level = wanted["security_level"] if is_current else version_level(split_header(wanted["head"])[0], wanted["security_level"])
+    level = wanted["security_level"] if is_current else version_level(header_or_empty(wanted["head"]), wanted["security_level"])
     audit_later(pool, trace_id, ctx.user_id, {
         "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
         "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,

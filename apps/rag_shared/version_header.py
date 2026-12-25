@@ -89,10 +89,7 @@ def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
 
 def own_header(raw: str | None, doc_id: str) -> dict:
     """`doc_id` 문서의 판 원문에서 읽은 머리말. 읽을 수 없거나 다른 문서의 머리말이면 빈 값."""
-    try:
-        head, _ = split_header(raw or "")
-    except (ValueError, RecursionError):
-        return {}
+    head = header_or_empty(raw or "")
     return head if head.get("doc_id") == doc_id else {}
 
 
@@ -112,12 +109,19 @@ def split_header(raw: str) -> tuple[dict, str]:
         meta = yaml.safe_load(m[1])
     except yaml.YAMLError:
         meta = None
-    return (meta if isinstance(meta, dict) else {}), raw[m.end():]
+    return (meta if isinstance(meta, dict) else {}), body_of(raw)
+
+
+def body_of(raw: str) -> str:
+    """머리말을 뗀 본문. 머리말을 해석하지 않아 내용이 깨진 판도 본문은 뗌."""
+    m = HEADER.match(raw)
+    return raw[m.end():] if m else raw
 
 
 def header_or_empty(raw: str) -> dict:
-    """머리말. 깨진 날짜 · 너무 깊은 글처럼 `split_header` 가 예외를 내는 것도 `{}`. 열람을 판정하는 자리에는 쓰지 않음:
-    지금은 오류로 끝나는 검수 변경점 화면이 못 읽은 판의 본문을 ADMIN 에게 열어 주게 됨."""
+    """머리말. 깨진 날짜 · 너무 깊은 글처럼 `split_header` 가 예외를 내는 것도 `{}`.
+    열람을 판정하는 자리에는 `{}` 가 누구에게나 닫힘일 때만 씀(지난 판). 검수 화면(`_review_access`)은 ADMIN 을 통과시키므로 쓰지 않음:
+    지금은 오류로 끝나는 못 읽은 대기 판의 본문이 열리게 됨."""
     try:
         return split_header(raw)[0]
     except (ValueError, RecursionError):

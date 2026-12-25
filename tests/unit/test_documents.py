@@ -15,7 +15,7 @@ from fastapi import Request
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents import service
-from rag_api.documents.service import header_allows, parse_chunk_id, split_header
+from rag_api.documents.service import header_allows, parse_chunk_id
 from rag_api.knowledge_engine.types import GraphItem
 from rag_api import main
 from rag_api.main import create_app
@@ -23,6 +23,7 @@ from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.version_header import split_header
 
 RULES = values.load()
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
@@ -277,6 +278,22 @@ def test_current_view_badge_unverified_scheduled_wins_and_previous_stays_previou
     assert view(Pool([cur], body_for(cur))).version_badge == "unverified"
     cur, old = {**version("v2.0", True), **stale}, version("v1.0", eff_to=date(2026, 5, 31))
     assert view(Pool([cur, old], body_for(cur, old)), doc_version="v1.0").version_badge == "previous"  # 이전 판은 그대로
+
+
+BROKEN = "---\ndoc_id: D\nchapter_id: ch01\nallowed_depts: [ALL_EMP, FIN]\neffective_from: 2026-13-45\n---\n"
+
+
+@pytest.mark.parametrize("head", [BROKEN, "---\na: " + "[" * 3000 + "\n---\n"])
+def test_a_broken_header_does_not_stop_the_view_and_its_past_version_stays_closed(head):
+    cur, old = version("v2.0", True), version("v1.0", eff_to=date(2026, 5, 31), head=head)
+    for who in (FIN, ADMIN):
+        assert [v.doc_version for v in view(Pool([cur, old], body_for(cur, old)), c=who).versions] == ["v2.0"]  # 지난 판이 깨짐: 현행은 열림
+        pool = Pool([cur, old], body_for(cur, old))
+        e = error(pool, c=who, doc_version="v1.0")
+        assert (e.http_status, pool.audit[0][0]) == (404, "acl_denied") and "header_unreadable" in str(pool.audit)
+    now = version("v2.0", True, head=head)
+    r = view(Pool([now], {now["version_id"]: {"raw_markdown": head + "# 제목\n현행 본문"}}))
+    assert (r.body, r.version_badge) == ("# 제목\n현행 본문", None)
 
 
 def test_one_today_goes_to_every_sql_and_the_graph_call():

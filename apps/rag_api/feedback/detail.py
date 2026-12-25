@@ -17,7 +17,7 @@ from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
-from rag_shared.version_header import split_header
+from rag_shared.version_header import body_of
 
 # 같은 UUID 가 다른 분기에 또 있으면 최근 것(전역 유일은 발급 쪽이 보장, 22차 2-2)
 DETAIL_SQL = """
@@ -90,7 +90,7 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
         found = body is not None and body["content"] is not None
         return VisibleEvidence(chunk_id=chunk_id, doc_id=row["doc_id"], doc_version=row["doc_version"],
                                is_current=row["is_current"], section_path=body["section_path"] if found else None,
-                               text=locate(split_header(body["raw_markdown"])[1], body["content"]) if found else None)
+                               text=locate(body_of(body["raw_markdown"]), body["content"]) if found else None)
     if judgment.shows_dept:
         owner = row["dept_owner"]
         return DeptHiddenEvidence(chunk_id=chunk_id, dept_owner=owner, dept_name=departments.get(owner, owner))
