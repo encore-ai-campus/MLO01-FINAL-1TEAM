@@ -346,10 +346,8 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
         asyncio.run(go(s3, bucket))
 
 
-def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeypatch, tmp_path):
-    import yaml
-
-    from rag_shared.limit_settings import DEFAULT_PATH, request_limit, startup_settings
+def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered():
+    from rag_shared.policy_settings import DEFAULTS
 
     async def go(s3, bucket):
         async with isolated_db() as db, role_pool(db, "rag_pipeline") as pool:
@@ -358,17 +356,10 @@ def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeyp
                 await reserve(session, candidate)
             await age(db.owner, candidate)
             version = await put(s3, bucket, candidate)
-            settings = yaml.safe_load(DEFAULT_PATH.read_bytes())
-            settings["request"]["upload_max_bytes"] = len(DATA) - 1
-            path = tmp_path / "limits.yaml"
-            path.write_text(yaml.safe_dump(settings))
-            monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
-            startup_settings.cache_clear()
-            try:
-                assert request_limit("upload_max_bytes") == len(DATA) - 1
-                await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
-            finally:
-                startup_settings.cache_clear()
+            lowered = DEFAULTS["request_limits"].model_dump(mode="json") | {"upload_max_bytes": len(DATA) - 1}
+            await db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('request_limits', $1::jsonb)",
+                                   json.dumps(lowered))
+            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             saved = await receipt(db.owner, candidate)
             assert saved["object_version_id"] == version and saved["file_hash"] == candidate.sha256
 

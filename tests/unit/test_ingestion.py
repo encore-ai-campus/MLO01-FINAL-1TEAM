@@ -15,7 +15,9 @@ from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
 from rag_pipeline.storage import StorageAccessError, StorageTransientError
+from rag_shared import source_header
 from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import parse_source
 
 URL = "/admin/v1/ingestion/uploads"
@@ -40,7 +42,11 @@ def make_app(*, auth_resolver=None):
     async def lookup(doc_id):
         return docs.get(doc_id)
     app.state.cfg = Config("x", "raw")
+
+    async def nothing_kept(doc_id):
+        return {}
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
+    app.state.lookup_previous = nothing_kept
     app.state.original_store = MemoryOriginalStore(bucket="raw")
     app.state.intake = MemoryIntake(docs)
     return app
@@ -329,7 +335,7 @@ def test_form_values_that_would_not_read_back_are_rejected(app):
 
 
 def test_too_large_is_413(app):
-    assert upload(app, DOC + "가" * ingestion.MAX_UPLOAD_BYTES).status_code == 413
+    assert upload(app, DOC + "가" * DEFAULTS["request_limits"].upload_max_bytes).status_code == 413
 
 
 # --- 권한 ---------------------------------------------------------------------------------------------------
@@ -514,11 +520,21 @@ def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(ap
     assert upload(app, text, stored=[]).status_code == 202
 
 
+def test_source_org_is_limited_to_the_column_width(app):
+    """넘으면 접수한 뒤 워커가 DB 에 넣다 실패하므로 입구에서 알림."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010")
+    for length, status in ((128, 202), (129, 422)):
+        res = upload(app, text.replace("---\n# 지출", f"source_org: {'가' * length}\n---\n# 지출"), stored=[])
+        assert res.status_code == status, res.text
+    assert issues(res) == ["DATA:INVALID_VALUE:source_org"]
+
+
 # --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("line, code", [
     ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
     ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
+    ('source_url: "https://example.test/a?no=900101-1234567"', "DATA:PII_IN_HEADER:source_url:resident_registration_number"),
     ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
 ])
 def test_header_pii_blocks_upload(app, line, code):
@@ -532,6 +548,24 @@ def test_header_phone_and_salary_only_warn(app):
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text
     assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
+
+
+def test_source_url_phone_only_warns(app):
+    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/02-1234-5678")
+    assert res.status_code == 202 and "WARN:PII_IN_HEADER:source_url:phone_number" in res.json()["warnings"], res.text
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=265959&efYd=20250223#0000",
+    "https://www.law.go.kr/LSW/admRulLsInfoP.do?admRulSeq=2100000248758",
+    "https://www.law.go.kr/LSW/flDownload.do?flSeq=1234567890123456",
+    "https://www.law.go.kr/법령/근로기준법/(20520,20241022)",
+    "https://www.moel.go.kr/policy/policydata/view.do?bbs_seq=20240100123",
+    "https://www.moel.go.kr/common/downloadFile.do?file_seq=21240100456&bbs_seq=20240100123&bbs_id=29",
+])
+def test_public_source_urls_are_not_taken_for_personal_data(app, url):
+    res = upload(app, "본문\n", stored=[], **FORM, source_url=url)
+    assert res.status_code == 202 and res.json()["warnings"] == [], res.text
 
 
 @pytest.mark.parametrize("reason, code", [
@@ -644,7 +678,7 @@ def test_a_header_read_error_after_the_form_is_applied_is_422_not_500(app, monke
     """머리말을 쓰거나 고친 뒤 다시 읽다 ValueError 가 나도(지금은 닿는 입력이 없지만) 500 이 아니라 `DATA:FRONTMATTER_PARSE` 422."""
     def broken(text):
         raise ValueError("x")
-    monkeypatch.setattr(ingestion, "parse_source", broken)
+    monkeypatch.setattr(source_header, "parse_source", broken)
     for kw in ({"text": DOC, "effective_to": "2027-01-01"}, {"text": "본문\n", **FORM}):
         res = upload(app, **kw)
         assert res.status_code == 422 and issues(res) == ["DATA:FRONTMATTER_PARSE"], res.text
@@ -755,6 +789,150 @@ def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(
     res2 = upload(app, downgrade, mode="new_version", doc_id="IT-FIN-008")
     assert (res2.status_code, res2.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     assert lookup_calls == []
+
+
+PREVIOUS = {"title": "지금 제목", "doc_type": "official_policy", "dept_owner": "FIN", "allowed_depts": ["FIN"], "source_tier": 1,
+            "knowledge_pack": "ecommerce", "chapter_id": "ch03", "chapter_name": "정산", "source_org": '"가나" 협회',
+            "source_url": "https://example.test/a", "step_prev": ["IT-FIN-001"], "step_next": ["IT-FIN-002", "IT-FIN-003"],
+            "required_form_id": "STD-FIN-001"}
+
+
+def with_previous(app, info=DocInfo("FIN", ("FIN",), "B")) -> list[tuple[str, str]]:
+    """IT-FIN-008 의 조회 결과를 바꿔 끼움. (조회 이름, 문서 ID)를 담는 목록을 돌려줌."""
+    calls = []
+
+    async def lookup(asked):
+        calls.append(("doc", asked))
+        return info if asked == "IT-FIN-008" else None
+
+    async def previous(asked):
+        calls.append(("previous", asked))
+        return PREVIOUS
+    app.state.lookup_doc, app.state.lookup_previous = lookup, previous
+    return calls
+
+
+def test_the_same_values_as_json_make_the_same_header(app):
+    """발행 전 점검은 폼이 아니라 JSON 값으로 같은 함수를 부름: 정수 · 목록 · null 그대로."""
+    assert upload(app, "본문\n", stored=[], **FORM, chapter_name="").status_code == 202
+    values = {**FORM, "source_tier": 1, "allowed_depts": ["FIN", "HR"], "chapter_name": None}
+    text, _ = source_header.with_header("본문\n", values)
+    assert text == app.state.original_store.raw_bytes("IT-FIN-009").decode()
+
+
+def test_new_document_without_a_pack_takes_the_pack_the_company_turned_on(app):
+    act_as(app, who().model_copy(update={"active_pack": "ecommerce"}))
+    form, stored = {k: v for k, v in FORM.items() if k != "knowledge_pack"}, []
+    res = upload(app, "본문\n", stored=stored, **form)
+    assert res.status_code == 202, res.text
+    assert parse_source(app.state.original_store.raw_bytes("IT-FIN-009").decode())[0]["knowledge_pack"] == "ecommerce"
+    # 서버가 번호를 매기는 새 문서도 같고, 보낸 값은 그대로, 빈 글자는 지금처럼 빠진 값
+    res = upload(app, "본문\n", stored=[], **{k: v for k, v in form.items() if k != "doc_id"})
+    assert parse_source(app.state.original_store.raw_bytes(res.json()["doc_id"]).decode())[0]["knowledge_pack"] == "ecommerce"
+    upload(app, "본문\n", stored=[], **{**FORM, "doc_id": "IT-FIN-020"})
+    assert parse_source(app.state.original_store.raw_bytes("IT-FIN-020").decode())[0]["knowledge_pack"] == "it_service"
+    assert issues(upload(app, "본문\n", **{**form, "doc_id": "IT-FIN-021"}, knowledge_pack="")) == ["DATA:MISSING_FIELD:knowledge_pack"]
+
+
+def test_revision_keeps_unsent_values_of_the_previous_version(app):
+    calls = with_previous(app)
+    base = {"mode": "new_version", "doc_id": "IT-FIN-008", "effective_from": "2027-01-01"}
+
+    def stored_meta(**form):
+        stored = []
+        res = upload(app, "본문\n", stored=stored, **base, **form)
+        assert res.status_code == 202, res.text
+        return parse_source(stored[0]["data"].decode())[0]
+    kept = stored_meta()
+    assert {k: kept[k] for k in PREVIOUS} == PREVIOUS and kept["effective_from"] == "2027-01-01"
+    assert kept["effective_to"] == "" and "security_level" not in kept
+    assert calls == [("doc", "IT-FIN-008"), ("previous", "IT-FIN-008")]  # 한 번씩만 조회
+    # 보낸 값은 보낸 대로, 빈 글자는 비움. 나머지는 이음
+    changed = stored_meta(title="새 제목", source_org="", source_url="", chapter_name="")
+    assert (changed["title"], changed["source_org"], changed["source_url"]) == ("새 제목", "", "")
+    assert changed["chapter_name"] == "공통·미분류" and changed["step_next"] == PREVIOUS["step_next"]
+    # 필수 칸을 빈 글자로 보내면 지금처럼 422, 시행일은 잇지 않음
+    for key in ("title", "doc_type", "dept_owner", "allowed_depts", "source_tier", "knowledge_pack"):
+        assert issues(upload(app, "본문\n", **base, **{key: ""})) == [f"DATA:MISSING_FIELD:{key}"]
+    assert issues(upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008")) == ["DATA:MISSING_FIELD:effective_from"]
+
+
+def test_source_is_taken_from_the_form(app):
+    url = "https://www.moel.go.kr/policy/view.do?bbs_seq=20240100123&x=a,b#top"
+    assert upload(app, "본문\n", stored=[], **FORM, source_org="고용노동부", source_url=url).status_code == 202
+    new = parse_source(app.state.original_store.raw_bytes("IT-FIN-009").decode())[0]
+    assert (new["source_org"], new["source_url"]) == ("고용노동부", url)
+    with_previous(app)
+    revision = {"mode": "new_version", "doc_id": "IT-FIN-008", "effective_from": "2027-01-01"}
+    assert upload(app, "본문\n", stored=[], **revision, source_org="다라 협회").status_code == 202
+    revised = parse_source(app.state.original_store.raw_bytes("IT-FIN-008").decode())[0]
+    assert (revised["source_org"], revised["source_url"]) == ("다라 협회", PREVIOUS["source_url"])  # 보낸 것은 보낸 값, 안 보낸 것은 앞 판의 값
+    for bad in ("javascript:alert(1)", "www.moel.go.kr", "ftp://example.test/a"):
+        assert issues(upload(app, "본문\n", **revision, source_url=bad)) == ["DATA:INVALID_VALUE:source_url"]
+    assert issues(upload(app, "본문\n", **revision, source_org="가" * 129)) == ["DATA:INVALID_VALUE:source_org"]
+    assert upload(app, "본문\n", stored=[], **revision, source_org="가" * 128).status_code == 202
+    for key, value in (("source_org", "고용노동부"), ("source_url", url)):  # 머리말이 있는 파일
+        assert issues(upload(app, mode="new_version", doc_id="IT-FIN-008", **{key: value})) == [f"DATA:INVALID_VALUE:{key}"]
+
+
+@pytest.mark.parametrize("text", ["본문\n", DOC])
+def test_link_values_are_refused_not_dropped(app, text):
+    with_previous(app)
+    form = {"mode": "new_version", "doc_id": "IT-FIN-008"} | ({} if text == DOC else {"effective_from": "2027-01-01"})
+    for key in ("step_prev", "step_next", "required_form_id"):
+        res = upload(app, text, **form, **{key: "IT-FIN-002"})
+        assert res.status_code == 422 and issues(res) == [f"DATA:INVALID_VALUE:{key}"]
+    # 빈 글자는 연결을 비움(머리말이 있는 파일에서는 아무 일도 없음)
+    assert upload(app, text, stored=[], **form, step_next="", step_prev=" ").status_code == 202
+    meta = parse_source(app.state.original_store.raw_bytes("IT-FIN-008").decode())[0]
+    assert meta["step_next"] == [] and meta.get("required_form_id") == (None if text == DOC else "STD-FIN-001")
+
+
+def test_kept_links_written_as_numbers_are_kept_as_text(app):
+    """DB 를 직접 고친 판처럼 연결 목록에 숫자가 있어도 500 이 아니라 글로 이음."""
+    document = {"doc_id": "IT-FIN-008", "dept_owner": "FIN", "allowed_depts": ["FIN"], **{k: PREVIOUS[k] for k in (
+        "title", "doc_type", "source_tier", "knowledge_pack")}}
+    raw = "---\ndoc_id: IT-FIN-008\nstep_prev: [123, IT-FIN-001]\n---\n본문"
+    kept = source_header.kept_values(document, raw, published=True)
+    text, _ = source_header.with_header("본문\n", {"doc_id": "IT-FIN-008"}, fallback=kept)
+    assert parse_source(text)[0]["step_prev"] == ["123", "IT-FIN-001"]
+
+
+def test_file_with_header_takes_nothing_from_the_previous_version(app):
+    calls = with_previous(app)
+    assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+    assert app.state.original_store.raw_bytes("IT-FIN-008") == DOC.encode() and calls == [("doc", "IT-FIN-008")]
+
+
+@pytest.mark.parametrize("role, dept, level", [("DEPT_MANAGER", "HR", "B"), ("EMPLOYEE", "LGL", "A"), ("ADMIN", "LGL", "A")])
+def test_unsent_values_do_not_reveal_a_hidden_document(app, role, dept, level):
+    """볼 수 없는 문서와 없는 문서는 칸을 빼고 올려도 상태 · 본문 · 감사 · 하는 조회가 같음(앞 판은 읽지 않음)."""
+    act_as(app, who(role, "FIN"))
+    seen = []
+    for info in (DocInfo(dept, (dept,), level), None):
+        calls = with_previous(app, info)
+        res = upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008", effective_from="2027-01-01")
+        body = res.json()
+        body["error"].pop("trace_id")
+        seen.append((res.status_code, body))
+        assert calls == [("doc", "IT-FIN-008")]
+    assert seen[0] == seen[1] and seen[0][0] == 422 and app.state.intake.denied == []
+    assert seen[0][1]["error"]["issues"] == [f"DATA:MISSING_FIELD:{k}" for k in
+                                             ("title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")]
+
+
+def test_revision_without_header_looks_up_only_allowed_modes_and_real_ids(app):
+    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+
+    calls = with_previous(app)
+    assert issues(upload(app, "본문\n", mode="new_version", doc_id="it fin\x00", **{k: v for k, v in FORM.items() if k != "doc_id"})) == [
+        "DATA:INVALID_VALUE:doc_id"]
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
+    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    act_as(app, who("EMPLOYEE", "FIN"))
+    assert upload(app, "본문\n", mode="new_version", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 403
+    assert calls == []
 
 
 def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app):

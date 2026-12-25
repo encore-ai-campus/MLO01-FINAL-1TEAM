@@ -1,17 +1,18 @@
 """사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 7라우트 / OpenAPI 6경로)."""
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.rest.deps import (
     Active,
     Ctx,
+    DocIdPath,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     pii_block,
-    require_archive_user,
     require_feedback_user,
+    require_trusted_active,
     workflow_policy,
 )
 from rag_api.adapters.search import run_search
@@ -30,15 +31,23 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings import request_policy
+from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
 
 router = APIRouter()
+# 화면의 입력칸이 쓰는 한도만. 비로그인도 받는 경로라 관리용 값(감사 내려받기 행 수 등)은 내지 않음
+UI_LIMITS = frozenset((
+    "search_query_max_chars", "qa_question_max_chars", "feedback_comment_max_chars", "ojt_question_max_chars",
+    "ojt_dept_questions_max", "ojt_public_questions_min", "ojt_public_questions_max", "reason_max_chars",
+    "document_query_max_chars", "concept_query_max_chars", "concept_term_max_chars", "concept_synonyms_max_items",
+    "concept_description_max_chars", "upload_max_bytes",
+))
 
 
 @router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
-    """WEB 화면의 부서 선택 메뉴와 워크플로우 권한 요약 정보를 제공한다."""
+    """WEB 화면의 부서 선택 메뉴 · 워크플로우 권한 요약 · 입력칸 한도를 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     return {
@@ -46,6 +55,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "account_dept": ctx.dept_code if active else None,
         "authenticated": active,
         "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
+        "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
     }
 
 
@@ -64,7 +74,7 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
                                         413: None, 422: None, 429: None, 500: None,
                                         503: "SERVICE_UNAVAILABLE: 요청자 정보·공용 호출 한도 또는 DB를 확인하지 못함"}))
 async def search_archive(body: ArchiveSearchRequest, request: Request,
-                         ctx: Annotated[AuthContext, Depends(require_archive_user)]) -> ArchiveSearchResponse:
+                         ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
     return await request.app.state.archive.search(body, ctx, tid)
@@ -120,9 +130,9 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                     422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",
                     429: None, 500: None, 503: None}),
             })
-async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))],
-                       doc_version: Annotated[PgText, Query(min_length=1, max_length=request_limit("doc_version_max_chars"))] | None = None,
-                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=request_limit("chunk_id_max_chars"))] | None = None) -> DocumentResponse:
+async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
+                       doc_version: Annotated[PgText, Query(min_length=1, max_length=DOC_VERSION_MAX)] | None = None,
+                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=CHUNK_ID_MAX)] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
     # 구형 이름 version_tag 는 별칭 없이 거부(백엔드 결정 2026-12-02, #55 리뷰): 모르는 쿼리로 무시하면 특정 판 요청이 현행 판 조회로 바뀜
     if "version_tag" in request.query_params:

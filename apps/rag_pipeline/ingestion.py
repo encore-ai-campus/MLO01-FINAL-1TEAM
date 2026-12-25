@@ -11,7 +11,7 @@ import contextlib
 import hashlib
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
@@ -20,7 +20,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
@@ -32,13 +32,13 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy import GRADE_A
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import security_level, validate_source
-from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
+from rag_shared.source_check import DOC_ID, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
+from rag_shared.source_header import invalid, kept_values, with_header
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -47,11 +47,6 @@ from rag_shared.workflow_policy import (
     request_workflow_policy as _workflow_policy,  # 요청에 고정한 스냅샷의 값
 )
 
-# 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
-MAX_UPLOAD_BYTES = request_limit("upload_max_bytes")
-# 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
-FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-             "allowed_depts", "security_level", "effective_from", "effective_to")
 # 머리말 없는 새 문서의 문서 ID 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
 ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
@@ -165,69 +160,6 @@ class MemoryIntake:
         self.denied.append(detail)
 
 
-def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
-    return ApiError(422, "VALIDATION_FAILED", message, {"issues": issues})
-
-
-def _line(key: str, value: Any) -> str:
-    """`parse_source` 가 읽는 한 줄. 목록은 `[a, b]`, 정수는 그대로, 그 밖은 큰따옴표."""
-    if isinstance(value, list):
-        return f"{key}: [{', '.join(value)}]"
-    return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
-
-
-def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
-    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
-    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
-    for key in FORM_KEYS:
-        if key in meta:
-            continue
-        if key == "allowed_depts":
-            value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
-        else:
-            value = str(form.get(key) or "").strip()
-            if key == "source_tier" and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
-                with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
-                    value = int(value)
-        if value not in ("", []):
-            meta[key] = value
-    return meta
-
-
-def _parse(text: str) -> dict[str, Any]:
-    """`parse_source` 의 ValueError 를 `read_source` 와 같이 422 `DATA:FRONTMATTER_PARSE` 로."""
-    try:
-        return parse_source(text)[0]
-    except ValueError:
-        raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
-
-
-def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
-    """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
-    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
-    given = _form_meta(form, doc_id)
-    m = FRONTMATTER.match(text)
-    if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
-        raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
-    if m:
-        extra = sorted(set(given) - {"effective_to", "doc_id"})  # doc_id 는 새 버전의 대상(머리말과 같은지 따로 봄)
-        if extra:
-            raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
-        given = {k: v for k, v in given.items() if k == "effective_to"}
-        if not given:
-            return text, {}
-        current = _parse(text).get("effective_to")
-        if current not in ("", None, given["effective_to"]):
-            raise _invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
-    else:
-        text = "---\n" + "\n".join(_line(k, v) for k, v in given.items()) + "\n---\n" + text
-    parsed = _parse(text)
-    if bad := [k for k, v in given.items() if parsed.get(k) != v]:
-        raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
-    return text, given
-
-
 def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
     """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정)."""
     block, warn = [], []
@@ -260,6 +192,16 @@ class _UploadDenied(ApiError):
         self.reason = reason
 
 
+def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
+    """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
+    if existing is None:
+        return False
+    if ctx.role == "ADMIN" and existing.security_level != GRADE_A:
+        return True
+    whole = set() if ctx.role == "ADMIN" else set(WHOLE)
+    return bool({ctx.dept_code, *ctx.extra_depts, *whole} & set(existing.allowed_depts))
+
+
 def _check_access(
     ctx: AuthContext,
     mode: str,
@@ -280,15 +222,9 @@ def _check_access(
             raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 보안 등급을 지정할 수 없습니다.", "role_required")
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
-    if mode == "new_version":
-        if ctx.role != "ADMIN":
-            sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
-            if not existing or not sees & set(existing.allowed_depts):
-                reason = "grade_a_denied" if existing and existing.security_level == "A" else "not_found"
-                raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
-        elif not existing or (existing.security_level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(existing.allowed_depts)):
-            reason = "grade_a_denied" if existing else "not_found"
-            raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
+    if mode == "new_version" and not _can_see(ctx, existing):
+        reason = "grade_a_denied" if existing and existing.security_level == GRADE_A else "not_found"
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level
     else:
@@ -320,7 +256,7 @@ def _check_access(
             changed.append("DATA:ACL_CHANGED")
         if changed:  # 소관 부서만이면 전과 같은 문구
             what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
-            raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
+            raise invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if not decision.allowed:
         raise ApiError(decision.http_status, decision.error_code, decision.message)
     return decision.requires_review, {"security_level": eff_sec_level, "allowed_depts": list(meta["allowed_depts"])}
@@ -351,13 +287,31 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
         raise
 
 
+def form_values(form: FormData) -> dict[str, Any]:
+    """화면 폼 → 보낸 칸만 든 값. 허용 부서는 여러 번 보내거나 쉼표로 이음."""
+    values = dict(form)
+    if "allowed_depts" in form:
+        values["allowed_depts"] = [dept for sent in form.getlist("allowed_depts") for dept in str(sent).split(",")]
+    return values
+
+
+async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
+    """머리말 없는 개정의 대상 문서. 업로드 방식이 막힌 역할과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    if not can_use_upload_mode(_workflow_policy(request), ctx, "new_version") or not DOC_ID.fullmatch(doc_id):
+        return None
+    return await request.app.state.lookup_doc(doc_id)
+
+
 _TEXT = {"type": "string"}
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2). 실제 400 문구는 요청 때 값
 _PII_BLOCK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].block_types)
 _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 # 올리기 요청 본문(약속서 03E 2절). 본문을 직접 읽어(request.form) FastAPI 가 모르므로 Swagger 에 손으로 적음
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
-    "type": "object", "required": ["file", "mode"], "properties": {
+    "type": "object", "required": ["file", "mode"],
+    "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
+    "properties": {
         "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
         "mode": {"type": "string", "enum": ["new", "new_version"]},
         "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
@@ -365,13 +319,16 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
                                                    f"모양이면 400, {_PII_MASK_TEXT} 모양은 가리고 경고"},
         "effective_to": {"type": "string", "format": "date", "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"},
         # 아래는 파일에 머리말이 없을 때만(있는데 보내면 422). 뜻 · 허용 값은 경계 계약 5.4
-        "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)}, "knowledge_pack": _TEXT, "dept_owner": _TEXT,
+        "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)},
+        "knowledge_pack": {"type": "string", "description": "새 문서에서 보내지 않으면 회사가 켠 업무 팩"}, "dept_owner": _TEXT,
         "allowed_depts": {"type": "array", "items": _TEXT, "description": "같은 이름으로 여러 번 또는 쉼표로 이음(FIN,HR)"},
         "source_tier": {"type": "integer", "enum": [1, 2]}, "security_level": {"type": "string", "enum": ["A", "B", "C", "D"]},
-        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT}}}}}}
+        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT,
+        "source_org": {"type": "string", "description": f"참고한 원문의 기관 이름. {SOURCE_ORG_MAX}자까지"},
+        "source_url": {"type": "string", "format": "uri", "description": "참고한 원문의 주소(http · https)"}}}}}}}
 
 
-@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
+@router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
     400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
@@ -387,32 +344,40 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
          "호출 한도를 확인하지 못한 경우에도 반환합니다.",
 }))
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
-    """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(FORM_KEYS)."""
+    """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
     if not isinstance(file, UploadFile) or PurePosixPath(file.filename or "").suffix.lower() != ".md":
-        raise _invalid(["DATA:INVALID_VALUE:file"], "Markdown(.md) 파일 하나를 올립니다.")
+        raise invalid(["DATA:INVALID_VALUE:file"], "Markdown(.md) 파일 하나를 올립니다.")
     if mode not in ("new", "new_version"):
-        raise _invalid(["DATA:INVALID_VALUE:mode"])
+        raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
-        raise _invalid(["DATA:MISSING_FIELD:doc_id"])
+        raise invalid(["DATA:MISSING_FIELD:doc_id"])
     try:
         raw = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
-        raise _invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
+        raise invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
+    formed = not raw.startswith("---")  # 머리말 없는 파일
+    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
-    if mode == "new" and not raw.startswith("---"):
+    if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
-            raise _invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
+            raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    text, given = _with_header(raw, form, assign and assign + "000")
+    existing = await _revision_target(request, ctx, target) if revising else None
+    fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
+    # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
+    if revising and _can_see(ctx, existing):
+        fallback = await request.app.state.lookup_previous(target)
+    values = form_values(form)
+    text, given = with_header(raw, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
     if source.parse_error:
-        raise _invalid([source.parse_error])
+        raise invalid([source.parse_error])
     errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request))
     if errors:
-        raise _invalid(errors)
+        raise invalid(errors)
     meta = source.meta
     block = request_policy(request, "input_pii_policy").block_types  # 요청에 고정한 PIPE 스냅샷의 값
     pii_block, pii_warn = header_pii(meta, block)
@@ -424,7 +389,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
     warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
     if mode == "new_version" and meta["doc_id"] != target:
-        raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
+        raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
     policy = _workflow_policy(request)
     if not can_use_upload_mode(policy, ctx, mode):
@@ -433,7 +398,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
-    existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
+    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
+        existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
     except _UploadDenied as e:
@@ -452,7 +418,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
                                            assign=assign, reservation=reservation)
             if assign:
-                text, given = _with_header(raw, form, doc_id)
+                text, given = with_header(raw, values, doc_id, fallback=fallback)
             data = text.encode("utf-8") if given else await _original(file)
             key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()
@@ -576,3 +542,25 @@ def pg_lookup(pool) -> LookupDoc:
             else None
         )
     return lookup
+
+
+def pg_previous(pool) -> Callable[[str], Awaitable[Mapping[str, Any]]]:
+    """개정에서 이을 값(PostgreSQL). 볼 수 있다고 판정한 문서에만 부름.
+    앞 판은 현행 판 → 게시했던(archived) 가장 최근 판 → 가장 최근 판(한 번도 게시되지 않은 문서)."""
+    # shortcut: 되돌린 뒤 내린 문서는 마지막 현행이 아니라 번호가 가장 큰 archived 판을 고름, 내린 판을 따로 기록하게 되면 바꿈
+    async def previous(doc_id: str) -> Mapping[str, Any]:
+        row = await pool.fetchrow(
+            """
+            SELECT d.doc_id, d.title, d.doc_type, d.source_tier, d.knowledge_pack, d.dept_owner, d.allowed_depts, v.raw_markdown,
+                   v.version_status IN ('active', 'archived') AS published
+            FROM document d
+            JOIN document_version v ON v.doc_id = d.doc_id
+            WHERE d.doc_id = $1
+            ORDER BY v.version_id IS NOT DISTINCT FROM d.current_version_id DESC, v.version_status = 'archived' DESC,
+                     fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
+            LIMIT 1
+            """,
+            doc_id,
+        )
+        return kept_values(row, row["raw_markdown"], published=row["published"]) if row else {}
+    return previous

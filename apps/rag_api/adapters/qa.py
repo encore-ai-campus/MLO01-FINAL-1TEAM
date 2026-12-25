@@ -9,15 +9,19 @@ from rag_api.settings.snapshot import request_departments, request_qa_department
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import AuthContext
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings import request_policy
 from rag_shared.rate_limits import enforce
 
 
 async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: str) -> QAResponse:
     state = request.app.state
     await enforce(request, ctx, "qa", trace_id)
+    settings = service.QASettings(
+        departments=request_departments(request), qa_departments=request_qa_departments(request), pii_block=pii_block(request),
+        max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
+        history=request_policy(request, "qa_history"))
     try:
-        return await service.answer(state.engine, state.llm, state.rules, request_departments(request),
-                                    request_qa_departments(request), body, ctx, trace_id, pool=state.pool, ip=client_ip(request),
-                                    pii_block=pii_block(request))
+        return await service.answer(state.engine, state.llm, state.rules, settings, body, ctx, trace_id,
+                                    pool=state.pool, ip=client_ip(request))
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc

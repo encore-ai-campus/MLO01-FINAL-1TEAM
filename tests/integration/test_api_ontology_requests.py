@@ -5,16 +5,16 @@
 """
 import asyncio
 import json
-from types import SimpleNamespace
 
 import asyncpg
+from fakes import settings_snapshot
 import pytest
 from integration_common import apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, CONTEXTS, _as, _audits, _ctx, _err, _make_app, _seed
 from test_api_ontology_candidates import _doc, _status
 from test_api_rate_limits import http, isolated_db, role_pool
 
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import parse_setting
 
 REQUESTS = "/admin/v1/ontology/requests"
 TASKS = "/admin/v1/ontology/candidates"
@@ -46,9 +46,7 @@ def _create(concept_id, term, **values):
 
 
 def _snapshot(change_requests):
-    return SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
-                           input_pii_policy=DEFAULTS["input_pii_policy"],
-                           ontology_policy=parse_setting("ontology_policy", {"change_requests": change_requests}))
+    return settings_snapshot(ontology_policy=parse_setting("ontology_policy", {"change_requests": change_requests}))
 
 
 def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_origin():

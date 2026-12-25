@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fakes import settings_snapshot
 from test_ingestion import DEPTS, DOC, upload
 from test_ingestion import app as app  # noqa: F401  (고정물)
 
@@ -22,7 +23,6 @@ from rag_shared.cleanse import LABELS, PII_BLOCK
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.policy_settings.input_pii_policy import _NUMBERED, _PLAIN, pii_phrase
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 BEFORE = json.loads((Path(__file__).parents[1] / "fixtures" / "policy_rules_before.json").read_text(encoding="utf-8"))["texts"]
 PHONE_BLOCKED = parse_setting("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]})
@@ -66,8 +66,7 @@ def test_request_reads_the_pinned_snapshot():
 
 
 def test_pipe_upload_blocks_phone_from_the_pipe_snapshot(app):  # noqa: F811
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments=DEPTS, input_pii_policy=PHONE_BLOCKED,
-                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    app.state.settings_snapshot = settings_snapshot(departments=DEPTS, input_pii_policy=PHONE_BLOCKED)
     res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), reason=PHONE)
     assert res.status_code == 400, res.text
     assert res.json()["error"]["message"] == "업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호·연락처가 있습니다."

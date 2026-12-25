@@ -1,0 +1,110 @@
+"""화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
+import contextlib
+from collections.abc import Mapping
+from typing import Any
+
+from rag_shared.errors import ApiError
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, own_header, parse_source
+
+# 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
+FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
+             "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
+# 화면 입력으로 받지 않는 연결 칸. 값을 보내면 거부하고, 빈 값은 "연결을 비움"
+LINK_KEYS = ("step_prev", "step_next", "required_form_id")
+# 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
+_ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
+_DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
+_VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", *LINK_KEYS)  # 늘 앞 판의 머리말
+
+
+def kept_values(document: Mapping[str, Any], previous: str | None, *, published: bool) -> dict[str, Any]:
+    """개정에서 이을 값. `document` 는 문서 행, `previous` 는 앞 판의 원문, `published` 는 앞 판이 게시된 적이 있는지.
+    되돌린 판의 머리말에는 옛 업무 팩이 남아 있어 게시된 문서는 문서 행을 믿고, 게시된 적이 없는 문서의 행은 첫 판의 값에
+    머물러 있어 머리말을 믿음. 앞 판의 머리말을 읽을 수 없으면 아무것도 잇지 않음."""
+    head = own_header(previous, document["doc_id"])
+    if not head:
+        return {}
+    current = document if published else head
+    kept = ({k: document[k] for k in _ACCESS_KEYS} | {k: current.get(k) for k in _DOCUMENT_KEYS}
+            | {k: head.get(k) for k in _VERSION_KEYS})
+    return {k: [str(item) for item in v] if isinstance(v, list) else v for k, v in kept.items()}  # YAML 은 따옴표 없는 숫자를 정수로 읽음
+
+
+def invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
+    return ApiError(422, "VALIDATION_FAILED", message, {"issues": issues})
+
+
+def _line(key: str, value: Any) -> str:
+    """`parse_source` 가 읽는 한 줄. 목록은 `[a, b]`, 정수는 그대로, 그 밖은 큰따옴표."""
+    if isinstance(value, list):
+        return f"{key}: [{', '.join(value)}]"
+    return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
+
+
+def _fallback_line(key: str, value: Any) -> str:
+    """이은 값 한 줄. 앞 판이 갖고 있던 큰따옴표는 작은따옴표로 감싸야 같은 값으로 읽힘."""
+    return f"{key}: '{value}'" if isinstance(value, str) and '"' in value else _line(key, value)
+
+
+def _clean(value: Any) -> Any:
+    """화면 입력 값 하나: 앞뒤 공백을 자른 글, 목록이면 빈 것을 뺀 글의 목록."""
+    if isinstance(value, list):
+        return [text for item in value if (text := str(item).strip())]
+    return "" if value is None else str(value).strip()
+
+
+def _form_meta(form: Mapping[str, Any], doc_id: str | None = None) -> dict[str, Any]:
+    """화면 입력 → 머리말 값. 빈 값은 뺌. `doc_id` 는 서버가 매긴 문서 ID."""
+    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
+    for key in FORM_KEYS:
+        if key in meta:
+            continue
+        value = _clean(form.get(key))
+        if key == "source_tier" and INT_TEXT.fullmatch(str(value)):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
+            with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
+                value = int(value)
+        if value not in ("", []):
+            meta[key] = value
+    return meta
+
+
+def _parse(text: str) -> dict[str, Any]:
+    """`parse_source` 의 ValueError 를 `read_source` 와 같이 422 `DATA:FRONTMATTER_PARSE` 로."""
+    try:
+        return parse_source(text)[0]
+    except ValueError:
+        raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
+
+
+def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,
+                fallback: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+    """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
+    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID.
+    `form` 은 보낸 칸만 든 값(허용 부서는 목록). `fallback` 은 머리말이 없을 때 칸째 보내지 않은 값을 채울 값이고,
+    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
+    given = _form_meta(form, doc_id)
+    m = FRONTMATTER.match(text)
+    if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
+        raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
+    if links := [k for k in LINK_KEYS if _clean(form.get(k))]:
+        raise invalid([f"DATA:INVALID_VALUE:{k}" for k in links], "앞뒤 업무 · 필수 서식 연결은 화면 입력으로 받지 않습니다.")
+    if m:
+        extra = sorted(set(given) - {"effective_to", "doc_id"})  # doc_id 는 새 버전의 대상(머리말과 같은지 따로 봄)
+        if extra:
+            raise invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
+        given = {k: v for k, v in given.items() if k == "effective_to"}
+        if not given:
+            return text, {}
+        current = _parse(text).get("effective_to")
+        if current not in ("", None, given["effective_to"]):
+            raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
+        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
+    else:
+        filled = {k: v for k, v in (fallback or {}).items() if k not in form and v not in (None, "", [])}
+        lines = [*(_line(k, v) for k, v in given.items()), *(_fallback_line(k, v) for k, v in filled.items())]
+        text = "---\n" + "\n".join(lines) + "\n---\n" + text
+        given |= filled
+    parsed = _parse(text)
+    if bad := [k for k, v in given.items() if parsed.get(k) != v]:
+        raise invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
+    return text, given

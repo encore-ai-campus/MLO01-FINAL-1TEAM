@@ -8,7 +8,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy", "retention_policy"]
+                          "ontology_policy", "retention_policy", "request_limits", "qa_history"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)

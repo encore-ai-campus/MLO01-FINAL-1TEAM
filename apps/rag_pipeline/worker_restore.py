@@ -19,7 +19,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
-from rag_shared.version_header import split_header
+from rag_shared.version_header import own_header
 
 
 def _job_error(code: str) -> Exception:
@@ -59,25 +59,15 @@ def restore_target_key(row) -> tuple:
 
 
 def restore_header(raw_markdown: str | None, doc_id: str) -> dict:
-    try:
-        head, _ = split_header(raw_markdown or "")
-    except (ValueError, RecursionError):
-        raise _job_error("DATA:ARCHIVE_INVALID") from None
-    if head.get("doc_id") != doc_id or not is_valid_title(head.get("title")):
+    head = own_header(raw_markdown, doc_id)
+    if not is_valid_title(head.get("title")):
         raise _job_error("DATA:ARCHIVE_INVALID")
     return head
 
 
 def approve_header(raw_markdown: str | None, doc_id: str) -> dict:
-    try:
-        head, _ = split_header(raw_markdown or "")
-    except (ValueError, RecursionError):
-        raise _job_error("DATA:HEADER_INVALID") from None
-    if (
-        head.get("doc_id") != doc_id
-        or head.get("classification_method") not in CLASSIFICATION_METHODS
-        or validate_header_fields(head)
-    ):
+    head = own_header(raw_markdown, doc_id)
+    if head.get("classification_method") not in CLASSIFICATION_METHODS or validate_header_fields(head):
         raise _job_error("DATA:HEADER_INVALID")
     return head
 

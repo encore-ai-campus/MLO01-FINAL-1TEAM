@@ -63,7 +63,7 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
     if isinstance(body, CreateChange):
         if "related_doc_ids" in body.values.model_fields_set:  # 다른 부서 B급 문서를 단 개념이 승인으로 생기지 않게
             raise invalid("related_doc_ids", "관련 문서는 요청하지 않습니다(승인 뒤 관리자가 용어 사전 수정으로 붙임).")
-        values = ontology_admin.create_fields(edit.policy, body.values) | {"dept_owner": dept}
+        values = ontology_admin.create_fields(edit, body.values) | {"dept_owner": dept}
         values["description"], warnings = _pii("description", values["description"], edit.pii_block)
         values["allowed_depts"] = _acl(values["security_level"], values.get("allowed_depts"), set(values))
         _check_own_acl(values["security_level"], values["allowed_depts"], dept)
@@ -72,7 +72,7 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
     scope = request_scope(concept).model_dump()  # 요청 때 열람 범위(승인 때 다르면 409)
     if body.op == "revoke":
         return CONCEPT_TASK, body.concept_id, {"op": "revoke", "before": {"status": concept["status"]}, "scope": scope}, []
-    values = cleaned(body.values.model_dump(exclude_unset=True))
+    values = cleaned(body.values.model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in values:
         values["description"], warnings = _pii("description", values["description"], edit.pii_block)

@@ -86,6 +86,15 @@ def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{doc_version}::{content_hash}"))
 
 
+def own_header(raw: str | None, doc_id: str) -> dict:
+    """`doc_id` 문서의 판 원문에서 읽은 머리말. 읽을 수 없거나 다른 문서의 머리말이면 빈 값."""
+    try:
+        head, _ = split_header(raw or "")
+    except (ValueError, RecursionError):
+        return {}
+    return head if head.get("doc_id") == doc_id else {}
+
+
 def render_header(meta: Mapping[str, Any]) -> str:
     """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null."""
     head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS}, allow_unicode=True, sort_keys=False,

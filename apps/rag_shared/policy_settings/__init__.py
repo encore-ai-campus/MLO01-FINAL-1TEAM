@@ -14,12 +14,23 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
+from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 # 옛 환경 변수 → 옮겨 간 자리. 있으면 기동 거부: 회사가 좁힌 파일이 조용히 무시돼 기본값으로 넓어지지 않게(계획 0.3)
-RETIRED_ENV = {"RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('document_workflow_policy')"}
+RETIRED_ENV = {
+    "RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('document_workflow_policy')",
+    "QA_HISTORY_PROMPT_TURNS": "DB system_setting('qa_history') 의 prompt_turns",
+    "QA_HISTORY_INCLUDE_ASSISTANT": "DB system_setting('qa_history') 의 include_assistant",
+    "QA_REWRITE_MODE": "DB system_setting('qa_history') 의 rewrite_mode",
+    **{name.upper(): f"DB system_setting('request_limits') 의 {name}" for name in RequestLimitsPolicy.model_fields
+       if name != "document_query_max_chars"},  # 환경 변수였던 적이 없는 한도
+    **dict.fromkeys(("DOC_ID_MAX_CHARS", "DOC_VERSION_MAX_CHARS", "CHUNK_ID_MAX_CHARS", "DEPT_CODE_MAX_CHARS",
+                     "SEARCH_DOC_TYPES_MAX_ITEMS", "SEARCH_CURSOR_MAX_CHARS"), "코드의 형식 상수(회사가 바꾸는 값이 아님)"),
+}
 
 KEYS: dict[str, type[BaseModel]] = {
     "document_workflow_policy": DocumentWorkflowPolicy,
@@ -28,9 +39,11 @@ KEYS: dict[str, type[BaseModel]] = {
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
     "retention_policy": RetentionPolicy,
+    "request_limits": RequestLimitsPolicy,
+    "qa_history": QaHistoryPolicy,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy 는 PIPE 보관 · 이관이 바퀴마다 DB 에서 바로 읽음
-PIPE_KEYS = ("document_workflow_policy", "input_pii_policy")
+PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
     "admin_features": AdminFeatures(),
@@ -38,6 +51,8 @@ DEFAULTS: dict[str, BaseModel] = {
     "input_pii_policy": InputPiiPolicy(),
     "ontology_policy": OntologyPolicy(),
     "retention_policy": DEFAULT_RETENTION_POLICY,
+    "request_limits": DEFAULT_REQUEST_LIMITS,
+    "qa_history": DEFAULT_QA_HISTORY,
 }
 
 

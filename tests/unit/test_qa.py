@@ -26,10 +26,9 @@ from rag_api.qa import service
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
-from rag_shared.cleanse import PII_BLOCK
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
-from fakes import FakeLLM
+from fakes import QA_SETTINGS, FakeLLM
 from test_llm import SECRET, completion, empty_body, mock_llm
 
 TODAY = date(2026, 11, 22)
@@ -39,6 +38,7 @@ DEPTS = {"HR": "인사·노무", "FIN": "재무·회계·세무", "SLS": "B2B영
 QA_DEPTS = QADepartments({"HR": ("인사", "노무"), "FIN": ("재무", "회계", "세무"), "SLS": ("B2B영업", "마케팅", "영업"),
                           "COMMON": ("전사 공통",)},
                          {"FIN": ["법인카드는 언제까지 정산하나요?"], "HR": ["병가는 며칠인가요?"]})
+SETTINGS = dataclasses.replace(QA_SETTINGS, departments=DEPTS, qa_departments=QA_DEPTS)
 
 
 def user(status="ACTIVE", dept="FIN", role="EMPLOYEE"):
@@ -132,9 +132,8 @@ class AuditPool:
 def ask(engine, ctx=FIN, llm=None, pool=None, **req):
     async def go():
         try:
-            return await service.answer(engine, llm, RULES, DEPTS, QA_DEPTS, QARequest(**{"question": "정산", **req}), ctx,
-                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1",
-                                        pii_block=PII_BLOCK)
+            return await service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), ctx,
+                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1")
         finally:
             await drain()  # 거부 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
     return asyncio.run(go())
@@ -354,8 +353,8 @@ def test_doc_ids_answer_does_not_wait_for_the_denial_audit():
     async def go():
         pool, engine = SlowPool(), FakeEngine(result([]), visible={"A"}, hidden={"B"})
         pool.release = asyncio.Event()
-        r = await asyncio.wait_for(service.answer(engine, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산", doc_ids=["A", "B"]),
-                                                  FIN, "qa-test", TODAY, pool=pool, ip="10.0.0.1", pii_block=PII_BLOCK), 1)
+        r = await asyncio.wait_for(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]),
+                                                  FIN, "qa-test", TODAY, pool=pool, ip="10.0.0.1"), 1)
         assert pool.rows == []
         await asyncio.sleep(0)
         assert pool.started == 1  # 쓰기는 이미 시작됨
@@ -900,8 +899,8 @@ def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatc
 def test_no_pool_means_no_audit_and_no_hidden_lookup():
     """평가 스크립트처럼 pool 을 넘기지 않으면(None) 감사를 남기지 않고 숨은 문서 조회도 하지 않음(검토 K2). 답변은 그대로."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    r = asyncio.run(service.answer(engine, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산", doc_ids=["A", "B"]), FIN, "qa-test",
-                                pool=None, ip=None, pii_block=PII_BLOCK))
+    r = asyncio.run(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]), FIN, "qa-test",
+                                pool=None, ip=None))
     assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",) and engine.hidden_calls == []
 
 

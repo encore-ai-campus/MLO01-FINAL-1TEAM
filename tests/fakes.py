@@ -6,10 +6,29 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from tokenizers import Tokenizer, models, pre_tokenizers
 
+from rag_api.qa.service import QASettings
+from rag_api.settings.departments import QADepartments
 from rag_api.shared.llm import LLMFailed
+from rag_shared.policy_settings import DEFAULTS
+
+
+def settings_snapshot(**values) -> SimpleNamespace:
+    """손으로 만든 설정 스냅샷: 정책 키는 모두 기본값이고 `values` 만 바꿈(정책 키를 더해도 시험을 고치지 않게)."""
+    return SimpleNamespace(**{"active_pack": "it_service", **DEFAULTS, **values})
+
+
+def limited(**values) -> SimpleNamespace:
+    """`request_limits` 의 몇 칸만 바꾼 스냅샷."""
+    return settings_snapshot(departments={"FIN": "재무"}, request_limits=DEFAULTS["request_limits"].model_copy(update=values))
+
+
+# `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
+QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_block=DEFAULTS["input_pii_policy"].block_types,
+                         max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"])
 
 
 @functools.cache

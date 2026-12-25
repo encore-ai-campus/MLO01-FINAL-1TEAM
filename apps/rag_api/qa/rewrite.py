@@ -14,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
 from rag_shared.cleanse import protect_pii
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -54,26 +55,20 @@ class RewriteResult:
 
 def sanitize_history(
     history: Sequence[ConversationTurn],
-    cfg: Config,
+    policy: QaHistoryPolicy,
     *,
     pii_block: Collection[str],
-    for_external_rewrite: bool = False,
     trace_id: str | None = None,
 ) -> tuple[ConversationTurn, ...]:
     """Stateless 대화 이력을 정제합니다(P1-2, P3-1).
 
-    - `for_external_rewrite=True`: 외부(비-루프백) LLM Rewrite 전용 — `role == "user"` 턴만 유지해
-      Stateless `assistant` 이력을 통한 A급 원문 외부 역주입을 원천 차단합니다.
     - 모든 턴에 NFC 정규화 + `protect_pii()`를 적용합니다. 막을 PII(`pii_block`, 설정 `input_pii_policy.block_types`)가 탐지된 턴은
       통째로 제외(drop)하고 원문 없이 `qa.history_pii_dropped` 경고를 남깁니다.
     - 일반 마스킹 대상은 마스킹 결과를 사용하고, 모든 턴 텍스트는 `prompt._inert()`를 통과시킵니다.
     """
     cleaned: list[ConversationTurn] = []
     for turn in history:
-        if for_external_rewrite:
-            if turn.role != "user":
-                continue
-        elif turn.role == "assistant" and not cfg.qa_history_include_assistant:
+        if turn.role == "assistant" and not policy.include_assistant:
             continue
         normalized = unicodedata.normalize("NFC", turn.content)
         masked_text, blocked_kinds, _ = protect_pii(normalized, pii_block)
@@ -92,13 +87,13 @@ def sanitize_history(
     return tuple(cleaned)
 
 
-def should_rewrite(question: str, history: Sequence[ConversationTurn], cfg: Config) -> bool:
+def should_rewrite(question: str, history: Sequence[ConversationTurn], policy: QaHistoryPolicy) -> bool:
     """후속 질문 Rewrite 수행 여부를 판정합니다(P3-2)."""
     if not history or not any(t.role == "user" for t in history):
         return False
-    if cfg.qa_rewrite_mode == "off":
+    if policy.rewrite_mode == "off":
         return False
-    if cfg.qa_rewrite_mode == "always":
+    if policy.rewrite_mode == "always":
         return True
     # shortcut: 1차 기본값은 always, 멀티턴 평가 데이터 축적 후 heuristic 규칙 보정
     q = question.strip()
@@ -158,10 +153,7 @@ async def rewrite_query(
     trace_id: str,
     max_chars: int,
 ) -> RewriteResult:
-    """후속 질문 경량 LLM Rewrite를 수행하고, 실패·미승인·비정상 출력 시 `rule_rewrite`로 안전 폴백합니다."""
-    if not should_rewrite(question, history, cfg):
-        return RewriteResult(question, "none", False)
-
+    """(`should_rewrite` 가 참일 때) 후속 질문 경량 LLM Rewrite를 수행하고, 실패·미승인·비정상 출력 시 `rule_rewrite`로 안전 폴백합니다."""
     def _fallback(reason: str) -> RewriteResult:
         log.warning(
             "QA 멀티턴 Query Rewrite 규칙 폴백: reason=%s",

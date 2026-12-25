@@ -34,6 +34,7 @@ SYNC_TOKEN = "integration-pipe-sync-token-secret-42"
 
 DEPT_OJT_URL = "/admin/v1/departments/{dept}/ojt-questions"
 PUBLIC_OJT_URL = "/admin/v1/ojt/public-questions"
+MANAGED_OJT_URL = "/admin/v1/ojt/questions"
 OJT_VIEW_URL = "/api/v1/ojt/questions"
 QA_URL = "/api/v1/qa/answers"
 PACKS_URL = "/admin/v1/packs"
@@ -51,6 +52,12 @@ def _actor_ctx(actor: str, active_pack: str) -> AuthContext:
         return AuthContext(
             principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN", **base,
         )
+    if actor == "dept_manager_none":
+        return AuthContext(principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code=None, **base)
+    if actor == "dept_manager_old":
+        return AuthContext(principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code="OLD_DEPT", **base)
+    if actor == "new_hire_fin":
+        return AuthContext(principal_type="user", user_id=EMP_ID, status="ACTIVE", role="NEW_HIRE", dept_code="FIN", **base)
     if actor == "employee_fin":
         return AuthContext(
             principal_type="user", user_id=EMP_ID, status="ACTIVE", role="EMPLOYEE", dept_code="FIN", **base,
@@ -258,6 +265,60 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
                 # 5. ADMIN 빈 목록(0개) 덮어쓰기 허용
                 r_empty = await c1.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": "admin"}, json={"questions": []})
                 assert r_empty.status_code == 200 and r_empty.json()["questions"] == []
+
+    asyncio.run(run())
+
+
+def test_managed_ojt_questions_are_read_from_the_database(monkeypatch):
+    """고칠 수 있는 추천 질문 조회: 역할 · 폐지 부서 · 주 부서 없음 · 저장 직후 · 공개 질문 행 없음. 감사는 남기지 않음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "3600"}).items():
+                monkeypatch.setenv(k, v)
+
+            async def resolver(request):
+                return _actor_ctx(request.headers.get("x-actor", "anonymous"), request.app.state.settings_snapshot.active_pack)
+            app = api_main.create_app(auth_resolver=resolver)
+            async with app.router.lifespan_context(app), http(app) as client:
+                async def read(actor):
+                    return await client.get(MANAGED_OJT_URL, headers={"x-actor": actor})
+
+                assert (await read("anonymous")).status_code == 401
+                for actor, code in (("employee_fin", "ROLE_REQUIRED"), ("new_hire_fin", "ROLE_REQUIRED"), ("pending", "ACCOUNT_PENDING")):
+                    refused = await read(actor)
+                    put = await client.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": actor}, json={"questions": []})
+                    assert refused.status_code == put.status_code == 403
+                    assert refused.json()["error"]["code"] == put.json()["error"]["code"] == code
+
+                res = await read("admin")
+                assert res.status_code == 200 and res.headers["Cache-Control"] == "private, no-store"
+                body = res.json()
+                active = await owner.fetch("SELECT dept_code, ojt_questions_json::text AS q FROM department WHERE is_active")
+                expected = sorted((r["dept_code"], json.loads(r["q"])) for r in active)
+                assert [(d["dept_code"], d["questions"]) for d in body["departments"]] == expected and len(expected) > 1
+                assert "OLD_DEPT" not in [d["dept_code"] for d in body["departments"]]
+                assert body["public"] == json.loads(await owner.fetchval(
+                    "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"))
+                assert body["trace_id"].startswith("adm-")
+
+                mine = (await read("dept_manager_fin")).json()
+                assert mine["public"] is None and mine["departments"] == [d for d in body["departments"] if d["dept_code"] == "FIN"]
+                empty = (await read("dept_manager_old")).json()  # 주 부서가 폐지됨
+                assert empty["public"] is None and empty["departments"] == []
+                refused = await read("dept_manager_none")  # 주 부서가 없는 담당자는 수정과 같은 응답
+                put = await client.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": "dept_manager_none"}, json={"questions": []})
+                assert refused.status_code == put.status_code == 503
+                assert refused.json()["error"]["message"] == put.json()["error"]["message"]
+
+                # 다른 서버가 방금 저장한 값: 이 앱의 스냅샷은 옛 값(갱신 간격 1시간)이지만 바로 보임
+                await owner.execute("UPDATE department SET ojt_questions_json = '[\"방금 저장\"]'::jsonb WHERE dept_code = 'FIN'")
+                await owner.execute("DELETE FROM system_setting WHERE setting_key = 'public_ojt_questions'")
+                assert (await read("dept_manager_fin")).json()["departments"] == [{"dept_code": "FIN", "questions": ["방금 저장"]}]
+                assert (await read("admin")).json()["public"] == []
+                assert (await client.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})).json()["questions"] != ["방금 저장"]
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
 
     asyncio.run(run())
 

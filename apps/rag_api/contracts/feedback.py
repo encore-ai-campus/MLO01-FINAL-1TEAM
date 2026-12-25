@@ -8,11 +8,8 @@ from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_v
 from rag_api.contracts.common import ApiError, PgText
 from rag_api.documents.service import parse_chunk_id
 from rag_shared.errors import ErrorDetail
-from rag_shared.limit_settings import request_limit
-
-ANSWER_MAX = request_limit("feedback_answer_max_chars", required=False)
-COMMENT_MAX = request_limit("feedback_comment_max_chars", required=False)
-CITATION_MAX = request_limit("feedback_cited_chunk_ids_max_items", required=False)
+from rag_shared.request_limits import MaxChars, MaxItems
+from rag_shared.source_check import CHUNK_ID_MAX
 
 
 def _normalize(value):
@@ -20,16 +17,16 @@ def _normalize(value):
 
 
 Normalized = BeforeValidator(_normalize)
-ChunkId = Annotated[PgText, Field(max_length=request_limit("chunk_id_max_chars"))]
+ChunkId = Annotated[PgText, Field(max_length=CHUNK_ID_MAX)]
 FeedbackField = Literal["question", "answer", "comment"]
 
 
 class FeedbackRequest(BaseModel):
     feedback_type: Literal["like", "error_report", "revision_request"]
-    question: Annotated[PgText, Field(min_length=1, max_length=request_limit("qa_question_max_chars")), Normalized]
-    answer: Annotated[PgText, Field(max_length=ANSWER_MAX), Normalized] | None = None
-    comment: Annotated[PgText, Field(max_length=COMMENT_MAX), Normalized] | None = None
-    cited_chunk_ids: list[ChunkId] = Field(default_factory=list, max_length=CITATION_MAX)
+    question: Annotated[PgText, Field(min_length=1), MaxChars("qa_question_max_chars"), Normalized]
+    answer: Annotated[PgText, MaxChars("feedback_answer_max_chars"), Normalized] | None = None
+    comment: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
+    cited_chunk_ids: Annotated[list[ChunkId], MaxItems("feedback_cited_chunk_ids_max_items")] = Field(default_factory=list)
 
     @field_validator("cited_chunk_ids")
     @classmethod
