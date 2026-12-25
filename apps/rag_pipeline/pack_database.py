@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from rag_pipeline.graph_sync import GraphSync
 from rag_pipeline.pack_model import Pack
 
 
@@ -12,10 +13,13 @@ class InstallError(ValueError):
 
 @dataclass(frozen=True)
 class Run:
-    """설치 한 번이 들고 다니는 것. `state` 는 `pipeline_checkpoint` 에 적는 값."""
+    """설치 한 번이 들고 다니는 것."""
     conn: Any
     pack: Pack
-    state: dict
+    state: dict  # `pipeline_checkpoint` 에 적는 값
+    others: set[str]  # 번호만 같은 회사의 다른 문서(먼저 설치한 팩이 알아낸 것까지). 이리로 가는 연결은 만들지 않음
+    missing_terms: frozenset[str]  # 먼저 설치한 팩에서 표기가 겹쳐 건너뛴 용어
+    graph_sync: GraphSync
 
 
 @dataclass(frozen=True)

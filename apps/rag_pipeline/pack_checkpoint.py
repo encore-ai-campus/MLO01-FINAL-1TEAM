@@ -102,3 +102,19 @@ async def complete(conn, pack: Pack, state: dict) -> str:
         state["status"] = "complete"
         await save_checkpoint(conn, pack, state)
     return status
+
+
+async def required_states(conn, pack: Pack) -> list[dict]:
+    """이 팩보다 먼저 필요한 팩의 끝난 기록. 하나라도 설치 기록에 없으면 멈춤."""
+    needed = pack.manifest.requires or []
+    rows = await conn.fetch("""
+        SELECT DISTINCT source_key FROM data_sync_log
+        WHERE sync_kind='pack_install' AND status IN ('installed', 'skipped') AND source_key = ANY($1::text[])
+    """, needed)
+    if missing := sorted(set(needed) - {r["source_key"] for r in rows}):
+        raise InstallError(f"install these packs first: {', '.join(missing)}")
+    saved = await conn.fetch(f"""
+        SELECT metadata_json FROM pipeline_checkpoint
+        WHERE pipeline_name LIKE '{CHECKPOINT_PREFIX}%' AND metadata_json->>'pack_id' = ANY($1::text[])
+    """, needed)
+    return [json.loads(r["metadata_json"]) for r in saved]

@@ -8,10 +8,11 @@ from urllib.parse import unquote, urlsplit
 
 import asyncpg
 
-from rag_pipeline import pack_law, pack_ontology
+from rag_pipeline import pack_knowledge, pack_law
+from rag_pipeline.graph_sync import PgGraphSync
 from rag_pipeline.law.store import LawEmbeddingError, embed_law
 from rag_pipeline.pack_checkpoint import (CONTROL_READ, CONTROL_WRITE, complete, create_checkpoint, get_checkpoint, initial_state,
-                                          save_checkpoint)
+                                          required_states, save_checkpoint)
 from rag_pipeline.pack_database import InstallError, Kind, Run, check_permissions
 from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
@@ -20,8 +21,8 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
 DEFAULT_PACK_DB_TIMEOUT_S = 5.0
 INSTALL_KEY = "external-pack-install"
-REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms")  # 결과에 함께 알리는 상태 값
-KINDS: dict[str, Kind] = {"knowledge": pack_ontology.KIND, "law": pack_law.KIND}
+REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms", "skipped_documents", "other_documents")  # 결과에 함께 알리는 상태 값
+KINDS: dict[str, Kind] = {"knowledge": pack_knowledge.KIND, "law": pack_law.KIND}
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,10 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
             return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
         # Permissions and all conflicts are checked before the reservation writes any rows.
         await check_permissions(conn, CONTROL_WRITE | kind.privileges(pack))
-        run = Run(conn, pack, saved or initial_state(pack))
+        required = await required_states(conn, pack)
+        state = saved or initial_state(pack)
+        run = Run(conn, pack, state, {doc_id for s in (*required, state) for doc_id in s.get("other_documents", ())},
+                  frozenset(key for s in required for key in s.get("overlapping_terms", ())), PgGraphSync())
         pending = await kind.check(run)
         if pending.intersection(list(units)[:run.state["completed"]]):
             raise InstallError("previously completed pack data is missing")

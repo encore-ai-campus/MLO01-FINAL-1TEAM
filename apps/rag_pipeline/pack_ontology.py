@@ -1,17 +1,17 @@
 """Add the pack's terms and change affected index fields in the same transaction."""
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
 from rag_pipeline.jobs.sweep import look_again
-from rag_pipeline.pack_database import InstallError, Kind, Run, check_permissions, column_list, insert_rows
+from rag_pipeline.pack_database import InstallError, Run, check_permissions, column_list, insert_rows
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.policy import GRADE_A
-from rag_shared.source_check import WHOLE
 from rag_shared.term_overlap import find_overlap
 from rag_shared.tokenize import dictionary_match_key, tsv_source
 
@@ -66,20 +66,24 @@ async def _skip_known(conn, concepts) -> tuple[NewTerms, set[str]]:
     return NewTerms(rows, len(concepts) - len(fresh), overlapping), stored
 
 
-def _link_parents(new: NewTerms, stored: set[str]) -> None:
-    """건너뛴 용어의 번호는 사전에 없으므로 그것을 상위로 둔 용어는 상위를 비움."""
+def _link(run: Run, new: NewTerms, stored: set[str]) -> None:
+    """건너뛴 것으로 가는 연결을 뺌: 표기가 겹쳐 건너뛴 용어는 사전에 없으므로 상위를 비우고, 번호만 같은 회사 문서는 가리키지 않음."""
     known = stored | {row["concept_id"] for row in new.rows}
     for row in new.rows:
-        if row["parent_concept_id"] in new.overlapping:
-            row["parent_concept_id"] = None
-        if row["parent_concept_id"] and row["parent_concept_id"] not in known:
+        row["related_doc_ids"] = [ref for ref in row["related_doc_ids"] if ref not in run.others]
+        if row["source_doc_id"] in run.others:
+            row["source_doc_id"] = None
+        if (parent := row["parent_concept_id"]) is None or parent in known:
+            continue
+        if parent not in run.missing_terms.union(new.overlapping):
             raise InstallError("concept parent is absent from the target and earlier pack rows")
+        row["parent_concept_id"] = None
 
 
-async def _linked_documents(conn, concepts) -> dict[str, dict]:
-    """출처 · 관련 문서의 지금 값. 행을 잠가 등급이 사이에 바뀌지 않게."""
+async def _linked_documents(conn, concepts, arriving: Mapping[str, dict]) -> dict[str, dict]:
+    """출처 · 관련 문서의 지금 값(`arriving` 은 이 팩이 곧 넣을 문서). 행을 잠가 등급이 사이에 바뀌지 않게."""
     ids = {ref for row in concepts for ref in (*row["related_doc_ids"], row["source_doc_id"]) if ref}
-    docs = {r["doc_id"]: dict(r) for r in await conn.fetch("""
+    docs = {key: arriving[key] for key in ids & arriving.keys()} | {r["doc_id"]: dict(r) for r in await conn.fetch("""
         SELECT d.doc_id,d.knowledge_pack,d.security_level,d.allowed_depts,
                v.version_status='active' AND (v.effective_to IS NULL OR v.effective_to >= $2::date) AS live
         FROM document d LEFT JOIN document_version v ON v.version_id=d.current_version_id AND v.doc_id=d.doc_id
@@ -97,19 +101,16 @@ def _fits_source(row: dict, source: dict) -> bool:
     return source["knowledge_pack"] in ("base", row["knowledge_pack"]) and acl_subset(row["allowed_depts"], source["allowed_depts"])
 
 
-async def new_terms(conn, pack) -> NewTerms:
-    """넣을 용어를 고르고, 그 용어의 상위 · 부서 · 출처 문서를 모두 봄. 사전을 혼자 잠근 트랜잭션 안에서."""
+async def new_terms(run: Run, arriving: Mapping[str, dict]) -> NewTerms:
+    """넣을 용어를 고르고, 그 용어의 상위와 출처 문서를 모두 봄. 사전을 혼자 잠근 트랜잭션 안에서."""
+    conn = run.conn
     if not await conn.fetchval("SELECT has_any_column_privilege('public.document', 'UPDATE')"):
         raise InstallError("document row locking requires an effective column UPDATE grant")
-    new, stored = await _skip_known(conn, pack.concepts)
-    _link_parents(new, stored)
-    docs = await _linked_documents(conn, new.rows)
-    departments = {r["dept_code"] for r in await conn.fetch("SELECT dept_code FROM department WHERE is_active")}
-    for row in new.rows:
-        if row["dept_owner"] not in departments or not set(row["allowed_depts"]) <= departments | WHOLE.keys():
-            raise InstallError("concept references an unknown or inactive department")
-        if row["source_doc_id"] and not _fits_source(row, docs[row["source_doc_id"]]):
-            raise InstallError("concept exceeds the current source document grade or ACL")
+    new, stored = await _skip_known(conn, run.pack.concepts)
+    _link(run, new, stored)
+    docs = await _linked_documents(conn, new.rows, arriving)
+    if any(row["source_doc_id"] and not _fits_source(row, docs[row["source_doc_id"]]) for row in new.rows):
+        raise InstallError("concept exceeds the current source document grade or ACL")
     active = await conn.fetch("SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active")
     try:
         combined_version([*active, *_used(new.rows)])
@@ -178,22 +179,18 @@ async def write_ontology(conn, pending):
     return written
 
 
-async def _check(run: Run) -> set[str]:
-    async with run.conn.transaction():
-        await lock_dictionary(run.conn, shared=False)
-        new = await new_terms(run.conn, run.pack)
-        await retag_ontology(run.conn, new.rows, preview=True)
-    return {"terms"} if new.rows else set()
+async def check_terms(run: Run, arriving: Mapping[str, dict]) -> bool:
+    """쓰기 전에 충돌과 권한을 봄. 새로 넣을 용어가 있으면 참."""
+    new = await new_terms(run, arriving)
+    await retag_ontology(run.conn, new.rows, preview=True)
+    return bool(new.rows)
 
 
-async def _write(run: Run, concepts, vectors) -> int:
+async def write_terms(run: Run) -> int:
     await lock_dictionary(run.conn, shared=False)
-    new = await new_terms(run.conn, run.pack)
+    new = await new_terms(run, {})
     if new.rows:
         run.state["retagged_chunks"], run.state["retagged_law_chunks"] = await write_ontology(run.conn, new.rows)
     run.state["skipped_terms"] = new.existing + len(new.overlapping)
     run.state["overlapping_terms"] = new.overlapping
     return len(new.rows)
-
-
-KIND = Kind(units=lambda pack: {"terms": pack.concepts}, privileges=lambda pack: PRIVILEGES, check=_check, texts=lambda pack, concepts: [], write=_write)

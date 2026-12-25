@@ -1,0 +1,276 @@
+"""지식 팩 설치(실제 PG, `rag_pipeline` 권한): 문서 · 용어 · 관계, 이어서 넣기, 회사가 이미 가진 것, 먼저 필요한 팩."""
+import asyncio
+import hashlib
+import json
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import asyncpg
+import pytest
+from fakes_pack import concept, document, law, write_pack
+from law_common import CountingEmbedder
+from storage_fakes import MemoryOriginalStore
+from test_api_rate_limits import FIN, isolated_db, role_pool
+from test_law_sync import TOKENIZER, keep_process_dictionary
+from test_pipeline_worker import run_all
+
+from rag_pipeline.index_dictionary import IndexDictionary
+from rag_pipeline.intake_store import Job, PgIntake, Reservation
+from rag_pipeline.pack_checkpoint import checkpoint_name
+from rag_pipeline.pack_database import InstallError
+from rag_pipeline.pack_input import load_pack
+from rag_pipeline.pack_store import apply_pack
+from rag_pipeline.worker import Worker
+from rag_shared.chunking import chunk_markdown
+from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import parse_source
+
+__all__ = ["keep_process_dictionary"]
+COUNTS = "SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM chunk) AS chunks, (SELECT count(*) FROM ontology_concept) AS terms"
+EDGES = ("SELECT relation_type, subject_key, object_key, source_doc_id FROM knowledge_assertion WHERE is_active AND status = 'approved'"
+         " ORDER BY 1, 2, 3, 4")
+A, B, C, D = (f"STD-FIN-90{n}" for n in range(1, 5))
+FORMS = [document(A, step_next=[B]), document(B, body="## 제2조\n묶음검증표식 을 적습니다.", step_prev=[A], step_next=[C]),
+         document(C, body="## 제3조\n셋째 서식", doc_version="v1.1", step_prev=[B]), document(D, body="## 제4조\n넷째 서식 묶음검증표식")]
+TERMS = [concept("KP-1", "묶음검증표식", source_doc_id=B, related_doc_ids=[C]), concept("KP-2", "묶음하위표식", parent_concept_id="KP-1")]
+
+
+@asynccontextmanager
+async def database():
+    async with isolated_db() as db:
+        await db.owner.execute("UPDATE ontology_relation_type SET domain_concept_id = NULL, range_concept_id = NULL;"
+                               " DELETE FROM ontology_concept; DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
+        conn = await asyncpg.connect(db.dsn("rag_pipeline"), server_settings={"timezone": "Asia/Seoul"})
+        try:
+            yield SimpleNamespace(db=db, owner=db.owner, conn=conn, name=db.name)
+        finally:
+            await conn.close()
+
+
+def read(root, *, pack_id="common", kind="knowledge", requires=None, **parts):
+    write_pack(root, kind, pack_id, **parts)
+    if requires:
+        manifest = json.loads((root / "manifest.json").read_text())
+        (root / "manifest.json").write_text(json.dumps(manifest | {"requires": requires}))
+    return load_pack(root, tokenizer=TOKENIZER)
+
+
+async def install(bench, pack, embedder=None):
+    embedder = embedder or CountingEmbedder()
+    return await apply_pack(bench.conn, pack, bench.name, embedder_factory=lambda: embedder)
+
+
+async def state(bench, pack):
+    saved = await bench.owner.fetchval("SELECT metadata_json FROM pipeline_checkpoint WHERE pipeline_name = $1", checkpoint_name(pack))
+    return saved and json.loads(saved)
+
+
+async def counts(bench):
+    return tuple(await bench.owner.fetchrow(COUNTS))
+
+
+async def edges(bench):
+    return [tuple(r) for r in await bench.owner.fetch(EDGES)]
+
+
+def go(check):
+    async def run():
+        async with database() as bench:
+            await check(bench)
+    asyncio.run(run())
+
+
+def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_path):
+    pack = read(tmp_path, concepts=TERMS, docs=FORMS)
+
+    async def check(bench):
+        embedder = CountingEmbedder()
+        done = await install(bench, pack, embedder)
+        assert (done["status"], done["changed_count"], done["retagged_chunks"], done["skipped_terms"]) == ("installed", 10, 1, 0)
+        assert "skipped_documents" not in done and len(embedder.texts) == 4 and await counts(bench) == (4, 4, 2)
+        assert await edges(bench) == [("precedes", A, B, A), ("precedes", A, B, B), ("precedes", B, C, B), ("precedes", B, C, C)]
+        rows = await bench.owner.fetch("""
+            SELECT d.doc_id, v.doc_version, v.version_status, v.content_hash, v.version_id::text, v.source_intake_id, v.uploaded_by, v.chunk_archive_uri,
+                   v.effective_from = (now() AT TIME ZONE 'Asia/Seoul')::date AS today, c.concept_ids, c.applied_dict_version, c.tsv::text, c.content, d.title
+            FROM document d JOIN document_version v ON v.version_id = d.current_version_id JOIN chunk c USING (version_id) ORDER BY 1""")
+        assert [(r["doc_id"], r["doc_version"], r["content_hash"], r["version_id"]) for r in rows] == [
+            (row["doc_id"], row["doc_version"], row["content_hash"], row["version_id"]) for row, _ in FORMS]
+        assert {(r["version_status"], r["source_intake_id"], r["uploaded_by"], r["chunk_archive_uri"], r["today"]) for r in rows} == {
+            ("active", None, None, None, True)}
+        assert [r["concept_ids"] for r in rows] == [[], ["KP-1"], [], ["KP-1"]] and rows[1]["applied_dict_version"] == "v-test"
+        await IndexDictionary.load(bench.owner)  # 용어를 다 넣은 뒤의 사전으로 만든 색인과 같음
+        for r in rows:
+            assert r["tsv"] == await bench.owner.fetchval("SELECT to_tsvector('simple', $1)::text", tsv_source(r["title"], "제1조", r["content"]))
+        before = await bench.owner.fetch("SELECT * FROM document ORDER BY 1"), await state(bench, pack)
+        assert (await install(bench, pack, None))["status"] == "skipped"
+        assert before == (await bench.owner.fetch("SELECT * FROM document ORDER BY 1"), await state(bench, pack))
+        assert await bench.owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+    go(check)
+
+
+def test_a_pack_document_equals_the_uploaded_one(tmp_path):
+    """판 번호가 v1.0 이고 정제가 바꾸지 않는 문서는 업로드로 넣은 것과 판 · 해시 · 청크 · 관계가 같음."""
+    text = document(A, body="## 제1조 (목적)\n외주 대금 정산 절차를 정한다.\n\n## 제2조 (기한)\n대금은 검수 후 30일 안에 정산한다.", step_next=[A.replace("1", "7")])[0]["markdown"]
+    meta, body = parse_source(text)
+    made = document(A, body=body, step_next=[A.replace("1", "7")])[0]
+    chunks = [{"chunk_id": c.chunk_id, "version_id": made["version_id"], "doc_id": A, "chunk_index": n, "section_path": c.section_path, "content": c.content,
+               "embed_text": c.embed_text} for n, c in enumerate(chunk_markdown(meta, body, TOKENIZER), 1)]
+    pack = read(tmp_path, docs=[(made, chunks), document(A.replace("1", "7"))])
+    parts = ("SELECT doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts, classification_method, sync_quarter,"
+             " is_admin_review_needed, review_reason, current_version_id FROM document WHERE doc_id = $1",
+             "SELECT version_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to, source_org, source_url,"
+             " pii_masked_count, source_origin, sync_quarter FROM document_version WHERE doc_id = $1",
+             "SELECT chunk_id, version_id, chunk_index, section_path, content, tsv::text, embedding::text, concept_ids, applied_dict_version FROM chunk"
+             " WHERE doc_id = $1 ORDER BY 1",
+             "SELECT relation_type, subject_key, object_key, evidence_version_id, security_level, allowed_depts, source_type, status FROM knowledge_assertion"
+             " WHERE source_doc_id = $1")
+
+    async def rows(bench):
+        return [await bench.owner.fetch(sql, A) for sql in parts]
+
+    async def uploaded():
+        async with database() as bench, role_pool(bench.db, "rag_pipeline", max_size=3) as pool:
+            await upload(pool, store := MemoryOriginalStore(), text, A)
+            assert await run_all(pool, Worker(pool, store, CountingEmbedder(), TOKENIZER)) == 1
+            return await rows(bench)
+
+    async def packed():
+        async with database() as bench:
+            assert (await install(bench, pack))["changed_count"] == 5
+            return await rows(bench)
+
+    from_upload, from_pack = asyncio.run(uploaded()), asyncio.run(packed())
+    assert from_upload == from_pack and [len(r) for r in from_pack] == [1, 1, 2, 1]
+
+
+async def upload(pool, store, text, doc_id):
+    data, intake = text.encode(), PgIntake(pool)
+    job = Job(str(uuid.uuid4()), str(FIN), doc_id, None, None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="kp")
+    async with intake.upload_session(job.job_id) as session:
+        await session.reserve(job.job_id, doc_id, uploader=job.uploader, new_doc=True, trace_id="kp",
+                              reservation=Reservation(job.intake_id, "standard_template", []))
+        await session.prepare_put(job.job_id, job.sha256, len(data))
+        ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=job.uploader)
+        job.object_uri, job.object_version = ref.uri, ref.version_id
+        await session.record_intake(job, source_type="standard_template", detail={}, ip=None)
+
+
+FAIL = """
+CREATE FUNCTION kp_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.doc_id = '%s' THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$;
+CREATE TRIGGER kp_fail BEFORE INSERT ON document_version FOR EACH ROW EXECUTE FUNCTION kp_fail();
+"""
+
+
+def test_an_interrupted_install_continues_and_counts_only_what_was_there_before(tmp_path):
+    pack = read(tmp_path, concepts=TERMS, docs=FORMS)
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % A)  # 차례: C, B(용어가 가리킴) → 용어 → D, A
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack)
+        saved = await state(bench, pack)
+        assert (saved["completed"], saved["changed_count"], saved["status"]) == (4, 8, "installing") and await counts(bench) == (3, 3, 2)
+        assert await bench.owner.fetchval("SELECT count(*) FROM data_sync_log") == 0
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        embedder = CountingEmbedder()
+        done = await install(bench, pack, embedder)
+        assert (done["status"], done["changed_count"], len(embedder.texts)) == ("installed", 10, 1) and "skipped_documents" not in done
+        assert await counts(bench) == (4, 4, 2)
+    go(check)
+
+
+def test_a_pack_waits_for_the_pack_it_requires(tmp_path):
+    common = read(tmp_path / "common", concepts=TERMS, docs=FORMS)
+    domain = read(tmp_path / "domain", pack_id="it", requires=["common"], docs=[document("STD-OPS-901", knowledge_pack="it_service")],
+                  concepts=[concept("KP-IT", "묶음업종표식", knowledge_pack="it_service", parent_concept_id="KP-1", related_doc_ids=[D], source_doc_id="STD-OPS-901")])
+    laws = read(tmp_path / "law", pack_id="law", kind="law", laws=[law("LAW-API-KP")])
+
+    async def check(bench):
+        with pytest.raises(InstallError, match="install these packs first: common"):
+            await install(bench, domain)
+        assert await counts(bench) == (0, 0, 0) and await state(bench, domain) is None
+        await bench.owner.execute("INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('external-pack:old', $1);", json.dumps(
+            {"pack_id": "old-terms", "version": "1", "kind": "ontology", "sha256": "0" * 64, "status": "complete", "completed": ["ontology"], "changed_count": 1,
+             "dictionary_version": "v-test", "dictionary_sha256": "1" * 64}))  # 옛 종류로 설치한 기록
+        await bench.owner.execute("INSERT INTO data_sync_log (sync_kind, source_key, sync_version, file_hash, changed_count, status)"
+                                  " VALUES ('pack_install', 'old-terms', '1', $1, 1, 'installed')", "0" * 64)
+        for pack, rows in ((common, 10), (laws, 2), (domain, 3)):
+            assert (await install(bench, pack))["changed_count"] == rows
+        assert await bench.owner.fetchval("SELECT parent_concept_id FROM ontology_concept WHERE concept_id = 'KP-IT'") == "KP-1"
+    go(check)
+
+
+async def company_document(bench, doc_id, text="## 우리 회사의 다른 글"):
+    await bench.owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner) VALUES ($1, '회사 문서',"
+                              " 'standard_template', 2, 'base', 'FIN')", doc_id)
+    vid = await bench.owner.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from)"
+                                     " VALUES ($1, 'v1.0', $2, $3, 'active', '2026-01-01') RETURNING version_id", doc_id, text, "a" * 64)
+    await bench.owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
+
+
+def test_a_company_document_with_the_same_number_is_left_alone_and_never_linked(tmp_path):
+    common = read(tmp_path / "common", concepts=TERMS, docs=FORMS)
+    domain = read(tmp_path / "domain", pack_id="it", requires=["common"],
+                  concepts=[concept("KP-IT", "묶음업종표식", knowledge_pack="it_service", related_doc_ids=[B, D])])
+
+    async def check(bench):
+        await company_document(bench, B)
+        done = await install(bench, common)
+        assert (done["skipped_documents"], done["other_documents"], done["changed_count"]) == (1, [B], 8)
+        assert await edges(bench) == [] and await bench.owner.fetchval("SELECT title FROM document WHERE doc_id = $1", B) == "회사 문서"
+        head = await bench.owner.fetchval("SELECT raw_markdown FROM document_version WHERE doc_id = $1", A)
+        assert B not in head
+        term = await bench.owner.fetchrow("SELECT source_doc_id, related_doc_ids FROM ontology_concept WHERE concept_id = 'KP-1'")
+        assert tuple(term) == (None, [C])
+        await install(bench, domain)  # 다른 문서인지는 먼저 설치한 팩의 기록으로 앎
+        assert await bench.owner.fetchval("SELECT related_doc_ids FROM ontology_concept WHERE concept_id = 'KP-IT'") == [D]
+    go(check)
+
+
+def test_a_document_the_company_already_revised_counts_as_the_pack_document(tmp_path):
+    pack = read(tmp_path / "one", docs=FORMS)
+    again = read(tmp_path / "two", pack_id="more", docs=[*FORMS, document("STD-FIN-905", step_prev=[B])])
+
+    async def check(bench):
+        await install(bench, pack)
+        vid = await bench.owner.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from)"
+                                         " VALUES ($1, 'v9.0', '회사가 고친 글', $2, 'active', '2026-01-01') RETURNING version_id", B, "b" * 64)
+        await bench.owner.execute("UPDATE document SET current_version_id = $2, title = '고친 제목' WHERE doc_id = $1", B, vid)
+        done = await install(bench, again)
+        assert (done["skipped_documents"], done["changed_count"]) == (4, 2) and "other_documents" not in done
+        assert await bench.owner.fetchval("SELECT title FROM document WHERE doc_id = $1", B) == "고친 제목"
+        assert ("precedes", B, "STD-FIN-905", "STD-FIN-905") in await edges(bench)
+    go(check)
+
+
+def test_numbers_taken_by_uploads_before_and_during_the_install(tmp_path):
+    """설치 전에 접수한 업로드의 번호와, 끊긴 사이 회사가 만든 문서의 번호. 이미 만든 연결도 꺼짐."""
+    pack = read(tmp_path, docs=FORMS)
+
+    async def check(bench):
+        async with role_pool(bench.db, "rag_pipeline", max_size=3) as pool:
+            await upload(pool, MemoryOriginalStore(), "# 처리를 기다리는 업로드", D)
+            await bench.owner.execute(FAIL % A)
+            with pytest.raises(asyncpg.RaiseError):  # 차례: D, C, B, A
+                await install(bench, pack)
+            assert len(await edges(bench)) == 3 and (await state(bench, pack))["other_documents"] == [D]
+            taken = await PgIntake(pool).reserve("5b2f3c58-6c39-4c5f-8f5f-0d4b35c0f001", "", uploader="5b2f3c58-6c39-4c5f-8f5f-0d4b35c0f002", new_doc=True,
+                                                 trace_id="kp", assign="STD-FIN-")
+            assert taken == "STD-FIN-905"  # 설치하는 동안의 새 문서는 팩의 번호를 받지 않음
+            await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+            await company_document(bench, A)
+            done = await install(bench, pack)
+            assert (done["other_documents"], done["skipped_documents"]) == ([D, A], 2)
+            assert await edges(bench) == [("precedes", B, C, B), ("precedes", B, C, C)]
+    go(check)
+
+
+def test_unknown_departments_stop_the_install_before_any_write(tmp_path):
+    pack = read(tmp_path, docs=[*FORMS, document("STD-ZZZ-901", dept_owner="ZZZ")], concepts=[concept("KP-9", "묶음부서표식", dept_owner="YYY")])
+
+    async def check(bench):
+        with pytest.raises(InstallError, match="unknown or inactive departments: YYY, ZZZ"):
+            await install(bench, pack)
+        assert await counts(bench) == (0, 0, 0) and await state(bench, pack) is None
+    go(check)

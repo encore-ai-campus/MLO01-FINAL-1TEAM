@@ -33,6 +33,7 @@ class Manifest(Input):
     target_schema: Literal["v2.3"]
     files: dict[str, Sha]
     vectors: VectorInfo | None = None  # 없으면 설치할 때 계산
+    requires: list[Id] | None = None  # 먼저 설치돼 있어야 하는 팩의 pack_id
 
 
 @dataclass(frozen=True)
