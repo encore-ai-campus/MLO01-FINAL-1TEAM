@@ -9,6 +9,7 @@ import pytest
 
 from fakes import tiny_tokenizer_path
 from fakes_pack import concept, law, write_pack
+from integration_common import keep_process_dictionary
 from rag_api.settings import ontology
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
 from rag_pipeline.pack_input import load_pack
@@ -18,11 +19,11 @@ from rag_pipeline.pack_ontology import PRIVILEGES as ONTOLOGY_PRIVILEGES
 from rag_pipeline.pack_checkpoint import CONTROL_PRIVILEGES, checkpoint_name
 from rag_pipeline.pack_database import InstallError, insert_rows
 from rag_pipeline.pack_store import apply_pack
-from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import render_header
 
+__all__ = ["keep_process_dictionary"]
 ROLE = "rag_pipeline"
 CHUNK_COLUMNS = ("tsv", "concept_ids", "applied_dict_version", "content", "embedding")
 ONTOLOGY_TEST_PRIVILEGES = ONTOLOGY_PRIVILEGES | {("document", "UPDATE"): ("current_version_id",)}
@@ -53,13 +54,6 @@ def test_dsn(test_dsn):
     asyncio.run(admin(True))
     yield urlsplit(test_dsn)._replace(path=f"/{name}").geturl()
     asyncio.run(admin(False))
-
-
-@pytest.fixture(autouse=True)
-def keep_process_dictionary(monkeypatch):
-    """IndexDictionary.load · ontology 재적재가 바꾸는 프로세스 전역 사전을 시험 뒤 되돌림(같은 프로세스의 tsv · 용어 통계 시험이 씀)."""
-    for module, name in ((tokenize, "_state"), (tokenize, "_loaded_key"), (ontology, "_current")):
-        monkeypatch.setattr(module, name, getattr(module, name))
 
 
 async def pack_login(owner, test_dsn, privileges):

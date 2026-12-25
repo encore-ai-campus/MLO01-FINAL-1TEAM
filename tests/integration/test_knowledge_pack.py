@@ -9,12 +9,12 @@ from types import SimpleNamespace
 import asyncpg
 import pytest
 from fakes_pack import add_vectors, concept, document, law, write_pack
-from integration_common import fake_vec
+from integration_common import fake_vec, keep_process_dictionary
 from law_common import CountingEmbedder
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import FIN, isolated_db, role_pool
 from test_law_pack import OtherModel
-from test_law_sync import TOKENIZER, keep_process_dictionary
+from test_law_sync import TOKENIZER
 from test_pipeline_worker import run_all
 
 from rag_pipeline.index_dictionary import IndexDictionary

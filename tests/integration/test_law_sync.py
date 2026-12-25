@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fakes import tiny_tokenizer_path
 from fakes_pack import law as pack_law, write_pack
+from integration_common import keep_process_dictionary
 from law_common import (
     REPEAL,
     CountingEmbedder,
@@ -27,7 +28,6 @@ from law_common import (
 from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
 
-from rag_api.settings import ontology
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.law.ports import LawSourceError
 from rag_pipeline.law.source import LawGoKrSource
@@ -38,19 +38,13 @@ from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack
 from rag_pipeline.storage import StorageTransientError
-from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 
 LAW = "001872"
 CODE = f"LAW-API-{LAW}"
 RULE_CODE = "LAW-API-ADM-777"
 TOKENIZER = load_tokenizer(tiny_tokenizer_path())
-
-
-@pytest.fixture(autouse=True)
-def keep_process_dictionary(monkeypatch):
-    for module, name in ((tokenize, "_state"), (tokenize, "_loaded_key"), (ontology, "_current")):
-        monkeypatch.setattr(module, name, getattr(module, name))
+__all__ = ["keep_process_dictionary"]
 
 
 class Bench:

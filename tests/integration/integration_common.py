@@ -10,7 +10,19 @@ import zlib
 from datetime import date
 from pathlib import Path
 
+import pytest
+
+from rag_api.settings import ontology
+from rag_shared import tokenize
 from rag_shared.embedding import EMBED_DIM, embed_text
+
+
+@pytest.fixture(autouse=True)
+def keep_process_dictionary(monkeypatch):
+    """프로세스에 하나뿐인 사전을 시험 뒤 되돌림(같은 프로세스의 색인 · 용어 통계 시험이 씀). 가져간 시험 파일에서만 저절로 돎."""
+    for module, name in ((tokenize, "_state"), (tokenize, "_loaded_key"), (ontology, "_current")):
+        monkeypatch.setattr(module, name, getattr(module, name))
+
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]

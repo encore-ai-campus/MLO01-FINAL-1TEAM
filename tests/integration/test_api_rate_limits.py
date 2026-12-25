@@ -18,7 +18,7 @@ import pytest
 import yaml
 from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
-from integration_common import apply_increment
+from integration_common import apply_increment, keep_process_dictionary
 from openapi_check import check, sse_items
 from storage_fakes import MemoryOriginalStore
 
@@ -32,7 +32,7 @@ from rag_api.search import archive as archive_search, service as search_service
 from rag_api.settings import departments as api_departments
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
-from rag_shared import rate_limits as rate
+from rag_shared import rate_limits as rate, tokenize
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 from rag_shared.rate_settings import (
@@ -40,6 +40,8 @@ from rag_shared.rate_settings import (
 )
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
+
+__all__ = ["keep_process_dictionary"]
 
 KEY = bytes(range(32))
 SEARCH = "/api/v1/search/documents"
@@ -814,6 +816,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
         assert fixed == {"version": 2, "digest": original_digest, "settings": original["rate"], "digest_input": original}
     assert RateSettings.model_validate(original).publication_data() == original
 
+    tokenize.load_dictionary([], "archive-quota")  # 아래에서 서버의 사전 읽기를 가짜로 바꾸므로 검색이 쓸 사전을 여기서 올림
     path = tmp_path / "limits.yaml"
     monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
     monkeypatch.setenv("RAG_RATE_LIMIT_KEY", KEY.hex())

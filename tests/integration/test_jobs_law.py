@@ -8,12 +8,12 @@ import asyncpg
 import boto3
 import pytest
 from eval_retrieval import laws_in_force
-from integration_common import fake_vec
+from integration_common import fake_vec, keep_process_dictionary
 from jobs_common import caller
 from law_common import CountingEmbedder, LawGoKr, RuleWorld, World, day, law_body
 from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
-from test_law_sync import RULE_CODE, TOKENIZER, _install, _old, keep_process_dictionary
+from test_law_sync import RULE_CODE, TOKENIZER, _install, _old
 
 from rag_api.knowledge_engine.pg_backend import PgLawIndex
 from rag_api.laws.service import load
