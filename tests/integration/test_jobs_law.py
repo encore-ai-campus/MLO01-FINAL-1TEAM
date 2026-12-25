@@ -4,6 +4,7 @@ import json
 from functools import partial
 
 import asyncpg
+import boto3
 import pytest
 from eval_retrieval import laws_in_force
 from integration_common import fake_vec
@@ -179,6 +180,7 @@ def test_dropped_laws_go_even_when_the_settings_for_receiving_are_missing(run, m
 @pytest.mark.parametrize("missing", ["RAW_BUCKET", "LAW_RAW_BUCKET", "EMBED_TOKENIZER_PATH", "LAW_API_OC", "LAW_API_BASE_URL"])
 def test_missing_or_wrong_settings_are_a_configuration_error(missing, monkeypatch, capsys):
     """가짜 도구를 끼우지 않고 실제 환경 변수를 읽음."""
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)  # 아래의 가짜 키가 공용 세션에 남아 뒤의 S3 시험이 쓰지 않게
     for name, value in {"RAW_BUCKET": "raw", "LAW_RAW_BUCKET": "law", "LAW_API_OC": "key-marker", "EMBED_TOKENIZER_PATH": "unused",
                         "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x"}.items():
         monkeypatch.setenv(name, value)
