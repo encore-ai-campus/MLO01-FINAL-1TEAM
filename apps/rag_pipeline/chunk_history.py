@@ -111,11 +111,11 @@ WHERE c.chunk_id = a.id AND c.doc_id = $3 AND c.version_id = $4
 """
 
 
-def _row_count(status: str) -> int:
+def row_count(status: str) -> int:
     return int(status.rsplit(" ", 1)[-1])
 
 
-def _retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: Mapping) -> str:
+def retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: Mapping) -> str:
     title, acl = version_index_inputs(head, document, pending=False)
     items = []
     for row in rows:
@@ -127,7 +127,7 @@ def _retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: M
 async def demote_version_chunks(conn, doc_id: str, version_id) -> int:
     """판 하나의 청크를 `chunk` → `chunk_history` 로 내린다. 색인 세 열은 그대로 둔다."""
     await conn.execute(DEMOTE_INSERT_SQL, doc_id, version_id)
-    return _row_count(await conn.execute(DEMOTE_DELETE_SQL, doc_id, version_id))
+    return row_count(await conn.execute(DEMOTE_DELETE_SQL, doc_id, version_id))
 
 
 async def promote_version_chunks(conn, doc_id: str, version_id, head: Mapping, document: Mapping) -> int:
@@ -144,9 +144,9 @@ async def promote_version_chunks(conn, doc_id: str, version_id, head: Mapping, d
     if not rows:
         return 0
     dictionary = await IndexDictionary.load(conn)
-    payload = _retag_payload(rows, dictionary, head, document)
+    payload = retag_payload(rows, dictionary, head, document)
     await conn.execute(PROMOTE_INSERT_SQL, payload, dictionary.version, doc_id, version_id)
-    return _row_count(await conn.execute(PROMOTE_DELETE_SQL, doc_id, version_id))
+    return row_count(await conn.execute(PROMOTE_DELETE_SQL, doc_id, version_id))
 
 
 async def retag_current_version_chunks(conn, doc_id: str, version_id, head: Mapping, document: Mapping) -> int:
@@ -159,8 +159,8 @@ async def retag_current_version_chunks(conn, doc_id: str, version_id, head: Mapp
     if not rows:
         return 0
     dictionary = await IndexDictionary.load(conn)
-    payload = _retag_payload(rows, dictionary, head, document)
-    return _row_count(await conn.execute(RETAG_CURRENT_SQL, payload, dictionary.version, doc_id, version_id))
+    payload = retag_payload(rows, dictionary, head, document)
+    return row_count(await conn.execute(RETAG_CURRENT_SQL, payload, dictionary.version, doc_id, version_id))
 
 
 NONCURRENT_DOCS_SQL = """

@@ -12,9 +12,9 @@ from uuid import UUID
 
 import asyncpg
 
-from rag_pipeline.chunk_history import _retag_payload, _row_count
+from rag_pipeline.chunk_history import retag_payload, row_count
 from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
-from rag_pipeline.pack_ontology import DOC_BATCH, DOC_DIFF, LAW_UPDATE
+from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import split_header
 
@@ -39,8 +39,6 @@ WHERE law_version_id > $1 AND status = 'active' AND $2::timestamptz IS NULL ORDE
 """
 DOCUMENT_SQL = "SELECT title, knowledge_pack, allowed_depts, security_level FROM document WHERE doc_id = $1 FOR UPDATE"
 RAW_SQL = "SELECT raw_markdown FROM document_version WHERE version_id = $1 AND version_status IN ('active', 'archived')"
-RETAG_SQL = {table: f"UPDATE {table} c SET tsv = to_tsvector('simple', a.source), concept_ids = a.concepts, applied_dict_version = $2"
-                    f" FROM {DOC_BATCH} WHERE {DOC_DIFF}" for table in ("chunk", "chunk_history")}
 SAVE_SQL = """
 INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('retag', $1::jsonb)
 ON CONFLICT (pipeline_name) DO UPDATE SET metadata_json = EXCLUDED.metadata_json, last_processed_at = now()
@@ -76,10 +74,11 @@ async def _retag_version(conn, dictionary, fingerprint: str, row) -> int:
             return 0
         head = _header(raw)
         written = 0
-        for table, update in RETAG_SQL.items():
+        for table in ("chunk", "chunk_history"):
             chunks = await conn.fetch(f"SELECT chunk_id, section_path, content FROM {table} WHERE version_id = $1", row["id"])
-            payload = _retag_payload(chunks, dictionary, head, document)
-            written += _row_count(await conn.execute(update, payload, dictionary.version))
+            if chunks:
+                payload = retag_payload(chunks, dictionary, head, document)
+                written += row_count(await conn.execute(doc_update(table), payload, dictionary.version))
         return written
 
 
@@ -89,7 +88,7 @@ async def _retag_law(conn, dictionary, fingerprint: str, row) -> int:
         title = await conn.fetchval("SELECT title FROM law_reference WHERE law_version_id = $1", row["id"])
         chunks = await conn.fetch("SELECT law_chunk_id, section_path, content FROM law_chunk WHERE law_version_id = $1", row["id"])
         payload = json.dumps([{"id": c["law_chunk_id"], "source": tsv_source(title, c["section_path"], c["content"])} for c in chunks])
-        return len(await conn.fetch(LAW_UPDATE, payload))
+        return row_count(await conn.execute(LAW_UPDATE, payload))
 
 
 STAGES = {"documents": (VERSIONS_SQL, _retag_version, "laws"), "laws": (LAWS_SQL, _retag_law, None)}

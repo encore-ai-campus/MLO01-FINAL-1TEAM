@@ -2,8 +2,10 @@
 import json
 import os
 
+from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, version_index_inputs
 from rag_pipeline.pack_database import InstallError, check_permissions, column_list, insert_rows
+from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
 from rag_shared.version_header import split_header
@@ -113,24 +115,6 @@ SELECT c.law_chunk_id, c.section_path, c.content, v.title
 FROM law_chunk c JOIN law_reference v ON v.law_version_id=c.law_version_id
 ORDER BY c.law_chunk_id
 """
-DOC_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text, concepts text[])"
-DOC_DIFF = """
-c.chunk_id=a.id AND (c.tsv IS DISTINCT FROM to_tsvector('simple', a.source) OR c.concept_ids IS DISTINCT FROM a.concepts)
-"""
-DOC_HAS_DIFF = f"SELECT EXISTS (SELECT FROM chunk c, {DOC_BATCH} WHERE {DOC_DIFF})"
-DOC_UPDATE = f"""
-UPDATE chunk c SET tsv=to_tsvector('simple', a.source), concept_ids=a.concepts, applied_dict_version=$2
-FROM {DOC_BATCH} WHERE {DOC_DIFF}
-RETURNING c.chunk_id
-"""
-LAW_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text)"
-LAW_DIFF = "c.law_chunk_id=a.id AND c.tsv IS DISTINCT FROM to_tsvector('simple', a.source)"
-LAW_HAS_DIFF = f"SELECT EXISTS (SELECT FROM law_chunk c, {LAW_BATCH} WHERE {LAW_DIFF})"
-LAW_UPDATE = f"""
-UPDATE law_chunk c SET tsv=to_tsvector('simple', a.source)
-FROM {LAW_BATCH} WHERE {LAW_DIFF}
-RETURNING c.law_chunk_id
-"""
 
 
 async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | None = None):
@@ -161,7 +145,7 @@ async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | Non
 
 
 async def retag(conn, dictionary, changed, *, dict_version, law, preview):
-    table, has_diff, update = ("law_chunk", LAW_HAS_DIFF, LAW_UPDATE) if law else ("chunk", DOC_HAS_DIFF, DOC_UPDATE)
+    table, has_diff, update = ("law_chunk", LAW_HAS_DIFF, LAW_UPDATE) if law else ("chunk", DOC_HAS_DIFF, doc_update("chunk"))
     args = () if law else (dict_version,)
     count = 0
     checked = False
@@ -174,7 +158,7 @@ async def retag(conn, dictionary, changed, *, dict_version, law, preview):
             checked = True
         if preview:
             break
-        count += len(await conn.fetch(update, batch, *args))
+        count += row_count(await conn.execute(update, batch, *args))
     return count
 
 
