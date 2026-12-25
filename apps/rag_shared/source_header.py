@@ -60,7 +60,7 @@ def _form_meta(form: Mapping[str, Any], doc_id: str | None = None) -> dict[str, 
         if key in meta:
             continue
         value = _clean(form.get(key))
-        if key == "source_tier" and isinstance(value, str) and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
+        if key == "source_tier" and INT_TEXT.fullmatch(str(value)):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
             with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
                 value = int(value)
         if value not in ("", []):
