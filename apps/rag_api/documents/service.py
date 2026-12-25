@@ -23,11 +23,9 @@ from rag_shared.policy import denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
-from rag_shared.version_header import split_header
+from rag_shared.version_header import HEAD_CHARS, split_header
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
-DEFAULT_VERSION_HEAD_CHARS = 4096
-HEAD_CHARS = DEFAULT_VERSION_HEAD_CHARS  # 판 목록에서 판마다 가져오는 본문 앞부분(버전 머리말). 이보다 긴 머리말은 읽을 수 없는 것으로 보고 그 판은 닫힘(ADMIN 도, `header_allows`)
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """

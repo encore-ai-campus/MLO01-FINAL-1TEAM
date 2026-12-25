@@ -20,7 +20,7 @@ from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
-from rag_pipeline.worker import Worker
+from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
@@ -543,7 +543,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     )
                     assert r_life_rej.status_code == 200 and r_life_rej.json()["review_reason"] == "quarterly_overdue"
 
-                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(_set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
+                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
                     r_ver = await client.post(f"{DOCS}/ACT-LIFE-001/verify", headers=_as("fin"))
                     assert r_ver.status_code == 200
                     vj = r_ver.json()
@@ -551,10 +551,10 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert await owner.fetchval(
                         "SELECT status FROM review_task WHERE task_type = 'quarterly_overdue' AND target_id = 'ACT-LIFE-001'"
                     ) == "approved"
-                    # 워커의 _set_review_flags 재실행 시뮬레이션
+                    # 워커의 set_review_flags 재실행 시뮬레이션
                     async with pipe_pool.acquire() as pconn, pconn.transaction():
                         doc_row = await pconn.fetchrow("SELECT * FROM document WHERE doc_id = 'ACT-LIFE-001' FOR UPDATE")
-                        await Worker._set_review_flags(None, pconn, doc_row, None)
+                        await set_review_flags(pconn, doc_row, None)
                     after_pub = await owner.fetchrow(
                         "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'ACT-LIFE-001'"
                     )

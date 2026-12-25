@@ -7,6 +7,7 @@ from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_c
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.storage import (
     StorageAddressError,
     StorageContentError,
@@ -97,7 +98,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
         "        OR (target_type = 'document' AND target_id = $3))",
         str(vid), request.requested_by, job.doc_id,
     )
-    await worker._set_review_flags(conn, updated_doc, None)
+    await set_review_flags(conn, updated_doc, None)
     await worker._finish(conn, job, "done", None, vid)
 
 

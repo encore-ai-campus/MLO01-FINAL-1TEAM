@@ -21,6 +21,7 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
                "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
 
+HEAD_CHARS = 4096  # 머리말을 읽으려고 본문 앞에서 가져오는 글자 수. 이보다 긴 머리말은 읽을 수 없는 것으로 봄
 
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
 

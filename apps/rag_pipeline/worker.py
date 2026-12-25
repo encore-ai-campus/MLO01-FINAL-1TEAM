@@ -52,6 +52,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
 from rag_shared.age import verify_age_ready
@@ -518,11 +519,11 @@ class Worker:
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-                await self._set_review_flags(conn, doc, review_reason)
+                await set_review_flags(conn, doc, review_reason)
             await self._finish(conn, job, "done", None, vid)
             return
         if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
-            await self._set_review_flags(conn, doc, None)
+            await set_review_flags(conn, doc, None)
         await self._apply_published_metadata(
             conn, doc_id, vid, meta,
             classification_method="manual_frontmatter",
@@ -530,33 +531,6 @@ class Worker:
         )
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
-
-    async def _set_review_flags(self, conn, doc, classification_reason: str | None) -> None:
-        """문서 행을 잠근 상태에서 분류 표시와 독립 분기 점검을 조정."""
-        doc_id = doc["doc_id"]
-        legacy_quarterly = doc["is_admin_review_needed"] and doc["review_reason"] == "quarterly_overdue"
-        if legacy_quarterly:
-            # Convert a core-era flag only when it is the sole record of the review.
-            await conn.execute("""
-                INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)
-                SELECT 'quarterly_overdue', 'document', $1::varchar, $2::varchar
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM review_task
-                    WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1
-                )
-                ON CONFLICT (task_type, target_type, target_id) WHERE status='pending' DO NOTHING
-            """, doc_id, doc["dept_owner"])
-        reason = classification_reason
-        if reason is None and await conn.fetchval("""
-            SELECT EXISTS (
-                SELECT 1 FROM review_task
-                WHERE task_type='quarterly_overdue' AND target_type='document' AND target_id=$1 AND status='pending'
-            )
-        """, doc_id):
-            reason = "quarterly_overdue"
-        await conn.execute("""
-            UPDATE document SET is_admin_review_needed=$2, review_reason=$3 WHERE doc_id=$1
-        """, doc_id, reason is not None, reason)
 
     async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *,
                              document=None, pending=False, table: str = "chunk") -> None:
