@@ -14,7 +14,7 @@ from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, enqueue, one, outcome, prepare, tokenizer, upload
 from test_pipeline_worker import CountingEmbedder, doc
 
-from rag_pipeline import reopened_terms, worker
+from rag_pipeline import worker
 from rag_pipeline.jobs import __main__ as jobs
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.current_version import today_kst
@@ -184,34 +184,3 @@ def test_terms_after_grade_a_follow_the_company_setting():
                                   " DO UPDATE SET setting_value = EXCLUDED.setting_value", f'{{"turn_on_after_grade_a": {value}}}')
                 assert await lowered() == want
     asyncio.run(go())
-
-
-def test_reopening_marks_the_chunks_of_every_document_at_once(tokenizer, monkeypatch, capsys):
-    """질문이 새 용어로 읽히는 그때 다른 문서의 청크도 새 용어여야 찾아짐. 실패해도 게시는 남고 새벽 작업이 맞춤."""
-    async def steps(db, pool, app, s3, raw, task, vid):
-        owner, call = db.owner, caller(db, monkeypatch, capsys)
-        await owner.execute("DELETE FROM ontology_concept")
-        await _insert_doc(owner, "OTHER", "OTHER")
-        other = await _insert_ver(owner, "OTHER", "v1.0", "active", body="법인카드 정산이 늦으면 한도를 줄인다", current=True, chunk_table="chunk")
-        await owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, description, source_doc_id, security_level, allowed_depts)"
-                            " VALUES ('CON-CARD', '법인카드 정산', 'd', $1, 'B', '{FIN,HR}')", DOC)
-        seen = lambda: owner.fetchval("SELECT tsv @@ to_tsquery('simple', '법인카드정산') FROM chunk WHERE version_id = $1", other)  # noqa: E731
-        assert (await call("retag"))[0] == jobs.OK and await seen()
-        await _expire(owner, call, vid)
-        assert (await call("retag"))[0] == jobs.OK and not await seen()
-        await enqueue(owner, app, vid, "reactivate", end=END)
-        await one(task, pool)
-        assert await seen()
-        assert (await call("retag"))[0] == jobs.OK and await seen()
-
-        await _expire(owner, call, vid)
-        assert (await call("retag"))[0] == jobs.OK
-
-        async def broken(*_):
-            raise RuntimeError("표시 실패")
-        monkeypatch.setattr(reopened_terms, "retag_ontology", broken)
-        job = await enqueue(owner, app, vid, "reactivate", end=END)
-        await one(task, pool)
-        assert (await outcome(owner, job))["outcome"] == "done" and not await seen()
-        assert (await call("retag"))[0] == jobs.OK and await seen()
-    _run(steps, tokenizer)

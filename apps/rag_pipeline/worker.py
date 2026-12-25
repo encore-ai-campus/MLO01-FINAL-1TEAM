@@ -34,6 +34,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
+from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.reconcile import watch_reservations
@@ -52,7 +53,6 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.reopened_terms import mark_terms, terms_off
 from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
@@ -295,13 +295,10 @@ class Worker:
         if job is None:
             return False
         try:
-            off = await terms_off(conn, job.lineage)
             should_archive = await self.process(conn, job)
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
-        if should_archive:
-            await mark_terms(conn, off)
         if should_archive and self.archive_store is not None:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)
@@ -652,7 +649,7 @@ async def main() -> None:
         cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
-    # 배경 루프 셋(watch_archives · watch_reservations · watch_noncurrent_chunks) + take_over 여유 하나.
+    # 배경 루프 넷(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary) + take_over 여유 하나.
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -693,6 +690,7 @@ async def main() -> None:
                 )
             ))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
+            background.append(asyncio.create_task(watch_dictionary(pool)))
             last_policy: dict = {}
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
