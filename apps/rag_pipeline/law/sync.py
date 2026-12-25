@@ -28,13 +28,13 @@ from rag_pipeline.law.store import (
     turn_off_old,
     write_law,
 )
-from rag_pipeline.law.versions import Key, LawRejected, Slot, settle, split_articles, text_digest, version_name
+from rag_pipeline.law.versions import Key, LawRejected, Slot, settle, text_digest, version_name
 from rag_pipeline.storage import LawRawStore, law_raw_key
 from rag_shared.chunking import chunk_markdown
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.laws import DOC_CODE, RULE, split_articles
 
-RULE = "ADM-"  # 행정규칙의 번호 앞에 붙음: `ADM-21828`. 법령은 `001872`
 ADDED = "company_added"  # 옛 줄이 없는 법(회사가 더함)의 분류
 
 
@@ -72,7 +72,7 @@ async def identify(source: LawSource, old: OldLaw) -> str:
 
 async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), accept: Collection[str] = ()) -> Outcome:
     """`law_id` 는 `001872` · `ADM-21828`. `old` 는 이 법의 옛 줄, `accept` 는 조문이 절반 아래로 줄었어도 받을 판 이름(`20261008-285279`)."""
-    conn, doc_code = tools.conn, f"LAW-API-{law_id}"
+    conn, doc_code = tools.conn, f"{DOC_CODE}{law_id}"
     rows = await stored_versions(conn, doc_code)
     law = Law(law_id.removeprefix(RULE), law_id.startswith(RULE), doc_code, rows, old)
     got = await receive(law, tools.source, tools.today)

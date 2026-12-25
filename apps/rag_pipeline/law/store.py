@@ -11,10 +11,11 @@ from datetime import date
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.law.ports import Entry
-from rag_pipeline.law.versions import Slot, Stored, parse_name, split_articles
+from rag_pipeline.law.versions import Slot, Stored
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_pipeline.retag_chunks import retag_one
 from rag_shared.embedding import embed_text
+from rag_shared.laws import parse_name, split_articles
 from rag_shared.tokenize import tsv_source
 
 LAW = ("law_version_id", "doc_code", "law_version", "title", "category", "source_org", "promulgated_date",

@@ -5,7 +5,6 @@
 쓰는 판은 모두 켜 두고 끝을 미리 적으므로 시행일이 되면 저절로 바뀜.
 """
 import hashlib
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -14,7 +13,6 @@ from uuid import UUID
 from rag_pipeline.law.ports import Entry
 
 Key = tuple[date, int]  # (시행일, 일련번호)
-_NAME = re.compile(r"(\d{8})-(\d+)(?:\.(\d+))?")
 
 
 class LawRejected(Exception):
@@ -49,20 +47,8 @@ def version_name(entry: Entry, revision: int = 1) -> str:
     return f"{entry.effective:%Y%m%d}-{entry.serial}" + (f".{revision}" if revision > 1 else "")
 
 
-def parse_name(name: str) -> tuple[date, int, int]:
-    """판 이름 → (시행일, 일련번호, 몇 번째 글)."""
-    day, serial, revision = _NAME.fullmatch(name).groups()
-    return date.fromisoformat(day), int(serial), int(revision or 1)
-
-
 def text_digest(markdown: str) -> str:
     return hashlib.sha256(markdown.encode()).hexdigest()
-
-
-def split_articles(markdown: str) -> list[tuple[str, str]]:
-    """저장한 글 → (`### ` 뒤의 조문 이름, 조문 글). 장 제목은 뺌."""
-    parts = re.split(r"^### ", re.sub(r"^## .*\n?", "", markdown, flags=re.M), flags=re.M)[1:]
-    return [(head.strip(), text.strip()) for head, _, text in (part.partition("\n") for part in parts)]
 
 
 def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:

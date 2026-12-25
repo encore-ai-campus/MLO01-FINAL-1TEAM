@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from rag_pipeline.law.convert import LawFormatError, from_law_json, from_rule_xml
-from rag_pipeline.law.versions import split_articles
+from rag_shared.laws import split_articles
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "law"
 

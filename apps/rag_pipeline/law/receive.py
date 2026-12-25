@@ -6,7 +6,8 @@ from datetime import date, timedelta
 
 from rag_pipeline.law.ports import Entry, LawBody, LawSource, LawSourceError
 from rag_pipeline.law.store import OldLaw, old_articles, stored_text
-from rag_pipeline.law.versions import Key, LawRejected, Slot, Stored, refetch_from, split_articles, timeline, version_name
+from rag_pipeline.law.versions import Key, LawRejected, Slot, Stored, refetch_from, timeline, version_name
+from rag_shared.laws import split_articles
 
 
 @dataclass(frozen=True)
