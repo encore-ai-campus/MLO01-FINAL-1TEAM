@@ -107,7 +107,7 @@ def test_a_line_break_inside_a_paragraph_starts_a_new_article():
 
 def test_table_of_contents_is_left_out_and_counted():
     body = ("제1조(목적) 이 규정은", "제2조(정의)", "여비란", "제3조(한도) 1박")
-    for toc in (("목 차", "제1조(목적) ········ 3", "제2조(정의) ........ 4", "부칙 …… 9"), ("제1조(목적)", "제2조(정의)", "제3조(한도)"), (Block("제1조(목적) 3", toc=True),)):
+    for toc in (("목 차", "제1조(목적) ········ 3", "제2조(정의) ........ 4", "부칙 …… 9"), ("제1조(목적)", "제2조(정의)", "제3조(한도)"), ("제1조. 목적", "제2조. 정의", "제3조. 한도"), (Block("제1조(목적) 3", toc=True),)):
         markdown, codes = written(*toc, *body)
         assert markdown.count("### 제1조(목적)") == 1 and "··" not in markdown and ".." not in markdown
         assert codes == (f"WARN:CONVERT_TOC:{len(toc)}",)

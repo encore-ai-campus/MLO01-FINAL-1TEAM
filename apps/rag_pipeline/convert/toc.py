@@ -42,8 +42,9 @@ def _counts_up(run: list[tuple[int, int]]) -> bool:
 
 
 def _repeated_titles(found: list[tuple[int, Heading]]) -> set[int]:
-    last = {heading.title: i for i, heading in found}
-    runs = _runs([(i, heading.title) for i, heading in found if not heading.rest])
+    named = [(i, re.sub(r"\W", "", heading.title), heading.rest) for i, heading in found]  # 차례는 `제1조. 목적`, 본문은 `제1조(목적)` 인 문서가 있음
+    last = {title: i for i, title, _ in named}
+    runs = _runs([(i, title) for i, title, rest in named if not rest])
     return {i for run in runs if len(run) >= MIN_RUN and all(last[title] > run[-1][0] for _, title in run) for i, _ in run}
 
 
