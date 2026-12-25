@@ -37,10 +37,12 @@ from rag_pipeline.config import (
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
+                                  point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
-from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -63,8 +65,7 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.source_check import approval_scope_fits, security_level
-from rag_shared.tokenize import tsv_source
-from rag_shared.version_header import render_header, split_header
+from rag_shared.version_header import split_header
 from rag_shared.policy_settings import parse_setting, reject_retired_env
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy, REVIEW_REASONS
 
@@ -399,19 +400,6 @@ class Worker:
                                 max_tokens=self.embed_max_tokens)
         return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
 
-    async def _apply_published_metadata(
-        self, conn, doc_id: str, vid: uuid.UUID, meta: Mapping[str, Any], *,
-        classification_method: str, sync_quarter: str,
-    ) -> None:
-        """게시(`_publish`)와 검수 승인(`finish_approve`)이 함께 쓰는 문서 메타 · 포인터 · 버림 해제 갱신."""
-        await conn.execute(
-            "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
-            " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
-            " is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
-            doc_id, vid, meta["title"], meta["doc_type"], meta["source_tier"],
-            meta["knowledge_pack"], classification_method, sync_quarter,
-        )
-
     async def _restore(self, conn, job: Claimed) -> None:
         await run_restore(self, conn, job)
 
@@ -467,19 +455,12 @@ class Worker:
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
-        method = "auto_dict_rule" if is_auto_classify else "manual_frontmatter"
         review_reason = meta.get("review_reason") if pending else None
-        confidence_score = meta.get("confidence_score", 1.0) if pending else 1.0
-        if planned is None:  # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
-            created = await conn.fetchval(
-                "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
-                " classification_method, sync_quarter, is_admin_review_needed, review_reason)"
-                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
-                " ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id", doc_id, meta["title"], meta["doc_type"], meta["source_tier"],
-                meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), method, quarter(datetime.now(KST)),
-                pending, review_reason)
-            if created is None:
-                raise PlanChanged
+        review = Review("auto_dict_rule" if is_auto_classify else MANUAL, meta.get("confidence_score", 1.0) if pending else 1.0, review_reason)
+        this_quarter = quarter(datetime.now(KST))
+        # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
+        if planned is None and not await insert_document(conn, meta, this_quarter, review):
+            raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
@@ -501,22 +482,12 @@ class Worker:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)
-        head = {**meta, "security_level": security_level(meta) if is_auto_classify else doc["security_level"],
-                "allowed_depts": meta["allowed_depts"] if is_auto_classify else list(doc["allowed_depts"]),
-                "effective_from": start.isoformat(), "classification_method": method,
-                "confidence_score": confidence_score,
-                "review_reason": review_reason,
-                "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
-                "required_form_id": meta.get("required_form_id") or None}
-        await conn.execute(
-            "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
-            " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url)"
-            " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-            vid, doc_id, p.doc_version, quarter(datetime.now(KST)), job.intake_id, job.uploaded_by, render_header(head) + p.body,
-            sum(p.pii_counts.values()), p.content_hash, "pending_review" if pending else "active", start,
-            date.fromisoformat(meta["effective_to"]) if meta.get("effective_to") else None, head["source_org"], head["source_url"])
-        await self._insert_chunks(conn, doc_id, vid, head, p.chunks, vectors, p.reuse, pending=pending,
-                                  table="chunk_history" if pending else "chunk")
+        access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
+        head = version_head(meta, access, start, review)
+        await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
+                                              sum(p.pii_counts.values())), pending=pending)
+        await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
+                            [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
@@ -525,31 +496,9 @@ class Worker:
             return
         if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
             await set_review_flags(conn, doc, None)
-        await self._apply_published_metadata(
-            conn, doc_id, vid, meta,
-            classification_method="manual_frontmatter",
-            sync_quarter=quarter(datetime.now(KST)),
-        )
+        await point_to_version(conn, vid, meta, method=MANUAL, sync_quarter=this_quarter)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
-
-    async def _insert_chunks(self, conn, doc_id, vid, head, chunks, vectors, reuse=None, *,
-                             document=None, pending=False, table: str = "chunk") -> None:
-        if table not in ("chunk", "chunk_history"):
-            raise ValueError(f"unsupported chunk table: {table}")
-        dictionary = await IndexDictionary.load(conn)
-        title, acl = version_index_inputs(head, head if document is None else document, pending=pending)
-        rows = []
-        for c in chunks:
-            source = tsv_source(title, c.section_path, c.content)
-            concepts = dictionary.concepts(source, *acl)
-            rows.append((c.chunk_id, doc_id, vid, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
-                         source, str(list((reuse or {}).get(c.chunk_id) or vectors[c.embed_text])),
-                         concepts, dictionary.version))
-        await conn.executemany(
-            f"INSERT INTO {table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
-            " concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
-            rows)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""

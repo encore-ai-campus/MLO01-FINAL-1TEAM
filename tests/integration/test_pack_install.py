@@ -423,7 +423,7 @@ def test_pack_apply_cli_uses_named_login_and_validated_bytes(with_pool, test_dsn
 def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool, test_dsn, tmp_path):
     from rag_pipeline.chunk_history import promote_version_chunks
     from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
-    from rag_pipeline.worker import Worker
+    from rag_pipeline.publish import ChunkOwner, insert_chunks
     from rag_shared.chunking import Chunk
 
     term, alias = "공유 판표식", "독립 묶음 이름"
@@ -456,11 +456,8 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
                 pending = "PACK-ACL-CASE::v2.0::c001"
                 async with login.transaction():
                     await lock_dictionary(login)
-                    await Worker(None, None, None, None)._insert_chunks(
-                        login, "PACK-ACL-CASE", version, head,
-                        [Chunk(pending, "제1조", body, "synthetic")], {"synthetic": [1.0] + [0.0] * 1023},
-                        pending=True, table="chunk_history",
-                    )
+                    await insert_chunks(login, ChunkOwner("PACK-ACL-CASE", version, head, head, pending=True),
+                                        [Chunk(pending, "제1조", body, "synthetic")], [[1.0] + [0.0] * 1023])
 
                 async def snapshot():
                     rows = await owner.fetch("""

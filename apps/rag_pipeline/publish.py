@@ -1,0 +1,106 @@
+"""문서 행 · 판 · 청크를 넣고 현행으로 가리키는 자리(경계 계약 4.2). 워커의 게시 · 승인 · 복원과 팩 설치가 같이 씀.
+
+모두 부르는 쪽 트랜잭션 안에서, 사전을 공유로 잠근 뒤(`lock_dictionary`)에 부름. 무엇을 게시할지(접수 · 열람 범위 · 검수 · 더 새 판)와
+날짜 · 분기는 부르는 쪽이 정해 넘김.
+"""
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
+from rag_shared.chunking import Chunk
+from rag_shared.source_check import security_level
+from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import render_header
+
+MANUAL = "manual_frontmatter"  # 머리말을 사람이 적은 문서의 분류 방법
+
+
+@dataclass(frozen=True)
+class Review:
+    """판 머리말의 분류 칸. 기본값은 사람이 머리말을 적은 문서."""
+    method: str = MANUAL
+    confidence: float = 1.0
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class NewVersion:
+    version_id: uuid.UUID
+    doc_version: str
+    content_hash: str
+    head: Mapping[str, Any]  # `version_head` 의 값
+    body: str
+    sync_quarter: str
+    intake_id: uuid.UUID | None = None
+    uploaded_by: uuid.UUID | None = None
+    pii_masked_count: int = 0
+
+
+@dataclass(frozen=True)
+class ChunkOwner:
+    """청크가 붙을 판과 색인 값(제목 · 열람 값)을 읽을 자리. 검수 대기 판은 `chunk_history` 에 들어감."""
+    doc_id: str
+    version_id: uuid.UUID
+    head: Mapping[str, Any]
+    document: Mapping[str, Any]
+    pending: bool = False
+
+
+def version_head(meta: Mapping[str, Any], access: Mapping[str, Any], start: date, review: Review = Review()) -> dict[str, Any]:
+    """판 머리말(5.1). `access` 는 그 판이 따를 등급 · 허용 부서."""
+    return {**meta, "security_level": access["security_level"], "allowed_depts": list(access["allowed_depts"]),
+            "effective_from": start.isoformat(), "classification_method": review.method,
+            "confidence_score": review.confidence, "review_reason": review.reason,
+            "source_org": meta.get("source_org") or None, "source_url": meta.get("source_url") or None,
+            "required_form_id": meta.get("required_form_id") or None}
+
+
+async def insert_document(conn, meta: Mapping[str, Any], sync_quarter: str, review: Review = Review()) -> bool:
+    """새 문서 행. 같은 번호가 이미 있으면 아무것도 바꾸지 않고 False."""
+    return await conn.fetchval(
+        "INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level,"
+        " classification_method, sync_quarter, is_admin_review_needed, review_reason)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+        " ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id", meta["doc_id"], meta["title"], meta["doc_type"], meta["source_tier"],
+        meta["knowledge_pack"], meta["dept_owner"], meta["allowed_depts"], security_level(meta), review.method, sync_quarter,
+        review.reason is not None, review.reason) is not None
+
+
+async def insert_version(conn, version: NewVersion, *, pending: bool = False) -> None:
+    head = version.head
+    await conn.execute(
+        "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
+        " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url)"
+        " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        version.version_id, head["doc_id"], version.doc_version, version.sync_quarter, version.intake_id, version.uploaded_by,
+        render_header(head) + version.body, version.pii_masked_count, version.content_hash, "pending_review" if pending else "active",
+        date.fromisoformat(head["effective_from"]), date.fromisoformat(head["effective_to"]) if head.get("effective_to") else None,
+        head["source_org"], head["source_url"])
+
+
+async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float] | str]) -> None:
+    """`vectors` 는 청크와 같은 순서. 글이면 `halfvec` 의 글자 꼴."""
+    dictionary = await IndexDictionary.load(conn)
+    title, acl = version_index_inputs(owner.head, owner.document, pending=owner.pending)
+    rows = []
+    for c, vector in zip(chunks, vectors, strict=True):
+        source = tsv_source(title, c.section_path, c.content)
+        concepts = dictionary.concepts(source, *acl)
+        rows.append((c.chunk_id, owner.doc_id, owner.version_id, int(c.chunk_id.rsplit("::c", 1)[1]), c.section_path, c.content,
+                     source, vector if isinstance(vector, str) else str(list(vector)), concepts, dictionary.version))
+    await conn.executemany(
+        f"INSERT INTO {'chunk_history' if owner.pending else 'chunk'} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv,"
+        " embedding, concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
+        rows)
+
+
+async def point_to_version(conn, vid: uuid.UUID, meta: Mapping[str, Any], *, method: str, sync_quarter: str) -> None:
+    """문서의 현행 포인터 · 메타를 이 판으로 옮기고 버림을 풂."""
+    await conn.execute(
+        "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
+        " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
+        " is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
+        meta["doc_id"], vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], method, sync_quarter)
