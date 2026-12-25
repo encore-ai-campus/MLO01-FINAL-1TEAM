@@ -520,6 +520,15 @@ def test_new_document_still_being_processed_cannot_be_taken_by_another_upload(ap
     assert upload(app, text, stored=[]).status_code == 202
 
 
+def test_source_org_is_limited_to_the_column_width(app):
+    """넘으면 접수한 뒤 워커가 DB 에 넣다 실패하므로 입구에서 알림."""
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010")
+    for length, status in ((128, 202), (129, 422)):
+        res = upload(app, text.replace("---\n# 지출", f"source_org: {'가' * length}\n---\n# 지출"), stored=[])
+        assert res.status_code == status, res.text
+    assert issues(res) == ["DATA:INVALID_VALUE:source_org"]
+
+
 # --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("line, code", [
