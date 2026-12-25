@@ -90,7 +90,7 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
     async def check(bench):
         embedder = CountingEmbedder()
         done = await install(bench, pack, embedder)
-        assert (done["status"], done["changed_count"], done["retagged_chunks"], done["skipped_terms"]) == ("installed", 10, 1, 0)
+        assert (done["status"], done["changed_count"], done["retagged_chunks"], done["skipped_terms"]) == ("installed", 10, 2, 0)
         assert "skipped_documents" not in done and len(embedder.texts) == 4 and await counts(bench) == (4, 4, 2)
         assert await edges(bench) == [("precedes", A, B, A), ("precedes", A, B, B), ("precedes", B, C, B), ("precedes", B, C, C)]
         rows = await bench.owner.fetch("""
@@ -169,7 +169,7 @@ def test_an_interrupted_install_continues_and_counts_only_what_was_there_before(
     pack = read(tmp_path, concepts=TERMS, docs=FORMS)
 
     async def check(bench):
-        await bench.owner.execute(FAIL % A)  # 차례: C, B(용어가 가리킴) → 용어 → D, A
+        await bench.owner.execute(FAIL % A)  # 차례: D(가장 큰 번호), C, B(용어가 가리킴) → 용어 → A
         with pytest.raises(asyncpg.RaiseError):
             await install(bench, pack)
         saved = await state(bench, pack)

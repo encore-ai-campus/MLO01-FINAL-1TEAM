@@ -15,7 +15,7 @@ from rag_pipeline.pack_ontology import RETAG_PRIVILEGES, check_terms, write_term
 from rag_pipeline.publish import ChunkOwner, NewVersion, insert_chunks, insert_document, insert_version, point_to_version, version_head
 from rag_pipeline.reservation_locks import lock_document_id
 from rag_shared.current_version import KST, quarter, today_kst
-from rag_shared.source_check import WHOLE, security_level
+from rag_shared.source_check import ID_PREFIX, WHOLE, security_level
 from rag_shared.source_header import LINK_KEYS
 
 TERMS = "terms"  # 용어 단위의 이름. 문서 번호는 대문자라 겹치지 않음
@@ -40,6 +40,7 @@ DOCUMENT_PRIVILEGES = {
                                         "evidence_version_id", "security_level", "allowed_depts", "source_type", "status"),
     ("knowledge_assertion", "UPDATE"): ("status", "is_active"),
 }
+NUMBERED = tuple(f"{prefix}-" for prefix in ID_PREFIX.values())  # 업로드가 차례로 번호를 매기는 앞자리
 # 번호는 같은데 팩의 판을 가진 적이 없는 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호
 OTHER_SQL = """
 SELECT p.doc_id FROM unnest($1::text[], $2::text[]) AS p(doc_id, content_hash)
@@ -49,11 +50,14 @@ WHERE NOT EXISTS (SELECT FROM document_version v WHERE v.doc_id = p.doc_id AND v
 
 
 def _units(pack: Pack) -> dict[str, Any]:
-    """번호가 큰 문서부터: 설치하는 동안 올린 새 문서는 가장 큰 번호 + 1 을 받으므로, 아직 넣지 않은 팩의 번호와 겹치지 않음."""
+    """앞 묶음에는 용어가 가리키는 문서와 함께 업로드가 매기는 앞자리(`STD-FIN-`)마다 번호가 가장 큰 문서도 둠: 설치하는 동안 올린 새 문서는 가장 큰 번호 + 1 을 받으므로,
+    아직 넣지 않은 팩의 번호를 회사가 가져가지 않음. 묶음 안에서는 번호가 큰 것부터."""
     linked = {ref for c in pack.concepts for ref in (*c["related_doc_ids"], c["source_doc_id"])}
-    docs = {doc.doc_id: doc for doc in sorted(pack.docs, key=lambda doc: doc.doc_id, reverse=True)}
-    first = {doc_id: doc for doc_id, doc in docs.items() if doc_id in linked}
-    return first | ({TERMS: pack.concepts} if pack.concepts else {}) | {doc_id: doc for doc_id, doc in docs.items() if doc_id not in linked}
+    highest = {doc_id.rpartition("-")[0]: doc_id for doc_id in sorted(doc.doc_id for doc in pack.docs) if doc_id.startswith(NUMBERED)}
+    first = linked.union(highest.values())
+    docs = sorted(pack.docs, key=lambda doc: doc.doc_id, reverse=True)
+    return ({doc.doc_id: doc for doc in docs if doc.doc_id in first} | ({TERMS: pack.concepts} if pack.concepts else {})
+            | {doc.doc_id: doc for doc in docs if doc.doc_id not in first})
 
 
 def _privileges(pack: Pack) -> dict[tuple[str, str], tuple[str, ...]]:
