@@ -4,8 +4,8 @@ import json
 import uuid
 
 import pytest
-from fakes import settings_snapshot
 from asgi_client import post
+from fakes import settings_snapshot
 from openapi_check import SPEC, errors, problems, sse_items
 
 from rag_api.contracts.search import DocumentHit
@@ -246,7 +246,6 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
-    
     from uuid import UUID
 
     from fastapi.testclient import TestClient
