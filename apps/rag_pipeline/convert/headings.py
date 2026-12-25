@@ -1,17 +1,17 @@
 """한 줄이 장 · 조 제목인지 가르고 제목만 떼어 냄. 형식과 관계없이 같은 규칙.
 
 조각 나누기(`rag_shared/chunk_split.py`)는 `##` · `###` 줄을 본문에 넣지 않으므로, 제목 뒤의 글을 함께 제목으로 만들면 검색에서 사라집니다.
-편 · 장 · 절 · 관의 겹침은 법령 변환(`law/convert.py`)과 같은 규칙입니다.
+편 · 장 · 절 · 관의 겹침은 법령 변환과 같은 규칙(`rag_pipeline/clauses.py`)입니다.
 """
 import re
 from dataclasses import dataclass
 
-from rag_pipeline.law.convert import LEVELS
+from rag_pipeline.clauses import LEVELS, nested
 
 _NO = r"제\s*(\d+(?:\s*-\s*\d+)?)\s*"
 _ARTICLE_NO = rf"{_NO}조(?:\s*의\s*(\d+))?"
-_NEST = r"(?:[^()\[\]【】（）]|[(\[【（][^()\[\]【】（）]*[)\]】）])*"  # 제목 안의 괄호 한 겹까지
-_ARTICLE = re.compile(rf"{_ARTICLE_NO}\s*[(\[【（]({_NEST})[)\]】）]")
+_OPENING, _CLOSING = "([【（", ")]】）"
+_ARTICLE = re.compile(rf"{_ARTICLE_NO}\s*[(\[【（]({nested(_OPENING, _CLOSING)})[)\]】）]")
 _REMOVED = re.compile(rf"{_ARTICLE_NO}\s*[<(\[]?\s*삭\s*제(?![가-힣])")
 _BARE_ARTICLE = re.compile(rf"{_ARTICLE_NO}")
 _LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?(?:[.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
@@ -23,7 +23,6 @@ _LEVEL_SENTENCE = re.compile(r"(?:및|또는|내지|의|에|에서)\s|.*(?:다|[
 _STARTS = re.compile(rf"{_NO}[조장]")
 TOC_LEADER = re.compile(r"[.·…‥⋯ㆍ]{3,}\s*\d{1,4}$|…\s*\d{1,4}$")  # 제목과 쪽 번호 사이의 점선
 MAX_LEVEL_TITLE = 60
-_OPENING = "([【（"
 _NAME = re.compile(r"[(\[【（].*|(?![①-⑳\d제]|[가-하][.)]|[-•·※○□]).{1,20}(?<![.다])")  # 괄호로 시작하거나, 항목도 문장도 아닌 짧은 글
 
 

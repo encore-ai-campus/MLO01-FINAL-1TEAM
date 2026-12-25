@@ -3,6 +3,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from rag_pipeline.clauses import path_of, push_hash, stacked
 from rag_pipeline.convert.blocks import Block
 from rag_pipeline.convert.errors import MAX_MARKDOWN_CHARS, ConvertError, Notices
 from rag_pipeline.convert.headings import (
@@ -129,8 +130,8 @@ class _Writer:
             self._levels = {}
             self.parts.append(f"## {heading.title}")
         else:
-            self._levels = {k: v for k, v in self._levels.items() if k < heading.level} | {heading.level: heading.title}
-            self.parts.append("## " + " · ".join(self._levels.values()))
+            self._levels = stacked(self._levels, heading.level, heading.title)
+            self.parts.append(f"## {path_of(self._levels)}")
         if heading.rest:
             self.add(Block(heading.rest)) if heading.level is not None else self.parts.append(_body(heading.rest))
 
@@ -138,7 +139,7 @@ class _Writer:
 def _body(text: str) -> str:
     """줄 첫머리의 `#` 은 제목, `|` 는 표로 읽히므로 바꿔 씀."""
     lines = (re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n"))
-    return "\n".join(re.sub(r"^\|", r"\\|", re.sub(r"^#", " #", line)) for line in lines if line)
+    return "\n".join(re.sub(r"^\|", r"\\|", push_hash(line)) for line in lines if line)
 
 
 def _table(rows: tuple[tuple[str, ...], ...]) -> str:

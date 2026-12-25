@@ -9,13 +9,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
+from rag_pipeline.clauses import LEVEL, LEVELS, NUMBER, TITLE, path_of, push_hash, stacked
 from rag_pipeline.law.ports import LawText
 
-LEVELS = "편장절관속항"
-_LEVEL = re.compile(r"제\d+(?:-\d+)?([편장절관])(?:의\d+)?(?=\s|<|$)")
 _LAW_LEVEL = re.compile(r"제\d+([편장절관속항])(?:의\d+)?(?=\s|<|$)")  # 법령의 제목 칸에만: 다른 글의 `제1항 …` 은 인용
-_TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: 제3조(전자(세금)계산서)
-_RULE_ARTICLE = re.compile(rf"(제\d+(?:-\d+)?조(?:의\d+)?)\s*(?:{_TITLE}|(삭\s*제))")
+_RULE_ARTICLE = re.compile(rf"(제{NUMBER}조(?:의\d+)?)\s*(?:\(({TITLE})\)|(삭\s*제))")
 _REMOVED = re.compile(r"제\d+조(?:의\d+)?\s*삭\s*제")
 _BARE = re.compile(r"제\d+조(?:의\d+)?")
 _ROMAN = re.compile(r"([Ⅰ-Ⅻ]+|[IVX]+)\s*[.．]\s*(.+)")  # 첫 제목만 영문 I 로 적힌 규칙이 있음
@@ -77,10 +75,10 @@ def _clean(text: str) -> str:
     text = _IMAGE.sub(IMAGE_MARK, re.sub(r"</img\s*>", "", text, flags=re.I))
     lines = [line.rstrip() for line in text.splitlines()]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return re.sub(r"^#", " #", text, flags=re.M)
+    return push_hash(text)
 
 
-def _level_unit(line: str, pattern: re.Pattern = _LEVEL) -> _Unit | None:
+def _level_unit(line: str, pattern: re.Pattern = LEVEL) -> _Unit | None:
     found = pattern.match(line)
     return _Unit(" ".join(_NOTE.sub("", line).split()), level=LEVELS.index(found[1])) if found else None
 
@@ -90,9 +88,9 @@ def _render(title: str, units: list[_Unit]) -> tuple[int, str]:
     blocks, stack, shown, count = [f"# {title}"], {}, None, 0
     for unit in units:
         if unit.level is not None:
-            stack = {k: v for k, v in stack.items() if k < unit.level} | {unit.level: unit.heading}
+            stack = stacked(stack, unit.level, unit.heading)
             continue
-        chapter = " · ".join(stack.values())
+        chapter = path_of(stack)
         if chapter and chapter != shown:
             blocks.append(f"## {chapter}")
         shown = chapter
@@ -174,7 +172,7 @@ def _by_heading(text: str, starts) -> list[str]:
 
 
 def _is_unit_start(line: str) -> bool:
-    return bool(_RULE_ARTICLE.match(line) or _LEVEL.match(line))
+    return bool(_RULE_ARTICLE.match(line) or LEVEL.match(line))
 
 
 def _roman_unit(text: str) -> _Unit:
