@@ -30,11 +30,16 @@ async def _boom(conn, tally):
     await conn.execute("SELECT 'secret-value'::int")
 
 
+async def _bad_value(conn, tally):
+    raise ValueError("secret-value")
+
+
 @pytest.mark.parametrize("run,limit,role,code,counts,logged", [
     (_done, 30, "rag_batch", jobs.OK, (3, 0), []),
     (_one_failed, 30, "rag_batch", jobs.FAILED, (2, 1), []),
     (_slow, 0.5, "rag_batch", jobs.FAILED, (1, 0), [("job.failed", "TimeoutError")]),
     (_boom, 30, "rag_batch", jobs.FAILED, (0, 0), [("job.failed", "22P02")]),
+    (_bad_value, 30, "rag_batch", jobs.FAILED, (0, 0), [("job.failed", "ValueError")]),  # 작업 도중의 오류는 접속 설정 탓이 아님
     (_done, 30, "rag_pipeline", jobs.MISCONFIGURED, (0, 0), [("job.misconfigured", "JobConfigError")]),
 ])
 @pytest.mark.usefixtures("job_logs")
@@ -56,6 +61,17 @@ def test_exit_code_and_single_result_line(run, limit, role, code, counts, logged
     assert list(line) == ["job", "started_at", "took_ms", "done", "failed"]
     assert (line["done"], line["failed"]) == counts and line["started_at"].endswith("+09:00")
     assert "secret-value" not in out
+
+
+def test_a_database_or_account_that_does_not_exist_is_a_configuration_error(monkeypatch):
+    monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch"))
+
+    async def go():
+        async with isolated_db(()) as db:
+            for dsn in (db.dsn("rag_batch") + "_none", db.dsn("no_such_account")):
+                monkeypatch.setenv("DATABASE_URL", dsn)
+                assert await asyncio.to_thread(jobs.main, ["fixture"]) == jobs.MISCONFIGURED
+    asyncio.run(go())
 
 
 def test_running_twice_at_once_is_busy_not_failed(monkeypatch):

@@ -23,6 +23,8 @@ from rag_shared.current_version import KST
 log = logging.getLogger(__name__)
 OK, FAILED, MISCONFIGURED, BUSY = 0, 1, 2, 3
 CONNECT_TIMEOUT_S = CLOSE_TIMEOUT_S = 10
+# 다시 접속해도 같은 것: 읽을 수 없는 주소(ValueError), 없는 DB(3D000), 없는 계정 · 틀린 비밀번호(28…)
+WRONG_ADDRESS = (ValueError, asyncpg.InvalidCatalogNameError, asyncpg.InvalidAuthorizationSpecificationError)
 
 
 async def _close(conn) -> None:
@@ -42,15 +44,22 @@ async def _run_alone(conn, name: str, tally: Tally) -> int:
     return FAILED if tally.failed else OK
 
 
-async def _execute(name: str, tally: Tally) -> int:
+async def _connect(name: str):
     limit_s, dsn = JOBS[name].limit_s, os.environ.get("DATABASE_URL")
     if not dsn:
         raise JobConfigError("DATABASE_URL 이 없습니다")
     # statement_timeout: 이 프로세스가 죽어도 DB 에 남은 문장이 상한에서 끝남. command_timeout: 응답 없는 DB 의 ROLLBACK 도 끝남
-    conn = await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=limit_s, server_settings={
-        "timezone": "Asia/Seoul", "statement_timeout": str(int(limit_s * 1000)), "application_name": f"rag_jobs:{name}"})
+    settings = {"timezone": "Asia/Seoul", "statement_timeout": str(int(limit_s * 1000)), "application_name": f"rag_jobs:{name}"}
     try:
-        async with asyncio.timeout(limit_s):
+        return await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=limit_s, server_settings=settings)
+    except WRONG_ADDRESS as e:  # 오류 글에는 비밀번호가 들 수 있어 종류만 옮김
+        raise JobConfigError(f"DATABASE_URL 로 접속할 수 없습니다({getattr(e, 'sqlstate', None) or type(e).__name__})") from None
+
+
+async def _execute(name: str, tally: Tally) -> int:
+    conn = await _connect(name)
+    try:
+        async with asyncio.timeout(JOBS[name].limit_s):
             return await _run_alone(conn, name, tally)
     finally:
         await _close(conn)
@@ -59,9 +68,8 @@ async def _execute(name: str, tally: Tally) -> int:
 async def _run(name: str, tally: Tally) -> int:
     try:
         return await _execute(name, tally)
-    except (JobConfigError, asyncpg.ClientConfigurationError) as e:
-        reason = str(e) if isinstance(e, JobConfigError) else "DATABASE_URL 을 읽을 수 없습니다"  # 접속 글에는 비밀번호가 들 수 있음
-        log.error("작업 설정이 잘못됨: %s", reason, extra={"event": "job.misconfigured", "code": type(e).__name__})
+    except JobConfigError as e:
+        log.error("작업 설정이 잘못됨: %s", e, extra={"event": "job.misconfigured", "code": type(e).__name__})
         return MISCONFIGURED
     except Exception as e:
         log.error("작업 실패", exc_info=True, extra={"event": "job.failed", "code": getattr(e, "sqlstate", None) or type(e).__name__})
