@@ -6,7 +6,7 @@
 import os
 import shlex
 import subprocess
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from airflow.sdk import DAG, CronTriggerTimetable, TriggerRule, Variable, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
@@ -19,6 +19,9 @@ DEFAULTS = {
     # 작업은 시간 상한을 스스로 지킴. 이것은 명령이 아예 돌아오지 않을 때 다음 날까지 막지 않게 하는 것(가장 긴 작업의 상한보다 김)
     "execution_timeout": timedelta(hours=12),
 }
+# `start_date` 를 적지 않음: 적으면 새 DAG 가 지나간 시각의 것을 그 자리에서 돎. 시각이 막 지난 때에 파일을 다시 읽어도 첫 실행을 건너뛰지 않게
+# 10분을 둠(주지 않으면 Airflow 는 하루의 10%인 2.4시간으로 봄). 한 번이라도 돈 DAG 에는 듣지 않음
+JUST_MISSED = timedelta(minutes=10)
 times, problems = read_times(Variable.get(VARIABLE, default=""))
 
 
@@ -50,8 +53,8 @@ def report_failure() -> None:
 
 
 for item in plan(times):
-    with DAG(dag_id=item.dag_id, schedule=CronTriggerTimetable(item.cron, timezone=TIMEZONE), start_date=datetime(2026, 12, 1),
-             catchup=False, max_active_runs=1, is_paused_upon_creation=False, default_args=DEFAULTS, tags=["rag"]) as dag:
+    with DAG(dag_id=item.dag_id, schedule=CronTriggerTimetable(item.cron, timezone=TIMEZONE, run_immediately=JUST_MISSED), catchup=False,
+             max_active_runs=1, is_paused_upon_creation=False, default_args=DEFAULTS, tags=["rag"]) as dag:
         calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE)(name, JOBS[name][1]) for name in item.jobs}
         if LAST in calls and len(calls) > 1:
             [call for name, call in calls.items() if name != LAST] >> calls[LAST]
