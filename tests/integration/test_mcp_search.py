@@ -28,7 +28,7 @@ from test_api_rate_limits import KEY, isolated_db, sample
 from rag_api import main
 from rag_api.contracts.search import SearchRequest, SearchResponse
 from rag_api.search import service
-from rag_shared.limit_settings import startup_settings
+from rag_shared.rate_settings import startup_settings
 from rag_shared.policy_settings import DEFAULTS
 
 REST = "/api/v1/search/documents"

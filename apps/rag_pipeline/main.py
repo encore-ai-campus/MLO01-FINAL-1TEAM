@@ -22,7 +22,7 @@ from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
-from rag_shared.limit_settings import startup_settings
+from rag_shared.rate_settings import startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.policy_settings import reject_retired_env
 from rag_shared.request_limits import RequestLimitsMiddleware

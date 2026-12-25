@@ -35,8 +35,8 @@ from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import (
-    DEFAULT_PATH, LimitSettings, startup_settings,
+from rag_shared.rate_settings import (
+    DEFAULT_PATH, RateSettings, startup_settings,
 )
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
@@ -65,7 +65,7 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
         for name in profile:
             profile[name] = {"minute": burst, "day": day}
     data["rate"].update(enabled=enabled, **changes)
-    return LimitSettings.model_validate(data)
+    return RateSettings.model_validate(data)
 
 
 @asynccontextmanager
@@ -186,7 +186,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
         ) as pipeline_pool:
             data = sample(minute_seconds=3600).model_dump(mode="json")
             data["rate"]["limits"]["manager"]["document"]["day"] = 2
-            policy = LimitSettings.model_validate(data)
+            policy = RateSettings.model_validate(data)
             first = rate.RateLimiter(pool, KEY, policy)
             second = rate.RateLimiter(other_pool, KEY, policy)
             pipeline = rate.RateLimiter(pipeline_pool, KEY, policy)
@@ -810,7 +810,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
         fixed = json.loads(Path(evidence).read_text())
         assert fixed == {"version": 2, "digest": original_digest, "settings": original["rate"], "digest_input": original}
-    assert LimitSettings.model_validate(original).publication_data() == original
+    assert RateSettings.model_validate(original).publication_data() == original
 
     path = tmp_path / "limits.yaml"
     monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
@@ -877,7 +877,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
                 active_legacy = json.loads(json.dumps(original))
                 active_legacy["version"] = 3
                 active_legacy["rate"]["enabled"] = True
-                await writer.publish(LimitSettings.model_validate(active_legacy))
+                await writer.publish(RateSettings.model_validate(active_legacy))
                 assert "archive" not in (await reader.verify()).features
                 await writer.consume("search", user(), None)
                 before = await db.owner.fetchval("SELECT state FROM api_rate.counter")
@@ -910,7 +910,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
                 disabled = json.loads(json.dumps(current))
                 disabled["version"] = 5
                 disabled["rate"]["features"]["archive"] = False
-                await writer.publish(LimitSettings.model_validate(disabled))
+                await writer.publish(RateSettings.model_validate(disabled))
                 assert not (await reader.verify()).features["archive"]
                 assert (await client.post(ARCHIVE, json={"query": "archive"})).status_code == 200
                 assert json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"] == used
@@ -930,7 +930,7 @@ def test_v7_file_replaces_the_v6_policy_and_an_old_app_cannot_bring_it_back():
     """옛 앱(v6, `request` 묶음이 든 게시 지문)과 새 앱(v7)이 섞여 돌 때: 호출 한도 값은 같고, 옛 판의 다시 게시는 거부."""
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
-            new = LimitSettings.model_validate(yaml.safe_load(DEFAULT_PATH.read_bytes()))
+            new = RateSettings.model_validate(yaml.safe_load(DEFAULT_PATH.read_bytes()))
             rate_json = new.rate.model_dump(mode="json")
             old_digest = hashlib.sha256(json.dumps({"version": 6, "policy_sync_timeout_ms": 1000, "rate": rate_json,
                                                     "request": {"qa_question_max_chars": 500}}, sort_keys=True).encode()).hexdigest()

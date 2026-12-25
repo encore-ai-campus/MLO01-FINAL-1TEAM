@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from rag_shared.current_version import KST
-from rag_shared.limit_settings import Feature, RatePolicy
+from rag_shared.rate_settings import Feature, RatePolicy
 
 
 @dataclass

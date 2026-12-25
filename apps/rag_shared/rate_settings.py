@@ -94,7 +94,7 @@ class RatePolicy(SettingsModel):
         return time.fromisoformat(self.daily_reset)
 
 
-class LimitSettings(SettingsModel):
+class RateSettings(SettingsModel):
     version: Positive
     # Bootstrap and refresh must be able to recover from a short admission budget.
     policy_sync_timeout_ms: Positive
@@ -123,12 +123,12 @@ def settings_path() -> Path:
     return Path(os.environ[PATH_ENV]) if PATH_ENV in os.environ else DEFAULT_PATH
 
 
-def read_settings(path: Path) -> LimitSettings:
-    return LimitSettings.model_validate(yaml.load(path.read_bytes(), Loader=UniqueKeyLoader))
+def read_settings(path: Path) -> RateSettings:
+    return RateSettings.model_validate(yaml.load(path.read_bytes(), Loader=UniqueKeyLoader))
 
 
 @lru_cache(maxsize=1)
-def startup_settings() -> LimitSettings:
+def startup_settings() -> RateSettings:
     return read_settings(settings_path())
 
 

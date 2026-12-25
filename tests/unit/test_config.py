@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import DEFAULT_PATH
+from rag_shared.rate_settings import DEFAULT_PATH
 
 
 def test_defaults_and_env():
@@ -216,7 +216,7 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
             assert connect.await_args.args == ("postgresql://fixture",)
             task.return_value.loop.assert_awaited_once()
             connect.return_value.close.assert_awaited_once()
-        assert not {"rag_pipeline.main", "rag_pipeline.ingestion", "rag_shared.limit_settings"} & sys.modules.keys()
+        assert not {"rag_pipeline.main", "rag_pipeline.ingestion", "rag_shared.rate_settings"} & sys.modules.keys()
     """)
     result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

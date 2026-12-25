@@ -17,7 +17,7 @@ from rag_api import main
 from rag_api.feedback import service
 from rag_shared.auth_context import get_auth_context
 from rag_shared.cleanse import cleanse, mask_pii
-from rag_shared.limit_settings import DEFAULT_PATH, LimitSettings
+from rag_shared.rate_settings import DEFAULT_PATH, RateSettings
 from rag_shared.rate_limits import RateLimiter
 
 FEEDBACK = "/api/v1/feedback"
@@ -262,7 +262,7 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
             await db.owner.execute(FEEDBACK_GRANTS)
             data = yaml.safe_load(DEFAULT_PATH.read_text())
             data["rate"]["enabled"] = True
-            settings = LimitSettings.model_validate(data)
+            settings = RateSettings.model_validate(data)
             writer, reader = RateLimiter(pool, KEY, settings), RateLimiter(pipeline, KEY, settings)
             await writer.publish(settings)
             assert (await reader.verify()).limits["employee"]["feedback"].model_dump() == {"minute": 10, "day": 50}
@@ -314,7 +314,7 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
                 assert any(getattr(r, "api_path", None) == FEEDBACK and getattr(r, "code", None) == "RATE_LIMITED"
                            for r in caplog.records)
                 data["rate"]["features"]["feedback"] = False
-                await writer.publish(LimitSettings.model_validate(data | {"version": settings.version + 1}))
+                await writer.publish(RateSettings.model_validate(data | {"version": settings.version + 1}))
                 assert (await client.post(FEEDBACK, json=body)).status_code == 201
                 assert (await usage())["feedback"]["day"][1] == 50
                 if path := os.environ.get("RAG_FEEDBACK_LIMIT_OUT"):
