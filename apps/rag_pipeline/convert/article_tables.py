@@ -50,21 +50,24 @@ def articles_of(cells: list[Cell]) -> list[Block]:
     heads = [cell for cell in cells if cell.row < begin and flat(cell.blocks)]
     names = [cell for cell in heads if cell.row == heads[-1].row]  # 머리와 첫 조문 사이에 빈 줄이 있는 표가 있음
     blocks = [Block(" · ".join(flat(cell.blocks) for cell in heads if cell.row == row), quoted=True) for row in sorted({cell.row for cell in heads})]
+    beside = _beside(cells)
     for row in range(begin, max(cell.row for cell in cells) + 1):
         own = lead.get(row)
         titles = [heading.title.split("(")[0] for heading in _articles(own)] if own else []
         blocks += own.blocks if own else []
-        for cell in _beside(cells, row, bool(titles)):
-            blocks += _quoted(cell, names, list(dict.fromkeys(titles)))
+        for cell in beside.get(row, []):
+            if cell.row == row or titles:  # 여러 조문에 걸쳐 합친 칸은 조문마다 되풀이
+                blocks += _quoted(cell, names, list(dict.fromkeys(titles)))
     return blocks
 
 
-def _beside(cells: list[Cell], row: int, new_article: bool) -> Iterator[Cell]:
-    """이 줄의 옆 칸. 여러 조문에 걸쳐 합친 칸은 조문마다 되풀이."""
+def _beside(cells: list[Cell]) -> dict[int, list[Cell]]:
+    """줄마다 걸친 옆 칸. 줄마다 표 전체를 훑지 않게 한 번에 나눠 둠."""
+    height, rows = max(cell.row for cell in cells) + 1, {}
     for cell in (cell for cell in cells if cell.column > 0):
-        reaches = cell.row < row < cell.row + cell.rows and new_article
-        if cell.row == row or reaches:
-            yield cell
+        for row in range(cell.row, min(cell.row + cell.rows, height)):
+            rows.setdefault(row, []).append(cell)
+    return rows
 
 
 def _quoted(cell: Cell, names: list[Cell], titles: list[str]) -> Iterator[Block]:

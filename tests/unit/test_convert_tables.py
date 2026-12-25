@@ -1,4 +1,6 @@
 """표: 합친 칸, 여러 줄 머리, 첫 줄의 별표 제목. 파일에서 조각의 본문까지."""
+import time
+
 import pytest
 from convert_files import docx, hp, hrun, htbl, hwpx, p, tbl, tc
 
@@ -53,6 +55,14 @@ HEAD = ((down("단위 업무"), down("세부 사항"), span("전결권자", 3)),
 def test_a_head_of_two_lines_is_folded_into_the_first():
     markdown, _ = read(*HEAD, ("인사", "채용", "", "", "○"), ("인사", "교육", "○", "", ""))
     assert "| 단위 업무 | 세부 사항 | 전결권자 담당 | 팀장 | 본부장 |\n| --- |" in markdown and "| 단위 업무 | 세부 사항 | 담당 | 팀장 | 본부장 |" in markdown
+
+
+@pytest.mark.parametrize("lead", ["품목 {}", "제{}조(이름) 글"])
+def test_a_long_table_takes_no_time(lead):
+    cells = [cell(row, column, lead.format(row) if column == 0 else "12만원") for row in range(3000) for column in range(5)]
+    started = time.monotonic()
+    assert table(cells)
+    assert time.monotonic() - started < 2
 
 
 def test_every_chunk_of_a_long_table_knows_whose_column_it_is():

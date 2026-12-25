@@ -1,9 +1,13 @@
 """PDF → 글: 줄 잇기, 머리글 빼기, 표, 의심되는 쪽 알리기."""
+import time
+
 import pytest
 from convert_files import grid, lines, merged_sides, pdf, sideways, text, words
 
+from rag_pipeline.convert.blocks import Block, Cell
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.pdf_lines import Line, join_lines
+from rag_pipeline.convert.pdf_tables import PageTable, join_tables
 from rag_pipeline.convert.read import run as convert
 from rag_shared.cleanse import mask_pii
 
@@ -181,6 +185,13 @@ def test_a_table_going_on_to_the_next_page_is_one_table():
     found, _ = read(first, second)
     assert found.splitlines() == ["| 사무 | 담당 | 팀장 |", "| --- | --- | --- |", "| 여비 | O |  |", "| 구매 |  | O |"]
     assert read(first, grid(60, 800, [80, 90, 80], [head, ["구매", "", "O"]]))[0].count("| 사무 |") == 2  # 열의 자리가 다르면 다른 표
+
+
+def test_a_table_over_hundreds_of_pages_takes_no_time():
+    pages = [[PageTable(1.0, [1.0, 2.0], [Cell(row, column, 1, 1, [Block(f"{page} {row}" if row else "머리")]) for row in range(40) for column in range(2)])] for page in range(600)]
+    started = time.monotonic()
+    (joined,), *others = join_tables(pages)
+    assert joined.cells[-1].row == 39 * 600 and not any(others) and time.monotonic() - started < 2
 
 
 def test_articles_in_a_table_over_two_pages_are_split():

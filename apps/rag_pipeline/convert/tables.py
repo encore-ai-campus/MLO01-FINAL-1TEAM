@@ -51,7 +51,8 @@ def _rows(cells: list[Cell]) -> tuple[tuple[str, ...], ...]:
 def _folded_head(cells: list[Cell], first: list[str]) -> list[str]:
     """머리가 여러 줄이면 첫 줄에 접음: 긴 표를 나눈 조각마다 되풀이되는 것은 첫 줄뿐(`chunk_split.py`).
     둘째 줄부터는 표에 그대로 둠. 없애면 글의 차례가 바뀌어 빠짐 검사에 걸림."""
-    head = [cell for cell in cells if cell.row < _head_height(cells)]
+    height = _head_height(cells)
+    head = [cell for cell in cells if cell.row < height]
     return [" ".join(flat(cell.blocks) for cell in head if cell.column == i) for i in range(len(first))]
 
 

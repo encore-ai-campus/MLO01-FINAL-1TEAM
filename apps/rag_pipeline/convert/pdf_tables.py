@@ -1,6 +1,7 @@
 """PDF 에서 선으로 그린 표를 찾아 칸으로 나누고, 쪽을 넘어간 표를 이음."""
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from typing import Any
 
 from pdfplumber.table import Table, merge_edges
@@ -87,8 +88,8 @@ def _same_columns(last: PageTable | None, following: Line | PageTable) -> bool:
 
 
 def _extend(last: PageTable, following: PageTable) -> None:
-    height = max(cell.row for cell in last.cells) + 1
-    again = _repeated_head(_texts(last), _texts(following))
+    height, more = last.cells[-1].row + 1, following.cells[-1].row + 1
+    again = _repeated_head(_texts(last, more), _texts(following, more))
     last.cells += [replace(cell, row=cell.row - again + height) for cell in following.cells if cell.row >= again]
 
 
@@ -102,8 +103,9 @@ def _repeated_head(first: list[list[tuple[int, str]]], following: list[list[tupl
     return same if same < len(following) else 0
 
 
-def _texts(table: PageTable) -> list[list[tuple[int, str]]]:
-    rows: list[list[tuple[int, str]]] = [[] for _ in range(max(cell.row for cell in table.cells) + 1)]
-    for cell in table.cells:
+def _texts(table: PageTable, height: int) -> list[list[tuple[int, str]]]:
+    """앞의 `height` 줄. 이어 온 긴 표를 쪽마다 처음부터 끝까지 읽지 않게."""
+    rows: list[list[tuple[int, str]]] = [[] for _ in range(height)]
+    for cell in takewhile(lambda cell: cell.row < height, table.cells):
         rows[cell.row].append((cell.column, flat(cell.blocks)))
     return rows
