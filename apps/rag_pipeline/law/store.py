@@ -80,18 +80,19 @@ async def turn_off(conn, doc_codes: Sequence[str]) -> int:
 
 
 async def stored_versions(conn, doc_code: str) -> list[Stored]:
+    """시행일 · 일련번호 · 몇 번째 글 순. 판 이름의 글자 순이면 `.10` 이 `.2` 앞에 옴."""
     rows = await conn.fetch("""
         SELECT law_version_id, law_version, promulgated_date, status, effective_to,
                encode(sha256(convert_to(content_markdown, 'UTF8')), 'hex') AS digest,
                EXISTS (SELECT FROM law_chunk c WHERE c.law_version_id = r.law_version_id) AS searchable
-        FROM law_reference r WHERE doc_code = $1 ORDER BY effective_from, law_version
+        FROM law_reference r WHERE doc_code = $1
     """, doc_code)
     found = []
     for r in rows:
         effective, serial, revision = parse_name(r["law_version"])
         found.append(Stored(r["law_version_id"], Entry(effective, r["promulgated_date"] or effective, serial), revision, r["status"] == "active",
                             r["effective_to"], r["digest"], r["searchable"]))
-    return found
+    return sorted(found, key=lambda s: (s.entry.key, s.revision))
 
 
 async def stored_text(conn, row: Stored) -> str:
