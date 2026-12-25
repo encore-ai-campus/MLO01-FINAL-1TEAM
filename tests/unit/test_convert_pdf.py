@@ -53,6 +53,12 @@ def test_tables_keep_rows_merges_and_open_sides():
         assert codes == ()
 
 
+@pytest.mark.parametrize("x", [60, 60.4, 60.9, 61.3])
+def test_text_printed_twice_to_look_bold_is_read_once(x):
+    twice = "제1조(목적) 이 규정은"
+    assert read(text(x, 700, twice) + text(x + 0.7, 700.6, twice))[0] == "### 제1조(목적)\n\n이 규정은\n"
+
+
 def test_a_box_around_text_is_not_a_table():
     found, _ = read(grid(50, 780, [400], [["제1조(목적) 이 규정은"]]))
     assert found == "### 제1조(목적)\n\n이 규정은\n"

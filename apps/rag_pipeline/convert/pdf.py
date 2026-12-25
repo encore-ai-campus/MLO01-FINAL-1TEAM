@@ -32,6 +32,7 @@ MARGIN_SHARE = 0.12  # 쪽의 위 · 아래에서 머리글이 놓이는 몫
 COLUMN_LINES = 8  # 가운데가 비고 양쪽에 글이 있는 줄이 이만큼이면 두 단
 _UNREADABLE = re.compile(r"\(cid:\d+\)|[\ue000-\uf8ff\ufffd\U000f0000-\U0010fffd\x00-\x08\x0e-\x1f]")
 _BULLET = re.compile(rf"\s*{UNKNOWN}\s*(?=[^\s{UNKNOWN}])")  # 줄 맨 앞의 하나
+_AROUND = [(right, down) for right in (-1, 0, 1) for down in (-1, 0, 1)]
 
 
 @dataclass
@@ -84,7 +85,8 @@ def _read_page(page: Page, notices: Notices) -> _Page:
     notices.add("IMAGE", not unread and sum(BIG_IMAGE <= share < FULL_IMAGE for share in shares), number)
     notices.add("FILLED_FIELD", sum(map(_has_value, page.annots)), number)
     _mark_unreadable(page.chars)
-    page = page.dedupe_chars()  # 굵게 보이려고 같은 글자를 겹쳐 찍은 것
+    if _overprinted(page.chars):
+        page = page.dedupe_chars()
     gap = WORD_GAP_WITH_SPACES if sum(char["text"] == " " for char in page.chars) > len(page.chars) * SPACE_SHARE else WORD_GAP
     found = find_tables(page)
     boxes = [cell for one in found for cell in one.cells]
@@ -97,6 +99,17 @@ def _read_page(page: Page, notices: Notices) -> _Page:
     left = [line.text for line in lines] + [cell for _, block in tables for row in block.rows or () for cell in row]
     notices.add("UNREADABLE", sum(text.count(UNKNOWN) for text in left), number)
     return _Page(number, lines, tables, read=not unread, blank=not letters and not unread)
+
+
+def _overprinted(chars: list[dict[str, Any]]) -> bool:
+    """굵게 보이려고 같은 글자를 거의 같은 자리(1pt 안)에 겹쳐 찍은 쪽. 겹친 글자를 빼는 일이 오래 걸려 있을 때만 하려고 먼저 봄."""
+    seen: set[tuple[str, int, int]] = set()
+    for char in chars:
+        letter, x, y = char["text"], int(char["x0"]), int(char["top"])
+        if any((letter, x + right, y + down) in seen for right, down in _AROUND):
+            return True
+        seen.add((letter, x, y))
+    return False
 
 
 def _inside(char: dict[str, Any], boxes: list[tuple[float, float, float, float]]) -> bool:
