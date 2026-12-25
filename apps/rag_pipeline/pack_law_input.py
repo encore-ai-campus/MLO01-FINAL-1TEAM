@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from rag_pipeline.pack_model import Id, Input, LongId, Nonempty, PackRejected, Reader, Sha, Version, jsonl
+from rag_pipeline.pack_model import Id, Input, LongId, Nonempty, PackRejected, Reader, Sha, Split, Version, jsonl
 from rag_shared.laws import NUMBERED_SQL, parse_name
 from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 
@@ -89,7 +89,7 @@ def _laws(raw: bytes) -> list[dict]:
     return laws
 
 
-def _read(data: dict[str, bytes]) -> tuple[dict, list[str]]:
+def _read(data: dict[str, bytes], _split: Split) -> tuple[dict, list[str]]:
     laws = _laws(data[LAWS])
     versions = unique_index(laws, itemgetter("law_version_id"), "law UUID")
     chunks = jsonl(data[CHUNKS], LawChunk)

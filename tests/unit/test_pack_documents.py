@@ -8,9 +8,11 @@ from fakes_pack import concept, document, write_lines, write_pack
 
 from rag_pipeline.pack_guard import COMPANY_PREFIXES, is_company_id, refuse_company_document
 from rag_pipeline.pack_input import load_pack
+from rag_pipeline.pack_knowledge import _units
 from rag_pipeline.pack_model import PackRejected
 from rag_shared.embed_tokens import load_tokenizer
 
+OTHER_TEXT = "^STD-FIN-901: the chunks were not made from this text$"
 STANDARD = {"doc_type": "standard_template", "source_tier": 2, "doc_id": "STD-FIN-901"}
 
 
@@ -24,6 +26,13 @@ def test_documents_and_terms_are_read_together(tmp_path):
     assert [(d.doc_id, d.doc_version, len(d.chunks), d.links) for d in pack.docs] == [("STD-FIN-901", "v1.0", 1, ["BM-FIN-001"]), ("BM-FIN-001", "v1.2", 1, [])]
     assert [str(d.version_id) for d in pack.docs] == [row["version_id"] for row, _ in docs] and len(pack.concepts) == 1
     assert load(write_pack(tmp_path / "docs", "knowledge", docs=docs)).concepts == ()
+
+
+def test_the_highest_number_of_each_prefix_goes_in_first(tmp_path):
+    ids = ("STD-LGL-999", "STD-LGL-1000", "STD-LGL-X", "STD-FIN-002", "STD-FIN-010", "BM-FIN-001")
+    pack = load(write_pack(tmp_path, "knowledge", docs=[document(i, knowledge_pack="base" if i.startswith("STD") else "benchmark") for i in ids]))
+    units = list(_units(pack))
+    assert sorted(units[:2]) == ["STD-FIN-010", "STD-LGL-1000"] and sorted(units) == sorted(ids)
 
 
 def _change(root, name, edit):
@@ -43,8 +52,9 @@ def _change(root, name, edit):
     ("documents.jsonl", lambda rows: rows[0].update(doc_version="v9.9"), "another document or version|version ID|chunk"),
     ("documents.jsonl", lambda rows: rows.append(dict(rows[0])), "doc_id"),
     ("documents.jsonl", lambda rows: rows.append(document("STD-FIN-902")[0]), "missing chunks"),
-    ("chunks.jsonl", lambda rows: rows[0].update(content="다른 글"), "embed_text"),
-    ("chunks.jsonl", lambda rows: rows[0].update(chunk_id="STD-FIN-901::v1.0::c1"), "chunk identifier"),
+    ("chunks.jsonl", lambda rows: rows[0].update(content="다른 글"), OTHER_TEXT),
+    ("chunks.jsonl", lambda rows: rows[0].update(document(body="## 제1조\n사규의 글")[1][0] | {"version_id": rows[0]["version_id"]}), OTHER_TEXT),
+    ("chunks.jsonl", lambda rows: rows[0].update(chunk_id="STD-FIN-901::v1.0::c1"), OTHER_TEXT),
     ("chunks.jsonl", lambda rows: rows[0].update(chunk_index=2), "chunk_index"),
 ])
 def test_a_file_that_does_not_fit_the_others_is_refused(tmp_path, name, edit, message):

@@ -14,14 +14,6 @@ INDEX_CONCEPTS = """
 SELECT concept_id, dict_version, canonical_term, synonyms, knowledge_pack, allowed_depts
 FROM ontology_concept WHERE status = 'approved' AND is_active
 """
-# Use the same PostgreSQL ordering before and after insertion. Concept arrays are compared in order.
-PROSPECTIVE_CONCEPTS = INDEX_CONCEPTS + """
-UNION ALL
-SELECT * FROM jsonb_to_recordset($1::jsonb) AS pending(
-    concept_id varchar, dict_version varchar, canonical_term varchar, synonyms text[],
-    knowledge_pack varchar, allowed_depts text[]
-)
-"""
 
 
 APPLIED_DICT_VERSION_MAX = 32
@@ -82,12 +74,8 @@ class IndexDictionary:
     patterns: tuple
 
     @classmethod
-    async def load(cls, conn, *, pending=()):
-        if pending:
-            rows = await conn.fetch(PROSPECTIVE_CONCEPTS + " ORDER BY concept_id", json.dumps(pending))
-        else:
-            rows = await index_concepts(conn)
-        return cls.of(rows)
+    async def load(cls, conn):
+        return cls.of(await index_concepts(conn))
 
     @classmethod
     def of(cls, rows):

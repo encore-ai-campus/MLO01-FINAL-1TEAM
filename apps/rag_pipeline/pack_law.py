@@ -3,8 +3,10 @@ from dataclasses import replace
 
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
 from rag_pipeline.law.store import CHUNK, LAW, write_law
-from rag_pipeline.pack_database import InstallError, Kind, Run, column_list
+from rag_pipeline.pack_database import InstallError, column_list
+from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_law_input import check_active_periods
+from rag_pipeline.pack_model import Pack
 
 PRIVILEGES = {("ontology_concept", "SELECT"): INDEX_COLUMNS,
               ("law_reference", "SELECT"): LAW, ("law_reference", "INSERT"): LAW,
@@ -53,9 +55,16 @@ async def pending_laws(conn, pack) -> list[dict]:
     return pending
 
 
+def _units(pack: Pack) -> dict[str, dict]:
+    return {str(law["law_version_id"]): law for law in pack.laws}
+
+
 async def _check(run: Run) -> set[str]:
     async with run.conn.transaction():
-        return {str(law["law_version_id"]) for law in await pending_laws(run.conn, run.pack)}
+        pending = {str(law["law_version_id"]) for law in await pending_laws(run.conn, run.pack)}
+    if pending.intersection(list(_units(run.pack))[:run.state["completed"]]):
+        raise InstallError("previously completed pack data is missing")
+    return pending
 
 
 async def _write(run: Run, law: dict, vectors) -> int:
@@ -70,5 +79,5 @@ async def _write(run: Run, law: dict, vectors) -> int:
     return 1 + len(chunks)
 
 
-KIND = Kind(units=lambda pack: {str(law["law_version_id"]): law for law in pack.laws}, privileges=lambda pack: PRIVILEGES, check=_check,
+KIND = Kind(units=_units, privileges=lambda pack: PRIVILEGES, check=_check,
             texts=lambda pack, law: [c["embed_text"] for c in pack.chunks[law["law_version_id"]]], write=_write)

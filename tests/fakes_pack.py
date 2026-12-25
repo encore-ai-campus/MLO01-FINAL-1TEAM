@@ -2,13 +2,16 @@
 import hashlib
 import json
 import struct
+from dataclasses import asdict
 from uuid import uuid5, NAMESPACE_URL
 
 import yaml
+from fakes import tiny_tokenizer_path
 
 from rag_pipeline.pack_input import READERS
 from rag_pipeline.pack_vectors import input_digest
-from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
+from rag_shared.chunking import chunk_markdown
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_tokenizer
 from rag_shared.embedding import embed_text
 from rag_shared.version_header import content_hash, parse_source, version_id
 
@@ -51,13 +54,13 @@ def markdown(doc_id, body="## 제1조\n합성 서식 본문", **meta):
 
 
 def document(doc_id="STD-FIN-901", body="## 제1조\n합성 서식 본문", **meta):
-    """(documents.jsonl 한 줄, 그 청크들). 청크는 본문 전체 하나."""
+    """(documents.jsonl 한 줄, 그 청크들). 청크는 시험용 토크나이저로 쪼갬."""
     text = markdown(doc_id, body, **meta)
     head, body = parse_source(text)
     digest, version = content_hash(head, body), str(head.get("doc_version"))
     row = {"doc_id": doc_id, "doc_version": version, "version_id": version_id(doc_id, version, digest), "content_hash": digest, "markdown": text}
-    return row, [{"chunk_id": f"{doc_id}::{version}::c001", "version_id": row["version_id"], "doc_id": doc_id, "chunk_index": 1, "section_path": "제1조",
-                  "content": body, "embed_text": embed_text(head["title"], head["chapter_id"], head["chapter_name"], "제1조", body)}]
+    return row, [{"version_id": row["version_id"], "doc_id": doc_id, "chunk_index": n, **asdict(chunk)}
+                 for n, chunk in enumerate(chunk_markdown(head, body, load_tokenizer(tiny_tokenizer_path())), 1)]
 
 
 def write_lines(path, rows):

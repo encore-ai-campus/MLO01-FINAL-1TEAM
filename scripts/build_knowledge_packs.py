@@ -3,8 +3,8 @@
     PYTHONPATH=apps python scripts/build_knowledge_packs.py <새 폴더> --source <정제본> --terms <사전 YAML> --demo <시연 자료 폴더> \\
         --fixes <고친 글 폴더> --vectors <저장한 벡터 JSONL> --version 20261226 --model-revision <판> [--exclude <뺄 문서 번호 파일>]
 
-- 시연용 가상 회사의 사규 · OJT 는 담지 않음. 종류 · 출처 단계 · 번호로 막고(`rag_pipeline.pack_guard`), 고친 글과 용어 전체에서 회사의 이름과
-  번호를 찾아 하나라도 있으면 아무것도 쓰지 않고 자리를 알림(`pack_source`).
+- 시연용 가상 회사의 사규 · OJT 는 담지 않음. 종류 · 출처 단계 · 번호로 막고(`rag_pipeline.pack_guard`), 고친 글과 용어 전체에서 회사의 이름 · 번호와
+  우리 제품 안에서만 쓰는 이름을 찾아 하나라도 있으면 아무것도 쓰지 않고 자리를 알림(`pack_source`).
 - 벡터는 입력 글이 똑같은 것이 저장돼 있으면 그것을, 없으면 임베딩 서버(`EMBED_BASE_URL` · `EMBED_MODEL`)에서 계산함.
 - `--exclude` 의 문서(한 줄에 번호 하나, 출처의 이용 조건 때문에 뺄 때)로 가는 연결도 함께 빼고 수를 알림.
 - 쓴 팩은 설치와 같은 확인(`load_pack`)을 지나야 끝남. 팩 데이터는 커밋하지 않음.
@@ -13,7 +13,6 @@ import argparse
 import hashlib
 import json
 import os
-import struct
 from collections import Counter
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
@@ -26,9 +25,10 @@ from pack_writer import json_line, vector_info, write_manifest
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_knowledge_input import TERMS
+from rag_pipeline.pack_vectors import vector_row
 from rag_shared.chunking import Chunk, chunk_markdown
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
-from rag_shared.embedding import EMBED_DIM, OpenAIEmbeddingClient
+from rag_shared.embedding import OpenAIEmbeddingClient
 
 VECTORS = "chunk_vectors.f16"
 PACKS = {"common": ("base", "benchmark"), "it_service": ("it_service",), "ecommerce": ("ecommerce",)}  # 팩 → 담을 문서 · 용어의 `knowledge_pack`
@@ -50,10 +50,6 @@ def _key(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _pack_vector(values: Iterable[float]) -> bytes:
-    return struct.pack(f"<{EMBED_DIM}e", *values)
-
-
 class Vectors:
     """입력 글의 SHA-256 → 벡터. 저장한 파일은 첫 줄이 모델, 그 뒤 `[해시, 벡터]`."""
 
@@ -65,22 +61,22 @@ class Vectors:
             for line in lines:
                 if line[2:66] in needed:
                     key, vector = json.loads(line)
-                    self.found[key] = _pack_vector(vector)
+                    self.found[key] = vector_row(vector)
 
     def compute(self, texts: Iterable[str], client: OpenAIEmbeddingClient) -> int:
         todo = list({_key(t): t for t in texts if _key(t) not in self.found}.items())
         for start in range(0, len(todo), BATCH):
             part = todo[start:start + BATCH]
             for (key, _), vector in zip(part, client.embed_passages([text for _, text in part]), strict=True):
-                self.found[key] = _pack_vector(vector)
+                self.found[key] = vector_row(vector)
         return len(todo)
 
 
 def _refuse_traces(demo: Demo, docs: Iterable[SourceDocument], terms: Iterable[dict]) -> None:
-    found = [place for doc in docs for place in demo.traces(doc.meta["doc_id"], doc.text)]
-    found += [place for term in terms for place in demo.traces(term["concept_id"], json.dumps(term, ensure_ascii=False))]
+    found = [place for doc in docs for place in demo.traces(doc.meta["doc_id"], doc.values)]
+    found += [place for term in terms for place in demo.traces(term["concept_id"], json.dumps(list(term.values()), ensure_ascii=False))]
     if found:
-        raise Refused(f"시연 회사의 흔적이 {len(found)}곳에 있어 팩을 만들지 않습니다:\n" + "\n".join(found[:50]))
+        raise Refused(f"시연 회사나 우리 제품의 이름이 {len(found)}곳에 있어 팩을 만들지 않습니다:\n" + "\n".join(found[:50]))
 
 
 def _write_pack(folder: Path, head: dict, parts: tuple, vectors: Vectors, args: argparse.Namespace) -> None:

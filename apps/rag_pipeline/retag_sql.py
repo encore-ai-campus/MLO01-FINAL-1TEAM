@@ -6,10 +6,8 @@ DOC_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text, concept
 DOC_DIFF = """
 c.chunk_id=a.id AND (c.tsv IS DISTINCT FROM to_tsvector('simple', a.source) OR c.concept_ids IS DISTINCT FROM a.concepts)
 """
-DOC_HAS_DIFF = f"SELECT EXISTS (SELECT FROM chunk c, {DOC_BATCH} WHERE {DOC_DIFF})"
 LAW_BATCH = "jsonb_to_recordset($1::jsonb) AS a(id varchar, source text)"
 LAW_DIFF = "c.law_chunk_id=a.id AND c.tsv IS DISTINCT FROM to_tsvector('simple', a.source)"
-LAW_HAS_DIFF = f"SELECT EXISTS (SELECT FROM law_chunk c, {LAW_BATCH} WHERE {LAW_DIFF})"
 LAW_UPDATE = f"UPDATE law_chunk c SET tsv=to_tsvector('simple', a.source) FROM {LAW_BATCH} WHERE {LAW_DIFF}"
 
 

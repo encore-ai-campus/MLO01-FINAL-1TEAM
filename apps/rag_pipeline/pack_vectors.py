@@ -50,6 +50,11 @@ def read_vectors(raw: bytes, chunk_ids: Sequence[str]) -> dict[str, bytes]:
     return rows
 
 
+def vector_row(values: Iterable[float]) -> bytes:
+    """파일에 적는 벡터 한 줄."""
+    return _ROW.pack(*values)
+
+
 def vector_text(row: bytes) -> str:
     """`halfvec` 의 글자 꼴. 다섯 자리면 16비트 값이 그대로 되살아남."""
     return "[" + ",".join(f"{x:.5g}" for x in _ROW.unpack(row)) + "]"

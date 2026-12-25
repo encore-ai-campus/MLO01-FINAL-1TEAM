@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from rag_pipeline.law.ports import Entry, LawBody, LawSource, LawSourceError
 from rag_pipeline.law.store import OldLaw, old_articles, stored_text
-from rag_pipeline.law.versions import Key, LawRejected, Slot, Stored, refetch_from, timeline, version_name
+from rag_pipeline.law.versions import Key, LawRejected, Slot, Stored, last_used, refetch_from, timeline, version_name
 from rag_shared.laws import split_articles
 
 
@@ -58,8 +58,8 @@ async def _receive_law(law: Law, source: LawSource, today: date) -> Received:
 
 
 def _kept(rows: Sequence[Stored]) -> list[Stored]:
-    """규칙의 쓰는 판들. 모두 꺼져 있으면 회사가 뺐던 법이라 날마다 마지막 것: 규칙은 지난 판을 다시 받을 길이 없음."""
-    return [r for r in rows if r.on] or list({r.entry.effective: r for r in rows}.values())
+    """규칙의 쓰는 판들. 모두 꺼져 있으면 회사가 뺐던 법이라 빼기 전에 쓰던 판: 규칙은 지난 판을 다시 받을 길이 없음."""
+    return [r for r in rows if r.on] or last_used(rows)
 
 
 async def _repealed_rule(law: Law, source: LawSource) -> LawBody:

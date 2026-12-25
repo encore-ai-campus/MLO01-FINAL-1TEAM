@@ -27,18 +27,20 @@ class Refused(SystemExit):
 
 @dataclass(frozen=True)
 class Demo:
-    """시연 자료 폴더: 두 가상 회사의 문서와, 그 회사를 부르는 말(`names.json`)."""
+    """시연 자료 폴더: 두 가상 회사의 문서와, 팩에 남으면 안 되는 말(`names.json`: 그 회사를 부르는 말과 우리 제품 안에서만 쓰는 이름)."""
     ids: frozenset[str]
     names: re.Pattern
 
     @classmethod
     def read(cls, folder: Path) -> "Demo":
-        """`names.json` 의 `anywhere` 는 글 어디에 있어도, `words` 는 앞에 글자가 붙지 않았을 때만(`원본 프로젝트` 의 `본 프로젝트` 는 아님)."""
+        """`names.json` 의 `anywhere`(회사) · `product`(제품)는 글 어디에 있어도, `words` 는 앞에 글자가 붙지 않았을 때만(`원본 프로젝트` 의
+        `본 프로젝트` 는 아님)."""
         ids = frozenset(parse_source(path.read_text(encoding="utf-8"))[0]["doc_id"] for path in folder.rglob("*.md"))
         listed = json.loads((folder / "names.json").read_text(encoding="utf-8"))
-        if not ids or not listed["anywhere"] or not all(name.strip() for name in (*listed["anywhere"], *listed["words"])):
+        anywhere, words = (*listed["anywhere"], *listed["product"]), listed["words"]
+        if not ids or not listed["anywhere"] or not all(name.strip() for name in (*anywhere, *words)):
             raise Refused(f"시연 자료 폴더에 문서나 이름 목록이 없습니다: {folder}")
-        parts = [_spaced(name) for name in listed["anywhere"]] + [rf"(?<![0-9A-Za-z가-힣]){_spaced(name)}" for name in listed["words"]]
+        parts = [_spaced(name) for name in anywhere] + [rf"(?<![0-9A-Za-z가-힣]){_spaced(name)}" for name in words]
         return cls(ids, re.compile("|".join(parts), re.I))
 
     def traces(self, label: str, text: str) -> list[str]:
@@ -62,6 +64,12 @@ class SourceDocument:
     def of(cls, text: str, given: str) -> "SourceDocument":
         meta, body = parse_source(text)
         return cls(text, meta, body, given)
+
+    @property
+    def values(self) -> str:
+        """머리말의 칸 이름(`security_level` 등)을 뺀 글. 줄은 원문 그대로."""
+        head, end, body = self.text.partition("\n---\n")
+        return re.sub(r"^\w+:", "", head, flags=re.M) + end + body
 
     @property
     def digest(self) -> str:

@@ -7,11 +7,11 @@ from contextlib import asynccontextmanager
 import asyncpg
 import pytest
 from build_law_pack import build, write_files, write_manifest
-from integration_common import fake_vec
+from integration_common import fake_vec, keep_process_dictionary
 from law_common import CountingEmbedder, LawGoKr, RuleWorld, World, day
 from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
-from test_law_sync import TOKENIZER, _install, _old, keep_process_dictionary
+from test_law_sync import TOKENIZER, _install, _old
 
 from rag_pipeline.law.store import old_laws
 from rag_pipeline.law.sync import LawTools, identify, sync_law
