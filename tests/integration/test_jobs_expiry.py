@@ -149,6 +149,43 @@ def test_a_document_held_by_someone_is_left_for_the_next_run(monkeypatch, capsys
     asyncio.run(go())
 
 
+def test_extending_at_the_same_moment_ends_open_or_closed_but_never_between(monkeypatch, capsys):
+    """담당자의 연장 API 와 종료 작업이 같은 문서를 기다리다 차례로 들어감: 먼저 온 쪽이 이김."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_app") as app:
+            owner, call, today = db.owner, caller(db, monkeypatch, capsys), today_kst()
+            await prepare(owner)
+            _later(monkeypatch, 1)  # 작업은 자정이 지난 뒤, 연장은 자정 앞에 누른 것
+            other = await asyncpg.connect(db.dsn("postgres"))
+
+            async def waiting(n):
+                async with asyncio.timeout(10):
+                    while await owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                                               " AND wait_event_type = 'Lock'") < n:
+                        await asyncio.sleep(0.02)
+            try:
+                async with http(_make_app(app)) as client:
+                    for doc_id, job_first in (("EXP-JOB", True), ("EXP-API", False)):
+                        vid = await _seed(owner, doc_id, today)
+
+                        def extend():
+                            return client.post(f"{DOCS}/{doc_id}/extend", json={"effective_to": (today + timedelta(days=9)).isoformat()},
+                                               headers=_as("fin"))
+                        async with other.transaction():
+                            await other.execute("SELECT 1 FROM document WHERE doc_id = $1 FOR UPDATE", doc_id)
+                            first = asyncio.create_task(call("expire_due") if job_first else extend())
+                            await waiting(1)
+                            second = asyncio.create_task(extend() if job_first else call("expire_due"))
+                            await waiting(2)
+                        got = await asyncio.gather(first, second)
+                        job, response = got if job_first else reversed(got)
+                        assert (job, response.status_code, await _state(owner, vid)) == (
+                            ((jobs.OK, 1, 0), 409, CLOSED) if job_first else ((jobs.OK, 0, 0), 200, OPEN))
+            finally:
+                await other.close()
+    asyncio.run(go())
+
+
 def test_one_failing_document_rolls_back_alone(monkeypatch, capsys):
     async def go():
         async with isolated_db() as db:
