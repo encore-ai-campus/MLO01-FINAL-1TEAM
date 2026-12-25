@@ -10,7 +10,7 @@ _NUMBER = r"(?:제\s*)?\d+(?:\s*-\s*\d+)?(?:\s*의\s*\d+)?(?:\s*호(?:\s*의\s*\
 _START = re.compile(rf"(?P<open>[\[<【〔〈(＜]\s*)?(?P<name>별\s*[표지](?:\s*서\s*식)?(?:\s*(?P<number>{_NUMBER}))?(?:\s*서\s*식)?)\s*(?P<close>[\]>】〕〉)＞])?")
 # 닫는 괄호 바로 뒤가 이 꼴이면 별표를 가리키는 문장
 _CITED = re.compile(r"(?:의|에|을|를|은|는|이|가|과|와|로|으로|및|또는|내지|부터|까지|참조|중)(?=[\s\[<]|$)|[과와]\s*같|에\s*(?:의|따)|[,，·ㆍ、~]")
-_NOTE = re.compile(r"\s*(?:[<＜〈][^>＞〉]*[>＞〉]|[(\[]\s*(?:개정|신설|삭제|전문개정)[^)\]]*[)\]])")
+_NOTES = re.compile(r"(?:\s*(?:[<＜〈][^>＞〉]*[>＞〉]|[(\[]\s*(?:개정|신설|삭제|전문개정)[^)\]]*[)\]]))*")
 _SENTENCE = re.compile(r".*다$|.+[.。]$")
 _PLAIN = re.compile(r"$|[.(<]|\s+(?!.*(?:을|를|은|는|에|에게|에서)$)")  # 괄호가 없으면 이름과 띄어 썼고 문장이 끊긴 것이 아니어야
 
@@ -26,13 +26,20 @@ def find_attached(line: str) -> tuple[str, str] | None:
         return None
     if _CITED.match(rest.strip()):
         return None
-    note = re.match(rf"(?:{_NOTE.pattern})*", rest)[0]
+    note = _NOTES.match(rest)[0]
     name = rest[len(note):].strip()
     if len(name) > MAX_NAME or _SENTENCE.match(name):
         return None
     if note.strip() and name:  # 글의 차례를 지키려고 이름도 본문에
         return found["name"], f"{note.strip()} {name}"
     return found["name"] + ("" if name in ("", ".") else " ") + name, note.strip()
+
+
+def names_only(line: str) -> bool:
+    """`[별지 제1호 서식] <개정 2018. 1. 18.>` 처럼 이름과 번호와 고친 날뿐인 줄."""
+    line = " ".join(line.split())
+    found = _START.match(line)
+    return bool(found and _NOTES.fullmatch(line, found.end()))
 
 
 def _stands_alone(found: re.Match, line: str) -> bool:

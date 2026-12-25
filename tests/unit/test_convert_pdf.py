@@ -118,6 +118,24 @@ def test_a_line_must_come_three_times_at_one_height_to_be_a_running_head():
     assert found.count("여비 규정") == 4 and codes == ()
 
 
+ENDLESS = "제3조(여비) 출장하는 사원에게 지급하는 여비의 금액과 방법 그리고 정산하는 절차는"
+
+
+@pytest.mark.parametrize("line", ["[별표 1] 기준에 의하여 직급과 출장지와 출장 일수에 따라 지급하되 그 하루의 금액이", "별표 1 기준에 의하여 직급과 출장지와 출장 일수에 따라 지급하되 그 하루의 금액이", "[별지 제2호 서식] 신청서를 작성하여 소속 부서의 장에게 낸 다음 경영지원팀의 확인을 받고 금액이", "<별표 2> 여비 지급표에서 직급과 출장지와 출장 일수에 따라 정하는 하루의 금액이"])
+def test_a_sentence_going_on_with_a_form_name_is_not_cut(line):
+    found, _ = read(lines(ENDLESS, line, "10만원을 넘으면 대표이사의 승인을 받는다."))
+    assert "## 별" not in found and f"절차는 {line} 10만원을" in found
+
+
+@pytest.mark.parametrize("line", ["[별지 제1호 서식]", "<별지 제1호 서식> <개정 2018. 1. 18.>", "[별표 1]"])
+def test_a_form_name_alone_is_a_title_even_after_an_endless_line(line):
+    assert "\n## 별" in read(lines(ENDLESS, line, "성명을 적는다."))[0]
+
+
+def test_a_form_title_after_a_finished_sentence_is_a_title():
+    assert "\n## 별표 1 여비 지급표\n" in read(lines(ENDLESS + " 따로 정한다.", "[별표 1] 여비 지급표", "서울은 12만원"))[0]
+
+
 def test_a_centred_supplement_title_does_not_swallow_the_next_line():
     found, _ = read(lines(FULL) + text(270, 700, "부 칙") + text(60, 684, "이 정관은 1981년 9월 1일부터 시행한다.") + text(270, 640, "제2장 회의") + text(60, 624, "이사회는 둔다."))
     assert found.split("\n\n")[1:] == ["## 부칙", "이 정관은 1981년 9월 1일부터 시행한다.", "## 제2장 회의", "이사회는 둔다.\n"]
