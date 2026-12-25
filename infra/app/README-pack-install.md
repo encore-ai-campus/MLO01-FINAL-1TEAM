@@ -23,7 +23,7 @@ Direct invocation uses the same entry point, for example `PYTHONPATH=apps python
 
 `requires` in the manifest lists the packs that must be installed first. The installer reads the install history (`data_sync_log`) and stops before the first write when one is missing.
 
-A knowledge pack lists `documents.jsonl` with `chunks.jsonl`, `ontology_concepts_v2.yaml`, or all three. Each line of `documents.jsonl` holds one current document with its header; the installer computes the content hash, the version ID and the embedding inputs again and compares them. **Company policies and onboarding guides never belong in a pack.** The builder and the installer refuse every document that is not a `standard_template` or `benchmark_reference` with `source_tier` 2, or whose number starts with a prefix that uploads give to company policies. Upload those documents after the packs are installed.
+A knowledge pack lists `documents.jsonl` with `chunks.jsonl`, `ontology_concepts_v2.yaml`, or all three. Each line of `documents.jsonl` holds one current document with its header; the installer computes the content hash and the version ID again, splits the document again and compares the chunks. **Company policies and onboarding guides never belong in a pack.** The builder and the installer refuse every document that is not a `standard_template` or `benchmark_reference` with `source_tier` 2, or whose number starts with a prefix that uploads give to company policies. Upload those documents after the packs are installed.
 
 Documents of the domain packs appear in search when the matching business pack is active.
 
@@ -66,7 +66,7 @@ docker compose -f infra/app/compose.pack.yml run --rm pack-import --apply
 | `RAG_PACK_DEPT_MAP` | JSON object from the pack's department codes to the company's, for example `{"ENG": "DEV", "CX": "CS"}`. It applies to the owner and reader departments of documents and terms, not to text inside documents. Codes that the company does not have stop the installation and are listed. Use the same map for every pack; a different one is refused and the earlier map is shown. |
 | `GRAPH_BACKEND`, `AGE_GRAPH_NAME` | The values of the document worker. With `age` the links between documents are also written to the graph. |
 
-The installer verifies the v2.3 tables, column privileges, and login/effective role before its first write. Initial dictionary injection and installs that leave index values equal can use the base pack privileges. Source validation uses the worker's document row-lock privileges. The installer checks `UPDATE` on `chunk(tsv, concept_ids, applied_dict_version)` when document tokens or concept tags change. When dictionary changes alter existing law search tokens, the installer checks `UPDATE` on `law_chunk(tsv)` for those index updates. Check the relevant effective grants with the DBA before applying a pack that requires retagging. Roll out the corresponding publisher and restore worker code before applying a dictionary pack.
+The installer verifies the v2.3 tables, column privileges, and login/effective role before its first write. A pack with terms always needs the retagging privileges, `UPDATE` on `chunk(tsv, concept_ids, applied_dict_version)` and on `law_chunk(tsv)`, because its terms change the search index of installed documents and laws. The installer checks them before its first write. Source validation uses the worker's document row-lock privileges. Check the relevant effective grants with the DBA before applying a pack with terms. Roll out the corresponding publisher and restore worker code before applying a dictionary pack.
 
 ## What the company already has
 
@@ -75,9 +75,12 @@ The installer adds and never replaces. The result line counts what it left alone
 | Result | Meaning |
 |---|---|
 | `skipped_documents` | documents whose number already exists |
-| `other_documents` | numbers among them that belong to a different company document, or to an upload in progress. The pack makes no link to these numbers |
+| `other_documents` | numbers among them that belong to a different document the company uploaded, or to an upload in progress. The pack makes no link to these numbers |
+| `revoked_links` | links that this installation had already made to a number before the company took it, turned off again: the number and how many. Links that were there before the installation stay |
 | `skipped_terms` | terms whose ID exists or whose wording an active term with the same readers already uses |
 | `overlapping_terms` | IDs of the terms skipped because of their wording |
+
+Documents that an earlier pack or the development seed script put in are not the company's own: they are skipped, and links to them are made. A term whose source document the company has unpublished, narrowed or let expire goes in without its source.
 
 After the installation the documents and terms belong to the company: revise, unpublish or replace them in the ordinary screens. Uploads may continue during an installation. Publishing and dictionary edits wait while the terms are written: a few seconds for the common pack, about half a minute for a domain pack whose terms occur in many installed documents. Installing the common pack takes about ten minutes, most of it for indexing the text.
 
