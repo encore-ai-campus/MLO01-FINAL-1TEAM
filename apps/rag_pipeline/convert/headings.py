@@ -14,7 +14,7 @@ _NO = r"제\s*(\d+(?:\s*-\s*\d+)?)\s*"
 _ARTICLE_NO = rf"{_NO}조(?:\s*의\s*(\d+))?"
 _OPENING, _CLOSING = "([【（", ")]】）"
 _ARTICLE = re.compile(rf"{_ARTICLE_NO}\s*[(\[【（]({nested(_OPENING, _CLOSING)})[)\]】）]")
-_REMOVED = re.compile(rf"{_ARTICLE_NO}\s*[<(\[]?\s*삭\s*제(?![가-힣])")
+_REMOVED = re.compile(rf"{_ARTICLE_NO}\s*(?:[<(\[]\s*)?삭\s*제(?![가-힣])")
 _BARE_ARTICLE = re.compile(rf"{_ARTICLE_NO}")
 _LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?([.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
 _DOTTED = re.compile(rf"{_ARTICLE_NO}\s*([.:])\s+(\S.*)")  # `제1조. 목적`: 점이 있어 `제10조에 따른` 과 헷갈리지 않음

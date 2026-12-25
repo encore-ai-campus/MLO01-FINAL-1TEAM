@@ -1,4 +1,6 @@
 """장 · 조 제목과 Markdown. 결과는 Markdown 이 아니라 조각의 본문으로 봄(제목 줄은 조각에 들어가지 않음)."""
+import time
+
 import pytest
 
 from rag_pipeline.convert.blocks import Block, plain
@@ -150,6 +152,13 @@ def test_markdown_signs_in_the_body_do_not_break_it():
 def test_titles_inside_table_cells_are_not_split():
     markdown, codes = written(Block(rows=(("현행", "개정"), ("제3조(숙박비) 1박 10만원", "제3조(숙박비) 1박 12만원"))))
     assert "###" not in markdown and codes == ("WARN:CONVERT_HEADING_IN_TABLE:2",)
+
+
+@pytest.mark.parametrize("line", ["가" + "." * 200_000 + "나", "가" + "…" * 200_000 + "나", "제1장" + " " * 200_000 + "x", "제1조" + " " * 200_000 + "x", "제1조" + "\t" * 200_000 + "x"])
+def test_long_runs_of_dots_and_spaces_take_no_time(line):
+    started = time.monotonic()
+    written(line)
+    assert time.monotonic() - started < 2
 
 
 def test_unbreakable_hyphens_and_spaces_become_plain():
