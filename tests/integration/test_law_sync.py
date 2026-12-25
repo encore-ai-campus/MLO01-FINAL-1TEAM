@@ -435,6 +435,21 @@ def test_missing_rule_ends_once_and_can_come_back(run):
     run(check)
 
 
+def test_days_without_the_rule_stay_empty_when_it_returns_with_a_new_serial(run):
+    async def check(bench):
+        world = RuleWorld("777", ("2026-07-15", 500))
+        await _rule_sync(bench, world, "2026-12-25")
+        world.now, world.repealed[500] = None, "2026-07-15"
+        await _rule_sync(bench, world, "2026-12-27")
+        for today, version in (("2027-03-01", ("2027-03-01", 600)), ("2027-03-02", ("2027-03-01", 600)), ("2027-05-01", ("2027-05-01", 601))):
+            world.now = version
+            await _rule_sync(bench, world, today)
+        days = ("2026-12-26", "2026-12-27", "2027-02-28", "2027-03-01", "2027-04-30", "2027-05-01")
+        assert [[name for _, name in await bench.answers(d, RULE_CODE)] for d in days] == [
+            ["20260715-500"], [], [], ["20270301-600"], ["20270301-600"], ["20270501-601"]]
+    run(check)
+
+
 def test_rule_gone_before_the_first_sync(run, tmp_path):
     async def check(bench):
         rows = [row | {"title": "[행정규칙·고시] 시험고시"} for row in _old(1, serial="ADM-500", start="2026-07-15")]

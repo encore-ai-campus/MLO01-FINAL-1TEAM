@@ -66,6 +66,16 @@ async def _repealed_rule(law: Law, source: LawSource) -> LawBody:
     return body
 
 
+def _rule_line(before: Sequence[Stored], now: Entry) -> list[Entry]:
+    """저장된 판들 뒤에 지금 판. 끝이 다음 판의 전날보다 앞인 판은 그때 없어졌던 것이라, 그 빈 기간을 폐지처럼 경계로 남김."""
+    line = []
+    for row, after in zip(before, [*(r.entry for r in before[1:]), now]):
+        line.append(row.entry)
+        if row.end and (gone := row.end + timedelta(days=1)) < after.effective:
+            line.append(Entry(gone, gone, 0, repeals=True))
+    return [*line, now]
+
+
 async def _receive_rule(law: Law, source: LawSource, today: date) -> Received:
     """행정규칙은 목록이 없어 저장된 판 뒤에 지금 판을 이음. 시행 예정과 멈춘 사이의 판은 받을 길이 없음."""
     now = await source.rule(law.number)
@@ -74,7 +84,7 @@ async def _receive_rule(law: Law, source: LawSource, today: date) -> Received:
         raise LawRejected("OTHER_LAW", law.number)
     entry = Entry(body.text.effective, body.text.promulgated, body.text.serial)
     on = [r for r in law.rows if r.on]
-    line = [r.entry for r in on if r.entry.effective < entry.effective] + [entry]
+    line = _rule_line([r for r in on if r.entry.effective < entry.effective], entry)
     held = next((r for r in on if r.entry.key == entry.key), None)
     bodies = {} if held else {entry.key: body}
     if now:
