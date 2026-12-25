@@ -26,7 +26,10 @@ _CITED = re.compile(r"(?:의|에|을|를|은|는|과|와|로|으로|에서|에�
 _LEVEL_SENTENCE = re.compile(r"(?:및|또는|내지|의|에|에서)\s|.*(?:다|[.。])$")
 _STARTS = re.compile(rf"{_NO}[조장]")
 MAX_LEVEL_TITLE = 60
-_NAME = re.compile(r"[(\[【（].*|(?![①-⑳\d제]|[가-하][.)]|[-•·※○□]).{1,20}(?<![.다])")  # 괄호로 시작하거나, 항목도 문장도 아닌 짧은 글
+_NAME = re.compile(r"[(\[【（].*|(?![①-⑳\d]|제\s*\d|[가-하][.)]|[-•·※○□]).{1,20}(?<![.다])")  # 괄호로 시작하거나, 항목도 문장도 아닌 짧은 글
+# `연차휴가는 15일로 함` 은 문장이라 이름이 아님. 같은 글자로 끝나는 이름은 법령과 사규에 나온 낱말만
+# shortcut: 목록에 없는 이름(`운임`)은 제목이 되지 못하고 본문에 남음(`UNUSED_HEADING`). 그런 문서가 잦으면 낱말을 더함
+_SENTENCE_END = re.compile(r".*[함됨임음](?<!위임)(?<!책임)(?<!선임)(?<!해임)(?<!퇴임)(?<!연임)(?<!중임)(?<!겸임)(?<!강임)(?<!전임)(?<!신임)(?<!재임)(?<!사임)(?<!배임)(?<!보임)(?<!투표함)(?<!서류함)")
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,7 @@ def names_previous(line: str) -> bool:
 
 
 def _is_short_name(text: str) -> bool:
-    return bool(_NAME.fullmatch(text))
+    return bool(_NAME.fullmatch(text)) and not _SENTENCE_END.fullmatch(text)
 
 
 def join_name(number: str, name: str) -> str:

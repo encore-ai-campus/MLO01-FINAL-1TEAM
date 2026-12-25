@@ -96,6 +96,14 @@ def test_a_number_alone_takes_its_name_from_the_next_line():
     assert codes == ()
 
 
+@pytest.mark.parametrize("line, title", [
+    ("연차휴가는 15일로 함", None), ("신청서를 제출함", None), ("기간은 1년임", None), ("권한의 위임", "제5조(권한의 위임)"), ("제조물책임", "제5조(제조물책임)"),
+    ("회사가 부담하는 책임", "제5조(회사가 부담하는 책임)"), ("회사 또는 대표자의 책임", "제5조(회사 또는 대표자의 책임)")])
+def test_a_sentence_after_a_bare_number_is_not_its_name(line, title):
+    text, codes = written(Block("제5조"), Block(line))
+    assert text == (f"### {title}\n" if title else f"제5조\n\n{line}\n") and codes == (() if title else ("WARN:CONVERT_UNUSED_HEADING:1",))
+
+
 def test_lines_that_look_like_titles_but_are_not_used_are_counted():
     assert written("제1조 목적", "이 규정은", "제10조에 따른 금액")[1] == ("WARN:CONVERT_UNUSED_HEADING:2",)
 
