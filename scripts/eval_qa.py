@@ -478,6 +478,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
                                     ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
                                     pii_block=DEFAULTS["input_pii_policy"].block_types,  # 이력을 보내지 않아 쓰이지 않음
                                     max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars,  # 위와 같음
+                                    history_policy=DEFAULTS["qa_history"],
                                     on_evidence_selected=sent.extend)
     return response, sent
 

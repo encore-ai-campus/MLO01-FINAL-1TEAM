@@ -21,7 +21,12 @@ from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflow
 
 log = logging.getLogger(__name__)
 # 옛 환경 변수 → 옮겨 간 자리. 있으면 기동 거부: 회사가 좁힌 파일이 조용히 무시돼 기본값으로 넓어지지 않게(계획 0.3)
-RETIRED_ENV = {"RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('document_workflow_policy')"}
+RETIRED_ENV = {
+    "RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('document_workflow_policy')",
+    "QA_HISTORY_PROMPT_TURNS": "DB system_setting('qa_history') 의 prompt_turns",
+    "QA_HISTORY_INCLUDE_ASSISTANT": "DB system_setting('qa_history') 의 include_assistant",
+    "QA_REWRITE_MODE": "DB system_setting('qa_history') 의 rewrite_mode",
+}
 
 KEYS: dict[str, type[BaseModel]] = {
     "document_workflow_policy": DocumentWorkflowPolicy,

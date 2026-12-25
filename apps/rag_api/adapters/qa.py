@@ -20,6 +20,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         return await service.answer(state.engine, state.llm, state.rules, request_departments(request),
                                     request_qa_departments(request), body, ctx, trace_id, pool=state.pool, ip=client_ip(request),
                                     pii_block=pii_block(request),
-                                    max_question_chars=request_policy(request, "request_limits").qa_question_max_chars)
+                                    max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
+                                    history_policy=request_policy(request, "qa_history"))
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc

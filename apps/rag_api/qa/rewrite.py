@@ -14,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
 from rag_shared.cleanse import protect_pii
+from rag_shared.policy_settings.request_limits import QaHistoryPolicy
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ class RewriteResult:
 
 def sanitize_history(
     history: Sequence[ConversationTurn],
-    cfg: Config,
+    policy: QaHistoryPolicy,
     *,
     pii_block: Collection[str],
     for_external_rewrite: bool = False,
@@ -73,7 +74,7 @@ def sanitize_history(
         if for_external_rewrite:
             if turn.role != "user":
                 continue
-        elif turn.role == "assistant" and not cfg.qa_history_include_assistant:
+        elif turn.role == "assistant" and not policy.include_assistant:
             continue
         normalized = unicodedata.normalize("NFC", turn.content)
         masked_text, blocked_kinds, _ = protect_pii(normalized, pii_block)
@@ -92,13 +93,13 @@ def sanitize_history(
     return tuple(cleaned)
 
 
-def should_rewrite(question: str, history: Sequence[ConversationTurn], cfg: Config) -> bool:
+def should_rewrite(question: str, history: Sequence[ConversationTurn], policy: QaHistoryPolicy) -> bool:
     """후속 질문 Rewrite 수행 여부를 판정합니다(P3-2)."""
     if not history or not any(t.role == "user" for t in history):
         return False
-    if cfg.qa_rewrite_mode == "off":
+    if policy.rewrite_mode == "off":
         return False
-    if cfg.qa_rewrite_mode == "always":
+    if policy.rewrite_mode == "always":
         return True
     # shortcut: 1차 기본값은 always, 멀티턴 평가 데이터 축적 후 heuristic 규칙 보정
     q = question.strip()
@@ -157,9 +158,10 @@ async def rewrite_query(
     pack: str,
     trace_id: str,
     max_chars: int,
+    policy: QaHistoryPolicy,
 ) -> RewriteResult:
     """후속 질문 경량 LLM Rewrite를 수행하고, 실패·미승인·비정상 출력 시 `rule_rewrite`로 안전 폴백합니다."""
-    if not should_rewrite(question, history, cfg):
+    if not should_rewrite(question, history, policy):
         return RewriteResult(question, "none", False)
 
     def _fallback(reason: str) -> RewriteResult:

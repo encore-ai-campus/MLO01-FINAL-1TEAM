@@ -20,7 +20,7 @@ def settings_snapshot(**values) -> SimpleNamespace:
 
 
 # `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
-QA_SETTINGS = {"max_question_chars": DEFAULTS["request_limits"].qa_question_max_chars}
+QA_SETTINGS = {"max_question_chars": DEFAULTS["request_limits"].qa_question_max_chars, "history_policy": DEFAULTS["qa_history"]}
 
 
 @functools.cache

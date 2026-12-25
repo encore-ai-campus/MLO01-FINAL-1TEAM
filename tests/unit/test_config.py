@@ -135,23 +135,16 @@ def test_p1a_expansion_and_r3_config_defaults_env_and_bool_rejection():
 
 def test_qa_multiturn_config_defaults_env_and_validation():
     c = Config(database_url="x")
-    assert (c.qa_rewrite_mode, c.qa_rewrite_timeout_s, c.qa_rewrite_max_tokens,
-            c.qa_history_prompt_turns, c.qa_history_include_assistant) == ("always", 3.0, 128, 4, True)
+    assert (c.qa_rewrite_timeout_s, c.qa_rewrite_max_tokens) == (3.0, 128)
     c2 = Config.from_env({
         "DATABASE_URL": "x",
         "LLM_TIMEOUT_S": "10",
-        "QA_REWRITE_MODE": "heuristic",
         "QA_REWRITE_TIMEOUT_S": "2.5",
         "QA_REWRITE_MAX_TOKENS": "64",
-        "QA_HISTORY_PROMPT_TURNS": "0",
-        "QA_HISTORY_INCLUDE_ASSISTANT": "false",
     })
-    assert (c2.qa_rewrite_mode, c2.qa_rewrite_timeout_s, c2.qa_rewrite_max_tokens,
-            c2.qa_history_prompt_turns, c2.qa_history_include_assistant) == ("heuristic", 2.5, 64, 0, False)
-    assert Config.from_env({"DATABASE_URL": "x", "QA_REWRITE_MODE": "off", "QA_REWRITE_MAX_TOKENS": "32"}).qa_rewrite_mode == "off"
+    assert (c2.qa_rewrite_timeout_s, c2.qa_rewrite_max_tokens) == (2.5, 64)
+    assert Config.from_env({"DATABASE_URL": "x", "QA_REWRITE_MAX_TOKENS": "32"}).qa_rewrite_max_tokens == 32
     for bad in (
-        {"qa_rewrite_mode": "auto"},
-        {"qa_rewrite_mode": "ALWAYS"},
         {"qa_rewrite_timeout_s": 0.0},
         {"qa_rewrite_timeout_s": -1.0},
         {"qa_rewrite_timeout_s": float("nan")},
@@ -160,9 +153,6 @@ def test_qa_multiturn_config_defaults_env_and_validation():
         {"llm_timeout_s": 2.0, "qa_rewrite_timeout_s": 3.0},
         {"qa_rewrite_max_tokens": 31},
         {"qa_rewrite_max_tokens": True},
-        {"qa_history_prompt_turns": -1},
-        {"qa_history_prompt_turns": True},
-        {"qa_history_include_assistant": 1},
     ):
         with pytest.raises(ValueError):
             Config(database_url="x", **bad)

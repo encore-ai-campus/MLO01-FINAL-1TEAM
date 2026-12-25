@@ -7,12 +7,12 @@ from asgi_client import post, request
 from fakes import settings_snapshot
 
 from rag_api.adapters.rest import public
-from rag_api.contracts.common import Status
+from rag_api.contracts.common import ApiError, Status
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app
 from rag_pipeline.main import create_app as create_pipeline
 from rag_shared.auth_context import AuthContext, get_auth_context
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.request_limits import current_limits
 
 LIMITS = DEFAULTS["request_limits"]
@@ -196,3 +196,22 @@ def test_only_the_upload_route_gets_the_upload_size(app):
     for method, path in (("POST", UPLOAD + "/"), ("GET", UPLOAD), ("POST", "/internal/v1/settings/sync")):
         assert request(pipe, method, path, content=b"x" * 20001).status_code == 413, (method, path)
     assert request(pipe, "GET", "/healthz").status_code == 200
+
+
+def test_answer_gets_the_running_history_setting_and_question_length(app, monkeypatch):
+    """REST · MCP 공용 실행 경로가 이 요청이 고정한 판의 값을 답변 본체에 넘김."""
+    from rag_api.qa import service
+    seen = []
+
+    async def answer(*_, history_policy, max_question_chars, **__):
+        seen.append((history_policy, max_question_chars))
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "여기까지만")
+    monkeypatch.setattr(service, "answer", answer)
+    app.state.engine = app.state.llm = app.state.rules = app.state.pool = None
+    changed = parse_setting("qa_history", {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"})
+    for policy, length in ((DEFAULTS["qa_history"], 500), (changed, 900)):
+        app.state.settings_snapshot = settings_snapshot(
+            departments={}, qa_departments=None, qa_history=policy,
+            request_limits=LIMITS.model_copy(update={"qa_question_max_chars": length}))
+        assert post(app, QA, {"question": "가" * length}).status_code == 503
+    assert seen == [(DEFAULTS["qa_history"], 500), (changed, 900)]

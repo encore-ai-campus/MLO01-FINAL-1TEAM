@@ -27,6 +27,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.policy import denial_reason
+from rag_shared.policy_settings.request_limits import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
@@ -89,7 +90,7 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
                  qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
                  pool, ip: str | None, pii_block: Collection[str], max_question_chars: int,
-                 purpose: Literal["qa", "evaluation"] = "qa",
+                 history_policy: QaHistoryPolicy, purpose: Literal["qa", "evaluation"] = "qa",
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
@@ -159,7 +160,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, cfg, pii_block=pii_block, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, history_policy, pii_block=pii_block, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
@@ -172,7 +173,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     if rewrite_history:
         rewrite_res = await rewrite_query(
             req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_question_chars,
+            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_question_chars, policy=history_policy,
         )
     else:
         rewrite_res = RewriteResult(req.question, "none", False)
@@ -228,7 +229,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
-        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], cfg,
+        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], history_policy,
                                  pii_block=pii_block, trace_id=trace_id)
                 if lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
@@ -283,8 +284,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
     prompt_history = (
-        history_for_prompt[-cfg.qa_history_prompt_turns :]
-        if (history_for_prompt and cfg.qa_history_prompt_turns > 0) else ()
+        history_for_prompt[-history_policy.prompt_turns :]
+        if (history_for_prompt and history_policy.prompt_turns > 0) else ()
     )
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)

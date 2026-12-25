@@ -8,7 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
 from rag_shared.workflow_policy import (
     DEFAULT_WORKFLOW_POLICY,
     DocumentWorkflowPolicy,
@@ -57,12 +57,15 @@ def test_default_constant_matches_retired_yaml_without_inner_version():
         DocumentWorkflowPolicy.model_validate({**_raw_default(), "version": 1})
 
 
-def test_retired_policy_file_env_stops_startup(monkeypatch):
-    monkeypatch.delenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", raising=False)
+@pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())
+def test_retired_env_stops_startup_and_names_the_new_place(monkeypatch, name, moved_to):
+    for retired in RETIRED_ENV:
+        monkeypatch.delenv(retired, raising=False)
     reject_retired_env()
-    monkeypatch.setenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", "")
-    with pytest.raises(RuntimeError, match=r"system_setting\('document_workflow_policy'\)"):
+    monkeypatch.setenv(name, "")
+    with pytest.raises(RuntimeError) as stopped:
         reject_retired_env()
+    assert name in str(stopped.value) and moved_to in str(stopped.value)
 
 
 def test_default_policy_values():

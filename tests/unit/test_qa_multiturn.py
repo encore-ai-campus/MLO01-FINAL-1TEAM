@@ -22,6 +22,7 @@ from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
 from rag_shared.cleanse import PII_BLOCK
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
@@ -50,13 +51,16 @@ def _stats(monkeypatch):
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, **req):
+HISTORY = DEFAULTS["qa_history"]
+
+
+def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_policy=HISTORY, **req):
     async def go():
         try:
             return await service.answer(
                 engine, llm, RULES, DEPTS, QA_DEPTS,
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block, **QA_SETTINGS,
+                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block, **QA_SETTINGS | {"history_policy": history_policy},
             )
         finally:
             from rag_api.documents.service import drain
@@ -118,27 +122,32 @@ def test_02_elliptical_followup_3turn_required_docs():
 
 
 def test_03_multi_turn_4turn_exception_and_prompt_window():
-    """시나리오 3: 4턴 후속 질문('예외 기준은?') + 사내 로컬 LLM qa_history_prompt_turns(4) 최근 4턴 슬라이싱."""
+    """시나리오 3: 4턴 후속 질문('예외 기준은?') + 사내 로컬 LLM prompt_turns(기본 4) 최근 4턴 슬라이싱."""
     c = chunk("FIN-TRIP", lexemes=tokenize_ko("해외 출장비 숙박비 예외 기준"))
     engine = FakeEngine(result([c]))
-    engine.cfg = _local_cfg(qa_history_prompt_turns=4)
+    engine.cfg = _local_cfg()
     llm = FakeLLM(rewrite_reply={"standalone_query": "해외 출장비 숙박비 예외 기준은?", "is_followup": True})
-    r = _ask(
-        engine, llm,
-        question="예외 기준은?",
-        history=[
-            _turn("user", "TURN1_OLD_TOPIC 해외 출장비 기준은?"),
-            _turn("assistant", "TURN1_OLD_REPLY 출장비는 등급별 한도를 따릅니다."),
-            _turn("user", "숙박비 한도는?"),
-            _turn("assistant", "1박 25만원입니다."),
-            _turn("user", "영수증 제출 기한은?"),
-            _turn("assistant", "귀국 후 7일 이내입니다."),
-        ],
-    )
+    hist = [
+        _turn("user", "TURN1_OLD_TOPIC 해외 출장비 기준은?"),
+        _turn("assistant", "TURN1_OLD_REPLY 출장비는 등급별 한도를 따릅니다."),
+        _turn("user", "숙박비 한도는?"),
+        _turn("assistant", "1박 25만원입니다."),
+        _turn("user", "영수증 제출 기한은?"),
+        _turn("assistant", "귀국 후 7일 이내입니다."),
+    ]
+    r = _ask(engine, llm, question="예외 기준은?", history=hist)
     assert r.result == "answered"
     user_msg = llm.calls[0][1]["content"]
     assert "TURN1_OLD_TOPIC" not in user_msg and "TURN1_OLD_REPLY" not in user_msg
     assert "숙박비 한도는?" in user_msg and "귀국 후 7일 이내입니다." in user_msg
+    # 회사가 바꾼 턴 수: 6 이면 첫 턴까지, 0 이면 앞 대화 없이
+    for turns, old, recent in ((6, True, True), (0, False, False)):
+        llm = FakeLLM(rewrite_reply={"standalone_query": "해외 출장비 숙박비 예외 기준은?", "is_followup": True})
+        engine = FakeEngine(result([c]))
+        engine.cfg = _local_cfg()
+        _ask(engine, llm, question="예외 기준은?", history=hist, history_policy=HISTORY.model_copy(update={"prompt_turns": turns}))
+        user_msg = llm.calls[0][1]["content"]
+        assert ("TURN1_OLD_TOPIC" in user_msg, "귀국 후 7일 이내입니다." in user_msg) == (old, recent)
 
 
 # --- 4. 주제 전환 비오염 ------------------------------------------------------------------------------------
@@ -277,10 +286,10 @@ def test_09_external_rewrite_strips_assistant_turns():
     ext_c = ext_config("openai")
     loc_c = _local_cfg()
     # sanitize_history 단위 검증
-    ext_turns = sanitize_history(hist, ext_c, pii_block=PII_BLOCK, for_external_rewrite=True)
+    ext_turns = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, for_external_rewrite=True)
     assert [t.role for t in ext_turns] == ["user"]
     assert all("SECRET_GRADE_A_BOARD_MEMO" not in t.content for t in ext_turns)
-    loc_turns = sanitize_history(hist, loc_c, pii_block=PII_BLOCK, for_external_rewrite=False)
+    loc_turns = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, for_external_rewrite=False)
     assert [t.role for t in loc_turns] == ["user", "assistant"]
 
     # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
@@ -307,13 +316,19 @@ def test_09_external_rewrite_strips_assistant_turns():
     assert "SECRET_GRADE_A_BOARD_MEMO" not in answer_text
     assert "법인카드 정산 기한은?" in rewrite_text and "법인카드 정산 기한은?" in answer_text
 
-    # service.answer 종단 검증 2: 사내 로컬 LLM(llm_is_local=True)은 qa_history_include_assistant=True 시 assistant 포함
+    # service.answer 종단 검증 2: 사내 로컬 LLM(llm_is_local=True)은 include_assistant=True(기본값) 시 assistant 포함
     loc_engine = FakeEngine(result([c]))
     loc_engine.cfg = loc_c
     loc_llm = FakeLLM(cfg=loc_c, rewrite_reply={"standalone_query": "법인카드 금액 한도", "is_followup": True})
     r_loc = _ask(loc_engine, loc_llm, question="그럼 금액 한도는?", history=hist)
     assert r_loc.result == "answered"
     assert "SECRET_GRADE_A_BOARD_MEMO" in loc_llm.calls[0][1]["content"]
+    # 회사가 include_assistant 를 끄면 로컬 LLM 에도 앞 답변이 가지 않고, 사용자 턴은 그대로
+    loc_llm = FakeLLM(cfg=loc_c, rewrite_reply={"standalone_query": "법인카드 금액 한도", "is_followup": True})
+    _ask(FakeEngine(result([c])), loc_llm, question="그럼 금액 한도는?", history=hist,
+         history_policy=HISTORY.model_copy(update={"include_assistant": False}))
+    assert "SECRET_GRADE_A_BOARD_MEMO" not in loc_llm.calls[0][1]["content"]
+    assert "법인카드 정산 기한은?" in loc_llm.calls[0][1]["content"]
 
 
 def test_10_pii_block_turn_dropped_without_raw_log(caplog):
@@ -328,7 +343,7 @@ def test_10_pii_block_turn_dropped_without_raw_log(caplog):
         _turn("user", "문의 연락처 010-1234-5678 법인카드 정산 기한은?"),
     ]
     with caplog.at_level(logging.WARNING):
-        cleaned = sanitize_history(hist, _local_cfg(), pii_block=PII_BLOCK, trace_id="qa-pii-1")
+        cleaned = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, trace_id="qa-pii-1")
     assert len(cleaned) == 1
     assert "[연락처]" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
     assert "법인카드 정산 기한은?" in cleaned[0].content
@@ -588,11 +603,11 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
 
 
 def test_19_should_rewrite_modes_always_heuristic_off():
-    """시나리오 19: QA_REWRITE_MODE always/heuristic/off 분기(P3-2)."""
+    """시나리오 19: 설정 qa_history.rewrite_mode always/heuristic/off 분기(P3-2)."""
     hist = (_turn("user", "법인카드 정산 기한은?"),)
-    assert should_rewrite("연차 휴가 신청 절차와 승인 기한을 자세히 알려주세요", hist, Config(database_url="x", qa_rewrite_mode="always")) is True
-    assert should_rewrite("그럼 한도는?", hist, Config(database_url="x", qa_rewrite_mode="off")) is False
-    h_cfg = Config(database_url="x", qa_rewrite_mode="heuristic")
+    assert should_rewrite("연차 휴가 신청 절차와 승인 기한을 자세히 알려주세요", hist, HISTORY.model_copy(update={"rewrite_mode": "always"})) is True
+    assert should_rewrite("그럼 한도는?", hist, HISTORY.model_copy(update={"rewrite_mode": "off"})) is False
+    h_cfg = HISTORY.model_copy(update={"rewrite_mode": "heuristic"})
     assert should_rewrite("그럼 금액 한도는?", hist, h_cfg) is True
     assert should_rewrite("필수 서류는?", hist, h_cfg) is True
     assert should_rewrite("연차 휴가 신청 절차와 승인 기한을 자세히 알려주세요", hist, h_cfg) is False
