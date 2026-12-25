@@ -21,10 +21,11 @@ from rag_shared.embedding import embed_text
 
 MIN_BODY_BUDGET = 250  # 머리가 아무리 길어도 본문 예산은 이만큼
 MAX_CHUNKS = 999  # 한 버전의 조각 수 상한(조각 ID 의 `c{NNN}` 세 자리)
+LAW_MAX_CHUNKS = 9999  # 법령은 네 자리까지. 999 까지는 같은 세 자리라 이미 매긴 번호는 그대로
 
 
 class TooManyChunks(ValueError):
-    """A document would exceed the three-digit chunk index."""
+    """A document would exceed the chunk index of its kind (three digits, four for laws)."""
 
 
 class ChunkTokenLimitExceeded(ValueError):
@@ -37,6 +38,17 @@ class Chunk:
     section_path: str
     content: str
     embed_text: str
+
+
+@dataclass(frozen=True)
+class _Owner:
+    """조각의 문서와 그 조각 수 상한."""
+    doc_id: str
+    max_chunks: int
+
+    def check(self, count: int) -> None:
+        if count > self.max_chunks:
+            raise TooManyChunks(f"{self.doc_id}: 조각 {count}개 > {self.max_chunks}")
 
 
 def _fixed_header_overflows(tok: Tokenizer, header: str, max_tokens: int) -> bool:
@@ -154,11 +166,11 @@ def _split_overflow(
 
 def _fit_section(
     parts: list[str], render: Callable[[str, int, int], tuple[str, str, str]],
-    tok: Tokenizer, max_tokens: int, doc_id: str,
+    tok: Tokenizer, max_tokens: int, owner: _Owner,
 ) -> list[tuple[str, str, str]]:
     """`render(조각, i, 전체 수)` 는 (경로, 본문, 임베딩 입력). 상한을 넘으면 원래 조각부터 다시 나눔.
 
-    매개변수 5개는 서로 독립 입력(조각 · 조립 · 토크나이저 · 상한 · 예외 글의 문서 ID)이라 묶지 않음.
+    매개변수 5개는 서로 독립 입력(조각 · 조립 · 토크나이저 · 상한 · 조각의 문서)이라 묶지 않음.
     """
     def render_all(texts: list[str]) -> list[tuple[str, str, str]]:
         return [render(text, i, len(texts)) for i, text in enumerate(texts, 1)]
@@ -170,28 +182,26 @@ def _fit_section(
         # 빈 조각도 한 번은 거침(do-while): 맞출 수 없으면 조용히 빠지지 않고 예외
         while True:
             i = len(fitted) + 1
-            if i > MAX_CHUNKS:
-                raise TooManyChunks(f"{doc_id}: 조각 {i}개 > {MAX_CHUNKS}")
+            owner.check(i)
             def passage(text: str) -> str:
                 return render(text, i, total)[2]
 
             split = _split_overflow(part, passage, tok, max_tokens)
             if split is None:
-                raise ChunkTokenLimitExceeded(f"{doc_id}: embedding input exceeds {max_tokens} tokens")
+                raise ChunkTokenLimitExceeded(f"{owner.doc_id}: embedding input exceeds {max_tokens} tokens")
             fitting, part = split
             fitted.append(fitting)
             if not part:
                 return
 
-    if len(parts) > MAX_CHUNKS:
-        raise TooManyChunks(f"{doc_id}: 조각 {len(parts)}개 > {MAX_CHUNKS}")
+    owner.check(len(parts))
     rendered = render_all(parts)
     if all(within_limit(full) for _, _, full in rendered):
         return rendered
 
     # Replan from the original parts if the eventual suffix changes the available space.
     total = max(2, len(parts))
-    while total <= MAX_CHUNKS:
+    while total <= owner.max_chunks:
         fitted: list[str] = []
         for original in parts:
             fit(original, fitted, total)
@@ -199,15 +209,16 @@ def _fit_section(
         if all(within_limit(full) for _, _, full in rendered):
             return rendered
         total = max(total + 1, len(fitted))
-    raise ChunkTokenLimitExceeded(f"{doc_id}: embedding input exceeds {max_tokens} tokens")
+    raise ChunkTokenLimitExceeded(f"{owner.doc_id}: embedding input exceeds {max_tokens} tokens")
 
 
 def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> list[Chunk]:
     """`meta` 는 `doc_id`·`title`·`doc_version` 이 필요하고 `chapter_id`·`chapter_name` 은 없으면 기본값(embed_text).
-    `max_tokens` 는 `passage: `를 포함한 입력 상한. 분할 불가 시 ChunkTokenLimitExceeded, 999개 초과 시 TooManyChunks."""
+    `max_tokens` 는 `passage: `를 포함한 입력 상한. 분할 불가 시 ChunkTokenLimitExceeded, 999개(법령 9,999개) 초과 시 TooManyChunks."""
     merged = merge_sections(body)
 
     law = str(meta["doc_id"]).startswith("LAW-API-")
+    owner = _Owner(meta["doc_id"], LAW_MAX_CHUNKS if law else MAX_CHUNKS)
     header = lambda section: embed_text(meta["title"], meta.get("chapter_id"), meta.get("chapter_name"), section, "")  # noqa: E731
     chunks: list[Chunk] = []
     for path, text in merged:
@@ -235,10 +246,9 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
                 part = prefix + part  # prefix 가 "" 이면 그대로
             return section, part, header(section) + part
 
-        for section, part, full in _fit_section(parts, render, tok, max_tokens, meta["doc_id"]):
+        for section, part, full in _fit_section(parts, render, tok, max_tokens, owner):
             chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part, full))
-    if len(chunks) > MAX_CHUNKS:
-        raise TooManyChunks(f"{meta['doc_id']}: 조각 {len(chunks)}개 > {MAX_CHUNKS}")
+    owner.check(len(chunks))
     return chunks
 
 
