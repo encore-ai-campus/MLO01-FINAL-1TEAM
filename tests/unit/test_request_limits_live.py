@@ -90,6 +90,8 @@ FOLLOWED = [
     ("PUT", "/admin/v1/ojt/public-questions", {"questions": ["가", "나", "다"]}, "ojt_public_questions_max", "3~2개"),
     ("PUT", "/admin/v1/ojt/public-questions", {"questions": ["가"]}, "ojt_public_questions_min", "2~5개"),
     ("GET", "/admin/v1/documents?q=abc", None, "document_query_max_chars", "query.q"),
+    ("GET", "/api/v1/laws?q=abc", None, "search_query_max_chars", "query.q"),
+    ("GET", "/api/v1/laws?q=a&limit=3", None, "search_limit_max", "query.limit"),
     ("GET", "/admin/v1/ontology/concepts?q=abc", None, "concept_query_max_chars", "query.q"),
     ("GET", "/admin/v1/feedback?limit=3", None, "feedback_review_limit_max", "query.limit"),
     ("GET", "/admin/v1/audit-logs?from=2026-12-01&to=2026-12-01&limit=3", None, "audit_limit_max", "query.limit"),

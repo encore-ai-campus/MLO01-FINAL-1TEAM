@@ -1,12 +1,11 @@
 """문서·용어 바로 찾기 입출력(약속서 03A 2·3·4절). 점수 원값·검색 추적은 담지 않습니다."""
-import re
 from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_validator
 
-from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
+from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status, calendar_date
 from rag_shared.request_limits import MaxChars, MaxItems, page_size
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_ID_MAX
 
@@ -83,11 +82,7 @@ class ArchiveSearchRequest(BaseModel):
     @field_validator("as_of_date", mode="before")
     @classmethod
     def parse_calendar_date(cls, value):
-        if value is None:
-            return None
-        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-            raise ValueError("as_of_date must be YYYY-MM-DD")
-        return date.fromisoformat(value)
+        return calendar_date(value, "as_of_date")
 
 
 class ArchiveHit(BaseModel):

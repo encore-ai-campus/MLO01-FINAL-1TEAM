@@ -11,7 +11,7 @@ def test_version_name_parts():
 
 def test_source_page_of_a_version():
     assert source_url("LAW-API-001872", "20261208-285279.2") == "https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=285279&efYd=20261208"
-    assert source_url("LAW-API-ADM-21828", "20261217-2100000289968") == "https://www.law.go.kr/LSW/admRulLsInfoP.do?admRulSeq=2100000289968"
+    assert source_url("LAW-API-ADM-21828", "20261217-2100000289968") == "https://www.law.go.kr/admRulLsInfoP.do?admRulSeq=2100000289968"
 
 
 def test_articles_and_their_names():

@@ -1,4 +1,5 @@
 """공통 응답·오류 모양(약속서 00 3·4절)과 검색·답변이 같이 쓰는 카드·배지."""
+import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
@@ -29,7 +30,7 @@ class Status(BaseModel):
 
 _PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"),
              ("/api/v1/search/archive", "arch"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),
-             ("/api/v1/ojt", "ojt"), ("/api/v1/documents", "doc"))
+             ("/api/v1/ojt", "ojt"), ("/api/v1/documents", "doc"), ("/api/v1/laws", "law"))
 
 
 def trace_id(request: Request) -> str:
@@ -48,6 +49,15 @@ def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
             raise ValueError("허용된 값을 쉼표로 구분해 입력하세요.")
         return ",".join(dict.fromkeys(parts))
     return AfterValidator(check)
+
+
+def calendar_date(value, name: str) -> date | None:
+    """기준일 한 칸의 검증 앞 단계: `YYYY-MM-DD` 글만(pydantic 은 초 단위 숫자나 시각이 붙은 글도 받음)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(f"{name} must be YYYY-MM-DD")
+    return date.fromisoformat(value)
 
 
 def cursor_stamp(at: datetime) -> str:

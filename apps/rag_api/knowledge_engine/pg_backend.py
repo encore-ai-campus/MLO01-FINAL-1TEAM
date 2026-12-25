@@ -23,6 +23,7 @@ from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
+from rag_shared.laws import NUMBERED_SQL
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -133,6 +134,12 @@ def law_current(today: date) -> Sql:
     """시행 중인 법령 판(경계 계약 4.15 판 고르기): active 이고 시행일 ≤ 오늘, 종료일이 없거나 오늘 이후."""
     return Sql("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)",
                (today, today))
+
+
+def _law_where(today: date, numbered: bool) -> Sql:
+    """`numbered` 면 바뀌지 않는 번호가 있는 줄만(처음 배포한 팩의 옛 줄은 번호를 알 수 없음)."""
+    where = law_current(today)
+    return Sql(f"{where.text} AND lr.doc_code ~ $?", (*where.args, NUMBERED_SQL)) if numbered else where
 
 
 # 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
@@ -281,17 +288,17 @@ class PgVectorIndex:
 
 
 class PgLawIndex:
-    """관련 법령(공개 자료)의 PG 키워드·벡터 색인 어댑터. DB·연결 오류만 `IndexUnavailable` 로 감싸 올립니다."""
+    """관련 법령(공개 자료)의 PG 키워드·벡터 색인 어댑터. DB·연결 오류만 `IndexUnavailable` 로 감싸 올립니다. `today` 는 기준일."""
 
     def __init__(self, pool, *, ef_search: int = LAW_EF_SEARCH):
         self.pool = pool
         self.ef_search = ef_search
 
-    async def keyword(self, today: date, query: str, k: int) -> list[LawRow]:
+    async def keyword(self, today: date, query: str, k: int, *, numbered: bool = False) -> list[LawRow]:
         if not query.strip() or k <= 0:
             return []
         try:
-            rows = await _fetch(self.pool, LAW_KEYWORD_SQL, where=law_current(today), q=query, k=k)
+            rows = await _fetch(self.pool, LAW_KEYWORD_SQL, where=_law_where(today, numbered), q=query, k=k)
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 키워드 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
@@ -301,11 +308,11 @@ class PgLawIndex:
             for r in rows
         ]
 
-    async def vector(self, today: date, vector: list[float], k: int) -> list[LawRow]:
+    async def vector(self, today: date, vector: list[float], k: int, *, numbered: bool = False) -> list[LawRow]:
         if k <= 0:
             return []
         try:
-            rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, law_current(today), vector, k,
+            rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, _law_where(today, numbered), vector, k,
                                        ef_search=self.ef_search)
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 벡터 색인 조회 실패") from exc

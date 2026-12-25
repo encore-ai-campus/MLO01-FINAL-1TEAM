@@ -25,7 +25,7 @@ def source_url(doc_code: str, law_version: str) -> str:
     """법제처의 그 판 화면. 일련번호 하나에 시행일이 여럿이라 법령은 시행일도 함께."""
     day, serial, _ = parse_name(law_version)
     if doc_code.startswith(DOC_CODE + RULE):
-        return f"https://www.law.go.kr/LSW/admRulLsInfoP.do?admRulSeq={serial}"
+        return f"https://www.law.go.kr/admRulLsInfoP.do?admRulSeq={serial}"
     return f"https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq={serial}&efYd={day:%Y%m%d}"
 
 
