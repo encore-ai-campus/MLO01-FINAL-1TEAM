@@ -79,7 +79,7 @@ class MaxChars(_Check):
         return value
 
     def __get_pydantic_core_schema__(self, source, handler) -> core_schema.CoreSchema:
-        text = dict(handler(source))
+        text = {"min_length": 0, **handler(source)}  # 하한이 있으면 pydantic 이 짝 없는 서로게이트를 길이보다 먼저 거부함(숫자를 박았을 때와 같음)
         pattern = core_schema.str_schema(pattern=text.pop("pattern"))
         return core_schema.chain_schema([core_schema.no_info_after_validator_function(self.check, text), pattern])
 
@@ -87,6 +87,8 @@ class MaxChars(_Check):
         shown = super().__get_pydantic_json_schema__(schema, handler)
         while schema["type"] != "chain":  # 뒤에 단 BeforeValidator 등이 감쌈
             schema = schema["schema"]
+        if shown.get("minLength") == 0:
+            del shown["minLength"]
         return {**shown, "pattern": schema["steps"][1]["pattern"]}
 
 

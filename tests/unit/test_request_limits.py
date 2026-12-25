@@ -104,7 +104,7 @@ class Live(BaseModel):
     strict: page_size("search_limit", StrictInt)
 
 
-TEXTS = ("abcde", "abcdef", "", "   ", "  abcde ", "a\x00", "abcde\x00", "abc\x00def", "가나다라마바", 3, None, ["a"])
+TEXTS = ("abcde", "abcdef", "", "   ", "  abcde ", "a\x00", "abcde\x00", "abc\x00def", "가나다라마바", "\ud800", "abcdef\ud800", 3, None, ["a"])
 LISTS = ([], ["a", "b"], ["a", "b", "c"], [1, "b", "c"], ["abcd", "b", "c"], ["a", "b", "c", 4], ["abcd", 1], ["a\x00"], "글",
          {"a": 1}, None)
 NUMBERS = (1, 4, 5, 0, -1, "3", "9", 1.5, True, None, 10**20)
