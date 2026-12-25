@@ -19,16 +19,20 @@ async def terms_off(conn, doc_id: str) -> list[str]:
     return [row["concept_id"] for row in await conn.fetch(OFF_SQL, doc_id)]
 
 
+async def _mark(conn, off: list[str]) -> None:
+    async with conn.transaction():
+        await lock_dictionary(conn)
+        if on := [dict(row) for row in await conn.fetch(ON_SQL, off)]:
+            await retag_ontology(conn, on)
+            await look_again(conn)
+
+
 async def mark_terms(conn, off: list[str]) -> None:
     """`off` 가운데 이 작업이 켠 용어가 든 청크만 다시 표시. 문서는 이미 게시됐으므로 실패해도 알리기만 하고 새벽 `retag` 에 맡김."""
     if not off:
         return
     try:
-        async with conn.transaction():
-            await lock_dictionary(conn)
-            if on := [dict(row) for row in await conn.fetch(ON_SQL, off)]:
-                await retag_ontology(conn, on)
-                await look_again(conn)
+        await _mark(conn, off)
     except Exception as e:  # noqa: BLE001
         log.warning("다시 켜진 용어를 바로 표시하지 못함. 다음 retag 가 맞춤",
                     extra={"event": "worker.terms_not_marked", "code": getattr(e, "sqlstate", None) or type(e).__name__})
