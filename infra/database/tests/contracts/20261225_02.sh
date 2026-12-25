@@ -19,8 +19,8 @@ catalog() {
 test "$(psql_fixture -c "SELECT count(*) FROM pg_catalog.pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure AND proowner = 'rag_db_migrator'::regrole AND NOT prosecdef AND encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') = '$new_digest'")" = 1
 test "$(psql_fixture -c "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.auth_audit_log'::regclass AND tgname = 'trg_v21_guard_audit_action' AND tgenabled IN ('O', 'A') AND tgfoid = 'public.v21_guard_audit_action()'::regprocedure")" = 1
 test "$(psql_fixture -c "SELECT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE') AND NOT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE WITH GRANT OPTION') AND NOT has_column_privilege('rag_pipeline', 'public.document', 'dept_owner', 'UPDATE') AND NOT has_column_privilege('rag_batch', 'public.document', 'replaced_by_doc_id', 'UPDATE')")" = t
-# The CHECK next to the eleven of 20261223_02 and 20261225_01 with one new check function, which only rag_app may run.
-test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' AND convalidated AND conname LIKE 'chk\_system\_setting\_%'")" = 12
+# The two CHECKs next to the eleven of 20261223_02 and 20261225_01 with one new check function, which only rag_app may run.
+test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' AND convalidated AND conname LIKE 'chk\_system\_setting\_%'")" = 13
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_setting\_is\_%' OR p.proname LIKE 'fn\_check\_setting\_%')")" = 13
 test "$(psql_fixture -c "SELECT provolatile = 'i' AND NOT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND proowner = 'rag_db_migrator'::regrole AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE') FROM pg_proc WHERE oid = 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure")" = t
 # The term sync keeps its definer rights, owner, search_path and trigger, and no service role may call it.
@@ -135,10 +135,25 @@ END;
 $terms$;
 UPDATE public.document SET current_version_id = NULL, security_level = 'A' WHERE doc_id = 'jobs-terms';
 UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
+-- An open document lowered from grade A: off by default, on when the company says so.
+UPDATE public.document SET security_level = 'A' WHERE doc_id = 'jobs-terms';
+UPDATE public.document SET security_level = 'B' WHERE doc_id = 'jobs-terms';
+CREATE TEMP TABLE lowered AS SELECT count(*) FILTER (WHERE is_active) AS n FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
+SET LOCAL ROLE rag_app;
+INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('document_terms', '{"turn_on_after_grade_a": true}')
+ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+RESET ROLE;
+UPDATE public.document SET security_level = 'A' WHERE doc_id = 'jobs-terms';
+UPDATE public.document SET security_level = 'B' WHERE doc_id = 'jobs-terms';
+INSERT INTO lowered SELECT count(*) FILTER (WHERE is_active) FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
+UPDATE public.document SET security_level = 'A' WHERE doc_id = 'jobs-terms';
 DO $grade_a$
 BEGIN
     IF EXISTS (SELECT FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms' AND is_active) THEN
         RAISE EXCEPTION 'contract 20261225_02: a grade A term was turned on';
+    END IF;
+    IF (SELECT array_agg(n ORDER BY n) FROM lowered) <> ARRAY[0, 2]::bigint[] THEN
+        RAISE EXCEPTION 'contract 20261225_02: terms after grade A do not follow the setting';
     END IF;
 END;
 $grade_a$;
@@ -215,8 +230,8 @@ test "$(catalog)" = "$before"
 
 # 5. A stored value that already fails stops the migration, names the key and does not print the value.
 if output=$({
-    printf '%s\n' 'BEGIN;' 'ALTER TABLE public.system_setting DROP CONSTRAINT chk_system_setting_document_review_cycle;'
-    printf '%s\n' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('document_review_cycle', '\"marker_value_4b8e\"') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;"
+    printf '%s\n' 'BEGIN;' 'ALTER TABLE public.system_setting DROP CONSTRAINT chk_system_setting_document_review_cycle, DROP CONSTRAINT chk_system_setting_document_terms;'
+    printf '%s\n' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('document_review_cycle', '\"marker_value_4b8e\"'), ('document_terms', '\"marker_value_4b8e\"') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;"
     printf '%s\n' 'SET LOCAL ROLE rag_db_migrator;'
     cat "$mig_file"
     printf '\nROLLBACK;\n'
@@ -224,7 +239,7 @@ if output=$({
     echo 'contract 20261225_02: a stored wrong value did not stop the migration'
     exit 1
 fi
-grep -F 'system_setting value fails the new check for: document_review_cycle.' <<<"$output"
+grep -F 'system_setting values fail the new checks for: document_review_cycle, document_terms.' <<<"$output"
 if grep -F marker_value_4b8e <<<"$output"; then
     echo 'contract 20261225_02: the migration error printed the stored value'
     exit 1

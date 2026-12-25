@@ -52,6 +52,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.reopened_terms import mark_terms, terms_off
 from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
@@ -294,10 +295,13 @@ class Worker:
         if job is None:
             return False
         try:
+            off = await terms_off(conn, job.lineage)
             should_archive = await self.process(conn, job)
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
+        if should_archive:
+            await mark_terms(conn, off)
         if should_archive and self.archive_store is not None:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)

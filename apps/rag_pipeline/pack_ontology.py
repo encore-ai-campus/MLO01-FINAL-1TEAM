@@ -9,7 +9,7 @@ from rag_pipeline.pack_database import InstallError, check_permissions, column_l
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
-from rag_shared.version_header import split_header
+from rag_shared.version_header import header_or_empty
 
 DEFAULT_ONTOLOGY_BATCH_SIZE = 256
 DEFAULT_VERSION_PREFETCH = 64
@@ -126,7 +126,7 @@ async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | Non
     versions = {}
     if not law:
         async for version in conn.cursor(VERSION_SCAN, prefetch=DEFAULT_VERSION_PREFETCH):
-            head, _ = split_header(version["raw_markdown"])
+            head = header_or_empty(version["raw_markdown"])  # 못 읽으면 문서 제목(`retag` 와 같음). 열람 값은 문서에서 읽음
             versions[version["version_id"]] = version_index_inputs(head, version, pending=False)
     async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=size):
         title, acl = (row["title"], None) if law else versions[row["version_id"]]

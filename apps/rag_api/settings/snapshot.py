@@ -15,6 +15,7 @@ from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
@@ -68,6 +69,7 @@ class AppSettingsSnapshot:
     request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
     qa_history: QaHistoryPolicy = DEFAULTS["qa_history"]
     document_review_cycle: DocumentReviewCycle = DEFAULTS["document_review_cycle"]
+    document_terms: DocumentTermsPolicy = DEFAULTS["document_terms"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 트리거
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

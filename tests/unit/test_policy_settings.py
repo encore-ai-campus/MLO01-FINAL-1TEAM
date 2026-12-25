@@ -8,7 +8,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle"]
+                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -31,6 +31,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["retention_policy"].model_dump() == {"chunk_keep_versions": 5, "chunk_keep_years": 3,
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
+    assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}

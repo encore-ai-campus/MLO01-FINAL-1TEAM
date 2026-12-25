@@ -137,6 +137,7 @@ BASES: dict[str, list] = {
             {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
             {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
     ],
+    "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],

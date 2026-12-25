@@ -6,12 +6,14 @@
 -- 2. document.replaced_by_doc_id becomes writable by rag_pipeline for the policy builder.
 -- 3. A CHECK for system_setting document_review_cycle (how often a document must be verified again), with the same rules
 -- as rag_shared/policy_settings/document_review_cycle.py; test_system_setting_checks.py compares both on generated values.
--- If a stored row already fails it the migration stops and names the key (never the value).
+-- A second CHECK covers document_terms (one switch, see 4). If a stored row already fails, the migration stops and names
+-- the keys (never the values).
 -- 4. fn_sync_doc_acl_to_semantics turned the terms (ontology_concept) of a closed document off but never on again, so a
 -- document closed by the daily job came back without its terms. When the pointer to the current version goes from NULL to a
 -- version, approved terms are now turned on. A term that lies outside the document's present access (it was narrowed while
 -- the document was closed) first takes the document's values; a term set narrower than its document keeps its own. Revoked
--- terms and the terms of a grade A document stay off, and knowledge_assertion rows are not turned on: publishing writes new ones.
+-- terms and the terms of a grade A document stay off. Lowering an open document from grade A turns its terms on only when
+-- system_setting document_terms.turn_on_after_grade_a is true (default false); and knowledge_assertion rows are not turned on: publishing writes new ones.
 -- The owner of auth_audit_log is changed by the release prepare file, not here: only an administrator can do it.
 DO $scheduled_jobs_contract$
 BEGIN
@@ -110,23 +112,43 @@ GRANT EXECUTE ON FUNCTION public.fn_check_setting_document_review_cycle(JSONB) T
 
 ALTER TABLE public.system_setting
     DROP CONSTRAINT IF EXISTS chk_system_setting_document_review_cycle,
+    DROP CONSTRAINT IF EXISTS chk_system_setting_document_terms,
+    ADD CONSTRAINT chk_system_setting_document_terms CHECK (
+        setting_key <> 'document_terms' OR coalesce(
+            public.fn_setting_is_object(setting_value, ARRAY['turn_on_after_grade_a'], ARRAY['turn_on_after_grade_a'])
+            AND jsonb_typeof(setting_value -> 'turn_on_after_grade_a') = 'boolean', false)) NOT VALID,
     ADD CONSTRAINT chk_system_setting_document_review_cycle CHECK (
         setting_key <> 'document_review_cycle'
         OR coalesce(public.fn_check_setting_document_review_cycle(setting_value), false)) NOT VALID;
-DO $review_cycle_validate$
+DO $setting_validate$
+DECLARE
+    v_key TEXT;
+    v_failed TEXT[] := '{}';
 BEGIN
-    ALTER TABLE public.system_setting VALIDATE CONSTRAINT chk_system_setting_document_review_cycle;
-EXCEPTION WHEN check_violation THEN
-    RAISE EXCEPTION 'system_setting value fails the new check for: document_review_cycle. Fix that row through the policy API or by hand, then re-run';
+    FOREACH v_key IN ARRAY ARRAY['document_review_cycle', 'document_terms'] LOOP
+        BEGIN
+            EXECUTE format('ALTER TABLE public.system_setting VALIDATE CONSTRAINT %I', 'chk_system_setting_' || v_key);
+        EXCEPTION WHEN check_violation THEN
+            v_failed := v_failed || v_key;
+        END;
+    END LOOP;
+    IF cardinality(v_failed) > 0 THEN
+        RAISE EXCEPTION 'system_setting values fail the new checks for: %. Fix those rows through the policy API or by hand, then re-run',
+            array_to_string(v_failed, ', ');
+    END IF;
 END;
-$review_cycle_validate$;
+$setting_validate$;
 
 CREATE OR REPLACE FUNCTION public.fn_sync_doc_acl_to_semantics() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $sync$
 DECLARE
     -- The reason for keeping terms off existed before this update. The branch below runs only when none is left after it.
-    v_was_off CONSTANT BOOLEAN := OLD.current_version_id IS NULL;
+    v_was_off BOOLEAN := OLD.current_version_id IS NULL;
 BEGIN
+    IF OLD.security_level = 'A' AND NOT v_was_off THEN
+        SELECT coalesce(bool_or(setting_value -> 'turn_on_after_grade_a' = 'true'), false) INTO v_was_off
+        FROM public.system_setting WHERE setting_key = 'document_terms';
+    END IF;
     IF NEW.security_level = 'A' OR NEW.current_version_id IS NULL THEN
         UPDATE public.ontology_concept SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
         UPDATE public.knowledge_assertion SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
