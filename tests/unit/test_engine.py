@@ -22,6 +22,7 @@ from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
 from rag_shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.policy_settings import DEFAULTS
 
 CONCEPTS = (
     Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base", "COMMON"),
@@ -219,7 +220,7 @@ class FakePorts:
                 ports.calls["discoverable"] = (ctx, list(packs), today)
                 return list(ports._discoverable)
 
-            async def stale_docs(self, ctx, packs, doc_ids, today, config):
+            async def stale_docs(self, ctx, packs, doc_ids, today, cycle):
                 ports.calls["stale_docs"] = (ctx, list(packs), list(doc_ids), today)
                 return set(ports._stale_docs)
         return _STORE()
@@ -672,7 +673,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     assert predicate(p.calls["keyword"][0]).args[0] == D1  # 현행 조건이 맨 앞
     asyncio.run(eng.visible_doc_ids(["A"], HR, today=D2))
     asyncio.run(eng.hidden_doc_ids(["A"], HR, today=D2))
-    asyncio.run(eng.unverified_doc_ids(["A"], HR, today=D2))
+    asyncio.run(eng.unverified_doc_ids(["A"], HR, today=D2, cycle=DEFAULTS["document_review_cycle"]))
     asyncio.run(eng.discoverable_hints("지결 협조전", HR, today=D2))
     asyncio.run(eng.procedure_graph(["A"], HR, today=D2))
     assert p.calls["visible_docs"][0].today == D2
@@ -688,7 +689,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     lambda e: e.hidden_doc_ids(["A"], HR),
     lambda e: e.discoverable_hints("지결", HR),
     lambda e: e.procedure_graph(["A"], HR),
-    lambda e: e.unverified_doc_ids(["A"], HR),
+    lambda e: e.unverified_doc_ids(["A"], HR, cycle=DEFAULTS["document_review_cycle"]),
     lambda e: e.retrieve(RetrievalQuery("지결"), HR, D1),  # 키워드로만 받음(자리 인자로는 못 넘김)
 ])
 def test_engine_entries_require_today_as_a_keyword(call):

@@ -21,11 +21,14 @@ from rag_api import main
 from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
+from rag_api.settings.display import DisplaySettings
+from rag_shared.policy_settings import DEFAULTS
 
 RULES = values.load()
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
 TODAY = date(2026, 11, 23)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"])
 UID = uuid.UUID(int=7)
 
 
@@ -98,7 +101,7 @@ def body_for(*versions, text="본문"):
 def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, **kw):
     async def go():
         try:
-            return await service.view(engine or Engine(), pool, DEPTS, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
+            return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
             await service.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
@@ -577,9 +580,9 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         pool = SlowAuditPool(denied=denied(True), versions=[] if kind == "doc" else [version("v2.0", True), version("v1.0", allowed="HR")])
         pool.release = asyncio.Event()
         if kind == "doc":  # 있는데 못 보는 문서(403)
-            coro = service.view(Engine(), pool, DEPTS, RULES, "HR-1", None, None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "HR-1", None, None, c, "doc-test", ip="10.0.0.1", today=TODAY)
         else:              # 이전 판이 머리말에 막힘(404)
-            coro = service.view(Engine(), pool, DEPTS, RULES, "D", "v1.0", None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "D", "v1.0", None, c, "doc-test", ip="10.0.0.1", today=TODAY)
         with pytest.raises(ApiError) as e:
             await asyncio.wait_for(coro, 1)  # 감사가 끝나지 않아도 응답이 옴
         assert pool.audit == []
@@ -600,7 +603,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         pool = (SlowAuditPool(admin_target={"is_current": True}) if denied else
                 SlowAuditPool([cur], body_for(cur)))
         pool.release = asyncio.Event()
-        call = service.view(Engine(), pool, DEPTS, RULES, "D", None, None, ADMIN, "doc-test", ip=None, today=TODAY)
+        call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, ADMIN, "doc-test", ip=None, today=TODAY)
         if denied:
             with pytest.raises(ApiError) as error:
                 await asyncio.wait_for(call, 1)
@@ -621,7 +624,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
         pool.release = asyncio.Event()
         for i in range(service.AUDIT_CONCURRENCY + 5):
             with pytest.raises(ApiError):  # 감사를 기다리게 되돌린 변형에서 멈추지 않고 실패하게 시간 상한
-                await asyncio.wait_for(service.view(Engine(), pool, DEPTS, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
+                await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
                                                     today=TODAY), 1)
         for _ in range(5):
             await asyncio.sleep(0)
@@ -635,7 +638,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
 def test_audit_task_references_are_released_when_done():
     async def go():
         with pytest.raises(ApiError):
-            await service.view(Engine(), Pool(denied=denied(True)), DEPTS, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
+            await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
         await service.drain()
         await asyncio.sleep(0)
         return len(service._pending)

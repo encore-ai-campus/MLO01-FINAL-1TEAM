@@ -3,6 +3,7 @@ import calendar
 from datetime import date, datetime
 
 from rag_shared.current_version import KST
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.version_header import split_header
 
 
@@ -13,11 +14,19 @@ def add_months(d: date, months: int) -> date:
     return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
 
 
-def review_due_on(doc_type: str, last_verified_at: datetime | None, created_at: datetime, head: str, cfg) -> date:
+def _interval_months(cycle: DocumentReviewCycle, doc_type: str, chapter) -> int:
+    """규칙은 위에서부터 처음 맞는 것, 없으면 기본 주기."""
+    for rule in cycle.rules:
+        if doc_type in rule.doc_types and (not rule.chapters or chapter in rule.chapters):
+            return rule.months
+    return cycle.default_months
+
+
+def review_due_on(doc_type: str, last_verified_at: datetime | None, created_at: datetime, head: str,
+                  cycle: DocumentReviewCycle) -> date:
     """점검 기한. 이 날까지는 낡은 문서가 아님. 기준은 확인 시각과 현행 판 게시 시각 가운데 늦은 쪽의 날짜.
-    긴 주기는 현행 판 머리말(`head`)의 `chapter_id` 가 설정한 장이고 공식 사규일 때만. 장을 읽을 수 없으면 짧은 주기."""
+    장은 현행 판 머리말(`head`)의 `chapter_id`. 읽을 수 없으면 장을 적은 규칙에 맞지 않음."""
     # 드라이버는 DB 시각을 UTC 로 주므로 한국 날짜로 바꿔 셈
     basis = max(t for t in (last_verified_at, created_at) if t is not None).astimezone(KST).date()
     chapter = split_header(head)[0].get("chapter_id")
-    long_interval = doc_type == "official_policy" and chapter in cfg.long_interval_chapters
-    return add_months(basis, cfg.verify_long_interval_months if long_interval else cfg.verify_interval_months)
+    return add_months(basis, _interval_months(cycle, doc_type, chapter))

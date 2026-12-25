@@ -129,7 +129,10 @@ INCREMENTS = {
         "SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
         " AND conname IN ('chk_system_setting_request_limits', 'chk_system_setting_qa_history')"
     ),
-    "20261225_02_scheduled_jobs": "SELECT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE')",
+    "20261225_02_scheduled_jobs": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
+        " AND conname = 'chk_system_setting_document_review_cycle')"
+    ),
 }
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",

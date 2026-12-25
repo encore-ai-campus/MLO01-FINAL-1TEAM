@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -411,9 +412,10 @@ class KnowledgeEngine:
         found = await self.store.hidden_docs(ctx, active_packs(ctx, False), today, ids)
         return {d: found[d] for d in ids if d in found}
 
-    async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> set[str]:
+    async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                                 cycle: DocumentReviewCycle) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""
-        return await self.store.stale_docs(ctx, active_packs(ctx, True), list(dict.fromkeys(doc_ids)), today, self.cfg)
+        return await self.store.stale_docs(ctx, active_packs(ctx, True), list(dict.fromkeys(doc_ids)), today, cycle)
 
     async def discoverable_hints(self, q: str, ctx: AuthContext, *, today: date) -> list[DiscoverHint]:
         """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE·비ADMIN 이 아니면 빈 목록."""

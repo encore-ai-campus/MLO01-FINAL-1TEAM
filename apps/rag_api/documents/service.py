@@ -6,7 +6,7 @@
 import asyncio
 import re
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import NoReturn
 
@@ -17,9 +17,10 @@ from rag_api.contracts.documents import DocumentResponse, Location, VersionItem,
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render, visible_set
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
-from rag_api.shared.config import Config
+from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy import denial_reason
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
@@ -142,13 +143,13 @@ def parse_chunk_id(chunk_id: str) -> tuple[str, str]:
     return m[1], m[2]
 
 
-async def stale_docs(pool, where, doc_ids: list[str], today: date, cfg: Config) -> set[str]:
+async def stale_docs(pool, where, doc_ids: list[str], today: date, cycle: DocumentReviewCycle) -> set[str]:
     """`doc_ids` 중 낡은 현행 문서(응답에 나갈 문서만 기본 키로 한 번에 읽음)."""
     if not doc_ids:
         return set()
     sql, args = render(VERIFY_SQL, where=where, doc_ids=doc_ids, head=HEAD_CHARS)
     return {r["doc_id"] for r in await pool.fetch(sql, *args)
-            if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cfg) < today}
+            if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cycle) < today}
 
 
 def version_level(meta: dict, doc_level: str) -> str:
@@ -192,7 +193,7 @@ def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, 
     audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
 
 
-async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
+async def _deny(pool, ctx: AuthContext, departments: Mapping[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
@@ -222,7 +223,7 @@ async def _deny(pool, ctx: AuthContext, departments: dict[str, str], rules: Rule
     raise not_found()
 
 
-async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules: Rules, doc_id: str, doc_version: str | None,
+async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: Rules, doc_id: str, doc_version: str | None,
                chunk_id: str | None, ctx: AuthContext, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
@@ -238,7 +239,7 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, ctx, departments, rules, doc_id, doc_version, trace_id, ip, today)
+        await _deny(pool, ctx, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
 
     depts = visible_set(ctx)
     own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
@@ -267,7 +268,8 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     is_current = wanted["is_current"]
     badge = "previous"  # 이전 판은 배지가 이것 하나
     if is_current:
-        due = review_due_on(wanted["doc_type"], wanted["last_verified_at"], wanted["current_created_at"], wanted["head"], engine.cfg)
+        due = review_due_on(wanted["doc_type"], wanted["last_verified_at"], wanted["current_created_at"], wanted["head"],
+                            settings.review_cycle)
         badge = version_badge(wanted["effective_from"], today, stale=due < today)
 
     workflow = None
@@ -278,7 +280,7 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     owner: str = wanted["dept_owner"]
     response = DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
-        dept_owner=owner, dept_name=departments.get(owner, owner),
+        dept_owner=owner, dept_name=settings.departments.get(owner, owner),
         version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
         effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
         body=body, location=location,

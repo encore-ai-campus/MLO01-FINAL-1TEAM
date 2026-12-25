@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
@@ -26,6 +27,10 @@ RETIRED_ENV = {
     "QA_HISTORY_PROMPT_TURNS": "DB system_setting('qa_history') 의 prompt_turns",
     "QA_HISTORY_INCLUDE_ASSISTANT": "DB system_setting('qa_history') 의 include_assistant",
     "QA_REWRITE_MODE": "DB system_setting('qa_history') 의 rewrite_mode",
+    "VERIFY_INTERVAL_MONTHS": "DB system_setting('document_review_cycle') 의 default_months",
+    "VERIFY_LONG_INTERVAL_MONTHS": "DB system_setting('document_review_cycle') 의 rules",
+    "VERIFY_LONG_INTERVAL_CHAPTERS": "DB system_setting('document_review_cycle') 의 rules",
+    "EXPIRY_NOTICE_DAYS": "DB system_setting('document_review_cycle') 의 expiry_notice_days",
     **{name.upper(): f"DB system_setting('request_limits') 의 {name}" for name in RequestLimitsPolicy.model_fields
        if name != "document_query_max_chars"},  # 환경 변수였던 적이 없는 한도
     **dict.fromkeys(("DOC_ID_MAX_CHARS", "DOC_VERSION_MAX_CHARS", "CHUNK_ID_MAX_CHARS", "DEPT_CODE_MAX_CHARS",
@@ -41,8 +46,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "retention_policy": RetentionPolicy,
     "request_limits": RequestLimitsPolicy,
     "qa_history": QaHistoryPolicy,
+    "document_review_cycle": DocumentReviewCycle,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy 는 PIPE 보관 · 이관이 바퀴마다 DB 에서 바로 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽음(`read_policy`)
 PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
@@ -53,7 +59,11 @@ DEFAULTS: dict[str, BaseModel] = {
     "retention_policy": DEFAULT_RETENTION_POLICY,
     "request_limits": DEFAULT_REQUEST_LIMITS,
     "qa_history": DEFAULT_QA_HISTORY,
+    "document_review_cycle": DEFAULT_REVIEW_CYCLE,
 }
+
+
+POLICY_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = $1"
 
 
 def parse_setting(key: str, raw_json) -> BaseModel:
@@ -68,6 +78,12 @@ def request_policy(request, key: str) -> BaseModel:
     스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐이라 기본값(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음)."""
     snap = pin_settings_snapshot(request)
     return getattr(snap, key) if snap is not None else DEFAULTS[key]
+
+
+async def read_policy(conn, key: str) -> BaseModel:
+    """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic)."""
+    raw = await conn.fetchval(POLICY_SQL, key)
+    return DEFAULTS[key] if raw is None else parse_setting(key, raw)
 
 
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:

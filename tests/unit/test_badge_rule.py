@@ -4,10 +4,10 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from rag_api.contracts.common import version_badge
-from rag_api.shared.config import Config
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.review_cycle import add_months, review_due_on
 
-CFG = Config(database_url="x")
+CYCLE = DEFAULTS["document_review_cycle"]
 TODAY = date(2026, 11, 25)
 
 
@@ -36,7 +36,7 @@ HEAD = "---\ndoc_id: D\nchapter_id: {}\n---\n# 제목\n"
 
 
 def stale(doc_type="official_policy", verified=None, created=datetime(2026, 5, 24, 9), head=HEAD.format("ch03")):
-    return review_due_on(doc_type, verified, created, head, CFG) < TODAY
+    return review_due_on(doc_type, verified, created, head, CYCLE) < TODAY
 
 
 @pytest.mark.parametrize("created, chapter, expected", [
@@ -78,7 +78,13 @@ def test_missing_or_unreadable_chapter_is_the_short_interval(head):
     assert stale(created=datetime(2025, 12, 1), head=head)  # 11개월: 긴 주기였다면 낡지 않음
 
 
-def test_months_and_chapters_come_from_the_configuration():
-    cfg = Config(database_url="x", verify_interval_months=1, verify_long_interval_months=2, verify_long_interval_chapters="ch01,ch02")
-    due = lambda chapter: review_due_on("official_policy", None, datetime(2026, 9, 25), HEAD.format(chapter), cfg)  # noqa: E731
-    assert due("ch02") == date(2026, 11, 25) and due("ch03") == date(2026, 10, 25)
+def test_the_first_matching_rule_decides_and_the_default_covers_the_rest():
+    cycle = parse_setting("document_review_cycle", {"default_months": 1, "expiry_notice_days": 30, "rules": [
+        {"doc_types": ["official_policy"], "chapters": ["ch01", "ch02"], "months": 2},
+        {"doc_types": ["official_policy", "ojt_guide"], "chapters": [], "months": 3},
+        {"doc_types": ["ojt_guide"], "chapters": ["ch01"], "months": 4}]})
+    due = lambda doc_type, head: review_due_on(doc_type, None, datetime(2026, 1, 31, 12), head, cycle)  # noqa: E731
+    assert due("official_policy", HEAD.format("ch02")) == date(2026, 3, 31)
+    assert due("official_policy", HEAD.format("ch03")) == due("official_policy", "머리말 없음") == date(2026, 4, 30)  # 장을 비운 규칙
+    assert due("ojt_guide", HEAD.format("ch01")) == date(2026, 4, 30)  # 앞 규칙에 가려 넷째 달이 되지 않음
+    assert due("standard_template", HEAD.format("ch01")) == date(2026, 2, 28)

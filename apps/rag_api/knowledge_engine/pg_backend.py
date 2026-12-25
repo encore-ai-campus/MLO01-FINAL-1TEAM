@@ -23,6 +23,7 @@ from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
@@ -436,14 +437,15 @@ class DocumentStore:
             return []
         return [dict(r) for r in await _fetch(self.pool, DISCOVERABLE_SQL, hidden=hidden)]
 
-    async def stale_docs(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date, cfg: Config) -> set[str]:
+    async def stale_docs(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date,
+                         cycle: DocumentReviewCycle) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11)."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return set()
         # ponytail: split_header(머리말 읽기)가 documents.service 에 있어 순환 import 를 피하려고 안에서 import
         from rag_api.documents.service import stale_docs as _stale_docs
-        return await _stale_docs(self.pool, predicate(access_filter(ctx, packs, today)), ids, today, cfg)
+        return await _stale_docs(self.pool, predicate(access_filter(ctx, packs, today)), ids, today, cycle)
 
 
 @dataclass(frozen=True)

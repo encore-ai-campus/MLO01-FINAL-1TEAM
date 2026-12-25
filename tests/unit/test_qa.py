@@ -85,7 +85,7 @@ class FakeEngine:
         self.todays.append(today)
         return {d: self.hidden[d] for d in doc_ids if d in self.hidden}
 
-    async def unverified_doc_ids(self, doc_ids, ctx, *, today):
+    async def unverified_doc_ids(self, doc_ids, ctx, *, today, cycle):
         self.todays.append(today)
         return self.stale & set(doc_ids)
 

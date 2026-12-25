@@ -19,7 +19,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
     settings = service.QASettings(
         departments=request_departments(request), qa_departments=request_qa_departments(request), pii_block=pii_block(request),
         max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
-        history=request_policy(request, "qa_history"))
+        history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"))
     try:
         return await service.answer(state.engine, state.llm, state.rules, settings, body, ctx, trace_id,
                                     pool=state.pool, ip=client_ip(request))

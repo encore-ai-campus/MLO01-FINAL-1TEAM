@@ -87,11 +87,6 @@ class Config:
     snippet_chars: int = 200
     snippets_per_doc: int = 2
     reference_templates_max: int = 5
-    # 낡은 문서 배지 `unverified`(경계 계약 4.11): 기준 시각 + 점검 주기(달력 개월) < 오늘. 정관·기본 거버넌스는 긴 주기(chapter_id 가 아래 장이고 official_policy)
-    verify_interval_months: int = 6
-    verify_long_interval_months: int = 12
-    verify_long_interval_chapters: str = "ch01"  # 쉼표로 여럿
-    expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     qa_rewrite_timeout_s: float = 3.0  # 멀티턴 Query Rewrite 경량 LLM 시간 상한(0 < v <= llm_timeout_s)
@@ -144,11 +139,6 @@ class Config:
         if isinstance(self.pack_gate_eval_max_age_days, bool) or self.pack_gate_eval_max_age_days < 1:
             raise ValueError(f"PACK_GATE_EVAL_MAX_AGE_DAYS: 1 이상이어야 합니다 ({self.pack_gate_eval_max_age_days})")
         self.pipe_sync_enabled()
-        for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
-        if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
-            raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
         if self.vector_channel_enabled:
             origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
@@ -218,10 +208,6 @@ class Config:
     @property
     def embed_is_local(self) -> bool:
         return is_loopback(origin(self.embed_base_url, env_name="EMBED_BASE_URL"))
-
-    @property
-    def long_interval_chapters(self) -> tuple[str, ...]:
-        return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
 
     @property
     def graph_budget(self):

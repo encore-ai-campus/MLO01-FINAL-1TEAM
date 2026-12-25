@@ -26,6 +26,7 @@ from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import service as feedback
 from rag_api.settings import ojt
+from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
 from rag_shared import rate_limits
 from rag_shared.audit import client_ip
@@ -141,5 +142,5 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
-    return await documents.view(s.engine, s.pool, request_departments(request), s.rules, doc_id, doc_version, chunk_id,
+    return await documents.view(s.engine, s.pool, request_display(request), s.rules, doc_id, doc_version, chunk_id,
                                 ctx, tid, ip=client_ip(request))

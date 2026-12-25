@@ -27,6 +27,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.policy import denial_reason
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
@@ -95,6 +96,7 @@ class QASettings:
     pii_block: Collection[str]  # `input_pii_policy.block_types`
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
+    review_cycle: DocumentReviewCycle  # `unverified` 배지
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
@@ -255,7 +257,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
     if on_evidence_selected is not None:
         on_evidence_selected([c.chunk_id for c in evidence])
-    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today)  # 낡은 문서 배지(4.11)
+    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
+                                            cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
     async def fallback(code: str) -> FallbackExcerpts:
         """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드."""

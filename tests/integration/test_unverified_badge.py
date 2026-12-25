@@ -1,6 +1,7 @@
 """낡은 문서 배지 `unverified`(경계 계약 4.11)를 HTTP 로: 검색·답변 근거·원문 보기가 같은 판정(확인 시각·게시 시각 중 늦은 쪽 + 점검 주기,
 긴 주기는 현행 판 머리말의 장). 시험 문서 T-ALL(ALL_EMP)의 확인 시각·현행 판 게시 시각·머리말·시행일만 바꾸고 되돌림."""
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 
 from integration_common import FakeEmbedder
@@ -9,6 +10,7 @@ from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 
 def days_ago(n: int) -> datetime:
@@ -82,6 +84,22 @@ def test_long_interval_chapter_reads_the_current_versions_header(api):
     api(run)
 
 
+def test_a_changed_cycle_applies_to_the_next_request_without_a_restart(api):
+    async def run(client, conn):
+        email, state = REQUESTERS["hr"][0], client._transport.app.state
+        before = state.settings_snapshot
+        rule = {"doc_types": ["official_policy"], "chapters": [], "months": 24}
+        async with aged(conn, verified=days_ago(400), published=days_ago(400), head=HEAD.format("ch02")):
+            assert await badges(client, email) == ("unverified",) * 3
+            state.settings_snapshot = replace(before, document_review_cycle=parse_setting(
+                "document_review_cycle", {"default_months": 1, "rules": [rule], "expiry_notice_days": 30}))
+            try:
+                assert await badges(client, email) == (None, None, None)
+            finally:
+                state.settings_snapshot = before
+    api(run)
+
+
 def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
     async def run(client, conn):
         old = days_ago(214)
@@ -98,13 +116,13 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
 
     from rag_api.knowledge_engine.pg_backend import build_pg_search
     hr, today = user("ACTIVE", "HR"), datetime.now(KST).date()
-    old = days_ago(214)
+    old, cycle = days_ago(214), DEFAULTS["document_review_cycle"]
     # T-ALL: hr 가 볼 수 있음(양성 대조). T-FIN·T-LGL: 현행이지만 hr 가 못 봄. T-ECO: 다른 팩. T-RETIRED·T-PENDING·T-BADPTR: 현행이 아님
     ids = ["T-ALL", "T-FIN", "T-LGL", "T-ECO", "T-RETIRED", "T-PENDING", "T-BADPTR", "NO-SUCH"]
 
     async def run(pool):
         e = build_pg_search(pool, FakeEmbedder(), cfg()).engine
-        lookup = lambda: e.unverified_doc_ids(ids, hr, today=today)  # noqa: E731
+        lookup = lambda: e.unverified_doc_ids(ids, hr, today=today, cycle=cycle)  # noqa: E731
         async with pool.acquire() as conn:
             assert await lookup() == set()  # 낡지 않은 상태
             async with aged(conn, "T-ALL", verified=old, published=old), aged(conn, "T-FIN", verified=old, published=old), \
@@ -112,6 +130,6 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
                 assert await lookup() == {"T-ALL"}
                 async with ends(conn, "T-ALL", today - timedelta(days=1)):  # 종료된 현행 판은 현행이 아님
                     assert await lookup() == set()
-                assert await e.unverified_doc_ids(ids, user("ACTIVE", "FIN"), today=today) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
-                assert await e.unverified_doc_ids([], hr, today=today) == set()
+                assert await e.unverified_doc_ids(ids, user("ACTIVE", "FIN"), today=today, cycle=cycle) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
+                assert await e.unverified_doc_ids([], hr, today=today, cycle=cycle) == set()
     with_pool(run)

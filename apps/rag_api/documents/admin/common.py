@@ -19,10 +19,10 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.documents.service import HEAD_CHARS, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
-from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
 from rag_shared.policy import GRADE_A
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
 from rag_shared.sql import Sql, render
@@ -341,7 +341,7 @@ def build_document(
     doc_row: Mapping[str, Any],
     versions: Sequence[Mapping[str, Any]],
     today: date,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     *,
     ctx: AuthContext | None = None,
     policy: DocumentWorkflowPolicy | None = None,
@@ -427,11 +427,11 @@ def build_document(
     unverified = False
     if current_row is not None:
         verify_due_on = review_due_on(doc_row["doc_type"], doc_row["last_verified_at"], current_row["created_at"],
-                                      current_row["head"], cfg)
+                                      current_row["head"], cycle)
         unverified = verify_due_on < today
         expiring = (
             current_row["effective_to"] is not None
-            and current_row["effective_to"] <= today + timedelta(days=cfg.expiry_notice_days)
+            and current_row["effective_to"] <= today + timedelta(days=cycle.expiry_notice_days)
         )
 
     return AdminDocument(

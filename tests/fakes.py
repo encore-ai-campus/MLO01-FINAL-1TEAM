@@ -28,7 +28,8 @@ def limited(**values) -> SimpleNamespace:
 
 # `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
 QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_block=DEFAULTS["input_pii_policy"].block_types,
-                         max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"])
+                         max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
+                         review_cycle=DEFAULTS["document_review_cycle"])
 
 
 @functools.cache

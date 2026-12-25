@@ -8,7 +8,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy", "retention_policy", "request_limits", "qa_history"]
+                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -30,6 +30,33 @@ def test_defaults_match_current_behavior():
     assert onto.change_requests.enabled is True and onto.change_requests.roles == ("DEPT_MANAGER",)
     assert DEFAULTS["retention_policy"].model_dump() == {"chunk_keep_versions": 5, "chunk_keep_years": 3,
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
+    assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
+
+
+RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
+CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}
+
+
+@pytest.mark.parametrize("change", [
+    {"default_months": 1, "expiry_notice_days": 1, "rules": []}, {"default_months": 120, "expiry_notice_days": 365},
+    {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
+def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(change):
+    assert parse_setting("document_review_cycle", CYCLE | change).model_dump(mode="json") == CYCLE | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in CYCLE.items() if k != name} for name in CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *(CYCLE | {"rules": [{k: v for k, v in RULE.items() if k != name}]} for name in RULE),
+    CYCLE | {"typo": 1}, CYCLE | {"rules": [RULE | {"typo": 1}]}, CYCLE | {"rules": RULE}, CYCLE | {"rules": None},
+    *(CYCLE | {"default_months": v} for v in (0, 121, 6.0, "6", True, None)),
+    *(CYCLE | {"expiry_notice_days": v} for v in (0, 366)),
+    *(CYCLE | {"rules": [RULE | {"months": v}]} for v in (0, 121)),
+    *(CYCLE | {"rules": [RULE | {"doc_types": v}]} for v in ([], ["law"], ["ojt_guide", "ojt_guide"])),
+    *(CYCLE | {"rules": [RULE | {"chapters": v}]} for v in ([""], [" ch01"], ["ch01\u3000"], ["ch01", "ch01"], [1])),
+])
+def test_review_cycle_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("document_review_cycle", raw)
 
 
 RETENTION = {"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}

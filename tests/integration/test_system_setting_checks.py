@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -130,6 +130,13 @@ BASES: dict[str, list] = {
                        _limits(max_body_bytes=1048576, upload_max_bytes=20971520, audit_range_max_days=3652059)],
     "qa_history": [DEFAULTS["qa_history"].model_dump(mode="json"),
                    {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
+    "document_review_cycle": [
+        DEFAULTS["document_review_cycle"].model_dump(mode="json"),
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},
+        {"default_months": 120, "expiry_notice_days": 365, "rules": [
+            {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
+            {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
+    ],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -263,6 +270,9 @@ for _key in KEYS:
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {
     "public_ojt_questions": [[q] for c in (*STRIPPED, *KEPT) for q in (c + "질문", "질문" + c, "질" + c + "문")],
+    "document_review_cycle": [
+        {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
+        for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
 
