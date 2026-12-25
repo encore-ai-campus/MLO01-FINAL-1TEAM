@@ -1,12 +1,22 @@
-"""PDF 에서 선으로 그린 표를 찾아 칸으로 나눔."""
-from collections.abc import Iterator
+"""PDF 에서 선으로 그린 표를 찾아 칸으로 나누고, 쪽을 넘어간 표를 이음."""
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pdfplumber.table import Table, merge_edges
 
-from rag_pipeline.convert.blocks import Block, Cell, plain
+from rag_pipeline.convert.blocks import Block, Cell, flat
+from rag_pipeline.convert.pdf_lines import Line
 
 SNAP = 3  # 이만큼 떨어진 선은 같은 자리로 봄(도구의 기본값)
+type Box = tuple[float, float, float, float]
+
+
+@dataclass
+class PageTable:
+    top: float
+    lefts: list[float]  # 열마다의 왼쪽 선
+    cells: list[Cell]
 
 
 def find_tables(page: Any) -> list[Table]:
@@ -16,20 +26,27 @@ def find_tables(page: Any) -> list[Table]:
 
 def _open_sides(edges: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     """왼쪽 · 오른쪽 선을 긋지 않은 표의 옆선. 없으면 바깥 열이 표에서 떨어져 나감.
-    가로선 둘이 같은 폭이고 그 사이를 잇는 세로선이 안쪽에 있을 때만 표로 봄."""
+    폭이 같은 가로선끼리 짝지음: 합친 칸 때문에 그 사이에 짧은 선이 있을 수 있음."""
     straight = [edge for edge in edges if edge["orientation"]]  # 비스듬한 선에는 방향이 없음
     merged = merge_edges(straight, SNAP, SNAP, SNAP, SNAP)
     across = sorted((edge for edge in merged if edge["orientation"] == "h"), key=lambda edge: edge["top"])
     down = [edge for edge in merged if edge["orientation"] == "v"]
-    rows = [(upper, lower) for upper, lower in zip(across, across[1:]) if _same_width(upper, lower) and any(_divides(edge, upper, lower) for edge in down)]
-    for upper, lower in rows:
-        for x in (upper["x0"], upper["x1"]):
-            yield {"object_type": "line", "orientation": "v", "x0": x, "x1": x, "top": upper["top"], "bottom": lower["top"],
-                   "width": 0, "height": lower["top"] - upper["top"]}
+    for i, upper in enumerate(across):
+        lower = _next_line(upper, across[i + 1:])
+        if lower is None or not any(_divides(edge, upper, lower) for edge in down):
+            continue
+        yield from ({"object_type": "line", "orientation": "v", "x0": x, "x1": x, "top": upper["top"], "bottom": lower["top"],
+                     "width": 0, "height": lower["top"] - upper["top"]} for x in (upper["x0"], upper["x1"]))
 
 
-def _same_width(upper: dict[str, Any], lower: dict[str, Any]) -> bool:
-    return max(abs(upper["x0"] - lower["x0"]), abs(upper["x1"] - lower["x1"])) <= SNAP
+def _next_line(upper: dict[str, Any], below: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """아래에서 처음 나오는 같은 폭의 가로선. 그 전에 표의 폭을 벗어난 선이 있으면 다른 표."""
+    for edge in below:
+        if max(abs(upper["x0"] - edge["x0"]), abs(upper["x1"] - edge["x1"])) <= SNAP:
+            return edge
+        if edge["x0"] < upper["x0"] - SNAP or edge["x1"] > upper["x1"] + SNAP:
+            return None
+    return None
 
 
 def _divides(edge: dict[str, Any], upper: dict[str, Any], lower: dict[str, Any]) -> bool:
@@ -37,10 +54,54 @@ def _divides(edge: dict[str, Any], upper: dict[str, Any], lower: dict[str, Any])
     return upper["x0"] < edge["x0"] < upper["x1"] and edge["top"] - SNAP <= upper["top"] < lower["top"] <= edge["bottom"] + SNAP
 
 
-def cells_of(found: Table, gap: float) -> list[Cell]:
-    """선으로 그린 표 → 칸. 합친 칸은 차지한 줄과 열을 자리로 셈."""
+def page_table(found: Table, text_in: Callable[[Box], str]) -> PageTable:
+    """합친 칸은 차지한 줄과 열을 자리로 셈."""
     tops = sorted({cell[1] for cell in found.cells})
     lefts = sorted({cell[0] for cell in found.cells})
-    texts = {cell: text or "" for row, values in zip(found.rows, found.extract(x_tolerance_ratio=gap)) for cell, text in zip(row.cells, values) if cell}
-    return [Cell(tops.index(top), lefts.index(x0), sum(top <= y < bottom for y in tops), sum(x0 <= x < x1 for x in lefts),
-                 [Block(plain(texts.get((x0, top, x1, bottom), "")))]) for x0, top, x1, bottom in sorted(found.cells, key=lambda c: (c[1], c[0]))]
+    cells = [Cell(tops.index(box[1]), lefts.index(box[0]), sum(box[1] <= y < box[3] for y in tops), sum(box[0] <= x < box[2] for x in lefts), [Block(text_in(box))])
+             for box in sorted(found.cells, key=lambda box: (box[1], box[0]))]
+    return PageTable(found.bbox[1], lefts, cells)
+
+
+def join_tables(pages: list[list[Line | PageTable]]) -> list[list[Line | PageTable]]:
+    """쪽 끝의 표와 다음 쪽 첫머리의 표가 같은 열이면 하나로."""
+    joined: list[list[Line | PageTable]] = []
+    last: PageTable | None = None
+    for page in pages:
+        goes_on = last is not None and bool(page) and _same_columns(last, page[0])
+        if goes_on:
+            _extend(last, page[0])
+            page = page[1:]
+        joined.append(page)
+        if page or not goes_on:
+            last = page[-1] if page and isinstance(page[-1], PageTable) else None
+    return joined
+
+
+def _same_columns(last: PageTable, following: Line | PageTable) -> bool:
+    if not isinstance(following, PageTable) or len(last.lefts) != len(following.lefts):
+        return False
+    return all(abs(a - b) <= SNAP for a, b in zip(last.lefts, following.lefts))
+
+
+def _extend(last: PageTable, following: PageTable) -> None:
+    height = max(cell.row for cell in last.cells) + 1
+    again = _repeated_head(_texts(last), _texts(following))
+    last.cells += [replace(cell, row=cell.row - again + height) for cell in following.cells if cell.row >= again]
+
+
+def _repeated_head(first: list[list[tuple[int, str]]], following: list[list[tuple[int, str]]]) -> int:
+    """다음 쪽에서 되풀이한 머리 줄의 수. 표 전체가 같으면(쪽마다 같은 서식) 머리가 아님."""
+    same = 0
+    for one, other in zip(first, following):
+        if one != other or not any(text for _, text in one):
+            break
+        same += 1
+    return same if same < len(following) else 0
+
+
+def _texts(table: PageTable) -> list[list[tuple[int, str]]]:
+    rows: list[list[tuple[int, str]]] = [[] for _ in range(max(cell.row for cell in table.cells) + 1)]
+    for cell in table.cells:
+        rows[cell.row].append((cell.column, flat(cell.blocks)))
+    return rows

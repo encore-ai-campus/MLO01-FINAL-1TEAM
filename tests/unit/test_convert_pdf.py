@@ -1,10 +1,11 @@
 """PDF → 글: 줄 잇기, 머리글 빼기, 표, 의심되는 쪽 알리기."""
 import pytest
-from convert_files import grid, lines, pdf, text
+from convert_files import grid, lines, merged_sides, pdf, sideways, text, words
 
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.pdf_lines import Line, join_lines
 from rag_pipeline.convert.read import run as convert
+from rag_shared.cleanse import mask_pii
 
 LIMITS = Limits(max_pages=5, timeout_seconds=60)
 FULL = "이 조문의 글은 오른쪽 끝까지 꽉 차서 다음 줄로 이어지는 글이고 그 폭은 모든 줄에서 같다가"  # 한 줄의 폭
@@ -122,3 +123,97 @@ def test_a_centred_supplement_title_does_not_swallow_the_next_line():
 def test_items_on_the_next_line_are_not_joined(item):
     full, following = (Line(s, 60, 560, top, top + 10, 10, True) for s, top in ((FULL, 100), (item, 114)))
     assert [block.text for block in join_lines([[full, following]])] == [FULL, item]
+
+
+# ---- 글자
+
+def test_lines_without_space_characters_still_have_words():
+    sentence = "이 정관은 허가를 받은 날로부터 시행한다."
+    found, _ = read(lines("제1조(목적) 이 규정은 여비를 정한다.") + words(60, 700, sentence, 0.45) + text(60, 660, "제3조 다음의") + words(130, 660, "말을 이 규정에서 쓴다.", 0.45))
+    assert sentence in found and "말을 이 규정에서 쓴다." in found
+
+
+def test_gaps_that_are_not_between_words_stay_closed():
+    spread = "".join(text(60 + i * 14, 700, c) for i, c in enumerate("기록물등록대장"))
+    number = "".join(text(x, 660, s) for x, s in ((60, "위 "), (80, "제"), (92.5, "3"), (105, "항과 같다")))
+    found, _ = read(spread + number)
+    assert found == "기록물등록대장\n\n위 제3항과 같다\n"
+
+
+def test_a_space_printed_over_a_letter_does_not_cut_the_word():
+    found, _ = read(text(60, 700, "소비자는 다음을") + text(60, 700, " ") + text(61, 700, " "))
+    assert found == "소비자는 다음을\n"
+
+
+def test_sideways_text_is_left_out_and_reported():
+    found, codes = read(lines("제1조(한도) 별표와 같다.") + sideways(400, 300, "12만원"))
+    assert found == "### 제1조(한도)\n\n별표와 같다.\n" and codes == ("ROTATED:4:p1",)
+    assert read((sideways(400, 300, "한도는 12만원"), None, [], "/Rotate 90")) == ("한도는 12만원\n", ())
+
+
+@pytest.mark.parametrize("over", [0.7, 2, 4])
+def test_a_title_printed_twice_further_apart_is_read_once(over):
+    assert read(text(60, 700, "전자상거래 지침") + text(60 + over, 700, "전자상거래 지침"))[0] == "전자상거래 지침\n"
+    assert read(text(60, 700, "각각 하하"))[0] == "각각 하하\n"
+
+
+# ---- 표
+
+def test_a_table_without_sides_keeps_its_merged_outer_columns():
+    found, codes = read(merged_sides(60, 700))
+    assert found.splitlines() == ["| 구분 | 품목 | 비고 |", "| --- | --- | --- |", "| 금지 | 담배 | 판매 금지 |", "| 금지 | 의약품 | 판매 금지 |"] and codes == ()
+
+
+def test_text_beside_a_table_is_reported():
+    found, codes = read(grid(60, 700, [80, 80], [["구분", "한도"], ["서울", "12만원"]]) + text(300, 670, "표 밖의 글"))
+    assert "표 밖의 글" in found and codes == ("TEXT_BESIDE_TABLE:1:p1",)
+
+
+def test_numbers_broken_inside_a_cell_are_joined_and_masked():
+    phone = text(203, 636, "010-1234-") + text(203, 622, "5678")
+    found, _ = read(grid(60, 700, [140, 140], [["성명", "전화"], ["", ""]], height=50) + phone)
+    assert "010-1234-5678" in found and "5678" not in mask_pii(found)[0]
+
+
+def test_a_table_going_on_to_the_next_page_is_one_table():
+    head = ["사무", "담당", "팀장"]
+    first, second = grid(60, 100, [80, 80, 80], [head, ["여비", "O", ""]]), grid(60, 800, [80, 80, 80], [head, ["구매", "", "O"]])
+    found, _ = read(first, second)
+    assert found.splitlines() == ["| 사무 | 담당 | 팀장 |", "| --- | --- | --- |", "| 여비 | O |  |", "| 구매 |  | O |"]
+    assert read(first, grid(60, 800, [80, 90, 80], [head, ["구매", "", "O"]]))[0].count("| 사무 |") == 2  # 열의 자리가 다르면 다른 표
+
+
+def test_articles_in_a_table_over_two_pages_are_split():
+    rows = [["조문", "해설"], ["제1조(목적) 여비를 정한다", "취지"], ["제2조(정의) 여비란", "뜻"], ["제3조(한도) 5만원", "금액"]]
+    found, _ = read(grid(60, 100, [200, 100], rows[:3]), grid(60, 800, [200, 100], [rows[0], rows[3]]))
+    assert [line for line in found.splitlines() if line.startswith("#")] == ["### 제1조(목적)", "### 제2조(정의)", "### 제3조(한도)"]
+    assert "5만원" in found and "[해설] 금액" in found
+
+
+# ---- 깨진 파일과 스캔본
+
+def test_memory_errors_wrapped_by_the_tool_come_out(monkeypatch):
+    def broken(*_, **__):
+        try:
+            raise MemoryError
+        except MemoryError as e:
+            raise ValueError(e) from None
+    monkeypatch.setattr("rag_pipeline.convert.pdf.pdfplumber.open", broken)
+    with pytest.raises(MemoryError):
+        convert(pdf(lines("가")), "pdf", LIMITS)
+
+
+@pytest.mark.parametrize("note", ["<< /Type /Annot /Subtype /FreeText /Contents (memo) >>", "<< /Type /Annot /Subtype /FreeText /Contents <feffac00d800> /Rect [1 1 9 9] >>",
+                                  "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /A << /URI <feffd800> >> >>"])
+def test_a_broken_note_does_not_throw_the_file_away(note):
+    found, codes = read((lines("제1조(목적) 이 규정은"), None, [note]))
+    assert found == "### 제1조(목적)\n\n이 규정은\n" and codes == (() if "Link" in note else ("FILLED_FIELD:1:p1",))
+
+
+def test_a_scan_with_only_a_stamp_is_a_scan():
+    assert failure(pdf(*[(text(200, 20, "대외비 문서번호 2026-17 본 문서를 복사하지 말 것"), (595, 842), [])] * 5)) == "SCANNED"
+
+
+def test_a_spread_title_is_not_two_columns():
+    page = "".join(text(200, 780 - i * 40, "부") + text(380, 780 - i * 40, "칙") + text(60, 764 - i * 40, "이 정관은 시행한다.") for i in range(9))
+    assert not any(code.startswith("TWO_COLUMNS") for code in read(page)[1])
