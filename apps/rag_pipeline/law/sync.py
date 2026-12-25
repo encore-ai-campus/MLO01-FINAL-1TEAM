@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
+import asyncpg
 from tokenizers import Tokenizer
 
 from rag_pipeline.index_dictionary import lock_dictionary
@@ -46,13 +47,15 @@ ORGANIZATIONS = {True: "법제처 행정규칙", False: "법제처 국가법령�
 
 @dataclass(frozen=True)
 class LawTools:
-    """동기화 한 번이 쓰는 바깥 연결과 임베딩 값."""
+    """동기화 한 번이 쓰는 연결과 값. `conn` 은 `rag_pipeline` 으로 붙은 한 연결(트랜잭션 밖)."""
+    conn: asyncpg.Connection
     source: LawSource
     raw_store: LawRawStore
     embedder: object
     tokenizer: Tokenizer
     slots: int = 1
     max_tokens: int = EMBED_MAX_TOKENS
+    today: date = field(default_factory=today_kst)
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,16 @@ class Outcome:
     switched: int = 0  # 켜짐이나 끝이 바뀐 줄
     old_off: int = 0  # 끈 옛 번호의 줄
     ended: bool = False  # 없어진 행정규칙의 끝을 이번에 적음: 사람이 새 번호를 찾아 더해야 함
+
+
+@dataclass(frozen=True)
+class _Law:
+    """맞추는 법 하나: 저장된 줄과 옛 번호의 줄."""
+    number: str
+    is_rule: bool
+    doc_code: str
+    rows: list[Stored]
+    old: Sequence[OldLaw]
 
 
 @dataclass(frozen=True)
@@ -83,103 +96,103 @@ async def identify(source: LawSource, old: OldLaw) -> str:
     return f"{RULE}{body.text.number}" if old.is_rule else body.text.number
 
 
-async def sync_law(conn, law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), accept: Collection[str] = (),
-                   today: date | None = None) -> Outcome:
+async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), accept: Collection[str] = ()) -> Outcome:
     """`law_id` 는 `001872` · `ADM-21828`. `old` 는 이 법의 옛 줄, `accept` 는 조문이 절반 아래로 줄었어도 받을 판 이름(`20261008-285279`)."""
-    today = today or today_kst()
-    doc_code = f"LAW-API-{law_id}"
+    conn, doc_code = tools.conn, f"LAW-API-{law_id}"
     rows = await stored_versions(conn, doc_code)
-    if law_id.startswith(RULE):
-        got = await _receive_rule(tools.source, law_id.removeprefix(RULE), rows, old, today)
-    else:
-        got = await _receive_law(tools.source, law_id, rows)
+    law = _Law(law_id.removeprefix(RULE), law_id.startswith(RULE), doc_code, rows, old)
+    got = await (_receive_rule(law, tools) if law.is_rule else _receive_law(law, tools.source))
     slots = settle(got.line, rows, {key: text_digest(body.text.markdown) for key, body in got.bodies.items()}, got.last_end)
-    changes = await _check(conn, got, slots, old, accept)
-    fresh = await _prepare(conn, doc_code, got.bodies, slots, tools)
-    category = await _category(conn, doc_code, old)
+    await _check(conn, law, got, accept)
+    fresh = await _prepare(law, got, slots, tools)
     async with conn.transaction():
         await lock_dictionary(conn)
         for version in fresh:
-            await write_law(conn, version.law | {"category": category}, version.chunks, version.vectors)
+            await write_law(conn, version.row, version.chunks, version.vectors)
         switched = await switch_versions(conn, slots, rows)
-        old_off = await turn_off_old(conn, doc_code, old, today)
-        await _log(conn, doc_code, fresh, changes, switched)
-    return Outcome(tuple(v.law["law_version"] for v in fresh), sum(changes.values()), switched, old_off, got.ended)
+        old_off = await turn_off_old(conn, doc_code, old, tools.today)
+        await _log(conn, doc_code, fresh, switched)
+    return Outcome(tuple(v.row["law_version"] for v in fresh), sum(v.changed for v in fresh), switched, old_off, got.ended)
 
 
 # ---- 받기
 
-async def _receive_law(source: LawSource, number: str, rows: Sequence[Stored]) -> _Received:
-    since = min((r.entry.effective for r in rows), default=None)
+async def _entries(source: LawSource, number: str, since: date | None) -> tuple[list[Entry], date | None]:
+    """(목록, 어느 시행일부터 볼지). 저장된 판이 있으면 그 첫 시행일부터 물음."""
     entries = await source.versions(number, since)
-    if since and not any(e.state == "current" for e in entries):  # 폐지됐거나, 저장된 판보다 이른 개정이 끼어들었을 수 있음
-        entries = await source.versions(number, None)
-        since = min([since, *(e.effective for e in entries if e.state != "past")])
-    line = timeline(entries, since)
-    first = refetch_from(line, rows)
+    if since is None or any(e.state == "current" for e in entries):
+        return entries, since
+    entries = await source.versions(number, None)  # 폐지됐거나, 저장된 판보다 이른 개정이 끼어들었을 수 있음
+    return entries, min([since, *(e.effective for e in entries if e.state != "past")])
+
+
+async def _receive_law(law: _Law, source: LawSource) -> _Received:
+    line = timeline(*await _entries(source, law.number, min((r.entry.effective for r in law.rows), default=None)))
+    first = refetch_from(line, law.rows)
+    wanted = [e for e in line if first and e.effective >= first and not e.repeals]
     bodies = {}
-    for entry in line:
-        if first is None or entry.repeals or entry.effective < first:
-            continue
+    for entry in wanted:
         body = await source.law(entry.serial, entry.effective)
-        if (body.text.number, body.text.effective) != (number, entry.effective):
+        if (body.text.number, body.text.effective) != (law.number, entry.effective):
             raise LawRejected("OTHER_LAW", version_name(entry))
         bodies[entry.key] = body
     return _Received(line, bodies)
 
 
-async def _receive_rule(source: LawSource, number: str, rows: Sequence[Stored], old: Sequence[OldLaw], today: date) -> _Received:
+async def _repealed_rule(law: _Law, source: LawSource) -> LawBody:
+    """"없음"이라는 답이 온 규칙을 마지막 일련번호로 한 번 더 물음. 없어졌다고 확인되지 않으면 장애로 봄."""
+    on = [r.entry for r in law.rows if r.on]
+    last = max(on, key=lambda e: e.effective, default=None) or max(law.old, key=lambda o: o.effective, default=None)
+    body = await source.rule_version(last.serial) if last else None
+    if body is None or body.text.in_force:
+        raise LawSourceError("NO_SUCH_RULE", law.number)
+    return body
+
+
+async def _receive_rule(law: _Law, tools: LawTools) -> _Received:
     """행정규칙은 목록이 없어 저장된 판 뒤에 지금 판을 이음. 시행 예정과 멈춘 사이의 판은 받을 길이 없음."""
-    on = [r for r in rows if r.on]
-    body = await source.rule(number)
-    if gone := body is None:
-        serial = max((r.entry for r in on), key=lambda e: e.effective).serial if on else max((o.serial for o in old), default=None)
-        body = await source.rule_version(serial) if serial else None
-        if body is None or body.text.in_force:  # "없음"이 진짜인지 알 수 없음: 장애로 봄
-            raise LawSourceError("NO_SUCH_RULE", number)
-    if body.text.number != number:
-        raise LawRejected("OTHER_LAW", number)
+    now = await tools.source.rule(law.number)
+    body = now or await _repealed_rule(law, tools.source)
+    if body.text.number != law.number:
+        raise LawRejected("OTHER_LAW", law.number)
     entry = Entry(body.text.effective, body.text.promulgated, body.text.serial)
+    on = [r for r in law.rows if r.on]
     line = [r.entry for r in on if r.entry.effective < entry.effective] + [entry]
     held = next((r for r in on if r.entry.key == entry.key), None)
     bodies = {} if held else {entry.key: body}
-    if not gone:
+    if now:
         return _Received(line, bodies)
-    ended_on = held.end if held else None  # 이미 적은 끝은 그대로: 날마다 다시 적으면 하루씩 밀림
-    return _Received(line, bodies, ended_on or today - timedelta(days=1), ended_on is None)
+    if held and held.end:  # 이미 적은 끝은 그대로: 날마다 다시 적으면 하루씩 밀림
+        return _Received(line, bodies, held.end)
+    return _Received(line, bodies, tools.today - timedelta(days=1), True)
 
 
 # ---- 확인
 
-async def _check(conn, got: _Received, slots: Sequence[Slot], old: Sequence[OldLaw], accept: Collection[str]) -> dict[Key, int]:
-    """조문이 하나 이상이고 앞 판의 절반 아래로 줄지 않았는지. 새로 넣을 판마다 앞 판과 다른 조문의 수를 돌려줌."""
-    changes = {}
-    for slot in slots:
-        body = got.bodies.get(slot.entry.key)
-        if body is None:
+async def _check(conn, law: _Law, got: _Received, accept: Collection[str]) -> None:
+    """조문이 하나 이상이고 앞 판의 절반 아래로 줄지 않았는지."""
+    for entry in got.line:
+        if entry.key not in got.bodies:
             continue
-        name = version_name(slot.entry)
-        if not body.text.articles:
+        count, name = got.bodies[entry.key].text.articles, version_name(entry)
+        if not count:
             raise LawRejected("NO_ARTICLE", name)
-        at = got.line.index(slot.entry)
-        before = await _markdown(conn, got, slots, got.line[at - 1]) if at else None
-        count = len(split_articles(before)) if before is not None else await _old_articles(conn, old) if not at else 0
-        if body.text.articles * 2 < count and name not in accept:
-            raise LawRejected("SHRUNK", name)
-        if slot.stored is None:
-            now, then = split_articles(body.text.markdown), split_articles(before or "")
-            changes[slot.entry.key] = len({heading for heading, _ in set(now) ^ set(then)})
-    return changes
+        before = await _before(conn, law, got, entry)
+        least = await _old_articles(conn, law.old) if before is None and entry is got.line[0] else len(split_articles(before or ""))
+        if count * 2 < least and name not in accept:
+            raise LawRejected("SHRUNK", f"{law.doc_code}@{name}")
 
 
-async def _markdown(conn, got: _Received, slots: Sequence[Slot], entry: Entry) -> str | None:
-    """앞 판의 글. 앞이 폐지면 견줄 것이 없음."""
-    if entry.key in got.bodies:
-        return got.bodies[entry.key].text.markdown
-    stored = next((s.stored for s in slots if s.entry.key == entry.key), None)
-    if stored is None:
+async def _before(conn, law: _Law, got: _Received, entry: Entry) -> str | None:
+    """시행일 순으로 앞 판의 글. 처음이거나 앞이 폐지면 견줄 것이 없음."""
+    at = got.line.index(entry)
+    if not at:
         return None
-    return await conn.fetchval("SELECT content_markdown FROM law_reference WHERE law_version_id = $1", stored.law_version_id)
+    last = got.line[at - 1]
+    if last.key in got.bodies:
+        return got.bodies[last.key].text.markdown
+    stored = next((r for r in law.rows if r.on and r.entry.key == last.key), None)
+    return stored and await conn.fetchval("SELECT content_markdown FROM law_reference WHERE law_version_id = $1", stored.law_version_id)
 
 
 async def _old_articles(conn, old: Sequence[OldLaw]) -> int:
@@ -195,34 +208,38 @@ async def _old_articles(conn, old: Sequence[OldLaw]) -> int:
 
 @dataclass(frozen=True)
 class _Version:
-    key: Key
-    digest: str  # 원본의 SHA-256
-    law: dict
+    row: dict
+    raw_digest: str
+    changed: int  # 앞 판과 다른 조문 수
     chunks: list[dict]
-    vectors: list
+    vectors: Sequence = ()
 
 
-async def _prepare(conn, doc_code: str, bodies: dict[Key, LawBody], slots: Sequence[Slot], tools: LawTools) -> list[_Version]:
+async def _prepare(law: _Law, got: _Received, slots: Sequence[Slot], tools: LawTools) -> list[_Version]:
     """새로 넣을 판의 원본을 보관하고 청크와 벡터를 만듦. 입력 글이 이 법의 다른 판과 같은 청크는 벡터를 다시 씀(경계 계약 3.5)."""
-    fresh = [slot for slot in slots if slot.stored is None]
-    if not fresh:
+    drafts = [await _draft(law, got, slot, tools) for slot in slots if slot.stored is None]
+    if not drafts:
         return []
-    drafts = []
-    for slot in fresh:
-        body = bodies[slot.entry.key]
-        name, uri = await _keep_raw(tools.raw_store, doc_code, slot, body)
-        text = body.text
-        law = {"law_version_id": uuid4(), "doc_code": doc_code, "law_version": name, "title": text.title,
-               "source_org": f"{ORGANIZATIONS[doc_code.startswith(f'LAW-API-{RULE}')]} ({text.ministry or '법제처'})"[:128],
-               "promulgated_date": text.promulgated, "effective_from": text.effective, "effective_to": slot.end,
-               "source_type": "api", "raw_uri": uri, "content_markdown": text.markdown, "status": "active",
-               "collected_at": datetime.now(KST)}
-        drafts.append(_Version(slot.entry.key, hashlib.sha256(body.raw).hexdigest(), law, _chunks(law, tools), []))
     needed = {c["embed_text"]: c for draft in drafts for c in draft.chunks}
-    vectors = await _stored_vectors(conn, doc_code, needed)
+    vectors = await _stored_vectors(tools.conn, law.doc_code, needed)
     missing = [c for text, c in needed.items() if text not in vectors]
-    vectors |= zip((c["embed_text"] for c in missing), await embed_law(conn, missing, tools.embedder, tools.slots), strict=True)
+    made = await embed_law(tools.conn, missing, tools.embedder, tools.slots)
+    vectors |= zip((c["embed_text"] for c in missing), made, strict=True)
     return [replace(draft, vectors=[vectors[c["embed_text"]] for c in draft.chunks]) for draft in drafts]
+
+
+async def _draft(law: _Law, got: _Received, slot: Slot, tools: LawTools) -> _Version:
+    body = got.bodies[slot.entry.key]
+    text = body.text
+    name, uri = await _keep_raw(tools.raw_store, law.doc_code, slot, body)
+    row = {"law_version_id": uuid4(), "doc_code": law.doc_code, "law_version": name, "title": text.title,
+           "category": await _category(tools.conn, law), "source_org": f"{ORGANIZATIONS[law.is_rule]} ({text.ministry})"[:128],
+           "promulgated_date": text.promulgated, "effective_from": text.effective, "effective_to": slot.end,
+           "source_type": "api", "raw_uri": uri, "content_markdown": text.markdown, "status": "active",
+           "collected_at": datetime.now(KST)}
+    before = await _before(tools.conn, law, got, slot.entry)
+    differs = set(split_articles(text.markdown)) ^ set(split_articles(before or ""))
+    return _Version(row, hashlib.sha256(body.raw).hexdigest(), len({heading for heading, _ in differs}), _chunks(row, tools))
 
 
 async def _keep_raw(store: LawRawStore, doc_code: str, slot: Slot, body: LawBody) -> tuple[str, str]:
@@ -235,11 +252,11 @@ async def _keep_raw(store: LawRawStore, doc_code: str, slot: Slot, body: LawBody
         revision += 1
 
 
-def _chunks(law: dict, tools: LawTools) -> list[dict]:
-    meta = {"doc_id": law["doc_code"], "title": law["title"], "doc_version": law["law_version"]}
-    return [{"law_chunk_id": c.chunk_id, "law_version_id": law["law_version_id"], "doc_code": law["doc_code"], "chunk_index": i,
+def _chunks(row: dict, tools: LawTools) -> list[dict]:
+    meta = {"doc_id": row["doc_code"], "title": row["title"], "doc_version": row["law_version"]}
+    return [{"law_chunk_id": c.chunk_id, "law_version_id": row["law_version_id"], "doc_code": row["doc_code"], "chunk_index": i,
              "section_path": c.section_path, "content": c.content, "embed_text": c.embed_text}
-            for i, c in enumerate(chunk_markdown(meta, law["content_markdown"], tools.tokenizer, tools.max_tokens), 1)]
+            for i, c in enumerate(chunk_markdown(meta, row["content_markdown"], tools.tokenizer, tools.max_tokens), 1)]
 
 
 async def _stored_vectors(conn, doc_code: str, needed: Collection[str]) -> dict[str, str]:
@@ -250,16 +267,16 @@ async def _stored_vectors(conn, doc_code: str, needed: Collection[str]) -> dict[
     return {same[r["law_chunk_id"]]: r["vector"] for r in found}
 
 
+async def _category(conn, law: _Law) -> str:
+    kept = await conn.fetchval("SELECT category FROM law_reference WHERE doc_code = $1 ORDER BY effective_from DESC LIMIT 1", law.doc_code)
+    return kept or next((old.category for old in law.old), ADDED)
+
+
 # ---- 넣기
 
-async def _category(conn, doc_code: str, old: Sequence[OldLaw]) -> str:
-    kept = await conn.fetchval("SELECT category FROM law_reference WHERE doc_code = $1 ORDER BY effective_from DESC LIMIT 1", doc_code)
-    return kept or next((law.category for law in old), ADDED)
-
-
-async def _log(conn, doc_code: str, fresh: Sequence[_Version], changes: dict[Key, int], switched: int) -> None:
+async def _log(conn, doc_code: str, fresh: Sequence[_Version], switched: int) -> None:
     """새 판마다 한 줄. 새 판 없이 켜짐이나 끝만 바뀌었으면(폐지 · 미뤄짐) 판 없이 한 줄."""
-    rows = [(doc_code, v.law["law_version"], v.digest, v.law["raw_uri"], changes[v.key]) for v in fresh]
+    rows = [(doc_code, v.row["law_version"], v.raw_digest, v.row["raw_uri"], v.changed) for v in fresh]
     if not rows and switched:
         rows = [(doc_code, None, None, None, 0)]
     await conn.executemany("INSERT INTO data_sync_log (sync_kind, source_key, sync_version, file_hash, raw_uri, changed_count, status)"

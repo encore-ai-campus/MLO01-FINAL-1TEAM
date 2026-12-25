@@ -62,8 +62,8 @@ class Bench:
         self.embedder, self.raw = CountingEmbedder(), MemoryLawRawStore()
 
     async def sync(self, world, today=None, law_id=LAW, **kw):
-        tools = LawTools(world, self.raw, self.embedder, TOKENIZER)
-        return await sync_law(self.conn, law_id, tools, today=day(today or world.today), **kw)
+        tools = LawTools(self.conn, world, self.raw, self.embedder, TOKENIZER, today=day(today or world.today))
+        return await sync_law(law_id, tools, **kw)
 
     async def answers(self, on, *codes):
         return [(r["doc_code"], r["law_version"]) for r in await in_force(self.conn, codes or [CODE], on)]
@@ -239,7 +239,7 @@ def test_shortened_law_is_accepted_by_name(run):
     async def check(bench):
         await bench.sync(world := World(LAW, [C], "2026-12-25"))
         world.on("2027-01-16", [C, X]).fail[200] = SHORT
-        with pytest.raises(LawRejected, match="^20270301-200: SHRUNK$"):
+        with pytest.raises(LawRejected, match=f"^{CODE}@20270301-200: SHRUNK$"):
             await bench.sync(world, accept=["20270101-90"])
         assert (await bench.sync(world, accept=["20270301-200"])).added == ("20270301-200",)
         assert (await bench.sync(world.on("2027-01-17", [C, X]))).added == ()  # 받은 뒤에는 이름이 없어도 됨

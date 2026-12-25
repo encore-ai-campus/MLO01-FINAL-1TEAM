@@ -105,7 +105,7 @@ def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:
     current = [e.effective for e in ordered if e.state == "current"]
     if not ordered:
         raise LawRejected("EMPTY_LIST", "목록")
-    if not current and not ordered[-1].repeals and any(e.state != "scheduled" for e in ordered):
+    if not (current or ordered[-1].repeals) and any(e.state == "past" for e in ordered):
         raise LawRejected("INCOMPLETE_LIST", "목록")
     if since is None and current:
         since = min(current)
