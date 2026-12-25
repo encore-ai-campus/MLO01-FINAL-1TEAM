@@ -1,6 +1,6 @@
 """사전 후보 검수 REST 서브 라우터(`/admin/v1/ontology/candidates*`, 4경로 · 1.0 밖 · 정책 설정화 계획 2.1).
 
-권한은 용어 사전 관리와 같은 `admin_features.ontology.roles`(`require_concept_admin`).
+권한은 용어 사전 관리와 같은 `admin_features.ontology.roles`(`ConceptAdmin`).
 """
 from typing import Annotated
 from uuid import UUID
@@ -9,10 +9,8 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from rag_api.adapters.rest.admin_ontology import _WRITE_503, ConceptAdmin, _edit, _no_store
 from rag_api.adapters.rest.deps import _DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
 from rag_api.contracts.ontology_candidates import (
-    CANDIDATE_LIMIT_DEFAULT,
     CandidateApproveRequest,
     CandidateApproveResponse,
     CandidateListQuery,
@@ -21,13 +19,7 @@ from rag_api.contracts.ontology_candidates import (
     CandidateResponse,
 )
 from rag_api.settings import ontology_candidates
-from rag_shared.errors import ApiError, error_responses
-
-async def require_candidate_page(ctx: ConceptAdmin) -> AuthContext:
-    if CANDIDATE_LIMIT_DEFAULT is None:  # 옛 배포 YAML(후보 페이지 상한 키 없음): 기동은 하고 목록만 503
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "사전 후보 목록의 요청 한도 설정을 확인하지 못했습니다.")
-    return ctx
-
+from rag_shared.errors import error_responses
 
 router = APIRouter(dependencies=[Depends(_no_store)])
 CANDIDATES = "/ontology/candidates"
@@ -45,7 +37,7 @@ def _decide_errors(conflict: str, unavailable: str | None) -> dict:
 @router.get(CANDIDATES, summary="사전 후보 목록",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses(_READ)})
 async def admin_list_candidates(request: Request, query: Annotated[CandidateListQuery, Query()],
-                                ctx: Annotated[AuthContext, Depends(require_candidate_page)]) -> CandidateListResponse:
+                                ctx: ConceptAdmin) -> CandidateListResponse:
     return await ontology_candidates.list_candidates(request.app.state.pool, query, ctx, trace_id(request))
 
 

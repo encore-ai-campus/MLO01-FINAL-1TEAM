@@ -12,7 +12,7 @@ from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.snapshot import AppSettingsSnapshot, refresh_app_snapshot
 from rag_shared import audit
 from rag_shared.errors import CheckFailed
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.rate_limits import user_profile
 
 
@@ -35,15 +35,6 @@ RETURNING version
 
 def _actor_unavailable() -> ApiError:
     return ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
-
-
-def _require_limit(name: str) -> int:
-    value = request_limit(name, required=False)
-    if value is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "OJT 추천 질문의 요청 한도 설정을 확인하지 못했습니다.") from CheckFailed(
-            f"api_limits.request.{name} 설정이 없음"
-        )
-    return value
 
 
 def validate_ojt_questions(
@@ -163,15 +154,15 @@ async def update_department_questions(
     ctx: AuthContext,
     trace_id: str,
     *,
+    limits: RequestLimitsPolicy,
     app=None,
     ip: str | None = None,
 ) -> OjtQuestionsResponse:
     """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 같은 트랜잭션에 이벤트 로그 `ojt_update` 한 줄(정책 설정화 계획 1.5)."""
-    max_items = _require_limit("ojt_dept_questions_max")
-    max_chars = _require_limit("ojt_question_max_chars")
     if ctx.role != "ADMIN" and dept_code != ctx.dept_code:
         raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
-    cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=max_items, max_chars=max_chars)
+    cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=limits.ojt_dept_questions_max,
+                                     max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -189,14 +180,13 @@ async def update_public_questions(
     ctx: AuthContext,
     trace_id: str,
     *,
+    limits: RequestLimitsPolicy,
     app=None,
     ip: str | None = None,
 ) -> OjtQuestionsResponse:
     """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 같은 트랜잭션에 `ojt_update` 한 줄."""
-    min_items = _require_limit("ojt_public_questions_min")
-    max_items = _require_limit("ojt_public_questions_max")
-    max_chars = _require_limit("ojt_question_max_chars")
-    cleaned = validate_ojt_questions(body.questions, min_items=min_items, max_items=max_items, max_chars=max_chars)
+    cleaned = validate_ojt_questions(body.questions, min_items=limits.ojt_public_questions_min,
+                                     max_items=limits.ojt_public_questions_max, max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
     async with pool.acquire() as conn:
         async with conn.transaction():

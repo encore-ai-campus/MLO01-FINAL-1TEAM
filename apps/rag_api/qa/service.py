@@ -26,7 +26,6 @@ from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanit
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_shared.limit_settings import request_limit
 from rag_shared.policy import denial_reason
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
@@ -89,7 +88,8 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
                  qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, pii_block: Collection[str], purpose: Literal["qa", "evaluation"] = "qa",
+                 pool, ip: str | None, pii_block: Collection[str], max_question_chars: int,
+                 purpose: Literal["qa", "evaluation"] = "qa",
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
@@ -170,10 +170,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         if (not llm_is_local or embed_is_remote) else clean_history
     )
     if rewrite_history:
-        max_q_chars = request_limit("qa_question_max_chars") or 500
         rewrite_res = await rewrite_query(
             req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_q_chars,
+            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_question_chars,
         )
     else:
         rewrite_res = RewriteResult(req.question, "none", False)

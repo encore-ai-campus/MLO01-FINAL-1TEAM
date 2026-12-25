@@ -20,7 +20,6 @@ from rag_api.adapters.rest.deps import (
 )
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
-from rag_api.contracts.feedback import COMMENT_MAX
 from rag_api.contracts.feedback_review import (
     FeedbackDetailResponse,
     FeedbackUpdateRequest,
@@ -121,8 +120,6 @@ async def get_feedback_detail(request: Request, feedback_id: UUID, caller: Revie
               })
 async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpdateRequest,
                          caller: ReviewCaller) -> FeedbackUpdateResponse:
-    if COMMENT_MAX is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 처리 메모의 요청 한도 설정을 확인하지 못했습니다.")
     return await process.update_feedback(request.app.state.pool, feedback_id, body, caller)
 
 
@@ -146,6 +143,7 @@ async def put_department_ojt_questions(
 ) -> OjtQuestionsResponse:
     result = await ojt.update_department_questions(
         request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
+        limits=request_policy(request, "request_limits"),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -168,6 +166,7 @@ async def put_public_ojt_questions(
 ) -> OjtQuestionsResponse:
     result = await ojt.update_public_questions(
         request.app.state.pool, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
+        limits=request_policy(request, "request_limits"),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

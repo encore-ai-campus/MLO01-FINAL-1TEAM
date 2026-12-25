@@ -11,8 +11,8 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     pii_block,
-    require_archive_user,
     require_feedback_user,
+    require_trusted_active,
     workflow_policy,
 )
 from rag_api.adapters.search import run_search
@@ -31,15 +31,23 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
+from rag_shared.policy_settings import request_policy
 from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
 
 router = APIRouter()
+# 화면의 입력칸이 쓰는 한도만. 비로그인도 받는 경로라 관리용 값(감사 내려받기 행 수 등)은 내지 않음
+UI_LIMITS = frozenset((
+    "search_query_max_chars", "qa_question_max_chars", "feedback_comment_max_chars", "ojt_question_max_chars",
+    "ojt_dept_questions_max", "ojt_public_questions_min", "ojt_public_questions_max", "reason_max_chars",
+    "document_query_max_chars", "concept_query_max_chars", "concept_term_max_chars", "concept_synonyms_max_items",
+    "concept_description_max_chars", "upload_max_bytes",
+))
 
 
 @router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
-    """WEB 화면의 부서 선택 메뉴와 워크플로우 권한 요약 정보를 제공한다."""
+    """WEB 화면의 부서 선택 메뉴 · 워크플로우 권한 요약 · 입력칸 한도를 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     return {
@@ -47,6 +55,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "account_dept": ctx.dept_code if active else None,
         "authenticated": active,
         "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
+        "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
     }
 
 
@@ -65,7 +74,7 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
                                         413: None, 422: None, 429: None, 500: None,
                                         503: "SERVICE_UNAVAILABLE: 요청자 정보·공용 호출 한도 또는 DB를 확인하지 못함"}))
 async def search_archive(body: ArchiveSearchRequest, request: Request,
-                         ctx: Annotated[AuthContext, Depends(require_archive_user)]) -> ArchiveSearchResponse:
+                         ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
     return await request.app.state.archive.search(body, ctx, tid)

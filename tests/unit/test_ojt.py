@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from fakes import settings_snapshot
 from asgi_client import request
 from fastapi import Request
 
@@ -196,7 +197,7 @@ def test_malformed_context_fails_with_503_before_reading_departments(ctx):
         return ctx
 
     app = _app(resolver, direct_override=True, include_snapshot=False)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", qa_departments=PoisonDepartments())
+    app.state.settings_snapshot = settings_snapshot(qa_departments=PoisonDepartments())
     res = request(app, "GET", URL)
     assert res.status_code == 503
     assert res.headers["Cache-Control"] == "no-store"

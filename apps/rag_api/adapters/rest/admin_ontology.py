@@ -9,7 +9,6 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
 from rag_api.contracts.ontology import (
-    LIMITS_READY,
     ConceptCreateRequest,
     ConceptListQuery,
     ConceptListResponse,
@@ -19,7 +18,7 @@ from rag_api.contracts.ontology import (
 )
 from rag_api.settings import ontology_admin
 from rag_shared.audit import client_ip
-from rag_shared.errors import ApiError, error_responses
+from rag_shared.errors import error_responses
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
@@ -28,14 +27,8 @@ async def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE  # 성공 응답만(오류 응답은 처리기가 no-store)
 
 
-async def require_concept_admin(ctx: Annotated[AuthContext, Depends(require_feature("ontology"))]) -> AuthContext:
-    """설정 `admin_features.ontology.roles`(기본 ADMIN, 검증기가 ADMIN 부분집합만 받음, 비우면 끈 기능 403)."""
-    if not LIMITS_READY:  # 옛 배포 YAML(사전 상한 키 없음): 기동은 하고 이 경로만 503
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "용어 사전 관리의 요청 한도 설정을 확인하지 못했습니다.")
-    return ctx
-
-
-ConceptAdmin = Annotated[AuthContext, Depends(require_concept_admin)]
+# 설정 `admin_features.ontology.roles`(기본 ADMIN, 검증기가 ADMIN 부분집합만 받음, 비우면 끈 기능 403)
+ConceptAdmin = Annotated[AuthContext, Depends(require_feature("ontology"))]
 
 
 router = APIRouter(dependencies=[Depends(_no_store)])

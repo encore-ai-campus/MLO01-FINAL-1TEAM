@@ -10,7 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from fakes import FakeLLM
+from fakes import QA_SETTINGS, FakeLLM
 from rag_api.contracts.qa import ConversationTurn, QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
@@ -56,7 +56,7 @@ def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, **req):
             return await service.answer(
                 engine, llm, RULES, DEPTS, QA_DEPTS,
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block,
+                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block, **QA_SETTINGS,
             )
         finally:
             from rag_api.documents.service import drain

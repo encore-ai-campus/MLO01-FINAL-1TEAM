@@ -10,11 +10,12 @@ from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, 
                                         require_feature)
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.audit_logs import AUDIT_LIMIT_DEFAULT, AuditExportQuery, AuditLogListResponse, AuditLogQuery
+from rag_api.contracts.audit_logs import AuditExportQuery, AuditLogListResponse, AuditLogQuery
 from rag_api.contracts.common import ApiError, trace_id
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses, validation_message
+from rag_shared.policy_settings import request_policy
 
 
 class FieldErrorRoute(APIRoute):
@@ -40,8 +41,6 @@ _ERRORS = error_responses({
 
 
 async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("audit_logs"))]) -> view.Viewer:
-    if AUDIT_LIMIT_DEFAULT is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "감사 조회의 요청 한도 설정을 확인하지 못했습니다.")
     return view.Viewer(ctx.user_id, trace_id(request), client_ip(request))
 
 
@@ -67,6 +66,7 @@ async def get_audit_logs(request: Request, response: Response, query: Annotated[
     **_ERRORS})
 async def export_audit_logs(request: Request, query: Annotated[AuditExportQuery, Query()],
                             viewer: AuditAdmin) -> CsvResponse:
-    result = await view.export_logs(request.app.state.pool, query, viewer)
+    max_rows = request_policy(request, "request_limits").audit_export_max_rows
+    result = await view.export_logs(request.app.state.pool, query, viewer, max_rows)
     result.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

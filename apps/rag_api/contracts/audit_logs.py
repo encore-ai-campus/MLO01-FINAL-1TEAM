@@ -9,13 +9,9 @@ from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
 from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
-from rag_shared.limit_settings import request_limit
+from rag_shared.request_limits import at_most, current_limits, default_of
 from rag_shared.source_check import DOC_ID_MAX
 
-AUDIT_LIMIT_DEFAULT = request_limit("audit_limit_default", required=False)
-AUDIT_LIMIT_MAX = request_limit("audit_limit_max", required=False)
-AUDIT_RANGE_MAX_DAYS = request_limit("audit_range_max_days", required=False)
-AUDIT_EXPORT_MAX_ROWS = request_limit("audit_export_max_rows", required=False)
 # 22차 회신 1-3: acl_denied 의 detail_json.reason 5종
 DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")
 FILTER_FIELDS = {"action", "reason", "actor_user_id", "target_user_id", "doc_id"}
@@ -50,8 +46,9 @@ class AuditExportQuery(BaseModel):
             raise _invalid("reason", "action 에 acl_denied 가 있어야 합니다.")
         if self.to < self.from_:
             raise _invalid("to", "from 보다 앞설 수 없습니다.")
-        if self.to - self.from_ >= timedelta(days=AUDIT_RANGE_MAX_DAYS):
-            raise _invalid("to", f"기간은 {AUDIT_RANGE_MAX_DAYS}일까지입니다.")
+        max_days = current_limits().audit_range_max_days
+        if self.to - self.from_ >= timedelta(days=max_days):
+            raise _invalid("to", f"기간은 {max_days}일까지입니다.")
         if side := kst_range_unconvertible(self.from_, self.to):
             raise _invalid("from" if side == "start" else "to", "조회할 수 없는 날짜입니다.")
         return kst_date_range(self.from_, self.to)
@@ -67,7 +64,8 @@ class AuditExportQuery(BaseModel):
 
 
 class AuditLogQuery(AuditExportQuery):
-    limit: int = Field(default=AUDIT_LIMIT_DEFAULT, ge=1, le=AUDIT_LIMIT_MAX)
+    limit: Annotated[int, Field(ge=1), at_most("audit_limit_max")] = Field(
+        default_factory=default_of("audit_limit_default"))
     cursor: Annotated[PgText, Field(max_length=64)] | None = Field(default=None, description="앞 응답의 next_cursor")
 
     def cursor_key(self, start: datetime, end: datetime) -> tuple[datetime, UUID] | None:

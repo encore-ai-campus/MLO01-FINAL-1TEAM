@@ -4,6 +4,7 @@ import json
 import uuid
 
 import pytest
+from fakes import settings_snapshot
 from asgi_client import post
 from openapi_check import SPEC, errors, problems, sse_items
 
@@ -245,9 +246,7 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
-    from types import SimpleNamespace
-
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+    
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -267,8 +266,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
-                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    app.state.settings_snapshot = settings_snapshot(departments={"ENG": "개발", "HR": "인사"})
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text
@@ -316,11 +314,11 @@ def test_qa_request_multiturn_history_schema_matches_contract():
     assert "history" in qa_req and "previous_query" in qa_req
     assert qa_req["history"]["type"] == "array"
     assert qa_req["history"]["default"] == []
-    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["description"] == "기본 6개, 회사 설정에 따라 다름"
     assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
     turn = schemas["ConversationTurn"]["properties"]
     assert turn["role"]["enum"] == ["user", "assistant"]
-    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
+    assert turn["content"]["minLength"] == 1 and turn["content"]["description"] == "기본 500자, 회사 설정에 따라 다름"
 
 
 def test_problems_flags_undocumented_status_media_type_and_sse_data():

@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import asyncpg
+from fakes import settings_snapshot
 import httpx
 import pytest
 from integration_common import FakeEmbedder, fake_vec
@@ -38,7 +39,6 @@ from rag_api.settings import ontology
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
 from rag_shared.errors import ApiError
-from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import tokenize_ko, tsv_source
 from rag_shared.version_header import split_header
 
@@ -965,10 +965,9 @@ def test_contract_18_search_failure_vs_r3_six_states_and_503(run_ports, caplog):
                     rules=rules_mod.load(),
                     pool=pool,
                     rate_limiter=None,
-                    settings_snapshot=SimpleNamespace(
+                    settings_snapshot=settings_snapshot(
                         departments={"HR": "인사", "FIN": "재무", "COMMON": "공통"},
                         qa_departments=QADepartments({}, {}),
-                        input_pii_policy=DEFAULTS["input_pii_policy"],  # 손으로 만든 스냅샷: 정책 키는 기본값
                     ),
                 )
             ),

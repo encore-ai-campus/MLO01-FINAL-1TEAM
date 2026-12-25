@@ -41,6 +41,7 @@ from rag_shared.errors import install_error_handlers
 from rag_shared.limit_settings import request_limit, settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
+from rag_shared.request_limits import RequestLimitsMiddleware
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -231,6 +232,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
     local_auth.install(app)
+    app.add_middleware(RequestLimitsMiddleware)
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
     if mcp_auth_resolver is not None:

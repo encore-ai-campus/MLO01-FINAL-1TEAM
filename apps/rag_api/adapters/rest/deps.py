@@ -7,9 +7,6 @@ from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText
 from rag_api.contracts.documents_admin import ReasonValidationError
-from rag_api.contracts.feedback import ANSWER_MAX
-from rag_api.contracts.feedback_review import REVIEW_LIMIT_DEFAULT
-from rag_api.contracts.search import ARCHIVE_LIMIT_DEFAULT
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import DEFAULTS, request_policy
@@ -45,12 +42,6 @@ async def require_trusted_active(ctx: Ctx) -> AuthContext:
     raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
 
 
-async def require_archive_user(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    if ARCHIVE_LIMIT_DEFAULT is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "이전 자료 검색의 요청 한도 설정을 확인하지 못했습니다.")
-    return ctx
-
-
 def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
     pack = getattr(ctx, "active_pack", None)
     if not isinstance(pack, str) or not pack.strip() or pack != pinned_active_pack(request):
@@ -59,8 +50,6 @@ def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
 
 async def require_feedback_user(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
     _check_feedback_pack(request, ctx)
-    if ANSWER_MAX is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 접수의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
 
 
@@ -82,8 +71,6 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
     if scope == "own_dept" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
     _check_feedback_pack(request, ctx)
-    if REVIEW_LIMIT_DEFAULT is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 검수 목록의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
 
 

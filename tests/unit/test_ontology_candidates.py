@@ -9,7 +9,6 @@ import pytest
 from asgi_client import request
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from rag_api.adapters.rest.admin_ontology_candidates import require_candidate_page
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
 from rag_api.contracts.ontology import ConceptCreateRequest, term_key
@@ -17,7 +16,7 @@ from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
 from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown, request_scope
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
@@ -116,7 +115,7 @@ def _app():
                       active_pack="it_service", snapshot_at=datetime.now(UTC))
     app = create_app()
     app.state.pool = pool = Pool()
-    app.dependency_overrides |= {require_candidate_page: lambda: ctx, require_requester: lambda: ctx}
+    app.dependency_overrides |= {get_auth_context: lambda: ctx, require_requester: lambda: ctx}
     return app, pool
 
 

@@ -6,14 +6,15 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import asyncpg
+from fakes import settings_snapshot
 import pytest
 from integration_accounts import ISOLATED_LOGIN
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
 
 from rag_api import main
 from rag_api.audit import view
-from rag_api.contracts.audit_logs import AUDIT_EXPORT_MAX_ROWS
 from rag_shared.auth_context import get_auth_context
+from rag_shared.policy_settings import DEFAULTS
 
 LIST, EXPORT = "/admin/v1/audit-logs", "/admin/v1/audit-logs/export"
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
@@ -225,12 +226,13 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                                     '"{""doc_id"": ""=1+2"", ""reason"": ""근거 빠짐""}"') and len(lines) == 4
 
                 # 상한: 기본 100,000, 작은 상한에서 상한 행은 받고 상한 + 1 은 감사까지 되돌림
-                assert AUDIT_EXPORT_MAX_ROWS == 100000
-                monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", 3)
+                limits = DEFAULTS["request_limits"]
+                assert limits.audit_export_max_rows == 100000
+                app.state.settings_snapshot = settings_snapshot(request_limits=limits.model_copy(update={"audit_export_max_rows": 3}))
                 response, _ = await ok(EXPORT, to="2026-12-02", action="doc_reject,doc_view")
                 assert len(response.content.decode("utf-8-sig").splitlines()) == 4
                 await refused(422, "to", path=EXPORT, to="2026-12-02")
-                monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", AUDIT_EXPORT_MAX_ROWS)
+                del app.state.settings_snapshot
 
                 # 커밋 실패: 성공 머리글 · CSV 없이 503, 파일은 닫힘, 감사 없음
                 files, real = [], view.write_csv

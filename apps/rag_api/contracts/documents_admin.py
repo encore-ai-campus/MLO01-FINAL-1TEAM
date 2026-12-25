@@ -9,11 +9,10 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from rag_api.contracts.common import DocTypeOut, PgText
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
-from rag_shared.limit_settings import request_limit
+from rag_shared.request_limits import max_chars
 from rag_shared.source_check import DEPT_CODE_MAX
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-REASON_MAX_CHARS = request_limit("reason_max_chars", required=False)
 
 
 def _parse_strict_date(value):
@@ -25,8 +24,8 @@ def _parse_strict_date(value):
 
 
 NormalizedReason = BeforeValidator(normalize_reason)
-RequiredReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason]
-OptionalReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason] | None
+RequiredReason = Annotated[PgText, Field(min_length=1), max_chars("reason_max_chars"), NormalizedReason]
+OptionalReason = Annotated[PgText, Field(min_length=1), max_chars("reason_max_chars"), NormalizedReason] | None
 StrictDate = Annotated[date, BeforeValidator(_parse_strict_date)]
 DeptCode = Annotated[PgText, Field(min_length=1, max_length=DEPT_CODE_MAX)]
 
@@ -51,7 +50,7 @@ class DocumentListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     view: DocumentListView = "all"
     dept_owner: DeptCode | None = None
-    q: Annotated[PgText, Field(max_length=100)] | None = None
+    q: Annotated[PgText, max_chars("document_query_max_chars")] | None = None
 
 
 class RejectVersionRequest(BaseModel):

@@ -217,160 +217,6 @@ def test_invalid_request_limit_file_stops_import(tmp_path, limits):
     assert result.returncode == 1 and next(iter(limits)) in result.stderr
 
 
-def test_archive_request_limits_use_the_app_startup_file(tmp_path):
-    env = limits_env(tmp_path, archive_limit_default=3, archive_limit_max=5)
-    script = ("import json; from rag_api.main import app; print(json.dumps("
-              "app.openapi()['components']['schemas']['ArchiveSearchRequest']['properties']['limit']))")
-    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
-    schema = json.loads(result.stdout)
-    assert (schema["default"], schema["minimum"], schema["maximum"]) == (3, 1, 5)
-
-
-def test_feedback_review_page_limits_are_read_at_startup_without_publication(tmp_path):
-    env = limits_env(tmp_path, feedback_review_limit_default=4, feedback_review_limit_max=6)
-    script = dedent("""
-        import json
-        from rag_api.main import app
-        from rag_shared.limit_settings import startup_settings
-
-        op = app.openapi()["paths"]["/admin/v1/feedback"]["get"]
-        limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
-        settings = startup_settings()
-        assert "feedback_review_limit_default" not in settings.publication_data()["request"]
-        assert "feedback_review_limit_max" not in settings.publication_data()["request"]
-        print(json.dumps(limit))
-    """)
-    result = subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True, capture_output=True, text=True)
-    schema = json.loads(result.stdout)
-    assert (schema["default"], schema["minimum"], schema["maximum"]) == (4, 1, 6)
-
-
-@pytest.mark.parametrize("legacy_is_default", [True, False])
-def test_legacy_archive_request_limits_startup_and_route(tmp_path, legacy_is_default):
-    legacy = yaml.safe_load(DEFAULT_PATH.read_bytes())
-    legacy["version"] = 2
-    for key in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
-                "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
-        del legacy["request"][key]
-    for feature in ("archive", "feedback"):
-        del legacy["rate"]["features"][feature]
-        for profile in ("employee", "manager"):
-            del legacy["rate"]["limits"][profile][feature]
-    path = tmp_path / "legacy.yaml"
-    path.write_text(yaml.safe_dump(legacy))
-    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps")}
-    if legacy_is_default:
-        env.pop("RAG_API_LIMITS_FILE", None)
-    else:
-        env["RAG_API_LIMITS_FILE"] = str(path)
-    script = dedent("""
-        import asyncio
-        import sys
-        from datetime import UTC, datetime
-        from pathlib import Path
-        from unittest.mock import AsyncMock
-        from uuid import UUID
-        import httpx
-        import yaml
-        from rag_shared import limit_settings, rate_limits
-
-        legacy = Path(sys.argv[1])
-        unavailable = sys.argv[2] == "True"
-        if unavailable:
-            limit_settings.DEFAULT_PATH = legacy
-
-        from rag_api.adapters.rest import routes
-        from rag_api.contracts.common import Status
-        from rag_api.contracts.feedback import FeedbackAccepted
-        from rag_api.contracts.search import ArchiveSearchResponse
-        from rag_api.main import create_app
-        from rag_shared.auth_context import AuthContext, get_auth_context
-
-        assert limit_settings.startup_settings().publication_data() == yaml.safe_load(legacy.read_bytes())
-        app = create_app()
-        spec = app.openapi()
-        for name in ("search/documents", "qa/answers", "documents/{doc_id}"):
-            assert "/api/v1/" + name in spec["paths"]
-        limit = spec["components"]["schemas"]["ArchiveSearchRequest"]["properties"]["limit"]
-        assert (limit.get("default"), limit.get("maximum")) == ((None, None) if unavailable else (20, 50))
-
-        async def auth():
-            return AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE",
-                               role="ADMIN", active_pack="it_service", snapshot_at=datetime.now(UTC))
-
-        app.dependency_overrides[get_auth_context] = auth
-        rate_limits.enforce = AsyncMock()
-        archive_search = AsyncMock(return_value=ArchiveSearchResponse(results=[], status=Status(), trace_id="arch-fixture"))
-        app.state.archive = type("Archive", (), {"search": archive_search})()
-        props = spec["components"]["schemas"]["FeedbackRequest"]["properties"]
-        assert props["answer"]["anyOf"][0].get("maxLength") == (None if unavailable else 8000)
-        assert props["comment"]["anyOf"][0].get("maxLength") == (None if unavailable else 1000)
-        assert props["cited_chunk_ids"].get("maxItems") == (None if unavailable else 20)
-        from rag_api.contracts.feedback_review import ReviewListResponse
-
-        op = spec["paths"]["/admin/v1/feedback"]["get"]
-        review_limit = next(p["schema"] for p in op["parameters"] if p["name"] == "limit")
-        assert (review_limit.get("default"), review_limit.get("maximum")) == ((None, None) if unavailable else (50, 200))
-        routes.review.list_feedback = AsyncMock(return_value=ReviewListResponse(
-            feedback=[], next_cursor=None, trace_id="adm-fixture"))
-        routes.feedback.submit = AsyncMock(return_value=FeedbackAccepted(
-            feedback_id=UUID(int=2), warnings=[], trace_id="feedback-fixture"))
-        app.state.active_pack = "it_service"
-        app.state.pool = object()
-        app.state.cfg = type("Config", (), {"snippet_chars": 200})()
-
-        async def run():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                result = await client.post("/api/v1/search/archive", json={"query": "archive"})
-                if unavailable:
-                    assert result.status_code == 503 and result.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-                    assert result.json()["error"]["trace_id"].startswith("arch-")
-                    rate_limits.enforce.assert_not_awaited()
-                    archive_search.assert_not_awaited()
-                else:
-                    assert result.status_code == 200
-                    assert archive_search.await_args.args[0].limit == 20
-                    too_many = await client.post("/api/v1/search/archive", json={"query": "archive", "limit": 51})
-                    assert too_many.status_code == 422
-                rate_limits.enforce.reset_mock()
-                feedback = await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "합성"})
-                if unavailable:
-                    assert feedback.status_code == 503
-                    rate_limits.enforce.assert_not_awaited()
-                    routes.feedback.submit.assert_not_awaited()
-                else:
-                    assert feedback.status_code == 201
-                    assert rate_limits.enforce.await_args.args[2] == "feedback"
-                    routes.feedback.submit.assert_awaited_once()
-                    rate_limits.enforce.assert_awaited_once()
-                    archive_search.assert_awaited_once()
-                listed = await client.get("/admin/v1/feedback")
-                if unavailable:
-                    assert listed.status_code == 503
-                    routes.review.list_feedback.assert_not_awaited()
-                else:
-                    assert listed.status_code == 200
-                    assert routes.review.list_feedback.await_args.args[1].limit == 50
-                if unavailable:  # 용어 사전 상한이 없으면 사전 경로만 503
-                    concepts = await client.get("/admin/v1/ontology/concepts")
-                    assert concepts.status_code == 503 and concepts.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-                    candidates = await client.get("/admin/v1/ontology/candidates")  # 후보 페이지 상한도 없으면 503
-                    assert candidates.status_code == 503 and candidates.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-                    app.dependency_overrides[get_auth_context] = lambda: AuthContext(
-                        principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN",
-                        active_pack="it_service", snapshot_at=datetime.now(UTC))
-                    mine = await client.get("/admin/v1/ontology/requests/mine")  # 부서 관리자 요청도 같은 상한
-                    assert mine.status_code == 503 and mine.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-
-        asyncio.run(run())
-    """)
-    result = subprocess.run([sys.executable, "-B", "-c", script, str(path), str(legacy_is_default)],
-                            env=env, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-
-
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
 def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
     env = limits_env(tmp_path)
@@ -417,16 +263,6 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
         assert result.returncode == 1 and "FileNotFoundError" in result.stderr
 
 
-def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
-    code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
-            "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
-            "print(json.dumps([s['SearchRequest']['properties']['limit']['maximum'], s['QARequest']['properties']['question']['maxLength'], "
-            "SearchRequest(query='q', limit=50).limit, ingestion.MAX_UPLOAD_BYTES]))")
-    env = limits_env(tmp_path, search_limit_max=50, qa_question_max_chars=700, upload_max_bytes=4096)
-    out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == [50, 700, 50, 4096]
-
-
 _BODY_LIMIT_PROBE = dedent("""
     import asyncio
     import json
@@ -442,23 +278,12 @@ _BODY_LIMIT_PROBE = dedent("""
     async def run():
         api = create_api()
         api.state.active_pack = "it_service"
-        api.state.engine = api.state.departments = api.state.rules = None
-
-        async def search(engine, departments, rules, body, ctx, trace_id):
-            from fastapi.responses import JSONResponse
-            return JSONResponse({"limit": body.limit})
-
-        from rag_api.search import service
-        service.search_documents = search
-        swagger_default = api.openapi()["components"]["schemas"]["SearchRequest"]["properties"]["limit"]["default"]
         api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:
             path = "/api/v1/search/documents"
             short = await client.post(path, json={"query": ""})
             content = b'{"query": ""}' + b" " * 2048
             large = await client.post(path, content=content, headers={"Content-Type": "application/json"})
-            invalid = await client.post(path, json={"query": "a" * 9})
-            defaulted = await client.post(path, json={"query": "a" * 8})
 
         pipeline = create_pipeline()
         async def uploader():
@@ -470,8 +295,7 @@ _BODY_LIMIT_PROBE = dedent("""
         async with httpx.AsyncClient(transport=pipeline_transport, base_url="http://test") as client:
             path = "/admin/v1/ingestion/uploads"
             upload = await client.post(path, data={"mode": "new"}, files={"file": ("wrong.txt", b"x" * 5000)})
-        print(json.dumps([short.status_code, large.status_code, invalid.status_code, defaulted.status_code,
-                          defaulted.json()["limit"], swagger_default, upload.status_code, MAX_UPLOAD_BYTES]))
+        print(json.dumps([short.status_code, large.status_code, upload.status_code, MAX_UPLOAD_BYTES]))
 
     asyncio.run(run())
 """)
@@ -479,50 +303,9 @@ _BODY_LIMIT_PROBE = dedent("""
 
 @pytest.mark.parametrize("upload_limit, upload_status", [(2097152, 422), (4096, 413)])
 def test_body_limits_from_yaml_reach_both_http_routes(tmp_path, upload_limit, upload_status):
-    env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit, search_limit_default=7, search_query_max_chars=8)
+    env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit)
     result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == [422, 413, 422, 200, 7, 7, upload_status, upload_limit]
-
-
-
-def test_small_yaml_limits_match_live_422_and_swagger(tmp_path):
-    code = dedent("""
-        import asyncio
-        import json
-        from datetime import UTC, datetime
-
-        import httpx
-
-        from rag_api.main import create_app
-        from rag_pipeline.main import create_app as create_pipeline
-        from rag_shared.auth_context import AuthContext, get_auth_context
-
-        async def run():
-            app = create_app()
-
-            async def requester():
-                return AuthContext(principal_type="user", status="ACTIVE", role="EMPLOYEE", active_pack="it_service",
-                                   snapshot_at=datetime.now(UTC))
-
-            app.dependency_overrides[get_auth_context] = requester
-            api = app.openapi()
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                for path, model, field, size in (("/api/v1/search/documents", "SearchRequest", "query", 8),
-                                                 ("/api/v1/qa/answers", "QARequest", "question", 32)):
-                    assert api["components"]["schemas"][model]["properties"][field]["maxLength"] == size
-                    description = api["paths"][path]["post"]["responses"]["422"]["description"]
-                    assert "200" not in description and "500" not in description
-                    response = await client.post(path, json={field: "x" * (size + 1)})
-                    assert response.status_code == 422
-                    assert response.json()["error"]["code"] == "VALIDATION_FAILED"
-                    assert field in response.json()["error"]["message"]
-            conflict = create_pipeline().openapi()["paths"]["/admin/v1/ingestion/uploads"]["post"]["responses"]["409"]
-            assert "이미 등록" in conflict["description"] and "처리 중" in conflict["description"]
-
-        asyncio.run(run())
-    """)
-    subprocess.run([sys.executable, "-B", "-c", code], env=limits_env(tmp_path, search_query_max_chars=8,
-                                                                     qa_question_max_chars=32), check=True)
+    assert json.loads(result.stdout) == [422, 413, upload_status, upload_limit]
 
 
 @pytest.mark.parametrize("configured, expected", [(None, 1024), ("768", 768)])

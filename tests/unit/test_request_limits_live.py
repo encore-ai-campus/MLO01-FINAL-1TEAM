@@ -1,0 +1,146 @@
+"""실행 중인 앱에서 요청 한도가 다음 요청부터 바뀌고(설정 스냅샷 교체), 한 요청은 처음 판으로 끝까지 가는지."""
+from datetime import UTC, datetime
+from uuid import UUID
+
+import pytest
+from asgi_client import post, request
+from fakes import settings_snapshot
+
+from rag_api.adapters.rest import public
+from rag_api.contracts.common import Status
+from rag_api.contracts.search import SearchResponse
+from rag_api.main import create_app
+from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.request_limits import current_limits
+
+LIMITS = DEFAULTS["request_limits"]
+SEARCH, QA = "/api/v1/search/documents", "/api/v1/qa/answers"
+
+
+def limited(**values):
+    return settings_snapshot(departments={"FIN": "재무"}, request_limits=LIMITS.model_copy(update=values))
+
+
+@pytest.fixture
+def app():
+    app = create_app()
+    app.state.active_pack = "it_service"
+    app.dependency_overrides[get_auth_context] = lambda: AuthContext(
+        principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN", active_pack="it_service",
+        snapshot_at=datetime.now(UTC))
+    return app
+
+
+@pytest.fixture
+def searched(app, monkeypatch):
+    """검색 본체 대신 받은 본문을 적어 둠."""
+    seen = []
+
+    async def run_search(request, ctx, body, trace_id):
+        seen.append(body)
+        app.state.settings_snapshot = limited(search_query_max_chars=3)  # 요청 도중에 관리자가 값을 바꿈
+        seen.append(current_limits())
+        return SearchResponse(total=0, active_pack="it_service", documents=[], reference_templates=[], reference_cases=[],
+                              term_cards=[], concepts=[], notices=[], related_laws=[], next_cursor=None, status=Status(),
+                              trace_id=trace_id)
+    monkeypatch.setattr(public, "run_search", run_search)
+    return seen
+
+
+def test_next_request_uses_the_new_limit_without_restart(app, searched):
+    for snapshot, length, status in ((None, 200, 200), (limited(search_query_max_chars=300), 300, 200),
+                                     (limited(search_query_max_chars=300), 301, 422), (limited(), 201, 422)):
+        app.state.settings_snapshot = snapshot
+        res = post(app, SEARCH, {"query": "가" * length})
+        assert res.status_code == status, res.text
+    assert res.json()["error"]["message"] == "body.query: String should have at most 200 characters"
+
+
+def test_one_request_keeps_the_settings_it_started_with(app, searched):
+    app.state.settings_snapshot = limited(search_limit_default=7)
+    assert post(app, SEARCH, {"query": "가나다라"}).status_code == 200
+    body, limits_after_change = searched
+    assert body.limit == 7 and limits_after_change.search_query_max_chars == 200
+    assert post(app, SEARCH, {"query": "가나다라"}).status_code == 422  # 다음 요청은 새 값
+
+
+@pytest.mark.parametrize(("method", "path", "body", "name", "field"), [
+    ("POST", QA, {"question": "가나다"}, "qa_question_max_chars", "question"),
+    ("POST", QA, {"question": "가", "previous_query": "가나다"}, "qa_previous_query_max_chars", "previous_query"),
+    ("POST", QA, {"question": "가", "history": [{"role": "user", "content": "가나다"}]}, "qa_history_item_max_chars", "content"),
+    ("POST", QA, {"question": "가", "history": [{"role": "user", "content": "가"}] * 3}, "qa_history_max_turns", "history"),
+    ("POST", QA, {"question": "가", "doc_ids": ["A"] * 3}, "qa_doc_ids_max_items", "doc_ids"),
+    ("POST", SEARCH, {"query": "가", "dept_filter": ["A"] * 3}, "search_dept_filter_max_items", "dept_filter"),
+    ("POST", SEARCH, {"query": "가", "limit": 3}, "search_limit_max", "limit"),
+    ("POST", "/api/v1/search/archive", {"query": "가", "limit": 3}, "archive_limit_max", "limit"),
+    ("POST", "/api/v1/feedback", {"feedback_type": "error_report", "question": "가", "answer": "가나다"},
+     "feedback_answer_max_chars", "answer"),
+    ("POST", "/api/v1/feedback", {"feedback_type": "error_report", "question": "가", "comment": "가나다"},
+     "feedback_comment_max_chars", "comment"),
+    ("POST", "/api/v1/feedback", {"feedback_type": "like", "question": "가", "cited_chunk_ids": ["A::v1::c001"] * 3},
+     "feedback_cited_chunk_ids_max_items", "cited_chunk_ids"),
+    ("PATCH", f"/admin/v1/feedback/{UUID(int=5)}", {"resolution_note": "가나다"}, "feedback_comment_max_chars", "resolution_note"),
+    ("POST", "/admin/v1/documents/D/expire", {"reason": "가나다"}, "reason_max_chars", "reason"),
+    ("PUT", "/admin/v1/settings/policies/ontology_policy", {"version": 0, "value": {}, "reason": "가나다"}, "reason_max_chars", "reason"),
+    ("PUT", "/admin/v1/departments/FIN/ojt-questions", {"questions": ["가나다"]}, "ojt_question_max_chars", "questions.0"),
+    ("PUT", "/admin/v1/departments/FIN/ojt-questions", {"questions": ["가", "나", "다"]}, "ojt_dept_questions_max", "0~2개"),
+    ("PUT", "/admin/v1/ojt/public-questions", {"questions": ["가", "나", "다"]}, "ojt_public_questions_max", "3~2개"),
+    ("GET", "/admin/v1/documents?q=abc", None, "document_query_max_chars", "query.q"),
+    ("GET", "/admin/v1/ontology/concepts?q=abc", None, "concept_query_max_chars", "query.q"),
+    ("GET", "/admin/v1/feedback?limit=3", None, "feedback_review_limit_max", "query.limit"),
+    ("GET", "/admin/v1/audit-logs?from=2026-12-01&to=2026-12-01&limit=3", None, "audit_limit_max", "query.limit"),
+    ("GET", "/admin/v1/audit-logs?from=2026-12-01&to=2026-12-03", None, "audit_range_max_days", "to: 기간은 2일까지"),
+    ("GET", "/admin/v1/ontology/candidates?limit=3", None, "concept_candidate_limit_max", "query.limit"),
+    ("POST", "/admin/v1/ontology/concepts", {"concept_id": "C-1", "canonical_term": "가나다", "description": "가"},
+     "concept_term_max_chars", "canonical_term"),
+    ("POST", "/admin/v1/ontology/concepts", {"concept_id": "C-1", "canonical_term": "가", "description": "가나다"},
+     "concept_description_max_chars", "description"),
+    ("POST", "/admin/v1/ontology/concepts",
+     {"concept_id": "C-1", "canonical_term": "가", "description": "가", "synonyms": ["나", "다", "라"]}, "concept_synonyms_max_items", "synonyms"),
+])
+def test_every_app_limit_follows_the_running_setting(app, method, path, body, name, field):
+    """한도를 2 로 줄이면 재시작 없이 3 인 요청이 422(DB · 엔진에 닿기 전)."""
+    app.state.settings_snapshot = limited(**{name: 2})
+    app.state.pool = None
+    res = request(app, method, path, **({"json": body} if body is not None else {}))
+    assert res.status_code == 422 and field in res.json()["error"]["message"], res.text
+
+
+@pytest.mark.parametrize(("path", "name"), [
+    ("/admin/v1/feedback", "feedback_review_limit_default"), ("/admin/v1/ontology/candidates", "concept_candidate_limit_default"),
+    ("/admin/v1/audit-logs?from=2026-12-01&to=2026-12-01", "audit_limit_default")])
+def test_omitted_page_size_follows_the_running_setting(app, monkeypatch, path, name):
+    from rag_api.audit import view
+    from rag_api.feedback import review
+    from rag_api.settings import ontology_candidates
+    seen = []
+
+    async def listed(pool, query, *_):
+        seen.append(query.limit)
+        raise RuntimeError("여기까지만")
+    for module, attr in ((review, "list_feedback"), (ontology_candidates, "list_candidates"), (view, "list_logs")):
+        monkeypatch.setattr(module, attr, listed)
+    app.state.settings_snapshot, app.state.pool = limited(**{name: 4}), None
+    request(app, "GET", path)
+    assert seen == [4]
+
+
+def test_ui_context_tells_the_screen_only_the_input_limits(app):
+    app.state.settings_snapshot = limited(qa_question_max_chars=1000, upload_max_bytes=5)
+    limits = request(app, "GET", "/api/v1/ui/context").json()["request_limits"]
+    assert limits == {
+        "search_query_max_chars": 200, "qa_question_max_chars": 1000, "feedback_comment_max_chars": 1000,
+        "ojt_question_max_chars": 500, "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
+        "reason_max_chars": 200, "document_query_max_chars": 100, "concept_query_max_chars": 100, "concept_term_max_chars": 128,
+        "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000, "upload_max_bytes": 5}
+
+
+def test_swagger_shows_the_default_in_words_not_a_fixed_number(app):
+    schemas = app.openapi()["components"]["schemas"]
+    question = schemas["QARequest"]["properties"]["question"]
+    assert "maxLength" not in question and question["description"] == "기본 500자, 회사 설정에 따라 다름"
+    assert question["minLength"] == 1 and question["pattern"] == r"^[^\x00]*$"
+    limit = schemas["SearchRequest"]["properties"]["limit"]
+    assert not {"maximum", "default"} & limit.keys() and "10" in limit["description"] and "30" in limit["description"]
+    assert "limit" not in schemas["SearchRequest"]["required"]

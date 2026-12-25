@@ -6,25 +6,21 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
 from rag_api.contracts.common import DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
-from rag_shared.limit_settings import request_limit
+from rag_shared.request_limits import max_chars, max_items
 from rag_shared.source_check import DOC_ID_MAX
-
-
-HISTORY_MAX_TURNS = request_limit("qa_history_max_turns", required=False)
-HISTORY_ITEM_MAX_CHARS = request_limit("qa_history_item_max_chars", required=False)
 
 
 class ConversationTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=HISTORY_ITEM_MAX_CHARS)]
+    content: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), max_chars("qa_history_item_max_chars")]
 
 
 class QARequest(BaseModel):
-    # 한도는 공용 YAML에서 서버 시작 때 읽음
-    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("qa_question_max_chars"))]  # 앞뒤 공백은 지우고 셈
-    doc_ids: list[Annotated[PgText, Field(max_length=DOC_ID_MAX)]] = Field(default=[], max_length=request_limit("qa_doc_ids_max_items"))
-    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=request_limit("qa_previous_query_max_chars"))] | None = None
-    history: list[ConversationTurn] = Field(default=[], max_length=HISTORY_MAX_TURNS)
+    # 회사가 정하는 한도는 이 요청이 고정한 설정(request_limits)에서 읽음. 앞뒤 공백은 지우고 셈
+    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), max_chars("qa_question_max_chars")]
+    doc_ids: Annotated[list[Annotated[PgText, Field(max_length=DOC_ID_MAX)]], max_items("qa_doc_ids_max_items")] = []
+    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True), max_chars("qa_previous_query_max_chars")] | None = None
+    history: Annotated[list[ConversationTurn], max_items("qa_history_max_turns")] = []
     from_ojt: StrictBool = False
 
 

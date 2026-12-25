@@ -13,7 +13,7 @@ from uuid import UUID
 import asyncpg
 
 from rag_api.contracts.audit_logs import (
-    AUDIT_EXPORT_MAX_ROWS, EXPORT_COLUMNS, AuditActor, AuditExportQuery, AuditLogItem, AuditLogListResponse, AuditLogQuery,
+    EXPORT_COLUMNS, AuditActor, AuditExportQuery, AuditLogItem, AuditLogListResponse, AuditLogQuery,
     audit_cursor, export_filename,
 )
 from rag_api.contracts.common import ApiError
@@ -93,15 +93,15 @@ async def _csv_rows(cursor):
                row["actor_dept"], row["target_user_id"], row["ip_address"], row["detail_json"])
 
 
-async def export_logs(pool, query: AuditExportQuery, viewer: Viewer) -> CsvResponse:
+async def export_logs(pool, query: AuditExportQuery, viewer: Viewer, max_rows: int) -> CsvResponse:
     """상한 + 1 행이면 감사까지 되돌리고 422. 파일은 커밋이 확인된 뒤에만 응답으로 넘기고, 실패하면 닫음."""
     file = None
     try:
         async with _audited(pool, query, viewer, export=True) as (conn, scope):
-            cursor = iter_logs(conn, replace(scope, size=AUDIT_EXPORT_MAX_ROWS + 1))
-            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor), AUDIT_EXPORT_MAX_ROWS)
+            cursor = iter_logs(conn, replace(scope, size=max_rows + 1))
+            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor), max_rows)
     except RowLimitExceeded:
-        raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {AUDIT_EXPORT_MAX_ROWS}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
+        raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {max_rows}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
                        {"field": "to"}) from None
     except BaseException:
         if file is not None:

@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fakes import QA_SETTINGS
 
 from rag_shared.cleanse import PII_BLOCK
 from rag_api.auth.context import AuthContext
@@ -121,8 +122,8 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
         lambda res, tokens, stats, cfg, *, multi_hop=False: seen.append(multi_hop) or True,
     )
     eng = FakeEngine(result([chunk("A")]))
-    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산 기한"), FIN, "t1", D1, pool=None, ip=None, pii_block=PII_BLOCK))
-    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question=STEPS[0]), FIN, "t2", D1, pool=None, ip=None, pii_block=PII_BLOCK))
+    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산 기한"), FIN, "t1", D1, pool=None, ip=None, pii_block=PII_BLOCK, **QA_SETTINGS))
+    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question=STEPS[0]), FIN, "t2", D1, pool=None, ip=None, pii_block=PII_BLOCK, **QA_SETTINGS))
     assert seen == [False, True]
 
 

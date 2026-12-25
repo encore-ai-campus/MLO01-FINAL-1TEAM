@@ -2,10 +2,10 @@
 import asyncio
 import unicodedata
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from fakes import settings_snapshot
 from pydantic import ValidationError
 from asgi_client import request
 
@@ -180,8 +180,8 @@ def test_concept_routes_follow_the_setting_roles(roles, role, status):
     app = create_app()
     app.state.pool = None
     if roles is not None:
-        app.state.settings_snapshot = SimpleNamespace(
-            active_pack="it_service", admin_features=parse_setting("admin_features", {"ontology": {"roles": roles}}))
+        app.state.settings_snapshot = settings_snapshot(
+            admin_features=parse_setting("admin_features", {"ontology": {"roles": roles}}))
 
     async def auth():
         return ADMIN.model_copy(update={"role": role})

@@ -7,7 +7,7 @@
 """
 import unicodedata
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
@@ -15,11 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validat
 from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
 from rag_api.contracts.ontology import Concept, term_key
-from rag_shared.limit_settings import request_limit
+from rag_shared.request_limits import at_most, default_of
 
-# 옛 배포 YAML 에 없으면 None: 기동은 하고 이 상한을 쓰는 목록 경로만 503(admin_ontology_candidates)
-CANDIDATE_LIMIT_DEFAULT = request_limit("concept_candidate_limit_default", required=False)
-CANDIDATE_LIMIT_MAX = request_limit("concept_candidate_limit_max", required=False)
 TASK_TYPES = ("ontology_candidate", "dict_candidate")  # review_task.task_type CHECK(계약 값)
 CONCEPT_TASK = "dict_candidate"  # 대상 ID 가 concept_id 인 작업 종류
 Op = Literal["create", "update", "revoke"]
@@ -85,10 +82,14 @@ class CandidatePayload(BaseModel):
         return self
 
 
+CandidateLimit = Annotated[int, Field(ge=1, default_factory=default_of("concept_candidate_limit_default")),
+                           at_most("concept_candidate_limit_max")]
+
+
 class CandidateListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: CandidateStatus = "pending"
-    limit: int = Field(default=CANDIDATE_LIMIT_DEFAULT, ge=1, le=CANDIDATE_LIMIT_MAX)
+    limit: CandidateLimit
     cursor: PgText | None = None
 
     def page(self) -> str:
