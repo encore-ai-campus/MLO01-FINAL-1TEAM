@@ -23,8 +23,6 @@ from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
-from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -446,14 +444,12 @@ class DocumentStore:
             return []
         return [dict(r) for r in await _fetch(self.pool, DISCOVERABLE_SQL, hidden=hidden)]
 
-    async def stale_docs(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date,
-                         cycle: DocumentReviewCycle) -> set[str]:
-        """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11)."""
+    async def review_rows(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
+        """고른 문서 중 볼 수 있는 현행 문서의 점검 기준(`review_due_on` 이 받는 행)."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
-            return set()
-        rows = await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today)), doc_ids=ids, head=HEAD_CHARS)
-        return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
+            return []
+        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today)), doc_ids=ids, head=HEAD_CHARS)
 
 
 @dataclass(frozen=True)
