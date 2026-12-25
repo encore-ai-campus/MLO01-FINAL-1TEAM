@@ -74,6 +74,12 @@ async def numbered_laws(conn) -> list[str]:
     return [r["doc_code"].removeprefix(DOC_CODE) for r in rows]
 
 
+async def turned_off_laws(conn) -> list[str]:
+    """번호가 있는 법 가운데 모두 꺼진 법: 회사가 뺀 법."""
+    rows = await conn.fetch("SELECT doc_code FROM law_reference WHERE doc_code ~ $1 GROUP BY 1 HAVING NOT bool_or(status = 'active')", NUMBERED_SQL)
+    return [r["doc_code"].removeprefix(DOC_CODE) for r in rows]
+
+
 async def turn_off(conn, doc_codes: Sequence[str]) -> int:
     return len(await conn.fetch("UPDATE law_reference SET status = 'repealed' WHERE doc_code = ANY($1::text[]) AND status = 'active' RETURNING 1",
                                 doc_codes))
@@ -148,6 +154,7 @@ class OldLaw:
     effective: date
     title: str
     category: str
+    source_org: str | None
     doc_codes: tuple[str, ...]
 
 
@@ -157,13 +164,30 @@ async def old_laws(conn) -> list[OldLaw]:
     rows = await conn.fetch(r"""
         WITH old AS (SELECT substring(doc_code from '\d+') AS serial, doc_code LIKE 'LAW-API-ADM-%' AS is_rule, min(effective_from) AS effective,
                regexp_replace(min(title), '^\[[^\]]*\] | \(\d+/\d+\)$', '', 'g') AS title, min(category) AS category,
-               array_agg(doc_code ORDER BY doc_code) AS doc_codes, bool_or(status = 'active') AS used
+               min(source_org) AS source_org, array_agg(doc_code ORDER BY doc_code) AS doc_codes, bool_or(status = 'active') AS used
         FROM law_reference WHERE doc_code ~ $2 GROUP BY 1, 2)
         SELECT * FROM old WHERE used OR NOT EXISTS (SELECT FROM law_reference n WHERE n.doc_code ~ $1
             AND regexp_replace(n.title, '\s', '', 'g') = regexp_replace(old.title, '\s', '', 'g'))
         ORDER BY is_rule, serial
     """, NUMBERED_SQL, f"^{DOC_CODE}({RULE})?[0-9]+{OLD_PART}")
-    return [OldLaw(int(r["serial"]), r["is_rule"], r["effective"], r["title"], r["category"], tuple(r["doc_codes"])) for r in rows]
+    return [OldLaw(int(r["serial"]), r["is_rule"], r["effective"], r["title"], r["category"], r["source_org"], tuple(r["doc_codes"])) for r in rows]
+
+
+async def old_by_title(conn) -> dict[str, list[OldLaw]]:
+    """법제처에 묻지 않고 이은 옛 줄. 제목이 같은 새 번호가 하나일 때만. 행정규칙은 부처마다 같은 이름이 있을 수 있어 출처의 부처도 같아야 함."""
+    numbers, found = {}, {}
+    for r in await conn.fetch("SELECT DISTINCT doc_code, title, source_org FROM law_reference WHERE doc_code ~ $1", NUMBERED_SQL):
+        law_id = r["doc_code"].removeprefix(DOC_CODE)
+        numbers.setdefault(_same_law(law_id.startswith(RULE), r["title"], r["source_org"]), set()).add(law_id)
+    for old in await old_laws(conn):
+        same = numbers.get(_same_law(old.is_rule, old.title, old.source_org), ())
+        if len(same) == 1:
+            found.setdefault(*same, []).append(old)
+    return found
+
+
+def _same_law(is_rule: bool, title: str, source_org: str | None) -> tuple:
+    return is_rule, "".join(title.split()), source_org if is_rule else None
 
 
 async def turn_off_old(conn, doc_code: str, old: Sequence[OldLaw], today: date) -> int:

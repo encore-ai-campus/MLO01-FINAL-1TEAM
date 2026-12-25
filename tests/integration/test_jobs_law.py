@@ -6,17 +6,22 @@ from functools import partial
 import asyncpg
 import pytest
 from eval_retrieval import laws_in_force
+from integration_common import fake_vec
 from jobs_common import caller
 from law_common import CountingEmbedder, LawGoKr, RuleWorld, World, day, law_body
 from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
 from test_law_sync import RULE_CODE, TOKENIZER, _install, _old, keep_process_dictionary
 
+from rag_api.knowledge_engine.pg_backend import PgLawIndex
+from rag_api.laws.service import load
 from rag_pipeline.index_dictionary import dictionary_fingerprint, index_concepts
 from rag_pipeline.jobs import __main__ as jobs
 from rag_pipeline.jobs import law as job
 from rag_pipeline.pack_store import INSTALL_KEY
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
+from rag_shared.current_version import today_kst
+from rag_shared.tokenize import tokenize_ko
 
 __all__ = ["keep_process_dictionary"]
 A, B, NEW = "000100", "000200", "000300"
@@ -37,6 +42,7 @@ class Day:
 
     def __init__(self, db, conn, call, monkeypatch):
         self.owner, self.conn, self.name, self.call = db.owner, conn, db.name, call
+        self.dsn = db.dsn("rag_pipeline")
         self.source, self.raw, self.embedder = LawGoKr(world_of(A), world_of(B)), MemoryLawRawStore(), CountingEmbedder()
         monkeypatch.setattr(job.LawGoKrSource, "from_env", lambda: self.source)
         monkeypatch.setattr(job, "build_law_raw_store", lambda cfg, bucket: self.raw)
@@ -79,13 +85,95 @@ def run(monkeypatch, capsys):
     return go
 
 
-def test_turned_off_does_nothing_even_without_any_setting(run, monkeypatch):
+# ---- 받기를 끈 회사(키도 버킷도 없음)
+
+@pytest.fixture
+def offline(monkeypatch):
+    """`offline()` 뒤로는 받는 데 쓰는 설정이 하나도 없고, 도구를 만들려 하면 실패."""
+    def go():
+        for name in ("LAW_RAW_BUCKET", "RAW_BUCKET", "LAW_API_OC", "EMBED_TOKENIZER_PATH"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(job.LawGoKrSource, "from_env", lambda: pytest.fail("법제처를 부르려 함"))
+        monkeypatch.setattr(job, "load_embedder", lambda cfg: pytest.fail("임베딩을 만들려 함"))
+    return go
+
+
+async def shown(today, number):
+    """관련 법령 · 조문 찾기 · 조문 보기에 나오는지."""
+    async with asyncpg.create_pool(today.dsn, min_size=1, max_size=1) as pool:
+        on, words = today_kst(), " ".join(tokenize_ko("조문"))
+        related = await PgLawIndex(pool).keyword(on, words, 50)
+        found = await PgLawIndex(pool).vector(on, fake_vec("조문"), 50, numbered=True)
+        return (code_of(number) in {r.doc_code for r in related}, code_of(number) in {r.doc_code for r in found},
+                await load(pool, number, on) is not None)
+
+
+def test_turned_off_does_not_receive(run, offline):
     async def check(today):
         await today.set(enabled=False, extra_law_ids=[A])
-        monkeypatch.delenv("LAW_RAW_BUCKET")
-        monkeypatch.delenv("RAW_BUCKET")
+        offline()
         assert await today.sync() == (jobs.OK, 0, 0) and today.source.calls == [] and await today.used() == []
     run(check)
+
+
+def test_turned_off_company_still_drops_laws_and_takes_them_back(run, offline):
+    async def check(today):
+        rule = RuleWorld("777", ("2026-11-01", 1))
+        today.source.worlds["777"] = rule
+        await today.set(extra_law_ids=[A, B, "ADM-777"])
+        assert (await today.sync())[0] == jobs.OK
+        rule.now = ("2026-12-20", 2)
+        assert (await today.sync())[0] == jobs.OK
+        offline()
+        rows = "SELECT law_version_id, effective_to, status FROM law_reference ORDER BY 1"
+        before = await today.owner.fetch(rows)
+        await today.set(enabled=False, extra_law_ids=[NEW], excluded_law_ids=[B, "ADM-777"])
+        assert await today.sync() == (jobs.OK, 2, 0) and await today.used() == [code_of(A)]
+        assert await shown(today, B) == (False, False, False) and await shown(today, A) == (True, True, True)
+        assert await today.sync() == (jobs.OK, 0, 0)
+        assert (await today.call("purge_law_chunks"))[0] == jobs.OK
+        await today.set(enabled=False)
+        assert await today.sync() == (jobs.OK, 2, 0) and await today.owner.fetch(rows) == before
+        assert await shown(today, B) == (True, True, True)
+        assert await today.sync() == (jobs.OK, 0, 0) and today.source.calls == []
+        logged = await today.owner.fetch("SELECT source_key, sync_version FROM data_sync_log ORDER BY executed_at DESC, source_key LIMIT 4")
+        assert sorted(tuple(r) for r in logged) == [(code, None) for code in (code_of(B), code_of(B), RULE_CODE, RULE_CODE)]
+    run(check)
+
+
+def test_turned_off_company_with_the_old_pack_gets_the_new_rows_only_once(run, offline, tmp_path):
+    """옛 팩이 든 DB 에 새 팩을 넣음: 옛 줄은 제목이 같은 새 줄로 바뀜. 새 줄이 시행 전이거나 이름이 같은 다른 부처의 규칙이면 그대로 둠."""
+    async def check(today):
+        await _install(today, tmp_path, [row | {"title": f"[법령 원문] 시험법{serial} ({n}/2)"}
+                                         for serial in ("100", "200") for n, row in enumerate(_old(1, 2, serial=serial), 1)]
+                       + [row | {"title": "[행정규칙·고시] 시험고시", "source_org": "법제처 행정규칙 (가부처)"} for row in _old(1, serial="ADM-1")])
+        old = await today.used()
+        await today.owner.executemany(
+            "INSERT INTO law_reference (law_version_id, doc_code, law_version, title, effective_from, content_markdown, source_org)"
+            " VALUES (gen_random_uuid(), $1, $2, $3, $4, '### 제1조\n글', $5)",
+            [(code_of(A), "20261210-100", "시험법 100", day("2026-12-10"), None), (code_of(B), "20990101-200", "시험법200", day("2099-01-01"), None),
+             (RULE_CODE, "20261210-9", "시험고시", day("2026-12-10"), "법제처 행정규칙 (나부처)")])
+        offline()
+        await today.set(enabled=False)
+        assert await today.sync() == (jobs.OK, 1, 0)
+        assert await today.used() == sorted([code for code in old if "-100-" not in code] + [code_of(A), code_of(B), RULE_CODE])
+        await today.set(enabled=False, excluded_law_ids=[B])  # 빼면 옛 줄도 함께
+        assert await today.sync() == (jobs.OK, 1, 0) and not [code for code in await today.used() if "200" in code]
+        assert await today.sync() == (jobs.OK, 0, 0)
+    run(check)
+
+
+def test_dropped_laws_go_even_when_the_settings_for_receiving_are_missing(run, monkeypatch):
+    async def check(today):
+        await today.set(extra_law_ids=[A, B])
+        await today.sync()
+        monkeypatch.delenv("LAW_RAW_BUCKET")
+        await today.set(excluded_law_ids=[B])
+        assert await today.sync() == (jobs.MISCONFIGURED, 1, 0) and await today.used() == [code_of(A)]
+    run(check)
+
+
+# ---- 받는 회사
 
 
 @pytest.mark.parametrize("missing", ["RAW_BUCKET", "LAW_RAW_BUCKET", "EMBED_TOKENIZER_PATH", "LAW_API_OC", "LAW_API_BASE_URL"])

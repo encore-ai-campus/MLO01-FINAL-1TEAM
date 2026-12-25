@@ -1,4 +1,5 @@
 """판을 맞추는 규칙(rag_pipeline.law.versions). 날짜마다의 답은 통합 시험(test_law_sync)이 실제 DB 로 봄."""
+from dataclasses import replace
 from datetime import date, timedelta
 from itertools import permutations
 from uuid import uuid4
@@ -6,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from rag_pipeline.law.ports import Entry
-from rag_pipeline.law.versions import LawRejected, Stored, refetch_from, settle, timeline, version_name
+from rag_pipeline.law.versions import LawRejected, Stored, last_used, refetch_from, settle, timeline, version_name
 
 
 def _entry(day, serial, state="past", repeals=False, promulgated=None):
@@ -94,3 +95,16 @@ def test_row_whose_chunks_are_gone_is_not_used_again():
 def test_each_version_ends_the_day_before_the_next():
     slots = settle([OLD, NOW, NEXT], [], {e.key: "d" for e in (OLD, NOW, NEXT)}, last_end=date(2030, 1, 1))
     assert [s.end for s in slots] == [NOW.effective - timedelta(days=1), NEXT.effective - timedelta(days=1), date(2030, 1, 1)]
+
+
+def test_law_turned_off_as_a_whole_comes_back_as_it_was_used():
+    def row(day, serial, end, revision=1, searchable=True, promulgated=None):
+        return replace(_row(_entry(day, serial, promulgated=promulgated), on=False, revision=revision, searchable=searchable),
+                       end=end and date.fromisoformat(end))
+    used = [row("2026-10-08", 9, "2026-12-09"), row("2026-12-10", 10, "2027-06-09", revision=10), row("2027-08-01", 11, "2027-12-31")]  # 6월 9일 폐지, 8월 새 법, 연말에 끝
+    replaced = [row("2026-12-10", 10, "2027-02-28", revision=2), row("2026-12-10", 99, None, promulgated="2020-01-01"),  # 글이 바뀐 판, 같은 날 먼저 공포된 판
+                row("2027-03-01", 12, "2027-06-09"),  # 취소된 판
+                row("2027-07-01", 13, None, searchable=False)]
+    for rows in permutations([*used, *replaced]):
+        assert last_used(rows) == used
+    assert last_used([row("2026-10-08", 9, None)])[0].end is None and last_used([]) == []

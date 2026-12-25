@@ -29,7 +29,7 @@ from rag_pipeline.law.store import (
     turn_off_old,
     write_law,
 )
-from rag_pipeline.law.versions import Key, LawRejected, Slot, settle, text_digest, version_name
+from rag_pipeline.law.versions import Key, LawRejected, Slot, last_used, settle, text_digest, version_name
 from rag_pipeline.storage import LawRawStore, law_raw_key
 from rag_shared.chunking import chunk_markdown
 from rag_shared.current_version import KST, today_kst
@@ -86,7 +86,7 @@ async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), 
             await write_law(conn, version.row, version.chunks, version.vectors)
         switched = await switch_versions(conn, slots, rows)
         old_off = await turn_off_old(conn, doc_code, old, tools.today)
-        await log_sync(conn, doc_code, [(v.row["law_version"], v.raw_digest, v.row["raw_uri"], v.changed) for v in fresh], switched)
+        await log_sync(conn, doc_code, [(v.row["law_version"], v.raw_digest, v.row["raw_uri"], v.changed) for v in fresh], switched + old_off)
     return Outcome(tuple(v.row["law_version"] for v in fresh), sum(v.changed for v in fresh), switched, old_off, got.ended)
 
 
@@ -97,6 +97,18 @@ async def drop_law(conn, law_id: str, old: Sequence[OldLaw] = ()) -> int:
         off = await turn_off(conn, [doc_code, *(code for law in old for code in law.doc_codes)])
         await log_sync(conn, doc_code, [], off)
     return off
+
+
+async def use_stored(conn, law_id: str, old: Sequence[OldLaw], today: date) -> int:
+    """법제처에 묻지 않고 저장된 것만으로: 모두 꺼진 법은 끄기 전에 쓰던 판을 그 기간 그대로 다시 켜고, 옛 줄은 새 줄이 있으므로 끔. 고친 줄 수."""
+    doc_code = f"{DOC_CODE}{law_id}"
+    rows = await stored_versions(conn, doc_code)
+    slots = [] if any(r.on for r in rows) else [Slot(r.entry, r.end, r, r.revision) for r in last_used(rows)]
+    async with conn.transaction():
+        await lock_dictionary(conn)
+        changed = (await switch_versions(conn, slots, rows) if slots else 0) + await turn_off_old(conn, doc_code, old, today)
+        await log_sync(conn, doc_code, [], changed)
+    return changed
 
 
 # ---- 원본 · 청크 · 임베딩
