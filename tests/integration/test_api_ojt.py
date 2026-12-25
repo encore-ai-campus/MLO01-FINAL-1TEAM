@@ -11,7 +11,7 @@ from test_api_rate_limits import KEY, http, isolated_db, sample
 from rag_api import main
 from rag_api.auth.context import AuthContext
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import startup_settings
+from rag_shared.rate_settings import startup_settings
 
 URL = "/api/v1/ojt/questions"
 QA_URL = "/api/v1/qa/answers"

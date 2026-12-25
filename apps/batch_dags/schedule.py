@@ -16,6 +16,7 @@ TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 # 작업 → (기본 시각, 명령 앞부분). 기본이 03:00 인 작업 가운데 `maintain` 과 시각이 같은 것은 한 DAG 로 묶고, 나머지는 자기 DAG 로 돎
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
+    "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
     "retag": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
     "purge_job_results": (NIGHTLY, BATCH),

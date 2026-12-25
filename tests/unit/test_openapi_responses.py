@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from asgi_client import post
+from fakes import settings_snapshot
 from openapi_check import SPEC, errors, problems, sse_items
 
 from rag_api.contracts.search import DocumentHit
@@ -44,6 +45,9 @@ CODES = {
     ("GET", "/admin/v1/feedback/{feedback_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("PATCH", "/admin/v1/feedback/{feedback_id}"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/ojt/questions"): {200: [], 401: ["UNAUTHENTICATED"],
+                                         403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                         500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {
@@ -221,6 +225,18 @@ def test_ojt_questions_schema_matches_contract():
         assert put_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
 
 
+def test_managed_ojt_questions_schema_matches_contract():
+    assert set(API["paths"]["/admin/v1/ojt/questions"]) == {"get"}
+    responses = API["paths"]["/admin/v1/ojt/questions"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    departments = [{"dept_code": "HR", "questions": ["질문"]}]
+    assert not errors(schema, {"public": ["질문"], "departments": departments, "trace_id": "adm-1"}, API)
+    assert not errors(schema, {"public": None, "departments": [], "trace_id": "adm-1"}, API)
+    assert errors(schema, {"departments": departments, "trace_id": "adm-1"}, API)
+
+
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
     admin_routes = [route for route in CODES if route[1].startswith(ADMIN_DOCS)]
     assert len(admin_routes) == 16
@@ -245,9 +261,6 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
-    from types import SimpleNamespace
-
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -267,8 +280,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
-                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    app.state.settings_snapshot = settings_snapshot(departments={"ENG": "개발", "HR": "인사"})
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text
@@ -316,11 +328,11 @@ def test_qa_request_multiturn_history_schema_matches_contract():
     assert "history" in qa_req and "previous_query" in qa_req
     assert qa_req["history"]["type"] == "array"
     assert qa_req["history"]["default"] == []
-    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["description"] == "기본 6개, 회사 설정에 따라 다름"
     assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
     turn = schemas["ConversationTurn"]["properties"]
     assert turn["role"]["enum"] == ["user", "assistant"]
-    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
+    assert turn["content"]["minLength"] == 1 and turn["content"]["description"] == "기본 500자, 회사 설정에 따라 다름"
 
 
 def test_problems_flags_undocumented_status_media_type_and_sse_data():

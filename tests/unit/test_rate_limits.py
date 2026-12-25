@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
-from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings, read_settings
+from rag_shared.rate_settings import DEFAULT_PATH, RateSettings, read_settings
 from rag_shared.logs import JsonFormatter
 from rag_shared.rate_accounting import account, daily_end, retention_deadline
 from rag_shared.rate_limits import PolicyUnavailable, identify
@@ -34,41 +34,29 @@ def test_default_yaml_matches_reply_20_and_operates_disabled():
         "system": {"search": (300, 5000), "document": (120, 1000)},
     }
 
-@pytest.mark.parametrize("partial", ["request", "feature", "quota"])
+@pytest.mark.parametrize("partial", ["feature", "quota"])
 def test_feedback_settings_reject_partial_groups(partial):
     data = SETTINGS.publication_data()
-    if partial == "request":
-        del data["request"]["feedback_comment_max_chars"]
-    elif partial == "feature":
+    if partial == "feature":
         del data["rate"]["features"]["feedback"]
     else:
         del data["rate"]["limits"]["manager"]["feedback"]
     with pytest.raises(ValueError):
-        LimitSettings.model_validate(data)
+        RateSettings.model_validate(data)
 
 
-@pytest.mark.parametrize("drop_key", sorted(QA_HISTORY_REQUEST_FIELDS))
-def test_qa_history_request_limits_reject_partial_group_and_keep_publication_digest(drop_key):
-    pub = SETTINGS.publication_data()
-    for key in QA_HISTORY_REQUEST_FIELDS:
-        assert key not in pub["request"]
-
-    omitted_all = SETTINGS.model_dump(mode="json")
-    for key in QA_HISTORY_REQUEST_FIELDS:
-        del omitted_all["request"][key]
-    assert LimitSettings.model_validate(omitted_all).publication_data() == pub
-
-    partial = SETTINGS.model_dump(mode="json")
-    del partial["request"][drop_key]
-    with pytest.raises(ValidationError, match="qa history"):
-        LimitSettings.model_validate(partial)
+def test_bundled_file_has_only_the_rate_policy_and_refuses_the_moved_request_group():
+    assert SETTINGS.version == 7 and set(SETTINGS.publication_data()) == {"version", "policy_sync_timeout_ms", "rate"}
+    for old in ({"qa_question_max_chars": 300}, {}, None):
+        with pytest.raises(ValidationError, match=r"system_setting\('request_limits'\)"):
+            RateSettings.model_validate(SETTINGS.publication_data() | {"request": old})
 
 
 def test_legacy_v4_policy_without_employee_upload_still_validates():
     data = SETTINGS.publication_data()
     data["version"] = 4
     del data["rate"]["limits"]["employee"]["upload"]
-    validated = LimitSettings.model_validate(data)
+    validated = RateSettings.model_validate(data)
     assert "upload" not in validated.rate.limits["employee"]
     assert "upload" in validated.rate.limits["manager"]
 
@@ -151,7 +139,7 @@ def test_invalid_rate_policy_rejected(change):
     data = SETTINGS.model_dump(mode="json")
     data["rate"].update(change)
     with pytest.raises(ValidationError):
-        LimitSettings.model_validate(data)
+        RateSettings.model_validate(data)
 
 
 @pytest.mark.parametrize("missing", ["flag", "employee", "manager"])
@@ -163,7 +151,7 @@ def test_partial_archive_policy_is_invalid(missing):
     else:
         del policy["limits"][missing]["archive"]
     with pytest.raises(ValidationError, match="supported subjects and operations"):
-        LimitSettings.model_validate(raw)
+        RateSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize("sync", [0, -1, False, 30.0, "30", 29])
@@ -172,7 +160,7 @@ def test_startup_policy_budget_rejects_invalid_values_or_smaller_budget(sync):
     data["policy_sync_timeout_ms"] = sync
     data["rate"]["timeout_ms"] = 30
     with pytest.raises(ValidationError, match="policy_sync_timeout_ms"):
-        LimitSettings.model_validate(data)
+        RateSettings.model_validate(data)
 
 
 @pytest.mark.parametrize("sync, admission", [(1, 1), (30, 30), (200, 30)])
@@ -180,7 +168,7 @@ def test_startup_policy_budget_accepts_positive_values_covering_admission(sync, 
     data = SETTINGS.model_dump(mode="json")
     data["policy_sync_timeout_ms"] = sync
     data["rate"]["timeout_ms"] = admission
-    assert LimitSettings.model_validate(data).policy_sync_timeout_ms == sync
+    assert RateSettings.model_validate(data).policy_sync_timeout_ms == sync
 
 
 def test_history_survives_threshold_increase_after_cooldown():

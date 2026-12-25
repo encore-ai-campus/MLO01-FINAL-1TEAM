@@ -1,29 +1,50 @@
 """사전 후보 내용 꼴과 같은 대상 열쇠(정책 설정화 계획 2.1). 경로 · 승인 동작은 통합 시험 test_api_ontology_candidates."""
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import pytest
 from asgi_client import request
+from fakes import limited
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from rag_api.adapters.rest.admin_ontology_candidates import require_candidate_page
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
 from rag_api.contracts.ontology import ConceptCreateRequest, term_key
 from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateScope, CandidateUpdate, candidate_key
 from rag_api.main import create_app
+from rag_api.ontology_requests import service as requests
+from rag_api.ontology_requests.contracts import UpdateChange
 from rag_api.ontology_requests.routes import require_requester
+from rag_api.settings import ontology_candidates
 from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown, request_scope
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.errors import ApiError
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
 SCOPE = {"status": "approved", "security_level": "B", "allowed_depts": ["FIN", "HR"], "source_doc_id": "D-SRC",
          "source_security_level": "B", "source_allowed_depts": ["FIN", "HR"]}  # 요청 때 열람 범위 저장값(부서 정렬)
 REVOKE = {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}
+
+
+def test_update_candidates_are_cleaned_with_the_limits_of_the_request(monkeypatch):
+    """승인(후보 → 사전)과 부서의 변경 요청 모두. 한도를 넘으면 사전에 쓰기 전에 422."""
+    values = {"canonical_term": "가나다"}
+    edit = SimpleNamespace(limits=limited(concept_term_max_chars=2).request_limits, ctx=SimpleNamespace(dept_code="FIN"), pii_block=())
+
+    async def own_concept(*_):
+        return SCOPE
+    monkeypatch.setattr(requests, "_own_concept", own_concept)
+    change = UpdateChange(op="update", concept_id="C-1", values=values, reason="고침")
+    for call in (ontology_candidates._update(None, edit, {}, SimpleNamespace(values=values)), requests._change(None, edit, change)):
+        with pytest.raises(ApiError) as refused:
+            asyncio.run(call)
+        assert (refused.value.http_status, refused.value.extra["field"]) == (422, "canonical_term")
 
 
 def test_candidate_key_follows_term_key_with_nfc_and_fits_target_id():
@@ -116,7 +137,7 @@ def _app():
                       active_pack="it_service", snapshot_at=datetime.now(UTC))
     app = create_app()
     app.state.pool = pool = Pool()
-    app.dependency_overrides |= {require_candidate_page: lambda: ctx, require_requester: lambda: ctx}
+    app.dependency_overrides |= {get_auth_context: lambda: ctx, require_requester: lambda: ctx}
     return app, pool
 
 

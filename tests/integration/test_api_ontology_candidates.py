@@ -6,15 +6,15 @@
 """
 import asyncio
 import json
-from types import SimpleNamespace
 
+from fakes import settings_snapshot
 from integration_common import apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONTENT_INCREMENT, WAITERS, _as, _audits, _err, _make_app, _seed
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_api.contracts.ontology_candidates import candidate_key
 from rag_shared.dictionary_lock import lock_dictionary
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import parse_setting
 
 TASKS = "/admin/v1/ontology/candidates"
 
@@ -117,9 +117,7 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
 
                 # 끈 기능(admin_features.ontology.roles = [])과 역할 밖은 403
                 _err(await client.get(TASKS, headers=_as("fin")), 403, "ROLE_REQUIRED")
-                app.state.settings_snapshot = SimpleNamespace(
-                    active_pack="it_service", input_pii_policy=DEFAULTS["input_pii_policy"],
-                    ontology_policy=DEFAULTS["ontology_policy"],
+                app.state.settings_snapshot = settings_snapshot(
                     admin_features=parse_setting("admin_features", {"ontology": {"roles": []}}))
                 _err(await client.get(TASKS), 403, "ROLE_REQUIRED")
                 _err(await client.post(f"{TASKS}/{t2}/reject", json={"reason": "x"}), 403, "ROLE_REQUIRED")

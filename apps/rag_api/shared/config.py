@@ -25,7 +25,6 @@ DEFAULT_LLM_THINKING = ""
 VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
 VALID_ONTOLOGY_EXPANSION_MODES = frozenset({"flat", "hierarchical"})
 VALID_R3_MODES = frozenset({"legacy", "evidence_set"})
-VALID_QA_REWRITE_MODES = frozenset({"always", "heuristic", "off"})
 
 
 @dataclass(frozen=True)
@@ -88,18 +87,10 @@ class Config:
     snippet_chars: int = 200
     snippets_per_doc: int = 2
     reference_templates_max: int = 5
-    # 낡은 문서 배지 `unverified`(경계 계약 4.11): 기준 시각 + 점검 주기(달력 개월) < 오늘. 정관·기본 거버넌스는 긴 주기(chapter_id 가 아래 장이고 official_policy)
-    verify_interval_months: int = 6
-    verify_long_interval_months: int = 12
-    verify_long_interval_chapters: str = "ch01"  # 쉼표로 여럿
-    expiry_notice_days: int = 30  # 문서 관리 종료 예정(flags.expiring) 기준 일수(1~365)
     # AI 답변(qa 계획 3.7)
     qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
-    qa_rewrite_mode: str = "always"  # "always" | "heuristic" | "off" (멀티턴 후속 질문 Rewrite 모드)
     qa_rewrite_timeout_s: float = 3.0  # 멀티턴 Query Rewrite 경량 LLM 시간 상한(0 < v <= llm_timeout_s)
     qa_rewrite_max_tokens: int = 128  # 멀티턴 Query Rewrite 최대 출력 토큰(>= 32)
-    qa_history_prompt_turns: int = 4  # 답변 프롬프트 <CONVERSATION_HISTORY> 포함 최대 턴 수(>= 0)
-    qa_history_include_assistant: bool = True  # 답변 프롬프트 <CONVERSATION_HISTORY>에 assistant 턴 포함 여부
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
     llm_provider: str = "compatible"
     llm_options_profile: str = "standard"
@@ -148,11 +139,6 @@ class Config:
         if isinstance(self.pack_gate_eval_max_age_days, bool) or self.pack_gate_eval_max_age_days < 1:
             raise ValueError(f"PACK_GATE_EVAL_MAX_AGE_DAYS: 1 이상이어야 합니다 ({self.pack_gate_eval_max_age_days})")
         self.pipe_sync_enabled()
-        for name in ("verify_interval_months", "verify_long_interval_months"):  # 0 이하면 모든 문서가 늘 낡음으로 나가거나 날짜가 거꾸로 감
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({getattr(self, name)})")
-        if isinstance(self.expiry_notice_days, bool) or not 1 <= self.expiry_notice_days <= 365:
-            raise ValueError(f"EXPIRY_NOTICE_DAYS: 1~365 이어야 합니다 ({self.expiry_notice_days})")
         if self.vector_channel_enabled:
             origin(self.embed_base_url, env_name="EMBED_BASE_URL")
         if self.llm_provider not in ("compatible", *OFFICIAL_URLS):
@@ -176,8 +162,6 @@ class Config:
             _ = self.llm_request_options
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
-        if self.qa_rewrite_mode not in VALID_QA_REWRITE_MODES:
-            raise ValueError(f"QA_REWRITE_MODE: always, heuristic 또는 off 여야 합니다 ({self.qa_rewrite_mode!r})")
         if isinstance(self.qa_rewrite_timeout_s, bool) or not (
             math.isfinite(self.qa_rewrite_timeout_s) and 0 < self.qa_rewrite_timeout_s <= self.llm_timeout_s
         ):
@@ -186,10 +170,6 @@ class Config:
             )
         if isinstance(self.qa_rewrite_max_tokens, bool) or self.qa_rewrite_max_tokens < 32:
             raise ValueError(f"QA_REWRITE_MAX_TOKENS: 32 이상이어야 합니다 ({self.qa_rewrite_max_tokens})")
-        if isinstance(self.qa_history_prompt_turns, bool) or self.qa_history_prompt_turns < 0:
-            raise ValueError(f"QA_HISTORY_PROMPT_TURNS: 0 이상이어야 합니다 ({self.qa_history_prompt_turns})")
-        if not isinstance(self.qa_history_include_assistant, bool):
-            raise ValueError(f"QA_HISTORY_INCLUDE_ASSISTANT: bool 이어야 합니다 ({self.qa_history_include_assistant!r})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
             raise ValueError(f"LLM_TOP_P: 0 보다 크고 1 이하여야 합니다 ({self.llm_top_p})")
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
@@ -228,10 +208,6 @@ class Config:
     @property
     def embed_is_local(self) -> bool:
         return is_loopback(origin(self.embed_base_url, env_name="EMBED_BASE_URL"))
-
-    @property
-    def long_interval_chapters(self) -> tuple[str, ...]:
-        return tuple(c.strip() for c in self.verify_long_interval_chapters.split(",") if c.strip())
 
     @property
     def graph_budget(self):

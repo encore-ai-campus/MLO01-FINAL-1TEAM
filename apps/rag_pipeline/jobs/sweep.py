@@ -11,10 +11,19 @@ STAGES = ("documents", "laws")
 OVERLAP = timedelta(days=1)
 BEFORE_ALL = UUID(int=0)
 
+# 지문이 비어 있으면 `look_again` 이 남긴 표시. 어느 사전과도 다르므로 다음 실행이 `next_sweep` 의 "사전이 바뀜"으로 모두 다시 봄
+LOCK_SQL = "SELECT FROM pipeline_checkpoint WHERE pipeline_name = 'retag' FOR UPDATE"
 LOAD_SQL = "SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"
-SAVE_SQL = """
+START_SQL = """
 INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('retag', $1::jsonb)
 ON CONFLICT (pipeline_name) DO UPDATE SET metadata_json = EXCLUDED.metadata_json, last_processed_at = now()
+"""
+SAVE_SQL = """
+UPDATE pipeline_checkpoint SET metadata_json = $1::jsonb, last_processed_at = now()
+WHERE pipeline_name = 'retag' AND metadata_json->>'fingerprint' <> ''
+"""
+LOOK_AGAIN_SQL = """
+UPDATE pipeline_checkpoint SET metadata_json = jsonb_set(metadata_json, '{fingerprint}', '""') WHERE pipeline_name = 'retag'
 """
 
 
@@ -70,10 +79,20 @@ def next_sweep(last: Sweep | None, fingerprint: str, now: datetime) -> Sweep:
     return Sweep(fingerprint, at, (datetime.fromisoformat(last.started_at) - OVERLAP).isoformat())
 
 
-async def load(conn) -> Sweep | None:
+async def start(conn, fingerprint: str) -> Sweep:
+    """적힌 데서 이어 볼 훑기를 정하고 쓰기 전에 적음: 도중에 죽어도 이 사전으로 일부를 썼다는 것이 남음. 부르는 쪽이 `LOCK_SQL` 로 잠근 뒤."""
     saved = await conn.fetchval(LOAD_SQL)
-    return Sweep(**json.loads(saved)) if saved else None
+    sweep = next_sweep(Sweep(**json.loads(saved)) if saved else None, fingerprint, await conn.fetchval("SELECT clock_timestamp()"))
+    await conn.execute(START_SQL, json.dumps(asdict(sweep)))
+    return sweep
 
 
 async def save(conn, sweep: Sweep) -> None:
+    """여기까지 봄. 도는 사이 `look_again` 이 불렸으면 그 표시를 지우지 않음."""
     await conn.execute(SAVE_SQL, json.dumps(asdict(sweep)))
+
+
+async def look_again(conn) -> None:
+    """`retag` 밖에서 지금 사전으로 색인 열(`tsv` · `concept_ids`)을 쓴 트랜잭션이 끝에 부름(팩 설치 · 법령 적재). 그 뒤 사전이 이 앞의
+    것으로 되돌아오면 지문만으로는 그 청크가 옛 사전으로 쓰인 것을 알 수 없어, 다음 `retag` 가 모두 다시 보게 함."""
+    await conn.execute(LOOK_AGAIN_SQL)

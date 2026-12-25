@@ -13,6 +13,18 @@ class OjtQuestionsResponse(BaseModel):
     trace_id: str
 
 
+class DepartmentOjtQuestions(BaseModel):
+    dept_code: str
+    questions: list[str]
+
+
+class ManagedOjtQuestionsResponse(BaseModel):
+    """요청자가 고칠 수 있는 추천 질문. `public` 은 공개 질문을 고칠 수 없는 부서 관리자에게 null."""
+    public: list[str] | None
+    departments: list[DepartmentOjtQuestions]
+    trace_id: str
+
+
 class OjtQuestionsUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     questions: list[PgText]

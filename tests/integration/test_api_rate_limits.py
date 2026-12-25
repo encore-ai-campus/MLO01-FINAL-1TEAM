@@ -35,10 +35,8 @@ from rag_pipeline.main import Config, create_app as pipeline_app
 from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
-    SETTINGS_REQUEST_FIELDS,
-    LimitSettings, request_limit, startup_settings,
+from rag_shared.rate_settings import (
+    DEFAULT_PATH, RateSettings, startup_settings,
 )
 from rag_shared.logs import JsonFormatter
 from test_pipeline_worker import doc
@@ -67,7 +65,7 @@ def sample(version=2, burst=2, day=50, enabled=True, policy_sync_timeout_ms=1000
         for name in profile:
             profile[name] = {"minute": burst, "day": day}
     data["rate"].update(enabled=enabled, **changes)
-    return LimitSettings.model_validate(data)
+    return RateSettings.model_validate(data)
 
 
 @asynccontextmanager
@@ -82,6 +80,7 @@ async def isolated_db(increments=(
     "20261223_01_retention_policy",
     "20261223_02_system_setting_checks",
     "20261223_05_stored_value_checks",
+    "20261225_01_request_limits_check",
     "20261225_02_scheduled_jobs",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
@@ -188,7 +187,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
         ) as pipeline_pool:
             data = sample(minute_seconds=3600).model_dump(mode="json")
             data["rate"]["limits"]["manager"]["document"]["day"] = 2
-            policy = LimitSettings.model_validate(data)
+            policy = RateSettings.model_validate(data)
             first = rate.RateLimiter(pool, KEY, policy)
             second = rate.RateLimiter(other_pool, KEY, policy)
             pipeline = rate.RateLimiter(pipeline_pool, KEY, policy)
@@ -803,11 +802,6 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     current["rate"]["limits"]["manager"]["archive"] = {"minute": 1, "day": 10}
     original = yaml.safe_load(DEFAULT_PATH.read_text())
     original["version"] = 2
-    for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
-                 "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
-                 "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                 *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
-        del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]
         for profile in ("employee", "manager"):
@@ -817,7 +811,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     if evidence := os.getenv("RAG_ARCHIVE_LEGACY_EVIDENCE"):
         fixed = json.loads(Path(evidence).read_text())
         assert fixed == {"version": 2, "digest": original_digest, "settings": original["rate"], "digest_input": original}
-    assert LimitSettings.model_validate(original).publication_data() == original
+    assert RateSettings.model_validate(original).publication_data() == original
 
     path = tmp_path / "limits.yaml"
     monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
@@ -873,8 +867,6 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
             await db.owner.execute("INSERT INTO api_rate.policy(singleton,version,digest,settings) VALUES (true,2,$1,$2)",
                                    original_digest, json.dumps(original["rate"]))
             async with apps(db, original) as (writer, reader, client, roles):
-                assert startup_settings().request.archive_limit_default is None
-                assert (request_limit("archive_limit_default"), request_limit("archive_limit_max")) == (20, 50)
                 await writer.publish(startup_settings())
                 stored = await db.owner.fetchrow("SELECT version,digest,settings FROM api_rate.policy")
                 assert (stored["version"], stored["digest"], json.loads(stored["settings"])) == (2, original_digest, original["rate"])
@@ -886,7 +878,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
                 active_legacy = json.loads(json.dumps(original))
                 active_legacy["version"] = 3
                 active_legacy["rate"]["enabled"] = True
-                await writer.publish(LimitSettings.model_validate(active_legacy))
+                await writer.publish(RateSettings.model_validate(active_legacy))
                 assert "archive" not in (await reader.verify()).features
                 await writer.consume("search", user(), None)
                 before = await db.owner.fetchval("SELECT state FROM api_rate.counter")
@@ -919,7 +911,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
                 disabled = json.loads(json.dumps(current))
                 disabled["version"] = 5
                 disabled["rate"]["features"]["archive"] = False
-                await writer.publish(LimitSettings.model_validate(disabled))
+                await writer.publish(RateSettings.model_validate(disabled))
                 assert not (await reader.verify()).features["archive"]
                 assert (await client.post(ARCHIVE, json={"query": "archive"})).status_code == 200
                 assert json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"] == used
@@ -933,3 +925,24 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
         asyncio.run(run())
     finally:
         startup_settings.cache_clear()
+
+
+def test_v7_file_replaces_the_v6_policy_and_an_old_app_cannot_bring_it_back():
+    """옛 앱(v6, `request` 묶음이 든 게시 지문)과 새 앱(v7)이 섞여 돌 때: 호출 한도 값은 같고, 옛 판의 다시 게시는 거부."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            new = RateSettings.model_validate(yaml.safe_load(DEFAULT_PATH.read_bytes()))
+            rate_json = new.rate.model_dump(mode="json")
+            old_digest = hashlib.sha256(json.dumps({"version": 6, "policy_sync_timeout_ms": 1000, "rate": rate_json,
+                                                    "request": {"qa_question_max_chars": 500}}, sort_keys=True).encode()).hexdigest()
+            await db.owner.execute("INSERT INTO api_rate.policy(singleton,version,digest,settings) VALUES (true,6,$1,$2)",
+                                   old_digest, json.dumps(rate_json))
+            limiter = rate.RateLimiter(pool, KEY, new)
+            await limiter.publish(new)
+            row = await db.owner.fetchrow("SELECT version, settings FROM api_rate.policy")
+            assert (row["version"], json.loads(row["settings"])) == (7, rate_json)  # 옛 앱도 읽는 값은 rate 뿐
+            with pytest.raises(rate.PolicyRejected):
+                await limiter.publish(new.model_copy(update={"version": 6}))
+            assert (await limiter.verify()) == new.rate
+
+    asyncio.run(run())

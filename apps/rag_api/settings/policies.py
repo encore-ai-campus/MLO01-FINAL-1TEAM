@@ -18,8 +18,6 @@ from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.errors import CheckFailed
-from rag_shared.limit_settings import request_limit
 from rag_shared.policy_settings import DEFAULTS, KEYS, PIPE_KEYS, parse_setting
 
 _LIST_SQL = "SELECT setting_key, setting_value::text AS val, version FROM system_setting WHERE setting_key = ANY($1::text[])"
@@ -107,9 +105,6 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
 
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
                         ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
-    if request_limit("reason_max_chars", required=False) is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "사유 입력 한도 설정을 확인하지 못했습니다.") from CheckFailed(
-            "api_limits.request.reason_max_chars 설정이 없음")
     after = _validated(key, body.value)
     masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:

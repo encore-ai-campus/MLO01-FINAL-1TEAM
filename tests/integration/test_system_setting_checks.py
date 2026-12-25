@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -26,6 +26,7 @@ from rag_shared.cleanse import LABELS
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPolicy
 
 # 파이썬 str.strip() 이 지우는 모든 글자(전각 · 줄바꿈 없는 공백 · 탭 · 줄바꿈 …)와 지우지 않는 닮은 글자
 STRIPPED = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
@@ -76,6 +77,19 @@ def _wf(**changes) -> dict:
     return raw
 
 
+def _limits(**changes) -> dict:
+    return DEFAULTS["request_limits"].model_dump(mode="json") | changes
+
+
+def _limit_edges() -> Iterator[dict]:
+    """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
+    for name, field in RequestLimitsPolicy.model_fields.items():
+        low = next(m.ge for m in field.metadata if getattr(m, "ge", None) is not None)
+        high = next(m.le for m in field.metadata if getattr(m, "le", None) is not None)
+        for edge in (low, low - 1, high, high + 1):
+            yield _limits(**{name: edge})
+
+
 # 키마다 바른 예: 기본값 · 빠져도 되는 칸을 뺀 꼴 · 가지를 다 타는 회사 값
 BASES: dict[str, list] = {
     "document_workflow_policy": [
@@ -112,6 +126,18 @@ BASES: dict[str, list] = {
         {"chunk_keep_versions": 1, "chunk_keep_years": 1, "audit_db_keep_quarters": 2, "job_result_keep_days": 7},
         {"chunk_keep_versions": 50, "chunk_keep_years": 10, "audit_db_keep_quarters": 20, "job_result_keep_days": 365},
     ],
+    "request_limits": [_limits(), _limits(max_body_bytes=16384, upload_max_bytes=1, ojt_public_questions_min=0),
+                       _limits(max_body_bytes=1048576, upload_max_bytes=20971520, audit_range_max_days=3652059)],
+    "qa_history": [DEFAULTS["qa_history"].model_dump(mode="json"),
+                   {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
+    "document_review_cycle": [
+        DEFAULTS["document_review_cycle"].model_dump(mode="json"),
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},
+        {"default_months": 120, "expiry_notice_days": 365, "rules": [
+            {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
+            {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
+    ],
+    "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -154,6 +180,12 @@ RELATED: dict[str, list] = {
         {"mask_types": ["phone_number"]},                                                 # 일곱 종류를 다 나누지 않음
         {"block_types": list(_PII.block_types) + ["salary"], "mask_types": ["phone_number"]},
         {"block_types": list(LABELS), "mask_types": []},
+    ],
+    "request_limits": [
+        *_limit_edges(),
+        *(_limits(**{low: _limits()[high] + step}) for low, high in ORDERED for step in (0, 1)),  # 짝 규칙 9개의 되는 쪽 · 안 되는 쪽
+        _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000, qa_history_item_max_chars=1000),
+        _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000),
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
@@ -239,6 +271,9 @@ for _key in KEYS:
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {
     "public_ojt_questions": [[q] for c in (*STRIPPED, *KEPT) for q in (c + "질문", "질문" + c, "질" + c + "문")],
+    "document_review_cycle": [
+        {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
+        for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
 
@@ -285,7 +320,7 @@ def _gate(text: str) -> None:
 
 
 def _ojt(text: str) -> None:
-    # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 api_limits.yaml 값이라 빼고)을
+    # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 request_limits 설정 값이라 빼고)을
     # 거친 저장 꼴과 같아야 받음
     value = json.loads(text)
     if not isinstance(value, list) or list(sanitize_questions(text)) != value:

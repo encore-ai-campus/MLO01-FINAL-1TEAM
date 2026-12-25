@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 from fastapi import Request
+from fakes import settings_snapshot
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, fake_vec
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
@@ -20,10 +21,11 @@ from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
-from rag_pipeline.worker import Worker
+from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
+from rag_shared.policy_settings import parse_setting
 from rag_shared.tokenize import tsv_source
 
 ADMIN_UID = uuid.UUID(int=2099)
@@ -141,6 +143,48 @@ def _as(actor: str) -> dict[str, str]:
 
 def _assert_private_no_store(res):
     assert res.headers.get("cache-control") == "private, no-store", res.headers
+
+
+def test_list_and_detail_use_the_saved_review_cycle():
+    """요청에 고정한 스냅샷의 주기로 기한 · 배지 · 종료 예정이 정해짐(기본값이 아니라)."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            await _seed_users(db.owner)
+            today = today_kst()
+            await _insert_doc(db.owner, "CYC-001", "주기 시험")
+            await _insert_ver(db.owner, "CYC-001", "v1.0", "active", head=_header("CYC-001"), current=True, end=today + timedelta(days=60),
+                              created_at=datetime.now(KST) - timedelta(days=62))
+            app = _make_app(pool)
+            async with http(app) as client:
+                async def seen(view):
+                    listed = (await client.get(DOCS, params={"view": view}, headers=_as("fin"))).json()["documents"]
+                    return "CYC-001" in [d["doc_id"] for d in listed]
+                assert not await seen("unverified") and not await seen("expiring")
+                app.state.settings_snapshot = settings_snapshot(departments={}, document_review_cycle=parse_setting(
+                    "document_review_cycle", {"default_months": 2, "rules": [], "expiry_notice_days": 60}))
+                assert await seen("unverified") and await seen("expiring")
+                detail = (await client.get(f"{DOCS}/CYC-001", headers=_as("fin"))).json()
+                assert detail["flags"] == {"expiring": True, "unverified": True} and detail["verify_due_on"] < today.isoformat()
+    asyncio.run(run())
+
+
+def test_diff_reads_the_current_body_even_when_its_header_date_is_broken():
+    """현행 판의 본문은 머리말을 해석하지 않고 뗌. 대기 판의 머리말은 열람을 판정하므로 못 읽으면 지금처럼 열리지 않음."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            await _seed_users(db.owner)
+            broken = _header("BRK-001").replace("2026-01-01", "2026-13-45")
+            await _insert_doc(db.owner, "BRK-001", "깨진 머리말")
+            await _insert_ver(db.owner, "BRK-001", "v1.0", "active", head=broken, body="# 본문\n옛 문장\n", current=True)
+            good = await _insert_ver(db.owner, "BRK-001", "v1.1", "pending_review", head=_header("BRK-001", review_reason="low_confidence"),
+                                     body="# 본문\n새 문장\n")
+            async with http(_make_app(pool)) as client:
+                diff = await client.get(f"{DOCS}/BRK-001/versions/{good}/diff", headers=_as("admin"))
+                assert diff.status_code == 200 and "옛 문장" in diff.text and "2026-13-45" not in diff.text
+                await db.owner.execute("UPDATE document_version SET raw_markdown = $2 WHERE version_id = $1", good, broken + "# 본문\n비밀 문장\n")
+                with pytest.raises(ValueError):  # 서버에서는 500
+                    await client.get(f"{DOCS}/BRK-001/versions/{good}/diff", headers=_as("admin"))
+    asyncio.run(run())
 
 
 # --- 1. 조회 3개 (3.1 목록 · 3.2 상세 · 3.3 변경점) + 실제 rag_app 권한 + 22차 3-1 + A급 ---------------------
@@ -543,7 +587,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     )
                     assert r_life_rej.status_code == 200 and r_life_rej.json()["review_reason"] == "quarterly_overdue"
 
-                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(_set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
+                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
                     r_ver = await client.post(f"{DOCS}/ACT-LIFE-001/verify", headers=_as("fin"))
                     assert r_ver.status_code == 200
                     vj = r_ver.json()
@@ -551,10 +595,10 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert await owner.fetchval(
                         "SELECT status FROM review_task WHERE task_type = 'quarterly_overdue' AND target_id = 'ACT-LIFE-001'"
                     ) == "approved"
-                    # 워커의 _set_review_flags 재실행 시뮬레이션
+                    # 워커의 set_review_flags 재실행 시뮬레이션
                     async with pipe_pool.acquire() as pconn, pconn.transaction():
                         doc_row = await pconn.fetchrow("SELECT * FROM document WHERE doc_id = 'ACT-LIFE-001' FOR UPDATE")
-                        await Worker._set_review_flags(None, pconn, doc_row, None)
+                        await set_review_flags(pconn, doc_row, None)
                     after_pub = await owner.fetchrow(
                         "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'ACT-LIFE-001'"
                     )

@@ -14,20 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import OptionalReason
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import request_limit
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.ontology_policy import TermType  # DB CHECK 계약 값, 설정 검증과 한 곳
-from rag_shared.source_check import COMMON_DEPT
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.request_limits import MaxChars
+from rag_shared.source_check import COMMON_DEPT, DEPT_CODE_MAX, DOC_ID_MAX
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
-DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)
-# 옛 배포 YAML 에 없으면 None: 기동은 하고 사전 경로만 503(admin_ontology.require_concept_admin)
-TERM_MAX = request_limit("concept_term_max_chars", required=False)
-SYNONYMS_MAX = request_limit("concept_synonyms_max_items", required=False)
-DESCRIPTION_MAX = request_limit("concept_description_max_chars", required=False)
-QUERY_MAX = request_limit("concept_query_max_chars", required=False)
-LIMITS_READY = None not in (TERM_MAX, SYNONYMS_MAX, DESCRIPTION_MAX, QUERY_MAX)
-DOC_ID_MAX = request_limit("doc_id_max_chars")
 _CREATE_DEFAULTS = DEFAULTS["ontology_policy"].create_defaults
 
 Pack = Literal["base", "it_service", "ecommerce", "benchmark"]
@@ -61,19 +54,19 @@ def _concept_id(value: str) -> str:
 
 
 _CLEAN: dict[str, Callable] = {
-    "concept_id": _concept_id,
-    "canonical_term": lambda v: clean_text("canonical_term", v, TERM_MAX),
-    "description": lambda v: clean_text("description", v, DESCRIPTION_MAX),
-    "dept_owner": lambda v: clean_text("dept_owner", v, DEPT_CODE_MAX),
-    "synonyms": lambda v: _texts("synonyms", v, TERM_MAX, SYNONYMS_MAX),
-    "related_doc_ids": lambda v: _texts("related_doc_ids", v, DOC_ID_MAX),
-    "allowed_depts": lambda v: _texts("allowed_depts", v, DEPT_CODE_MAX),
+    "concept_id": lambda v, limits: _concept_id(v),
+    "canonical_term": lambda v, limits: clean_text("canonical_term", v, limits.concept_term_max_chars),
+    "description": lambda v, limits: clean_text("description", v, limits.concept_description_max_chars),
+    "dept_owner": lambda v, limits: clean_text("dept_owner", v, DEPT_CODE_MAX),
+    "synonyms": lambda v, limits: _texts("synonyms", v, limits.concept_term_max_chars, limits.concept_synonyms_max_items),
+    "related_doc_ids": lambda v, limits: _texts("related_doc_ids", v, DOC_ID_MAX),
+    "allowed_depts": lambda v, limits: _texts("allowed_depts", v, DEPT_CODE_MAX),
 }
 
 
-def cleaned(fields: dict) -> dict:
+def cleaned(fields: dict, limits: RequestLimitsPolicy) -> dict:
     """보낸 필드의 글자를 정리(명세 3.2 1번). 동의어 · 관련 문서 · 열람 부서는 순서를 지켜 중복을 뺌. None 은 그대로(보내지 않은 값)."""
-    return {name: value if value is None or name not in _CLEAN else _CLEAN[name](value) for name, value in fields.items()}
+    return {name: value if value is None or name not in _CLEAN else _CLEAN[name](value, limits) for name, value in fields.items()}
 
 
 def term_key(term: str) -> str:
@@ -88,7 +81,7 @@ class ConceptListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: ConceptStatus | None = None
     knowledge_pack: Pack | None = None
-    q: Annotated[PgText, Field(max_length=QUERY_MAX)] | None = None
+    q: Annotated[PgText, MaxChars("concept_query_max_chars")] | None = None
 
 
 class ConceptCreateRequest(BaseModel):

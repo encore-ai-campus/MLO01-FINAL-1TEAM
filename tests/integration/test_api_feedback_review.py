@@ -4,10 +4,10 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import UUID
 
 import asyncpg
+from fakes import settings_snapshot
 import pytest
 from integration_accounts import ISOLATED_LOGIN
 from test_api_feedback import HEADER, add_version
@@ -238,7 +238,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                         "chunk_id": chunk_id, "doc_id": None, "title": None, "dept_owner": None,
                     }
                 # 설정으로 EMPLOYEE 를 own_dept 로 열면 역할 이름과 상관없이 자기 부서 신고만(P1-1)
-                app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=parse_setting(
+                app.state.settings_snapshot = settings_snapshot(admin_features=parse_setting(
                     "admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "own_dept"}}}}))
                 ctx = manager.model_copy(update={"role": "EMPLOYEE"})
                 employee_rows, _ = await fetch()

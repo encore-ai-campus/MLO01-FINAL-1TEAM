@@ -1,15 +1,26 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
 import asyncpg
+
+from rag_shared.policy_settings import read_policy
 
 log = logging.getLogger(__name__)
 
 
 class JobConfigError(Exception):
     """다시 해도 같은 설정 잘못(종료 코드 2). 글에 비밀번호 · 문서 ID 를 넣지 않음."""
+
+
+async def job_setting(conn, key: str):
+    """작업이 시작할 때 읽어 끝까지 쓰는 회사 설정. 틀린 값은 다시 해도 같음."""
+    try:
+        return await read_policy(conn, key)
+    except ValueError:
+        raise JobConfigError(f"{key} 설정 값이 틀립니다") from None
 
 
 @dataclass
@@ -33,3 +44,10 @@ def skip_failed(conn, tally: Tally):
         if conn.is_closed():
             raise
         tally.fail(e)
+
+
+async def for_each(conn, tally: Tally, doc_ids: Iterable[str], act: Callable[[str], Awaitable[int]]) -> None:
+    """문서마다 `act` 를 부르고 고친 수를 셈. 실패한 문서는 세고 넘어감."""
+    for doc_id in doc_ids:
+        with skip_failed(conn, tally):
+            tally.done += await act(doc_id)

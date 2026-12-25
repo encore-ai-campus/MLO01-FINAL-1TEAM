@@ -141,9 +141,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     env.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     env.setattr(worker.Worker, "loop", loop)
     env.setattr(worker, "verify_age_ready", age_ready)
+    env.setattr(worker, "watch_dictionary", lambda watched: followed.append(watched) or asyncio.sleep(0))
     env.setenv("GRAPH_BACKEND", backend)
     for run in (start, worker.main):
-        events, synced = [], []
+        events, synced, followed = [], [], []
         with pytest.raises(Stop):
             asyncio.run(run())
         # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
@@ -152,6 +153,7 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
             assert events[2:4] == ["acquire", "age_ready"], events
         if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
+            assert followed == [pool]  # 사전 따라가기를 켬
 
 
 class _StubPool:

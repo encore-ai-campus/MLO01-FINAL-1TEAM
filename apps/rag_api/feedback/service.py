@@ -47,12 +47,8 @@ async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
         chunk_id = row["chunk_id"]
         if parse_chunk_id(chunk_id) != (row["doc_id"], row["doc_version"]):
             continue
-        if not row["is_current"]:
-            try:
-                if not header_allows(row["head"], depts, own, row["security_level"]):
-                    continue
-            except (ValueError, RecursionError):
-                continue
+        if not row["is_current"] and not header_allows(row["head"], depts, own, row["security_level"]):
+            continue
         allowed[chunk_id] = row["version_id"]
     return allowed
 

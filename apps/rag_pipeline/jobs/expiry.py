@@ -1,7 +1,7 @@
 """종료일이 지난 현행 판 닫기(경계 계약 4.11, 계정 `rag_pipeline`)."""
 from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
-from rag_pipeline.jobs import skip_failed
+from rag_pipeline.jobs import for_each
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 
@@ -35,6 +35,5 @@ async def expire_document(conn, doc_id: str, today) -> bool:
 
 async def expire_due(conn, tally) -> None:
     today = today_kst()
-    for row in await conn.fetch(DUE_SQL, today):
-        with skip_failed(conn, tally):
-            tally.done += await expire_document(conn, row["doc_id"], today)
+    due = [row["doc_id"] for row in await conn.fetch(DUE_SQL, today)]
+    await for_each(conn, tally, due, lambda doc_id: expire_document(conn, doc_id, today))

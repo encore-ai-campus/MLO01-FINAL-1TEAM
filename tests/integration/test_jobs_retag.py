@@ -13,8 +13,9 @@ from test_api_documents_admin import _insert_doc, _insert_ver, _seed_users
 from test_api_ontology_admin import CONCEPTS, _make_app, _seed as seed_ontology
 from test_api_rate_limits import http, isolated_db, role_pool
 
-from rag_pipeline.index_dictionary import IndexDictionary
-from rag_pipeline.jobs import __main__ as jobs, retag
+from rag_pipeline import pack_ontology
+from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
+from rag_pipeline.jobs import __main__ as jobs, retag, sweep
 from rag_shared.tokenize import tsv_source
 
 HIT, MISS = "시험결재문서 를 제출한다", "연차 신청은 상신한다"
@@ -209,16 +210,16 @@ def test_dictionary_edited_between_versions_never_leaves_old_terms(scenario, mon
         owner = db.owner
         for i in range(3):
             await _seed_doc(owner, f"RT-{i}")
-        original, calls = retag._retag_one, []
+        original, calls = retag.retag_one, []
 
-        async def edit_after_first(conn, walk, row):
+        async def edit_after_first(conn, dictionary, stage, row):
             if len(calls) == 1:
                 side = await asyncpg.connect(db.dsn("postgres"))
                 await _add_term(side, "CON-RT-1", "시험결재문서")
                 await side.close()
             calls.append(row["id"])
-            return await original(conn, walk, row)
-        monkeypatch.setattr(retag, "_retag_one", edit_after_first)
+            return await original(conn, dictionary, stage, row)
+        monkeypatch.setattr(retag, "retag_one", edit_after_first)
         code, _, failed = await call("retag")
         assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 남은 다섯 · 앞의 하나
         assert all(r["concept_ids"] == ["CON-RT-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
@@ -284,7 +285,7 @@ def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
         other = await asyncpg.connect(db.dsn("postgres"))
         try:
             async with other.transaction():
-                await retag.lock_dictionary(other, shared=False)
+                await lock_dictionary(other, shared=False)
                 await _add_term(other, "CON-RT-1", "시험결재문서")
                 job = asyncio.create_task(call("retag"))
                 await wait_blocked(owner, "retag", job)
@@ -295,3 +296,53 @@ def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
         assert await call("retag") == (jobs.OK, 2, 0)  # 사전이 그대로여도 못 한 판을 다시 봄
         assert await call("retag") == (jobs.OK, 0, 0)
     scenario(go)
+
+
+def test_what_an_install_wrote_is_checked_again_even_if_the_old_dictionary_comes_back(monkeypatch, capsys):
+    """팩을 설치하고 그날 회수하면 지문은 어제와 같음. 설치가 새 용어로 쓴 청크도 되돌아와야 함."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pipe:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await _seed_users(owner)
+            await owner.execute("DELETE FROM ontology_concept")
+            await _add_term(owner, "CON-0", "무관한낱말")
+            await _seed_doc(owner, "RV-1")
+            await _seed_law(owner, "LAW-RV")
+            assert (await call("retag"))[0] == jobs.OK and await call("retag") == (jobs.OK, 0, 0)
+            await owner.execute("SET session_replication_role = replica; UPDATE document SET updated_at = now() - interval '9 days';"
+                                " SET session_replication_role = DEFAULT")
+            before = await _rows(owner)
+            term = dict(await owner.fetchrow(f"SELECT {', '.join(pack_ontology.CONCEPT)} FROM ontology_concept")) | {
+                "concept_id": "CON-NEW", "canonical_term": "시험결재문서", "dict_version": "v9.2"}
+            async with pipe.acquire() as conn, conn.transaction():
+                await lock_dictionary(conn, shared=False)
+                assert min(await pack_ontology.write_ontology(conn, [term])) > 0
+            await owner.execute("UPDATE ontology_concept SET status = 'revoked' WHERE concept_id = 'CON-NEW'")
+            assert (await call("retag"))[1] > 0
+            after = await _rows(owner)
+            assert {k: (r["tsv"], r["concept_ids"]) for k, r in after.items()} == {k: (r["tsv"], r["concept_ids"]) for k, r in before.items()}
+            assert await call("retag") == (jobs.OK, 0, 0)
+    asyncio.run(go())
+
+
+def test_an_install_during_the_sweep_is_not_forgotten_when_the_sweep_ends(monkeypatch, capsys):
+    async def go():
+        async with isolated_db() as db:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await _seed_users(owner)
+            await _seed_doc(owner, "RV-2")
+            real, seen = retag.retag_one, []
+
+            async def install_meanwhile(*args):
+                if not seen:  # 법령 적재처럼 사전은 그대로 두고 표시만 남김
+                    conn = await asyncpg.connect(db.dsn("rag_pipeline"))
+                    await sweep.look_again(conn)
+                    await conn.close()
+                seen.append(1)
+                return await real(*args)
+            monkeypatch.setattr(retag, "retag_one", install_meanwhile)
+            state = "SELECT metadata_json->>'fingerprint' FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"
+            assert (await call("retag"))[0] == jobs.OK and await owner.fetchval(state) == ""
+            first = len(seen)
+            assert (await call("retag"))[0] == jobs.OK and len(seen) >= 2 * first and await owner.fetchval(state) != ""  # 모두 다시 봄
+    asyncio.run(go())

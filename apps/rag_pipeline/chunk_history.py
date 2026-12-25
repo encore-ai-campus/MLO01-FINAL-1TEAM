@@ -15,21 +15,19 @@ from collections.abc import Mapping
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.tokenize import tsv_source
 
 log = logging.getLogger(__name__)
 DEMOTE_RECONCILE_KEY = "chunk-history-demote"
 
-RETENTION_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'retention_policy'"
 
 
 async def read_retention(conn) -> RetentionPolicy:
     """보존 판 수 · 연수(`system_setting('retention_policy')`, DB 정리 함수와 같은 값). 한 바퀴 · 작업마다 불러 재시작 없이 반영.
     행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic) — DB 정리 함수도 그날 멈추는 값이라 부르는 쪽이 그 바퀴를 건너뜀."""
-    raw = await conn.fetchval(RETENTION_SQL)
-    return DEFAULTS["retention_policy"] if raw is None else parse_setting("retention_policy", raw)
+    return await read_policy(conn, "retention_policy")
 
 
 def retention_args(policy: RetentionPolicy) -> tuple[int, int]:

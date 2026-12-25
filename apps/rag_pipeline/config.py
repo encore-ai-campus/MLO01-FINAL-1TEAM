@@ -9,7 +9,7 @@ from rag_shared.internal_http import normalize_internal_token
 
 
 DEFAULT_DB_POOL_MIN_SIZE = 1
-DEFAULT_DB_POOL_MAX_SIZE = 4
+DEFAULT_DB_POOL_MAX_SIZE = 5  # 워커가 함께 쓰는 연결 수(worker.main). 줄이면 배경 루프끼리 차례를 기다림
 DEFAULT_S3_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_S3_READ_TIMEOUT_S = 15.0
 DEFAULT_S3_IO_TIMEOUT_S = 30.0

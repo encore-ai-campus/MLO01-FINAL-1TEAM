@@ -3,7 +3,7 @@ import json
 import math
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 import uuid
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
 from rag_shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.policy_settings import DEFAULTS
 
 CONCEPTS = (
     Concept("CON-XX-901", "지출결의서", ("지결", "비용정산"), ("XX-FIN-901", "XX-FIN-902"), "설명", "base", "COMMON"),
@@ -90,7 +91,7 @@ class FakePorts:
 
     def __init__(self, keyword_rows=(), vector_rows=(), rep_rows=(), *, law_kw=(), law_vec=(), edges=(),
                  graph_docs=None, edge_sources=None, graph_targets=(None, None, None), visible_docs=None,
-                 visible_graph_nodes=None, hidden_docs=None, discoverable=(), stale_docs=(), drop_chunk_ids=()):
+                 visible_graph_nodes=None, hidden_docs=None, discoverable=(), drop_chunk_ids=()):
         self.calls: dict[str, tuple] = {}
         self.step_calls: list[tuple] = []
         self.hydrate_calls: list[tuple] = []
@@ -108,7 +109,6 @@ class FakePorts:
         self._visible_graph_nodes = set(visible_graph_nodes) if visible_graph_nodes is not None else None
         self._hidden_docs = dict(hidden_docs or {})
         self._discoverable = list(discoverable)
-        self._stale_docs = set(stale_docs)
         self._chunks = {r["chunk_id"]: _strip_scores(r) for r in (*keyword_rows, *vector_rows, *rep_rows)
                         if r["chunk_id"] not in set(drop_chunk_ids)}
 
@@ -219,9 +219,10 @@ class FakePorts:
                 ports.calls["discoverable"] = (ctx, list(packs), today)
                 return list(ports._discoverable)
 
-            async def stale_docs(self, ctx, packs, doc_ids, today, config):
-                ports.calls["stale_docs"] = (ctx, list(packs), list(doc_ids), today)
-                return set(ports._stale_docs)
+            async def review_rows(self, ctx, packs, doc_ids, today):
+                ports.calls["review_rows"] = (ctx, list(packs), list(doc_ids), today)
+                return [{"doc_id": d, "doc_type": "ojt_guide", "last_verified_at": None, "created_at": datetime(2026, 1, day, tzinfo=UTC), "head": ""}
+                        for d, day in (("A", 5), ("B", 6))]
         return _STORE()
 
     def engine(self, embedder=None, config=None) -> KnowledgeEngine:
@@ -672,14 +673,20 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     assert predicate(p.calls["keyword"][0]).args[0] == D1  # 현행 조건이 맨 앞
     asyncio.run(eng.visible_doc_ids(["A"], HR, today=D2))
     asyncio.run(eng.hidden_doc_ids(["A"], HR, today=D2))
-    asyncio.run(eng.unverified_doc_ids(["A"], HR, today=D2))
+    asyncio.run(eng.unverified_doc_ids(["A"], HR, today=D2, cycle=DEFAULTS["document_review_cycle"]))
     asyncio.run(eng.discoverable_hints("지결 협조전", HR, today=D2))
     asyncio.run(eng.procedure_graph(["A"], HR, today=D2))
     assert p.calls["visible_docs"][0].today == D2
     assert p.calls["hidden_docs"][2] == D2
-    assert p.calls["stale_docs"][3] == D2
+    assert p.calls["review_rows"][3] == D2
     assert p.calls["discoverable"][2] == D2
     assert p.calls["graph_docs"][0].today == D2
+
+
+def test_the_engine_decides_which_documents_are_stale():
+    """저장소는 점검 기준 행만 줌. 기준 01-05 · 01-06 + 6개월, 그날까지는 낡지 않음."""
+    stale = FakePorts().engine().unverified_doc_ids(["A", "B"], HR, today=date(2026, 7, 6), cycle=DEFAULTS["document_review_cycle"])
+    assert asyncio.run(stale) == {"A"}
 
 
 @pytest.mark.parametrize("call", [
@@ -688,7 +695,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     lambda e: e.hidden_doc_ids(["A"], HR),
     lambda e: e.discoverable_hints("지결", HR),
     lambda e: e.procedure_graph(["A"], HR),
-    lambda e: e.unverified_doc_ids(["A"], HR),
+    lambda e: e.unverified_doc_ids(["A"], HR, cycle=DEFAULTS["document_review_cycle"]),
     lambda e: e.retrieve(RetrievalQuery("지결"), HR, D1),  # 키워드로만 받음(자리 인자로는 못 넘김)
 ])
 def test_engine_entries_require_today_as_a_keyword(call):

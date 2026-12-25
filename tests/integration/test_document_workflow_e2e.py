@@ -3,11 +3,10 @@ import asyncio
 import hashlib
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from fakes import real_tokenizer_path
+from fakes import real_tokenizer_path, settings_snapshot
 from fastapi import Request
 from integration_common import apply_increment
 from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx, _make_app, _seed_users
@@ -31,7 +30,6 @@ from rag_pipeline.reconcile import reconcile_reservations
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.policy_settings import DEFAULTS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 UPLOAD = "/admin/v1/ingestion/uploads"
@@ -69,11 +67,9 @@ def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: DocumentWo
     app.state.original_store = S3OriginalStore(s3, raw_bucket)
     app.state.intake = PgIntake(pool)
     app.state.lookup_doc = ingestion.pg_lookup(pool)
-    app.state.settings_snapshot = SimpleNamespace(
-        active_pack="it_service",
+    app.state.lookup_previous = ingestion.pg_previous(pool)
+    app.state.settings_snapshot = settings_snapshot(
         departments={"FIN": True, "HR": True, "ENG": True, "LGL": True, "COMMON": True},
-        document_workflow_policy=DEFAULT_WORKFLOW_POLICY,  # 손으로 만든 스냅샷: 정책 키는 기본값
-        input_pii_policy=DEFAULTS["input_pii_policy"],
     )
 
     async def auth(request: Request):

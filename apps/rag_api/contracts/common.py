@@ -1,5 +1,4 @@
 """공통 응답·오류 모양(약속서 00 3·4절)과 검색·답변이 같이 쓰는 카드·배지."""
-import calendar
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
@@ -84,18 +83,6 @@ def page_key(cursor: str | None, page: str) -> tuple[datetime, uuid.UUID] | None
     except (ValueError, OverflowError):
         pass
     raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
-
-
-def add_months(d: date, months: int) -> date:
-    """달력 개월 더하기. 달 끝은 그달 마지막 날로 맞춤(2026-08-31 + 6 = 2027-02-28)."""
-    year, month = divmod(d.month - 1 + months, 12)
-    year, month = d.year + year, month + 1
-    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
-
-
-def is_unverified(basis: date, long_interval: bool, today: date, cfg) -> bool:
-    """기준 날짜 + 점검 주기(긴 주기 12개월, 아니면 6개월. 경계 계약 4.11)가 오늘보다 앞이면 낡음. 같은 날까지는 아님."""
-    return add_months(basis, cfg.verify_long_interval_months if long_interval else cfg.verify_interval_months) < today
 
 
 def version_badge(effective_from: date, today: date, *, stale: bool = False) -> Literal["scheduled", "unverified"] | None:

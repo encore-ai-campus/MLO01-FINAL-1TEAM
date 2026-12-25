@@ -3,15 +3,15 @@ import json
 import os
 
 from rag_pipeline.chunk_history import row_count
-from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, version_index_inputs
+from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version
+from rag_pipeline.jobs.sweep import look_again
 from rag_pipeline.pack_database import InstallError, check_permissions, column_list, insert_rows
+from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import dictionary_match_key, tsv_source
-from rag_shared.version_header import split_header
 
-DEFAULT_ONTOLOGY_BATCH_SIZE = 256
-DEFAULT_VERSION_PREFETCH = 64
+DEFAULT_ONTOLOGY_BATCH_SIZE = SCAN_PREFETCH
 
 
 def _ontology_batch_size() -> int:
@@ -102,36 +102,12 @@ async def pending_concepts(conn, pack) -> list[dict]:
     return pending
 
 
-VERSION_SCAN = """
-SELECT v.version_id, v.raw_markdown, d.title, d.knowledge_pack, d.allowed_depts, d.security_level
-FROM document_version v JOIN document d ON d.doc_id=v.doc_id
-WHERE EXISTS (SELECT 1 FROM chunk c WHERE c.version_id=v.version_id)
-"""
-DOC_SCAN = """
-SELECT chunk_id, version_id, section_path, content FROM chunk ORDER BY chunk_id
-"""
-LAW_SCAN = """
-SELECT c.law_chunk_id, c.section_path, c.content, v.title
-FROM law_chunk c JOIN law_reference v ON v.law_version_id=c.law_version_id
-ORDER BY c.law_chunk_id
-"""
-
-
 async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | None = None):
     size = _ontology_batch_size() if batch_size is None else batch_size
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise InstallError("RAG_PACK_ONTOLOGY_BATCH_SIZE must be a positive integer")
     updates = []
-    versions = {}
-    if not law:
-        async for version in conn.cursor(VERSION_SCAN, prefetch=DEFAULT_VERSION_PREFETCH):
-            head, _ = split_header(version["raw_markdown"])
-            versions[version["version_id"]] = version_index_inputs(head, version, pending=False)
-    async for row in conn.cursor(LAW_SCAN if law else DOC_SCAN, prefetch=size):
-        title, acl = (row["title"], None) if law else versions[row["version_id"]]
-        text = dictionary_match_key("\n".join((title, row["section_path"], row["content"])))
-        if not any(term in text for term in changed):
-            continue
+    async for row, title, acl in changed_chunks(conn, changed, law=law, prefetch=size):
         source = tsv_source(title, row["section_path"], row["content"])
         item = {"id": row["law_chunk_id" if law else "chunk_id"], "source": source}
         if not law:
@@ -177,4 +153,6 @@ async def retag_ontology(conn, pending, *, preview=False):
 async def write_ontology(conn, pending):
     # Recheck index differences under the write transaction's dictionary lock.
     await insert_rows(conn, "ontology_concept", CONCEPT, pending)
-    return await retag_ontology(conn, pending)
+    written = await retag_ontology(conn, pending)
+    await look_again(conn)
+    return written
