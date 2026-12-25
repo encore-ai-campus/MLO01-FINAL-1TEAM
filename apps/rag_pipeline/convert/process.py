@@ -15,7 +15,8 @@ from rag_pipeline.convert.errors import FAILURES, FORMATS, OUT_OF_MEMORY, Conver
 _APPS = str(Path(__file__).resolve().parents[2])
 # `-I` 는 환경 변수와 지금 폴더의 모듈을 읽지 않음. 앱의 자리만 직접 알려 줌
 _START = f"import sys; sys.path.insert(0, {_APPS!r}); from rag_pipeline.convert.child import main; main()"
-_ENV = {"LANG": "C.UTF-8", "PATH": os.defpath}  # DB 비밀번호 같은 워커의 환경을 넘기지 않음
+# DB 비밀번호 같은 워커의 환경을 넘기지 않음. 할당기가 스레드마다 주소 공간 64MB 를 잡으면 메모리 상한의 결과가 들쭉날쭉함
+_ENV = {"LANG": "C.UTF-8", "PATH": os.defpath, "MALLOC_ARENA_MAX": "1"}
 _ENDED = {-signal.SIGXCPU: "TIMEOUT", OUT_OF_MEMORY: "TOO_LARGE", -signal.SIGKILL: "TOO_LARGE"}  # SIGKILL 은 메모리가 모자라 운영체제가 끝낸 것
 
 

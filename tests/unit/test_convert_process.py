@@ -92,6 +92,13 @@ def test_running_out_of_memory_while_answering_has_a_code(monkeypatch):
     assert failure(GOOD, "docx") == "DATA:CONVERT_TOO_LARGE"
 
 
+def test_the_child_gets_only_the_environment_it_needs(monkeypatch):
+    monkeypatch.setenv("DB_PASSWORD", "x")
+    child_that(monkeypatch, "import os; from rag_pipeline.convert.errors import Converted; return Converted(' '.join(sorted(os.environ)) + os.environ['MALLOC_ARENA_MAX'], ())")
+    found = convert(GOOD, "docx").markdown
+    assert "DB_PASSWORD" not in found and "MALLOC_ARENA_MAX" in found and found.endswith("1")
+
+
 def test_document_text_does_not_leak_through_errors(monkeypatch, capfd):
     child_that(monkeypatch, "import sys, logging; print('홍길동 900101', file=sys.stderr); logging.warning('홍길동'); raise ValueError('홍길동 900101')")
     with pytest.raises(ConvertError) as e:
