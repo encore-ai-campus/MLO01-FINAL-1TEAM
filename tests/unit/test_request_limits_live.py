@@ -220,8 +220,8 @@ def test_answer_gets_the_running_history_setting_and_question_length(app, monkey
     from rag_api.qa import service
     seen = []
 
-    async def answer(*_, history_policy, max_question_chars, **__):
-        seen.append((history_policy, max_question_chars))
+    async def answer(engine, llm, rules, settings, *_, **__):
+        seen.append((settings.history, settings.max_question_chars))
         raise ApiError(503, "SERVICE_UNAVAILABLE", "여기까지만")
     monkeypatch.setattr(service, "answer", answer)
     app.state.engine = app.state.llm = app.state.rules = app.state.pool = None

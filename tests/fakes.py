@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 from tokenizers import Tokenizer, models, pre_tokenizers
 
+from rag_api.qa.service import QASettings
+from rag_api.settings.departments import QADepartments
 from rag_api.shared.llm import LLMFailed
 from rag_shared.policy_settings import DEFAULTS
 
@@ -25,7 +27,8 @@ def limited(**values) -> SimpleNamespace:
 
 
 # `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
-QA_SETTINGS = {"max_question_chars": DEFAULTS["request_limits"].qa_question_max_chars, "history_policy": DEFAULTS["qa_history"]}
+QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_block=DEFAULTS["input_pii_policy"].block_types,
+                         max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"])
 
 
 @functools.cache

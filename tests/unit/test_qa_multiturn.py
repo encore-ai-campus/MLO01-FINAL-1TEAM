@@ -10,7 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from fakes import QA_SETTINGS, FakeLLM
+from fakes import FakeLLM
 from rag_api.contracts.qa import ConversationTurn, QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
@@ -29,7 +29,7 @@ from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCO
 from test_engine import FakePorts, row
 from test_external_llm import config as ext_config, response as ext_response, with_transport
 from test_qa import (
-    DEPTS, FIN, QA_DEPTS, REAL_TAGS, RULES, TODAY, AuditPool, FakeEngine, assert_inert, chunk, conflict, result, user,
+    FIN, REAL_TAGS, RULES, SETTINGS, TODAY, AuditPool, FakeEngine, assert_inert, chunk, conflict, result, user,
 )
 
 REAL_TAGS_MULTITURN = [
@@ -57,9 +57,9 @@ def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_p
     async def go():
         try:
             return await service.answer(
-                engine, llm, RULES, DEPTS, QA_DEPTS,
+                engine, llm, RULES, dataclasses.replace(SETTINGS, pii_block=pii_block, history=history_policy),
                 QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1", pii_block=pii_block, **QA_SETTINGS | {"history_policy": history_policy},
+                pool=pool or AuditPool(), ip="127.0.0.1",
             )
         finally:
             from rag_api.documents.service import drain

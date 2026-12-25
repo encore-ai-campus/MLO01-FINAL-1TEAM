@@ -127,9 +127,9 @@ def test_answer_settings_change_on_the_running_app(monkeypatch):
     from rag_api.qa import service
     real, seen = service.answer, []
 
-    async def answer(*args, history_policy, **kwargs):
-        seen.append(history_policy.model_dump())
-        return await real(*args, history_policy=history_policy, **kwargs)
+    async def answer(engine, llm, rules, settings, *args, **kwargs):
+        seen.append(settings.history.model_dump())
+        return await real(engine, llm, rules, settings, *args, **kwargs)
 
     async def run():
         async with running(monkeypatch) as (_, _, client, _):
