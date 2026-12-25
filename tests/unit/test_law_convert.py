@@ -46,6 +46,18 @@ def _law_with(**changes):
     return from_law_json(json.dumps(law).encode())
 
 
+def test_headings_below_a_section_are_kept_in_law_only():
+    law = json.loads(_raw("law_labor.json"))
+    nodes = law["법령"]["조문"]["조문단위"]
+    title = nodes[0]
+    law["법령"]["조문"]["조문단위"] = [title | {"조문내용": f"      {text}"} for text in ("제4관 굴착작업", "제1속 굴착면의 기울기 등")] + nodes[1:2] + [
+        title | {"조문내용": "제2항 재판상 파양 <개정 2012.2.10>"}] + nodes[2:3]
+    markdown = from_law_json(json.dumps(law).encode()).markdown
+    assert [line for line in markdown.splitlines() if line.startswith("## ")] == [
+        "## 제4관 굴착작업 · 제1속 굴착면의 기울기 등", "## 제4관 굴착작업 · 제1속 굴착면의 기울기 등 · 제2항 재판상 파양"]
+    assert "## " not in _rule_of("제1조(목적) 가\n제1항 나").markdown
+
+
 def test_only_notes_about_effect_are_kept():
     unfit = "[전문개정 2010.5.14][헌법불합치, 2021헌마785, 2026.11.26 제17조 제2항은 헌법에 합치되지 아니한다.]"
     for note in (unfit, "[단순위헌, 2014헌바148]", "[본조신설 2023.6.13][부칙 제2조의 규정에 의하여 2027년 12월 31일까지 유효함]"):

@@ -11,8 +11,9 @@ from datetime import date
 
 from rag_pipeline.law.ports import LawText
 
-LEVELS = "편장절관"
+LEVELS = "편장절관속항"
 _LEVEL = re.compile(r"제\d+(?:-\d+)?([편장절관])(?:의\d+)?(?=\s|<|$)")
+_LAW_LEVEL = re.compile(r"제\d+([편장절관속항])(?:의\d+)?(?=\s|<|$)")  # 법령의 제목 칸에만: 다른 글의 `제1항 …` 은 인용
 _TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: 제3조(전자(세금)계산서)
 _RULE_ARTICLE = re.compile(rf"(제\d+(?:-\d+)?조(?:의\d+)?)\s*(?:{_TITLE}|(삭\s*제))")
 _REMOVED = re.compile(r"제\d+조(?:의\d+)?\s*삭\s*제")
@@ -32,7 +33,7 @@ class LawFormatError(ValueError):
 
 @dataclass(frozen=True)
 class _Unit:
-    """조문 하나(`heading` 이 `### ` 뒤의 글) 또는 장 · 절 제목 하나(`level` 이 0 ~ 3)."""
+    """조문 하나(`heading` 이 `### ` 뒤의 글) 또는 장 · 절 제목 하나(`level` 이 `LEVELS` 의 자리)."""
     heading: str
     text: str = ""
     level: int | None = None
@@ -78,8 +79,8 @@ def _clean(text: str) -> str:
     return re.sub(r"^#", " #", text, flags=re.M)
 
 
-def _level_unit(line: str) -> _Unit | None:
-    found = _LEVEL.match(line)
+def _level_unit(line: str, pattern: re.Pattern = _LEVEL) -> _Unit | None:
+    found = pattern.match(line)
     return _Unit(" ".join(_NOTE.sub("", line).split()), level=LEVELS.index(found[1])) if found else None
 
 
@@ -113,7 +114,7 @@ def _clause_lines(node: dict, kinds=_CLAUSES) -> Iterator[str]:
 def _law_units(node: dict) -> list[_Unit]:
     lead = _flat(node.get("조문내용")).strip()
     if node.get("조문여부") != "조문":
-        return [unit for line in lead.splitlines() if (unit := _level_unit(line.strip()))]
+        return [unit for line in lead.splitlines() if (unit := _level_unit(line.strip(), _LAW_LEVEL))]
     branch = str(node.get("조문가지번호") or "").strip()
     name = f"제{law_number(node.get('조문번호'))}조" + (f"의{law_number(branch)}" if branch else "")
     title = _flat(node.get("조문제목")).strip() or ("삭제" if _REMOVED.match(lead) else "")
