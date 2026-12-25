@@ -65,6 +65,12 @@ def test_rule_without_articles_is_split_by_roman_numerals():
     rule = from_rule_xml(_raw("rule_roman.xml"))
     assert list(_articles(rule)) == ["Ⅰ (목적)", "Ⅱ (정의)", "Ⅵ (유효기간)"]
     assert "<img" not in rule.markdown and "</img" not in rule.markdown
+    assert rule.markdown.count("[수식/도표 원문 참조]") == 1
+
+
+def test_pictures_leave_one_mark_in_their_place():
+    text = _rule_of("다음 식에 따른다.\n&lt;img src=\"a\"&gt;&lt;/img&gt;&lt;img src=\"b\"&gt;&lt;/img&gt;\n&lt;IMG id=\"3\"/&gt;\n여기서 가는 &lt;img&gt;&lt;/img&gt; 이다.")
+    assert split_articles(text.markdown)[0][1] == "다음 식에 따른다.\n[수식/도표 원문 참조]\n여기서 가는 [수식/도표 원문 참조] 이다."
 
 
 def test_first_roman_numeral_written_in_latin_letters():

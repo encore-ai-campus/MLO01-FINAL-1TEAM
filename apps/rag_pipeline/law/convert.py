@@ -17,7 +17,8 @@ _TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: �
 _RULE_ARTICLE = re.compile(rf"(제\d+(?:-\d+)?조(?:의\d+)?)\s*(?:{_TITLE}|(삭\s*제))")
 _REMOVED = re.compile(r"제\d+조(?:의\d+)?\s*삭\s*제")
 _ROMAN = re.compile(r"([Ⅰ-Ⅻ]+|[IVX]+)\s*[.．]\s*(.+)")  # 첫 제목만 영문 I 로 적힌 규칙이 있음
-_IMAGE = re.compile(r"</?img\b[^>]*>", re.I)
+_IMAGE = re.compile(r"<img\b[^>]*>(?:\s*<img\b[^>]*>)*", re.I)
+IMAGE_MARK = "[수식/도표 원문 참조]"  # 법령 팩과 같은 글자
 _NOTE = re.compile(r"\s*<[^<>]*>")  # 제목 뒤의 <개정 2009.12.31>
 _CLAUSES = (("항", ""), ("호", "  "), ("목", "    "))
 WHOLE = "본문"
@@ -69,8 +70,9 @@ def _flat(value: object) -> str:
 
 
 def _clean(text: str) -> str:
-    """그림 표시를 지우고 빈 줄을 하나로. 줄 첫머리의 `#` 은 제목으로 읽히지 않게 한 칸 밀어 둠."""
-    lines = [line.rstrip() for line in _IMAGE.sub("", text).splitlines()]
+    """그림은 자리를 알리는 글로 바꾸고(이어진 것은 하나로) 빈 줄을 하나로. 줄 첫머리의 `#` 은 제목으로 읽히지 않게 한 칸 밀어 둠."""
+    text = _IMAGE.sub(IMAGE_MARK, re.sub(r"</img\s*>", "", text, flags=re.I))
+    lines = [line.rstrip() for line in text.splitlines()]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return re.sub(r"^#", " #", text, flags=re.M)
 
