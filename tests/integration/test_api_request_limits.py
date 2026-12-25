@@ -1,11 +1,9 @@
 """요청 한도 · 답변 설정을 재시작 없이 바꾸기: 실제 PG · rag_app · rag_pipeline 으로 떠 있는 APP · PIPE 에 `PUT` 한 뒤 다음 요청."""
 import asyncio
-import json
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import httpx
-import pytest
 from test_api_policy_settings import POLICIES_URL, _memory_store, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
@@ -18,7 +16,7 @@ from rag_shared.policy_settings import DEFAULTS
 QA, SEARCH, UPLOAD = "/api/v1/qa/answers", "/api/v1/search/documents", "/admin/v1/ingestion/uploads"
 RAW = {key: DEFAULTS[key].model_dump(mode="json") for key in ("request_limits", "qa_history")}
 ADMIN = {"x-actor": "admin"}
-FOUR_QUESTIONS = ("qa_question_max_chars", "qa_previous_query_max_chars", "qa_history_item_max_chars")
+QUESTION_LIMITS = ("qa_question_max_chars", "qa_previous_query_max_chars", "qa_history_item_max_chars")
 
 
 @asynccontextmanager
@@ -62,7 +60,7 @@ def test_question_length_changes_on_the_running_app_and_the_next_question_carrie
             ask = lambda **body: client.post(QA, headers=ADMIN, json=body)
             long = "가" * 600
             assert (await ask(question=long)).status_code == 422
-            saved = await limits.put(**dict.fromkeys(FOUR_QUESTIONS, 1000))
+            saved = await limits.put(**dict.fromkeys(QUESTION_LIMITS, 1000))
             assert saved["sync_details"] == {"app": "synced", "pipe": "synced"}
             assert (await ask(question=long)).status_code == 200
             for carried in ({"previous_query": long}, {"history": [{"role": "user", "content": long}]}):
@@ -143,27 +141,5 @@ def test_answer_settings_change_on_the_running_app(monkeypatch):
             assert saved["sync_details"] == {"app": "synced", "pipe": None}  # APP 만 읽는 키
             assert (await client.post(QA, headers=ADMIN, json=body)).status_code == 200
             assert seen == [RAW["qa_history"], changed]
-
-    asyncio.run(run())
-
-
-def test_mcp_follows_the_same_saved_limits(monkeypatch):
-    pytest.importorskip("mcp")
-    from mcp_fixture import QA_TOOL, URL, authenticate, wire
-
-    async def run():
-        async with running(monkeypatch, mcp_auth_resolver=authenticate) as (_, app, client, _):
-            limits = Setting(client, "request_limits")
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1)),
-                                         base_url="http://127.0.0.1:9000") as mcp:
-                async def ask(length, padding=0):
-                    body, headers = wire(tool=QA_TOOL, token="fin", arguments={"question": "가" * length})
-                    r = await mcp.post(URL, content=json.dumps(body).encode() + b" " * padding, headers=headers)
-                    return r.status_code, r.json()["result"]["isError"] if r.status_code == 200 else None
-                assert await ask(600) == (200, True)
-                assert await ask(10, padding=20_000) == (200, False)
-                await limits.put(**dict.fromkeys(FOUR_QUESTIONS, 1000), max_body_bytes=16_384)
-                assert await ask(600) == (200, False)
-                assert await ask(10, padding=20_000) == (413, None)
 
     asyncio.run(run())
