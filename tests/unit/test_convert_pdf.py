@@ -225,6 +225,17 @@ def test_a_scan_with_only_a_stamp_is_a_scan():
     assert failure(pdf(*[(text(200, 20, "대외비 문서번호 2026-17 본 문서를 복사하지 말 것"), (595, 842), [])] * 5)) == "SCANNED"
 
 
+@pytest.mark.parametrize("stamps", [["사본"], ["대외비", "대외비"], ["제12호", "2026. 1. 1."], ["사본", "", "대외비"]])
+def test_a_short_scan_with_a_stamp_is_a_scan(stamps):
+    assert failure(pdf(*((text(200, 400, stamp) if stamp else "", (595, 842), []) for stamp in stamps))) == "SCANNED"
+
+
+def test_a_page_with_words_among_scans_and_a_one_line_file_are_read():
+    found, codes = read((text(200, 400, "사본"), (595, 842), []), lines("제1조(목적) 이 규정은 여비를 정한다."))
+    assert "여비를 정한다." in found and codes == ("UNREAD_PAGE:1:p1",)
+    assert read(lines("공고")) == ("공고\n", ())
+
+
 def test_a_spread_title_is_not_two_columns():
     page = "".join(text(200, 780 - i * 40, "부") + text(380, 780 - i * 40, "칙") + text(60, 764 - i * 40, "이 정관은 시행한다.") for i in range(9))
     assert not any(code.startswith("TWO_COLUMNS") for code in read(page)[1])
