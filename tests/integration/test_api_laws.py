@@ -2,6 +2,7 @@
 import dataclasses
 import logging
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import asyncpg
@@ -12,6 +13,7 @@ from integration_common import FakeEmbedder, fake_vec
 from requester import headers, install
 
 from rag_api.knowledge_engine import pg_backend
+from rag_api.laws import service
 from rag_shared.chunking import chunk_markdown
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
@@ -64,15 +66,16 @@ async def _put(conn, code, version, start, end, status, markdown):
 
 
 @pytest.fixture
-def laws(api, test_dsn, monkeypatch):
+def laws(api, monkeypatch):
     """`laws(async fn(get))`: 위의 줄을 넣고 앱을 띄움. `await get(경로, **물음)` 은 응답."""
     install(monkeypatch)
 
-    def run(check, embedder=None, enabled=True):
+    def run(check, embedder=None, enabled=True, limiter=None):
         async def go(client, conn):
             policy = parse_setting("law_sync", {"enabled": enabled, "extra_law_ids": [], "excluded_law_ids": []})
             state = client._transport.app.state
             state.settings_snapshot = dataclasses.replace(state.settings_snapshot, law_sync=policy)
+            state.rate_limiter = limiter
 
             async def get(path="", headers=STAFF, **query):
                 return await client.get(LAWS + path, params={k: str(v) for k, v in query.items()}, headers=headers)
@@ -181,6 +184,54 @@ def test_a_dead_law_index_is_a_fallback_and_both_dead_is_503(laws, monkeypatch):
             raise asyncpg.ConnectionDoesNotExistError("끊김")
         monkeypatch.setattr(pg_backend, "_vector_fetch", down)
         assert (await get(q="해오름휴가")).json()["status"]["reason_codes"] == ["EMBEDDING_UNAVAILABLE"]
-        monkeypatch.setattr(pg_backend, "_fetch", down)
+        monkeypatch.setattr(pg_backend, "_fetch_with", down)
         assert (await get(q="해오름휴가")).status_code == 503
+    laws(check)
+
+
+def test_every_call_on_a_connection_is_planned_with_its_own_values(laws, test_dsn):
+    """PostgreSQL 이 여섯 번째부터 값을 모르는 계획으로 바꾸면 색인을 버려, 오래 쓴 연결에서만 수백 배 느려짐."""
+    async def check(get):
+        async with asyncpg.create_pool(test_dsn, min_size=1, max_size=1) as pool:
+            index = pg_backend.PgLawIndex(pool)
+            for numbered in (False, True):
+                for _ in range(10):
+                    assert await index.keyword(TODAY, "해오름휴가", 15, numbered=numbered)
+                    assert await index.vector(TODAY, fake_vec("해오름휴가"), 15, numbered=numbered)
+            plans = await pool.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE statement LIKE $1", "%FROM law_chunk%")
+            assert [tuple(p) for p in plans] == [(0, 10)] * 4
+    laws(check)
+
+
+def test_finding_counts_as_a_search_and_viewing_as_a_document(laws):
+    class Full:
+        """`feature` 의 한도만 다 씀."""
+        async def consume(self, feature, ctx, host):
+            over = feature == self.feature
+            return (SimpleNamespace(daily_alert=False, repeated_alert=False, retry_after=30 if over else None, retry_at=0),
+                    SimpleNamespace(kind="user"))
+    full = Full()
+
+    async def check(get):
+        for full.feature, find, view in (("search", 429, 200), ("document", 200, 429)):
+            assert (await get(q="해오름휴가")).status_code == find and (await get("/990001")).status_code == view
+    laws(check, limiter=full)
+
+
+def test_a_version_replaced_between_the_search_and_the_reading_is_left_out(laws, test_dsn, monkeypatch):
+    """새 판의 글에 옛 조각의 조문 이름을 붙이지 않음."""
+    read = service._in_force
+
+    async def replaced_first(conn, codes, on):
+        other = await asyncpg.connect(test_dsn)
+        await other.execute("UPDATE law_reference SET law_version = split_part(law_version, '-', 1) || '-19'"
+                            " WHERE doc_code = $1 AND law_version LIKE '%-12'", LAW)
+        await other.close()
+        return await read(conn, codes, on)
+
+    async def check(get):
+        assert ("990001", "제2조의2") in found(await get(q="해오름휴가"))
+        monkeypatch.setattr(service, "_in_force", replaced_first)
+        after = await get(q="해오름휴가")
+        assert "990001" not in [number for number, _ in found(after)]
     laws(check)

@@ -6,9 +6,8 @@ from dataclasses import dataclass
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
-from rag_pipeline.jobs.sweep import look_again
 from rag_pipeline.pack_database import InstallError, Run, check_permissions, insert_rows
-from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks
+from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks, look_again
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.policy import GRADE_A

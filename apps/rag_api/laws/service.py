@@ -31,6 +31,27 @@ async def _in_force(conn, codes: Sequence[str], on: date) -> dict[str, dict]:
     return {row["doc_code"]: row for row in await conn.fetch(sql, *args)}
 
 
+@dataclass(frozen=True)
+class LawVersion:
+    """법 하나의 그날 시행 중인 판과 그 조문 전부."""
+    law_id: str
+    title: str
+    effective_from: date
+    effective_to: date | None
+    source_url: str
+    articles: tuple[LawArticle, ...]
+
+
+async def load(pool, law_id: str, on: date) -> LawVersion | None:
+    """없는 번호이거나 그날 시행 중인 판이 없으면 None."""
+    doc_code = f"{DOC_CODE}{law_id}"
+    if (row := (await _in_force(pool, [doc_code], on)).get(doc_code)) is None:
+        return None
+    named = ((*article_name(name), text) for name, text in split_articles(row["content_markdown"]))
+    return LawVersion(law_id, row["title"], row["effective_from"], row["effective_to"], source_url(doc_code, row["law_version"]),
+                      tuple(LawArticle(article=article, heading=heading, text=text) for article, heading, text in named))
+
+
 def _future_known(law_id: str) -> bool:
     """행정규칙은 법제처가 시행 예정 판을 주지 않음."""
     return not law_id.startswith(RULE)
@@ -100,15 +121,11 @@ class LawReader:
                                  trace_id=self.trace_id)
 
     async def view(self, law_id: str, as_of_date: date | None) -> LawResponse:
-        doc_code, today = f"{DOC_CODE}{law_id}", today_kst()
+        today = today_kst()
         async with self.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):  # 조문과 판 목록이 같은 때의 것
-            version = (await _in_force(conn, [doc_code], as_of_date or today)).get(doc_code)
-            periods = await conn.fetch(PERIODS_SQL, doc_code)
-        if version is None:
+            law = await load(conn, law_id, as_of_date or today)
+            periods = await conn.fetch(PERIODS_SQL, f"{DOC_CODE}{law_id}")
+        if law is None:
             raise ApiError(404, "NOT_FOUND", "그 번호의 법령이 없거나 기준일에 시행 중인 판이 없습니다.")
-        articles = [LawArticle(article=article, heading=heading, text=text)
-                    for (article, heading), text in ((article_name(name), text) for name, text in split_articles(version["content_markdown"]))]
-        return LawResponse(law_id=law_id, title=version["title"], effective_from=version["effective_from"], effective_to=version["effective_to"],
-                           articles=articles, versions=[LawPeriod(**dict(row), state=_state(row, today)) for row in periods],
-                           future_known=self.enabled and _future_known(law_id), source=SOURCE,
-                           source_url=source_url(doc_code, version["law_version"]), trace_id=self.trace_id)
+        return LawResponse(**vars(law), versions=[LawPeriod(**dict(row), state=_state(row, today)) for row in periods],
+                           future_known=self.enabled and _future_known(law_id), source=SOURCE, trace_id=self.trace_id)

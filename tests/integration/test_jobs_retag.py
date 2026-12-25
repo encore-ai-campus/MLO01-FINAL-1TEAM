@@ -13,9 +13,9 @@ from test_api_documents_admin import _insert_doc, _insert_ver, _seed_users
 from test_api_ontology_admin import CONCEPTS, _make_app, _seed as seed_ontology
 from test_api_rate_limits import http, isolated_db, role_pool
 
-from rag_pipeline import pack_ontology
+from rag_pipeline import pack_ontology, retag_chunks
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
-from rag_pipeline.jobs import __main__ as jobs, retag, sweep
+from rag_pipeline.jobs import __main__ as jobs, retag
 from rag_shared.tokenize import tsv_source
 
 HIT, MISS = "시험결재문서 를 제출한다", "연차 신청은 상신한다"
@@ -336,7 +336,7 @@ def test_an_install_during_the_sweep_is_not_forgotten_when_the_sweep_ends(monkey
             async def install_meanwhile(*args):
                 if not seen:  # 법령 적재처럼 사전은 그대로 두고 표시만 남김
                     conn = await asyncpg.connect(db.dsn("rag_pipeline"))
-                    await sweep.look_again(conn)
+                    await retag_chunks.look_again(conn)
                     await conn.close()
                 seen.append(1)
                 return await real(*args)
