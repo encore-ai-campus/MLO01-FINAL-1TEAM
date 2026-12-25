@@ -58,6 +58,13 @@ def test_headings_below_a_section_are_kept_in_law_only():
     assert "## " not in _rule_of("제1조(목적) 가\n제1항 나").markdown
 
 
+def test_article_that_moved_away_says_so():
+    moved = _law_with(조문내용="제336조", 조문번호="336", 조문제목="", 조문참고자료="[종전 제336조는 제333조로 이동 <2023.11.14>]")
+    assert split_articles(moved.markdown)[0] == ("제336조 (이동)", "제336조")
+    old = _law_with(조문내용="제3조 이 영은 공포한 날부터 시행한다.", 조문번호="3", 조문제목="", 조문참고자료="[제2조에서 이동]")
+    assert split_articles(old.markdown)[0][0] == "제3조"  # 제목 없이 내용만 있는 조문
+
+
 def test_only_notes_about_effect_are_kept():
     unfit = "[전문개정 2010.5.14][헌법불합치, 2021헌마785, 2026.11.26 제17조 제2항은 헌법에 합치되지 아니한다.]"
     for note in (unfit, "[단순위헌, 2014헌바148]", "[본조신설 2023.6.13][부칙 제2조의 규정에 의하여 2027년 12월 31일까지 유효함]"):

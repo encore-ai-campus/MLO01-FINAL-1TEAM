@@ -17,6 +17,7 @@ _LAW_LEVEL = re.compile(r"제\d+([편장절관속항])(?:의\d+)?(?=\s|<|$)")  #
 _TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: 제3조(전자(세금)계산서)
 _RULE_ARTICLE = re.compile(rf"(제\d+(?:-\d+)?조(?:의\d+)?)\s*(?:{_TITLE}|(삭\s*제))")
 _REMOVED = re.compile(r"제\d+조(?:의\d+)?\s*삭\s*제")
+_BARE = re.compile(r"제\d+조(?:의\d+)?")
 _ROMAN = re.compile(r"([Ⅰ-Ⅻ]+|[IVX]+)\s*[.．]\s*(.+)")  # 첫 제목만 영문 I 로 적힌 규칙이 있음
 _IMAGE = re.compile(r"<img\b[^>]*>(?:\s*<img\b[^>]*>)*", re.I)
 IMAGE_MARK = "[수식/도표 원문 참조]"  # 법령 팩과 같은 글자
@@ -111,14 +112,21 @@ def _clause_lines(node: dict, kinds=_CLAUSES) -> Iterator[str]:
             yield from _clause_lines(item, rest)
 
 
+def _untitled(lead: str, note: str) -> str:
+    """제목이 없는 조문의 제목 자리: 삭제됐거나, 번호만 남고 다른 조로 옮겨 갔거나."""
+    if _REMOVED.match(lead):
+        return "삭제"
+    return "이동" if _BARE.fullmatch(lead) and "이동" in note else ""
+
+
 def _law_units(node: dict) -> list[_Unit]:
     lead = _flat(node.get("조문내용")).strip()
     if node.get("조문여부") != "조문":
         return [unit for line in lead.splitlines() if (unit := _level_unit(line.strip(), _LAW_LEVEL))]
     branch = str(node.get("조문가지번호") or "").strip()
     name = f"제{law_number(node.get('조문번호'))}조" + (f"의{law_number(branch)}" if branch else "")
-    title = _flat(node.get("조문제목")).strip() or ("삭제" if _REMOVED.match(lead) else "")
     note = _flat(node.get("조문참고자료")).strip()
+    title = _flat(node.get("조문제목")).strip() or _untitled(lead, note)
     text = _clean("\n\n".join([lead, *_clause_lines(node), *([note] if _EFFECT.search(note) else [])]))
     return [_Unit(f"{name} ({title})" if title else name, text)]
 
