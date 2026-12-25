@@ -10,7 +10,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
-DOC_ID_MAX = 64
+DOC_ID_MAX = 64  # document.doc_id VARCHAR(64)(DB 열 폭)
+DOC_VERSION_MAX = 32  # document_version.doc_version VARCHAR(32)(DB 열 폭)
+CHUNK_ID_MAX = 128  # chunk.chunk_id VARCHAR(128)(DB 열 폭)
 TITLE_MAX = 255
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
 DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")

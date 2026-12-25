@@ -10,6 +10,7 @@ from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.limit_settings import request_limit
+from rag_shared.source_check import DOC_ID_MAX
 
 AUDIT_LIMIT_DEFAULT = request_limit("audit_limit_default", required=False)
 AUDIT_LIMIT_MAX = request_limit("audit_limit_max", required=False)
@@ -40,7 +41,7 @@ class AuditExportQuery(BaseModel):
                                   + ", ".join(DENIAL_REASONS))
     actor_user_id: UUID | None = None
     target_user_id: UUID | None = None
-    doc_id: Annotated[PgText, Field(min_length=1, max_length=request_limit("doc_id_max_chars"))] | None = Field(
+    doc_id: Annotated[PgText, Field(min_length=1, max_length=DOC_ID_MAX)] | None = Field(
         default=None, description="detail.doc_id 가 이 문서인 기록")
 
     def window(self) -> tuple[datetime, datetime]:

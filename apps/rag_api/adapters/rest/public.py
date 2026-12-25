@@ -1,12 +1,13 @@
 """사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 7라우트 / OpenAPI 6경로)."""
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.rest.deps import (
     Active,
     Ctx,
+    DocIdPath,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     pii_block,
@@ -30,7 +31,7 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
-from rag_shared.limit_settings import request_limit
+from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
 
 router = APIRouter()
@@ -120,9 +121,9 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                     422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",
                     429: None, 500: None, 503: None}),
             })
-async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: Annotated[PgText, Path(min_length=1, max_length=request_limit("doc_id_max_chars"))],
-                       doc_version: Annotated[PgText, Query(min_length=1, max_length=request_limit("doc_version_max_chars"))] | None = None,
-                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=request_limit("chunk_id_max_chars"))] | None = None) -> DocumentResponse:
+async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
+                       doc_version: Annotated[PgText, Query(min_length=1, max_length=DOC_VERSION_MAX)] | None = None,
+                       chunk_id: Annotated[PgText, Query(min_length=1, max_length=CHUNK_ID_MAX)] | None = None) -> DocumentResponse:
     """원문 보기(documents.md §6). 비로그인도 됨(볼 수 있는 문서만). 요청자마다 범위가 달라 캐시에 남기지 않음."""
     # 구형 이름 version_tag 는 별칭 없이 거부(백엔드 결정 2026-12-02, #55 리뷰): 모르는 쿼리로 무시하면 특정 판 요청이 현행 판 조회로 바뀜
     if "version_tag" in request.query_params:

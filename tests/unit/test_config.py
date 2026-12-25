@@ -421,11 +421,10 @@ def test_request_limits_reach_validation_and_swagger_at_start(tmp_path):
     code = ("import json; from rag_api.main import create_app; from rag_api.contracts.search import SearchRequest; "
             "from rag_pipeline import ingestion; d = create_app().openapi(); s = d['components']['schemas']; "
             "print(json.dumps([s['SearchRequest']['properties']['limit']['maximum'], s['QARequest']['properties']['question']['maxLength'], "
-            "d['paths']['/api/v1/documents/{doc_id}']['get']['parameters'][0]['schema']['maxLength'], "
             "SearchRequest(query='q', limit=50).limit, ingestion.MAX_UPLOAD_BYTES]))")
-    env = limits_env(tmp_path, search_limit_max=50, qa_question_max_chars=700, doc_id_max_chars=80, upload_max_bytes=4096)
+    env = limits_env(tmp_path, search_limit_max=50, qa_question_max_chars=700, upload_max_bytes=4096)
     out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == [50, 700, 80, 50, 4096]
+    assert json.loads(out) == [50, 700, 50, 4096]
 
 
 _BODY_LIMIT_PROBE = dedent("""

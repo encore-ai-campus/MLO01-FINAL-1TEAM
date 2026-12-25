@@ -17,17 +17,15 @@ from rag_shared.errors import ApiError
 from rag_shared.limit_settings import request_limit
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.ontology_policy import TermType  # DB CHECK 계약 값, 설정 검증과 한 곳
-from rag_shared.source_check import COMMON_DEPT
+from rag_shared.source_check import COMMON_DEPT, DEPT_CODE_MAX, DOC_ID_MAX
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
-DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)
 # 옛 배포 YAML 에 없으면 None: 기동은 하고 사전 경로만 503(admin_ontology.require_concept_admin)
 TERM_MAX = request_limit("concept_term_max_chars", required=False)
 SYNONYMS_MAX = request_limit("concept_synonyms_max_items", required=False)
 DESCRIPTION_MAX = request_limit("concept_description_max_chars", required=False)
 QUERY_MAX = request_limit("concept_query_max_chars", required=False)
 LIMITS_READY = None not in (TERM_MAX, SYNONYMS_MAX, DESCRIPTION_MAX, QUERY_MAX)
-DOC_ID_MAX = request_limit("doc_id_max_chars")
 _CREATE_DEFAULTS = DEFAULTS["ontology_policy"].create_defaults
 
 Pack = Literal["base", "it_service", "ecommerce", "benchmark"]

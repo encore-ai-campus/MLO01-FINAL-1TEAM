@@ -9,6 +9,7 @@ from rag_api.contracts.common import ApiError, PgText
 from rag_api.documents.service import parse_chunk_id
 from rag_shared.errors import ErrorDetail
 from rag_shared.limit_settings import request_limit
+from rag_shared.source_check import CHUNK_ID_MAX
 
 ANSWER_MAX = request_limit("feedback_answer_max_chars", required=False)
 COMMENT_MAX = request_limit("feedback_comment_max_chars", required=False)
@@ -20,7 +21,7 @@ def _normalize(value):
 
 
 Normalized = BeforeValidator(_normalize)
-ChunkId = Annotated[PgText, Field(max_length=request_limit("chunk_id_max_chars"))]
+ChunkId = Annotated[PgText, Field(max_length=CHUNK_ID_MAX)]
 FeedbackField = Literal["question", "answer", "comment"]
 
 

@@ -8,8 +8,10 @@ from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_valid
 
 from rag_api.contracts.common import DOC_TYPES, DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
 from rag_shared.limit_settings import request_limit
+from rag_shared.source_check import DEPT_CODE_MAX, DOC_ID_MAX
 
 DocType = Literal[DOC_TYPES]  # 약속서 00 5절
+CURSOR_MAX = 64  # 서버가 만드는 커서(search/service.py)의 형식. 회사 정책이 아님
 SearchQuery = Annotated[
     PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=request_limit("search_query_max_chars")),
 ]
@@ -20,12 +22,12 @@ ARCHIVE_LIMIT_MAX = request_limit("archive_limit_max", required=False)
 class SearchRequest(BaseModel):
     # 한도는 공용 YAML에서 서버 시작 때 읽음
     query: SearchQuery
-    dept_filter: list[Annotated[PgText, Field(max_length=request_limit("dept_code_max_chars"))]] = Field(
+    dept_filter: list[Annotated[PgText, Field(max_length=DEPT_CODE_MAX)]] = Field(
         default=[], max_length=request_limit("search_dept_filter_max_items"))  # 입력 한도(adapters.md §1)
-    doc_types: list[DocType] = Field(default=[], max_length=request_limit("search_doc_types_max_items"))
+    doc_types: list[DocType] = Field(default=[], max_length=len(DOC_TYPES))
     limit: int = Field(default=request_limit("search_limit_default"), ge=1, le=request_limit("search_limit_max"))
     include_benchmark: bool = False
-    cursor: PgText | None = Field(default=None, max_length=request_limit("search_cursor_max_chars"))
+    cursor: PgText | None = Field(default=None, max_length=CURSOR_MAX)
 
 
 class Snippet(BaseModel):
@@ -79,7 +81,7 @@ class SearchResponse(BaseModel):
 class ArchiveSearchRequest(BaseModel):
     query: SearchQuery
     as_of_date: date | None = None
-    doc_id: Annotated[PgText, Field(min_length=1, max_length=request_limit("doc_id_max_chars"))] | None = None
+    doc_id: Annotated[PgText, Field(min_length=1, max_length=DOC_ID_MAX)] | None = None
     limit: StrictInt = Field(ge=1)
     if ARCHIVE_LIMIT_DEFAULT is not None:
         limit = Field(default=ARCHIVE_LIMIT_DEFAULT, ge=1, le=ARCHIVE_LIMIT_MAX)
