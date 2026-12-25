@@ -102,8 +102,8 @@ SELECT pg_temp.expect(v, '23514') FROM (VALUES
 ROLLBACK;
 SQL
 
-# 2b. Terms follow their document as rag_pipeline: off when it closes, on again with the document's present access when it
-#     reopens; revoked and grade A terms and relations stay off.
+# 2b. Terms follow their document as rag_pipeline: off when it closes, on again when it reopens, never wider than the document:
+#     a wider term takes the document's present access and a narrower one keeps its own; revoked and grade A terms and relations stay off.
 psql_fixture <<'SQL'
 BEGIN;
 INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
@@ -112,21 +112,22 @@ INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdo
 VALUES ('00000000-0000-4000-8000-0000000e0202', 'jobs-terms', 'v1', 'jobs fixture', 'jobs-terms-hash');
 UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
 INSERT INTO public.ontology_concept (concept_id, canonical_term, description, source_doc_id, security_level, allowed_depts, status)
-SELECT 'jobs-' || s, 'jobs ' || s, 'jobs fixture', 'jobs-terms', 'B', '{HR,FIN}'::text[], s FROM unnest(ARRAY['approved', 'revoked']) s;
+SELECT 'jobs-' || s, 'jobs ' || s, 'jobs fixture', 'jobs-terms', 'B', '{HR,FIN}'::text[], s FROM unnest(ARRAY['approved', 'revoked']) s
+UNION ALL SELECT 'jobs-narrow', 'jobs narrow', 'jobs fixture', 'jobs-terms', 'B', '{HR}'::text[], 'approved';
 INSERT INTO public.knowledge_assertion (subject_key, subject_name, relation_type, object_key, object_name, source_doc_id, evidence_version_id, security_level, allowed_depts, status)
 SELECT 'jobs-terms', 'jobs fixture', relation_type, 'jobs-other', 'jobs fixture', 'jobs-terms', '00000000-0000-4000-8000-0000000e0202', 'B', '{HR,FIN}'::text[], 'approved'
 FROM public.ontology_relation_type LIMIT 1;
 SET LOCAL ROLE rag_pipeline;
 UPDATE public.document SET current_version_id = NULL WHERE doc_id = 'jobs-terms';
 RESET ROLE;
-UPDATE public.document SET allowed_depts = '{HR}' WHERE doc_id = 'jobs-terms';
+UPDATE public.document SET allowed_depts = '{HR,LGL}' WHERE doc_id = 'jobs-terms';
 SET LOCAL ROLE rag_pipeline;
 UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
 RESET ROLE;
 DO $terms$
 BEGIN
     IF (SELECT string_agg(concept_id || is_active || security_level || allowed_depts::text, ',' ORDER BY concept_id)
-        FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms') <> 'jobs-approvedtrueB{HR},jobs-revokedfalseB{HR}'
+        FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms') <> 'jobs-approvedtrueB{HR,LGL},jobs-narrowtrueB{HR},jobs-revokedfalseB{HR,LGL}'
        OR (SELECT count(*) FILTER (WHERE is_active) + 10 * count(*) FROM public.knowledge_assertion WHERE source_doc_id = 'jobs-terms') <> 10 THEN
         RAISE EXCEPTION 'contract 20261225_02: terms of a reopened document';
     END IF;

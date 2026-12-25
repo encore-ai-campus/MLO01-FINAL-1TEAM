@@ -1,12 +1,14 @@
 """닫혔던 문서가 다시 열리면 그 문서에서 나온 용어도 켜짐(증분 20261225_02 의 `fn_sync_doc_acl_to_semantics`).
 실제 종료 작업 · 되살리기 · 새 판 게시를 `rag_pipeline` 계정으로 지나감."""
 import asyncio
+import random
 from datetime import date, timedelta
 from uuid import UUID
 
 import asyncpg
 import pytest
 from jobs_common import caller
+from test_api_documents_admin import _insert_doc, _insert_ver
 from test_api_rate_limits import isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, enqueue, one, outcome, prepare, tokenizer, upload
@@ -111,3 +113,50 @@ def test_terms_of_a_grade_a_document_stay_off(tokenizer, monkeypatch, capsys):
             with pytest.raises(asyncpg.InsufficientPrivilegeError):  # 트리거를 직접 부를 수 없음
                 await conn.execute("SELECT fn_sync_doc_acl_to_semantics()")
     _run(steps, tokenizer)
+
+
+FITS = ("c.security_level <= d.security_level AND ('PUBLIC' = ANY(d.allowed_depts) OR ('ALL_EMP' = ANY(d.allowed_depts)"
+        " AND NOT 'PUBLIC' = ANY(c.allowed_depts)) OR c.allowed_depts <@ d.allowed_depts)")
+
+
+def test_reopening_never_widens_a_term_and_never_leaves_one_wider_than_its_document():
+    """문서보다 좁게 정한 용어(팩만 만들 수 있음)는 그대로 켜고, 닫힌 동안 문서를 좁혀 벗어난 용어만 문서의 값으로."""
+    async def go():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _insert_doc(owner, DOC, DOC, level="D", allowed=("PUBLIC",))
+            vid = await _insert_ver(owner, DOC, "v1.0", "active", current=True)
+            await owner.execute("""
+                INSERT INTO ontology_concept (concept_id, canonical_term, description, source_doc_id, security_level, allowed_depts, status)
+                VALUES ('T-doc', 'a', 'd', $1, 'D', '{PUBLIC}', 'approved'), ('T-all', 'b', 'd', $1, 'C', '{ALL_EMP}', 'approved'),
+                       ('T-hr', 'c', 'd', $1, 'B', '{HR}', 'approved'), ('T-rev', 'e', 'd', $1, 'D', '{PUBLIC}', 'revoked')""", DOC)
+
+            async def pointer(version):
+                await owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", DOC, version)
+            await owner.execute("UPDATE ontology_concept SET is_active = false WHERE concept_id = 'T-rev'")
+            before = await _terms(owner)
+            await pointer(None)
+            await pointer(vid)
+            assert await _terms(owner) == before  # 아무도 열람 값을 바꾸지 않았으면 닫기 전 그대로
+            await pointer(None)
+            await _set(owner, "B", ["FIN", "HR"])
+            await pointer(vid)
+            assert await _terms(owner) == {"T-doc": (True, "B", ["FIN", "HR"]), "T-all": (True, "B", ["FIN", "HR"]), "T-hr": (True, "B", ["HR"]),
+                                           "T-rev": (False, "B", ["FIN", "HR"])}
+            pick = random.Random(20261226)
+            for _ in range(300):
+                step, level = pick.choice(["access", "close", "open", "open", "term"]), pick.choice("ABCD")
+                depts = {"C": ["ALL_EMP"], "D": ["PUBLIC"]}.get(level) or sorted(pick.sample(["FIN", "HR", "LGL"], pick.randint(1, 3)))
+                if step == "access":
+                    await _set(owner, level, depts)
+                elif step == "term":  # 닫힌 문서의 용어를 아무 값으로
+                    await owner.execute("UPDATE ontology_concept c SET security_level = $1, allowed_depts = $2 FROM document d WHERE d.doc_id = c.source_doc_id"
+                                        " AND d.current_version_id IS NULL AND c.concept_id = $3", level if level != "A" else "B", depts, pick.choice(["T-doc", "T-hr", "T-rev"]))
+                else:
+                    await pointer(vid if step == "open" else None)
+                assert not await owner.fetch("SELECT 1 FROM ontology_concept c JOIN document d ON d.doc_id = c.source_doc_id WHERE c.is_active"
+                                             f" AND (c.status <> 'approved' OR d.current_version_id IS NULL OR d.security_level = 'A' OR NOT ({FITS}))"), step
+                if step == "open":  # 꺼진 채 남은 용어도 나중에 켜질 때 넓지 않게
+                    assert not await owner.fetch("SELECT 1 FROM ontology_concept c JOIN document d ON d.doc_id = c.source_doc_id"
+                                                 f" WHERE d.security_level <> 'A' AND NOT ({FITS})")
+    asyncio.run(go())
