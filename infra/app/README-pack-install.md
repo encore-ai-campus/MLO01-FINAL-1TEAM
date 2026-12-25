@@ -79,7 +79,7 @@ The installer adds and never replaces. The result line counts what it left alone
 | `skipped_terms` | terms whose ID exists or whose wording an active term with the same readers already uses |
 | `overlapping_terms` | IDs of the terms skipped because of their wording |
 
-After the installation the documents and terms belong to the company: revise, unpublish or replace them in the ordinary screens. Uploads may continue during an installation. Publishing and dictionary edits wait while the terms are written.
+After the installation the documents and terms belong to the company: revise, unpublish or replace them in the ordinary screens. Uploads may continue during an installation. Publishing and dictionary edits wait while the terms are written: a few seconds for the common pack, about half a minute for a domain pack whose terms occur in many installed documents. Installing the common pack takes about ten minutes, most of it for indexing the text.
 
 ## Law packs
 
