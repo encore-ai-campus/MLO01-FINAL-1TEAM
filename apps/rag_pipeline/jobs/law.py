@@ -4,7 +4,7 @@ import re
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from rag_pipeline.config import Config
 from rag_pipeline.embedding_slots import load_embedder
@@ -76,6 +76,7 @@ class _Run:
     accept: list[tuple[str, str]]
     tally: Tally
     silent: int = 0  # 연달아 답하지 않은 수
+    ended: list[str] = field(default_factory=list)  # 이번에 끝을 적은 없어진 행정규칙
 
     async def every_law(self) -> None:
         for law_id in self.policy.excluded_law_ids:  # 번호를 아는 것은 법제처가 멈춘 날에도 꺼짐
@@ -101,8 +102,8 @@ class _Run:
         self.tally.done += any((outcome.added, outcome.switched, outcome.old_off))
         if outcome.ended:
             self.tally.failed += 1
-            log.warning("행정규칙이 없어져 끝을 적음. 번호가 바뀐 것이면 새 번호를 law_sync 설정의 extra_law_ids 에 더해야 함: %s", law_id,
-                        extra={"event": "law_sync.rule_ended", "key": law_id})
+            self.ended.append(law_id)
+            log.warning("행정규칙이 없어져 끝을 적음: %s", law_id, extra={"event": "law_sync.rule_ended", "key": law_id})
 
     @contextmanager
     def _one(self, number: str):
@@ -137,7 +138,11 @@ async def law_sync(conn, tally, accept=()) -> None:
             tally.failed += 1
             log.error("팩을 설치하는 중이라 법령을 맞추지 않음. 설치가 끊겼으면 같은 명령으로 끝내야 함", extra={"event": "law_sync.pack_installing"})
             return
+        run = _Run(tools, policy, accept, tally)
         try:
-            await _Run(tools, policy, accept, tally).every_law()
+            await run.every_law()
         except _SourceDown:
             log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})
+        finally:  # 끝은 한 번만 적히므로 다른 실패보다 먼저 알림: 코드 1 로 끝내면 다시 돌린 실행이 0 이라 묻힘
+            if run.ended:
+                raise JobConfigError(f"없어진 행정규칙: {', '.join(run.ended)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")

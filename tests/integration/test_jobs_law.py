@@ -223,7 +223,8 @@ def test_lost_connection_ends_the_job(run):
 
         def cut(texts):
             async def kill():
-                await today.owner.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'rag_jobs:law_sync'")
+                await today.owner.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                                          " WHERE datname = current_database() AND application_name = 'rag_jobs:law_sync'")
             asyncio.run_coroutine_threadsafe(kill(), loop).result(5)
             raise RuntimeError("cut")
         loop = asyncio.get_running_loop()
@@ -233,14 +234,29 @@ def test_lost_connection_ends_the_job(run):
     run(check)
 
 
-def test_the_day_a_rule_ends_is_a_failure_and_the_next_day_is_not(run):
+@pytest.mark.parametrize("also", ["nothing", "one law fails", "source stops"])
+def test_the_day_a_rule_ends_is_told_before_any_other_failure(run, caplog, also):
+    """코드 1 이면 Airflow 가 다시 돌리고, 끝은 이미 적혀 있어 0 으로 끝나 알림이 묻힘. 코드 2 는 바로 실패로 보임."""
     async def check(today):
         rule = RuleWorld("777", ("2026-12-10", 1))
         today.source = LawGoKr(rule)
         await today.set(extra_law_ids=["ADM-777"])
         assert (await today.sync())[0] == jobs.OK
         rule.now, rule.repealed = None, {1: "2026-12-10"}
-        assert await today.sync() == (jobs.FAILED, 1, 1)
+        more = {"nothing": [], "one law fails": [B], "source stops": [f"ADM-{n}" for n in range(800, 806)]}[also]
+        await today.set(extra_law_ids=["ADM-777", *more])
+        real = today.source.rule
+
+        async def rule_or_silence(number):
+            if number != "777":
+                today.source.down = True
+            return await real(number)
+        today.source.rule = rule_or_silence
+        code, done, failed = await today.sync()
+        assert (code, done, failed) == (jobs.MISCONFIGURED, 1, 1 + {"nothing": 0, "one law fails": 1, "source stops": job.MAX_SILENT}[also])
+        assert "없어진 행정규칙: ADM-777. " in caplog.text and "extra_law_ids" in caplog.text
+        today.source.down = False
+        await today.set()
         assert await today.sync() == (jobs.OK, 0, 0)
     run(check)
 
