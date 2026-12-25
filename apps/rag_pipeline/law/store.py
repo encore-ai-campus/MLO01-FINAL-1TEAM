@@ -10,17 +10,24 @@ from datetime import date
 
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
+from rag_pipeline.jobs.sweep import look_again
 from rag_pipeline.law.ports import Entry
 from rag_pipeline.law.versions import Slot, Stored
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_pipeline.retag_chunks import retag_one
 from rag_shared.embedding import embed_text
-from rag_shared.laws import parse_name, split_articles
+from rag_shared.laws import DOC_CODE, NUMBERED_SQL, parse_name, split_articles
 from rag_shared.tokenize import tsv_source
 
 LAW = ("law_version_id", "doc_code", "law_version", "title", "category", "source_org", "promulgated_date",
        "effective_from", "effective_to", "source_type", "raw_uri", "content_markdown", "status", "collected_at")
+INSTALLING = """EXISTS (SELECT FROM pipeline_checkpoint WHERE pipeline_name LIKE 'external-pack:%'
+                          AND metadata_json->>'kind' = 'law' AND metadata_json->>'status' = 'installing')"""
 CHUNK = ("law_chunk_id", "law_version_id", "doc_code", "chunk_index", "section_path", "content")
+
+
+class LawEmbeddingError(InstallError):
+    """임베딩 서버가 답하지 않았거나 계약과 다른 답을 줌."""
 
 
 def _is_bad_vector(v) -> bool:
@@ -37,25 +44,41 @@ async def embed_law(conn, chunks, embedder, slots):
             async with embedding_slot(conn, slots):
                 vectors = await asyncio.to_thread(embedder.embed_passages, [r["embed_text"] for r in batch])
         except Exception:
-            raise InstallError("law embedding failed") from None
+            raise LawEmbeddingError("law embedding failed") from None
         if len(vectors) != len(batch) or any(_is_bad_vector(v) for v in vectors):
-            raise InstallError("law embedding response does not match the 1024-dimensional contract")
+            raise LawEmbeddingError("law embedding response does not match the 1024-dimensional contract")
         result.extend(vectors)
     return result
 
 
 async def write_law(conn, law, chunks, vectors):
     """판 하나와 그 청크를 넣음. 부르는 쪽이 같은 트랜잭션에서 사전을 먼저 잠금(`lock_dictionary`)."""
-    await IndexDictionary.load(conn)
+    dictionary = await IndexDictionary.load(conn)
     await insert_rows(conn, "law_reference", LAW, [law])
     await conn.executemany(f"""
         INSERT INTO law_chunk ({column_list(CHUNK)}, tsv, embedding)
         VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)
     """, [(*(c[k] for k in CHUNK), tsv_source(law["title"], c["section_path"], c["content"]), str(v))
            for c, v in zip(chunks, vectors, strict=True)])
+    await look_again(conn, dictionary.fingerprint)
 
 
 # ---- 저장된 줄
+
+async def law_pack_installing(conn) -> bool:
+    return await conn.fetchval(f"SELECT {INSTALLING}")
+
+
+async def numbered_laws(conn) -> list[str]:
+    """바뀌지 않는 번호로 들어 있는 법. 꺼진 줄만 있는 법(회사가 뺐던 법)도."""
+    rows = await conn.fetch("SELECT DISTINCT doc_code FROM law_reference WHERE doc_code ~ $1", NUMBERED_SQL)
+    return [r["doc_code"].removeprefix(DOC_CODE) for r in rows]
+
+
+async def turn_off(conn, doc_codes: Sequence[str]) -> int:
+    return len(await conn.fetch("UPDATE law_reference SET status = 'repealed' WHERE doc_code = ANY($1::text[]) AND status = 'active' RETURNING 1",
+                                doc_codes))
+
 
 async def stored_versions(conn, doc_code: str) -> list[Stored]:
     rows = await conn.fetch("""
@@ -88,6 +111,7 @@ async def switch_versions(conn, slots: Sequence[Slot], rows: Sequence[Stored]) -
         dictionary = await IndexDictionary.load(conn)
         for row in back:
             await retag_one(conn, dictionary, "laws", {"id": row.law_version_id})
+        await look_again(conn, dictionary.fingerprint)
     return len(changes)
 
 
@@ -128,25 +152,27 @@ class OldLaw:
 
 
 async def old_laws(conn) -> list[OldLaw]:
-    """켜져 있는 옛 번호의 법. 바뀌지 않는 번호는 `sync.identify` 가 일련번호로 물어 앎."""
+    """새 번호로 옮기지 않은 옛 번호의 법. 바뀌지 않는 번호는 `sync.identify` 가 일련번호로 물어 앎.
+    꺼진 줄은 제목이 같은 새 번호의 줄이 없을 때만: 회사가 뺐다가 다시 쓰는 법은 찾고, 이미 옮긴 법은 날마다 다시 묻지 않음."""
     rows = await conn.fetch(r"""
-        SELECT substring(doc_code from '\d+') AS serial, doc_code LIKE 'LAW-API-ADM-%' AS is_rule, min(effective_from) AS effective,
+        WITH old AS (SELECT substring(doc_code from '\d+') AS serial, doc_code LIKE 'LAW-API-ADM-%' AS is_rule, min(effective_from) AS effective,
                regexp_replace(min(title), '^\[[^\]]*\] | \(\d+/\d+\)$', '', 'g') AS title, min(category) AS category,
-               array_agg(doc_code ORDER BY doc_code) AS doc_codes
-        FROM law_reference WHERE status = 'active' AND doc_code ~ '^LAW-API-(ADM-)?\d+-P\d+$'
-        GROUP BY 1, 2 ORDER BY 2, 1
-    """)
+               array_agg(doc_code ORDER BY doc_code) AS doc_codes, bool_or(status = 'active') AS used
+        FROM law_reference WHERE doc_code ~ '^LAW-API-(ADM-)?\d+-P\d+$' GROUP BY 1, 2)
+        SELECT * FROM old WHERE used OR NOT EXISTS (SELECT FROM law_reference n WHERE n.doc_code ~ $1
+            AND regexp_replace(n.title, '\s', '', 'g') = regexp_replace(old.title, '\s', '', 'g'))
+        ORDER BY is_rule, serial
+    """, NUMBERED_SQL)
     return [OldLaw(int(r["serial"]), r["is_rule"], r["effective"], r["title"], r["category"], tuple(r["doc_codes"])) for r in rows]
 
 
 async def turn_off_old(conn, doc_code: str, old: Sequence[OldLaw], today: date) -> int:
     """새 번호의 판이 시행을 시작한 법의 옛 줄을 끔(끝난 판도 셈: 폐지된 법의 옛 줄이 현행으로 남지 않게).
     법령 팩이 설치 중이면 끄지 않음: 팩은 이어서 넣을 때 이미 넣은 줄이 그대로인지 보므로, 상태가 바뀌면 늘 멈춤."""
-    done = await conn.fetch("""
+    done = await conn.fetch(f"""
         UPDATE law_reference SET status = 'repealed' WHERE doc_code = ANY($2::text[]) AND status = 'active'
           AND EXISTS (SELECT FROM law_reference n WHERE n.doc_code = $1 AND n.status = 'active' AND n.effective_from <= $3)
-          AND NOT EXISTS (SELECT FROM pipeline_checkpoint WHERE pipeline_name LIKE 'external-pack:%'
-                          AND metadata_json->>'kind' = 'law' AND metadata_json->>'status' = 'installing')
+          AND NOT {INSTALLING}
         RETURNING 1
     """, doc_code, [code for law in old for code in law.doc_codes], today)
     return len(done)

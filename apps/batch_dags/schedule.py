@@ -17,8 +17,10 @@ TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
+    "law_sync": ("02:00", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
+    "purge_law_chunks": (NIGHTLY, BATCH),
     "purge_job_results": (NIGHTLY, BATCH),
     "purge_rate_counters": (NIGHTLY, BATCH),
     "ensure_partitions": (NIGHTLY, BATCH),

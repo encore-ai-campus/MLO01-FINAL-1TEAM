@@ -7,11 +7,11 @@ from rag_pipeline.jobs.registry import JOBS
 
 
 def caller(db, monkeypatch, capsys):
-    """`await call(이름)`: 작업 명령을 그 작업의 실제 계정으로 돌려 (종료 코드, done, failed)."""
-    async def call(name):
+    """`await call(이름, *인자)`: 작업 명령을 그 작업의 실제 계정으로 돌려 (종료 코드, done, failed)."""
+    async def call(name, *args):
         monkeypatch.setenv("DATABASE_URL", db.dsn(JOBS[name].account))
         capsys.readouterr()
-        code = await asyncio.to_thread(jobs.main, [name])
+        code = await asyncio.to_thread(jobs.main, [name, *args])
         line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
         return code, line["done"], line["failed"]
     return call

@@ -5,11 +5,11 @@ from typing import Protocol
 
 
 class LawSourceError(Exception):
-    """받지 못했거나 믿을 수 없는 답. `code` 는 까닭의 이름."""
+    """받지 못했거나 믿을 수 없는 답. `code` 는 까닭의 이름, `no_answer` 는 공급처가 멈춘 것으로 볼 실패(연결 · 상태 코드 · 답이 아닌 글)."""
 
-    def __init__(self, code: str, number: str) -> None:
+    def __init__(self, code: str, number: str, *, no_answer: bool = False) -> None:
         super().__init__(f"{number}: {code}")
-        self.code = code
+        self.code, self.no_answer = code, no_answer
 
 
 @dataclass(frozen=True)

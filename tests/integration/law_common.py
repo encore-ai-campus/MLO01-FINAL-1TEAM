@@ -88,6 +88,38 @@ class CountingEmbedder:
         return [fake_vec(t) for t in texts]
 
 
+class LawGoKr:
+    """여러 법의 법제처. `worlds` 는 {번호: World · RuleWorld}. 부른 것을 `calls` 에 적고, `down` 이면 답하지 않음."""
+
+    def __init__(self, *worlds):
+        self.worlds, self.calls, self.down = {w.number: w for w in worlds}, [], False
+
+    def _ask(self, kind, number, picked):
+        self.calls.append(f"{kind} {number}")
+        if self.down:
+            raise LawSourceError("ReadTimeout", str(number), no_answer=True)
+        return next(iter(picked), None)
+
+    async def versions(self, number, since):
+        return await self._ask("versions", number, [w for w in self.worlds.values() if w.number == number]).versions(number, since)
+
+    async def law(self, serial, effective):
+        world = self._ask("law", serial, [w for w in self.worlds.values() if serial in [i[2] for i in getattr(w, "items", ())]])
+        return await world.law(serial, effective)
+
+    async def rule(self, number):
+        return await self._ask("rule", number, [w for w in self.worlds.values() if w.number == number]).rule(number)
+
+    async def rule_version(self, serial):
+        rules = [w for w in self.worlds.values() if isinstance(w, RuleWorld)]
+        world = self._ask("rule_version", serial, [w for w in rules if serial in w.repealed or w.now and w.now[1] == serial])
+        if world and world.now and world.now[1] == serial:
+            return await world.rule(world.number)
+        return await world.rule_version(serial) if world else None
+
+    async def aclose(self): ...
+
+
 async def in_force(conn, doc_codes, on):
     """그날 시행 중인 줄(검색과 같은 조건 `law_current`)."""
     where = law_current(day(on))

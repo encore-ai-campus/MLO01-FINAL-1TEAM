@@ -23,6 +23,11 @@ async def job_setting(conn, key: str):
         raise JobConfigError(f"{key} 설정 값이 틀립니다") from None
 
 
+def job_lock(name: str) -> str:
+    """같은 작업이 둘 돌지 않게 하는 잠금의 이름(`RECONCILE_LOCK`)."""
+    return f"scheduled-job:{name}"
+
+
 @dataclass
 class Tally:
     """작업이 도는 동안 채움: 시간 상한에 걸려도 그때까지 한 일이 결과 줄에 남음."""

@@ -57,10 +57,14 @@ async def _receive_law(law: Law, source: LawSource, today: date) -> Received:
     return Received(law, line, bodies)
 
 
+def _kept(rows: Sequence[Stored]) -> list[Stored]:
+    """규칙의 쓰는 판들. 모두 꺼져 있으면 회사가 뺐던 법이라 날마다 마지막 것: 규칙은 지난 판을 다시 받을 길이 없음."""
+    return [r for r in rows if r.on] or list({r.entry.effective: r for r in rows}.values())
+
+
 async def _repealed_rule(law: Law, source: LawSource) -> LawBody:
     """"없음"이라는 답이 온 규칙을 마지막 일련번호로 한 번 더 물음. 없어졌다고 확인되지 않으면 장애로 봄."""
-    on = [r.entry for r in law.rows if r.on]
-    last = max(on, key=lambda e: e.effective, default=None) or max(law.old, key=lambda o: o.effective, default=None)
+    last = max((r.entry for r in _kept(law.rows)), key=lambda e: e.effective, default=None) or max(law.old, key=lambda o: o.effective, default=None)
     body = await source.rule_version(last.serial) if last else None
     if body is None or body.text.in_force:
         raise LawSourceError("NO_SUCH_RULE", law.number)
@@ -84,9 +88,9 @@ async def _receive_rule(law: Law, source: LawSource, today: date) -> Received:
     if body.text.number != law.number:
         raise LawRejected("OTHER_LAW", law.number)
     entry = Entry(body.text.effective, body.text.promulgated, body.text.serial)
-    on = [r for r in law.rows if r.on]
-    line = _rule_line([r for r in on if r.entry.effective < entry.effective], entry)
-    held = next((r for r in on if r.entry.key == entry.key), None)
+    kept = _kept(law.rows)
+    line = _rule_line([r for r in kept if r.entry.effective < entry.effective], entry)
+    held = next((r for r in kept if r.entry.key == entry.key), None)
     bodies = {} if held else {entry.key: body}
     if now:
         return Received(law, line, bodies)

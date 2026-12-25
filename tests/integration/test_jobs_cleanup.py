@@ -129,17 +129,17 @@ def test_maintain_reindexes_only_on_sunday_and_reports_a_skipped_table(scenario,
         await owner.execute(FIXTURE_SQL)
         before = await owner.fetchval(nodes, tables)
         monkeypatch.setattr(cleanup, "today_kst", lambda: MONDAY)
-        assert await call("maintain") == (jobs.OK, 3, 0)
+        assert await call("maintain") == (jobs.OK, 4, 0)
         assert await owner.fetchval(nodes, tables) == before
         assert await owner.fetchval("SELECT last_vacuum IS NOT NULL AND last_analyze IS NOT NULL FROM pg_stat_user_tables WHERE relname = 'chunk_history'")
         monkeypatch.setattr(cleanup, "today_kst", lambda: SUNDAY)
-        assert await call("maintain") == (jobs.OK, 3 + len(before), 0)
+        assert await call("maintain") == (jobs.OK, 4 + len(before), 0)
         after = await owner.fetchval(nodes, tables)
         assert len(after) == len(before) and not set(after) & set(before)
         # 권한이 없으면 VACUUM 은 경고만 내고 성공함
         monkeypatch.setattr(cleanup, "today_kst", lambda: MONDAY)
         await owner.execute("REVOKE MAINTAIN ON chunk_history FROM rag_batch")
-        assert await call("maintain") == (jobs.FAILED, 2, 1)
+        assert await call("maintain") == (jobs.FAILED, 3, 1)
     scenario(go)
 
 
@@ -151,6 +151,6 @@ def test_maintain_leaves_indexes_alone_when_an_invalid_one_remains(scenario, mon
         before = await owner.fetchval(nodes)
         for day in (MONDAY, SUNDAY):  # 색인을 만들지 않는 날에도 알림
             monkeypatch.setattr(cleanup, "today_kst", lambda: day)
-            assert await call("maintain") == (jobs.FAILED, 3, 1)
+            assert await call("maintain") == (jobs.FAILED, 4, 1)
         assert await owner.fetchval(nodes) == before
     scenario(go)

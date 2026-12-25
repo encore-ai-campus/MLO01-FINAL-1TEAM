@@ -23,7 +23,8 @@ UPDATE pipeline_checkpoint SET metadata_json = $1::jsonb, last_processed_at = no
 WHERE pipeline_name = 'retag' AND metadata_json->>'fingerprint' <> ''
 """
 LOOK_AGAIN_SQL = """
-UPDATE pipeline_checkpoint SET metadata_json = jsonb_set(metadata_json, '{fingerprint}', '""') WHERE pipeline_name = 'retag'
+UPDATE pipeline_checkpoint SET metadata_json = jsonb_set(metadata_json, '{fingerprint}', '""')
+WHERE pipeline_name = 'retag' AND metadata_json->>'fingerprint' <> $1
 """
 
 
@@ -92,7 +93,8 @@ async def save(conn, sweep: Sweep) -> None:
     await conn.execute(SAVE_SQL, json.dumps(asdict(sweep)))
 
 
-async def look_again(conn) -> None:
-    """`retag` 밖에서 지금 사전으로 색인 열(`tsv` · `concept_ids`)을 쓴 트랜잭션이 끝에 부름(팩 설치 · 법령 적재). 그 뒤 사전이 이 앞의
-    것으로 되돌아오면 지문만으로는 그 청크가 옛 사전으로 쓰인 것을 알 수 없어, 다음 `retag` 가 모두 다시 보게 함."""
-    await conn.execute(LOOK_AGAIN_SQL)
+async def look_again(conn, fingerprint: str = "") -> None:
+    """`retag` 밖에서 색인 열(`tsv` · `concept_ids`)을 쓴 트랜잭션이 끝에 부름(팩 설치 · 법령 적재). 그 뒤 사전이 적힌 것으로 되돌아오면
+    지문만으로는 그 청크가 다른 사전으로 쓰인 것을 알 수 없어, 다음 `retag` 가 모두 다시 보게 함. 새로 쓴 청크뿐이면 쓴 사전의 지문을
+    줌: 적힌 것과 같으면 훑은 사전으로 쓴 것이라 표시를 남기지 않음. 옛 사전의 청크가 남았을 수 있으면 비움."""
+    await conn.execute(LOOK_AGAIN_SQL, fingerprint)

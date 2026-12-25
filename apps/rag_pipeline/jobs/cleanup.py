@@ -6,7 +6,8 @@ import os
 import asyncpg
 
 from rag_pipeline.age_maintenance import prune_age_graph
-from rag_pipeline.jobs import JobConfigError, for_each, job_setting
+from rag_pipeline.jobs import JobConfigError, for_each, job_lock, job_setting
+from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend, verify_age_ready
 from rag_shared.audit import RETENTION_TABLES
 from rag_shared.current_version import today_kst
@@ -28,8 +29,8 @@ WHERE (c.oid = ANY($1::text[]::regclass[])
                      WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure)
 """
 # api_rate.counter 는 rag_batch 에 정비 권한이 없어 PostgreSQL 자동 정비에 맡김
-VACUUM_TABLES = ("public.chunk", "public.chunk_history", "public.pipeline_job_result")
-REINDEX_TABLES = ("public.chunk", "public.chunk_history")
+VACUUM_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk", "public.pipeline_job_result")
+REINDEX_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk")
 INVALID_INDEXES_SQL = "SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = ANY($1::text[]::regclass[]) AND NOT indisvalid"
 INDEXES_SQL = """
 SELECT format('%I.%I', n.nspname, c.relname) AS name, am.amname = 'hnsw' AS is_vector
@@ -48,6 +49,15 @@ async def purge_chunks(conn, tally) -> None:
     await job_setting(conn, "retention_policy")  # 틀리면 DB 함수도 멈춤
     docs = [row["doc_id"] for row in await conn.fetch(PURGE_DOCS_SQL)]
     await for_each(conn, tally, docs, lambda doc_id: conn.fetchval("SELECT fn_purge_doc_chunks($1)", doc_id))
+
+
+async def purge_law_chunks(conn, tally) -> None:
+    """법령 동기화가 늦게까지 돌면 이날은 건너뜀: 꺼진 판의 청크가 있는 것을 보고 그 판을 다시 켜는 사이에 지우지 않게."""
+    async with advisory_lock(conn, RECONCILE_LOCK, job_lock("law_sync")) as alone:
+        if alone:
+            tally.done = await conn.fetchval("SELECT fn_purge_law_chunks()")
+        else:
+            log.info("법령 동기화가 돌고 있어 다음 실행이 지움", extra={"event": "job.partial"})
 
 
 async def purge_job_results(conn, tally) -> None:

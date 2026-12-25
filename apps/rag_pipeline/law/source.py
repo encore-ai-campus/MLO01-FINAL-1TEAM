@@ -21,6 +21,7 @@ REPEALS = frozenset({"폐지", "일괄폐지", "타법폐지"})  # `폐지제정
 STATES = {"현행": "current", "시행예정": "scheduled", "연혁": "past"}
 PAGE = 100
 LAST_DAY = "20991231"
+NOT_AN_ANSWER = ("NOT_LAW_JSON", "NOT_RULE_XML")  # 멈췄거나 키가 틀리면 HTML 쪽이 옴
 NO_RULE = "일치하는 행정규칙이 없습니다"
 REQUEST_TIMEOUT_S = 60.0
 INTERVAL_S = 1.0  # 법제처를 1초에 한 번만 부름
@@ -86,7 +87,7 @@ class LawGoKrSource:
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # LawFormatError 도 ValueError
             rows = None
         if rows is None:  # except 밖에서 던짐: JSONDecodeError 는 키가 든 답 전체를 들고 있음
-            raise LawSourceError("BAD_LIST", number)
+            raise LawSourceError("BAD_LIST", number, no_answer=True)
         self._refuse_key(json.dumps(rows, ensure_ascii=False).encode(), number)
         if others:
             raise LawSourceError("OTHER_LAW", number)
@@ -112,7 +113,7 @@ class LawGoKrSource:
         try:
             return LawBody(raw, suffix, (from_law_json if suffix == "json" else from_rule_xml)(raw))
         except LawFormatError as e:  # 틀린 요청에도 상태 200 과 HTML 쪽이 옴
-            raise LawSourceError(str(e), label) from None
+            raise LawSourceError(str(e), label, no_answer=str(e) in NOT_AN_ANSWER) from None
 
     def _refuse_key(self, raw: bytes, label: str) -> None:
         if any(form in raw for form in self._key_forms):
@@ -128,7 +129,7 @@ class LawGoKrSource:
         except Exception as e:  # 어떤 예외든 글이나 객체에 주소(키)가 있을 수 있어 종류만 남김
             failure = type(e).__name__
         if response is None:  # except 밖에서 던짐: 안에서 던지면 `__context__` 에 원래 예외가 남음
-            raise LawSourceError(failure, label)
+            raise LawSourceError(failure, label, no_answer=True)
         if response.status_code != 200:
-            raise LawSourceError(f"HTTP_{response.status_code}", label)
+            raise LawSourceError(f"HTTP_{response.status_code}", label, no_answer=True)
         return response.content

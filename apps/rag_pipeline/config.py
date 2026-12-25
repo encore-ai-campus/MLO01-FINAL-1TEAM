@@ -60,6 +60,7 @@ class Config:
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
     embed_max_tokens: int = EMBED_MAX_TOKENS
     chunk_archive_bucket: str | None = None
+    law_raw_bucket: str | None = None  # 법령 원본(법제처의 답) 버킷. 작업 `law_sync` 만 씀
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
@@ -150,7 +151,7 @@ class Config:
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
                    number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
                    embed_max_tokens=number("EMBED_MAX_TOKENS", int, cls.embed_max_tokens),
-                   chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None,
+                   chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None, law_raw_bucket=e("LAW_RAW_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),

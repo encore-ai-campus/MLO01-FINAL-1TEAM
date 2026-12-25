@@ -25,6 +25,7 @@ from rag_pipeline.law.store import (
     stored_vectors,
     stored_versions,
     switch_versions,
+    turn_off,
     turn_off_old,
     write_law,
 )
@@ -87,6 +88,15 @@ async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), 
         old_off = await turn_off_old(conn, doc_code, old, tools.today)
         await log_sync(conn, doc_code, [(v.row["law_version"], v.raw_digest, v.row["raw_uri"], v.changed) for v in fresh], switched)
     return Outcome(tuple(v.row["law_version"] for v in fresh), sum(v.changed for v in fresh), switched, old_off, got.ended)
+
+
+async def drop_law(conn, law_id: str, old: Sequence[OldLaw] = ()) -> int:
+    """회사가 뺀 법의 켜진 줄을 모두 끔. 끈 줄 수. 청크는 남으므로 다시 쓰면 임베딩 없이 켜짐."""
+    doc_code = f"{DOC_CODE}{law_id}"
+    async with conn.transaction():
+        off = await turn_off(conn, [doc_code, *(code for law in old for code in law.doc_codes)])
+        await log_sync(conn, doc_code, [], off)
+    return off
 
 
 # ---- 원본 · 청크 · 임베딩

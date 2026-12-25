@@ -20,7 +20,7 @@ class LawRejected(Exception):
 
     def __init__(self, code: str, what: str) -> None:
         super().__init__(f"{what}: {code}")
-        self.code = code
+        self.code, self.what = code, what
 
 
 @dataclass(frozen=True)
