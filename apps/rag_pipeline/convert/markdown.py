@@ -43,7 +43,7 @@ def write(blocks: list[Block], notices: Notices) -> Written:
 def _lines(blocks: list[Block]) -> Iterator[Block]:
     """빈 문단을 빼고, 문단 안의 줄바꿈 뒤에서 조문이 시작하면 거기서 나눔."""
     for block in blocks:
-        if block.quoted or block.rows is not None:
+        if not block.is_line:
             yield block
             continue
         first, *others = _parts(block)
@@ -71,14 +71,14 @@ def _with_names(lines: Iterator[Block]) -> Iterator[Block]:
     """`제N조` 만 있는 줄에 다음 줄의 이름을 붙임."""
     waiting: Block | None = None
     for block in lines:
-        plain_text = block.rows is None and not block.quoted
-        if waiting is not None and plain_text and names_previous(block.text):
+        named = block.is_line and names_previous(block.text)
+        if waiting is not None and named:
             yield Block(join_name(waiting.text, block.text), toc=waiting.toc)
             waiting = None
             continue
         if waiting is not None:
             yield waiting
-        waiting = block if plain_text and number_only(block.text) else None
+        waiting = block if block.is_line and number_only(block.text) else None
         if waiting is None:
             yield block
     if waiting is not None:

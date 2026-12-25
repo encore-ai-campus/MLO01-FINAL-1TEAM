@@ -64,4 +64,4 @@ def _head_height(cells: list[Cell]) -> int:
     under = [cell for cell in cells if 0 < cell.row < height]
     spread = bool(short) and all(cell.columns > 1 for cell in short)
     closed = all(cell.row + cell.rows <= height for cell in top + under) and max(cell.row for cell in cells) >= height
-    return height if spread and closed and all(flat(cell.blocks) for cell in top + under) else 1
+    return height if all((spread, closed, *(flat(cell.blocks) for cell in top + under))) else 1

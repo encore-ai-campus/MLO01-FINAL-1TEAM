@@ -66,7 +66,9 @@ def _read_page(page: Page, notices: Notices) -> _Page:
     for char in chars:
         inside.setdefault(_box_of(char, boxes), []).append(char)
     lines = lines_of(inside[None], float(page.height))
-    check_text(page, chars, lines, [(one.bbox[1], one.bbox[3]) for one in found], notices)
+    check_text(page, chars, lines, notices)
+    beside = sum(one.bbox[1] <= (line.top + line.bottom) / 2 <= one.bbox[3] for one in found for line in lines)
+    notices.add("TEXT_BESIDE_TABLE", beside, page.page_number)  # 선 밖의 글은 표의 줄과 떨어져 뒤섞일 수 있음
     return _Page(lines, [page_table(one, lambda box: cell_text(inside.get(box, []))) for one in found], look)
 
 

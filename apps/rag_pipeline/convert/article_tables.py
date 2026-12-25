@@ -18,7 +18,9 @@ def holds_articles(cells: list[Cell]) -> bool:
     lead = [cell for cell in cells if cell.column == 0]
     beside = [cell for cell in cells if cell.column > 0]
     named = [cell for cell in lead if _starts_article(cell)]
-    if len(named) < MIN_ARTICLES or not beside or any(map(_starts_article, beside)):
+    if len(named) < MIN_ARTICLES or not beside:
+        return False
+    if any(map(_starts_article, beside)):
         return False
     if any(_COMPARED.search(flat(cell.blocks)) for cell in cells if cell.row < named[0].row):
         return False
@@ -34,8 +36,11 @@ def _in_order(headings: list[Heading]) -> bool:
 def _says_something(named: list[Cell], beside: list[Cell]) -> bool:
     """조문 줄의 절반 넘게 본문이나 설명이 있는지. 제목과 쪽 번호뿐이면 차례."""
     told = {cell.row for cell in beside if _SAID.search(flat(cell.blocks))}
-    said = [cell for cell in named if cell.row in told or len(_lines(cell)) > 1 or _articles(cell)[0].rest]
-    return len(said) * 2 > len(named)
+    return sum(cell.row in told or _has_body(cell) for cell in named) * 2 > len(named)
+
+
+def _has_body(cell: Cell) -> bool:
+    return len(_lines(cell)) > 1 or bool(_articles(cell)[0].rest)
 
 
 def articles_of(cells: list[Cell]) -> list[Block]:
@@ -56,9 +61,9 @@ def articles_of(cells: list[Cell]) -> list[Block]:
 
 def _beside(cells: list[Cell], row: int, new_article: bool) -> Iterator[Cell]:
     """이 줄의 옆 칸. 여러 조문에 걸쳐 합친 칸은 조문마다 되풀이."""
-    for cell in cells:
+    for cell in (cell for cell in cells if cell.column > 0):
         reaches = cell.row < row < cell.row + cell.rows and new_article
-        if cell.column > 0 and (cell.row == row or reaches):
+        if cell.row == row or reaches:
             yield cell
 
 
@@ -79,10 +84,9 @@ def _column_name(cell: Cell, names: list[Cell]) -> str:
         return min(name.column + name.columns, cell.column + cell.columns) - max(name.column, cell.column)
 
     others = [name for name in names if name.column > 0]
-    best = max(others, key=shared, default=None)
-    if best is None or (shared(best) <= 0 and len(others) > 1):
-        return ""
-    return flat(best.blocks).strip("() ")
+    if len(others) > 1:
+        others = [name for name in others if shared(name) > 0]
+    return flat(max(others, key=shared).blocks).strip("() ") if others else ""
 
 
 def _lines(cell: Cell) -> list[str]:

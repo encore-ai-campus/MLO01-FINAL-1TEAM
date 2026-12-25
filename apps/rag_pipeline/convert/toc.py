@@ -30,9 +30,11 @@ def toc_lines(lines: list[Block]) -> set[int]:
 
 def _page(block: Block) -> int | None:
     """줄 끝의 쪽 번호. 표와 표에서 푼 글은 보지 않음."""
-    if block.quoted or block.rows is not None:
+    if not block.is_line:
         return None
-    found = LEADER.search(block.text) or (looks_like_heading(block.text) and _GAP.search(block.text))
+    found = LEADER.search(block.text)
+    if not found and looks_like_heading(block.text):
+        found = _GAP.search(block.text)
     return int(found[1]) if found else None
 
 

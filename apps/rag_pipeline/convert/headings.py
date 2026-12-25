@@ -51,7 +51,7 @@ def find_heading(line: str) -> Heading | None:
 
 def heading_of(block: Block) -> Heading | None:
     """문단의 제목. 표와, 표에서 푼 옆 칸의 글에는 제목 규칙을 쓰지 않음."""
-    if block.quoted or block.rows is not None:
+    if not block.is_line:
         return None
     return find_heading(block.text) or _numbered(block)
 
@@ -61,7 +61,7 @@ def _numbered(block: Block) -> Heading | None:
     if not (found := _BARE_ARTICLE.fullmatch(block.number)):
         return None
     rest = block.text.removeprefix(block.number).strip()
-    named = _NAME.fullmatch(rest) and rest[0] not in _OPENING
+    named = _is_short_name(rest) and rest[0] not in _OPENING
     return Heading(f"{_article_no(found)}({rest})") if named else Heading(_article_no(found), rest)
 
 
@@ -78,7 +78,11 @@ def number_only(line: str) -> bool:
 
 def names_previous(line: str) -> bool:
     """번호만 있는 줄에 이어 붙일 이름인지: 괄호로 시작하거나 짧은 이름."""
-    return bool(_NAME.fullmatch(line.strip()))
+    return _is_short_name(line.strip())
+
+
+def _is_short_name(text: str) -> bool:
+    return bool(_NAME.fullmatch(text))
 
 
 def join_name(number: str, name: str) -> str:
@@ -90,8 +94,9 @@ def join_name(number: str, name: str) -> str:
 
 
 def _supplement(found: re.Match, rest: str) -> Heading | None:
-    cited = _CITED.match(rest) or (_BARE_ARTICLE.match(rest.strip()) and not _ARTICLE.match(rest.strip()))  # `부칙 제2조에 따른`
-    if cited:
+    if _CITED.match(rest):
+        return None
+    if _BARE_ARTICLE.match(rest.strip()) and not _ARTICLE.match(rest.strip()):  # `부칙 제2조에 따른`
         return None
     return Heading(re.sub(r"^부\s*칙", "부칙", " ".join(found[0].split())), rest.strip(), SUPPLEMENT)
 

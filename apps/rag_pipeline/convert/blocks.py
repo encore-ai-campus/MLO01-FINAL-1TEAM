@@ -21,6 +21,11 @@ class Block:
     number: str = ""
     quoted: bool = False
 
+    @property
+    def is_line(self) -> bool:
+        """제목 · 차례의 규칙을 쓰는 보통 문단."""
+        return self.rows is None and not self.quoted
+
 
 @dataclass(frozen=True)
 class Cell:

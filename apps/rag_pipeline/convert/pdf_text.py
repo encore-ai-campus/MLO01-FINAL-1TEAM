@@ -22,14 +22,14 @@ _AROUND = [(right, down) for right in (-1, 0, 1) for down in (-1, 0, 1)]
 
 def is_blank(char: dict[str, Any]) -> bool:
     """빈칸. 빈칸 글자를 0 으로 적는 프로그램이 있음."""
-    return char["text"].isspace() or (char["text"] == "\x00" and char["width"] <= char["size"] * SPACE_WIDTH)
+    return char["width"] <= char["size"] * SPACE_WIDTH if char["text"] == "\x00" else char["text"].isspace()
 
 
 def readable(chars: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """읽을 글자만: 옆으로 돌린 글자는 거꾸로 실리므로 빼고(`pdf_checks.py` 가 알림), 겹쳐 찍은 것은 하나로."""
     kept, seen = [], {}
-    for char in chars:
-        if not char["upright"] or (not is_blank(char) and _printed_before(char, seen)):
+    for char in (char for char in chars if char["upright"]):
+        if not is_blank(char) and _printed_before(char, seen):
             continue
         text = " " if is_blank(char) else UNKNOWN if UNREADABLE.fullmatch(char["text"]) else char["text"]
         kept.append({**char, "text": text})

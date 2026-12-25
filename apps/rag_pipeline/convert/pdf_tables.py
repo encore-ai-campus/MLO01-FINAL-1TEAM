@@ -68,7 +68,7 @@ def join_tables(pages: list[list[Line | PageTable]]) -> list[list[Line | PageTab
     joined: list[list[Line | PageTable]] = []
     last: PageTable | None = None
     for page in pages:
-        goes_on = last is not None and bool(page) and _same_columns(last, page[0])
+        goes_on = bool(page) and _same_columns(last, page[0])
         if goes_on:
             _extend(last, page[0])
             page = page[1:]
@@ -78,8 +78,10 @@ def join_tables(pages: list[list[Line | PageTable]]) -> list[list[Line | PageTab
     return joined
 
 
-def _same_columns(last: PageTable, following: Line | PageTable) -> bool:
-    if not isinstance(following, PageTable) or len(last.lefts) != len(following.lefts):
+def _same_columns(last: PageTable | None, following: Line | PageTable) -> bool:
+    if last is None or not isinstance(following, PageTable):
+        return False
+    if len(last.lefts) != len(following.lefts):
         return False
     return all(abs(a - b) <= SNAP for a, b in zip(last.lefts, following.lefts))
 

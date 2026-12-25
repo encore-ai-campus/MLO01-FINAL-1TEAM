@@ -11,7 +11,7 @@ _START = re.compile(rf"(?P<open>[\[<【〔〈(＜]\s*)?(?P<name>별\s*[표지](?
 # 닫는 괄호 바로 뒤가 이 꼴이면 별표를 가리키는 문장
 _CITED = re.compile(r"(?:의|에|을|를|은|는|이|가|과|와|로|으로|및|또는|내지|부터|까지|참조|중)(?=[\s\[<]|$)|[과와]\s*같|에\s*(?:의|따)|[,，·ㆍ、~]")
 _NOTE = re.compile(r"\s*(?:[<＜〈][^>＞〉]*[>＞〉]|[(\[]\s*(?:개정|신설|삭제|전문개정)[^)\]]*[)\]])")
-_SENTENCE = re.compile(r".*(?:다|[.。])$")
+_SENTENCE = re.compile(r".*다$|.+[.。]$")
 _PLAIN = re.compile(r"$|[.(<]|\s+(?!.*(?:을|를|은|는|에|에게|에서)$)")  # 괄호가 없으면 이름과 띄어 썼고 문장이 끊긴 것이 아니어야
 
 
@@ -22,11 +22,13 @@ def find_attached(line: str) -> tuple[str, str] | None:
     if not found or bool(found["open"]) != bool(found["close"]):
         return None
     rest = line[found.end():]
-    if _CITED.match(rest.strip()) or not (found["open"] or _stands_alone(found, line)):
+    if not found["open"] and not _stands_alone(found, line):
+        return None
+    if _CITED.match(rest.strip()):
         return None
     note = re.match(rf"(?:{_NOTE.pattern})*", rest)[0]
     name = rest[len(note):].strip()
-    if len(name) > MAX_NAME or (name != "." and _SENTENCE.match(name)):
+    if len(name) > MAX_NAME or _SENTENCE.match(name):
         return None
     if note.strip() and name:  # 글의 차례를 지키려고 이름도 본문에
         return found["name"], f"{note.strip()} {name}"
@@ -36,5 +38,5 @@ def find_attached(line: str) -> tuple[str, str] | None:
 def _stands_alone(found: re.Match, line: str) -> bool:
     """괄호가 없는 꼴: 번호나 `(제6조 관련)` 이 있고 짧은 줄."""
     named = found["number"] or re.match(r"\(.*관\s*련.*\)", line[found.end():].strip())
-    rest = line[len(found["name"]):]
-    return bool(named) and len(line) <= MAX_PLAIN_LINE and bool(_PLAIN.match(rest))
+    short = len(line) <= MAX_PLAIN_LINE and _PLAIN.match(line[len(found["name"]):])
+    return bool(named and short)

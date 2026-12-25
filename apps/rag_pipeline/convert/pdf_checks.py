@@ -43,14 +43,11 @@ def check_page(page: Page, notices: Notices) -> Look:
     return Look(unread, biggest >= BIG_IMAGE)
 
 
-def check_text(page: Page, chars: list[dict[str, Any]], lines: list[Line], tables: list[tuple[float, float]], notices: Notices) -> None:
-    """`tables` 는 표마다의 위와 아래."""
+def check_text(page: Page, chars: list[dict[str, Any]], lines: list[Line], notices: Notices) -> None:
     number = page.page_number
     bullets = sum(line.bullet for line in lines)
-    beside = sum(top <= (line.top + line.bottom) / 2 <= bottom for top, bottom in tables for line in lines)
     notices.add("BULLET", bullets, number)
     notices.add("UNREADABLE", sum(char["text"] == UNKNOWN for char in chars) - bullets, number)
-    notices.add("TEXT_BESIDE_TABLE", beside, number)  # 선 밖의 글은 표의 줄과 떨어져 뒤섞일 수 있음
     notices.add("TWO_COLUMNS", _two_columns(float(page.width), [char for char in chars if char["text"].strip()], lines), number)
 
 

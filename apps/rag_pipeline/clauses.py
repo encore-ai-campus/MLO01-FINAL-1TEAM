@@ -2,7 +2,6 @@
 import re
 
 
-
 def nested(opening: str, closing: str) -> str:
     """괄호 안의 글. 괄호가 한 겹 더 있는 것까지: 제3조(전자(세금)계산서)."""
     opened, closed = re.escape(opening), re.escape(closing)

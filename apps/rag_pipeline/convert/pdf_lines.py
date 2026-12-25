@@ -100,13 +100,13 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
 
 
 def _starts_item(text: str) -> bool:
-    return bool(_ITEM.match(text)) or looks_like_heading(text) or find_heading(text) is not None
+    return any((_ITEM.match(text), looks_like_heading(text), find_heading(text)))
 
 
 def _is_whole_title(text: str) -> bool:
     """장 · 부칙 · 별표 이름만 있는 줄. 가운데 정렬한 제목은 다음 줄이 이어진 것처럼 보임."""
     found = find_heading(text)
-    return found is not None and found.level is not None and not found.rest
+    return bool(found and not found.rest) and found.level is not None
 
 
 def _runs_on(line: Line, sides: tuple[float, float], following: Line) -> bool:
