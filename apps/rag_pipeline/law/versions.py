@@ -80,6 +80,18 @@ def refetch_from(line: Sequence[Entry], rows: Sequence[Stored], today: date) -> 
     return min(days, default=None)
 
 
+def last_used(rows: Sequence[Stored]) -> list[Stored]:
+    """모두 꺼진 법에서 끄기 전에 쓰던 판. 끌 때 끝은 그대로 두므로 저장된 기간을 잇달아 따라감: 앞 판의 기간 안에서 시작하는 줄은 밀려났던
+    판이고, 같은 날의 줄은 뒤의 것. 청크가 지워진 줄도 밀려났던 판."""
+    ordered = sorted((r for r in rows if r.searchable), key=lambda r: (r.entry.effective, r.entry.promulgated, r.entry.serial, r.revision))
+    line: list[Stored] = []
+    for day, row in {r.entry.effective: r for r in ordered}.items():
+        end = line[-1].end if line else date.min
+        if end and end < day:
+            line.append(row)
+    return line
+
+
 def _pick(entry: Entry, rows: Sequence[Stored], digest: str | None) -> tuple[Stored | None, int]:
     same = sorted((r for r in rows if r.entry.key == entry.key), key=lambda r: (r.on, r.revision), reverse=True)
     if digest is None:  # 다시 받지 않은 판: 켜져 있는 줄 그대로

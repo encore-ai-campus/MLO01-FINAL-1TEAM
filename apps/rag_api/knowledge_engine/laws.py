@@ -4,10 +4,11 @@ from collections.abc import Sequence
 
 from rag_api.knowledge_engine.ports import LawRow
 from rag_api.knowledge_engine.types import RelatedLaw
+from rag_shared.laws import OLD_PART
 
 LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
 # 처음 배포한 팩은 법령 하나를 여러 줄로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(735행 = 188 법령)
-LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
+LAW_PART, TITLE_PART = re.compile(OLD_PART), re.compile(r" \(\d+/\d+\)$")
 
 
 def rank_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | None, k: int, min_cosine: float) -> list[LawRow]:

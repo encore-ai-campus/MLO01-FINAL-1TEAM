@@ -14,7 +14,7 @@ LawId = Annotated[str, StringConstraints(strict=True, pattern=rf"^{LAW_ID}$")]  
 
 
 class LawSyncPolicy(PolicyModel):
-    enabled: StrictBool  # 끄면 받은 법령을 그대로 두고 더 받지 않음. 바깥으로 나갈 수 없는 회사
+    enabled: StrictBool  # 끄면 더 받지 않고 `extra_law_ids` 를 보지 않음. `excluded_law_ids` 는 그대로 들음. 바깥으로 나갈 수 없는 회사
     extra_law_ids: tuple[LawId, ...]  # 지금 들어 있는 법 말고 더 받을 법
     excluded_law_ids: tuple[LawId, ...]  # 쓰지 않을 법: 검색에서 빠지고 받지도 않음
 

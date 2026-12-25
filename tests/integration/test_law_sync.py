@@ -31,9 +31,9 @@ from rag_api.settings import ontology
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.law.ports import LawSourceError
 from rag_pipeline.law.source import LawGoKrSource
-from rag_pipeline.law.store import old_laws
+from rag_pipeline.law.store import old_laws, stored_versions
 from rag_pipeline.law.sync import LawTools, identify, sync_law
-from rag_pipeline.law.versions import LawRejected
+from rag_pipeline.law.versions import LawRejected, version_name
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack
@@ -225,6 +225,17 @@ def test_version_whose_chunks_were_removed_is_stored_again(run):
         again = await bench.sync(world.on("2027-01-17", BASE + [X]))
         assert again.added == ("20270301-200.2", "20270610-101.3", "20280101-102.3")
         await bench.expect(BASE + [X], ["2027-03-01", "2027-07-01", "2028-03-01"])
+    run(check)
+
+
+def test_stored_versions_come_in_the_order_they_were_written(run):
+    """판 이름의 글자 순이면 열 번째 글이 두 번째 글보다, 일련번호 1000 이 999 보다 앞에 옴."""
+    async def check(bench):
+        names = ["20261210-999", "20261210-999.2", "20261210-999.10", "20261210-1000", "20270101-5"]
+        await bench.owner.executemany("INSERT INTO law_reference (law_version_id, doc_code, law_version, title, effective_from, content_markdown)"
+                                      " VALUES (gen_random_uuid(), $1, $2, '시험법', $3, '글')",
+                                      [(CODE, name, day(f"{name[:4]}-{name[4:6]}-{name[6:8]}")) for name in reversed(names)])
+        assert [version_name(r.entry, r.revision) for r in await stored_versions(bench.conn, CODE)] == names
     run(check)
 
 
