@@ -15,24 +15,25 @@ def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
     assert all(schedule.TIME.fullmatch(at) for at, _ in schedule.JOBS.values())
 
 
-def test_default_plan_is_expiry_after_midnight_and_one_nightly_bundle_ending_with_maintenance():
-    nightly, expiry = schedule.plan({})
+def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bundle_ending_with_maintenance():
+    nightly, expiry, overdue = schedule.plan({})
     assert (expiry.dag_id, expiry.cron, expiry.jobs) == ("rag_expire_due", "5 0 * * *", ("expire_due",))
+    assert (overdue.dag_id, overdue.cron, overdue.jobs) == ("rag_quarterly_overdue", "30 0 * * *", ("quarterly_overdue",))
     assert (nightly.dag_id, nightly.cron, nightly.jobs[-1]) == ("rag_nightly", "0 3 * * *", "maintain")
-    assert set(nightly.jobs) | {"expire_due"} == set(schedule.JOBS)
+    assert set(nightly.jobs) | {"expire_due", "quarterly_overdue"} == set(schedule.JOBS)
 
 
 def test_a_changed_time_moves_only_that_job():
     times, problems = schedule.read_times('{"retag": "01:30", "expire_due": "00:10", "purge_chunks": "03:00"}')
     plans = {p.dag_id: p for p in schedule.plan(times)}
-    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_retag"}
+    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_retag"}
     assert (plans["rag_retag"].cron, plans["rag_expire_due"].cron) == ("30 1 * * *", "10 0 * * *")
     assert "retag" not in plans["rag_nightly"].jobs and "purge_chunks" in plans["rag_nightly"].jobs
 
 
 def test_the_nightly_bundle_moves_with_maintenance_so_it_still_runs_last():
     night = [job for job, (at, _) in schedule.JOBS.items() if at == schedule.NIGHTLY]
-    moved, expiry = schedule.plan(dict.fromkeys(night, "04:00"))
+    moved, expiry, _ = schedule.plan(dict.fromkeys(night, "04:00"))
     assert (moved.dag_id, moved.cron, list(moved.jobs)) == ("rag_nightly", "0 4 * * *", night)
     assert expiry.jobs == ("expire_due",)
     # 옮기지 않은 작업은 제 시각에 따로 돎
