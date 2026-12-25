@@ -16,11 +16,13 @@ _PLAIN = {**_INVISIBLE, **dict.fromkeys(map(ord, "\u00a0\u2007\u202f\u2002\u2003
 
 @dataclass(frozen=True)
 class Block:
-    """문단 하나(`text`) 또는 표 하나(`rows`). `toc` 는 원본이 차례라고 밝힌 줄, `number` 는 글 앞에 붙은 자동 번호."""
+    """문단 하나(`text`) 또는 표 하나(`rows`). `toc` 는 원본이 차례라고 밝힌 줄, `number` 는 글 앞에 붙은 자동 번호,
+    `quoted` 는 조문 표에서 푼 옆 칸의 글(제목 규칙을 쓰지 않음)."""
     text: str = ""
     rows: tuple[tuple[str, ...], ...] | None = None
     toc: bool = False
     number: str = ""
+    quoted: bool = False
 
 
 @dataclass(frozen=True)

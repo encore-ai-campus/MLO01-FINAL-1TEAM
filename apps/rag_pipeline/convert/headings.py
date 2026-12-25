@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from rag_pipeline.clauses import LEVELS, nested
 from rag_pipeline.convert.attached import find_attached
+from rag_pipeline.convert.blocks import Block
 
 _NO = r"제\s*(\d+(?:\s*-\s*\d+)?)\s*"
 _ARTICLE_NO = rf"{_NO}조(?:\s*의\s*(\d+))?"
@@ -24,7 +25,6 @@ _SUPPLEMENT = re.compile(rf"부\s*칙(?=[\s<(\[〈【（]|$)\s*({_SUPPLEMENT_NOT
 _CITED = re.compile(r"(?:의|에|을|를|은|는|과|와|로|으로|에서|에게|에는|에도|부터|까지)(?=\s|$)|\s*[,，·ㆍ、]|\s*(?:및|또는|내지)\s|\s*제\s*\d+\s*[항호]")
 _LEVEL_SENTENCE = re.compile(r"(?:및|또는|내지|의|에|에서)\s|.*(?:다|[.。])$")
 _STARTS = re.compile(rf"{_NO}[조장]")
-TOC_LEADER = re.compile(r"[.·…‥⋯ㆍ]{3,}\s*\d{1,4}$|…\s*\d{1,4}$")  # 제목과 쪽 번호 사이의 점선
 MAX_LEVEL_TITLE = 60
 _NAME = re.compile(r"[(\[【（].*|(?![①-⑳\d제]|[가-하][.)]|[-•·※○□]).{1,20}(?<![.다])")  # 괄호로 시작하거나, 항목도 문장도 아닌 짧은 글
 
@@ -47,6 +47,13 @@ def find_heading(line: str) -> Heading | None:
     if found := _SUPPLEMENT.match(line):
         return _supplement(found, line[found.end():])
     return _level(line) if _LEVEL.match(line) else _article(line)
+
+
+def heading_of(block: Block) -> Heading | None:
+    """문단의 제목. 표와, 표에서 푼 옆 칸의 글에는 제목 규칙을 쓰지 않음."""
+    if block.quoted or block.rows is not None:
+        return None
+    return find_heading(block.text)
 
 
 def looks_like_heading(line: str) -> bool:

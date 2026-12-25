@@ -50,6 +50,13 @@ def restart_at(level, start):
     return f'<w:lvlOverride w:ilvl="{level}"><w:startOverride w:val="{start}"/></w:lvlOverride>'
 
 
+def test_a_generated_article_number_needs_no_bracket():
+    long = "회사는 이 계약에 따라 투자자에게 다음과 같이 보장한다."
+    text, codes = read(numbered("목적"), "이 계약은", numbered(long), numbered("제1조의 금액은 다음과 같다."), "제4조 회사는 손으로 쓴 번호다.", numbering=NUMBERING.replace("%1조", "%1조 "))
+    assert text.split("\n\n")[:4] == ["### 제1조(목적)", "이 계약은", "### 제2조", long]
+    assert "### 제3조\n\n제1조의 금액은" in text and codes == ("UNUSED_HEADING:1",)
+
+
 def test_article_numbers_go_on_across_chapters():
     chapters = levels((1, "제%1장", ""), (1, "제%2조", '<w:lvlRestart w:val="0"/>'))
     text, _ = read(numbered("총칙"), numbered("(목적) 가", level=1), numbered("(정의) 나", level=1), numbered("여비"), numbered("(한도) 다", level=1), numbering=chapters)

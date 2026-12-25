@@ -113,6 +113,26 @@ def test_table_of_contents_is_left_out_and_counted():
         assert codes == (f"WARN:CONVERT_TOC:{len(toc)}",)
 
 
+@pytest.mark.parametrize("lines", [
+    ("부장 ........ 150", "과장 ........ 120", "사원 ........ 90"), ("부장 …… 150", "사원 …… 200"), ("근로기준법 제2조 … 제10조, 제11조 … 30",), ("제3조(한도)     150",)])
+def test_amounts_after_dots_are_not_a_table_of_contents(lines):
+    markdown, codes = written("한도는 다음과 같다.", *lines, "단위는 천원이다.")
+    assert all(number in markdown for line in lines for number in line.split()[-1:]) and codes == ()
+
+
+def test_dotted_lines_that_go_on_and_count_up_are_a_table_of_contents():
+    toc = ("1. 총칙 ........ 3", "2. 여비 ........ 5", "제3장 부칙      7")
+    markdown, codes = written("행동 규범", *toc, "1. 총칙", "이 규범은")
+    assert "...." not in markdown and codes == ("WARN:CONVERT_TOC:3",)
+    markdown, codes = written("목차", "1. 총칙 ........ 3", "여러 줄에 걸친 이름", "2. 여비 ........ 5", "본문이다.", "본문이다.", "본문이다.", "한도 ........ 150")
+    assert "한도 ........ 150" in markdown and codes == ("WARN:CONVERT_TOC:3",)
+
+
+def test_a_few_titles_that_come_again_are_not_a_table_of_contents():
+    markdown, codes = written("제1조(목적)", "제2조(정의)", "제1조(목적) 가", "제2조(정의) 나")
+    assert markdown.count("### 제1조(목적)") == 2 and codes == ()
+
+
 def test_markdown_signs_in_the_body_do_not_break_it():
     markdown, _ = written("# 제목처럼 보이는 줄", "| 표처럼 보이는 줄", Block(rows=(("가|나", "다"), ("1", "2"))))
     assert markdown == " # 제목처럼 보이는 줄\n\n\\| 표처럼 보이는 줄\n\n| 가\\|나 | 다 |\n| --- | --- |\n| 1 | 2 |\n"

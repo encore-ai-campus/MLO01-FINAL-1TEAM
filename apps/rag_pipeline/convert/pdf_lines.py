@@ -4,7 +4,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from rag_pipeline.convert.blocks import Block
-from rag_pipeline.convert.headings import TOC_LEADER, looks_like_heading
+from rag_pipeline.convert.headings import looks_like_heading
+from rag_pipeline.convert.toc import LEADER
 
 NEAR_PAGES, REPEATED_PAGES = 4, 3  # 앞뒤 네 쪽 안에서 (자기를 넣어) 세 쪽 이상
 SAME_HEIGHT = 3.0  # 쪽마다 조금 흔들리는 폭
@@ -99,7 +100,7 @@ def _starts_item(text: str) -> bool:
 
 
 def _runs_on(line: Line, sides: tuple[float, float], following: Line) -> bool:
-    if following.top - line.bottom > line.size * PARAGRAPH_GAP or TOC_LEADER.search(line.text):
+    if following.top - line.bottom > line.size * PARAGRAPH_GAP or LEADER.search(line.text):
         return False
     left, right = sides
     if right - line.x1 <= line.size * FULL_LINE:
