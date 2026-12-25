@@ -25,8 +25,9 @@ def kept_values(document: Mapping[str, Any], previous: str | None, *, published:
     if not head:
         return {}
     current = document if published else head
-    return ({k: document[k] for k in _ACCESS_KEYS} | {k: current.get(k) for k in _DOCUMENT_KEYS}
+    kept = ({k: document[k] for k in _ACCESS_KEYS} | {k: current.get(k) for k in _DOCUMENT_KEYS}
             | {k: head.get(k) for k in _VERSION_KEYS})
+    return {k: [str(item) for item in v] if isinstance(v, list) else v for k, v in kept.items()}  # YAML 은 따옴표 없는 숫자를 정수로 읽음
 
 
 def invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:

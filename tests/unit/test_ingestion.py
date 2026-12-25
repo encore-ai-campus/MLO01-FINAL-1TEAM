@@ -842,6 +842,16 @@ def test_link_values_are_refused_not_dropped(app, text):
     assert meta["step_next"] == [] and meta.get("required_form_id") == (None if text == DOC else "STD-FIN-001")
 
 
+def test_kept_links_written_as_numbers_are_kept_as_text(app):
+    """DB 를 직접 고친 판처럼 연결 목록에 숫자가 있어도 500 이 아니라 글로 이음."""
+    document = {"doc_id": "IT-FIN-008", "dept_owner": "FIN", "allowed_depts": ["FIN"], **{k: PREVIOUS[k] for k in (
+        "title", "doc_type", "source_tier", "knowledge_pack")}}
+    raw = "---\ndoc_id: IT-FIN-008\nstep_prev: [123, IT-FIN-001]\n---\n본문"
+    kept = source_header.kept_values(document, raw, published=True)
+    text, _ = source_header.with_header("본문\n", {"doc_id": "IT-FIN-008"}, fallback=kept)
+    assert parse_source(text)[0]["step_prev"] == ["123", "IT-FIN-001"]
+
+
 def test_file_with_header_takes_nothing_from_the_previous_version(app):
     calls = with_previous(app)
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
