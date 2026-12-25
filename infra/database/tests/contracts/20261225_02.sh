@@ -160,10 +160,11 @@ must_stop() {
         echo "contract 20261225_02: expected a stop matching: $pattern"
         exit 1
     fi
-    grep -F "$pattern" <<<"$output"
+    grep -E "$pattern" <<<"$output"
 }
+# Without ownership the function stops either at adding the partition or at the grants of one that exists.
 { echo 'BEGIN;'; echo "$audit_owner_sql"; drop_last_partition; echo 'SET LOCAL ROLE rag_batch; SELECT public.fn_ensure_next_quarter_partitions();'; } |
-    must_stop 'must be owner of table auth_audit_log'
+    must_stop '(must be owner of|permission denied for) table auth_audit_log'
 { echo 'BEGIN;'; cat "$prepare_file"; } | must_stop 'Unexpected DB01 scheduled jobs target or audit table owner'
 { echo 'BEGIN;'; echo "$fingerprint"; echo 'ALTER TABLE public.auth_audit_log_default OWNER TO rag_admin;'; cat "$prepare_file"; } |
     must_stop 'Unexpected DB01 scheduled jobs target or audit table owner'
