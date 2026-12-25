@@ -66,6 +66,21 @@ def test_a_file_that_never_ends_is_stopped(monkeypatch):
         assert convert(GOOD, "docx").markdown
 
 
+def limits_in_the_child(monkeypatch, name):
+    child_that(monkeypatch, f"import resource; from rag_pipeline.convert.errors import Converted; return Converted(str(resource.getrlimit(resource.{name})), ())")
+    return convert(GOOD, "docx", Limits(5, 30, memory_bytes=700 << 20)).markdown
+
+
+def test_the_child_runs_under_a_processor_limit(monkeypatch):
+    assert limits_in_the_child(monkeypatch, "RLIMIT_CPU") == "(30, 31)"
+    assert limits_in_the_child(monkeypatch, "RLIMIT_CORE") == "(0, 0)"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="macOS 는 메모리 상한을 받지 않음")
+def test_the_child_runs_under_a_memory_limit(monkeypatch):
+    assert limits_in_the_child(monkeypatch, "RLIMIT_AS") == str((700 << 20, 700 << 20))
+
+
 def test_running_out_of_memory_and_crashes_have_codes(monkeypatch):
     for body, code in (("raise MemoryError", "TOO_LARGE"), ("import os; os.kill(os.getpid(), 9)", "TOO_LARGE"), ("raise RecursionError", "FAILED"), ("import os; os._exit(3)", "FAILED")):
         child_that(monkeypatch, body)
