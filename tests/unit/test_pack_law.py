@@ -6,8 +6,9 @@ import pytest
 
 from fakes_pack import law, write_pack
 from rag_pipeline import pack_input
+from rag_pipeline.law.store import CHUNK, LAW, embed_law
 from rag_pipeline.pack_database import InstallError
-from rag_pipeline.pack_law import CHUNK, LAW, embed_law, pending_laws
+from rag_pipeline.pack_law import pending_laws
 
 
 class _Conn:

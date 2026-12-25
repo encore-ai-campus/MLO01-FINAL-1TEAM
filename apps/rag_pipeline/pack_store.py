@@ -8,10 +8,11 @@ from urllib.parse import unquote, urlsplit
 
 import asyncpg
 
-from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
+from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.law.store import embed_law, write_law
 from rag_pipeline.pack_database import InstallError, check_permissions
 from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
-from rag_pipeline.pack_law import embed_law, pending_laws, write_law
+from rag_pipeline.pack_law import pending_laws
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.embedding import OpenAIEmbeddingClient
 
@@ -145,7 +146,6 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
                     if await pending_laws(conn, replace(pack, laws=(law,), chunks={vid: chunks})):
                         if vectors is None:
                             raise InstallError("law disappeared after preflight; rerun the same pack")
-                        await IndexDictionary.load(conn)
                         await write_law(conn, law, chunks, vectors)
                         state["changed_count"] += 1 + len(chunks)
                     state["completed"].append(str(vid))
