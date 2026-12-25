@@ -10,10 +10,16 @@ _PACKAGED = {"docx": read_docx, "hwpx": read_hwpx}
 
 def run(data: bytes, kind: str, limits: Limits) -> Converted:
     check_format(data, kind)
-    notices = Notices()
-    found, ledger = _PACKAGED[kind](Package(data, limits.max_xml_bytes), notices)
-    written = write(list(found), notices)
-    ledger.check(written.everything)
+    notices, ledger = Notices(), None
+    if kind == "pdf":
+        from rag_pipeline.convert.pdf import read_pdf  # Word · 한글에는 PDF 도구를 올리지 않음
+        blocks = read_pdf(data, limits.max_pages, notices)
+    else:
+        found, ledger = _PACKAGED[kind](Package(data, limits.max_xml_bytes), notices)
+        blocks = list(found)
+    written = write(blocks, notices)
+    if ledger:
+        ledger.check(written.everything)
     if not written.markdown.strip():
         raise ConvertError("EMPTY")
     return Converted(written.markdown, notices.codes())
