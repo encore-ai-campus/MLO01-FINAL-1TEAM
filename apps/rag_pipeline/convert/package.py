@@ -17,6 +17,7 @@ _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # 옛 .doc · .hwp, 그리고 암호
 _ENCRYPTED_OLE = "EncryptedPackage".encode("utf-16-le")
 _DRM = (b"DRMONE", b"SCDSA", b"<DOCUMENT SAFER", b"MarkAny")  # 문서 보안 제품이 파일 앞에 붙이는 표시
 _MANIFEST = "META-INF/manifest.xml"
+MAX_MANIFEST_BYTES = 256 << 10  # 접수 앱이 직접 읽는 유일한 XML 이라 작게. 실물은 수백 바이트
 _ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, ValueError, OSError, KeyError)
 
 
@@ -65,14 +66,14 @@ class Package:
         if any(info.flag_bits & 1 for info in self._zip.infolist()):
             raise ConvertError("ENCRYPTED")
         if _MANIFEST in self.names and any(
-                el.tag.endswith(":encryption-data") for unit in self.elements(_MANIFEST, 2) for el in unit.iter()):
+                el.tag.endswith(":encryption-data") for unit in self.elements(_MANIFEST, 2, Budget(MAX_MANIFEST_BYTES)) for el in unit.iter()):
             raise ConvertError("ENCRYPTED")
 
-    def elements(self, name: str, depth: int) -> Iterator[Element]:
-        """`name` 의 XML 에서 `depth` 깊이의 요소를 하나씩."""
+    def elements(self, name: str, depth: int, budget: Budget | None = None) -> Iterator[Element]:
+        """`name` 의 XML 에서 `depth` 깊이의 요소를 하나씩. `budget` 이 없으면 문서 전체의 상한에서 뺌."""
         try:
             with self._zip.open(name) as raw:
-                yield from elements(raw, depth, self.budget)
+                yield from elements(raw, depth, budget or self.budget)
         except _ZIP_ERRORS:
             raise ConvertError("BROKEN") from None
         except RuntimeError as e:  # zipfile 은 암호 걸린 파일을 RuntimeError 로 알림

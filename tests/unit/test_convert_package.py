@@ -49,6 +49,12 @@ def test_locked_files_are_reported_as_encrypted():
     assert code(check_format, bytes(flagged), "docx") == "ENCRYPTED"
 
 
+def test_the_list_of_locked_files_is_read_only_up_to_a_small_size():
+    data = hwpx("가", **{"META-INF__manifest": MANIFEST.format("<a/>" * 100_000)})
+    assert len(data) < 5_000
+    assert code(check_format, data, "hwpx") == "TOO_LARGE"
+
+
 def test_unpacked_size_is_counted_not_trusted():
     data = packed({"word/document.xml": document("<w:p><w:r><w:t>가</w:t></w:r></w:p>" * 20_000)})
     assert code(lambda: list(Package(data, 100_000).elements("word/document.xml", 3))) == "TOO_LARGE"
