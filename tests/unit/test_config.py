@@ -341,29 +341,21 @@ def test_pipeline_operational_constants_env_and_validation(monkeypatch):
 
 
 def test_pack_cli_operational_constants_and_env_overrides(monkeypatch):
-    from rag_pipeline import pack_ontology, pack_store, retag_chunks
+    from rag_pipeline import pack_store
     from rag_pipeline.pack_database import InstallError
 
     assert (pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S, pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == (30.0, 5.0)
-    assert (pack_ontology.DEFAULT_ONTOLOGY_BATCH_SIZE, retag_chunks.VERSION_PREFETCH) == (256, 64)
-    for key in ("RAG_PACK_EMBED_TIMEOUT_S", "RAG_PACK_DB_TIMEOUT_S", "RAG_PACK_ONTOLOGY_BATCH_SIZE"):
+    for key in ("RAG_PACK_EMBED_TIMEOUT_S", "RAG_PACK_DB_TIMEOUT_S"):
         monkeypatch.delenv(key, raising=False)
     assert pack_store._positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S) == 30.0
     assert pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == 5.0
-    assert pack_ontology._ontology_batch_size() == 256
 
     monkeypatch.setenv("RAG_PACK_EMBED_TIMEOUT_S", "45.5")
     monkeypatch.setenv("RAG_PACK_DB_TIMEOUT_S", "8.0")
-    monkeypatch.setenv("RAG_PACK_ONTOLOGY_BATCH_SIZE", "128")
     assert pack_store._positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S) == 45.5
     assert pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == 8.0
-    assert pack_ontology._ontology_batch_size() == 128
 
     for bad in ("0", "-1", "nan", "inf", "abc"):
         monkeypatch.setenv("RAG_PACK_DB_TIMEOUT_S", bad)
         with pytest.raises(InstallError, match="RAG_PACK_DB_TIMEOUT_S"):
             pack_store._positive_float_env("RAG_PACK_DB_TIMEOUT_S", pack_store.DEFAULT_PACK_DB_TIMEOUT_S)
-    for bad in ("0", "-5", "abc"):
-        monkeypatch.setenv("RAG_PACK_ONTOLOGY_BATCH_SIZE", bad)
-        with pytest.raises(InstallError, match="RAG_PACK_ONTOLOGY_BATCH_SIZE"):
-            pack_ontology._ontology_batch_size()

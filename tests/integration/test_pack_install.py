@@ -13,10 +13,10 @@ from rag_api.settings import ontology
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
+from rag_pipeline.pack_ontology import CONCEPT
 from rag_pipeline.pack_ontology import PRIVILEGES as ONTOLOGY_PRIVILEGES
-from rag_pipeline.pack_ontology import RETAG_PRIVILEGES
 from rag_pipeline.pack_checkpoint import CONTROL_PRIVILEGES, checkpoint_name
-from rag_pipeline.pack_database import InstallError
+from rag_pipeline.pack_database import InstallError, insert_rows
 from rag_pipeline.pack_store import apply_pack
 from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
@@ -301,8 +301,7 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                     await apply_pack(login, pack, target)
                 assert await history(owner, pack) == (None, 0)
                 assert await owner.fetchval("SELECT count(*) FROM ontology_concept") == inserted_before
-                for (table, _), columns in RETAG_PRIVILEGES.items():
-                    await owner.execute(f"GRANT UPDATE ({', '.join(columns)}) ON {table} TO {ROLE}")
+                await owner.execute(f"GRANT UPDATE ({', '.join(ONTOLOGY_PRIVILEGES[('chunk', 'UPDATE')])}) ON chunk TO {ROLE}")
                 after_grants = await effective_chunk_updates(login)
                 assert after_grants == {"tsv": True, "concept_ids": True, "applied_dict_version": True,
                                         "content": False, "embedding": False}
@@ -439,7 +438,7 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
     async def run(pool):
         async with pool.acquire() as owner:
             target = await owner.fetchval("SELECT current_database()")
-            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES | RETAG_PRIVILEGES)
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES)
             try:
                 await apply_pack(login, initial, target)
                 await ontology.reload_if_changed(owner)
@@ -512,7 +511,7 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
 
 
 @pytest.mark.parametrize("case", ["unaffected", "identical", "chunk", "law_chunk", "race"])
-def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_dsn, tmp_path, case):
+def test_terms_need_the_index_update_rights_and_change_only_matching_rows(with_pool, test_dsn, tmp_path, case):
     color, version = {"unaffected": ("초록", "u"), "identical": ("보라", "i"), "chunk": ("노랑", "c"),
                       "law_chunk": ("주황", "l"), "race": ("파랑", "r")}[case]
     term = f"{color} 정합표식"
@@ -528,12 +527,21 @@ def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_ds
             label = f"RETAG-{case}"
             try:
                 await owner.execute("REVOKE UPDATE ON chunk, law_chunk FROM rag_pipeline")
+                missing = [f"{table}.{column} UPDATE" for table in ("chunk", "law_chunk") for column in ONTOLOGY_PRIVILEGES[(table, "UPDATE")]]
+                with pytest.raises(InstallError) as error:
+                    await apply_pack(login, pack, target)
+                assert str(error.value).endswith(": " + ", ".join(missing)) and await history(owner, pack) == (None, 0)
+                assert not await owner.fetchval("SELECT EXISTS (SELECT FROM ontology_concept WHERE concept_id=$1)", entry["concept_id"])
                 assert await login.fetchval("SELECT session_user=current_user AND current_user='rag_pipeline'")
                 assert not any((await effective_chunk_updates(login)).values())
                 assert not await login.fetchval("SELECT has_column_privilege('public.law_chunk','tsv','UPDATE')")
                 # For the identical case both index lexeme sets are already normalized. The B concept is
                 # outside the C document's ACL, and changing only its recorded dictionary version is a no-op.
-                await IndexDictionary.load(owner, pending=pack.concepts if case == "identical" else ())
+                async with owner.transaction():
+                    if case == "identical":
+                        await insert_rows(owner, "ontology_concept", CONCEPT, pack.concepts)
+                    await IndexDictionary.load(owner)
+                    await owner.execute("DELETE FROM ontology_concept WHERE concept_id=$1", entry["concept_id"])
                 cid = await seed_index_doc(owner, label, "C", ["ALL_EMP"], "합성 문서", "제1조",
                                            matched if case in ("identical", "chunk") else "다른 내용")
                 law_id = await seed_index_law(owner, f"LAW-{label}",
@@ -568,21 +576,9 @@ def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_ds
                         return result
 
                 needed = {"chunk": "chunk", "law_chunk": "law_chunk", "race": "chunk"}.get(case)
-                if needed:
-                    with pytest.raises(InstallError, match=rf": {needed}\.tsv UPDATE") as error:
-                        await apply_pack(RacingLogin() if case == "race" else login, pack, target)
-                    state, logs = await history(owner, pack)
-                    assert logs == 0 and await snapshot() == before
-                    assert not await owner.fetchval("SELECT EXISTS (SELECT FROM ontology_concept WHERE concept_id=$1)", entry["concept_id"])
-                    if case == "race":
-                        assert state["status"] == "installing" and state["completed"] == 0 and state["changed_count"] == 0
-                    else:
-                        assert state is None
-                    columns = RETAG_PRIVILEGES[(needed, "UPDATE")]
-                    assert str(error.value).endswith(", ".join(f"{needed}.{column} UPDATE" for column in columns))
-                    await owner.execute(f"GRANT UPDATE ({', '.join(columns)}) ON {needed} TO rag_pipeline")
-
-                result = await apply_pack(login, pack, target)
+                for table in ("chunk", "law_chunk"):
+                    await owner.execute(f"GRANT UPDATE ({', '.join(ONTOLOGY_PRIVILEGES[(table, 'UPDATE')])}) ON {table} TO rag_pipeline")
+                result = await apply_pack(RacingLogin() if case == "race" else login, pack, target)
                 assert (result["status"], result["changed_count"]) == ("installed", 1)
                 assert (result["retagged_chunks"], result["retagged_law_chunks"]) == (int(needed == "chunk"), int(needed == "law_chunk"))
                 after = await snapshot()
@@ -623,7 +619,7 @@ def test_packs_that_share_a_dictionary_version_add_to_the_company_dictionary(wit
     async def run(pool):
         async with pool.acquire() as owner:
             target = await owner.fetchval("SELECT current_database()")
-            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES | RETAG_PRIVILEGES)
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES)
             try:
                 await owner.execute("INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, allowed_depts, security_level)"
                                     " VALUES ('COMPANY-1', 'v-test', '나눔병 표식', '회사가 더한 용어', '{ALL_EMP}', 'C')")

@@ -1,34 +1,18 @@
 """Add the pack's terms and change affected index fields in the same transaction."""
 import json
-import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
-from rag_pipeline.pack_database import InstallError, check_permissions, insert_rows
+from rag_pipeline.pack_database import InstallError, insert_rows
 from rag_pipeline.pack_kind import Run
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks, look_again
-from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
+from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
 from rag_shared.policy import GRADE_A
 from rag_shared.term_overlap import find_overlap
 from rag_shared.tokenize import dictionary_match_key, tsv_source
-
-DEFAULT_ONTOLOGY_BATCH_SIZE = SCAN_PREFETCH
-
-
-def _ontology_batch_size() -> int:
-    raw = os.environ.get("RAG_PACK_ONTOLOGY_BATCH_SIZE")
-    if raw is None or raw == "":
-        return DEFAULT_ONTOLOGY_BATCH_SIZE
-    try:
-        value = int(raw)
-        if value < 1:
-            raise ValueError
-    except ValueError:
-        raise InstallError("RAG_PACK_ONTOLOGY_BATCH_SIZE must be a positive integer") from None
-    return value
 
 CONCEPT = ("concept_id", "dict_version", "schema_version", "canonical_term", "synonyms", "term_type", "dept_owner",
            "parent_concept_id", "related_doc_ids", "description", "knowledge_pack", "source_type", "source_doc_id",
@@ -42,8 +26,6 @@ PRIVILEGES = {
     ("chunk", "SELECT"): ("chunk_id", "version_id", "doc_id", "section_path", "content", "tsv", "concept_ids"),
     ("law_chunk", "SELECT"): ("law_chunk_id", "law_version_id", "section_path", "content", "tsv"),
     ("law_reference", "SELECT"): ("law_version_id", "title"),
-}
-RETAG_PRIVILEGES = {
     ("chunk", "UPDATE"): ("tsv", "concept_ids", "applied_dict_version"),
     ("law_chunk", "UPDATE"): ("tsv",),
 }
@@ -126,67 +108,48 @@ def _used(rows) -> list[dict]:
     return [row for row in rows if row["status"] == "approved" and row["is_active"]]
 
 
-async def retag_batches(conn, dictionary, changed, *, law, batch_size: int | None = None):
-    size = _ontology_batch_size() if batch_size is None else batch_size
-    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-        raise InstallError("RAG_PACK_ONTOLOGY_BATCH_SIZE must be a positive integer")
+async def _retag_batches(conn, dictionary, changed, *, law):
     updates = []
-    async for row, title, acl in changed_chunks(conn, changed, law=law, prefetch=size):
+    async for row, title, acl in changed_chunks(conn, changed, law=law):
         source = tsv_source(title, row["section_path"], row["content"])
         item = {"id": row["law_chunk_id" if law else "chunk_id"], "source": source}
         if not law:
             item["concepts"] = dictionary.concepts(source, *acl)
         updates.append(item)
-        if len(updates) >= size:
+        if len(updates) >= SCAN_PREFETCH:
             yield json.dumps(updates)
             updates.clear()
     if updates:
         yield json.dumps(updates)
 
 
-async def retag(conn, dictionary, changed, *, dict_version, law, preview):
-    table, has_diff, update = ("law_chunk", LAW_HAS_DIFF, LAW_UPDATE) if law else ("chunk", DOC_HAS_DIFF, doc_update("chunk"))
-    args = () if law else (dict_version,)
-    count = 0
-    checked = False
-    async for batch in retag_batches(conn, dictionary, changed, law=law):
-        if not await conn.fetchval(has_diff, batch):
-            continue
-        if not checked:
-            permission = (table, "UPDATE")
-            await check_permissions(conn, {permission: RETAG_PRIVILEGES[permission]})
-            checked = True
-        if preview:
-            break
-        count += row_count(await conn.execute(update, batch, *args))
-    return count
+async def _retag(conn, dictionary, changed, *, dict_version, law):
+    update, args = (LAW_UPDATE, ()) if law else (doc_update("chunk"), (dict_version,))
+    return sum([row_count(await conn.execute(update, batch, *args)) async for batch in _retag_batches(conn, dictionary, changed, law=law)])
 
 
-async def retag_ontology(conn, pending, *, preview=False):
+async def _retag_ontology(conn, pending):
     active = _used(pending)
     changed = {dictionary_match_key(term) for row in active
                for term in (row["canonical_term"], *row["synonyms"])} - {""}
     if not changed:
         return 0, 0
-    dictionary = await IndexDictionary.load(conn, pending=active if preview else ())
+    dictionary = await IndexDictionary.load(conn)
     stamp = pending[0]["dict_version"]
-    return (await retag(conn, dictionary, changed, dict_version=stamp, law=False, preview=preview),
-            await retag(conn, dictionary, changed, dict_version=stamp, law=True, preview=preview))
+    return (await _retag(conn, dictionary, changed, dict_version=stamp, law=False),
+            await _retag(conn, dictionary, changed, dict_version=stamp, law=True))
 
 
 async def write_ontology(conn, pending):
-    # Recheck index differences under the write transaction's dictionary lock.
     await insert_rows(conn, "ontology_concept", CONCEPT, pending)
-    written = await retag_ontology(conn, pending)
+    written = await _retag_ontology(conn, pending)
     await look_again(conn)
     return written
 
 
 async def check_terms(run: Run, arriving: Mapping[str, dict], others: Collection[str]) -> bool:
-    """쓰기 전에 충돌과 권한을 봄. 새로 넣을 용어가 있으면 참."""
-    new = await new_terms(run, arriving, others)
-    await retag_ontology(run.conn, new.rows, preview=True)
-    return bool(new.rows)
+    """쓰기 전에 충돌을 봄. 새로 넣을 용어가 있으면 참."""
+    return bool((await new_terms(run, arriving, others)).rows)
 
 
 async def write_terms(run: Run, others: Collection[str]) -> int:

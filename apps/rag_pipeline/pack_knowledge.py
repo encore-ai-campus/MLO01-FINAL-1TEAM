@@ -12,7 +12,7 @@ from rag_pipeline.pack_departments import check_same_map
 from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_model import Pack, PackDocument
 from rag_pipeline.pack_ontology import PRIVILEGES as TERM_PRIVILEGES
-from rag_pipeline.pack_ontology import RETAG_PRIVILEGES, check_terms, write_terms
+from rag_pipeline.pack_ontology import check_terms, write_terms
 from rag_pipeline.publish import ChunkOwner, NewVersion, insert_chunks, insert_document, insert_version, point_to_version, version_head
 from rag_pipeline.reservation_locks import lock_document_id
 from rag_shared.current_version import KST, quarter, today_kst
@@ -63,8 +63,7 @@ def _units(pack: Pack) -> dict[str, Any]:
 
 def _privileges(pack: Pack) -> dict[tuple[str, str], tuple[str, ...]]:
     needed: dict[tuple[str, str], tuple[str, ...]] = {}
-    both = bool(pack.docs and pack.concepts)  # 방금 넣은 문서의 색인을 용어가 다시 씀
-    for used, privileges in ((pack.docs, DOCUMENT_PRIVILEGES), (pack.concepts, TERM_PRIVILEGES), (both, RETAG_PRIVILEGES)):
+    for used, privileges in ((pack.docs, DOCUMENT_PRIVILEGES), (pack.concepts, TERM_PRIVILEGES)):
         for key, columns in privileges.items() if used else ():
             needed[key] = tuple(dict.fromkeys((*needed.get(key, ()), *columns)))
     return needed
