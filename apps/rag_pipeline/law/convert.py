@@ -14,7 +14,7 @@ _LEVEL = re.compile(r"제\d+(?:-\d+)?([편장절관])(?:의\d+)?(?=\s|<|$)")
 _TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: 제3조(전자(세금)계산서)
 _RULE_ARTICLE = re.compile(rf"(제\d+(?:-\d+)?조(?:의\d+)?)\s*(?:{_TITLE}|(삭\s*제))")
 _REMOVED = re.compile(r"제\d+조(?:의\d+)?\s*삭\s*제")
-_ROMAN = re.compile(r"([Ⅰ-Ⅻ]+)\s*[.．]\s*(.+)")
+_ROMAN = re.compile(r"([Ⅰ-Ⅻ]+|[IVX]+)\s*[.．]\s*(.+)")  # 첫 제목만 영문 I 로 적힌 규칙이 있음
 _IMAGE = re.compile(r"</?img\b[^>]*>", re.I)
 _NOTE = re.compile(r"\s*<[^<>]*>")  # 제목 뒤의 <개정 2009.12.31>
 _CLAUSES = (("항", ""), ("호", "  "), ("목", "    "))

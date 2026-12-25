@@ -66,6 +66,10 @@ def test_rule_without_articles_is_split_by_roman_numerals():
     assert "<img" not in rule.markdown and "</img" not in rule.markdown
 
 
+def test_first_roman_numeral_written_in_latin_letters():
+    assert list(_articles(_rule_of("I. 목적\n가\nⅡ. 정  의\n나"))) == ["I (목적)", "Ⅱ (정의)"]
+
+
 def _rule_of(*cells):
     raw = _raw("rule_roman.xml").decode()
     body = "".join(f"<조문내용>{c}</조문내용>" for c in cells)
