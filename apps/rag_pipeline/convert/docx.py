@@ -1,4 +1,5 @@
 """Word(.docx) → 문단과 표. 읽는 규칙은 `Final_Project_local/tools/document_extraction` 의 추출 도구에서 넓힘."""
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from xml.etree.ElementTree import Element
@@ -13,7 +14,11 @@ from rag_pipeline.convert.tables import table
 from rag_pipeline.convert.xml_read import every, first, whole
 
 _SKIPPED = frozenset({"w:pPr", "w:rPr", "w:sectPr", "w:sdtPr", "w:tblPr", "w:tblGrid", "w:trPr", "w:tcPr", "w:instrText"})
-_SYMBOLS = {"F0FE": "☑", "F052": "☑", "F0A8": "□", "F06F": "□", "F0A3": "□", "F06E": "■", "F06C": "●", "F0FC": "✓", "F0E0": "→", "F0B7": "·"}
+# (글꼴, 글자의 끝 두 자리). 같은 번호가 글꼴마다 다른 기호: A3 은 Symbol 의 `≤`, Wingdings 2 의 `□`
+_SYMBOLS = {("symbol", "A3"): "≤", ("symbol", "B3"): "≥", ("symbol", "B1"): "±", ("symbol", "B4"): "×", ("symbol", "B7"): "·",
+            ("wingdings", "FE"): "☑", ("wingdings", "FC"): "✓", ("wingdings", "A8"): "□", ("wingdings", "6F"): "□", ("wingdings", "6E"): "■",
+            ("wingdings", "6C"): "●", ("wingdings", "E0"): "→", ("wingdings 2", "52"): "☑", ("wingdings 2", "A3"): "□"}
+_SYMBOL_CODE = re.compile(r"(?:F0|00)?([0-9A-F]{2})", re.I)
 UNKNOWN_SYMBOL = "[기호]"
 
 
@@ -45,8 +50,8 @@ class _Docx:
             "w:txbxContent": lambda el, out: out.later.append(lambda: self._container(el)),
             "w:footnoteReference": lambda el, out: self._note("footnote", el, out),
             "w:endnoteReference": lambda el, out: self._note("endnote", el, out),
-            "pic:pic": self._object("IMAGE"), "v:imagedata": self._object("IMAGE"), "c:chart": self._object("CHART"),
-            "dgm:relIds": self._object("SMARTART"), "w:object": self._object("EMBEDDED"),
+            "pic:pic": self._object("IMAGE"), "v:imagedata": self._object("IMAGE"), "c:chart": self._object("CHART"), "cx:chart": self._object("CHART"),
+            "dgm:relIds": self._object("SMARTART"), "w:object": self._object("EMBEDDED"), "w:subDoc": self._object("EMBEDDED"),
         }
 
     def blocks(self) -> Iterator[Block]:
@@ -144,7 +149,8 @@ class _Docx:
 
     def _symbol(self, el: Element, out: _Inline) -> None:
         self.ledger.drop(el, "SYMBOL")
-        out.parts.append(_SYMBOLS.get(el.get("w:char", "").upper(), UNKNOWN_SYMBOL))
+        code = _SYMBOL_CODE.fullmatch(el.get("w:char", ""))
+        out.parts.append(_SYMBOLS.get((el.get("w:font", "").lower(), code[1].upper()), UNKNOWN_SYMBOL) if code else UNKNOWN_SYMBOL)
 
     def _word_art(self, el: Element, out: _Inline) -> None:
         self.ledger.use(el)

@@ -4,11 +4,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from rag_pipeline.clauses import path_of, push_hash, stacked
-from rag_pipeline.convert.blocks import Block
+from rag_pipeline.convert.blocks import PRIVATE_USE, Block
 from rag_pipeline.convert.errors import MAX_MARKDOWN_CHARS, ConvertError, Notices
 from rag_pipeline.convert.headings import (
     ATTACHED, SUPPLEMENT, Heading, find_heading, heading_of, join_name, looks_like_heading, names_previous, number_only)
 from rag_pipeline.convert.toc import toc_lines
+
+_PRIVATE = re.compile(f"[{PRIVATE_USE}]")
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ def write(blocks: list[Block], notices: Notices) -> Written:
     lines = list(_with_names(_lines(blocks)))
     skipped = toc_lines(lines)
     notices.add("TOC", len(skipped))
+    notices.add("UNREADABLE", sum(len(_PRIVATE.findall(block.text)) for block in lines))  # PDF 는 읽으면서 이미 다른 글자로 바꾸고 셈
     writer = _Writer(notices)
     everything: list[str] = []
     for i, block in enumerate(lines):

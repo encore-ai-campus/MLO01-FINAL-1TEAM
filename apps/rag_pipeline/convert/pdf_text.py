@@ -7,7 +7,7 @@ from typing import Any
 
 from pdfplumber.utils.text import chars_to_textmap
 
-from rag_pipeline.convert.blocks import plain
+from rag_pipeline.convert.blocks import PRIVATE_USE, plain
 from rag_pipeline.convert.pdf_lines import Line, join_cell
 
 # 1단계에서 실물 PDF 로 정한 값. 회사 정책이 아니라 읽기의 정확도를 정하는 값
@@ -15,7 +15,7 @@ WORD_GAP, WIDE_GAP = 0.3, 0.5  # 글자 크기의 이만큼 벌어지면 빈칸.
 SPACE_WIDTH = 0.4  # 글자 크기에서 빈칸의 폭이 넘지 않는 몫. 한글은 0.9 안팎
 MARGIN_SHARE = 0.12  # 쪽의 위 · 아래에서 머리글이 놓이는 몫
 UNKNOWN = "\ufffd"  # 알 수 없는 글자 자리에 남기는 표시
-UNREADABLE = re.compile(r"\(cid:\d+\)|[\ue000-\uf8ff\ufffd\U000f0000-\U0010fffd\x00-\x08\x0e-\x1f]")
+UNREADABLE = re.compile(rf"\(cid:\d+\)|[{PRIVATE_USE}{UNKNOWN}\x00-\x08\x0e-\x1f]")
 _BULLET = re.compile(rf"\s*{UNKNOWN}\s*(?=[^\s{UNKNOWN}])")  # 줄 맨 앞의 하나
 _AROUND = [(right, down) for right in (-1, 0, 1) for down in (-1, 0, 1)]
 

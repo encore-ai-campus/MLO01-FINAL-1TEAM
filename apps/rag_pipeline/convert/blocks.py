@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 IMAGE = "[그림]"
+PRIVATE_USE = "\ue000-\uf8ff\U000f0000-\U0010fffd"  # 글꼴마다 모양이 달라 무슨 글자인지 알 수 없는 자리
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
 _PLAIN = {**_INVISIBLE, **dict.fromkeys(map(ord, "\u00a0\u2007\u202f\u2002\u2003\u2009\u3000"), " "),
           **dict.fromkeys(map(ord, "\u2010\u2011"), "-"), ord("\u2028"): "\n", ord("\u000b"): "\n"}

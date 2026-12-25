@@ -120,11 +120,12 @@ def test_controls_links_fields_and_formulas_keep_their_text():
         p(run("010") + "<w:r><w:noBreakHyphen/></w:r>" + run("1234")),
         p('<w:r><w:ruby><w:rt>' + run("한도") + "</w:rt><w:rubyBase>" + run("限度") + "</w:rubyBase></w:ruby></w:r>"),
         p('<w:r><w:pict><v:shape><v:textpath string="대외비"/></v:shape></w:pict></w:r>'),
-        p('<w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:sym w:font="X" w:char="F123"/></w:r>' + run("동의")),
+        p('<w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:sym w:font="X" w:char="F0FE"/><w:sym w:font="Wingdings" w:char="F123"/></w:r>' + run("동의")),
+        p(run("5") + "".join(f'<w:r><w:sym w:font="{font}" w:char="{code}"/></w:r>' for font, code in (("Symbol", "F0A3"), ("Symbol", "00b3"), ("Symbol", "F0B1"), ("Symbol", "F0B4"), ("Wingdings 2", "F0A3"), ("Symbol", "F06C")))),
         p('<w:r><w:fldChar><w:ffData><w:ddList><w:result w:val="1"/><w:listEntry w:val="상"/><w:listEntry w:val="하"/></w:ddList></w:ffData></w:fldChar></w:r>'))
-    for wanted in ("### 제3조(양식)", "칸 안의 글", "제5조 참조 링크 태그", "(기본급)/(209)", "010-1234", "限度(한도)", "대외비", "☑[기호]동의", "\n하\n"):
+    for wanted in ("### 제3조(양식)", "칸 안의 글", "제5조 참조 링크 태그", "(기본급)/(209)", "010-1234", "限度(한도)", "대외비", "☑[기호][기호]동의", "5≤≥±×□[기호]", "\n하\n"):
         assert wanted in text
-    assert codes == ("FORMULA:1", "RUBY:1", "SYMBOL:2", "WORD_ART:1")
+    assert codes == ("FORMULA:1", "RUBY:1", "SYMBOL:9", "WORD_ART:1")
 
 
 def test_what_is_left_out_is_counted_by_kind():
@@ -185,3 +186,12 @@ def test_word_written_in_strict_form_reads_the_same():
 
 def test_a_file_without_text_is_empty():
     assert failure("<w:p/>") == "EMPTY"
+
+
+def test_a_new_kind_of_chart_and_a_linked_document_are_reported():
+    chart = "<w:r><mc:AlternateContent><mc:Choice><w:drawing><cx:chart/></w:drawing></mc:Choice><mc:Fallback><w:drawing><a:t>이 버전에서는 볼 수 없습니다</a:t></w:drawing></mc:Fallback></mc:AlternateContent></w:r>"
+    assert read(p(run("앞") + chart), p(run("뒤") + "<w:subDoc/>")) == ("앞[그림]\n\n뒤[그림]\n", ("CHART:1", "EMBEDDED:1"))
+
+
+def test_characters_only_one_font_knows_are_counted():
+    assert read("가\ue0bc\uf8f7 나", tbl(("\U000f0001", "다"))) == ("가\ue0bc\uf8f7 나\n\n| \U000f0001 | 다 |\n| --- | --- |\n", ("UNREADABLE:3",))

@@ -26,7 +26,7 @@ HWPX_LEFT_OUT: LeftOut = ((re.compile(r"Contents/masterpage\d*\.xml", re.I), "HE
 
 _DOCX_TEXT = frozenset({"w:t", "m:t", "a:t"})
 # 견줄 글은 없지만 말없이 지나치면 안 되는 자리: 기호, 양식의 고른 값, 그림, 끼운 것
-_DOCX_MARKS = frozenset({"w:sym", "w:checkBox", "w:ddList", "pic:pic", "v:imagedata", "c:chart", "dgm:relIds", "o:OLEObject", "w:altChunk"})
+_DOCX_MARKS = frozenset({"w:sym", "w:checkBox", "w:ddList", "pic:pic", "v:imagedata", "c:chart", "cx:chart", "dgm:relIds", "o:OLEObject", "w:altChunk", "w:subDoc"})
 _HWPX_TEXT = frozenset({"hp:t", "hp:mainText", "hp:subText", "hp:script", "hp:text"})
 _HWPX_MARKS = frozenset({"hp:pic", "hp:ole", "hp:chart", "hp:video"})
 _HWPX_ATTRIBUTES = {"hp:compose": "composeText", "hp:textart": "text", "hp:btn": "caption", "hp:radioBtn": "caption",

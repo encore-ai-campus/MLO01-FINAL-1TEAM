@@ -17,7 +17,7 @@ _BLOCK = 1 << 16
 _OFFICE = {"wordprocessingml/main": "w", "drawingml/main": "a", "officeDocument/math": "m", "drawingml/chart": "c",
            "drawingml/diagram": "dgm", "drawingml/picture": "pic", "officeDocument/relationships": "r"}
 _EXACT = {"http://schemas.openxmlformats.org/markup-compatibility/2006": "mc", "urn:schemas-microsoft-com:vml": "v", "urn:schemas-microsoft-com:office:office": "o",
-          "http://schemas.microsoft.com/office/word/2010/wordml": "w14", "http://www.w3.org/XML/1998/namespace": "xml"}
+          "http://schemas.microsoft.com/office/word/2010/wordml": "w14", "http://schemas.microsoft.com/office/drawing/2014/chartex": "cx", "http://www.w3.org/XML/1998/namespace": "xml"}
 _HANGUL = {"paragraph": "hp", "section": "hs", "head": "hh", "core": "hc", "master-page": "hm"}
 
 
