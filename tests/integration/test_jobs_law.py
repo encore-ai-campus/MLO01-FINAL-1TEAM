@@ -5,6 +5,7 @@ from functools import partial
 
 import asyncpg
 import pytest
+from eval_retrieval import laws_in_force
 from jobs_common import caller
 from law_common import CountingEmbedder, LawGoKr, RuleWorld, World, day, law_body
 from storage_fakes import MemoryLawRawStore
@@ -277,6 +278,17 @@ def test_retag_looks_again_only_when_laws_were_written_with_another_dictionary(r
         assert (await today.sync())[1] == 0 and await recorded() == now  # 아무것도 쓰지 않은 날
         await today.set()
         assert (await today.sync())[1] == 1 and await recorded() == ""  # 다시 켜며 새 사전으로 씀
+    run(check)
+
+
+def test_eval_script_knows_the_new_versions(run):
+    """평가 스크립트의 "시행 중인 판"이 옛 번호 · 새 번호 모두 앱의 조건과 같음."""
+    async def check(today):
+        today.source.worlds[A].items.append(("2027-03-01", "2026-12-20", 101, ""))
+        await today.set(extra_law_ids=[A])
+        await today.sync()
+        assert await laws_in_force(today.conn, day("2026-12-25")) == {(code_of(A), "20261210-100")}
+        assert await laws_in_force(today.conn, day("2027-03-01")) == {(code_of(A), "20270301-101")}
     run(check)
 
 

@@ -35,12 +35,13 @@ from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_search
+from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.current_version import today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
+from rag_shared.sql import render
 from rag_shared.tokenize import tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
@@ -240,8 +241,16 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     return dict(by_code)
 
 
+async def laws_in_force(pool, today: date) -> set[tuple[str, str]]:
+    """검색한 DB 에서 기준일에 시행 중인 (법령 코드, 판). 조건은 앱의 것(`law_current`): 동기화로 들어온 판은 정제본 파일에 없음."""
+    sql, args = render("SELECT doc_code, law_version FROM law_reference lr WHERE {where}", where=law_current(today))
+    return {(r["doc_code"], r["law_version"]) for r in await pool.fetch(sql, *args)}
+
+
 def is_law_valid(law: dict, today: date, law_meta: dict[str, list[dict]] | None = None) -> bool:
-    """반환된 RelatedLaw 한 건의 시점 유효성(effective_from <= today 및 정제본 현행 law_version 대조)."""
+    """반환된 RelatedLaw 한 건의 시점 유효성. 스냅샷이 적어 둔 `in_force` 를 그대로 쓰고, 그 칸이 없는 옛 스냅샷만 정제본의 현행 판과 견줌."""
+    if "in_force" in law:
+        return law["in_force"]
     eff_raw = law.get("effective_from")
     if isinstance(eff_raw, date):
         eff_from = eff_raw
@@ -487,7 +496,6 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     cfg = Config.from_env()
     data_dir = Path(os.environ["RAG_DATA_DIR"])
     meta = load_meta(data_dir)
-    law_meta = load_law_meta(data_dir)
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
     if snapshot is not None:
@@ -511,6 +519,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
 
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
+    in_force = await laws_in_force(pool, today) if snapshot is not None else set()
 
     rows = []
     snap_questions = []
@@ -568,6 +577,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                         "section_path": law.section_path,
                         "text": law.text,
                         "effective_from": law.effective_from.isoformat(),
+                        "in_force": (law.doc_code, law.law_version) in in_force,
                     }
                     for law in law_res.related_laws
                 ]
@@ -680,7 +690,6 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                 if snapshot is not None
                 else None
             ),
-            law_meta=law_meta,
             today=today,
         ),
     }

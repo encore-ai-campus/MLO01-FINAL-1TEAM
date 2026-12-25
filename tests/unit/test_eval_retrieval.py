@@ -149,6 +149,14 @@ def test_temporal_validity_laws_against_refined_law_meta(tmp_path):
     assert tv["law_valid_rate"] == 0.2
 
 
+def test_snapshot_says_which_laws_were_in_force_in_the_searched_db():
+    """동기화로 들어온 판은 정제본 파일에 없음: 스냅샷이 적은 것을 따름."""
+    law = {"doc_code": "LAW-API-001872", "law_version": "20261210-285281", "effective_from": "2026-12-10"}
+    related = {"Q1": [law | {"in_force": True}, law | {"in_force": False}, law]}
+    m = eval_retrieval.compute_deterministic_metrics([_row("Q1")], meta=_meta(), related_laws=related, law_meta={}, today=date(2026, 12, 11))
+    assert (m["temporal_validity"]["total_laws"], m["temporal_validity"]["invalid_laws"]) == (3, 2)
+
+
 def test_recompute_file_and_cli_backwards_compatible(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
