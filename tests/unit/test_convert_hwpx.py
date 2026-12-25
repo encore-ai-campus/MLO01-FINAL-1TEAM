@@ -74,7 +74,7 @@ def test_tables_with_captions_merges_and_nesting():
     inner = htbl((0, 0, 1, 1, "12만"), (0, 1, 1, 1, "평일"))
     table = htbl((0, 0, 1, 1, "구분"), (0, 1, 1, 2, "한도"), (1, 0, 2, 1, "숙박"), (1, 1, 1, 1, "서울"), (1, 2, 1, 1, hp(hrun(inner))), (2, 1, 1, 1, "그 밖"), (2, 2, 1, 1, "9만"))
     text, _ = read(hp(hrun(table.replace("<hp:tbl>", f"<hp:tbl><hp:caption>{sub('여비 지급표')}</hp:caption>", 1))))
-    assert text.splitlines() == ["여비 지급표", "", "| 구분 | 한도 | 한도 |", "| --- | --- | --- |", "| 숙박 | 서울 | 12만 평일 |", "| 숙박 | 그 밖 | 9만 |"]
+    assert text.splitlines() == ["여비 지급표", "", "| 구분 | 한도 |  |", "| --- | --- | --- |", "| 숙박 | 서울 | 12만 평일 |", "| 숙박 | 그 밖 | 9만 |"]
 
 
 def test_the_same_rules_in_word_and_hangul_give_the_same_text():

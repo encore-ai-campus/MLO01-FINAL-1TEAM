@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert import places
-from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline, flat, table
+from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline, flat
 from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.hwpx_styles import Numbering
 from rag_pipeline.convert.ledger import Ledger
 from rag_pipeline.convert.package import Package
+from rag_pipeline.convert.tables import table
 from rag_pipeline.convert.xml_read import every, first, whole
 
 _SKIPPED = frozenset({"hp:secPr", "hp:linesegarray", "hp:parameters", "hp:shapeComment", "hp:metaTag"})

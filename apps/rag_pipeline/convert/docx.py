@@ -4,11 +4,12 @@ from dataclasses import dataclass, replace
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert import places
-from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline, table
+from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline
 from rag_pipeline.convert.docx_styles import Numbering, Styles, switched_on, value
 from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.ledger import Ledger
 from rag_pipeline.convert.package import Package
+from rag_pipeline.convert.tables import table
 from rag_pipeline.convert.xml_read import every, first, whole
 
 _SKIPPED = frozenset({"w:pPr", "w:rPr", "w:sectPr", "w:sdtPr", "w:tblPr", "w:tblGrid", "w:trPr", "w:tcPr", "w:instrText"})

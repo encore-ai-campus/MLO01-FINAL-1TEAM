@@ -1,7 +1,7 @@
 """장 · 조 제목과 Markdown. 결과는 Markdown 이 아니라 조각의 본문으로 봄(제목 줄은 조각에 들어가지 않음)."""
 import pytest
 
-from rag_pipeline.convert.blocks import Block, Cell, plain, table
+from rag_pipeline.convert.blocks import Block, plain
 from rag_pipeline.convert.errors import Notices
 from rag_pipeline.convert.headings import ATTACHED, find_heading
 from rag_pipeline.convert.markdown import write
@@ -142,20 +142,6 @@ def test_markdown_signs_in_the_body_do_not_break_it():
 def test_titles_inside_table_cells_are_not_split():
     markdown, codes = written(Block(rows=(("현행", "개정"), ("제3조(숙박비) 1박 10만원", "제3조(숙박비) 1박 12만원"))))
     assert "###" not in markdown and codes == ("WARN:CONVERT_HEADING_IN_TABLE:2",)
-
-
-def cell(row, column, text, rows=1, columns=1):
-    return Cell(row, column, rows, columns, [Block(text)])
-
-
-def test_merged_cells_repeat_their_value_and_grid_only_columns_go():
-    found = table([cell(0, 0, "구분"), cell(0, 1, "한도", columns=3), cell(1, 0, "숙박", rows=2), cell(1, 1, "서울"), cell(1, 2, "12만", columns=2), cell(2, 1, "그 밖"), cell(2, 2, "9만", columns=2)])
-    assert found[0].rows == (("구분", "한도", "한도"), ("숙박", "서울", "12만"), ("숙박", "그 밖", "9만"))
-
-
-def test_a_table_of_one_cell_becomes_paragraphs():
-    blocks = [Block("제1조(목적) 가"), Block("제2조(정의) 나")]
-    assert table([Cell(0, 0, 1, 1, blocks)]) == blocks
 
 
 def test_unbreakable_hyphens_and_spaces_become_plain():

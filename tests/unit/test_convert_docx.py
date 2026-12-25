@@ -108,7 +108,7 @@ def test_nested_and_merged_tables():
     text, _ = read(tbl(("구분", tc("한도", '<w:gridSpan w:val="2"/>')),
                        (tc("숙박", '<w:vMerge w:val="restart"/>'), "서울", tc(tbl(("12만", "평일")) + "<w:p/>")),
                        (tc("<w:p/>", "<w:vMerge/>"), "그 밖", "9만")))
-    assert text.splitlines() == ["| 구분 | 한도 | 한도 |", "| --- | --- | --- |", "| 숙박 | 서울 | 12만 평일 |", "| 숙박 | 그 밖 | 9만 |"]
+    assert text.splitlines() == ["| 구분 | 한도 |  |", "| --- | --- | --- |", "| 숙박 | 서울 | 12만 평일 |", "| 숙박 | 그 밖 | 9만 |"]
 
 
 def test_controls_links_fields_and_formulas_keep_their_text():

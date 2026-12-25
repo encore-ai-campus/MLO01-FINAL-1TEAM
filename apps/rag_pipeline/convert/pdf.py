@@ -14,10 +14,11 @@ from pdfminer.utils import decode_text
 from pdfplumber.page import Page
 from pdfplumber.utils.exceptions import PdfminerException
 
-from rag_pipeline.convert.blocks import Block, plain, table
+from rag_pipeline.convert.blocks import Block, plain
 from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.pdf_lines import Line, join_lines, without_margins
 from rag_pipeline.convert.pdf_tables import cells_of, find_tables
+from rag_pipeline.convert.tables import table
 
 # 1단계에서 실물 PDF 로 정한 값(보고서 F/report_1.md). 회사 정책이 아니라 읽기의 정확도를 정하는 값
 MIN_PAGE_CHARS = 20  # 이보다 적은데 그림이 있으면 읽지 못한 쪽

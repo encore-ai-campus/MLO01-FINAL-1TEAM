@@ -1,13 +1,9 @@
-"""변환기가 내는 글의 단위(문단 · 표)와, 표를 만드는 규칙. 형식과 관계없이 같음."""
+"""변환기가 내는 글의 단위(문단 · 표 · 칸). 형식과 관계없이 같음."""
 import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from rag_pipeline.convert.errors import ConvertError
-
-MAX_COLUMNS = 200
-MAX_CELLS = 200_000
 IMAGE = "[그림]"
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
 _PLAIN = {**_INVISIBLE, **dict.fromkeys(map(ord, "\u00a0\u2007\u202f\u2002\u2003\u2009\u3000"), " "),
@@ -16,7 +12,7 @@ _PLAIN = {**_INVISIBLE, **dict.fromkeys(map(ord, "\u00a0\u2007\u202f\u2002\u2003
 
 @dataclass(frozen=True)
 class Block:
-    """문단 하나(`text`) 또는 표 하나(`rows`). `toc` 는 원본이 차례라고 밝힌 줄, `number` 는 글 앞에 붙은 자동 번호,
+    """문단 하나(`text`) 또는 표 하나(`rows`, `text` 는 칸의 글을 한 번씩 이은 것). `toc` 는 원본이 차례라고 밝힌 줄, `number` 는 글 앞에 붙은 자동 번호,
     `quoted` 는 조문 표에서 푼 옆 칸의 글(제목 규칙을 쓰지 않음)."""
     text: str = ""
     rows: tuple[tuple[str, ...], ...] | None = None
@@ -54,27 +50,5 @@ def plain(text: str) -> str:
 
 
 def flat(blocks: list[Block]) -> str:
-    """칸 하나에 넣을 한 줄짜리 글. 겹친 표도 글로 풀림."""
-    parts = [" ".join(" ".join(row) for row in block.rows) if block.rows else block.text for block in blocks]
-    return re.sub(r"\s+", " ", " ".join(parts)).strip()
-
-
-def table(cells: list[Cell]) -> list[Block]:
-    """칸들 → 표. 합친 칸은 값을 되풀이해 채우고, 칸이 하나뿐인 표는 문단으로 풂."""
-    if len(cells) == 1:
-        return cells[0].blocks
-    if not cells:
-        return []
-    height = max(cell.row for cell in cells) + 1  # 적힌 합침 수가 아니라 실제로 있는 줄까지
-    width = max(cell.column + cell.columns for cell in cells)
-    if width > MAX_COLUMNS or height * width > MAX_CELLS:
-        raise ConvertError("TOO_LARGE")
-    grid = [[""] * width for _ in range(height)]
-    for cell in cells:
-        text = flat(cell.blocks)
-        for row in grid[cell.row:cell.row + cell.rows]:
-            row[cell.column:cell.column + cell.columns] = [text] * cell.columns
-    # 칸이 하나도 시작하지 않는 줄과 열은 모양을 맞추려고 나눈 것이라 옆과 똑같음(한글의 서식 표는 열이 수십 개)
-    down, across = {cell.row for cell in cells}, sorted({cell.column for cell in cells})
-    rows = tuple(tuple(row[i] for i in across) for number, row in enumerate(grid) if number in down and any(row))
-    return [Block(rows=rows)] if rows else []
+    """칸 하나에 넣을 한 줄짜리 글. 겹친 표는 칸을 되풀이하지 않은 글(`Block.text`)로 풀림."""
+    return re.sub(r"\s+", " ", " ".join(block.text for block in blocks)).strip()
