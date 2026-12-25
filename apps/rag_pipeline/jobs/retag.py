@@ -58,6 +58,15 @@ async def _lock_same_dictionary(conn, fingerprint: str) -> None:
         raise DictionaryChanged
 
 
+def _header(raw: str) -> dict:
+    """머리말을 읽을 수 없으면 `{}`(문서 제목을 씀). `split_header` 는 깨진 날짜 · 너무 깊은 글에서 예외를 냄. 거기서 `{}` 로 바꾸면
+    지금은 오류로 끝나는 검수 변경점 화면이 못 읽은 판의 본문을 ADMIN 에게 열어 주므로 여기서만 바꿈."""
+    try:
+        return split_header(raw)[0]
+    except (ValueError, RecursionError):
+        return {}
+
+
 async def _retag_version(conn, dictionary, fingerprint: str, row) -> int:
     async with conn.transaction():
         await _lock_same_dictionary(conn, fingerprint)
@@ -65,7 +74,7 @@ async def _retag_version(conn, dictionary, fingerprint: str, row) -> int:
         raw = await conn.fetchval(RAW_SQL, row["id"])
         if raw is None:  # 그 사이 지워졌거나 상태가 바뀜
             return 0
-        head, _ = split_header(raw)
+        head = _header(raw)
         written = 0
         for table, update in RETAG_SQL.items():
             chunks = await conn.fetch(f"SELECT chunk_id, section_path, content FROM {table} WHERE version_id = $1", row["id"])
@@ -121,18 +130,18 @@ async def _remaining(conn, state: dict, deadline: float):
 
 
 def _skip_version(conn, tally, sweep: dict, error: Exception) -> None:
-    """머리말이 깨진 판은 다시 해도 같아 넘어감. DB 오류는 다시 하면 될 수 있어 이 훑기를 마친 것으로 치지 않음."""
+    """DB 오류는 다시 하면 될 수 있어 이 훑기를 마친 것으로 치지 않음."""
     if conn.is_closed():
         raise error
     tally.fail(error)
-    sweep["redo"] |= isinstance(error, asyncpg.PostgresError)
+    sweep["redo"] = True
 
 
 async def _walk(conn, tally, dictionary, remaining) -> None:
     async for sweep, retag_one, row in remaining:
         try:
             tally.done += await retag_one(conn, dictionary, sweep["fingerprint"], row)
-        except (ValueError, RecursionError, asyncpg.PostgresError) as e:
+        except asyncpg.PostgresError as e:
             _skip_version(conn, tally, sweep, e)
 
 

@@ -146,7 +146,7 @@ def test_grade_change_committed_after_the_run_is_caught_next_time(scenario):
     scenario(go)
 
 
-def test_pending_and_rejected_versions_stay_and_a_broken_header_fails_alone(scenario):
+def test_pending_and_rejected_versions_stay_and_an_unreadable_header_uses_the_document_title(scenario):
     async def go(db, call):
         owner = db.owner
         await _add_term(owner, "CON-RT-1", "시험결재문서")
@@ -154,10 +154,17 @@ def test_pending_and_rejected_versions_stay_and_a_broken_header_fails_alone(scen
         for tag, status in (("v2.0", "pending_review"), ("v2.1", "rejected")):
             vid = await _insert_ver(owner, "RT-1", tag, status, head=_head("RT-1", security_level="A"))
             await _add_chunks(owner, "chunk_history", "RT-1", tag, vid)
-        await _seed_doc(owner, "RT-BAD", effective_from="2026-13-45")
-        assert await call("retag") == (jobs.FAILED, 4, 2)
+        unreadable = {"RT-DATE": "2026-13-45", "RT-DEEP": "[" * 3000}
+        for doc_id, value in unreadable.items():
+            await _seed_doc(owner, doc_id, effective_from=value)
+            await owner.execute("UPDATE document SET title = $1 || ' 문서' WHERE doc_id = $1", doc_id)
+        assert await call("retag") == (jobs.OK, 12, 0)
         rows = await _rows(owner)
-        assert {k for k, r in rows.items() if r["tsv"]} == {f"RT-1::{t}::c00{i}" for t in ("v1.0", "v1.1") for i in (1, 2)}
+        assert {k for k, r in rows.items() if r["tsv"]} == {f"{d}::{t}::c00{i}" for d in ("RT-1", *unreadable) for t in ("v1.0", "v1.1") for i in (1, 2)}
+        for doc_id in unreadable:
+            row = rows[f"{doc_id}::v1.1::c001"]
+            assert (row["tsv"], row["concept_ids"]) == (await _expected(owner, f"{doc_id} 문서", HIT), ["CON-RT-1"])
+        assert await call("retag") == (jobs.OK, 0, 0)
     scenario(go)
 
 
