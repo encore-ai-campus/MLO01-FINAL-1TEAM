@@ -1,6 +1,7 @@
 """동기화한 DB → 법령 팩 → 다른 DB 에 설치 → 첫 동기화(실제 PG). 임베딩 서버와 법제처는 가짜."""
 import argparse
 import asyncio
+import math
 from contextlib import asynccontextmanager
 
 import asyncpg
@@ -107,6 +108,12 @@ def test_the_first_sync_turns_off_the_rows_of_the_first_pack(made, tmp_path):
     asyncio.run(go())
 
 
+class Broken(CountingEmbedder):
+    """견줄 첫 글에는 맞는 값, 그 뒤에는 `NaN`."""
+    def embed_passages(self, texts):
+        return [*super().embed_passages(texts[:1]), *([math.nan] * 1024 for _ in texts[1:])]
+
+
 class OtherModel(CountingEmbedder):
     def embed_passages(self, texts):
         super().embed_passages(texts)
@@ -131,4 +138,36 @@ def test_the_embedding_server_decides_whether_the_vectors_are_used(made):
             done = await install(db, conn, root, other)
             assert done["vectors"].startswith("computed (pack vectors differ") and len(other.texts) == 4 + len(chunks)
             assert [r["embedding"] for r in await conn.fetch(CHUNKS)] != [r["embedding"] for r in chunks]
+    asyncio.run(go())
+
+
+def test_a_server_that_answers_nan_does_not_let_the_pack_vectors_through(made):
+    root, *_ = made
+
+    async def go():
+        async with database() as (db, conn):
+            with pytest.raises(InstallError, match="embedding response does not match"):  # 새로 계산하는 쪽을 골랐고, 그 값도 받지 않음
+                await install(db, conn, root, Broken())
+            assert await conn.fetchval("SELECT count(*) FROM law_chunk") == 0
+    asyncio.run(go())
+
+
+def test_an_interrupted_install_keeps_the_vector_source_it_began_with(made):
+    root, _, chunks = made
+
+    class Dies(OtherModel):
+        def embed_passages(self, texts):
+            self.fail = len(self.texts) >= 4 + 4  # 견주기 4개와 첫 법 다음에 서버가 죽음
+            return super().embed_passages(texts)
+
+    async def go():
+        async with database() as (db, conn):
+            with pytest.raises(InstallError, match="embedding failed"):
+                await install(db, conn, root, Dies())
+            before = await conn.fetchval("SELECT count(*) FROM law_chunk")
+            assert 0 < before < len(chunks)
+            with pytest.raises(InstallError, match="began with vectors from 'computed' and would continue with 'pack'"):
+                await install(db, conn, root)
+            assert await conn.fetchval("SELECT count(*) FROM law_chunk") == before
+            assert (await install(db, conn, root, OtherModel()))["status"] == "installed"
     asyncio.run(go())

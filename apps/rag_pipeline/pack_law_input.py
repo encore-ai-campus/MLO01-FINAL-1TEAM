@@ -1,5 +1,6 @@
 """법령 팩의 파일: 판(`law_reference`)과 청크(`law_chunk`)를 읽고 서로 맞는지 봄."""
 import hashlib
+import re
 from datetime import date, datetime
 from operator import itemgetter
 from typing import Annotated, Literal
@@ -7,7 +8,8 @@ from uuid import UUID
 
 from pydantic import Field
 
-from rag_pipeline.pack_model import Id, Input, LongId, Nonempty, Reader, Sha, Version, jsonl
+from rag_pipeline.pack_model import Id, Input, LongId, Nonempty, PackRejected, Reader, Sha, Version, jsonl
+from rag_shared.laws import NUMBERED_SQL, parse_name
 from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 
 LAWS, CHUNKS = "law_reference_v2_1.jsonl", "law_chunk_v2_1.jsonl"
@@ -60,9 +62,20 @@ def _has_valid_law_fields(row: dict) -> bool:
     return hashlib.sha256(row["content_markdown"].encode()).hexdigest() == row["content_hash"]
 
 
+def _check_version_name(row: dict) -> None:
+    """바뀌지 않는 번호의 판 이름은 `<시행일>-<일련번호>`: 다르면 넣은 뒤 그 법의 동기화와 조회가 실패함."""
+    if not re.search(NUMBERED_SQL, row["doc_code"]):
+        return
+    try:
+        parse_name(row["law_version"])
+    except (AttributeError, ValueError):
+        raise PackRejected(f"{row['doc_code']}: version name {row['law_version']} is not <effective date>-<serial>") from None
+
+
 def _laws(raw: bytes) -> list[dict]:
     laws = jsonl(raw, LawVersion)
     for row in laws:
+        _check_version_name(row)
         row["law_version_id"] = UUID(row["law_version_id"])
         for key in ("promulgated_date", "effective_from", "effective_to"):
             row[key] = date.fromisoformat(row[key]) if row[key] else None

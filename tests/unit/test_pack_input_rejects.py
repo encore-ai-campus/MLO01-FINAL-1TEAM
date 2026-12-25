@@ -7,7 +7,8 @@ import pytest
 import yaml
 
 from fakes_pack import concept, law, law_chunk, write_pack
-from rag_pipeline import pack_input
+from rag_pipeline import install_pack, pack_input
+from rag_pipeline.pack_model import PackRejected
 
 ONTOLOGY = "ontology_concepts_v2.yaml"
 
@@ -104,7 +105,7 @@ def test_same_file_name_in_two_folders_is_rejected(tmp_path):
 def test_checksum_mismatch(tmp_path):
     root = _ontology(tmp_path, [concept()])
     (root / ONTOLOGY).write_text(yaml.safe_dump([concept(term="바뀐표식")], allow_unicode=True))
-    with pytest.raises(ValueError, match="^pack file checksum mismatch$"):
+    with pytest.raises(PackRejected, match=f"^checksum mismatch: {ONTOLOGY}$"):
         pack_input.load_pack(root)
 
 
@@ -159,3 +160,22 @@ def test_the_retired_ontology_kind_is_refused(tmp_path):
     _manifest(root, [ONTOLOGY], kind="ontology")
     with pytest.raises(ValueError):
         pack_input.load_pack(root)
+
+
+def test_the_command_names_the_missing_file(tmp_path, capsys):
+    root = _ontology(tmp_path, [concept()])
+    (root / ONTOLOGY).unlink()
+    assert install_pack.main(["--check", "--pack-dir", str(root)]) == 1
+    assert f"missing file: {ONTOLOGY}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code,version,fits", [
+    ("LAW-API-001872", "v1.0", False), ("LAW-API-001872", "20261340-100", False), ("LAW-API-ADM-777", "v1.0", False),
+    ("LAW-API-001872", "20261210-100", True), ("LAW-API-ADM-777", "20261101-1.2", True), ("LAW-API-291447-P01", "v1.0", True)])
+def test_numbered_laws_need_a_version_name_the_sync_can_read(tmp_path, monkeypatch, code, version, fits):
+    monkeypatch.setattr(pack_input, "count_embed_tokens", lambda tok, text: 8)
+    root = write_pack(tmp_path, "law", laws=[law(code, version=version)])
+    if fits:
+        return pack_input.load_pack(root, tokenizer=object())
+    with pytest.raises(PackRejected, match=f"^{code}: version name"):
+        pack_input.load_pack(root, tokenizer=object())

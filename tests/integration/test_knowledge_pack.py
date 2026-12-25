@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import asyncpg
 import pytest
-from fakes_pack import concept, document, law, write_pack
+from fakes_pack import add_vectors, concept, document, law, write_pack
+from integration_common import fake_vec
 from law_common import CountingEmbedder
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import FIN, isolated_db, role_pool
+from test_law_pack import OtherModel
 from test_law_sync import TOKENIZER, keep_process_dictionary
 from test_pipeline_worker import run_all
 
@@ -178,6 +180,26 @@ def test_an_interrupted_install_continues_and_counts_only_what_was_there_before(
         done = await install(bench, pack, embedder)
         assert (done["status"], done["changed_count"], len(embedder.texts)) == ("installed", 10, 1) and "skipped_documents" not in done
         assert await counts(bench) == (4, 4, 2)
+    go(check)
+
+
+def test_the_vector_source_stays_the_same_when_an_install_continues(tmp_path):
+    root = write_pack(tmp_path, "knowledge", "common", docs=FORMS)
+    add_vectors(root, "chunks.jsonl", [fake_vec(chunk["embed_text"]) for _, chunks in FORMS for chunk in chunks])
+    pack = load_pack(root, tokenizer=TOKENIZER)
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % A)
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack, OtherModel())  # 다른 모델의 서버라 새로 계산
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        with pytest.raises(InstallError, match="began with vectors from 'computed'"):
+            await apply_pack(bench.conn, pack, bench.name)
+        await install(bench, pack, OtherModel())
+        assert await counts(bench) == (4, 4, 0)
+        await bench.owner.execute("DELETE FROM knowledge_assertion; DELETE FROM document; DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
+        done = await apply_pack(bench.conn, pack, bench.name)
+        assert done["vectors"] == "pack (not compared: no embedding server)" and (await state(bench, pack))["vectors"] == "pack"
     go(check)
 
 

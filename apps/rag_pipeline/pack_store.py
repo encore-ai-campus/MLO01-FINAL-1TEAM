@@ -65,6 +65,14 @@ async def _choose_vectors(conn, pack, embedder, slots) -> Vectors:
     return Vectors("pack", pack.vectors)
 
 
+def _keep_source(state: dict, vectors: Vectors) -> None:
+    """처음에 고른 쪽을 확인 기록에 적고, 이어 넣을 때 다르면 멈춤: 한 팩에 두 모델의 벡터가 섞이지 않게."""
+    source = "computed" if vectors.packed is None else "pack"
+    if (first := state.setdefault("vectors", source)) != source:
+        raise InstallError(f"this install began with vectors from '{first}' and would continue with '{source}'; "
+                           "use the embedding server settings of the first run")
+
+
 async def _check_target(conn, target: str) -> None:
     who = await conn.fetchrow("SELECT current_database() AS db, session_user AS login, current_user AS effective")
     if (who["db"], who["login"], who["effective"]) != (target, "rag_pipeline", "rag_pipeline"):
@@ -101,6 +109,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1,
         vectors = Vectors()
         if any(kind.texts(pack, units[name]) for name in pending):
             vectors = await _choose_vectors(conn, pack, embedder_factory() if embedder_factory else None, slots)
+            _keep_source(state, vectors)
         if not saved:
             await create_checkpoint(conn, pack, run.state)
         await _write_units(run, kind, vectors, pending)

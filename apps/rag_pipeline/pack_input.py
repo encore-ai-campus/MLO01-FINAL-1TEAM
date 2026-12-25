@@ -45,9 +45,12 @@ def _read_regular(dir_fd: int, name: str) -> bytes:
 def _read_listed(fd: int, names: dict[str, str], digests: dict[str, str]) -> dict[str, bytes]:
     data = {}
     for name, path in names.items():
-        data[name] = _read(fd, path)
+        try:
+            data[name] = _read(fd, path)
+        except FileNotFoundError:
+            raise PackRejected(f"missing file: {path}") from None
         if hashlib.sha256(data[name]).hexdigest() != digests[path]:
-            raise ValueError("pack file checksum mismatch")
+            raise PackRejected(f"checksum mismatch: {path}")
     return data
 
 

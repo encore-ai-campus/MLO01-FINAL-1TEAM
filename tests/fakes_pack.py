@@ -1,11 +1,14 @@
 """Synthetic external pack rows shared by file and PostgreSQL checks."""
 import hashlib
 import json
+import struct
 from uuid import uuid5, NAMESPACE_URL
 
 import yaml
 
 from rag_pipeline.pack_input import READERS
+from rag_pipeline.pack_vectors import input_digest
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.embedding import embed_text
 from rag_shared.version_header import content_hash, parse_source, version_id
 
@@ -80,3 +83,15 @@ def write_pack(root, kind, pack_id="fixture", *, concepts=(), docs=(), laws=(), 
         write_lines(root / "law_chunk_v2_1.jsonl", chunks if chunks is not None else map(law_chunk, laws))
     manifest(root, kind, pack_id)
     return root
+
+
+def add_vectors(root, chunk_file, vectors, tokenizer_sha256=KURE_V3_TOKENIZER_SHA256):
+    """벡터 파일을 더하고 manifest 에 적음. 입력 글의 지문은 청크 파일에서."""
+    raw = b"".join(struct.pack("<1024e", *v) for v in vectors)
+    (root / "vectors.f16").write_bytes(raw)
+    texts = [json.loads(line)["embed_text"] for line in (root / chunk_file).read_text().splitlines()]
+    listed = json.loads((root / "manifest.json").read_text())
+    listed["files"]["vectors.f16"] = hashlib.sha256(raw).hexdigest()
+    listed["vectors"] = {"file": "vectors.f16", "model": "m", "revision": "r", "tokenizer_sha256": tokenizer_sha256,
+                         "input_sha256": input_digest(texts), "dimension": 1024, "dtype": "float16"}
+    (root / "manifest.json").write_text(json.dumps(listed))
