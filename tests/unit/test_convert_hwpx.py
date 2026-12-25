@@ -85,6 +85,11 @@ def test_the_same_rules_in_word_and_hangul_give_the_same_text():
     assert word == hangul
 
 
+@pytest.mark.parametrize("line", ["제1장. 총칙", "제1장: 총칙", "제1조. 목적"])
+def test_titles_written_with_a_dot_are_kept_whole(line):
+    assert read(line, "제2조(정의) 여비란")[0].startswith(f"{'##' if '장' in line else '###'} {line}\n\n### 제2조(정의)")
+
+
 def test_open_changes_are_refused():
     assert failure(hp('<hp:t><hp:insertBegin Id="1"/>12만원<hp:insertEnd Id="1"/></hp:t>'.join(("<hp:run>", "</hp:run>")))) == "TRACKED_CHANGES"
 

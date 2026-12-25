@@ -79,6 +79,12 @@ def test_numbers_come_from_the_style_and_can_be_turned_off():
     assert read(styled, off, styled, numbering=NUMBERING, styles=STYLES)[0].count("### 제2조(목적)") == 1
 
 
+@pytest.mark.parametrize("line", ["제1장. 총칙", "제1장: 총칙", "제1조. 목적"])
+def test_titles_written_with_a_dot_are_kept_whole(line):
+    text, _ = read(line, "제2조(정의) 여비란")
+    assert text.startswith(f"{'##' if '장' in line else '###'} {line}\n\n### 제2조(정의)")
+
+
 def test_footnotes_follow_their_paragraph():
     text, codes = read(p(run("한도는 5만원") + '<w:r><w:footnoteReference w:id="2"/></w:r>' + run("이다.")), "다음 문단",
                        footnotes=f'<w:footnote w:id="0"><w:p/></w:footnote><w:footnote w:id="2">{p("부가세 별도")}</w:footnote>')

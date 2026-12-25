@@ -14,8 +14,8 @@ _OPENING, _CLOSING = "([【（", ")]】）"
 _ARTICLE = re.compile(rf"{_ARTICLE_NO}\s*[(\[【（]({nested(_OPENING, _CLOSING)})[)\]】）]")
 _REMOVED = re.compile(rf"{_ARTICLE_NO}\s*[<(\[]?\s*삭\s*제(?![가-힣])")
 _BARE_ARTICLE = re.compile(rf"{_ARTICLE_NO}")
-_LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?(?:[.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
-_DOTTED = re.compile(rf"{_ARTICLE_NO}\s*[.:]\s+(\S.*)")  # `제1조. 목적`: 점이 있어 `제10조에 따른` 과 헷갈리지 않음
+_LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?([.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
+_DOTTED = re.compile(rf"{_ARTICLE_NO}\s*([.:])\s+(\S.*)")  # `제1조. 목적`: 점이 있어 `제10조에 따른` 과 헷갈리지 않음
 _SUPPLEMENT = re.compile(r"부\s*칙\s*(?:[<(\[〈【（].*|제\s*\d+\s*호.*|\d{4}\s*[.년].*)?")
 # 닫는 괄호 뒤가 이 꼴이면 다른 조를 가리키는 문장. `이 · 가` 는 뺌: `제1조(목적)이 규정은` 은 조문
 _CITED = re.compile(r"(?:의|에|을|를|은|는|과|와|로|으로|에서|에게|에는|에도|부터|까지)(?=\s|$)|\s*[,，·ㆍ、]|\s*(?:및|또는|내지)\s|\s*제\s*\d+\s*[항호]")
@@ -77,7 +77,7 @@ def _level(line: str) -> Heading | None:
     if not _is_name(name):
         return None
     branch = f"의{found[3]}" if found[3] else ""
-    title = f"제{_digits(found[1])}{found[2]}{branch} {_unspaced(name)}".strip()
+    title = f"제{_digits(found[1])}{found[2]}{branch}{found[4]} {_unspaced(name)}".strip()
     return Heading(title, line[inner.start():] if inner else "", LEVELS.index(found[2]))
 
 
@@ -88,8 +88,8 @@ def _article(line: str) -> Heading | None:
             return None
         name, title = _article_no(found), " ".join(found[3].split())
         return Heading(f"{name}({_unspaced(title)})", rest.strip())
-    if (found := _DOTTED.fullmatch(line)) and _is_name(found[3]):
-        return Heading(f"{_article_no(found)}({_unspaced(found[3])})")
+    if (found := _DOTTED.fullmatch(line)) and _is_name(found[4]):
+        return Heading(f"{_article_no(found)}{found[3]} {_unspaced(found[4])}")
     if found := _REMOVED.match(line):
         return Heading(f"{_article_no(found)}(삭제)", line[found.end():].lstrip(" >)]"))
     return None
