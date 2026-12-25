@@ -125,7 +125,8 @@ def alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    state = Path(f"/proc/{pid}/stat")  # 컨테이너에는 끝난 프로세스를 거둬 줄 1번 프로세스가 없을 수 있음(Z)
+    return not (state.exists() and state.read_text().rsplit(")", 1)[-1].split()[0] == "Z")
 
 
 def wait_for(done, seconds=10):
