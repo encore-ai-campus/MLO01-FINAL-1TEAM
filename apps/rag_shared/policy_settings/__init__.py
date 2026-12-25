@@ -26,6 +26,9 @@ RETIRED_ENV = {
     "QA_HISTORY_PROMPT_TURNS": "DB system_setting('qa_history') 의 prompt_turns",
     "QA_HISTORY_INCLUDE_ASSISTANT": "DB system_setting('qa_history') 의 include_assistant",
     "QA_REWRITE_MODE": "DB system_setting('qa_history') 의 rewrite_mode",
+    **{name.upper(): f"DB system_setting('request_limits') 의 {name}" for name in RequestLimitsPolicy.model_fields},
+    **dict.fromkeys(("DOC_ID_MAX_CHARS", "DOC_VERSION_MAX_CHARS", "CHUNK_ID_MAX_CHARS", "DEPT_CODE_MAX_CHARS",
+                     "SEARCH_DOC_TYPES_MAX_ITEMS", "SEARCH_CURSOR_MAX_CHARS"), "코드의 형식 상수(회사가 바꾸는 값이 아님)"),
 }
 
 KEYS: dict[str, type[BaseModel]] = {

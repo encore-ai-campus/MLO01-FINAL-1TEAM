@@ -1,7 +1,6 @@
 """설정 API 2부 단위 시험(계획 v0.5 4절 A·C·E · 5절).
 
 커버 범위:
-- `SETTINGS_REQUEST_FIELDS` 그룹 · 범위 검증 및 `publication_data()` 다이제스트 하위 호환
 - `Config` (APP · PIPE) 설정값 검증 (`APP_PIPE_SYNC_*` 부분 설정, origin, timeout, gate 기준)
 - `parse_active_packs_setting` / `active_packs_setting_value`
 - `validate_ojt_questions` 공용 입력 검증 순서(NUL → NFC/strip → 빈 항목 → 길이 → 순서 유지 중복 제거 → 개수 범위)
@@ -35,47 +34,13 @@ from rag_pipeline.main import create_app as create_pipe_app
 from rag_pipeline.settings_snapshot import PipeSettingsSnapshot
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER, normalize_internal_token
-from rag_shared.limit_settings import DEFAULT_PATH, SETTINGS_REQUEST_FIELDS, read_settings
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
 
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 SECRET_SYNC_TOKEN = "unit-only-internal-sync-secret-98765"
 
 
-# --- 1. SETTINGS_REQUEST_FIELDS · Config · packs 파싱 -----------------------------------------------------------
-
-
-def test_settings_request_fields_group_validation_and_publication_digest(tmp_path):
-    base = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
-    current_pub = read_settings(DEFAULT_PATH).publication_data()
-    for key in SETTINGS_REQUEST_FIELDS:
-        assert key not in current_pub["request"]
-
-    # 일부만 주면 실패
-    partial = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
-    partial["request"].pop("ojt_question_max_chars")
-    p_path = tmp_path / "partial.yaml"
-    p_path.write_text(yaml.safe_dump(partial))
-    with pytest.raises(ValueError, match="settings"):
-        read_settings(p_path)
-
-    # min > max 이면 실패
-    bad_range = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
-    bad_range["request"]["ojt_public_questions_min"] = 6
-    bad_range["request"]["ojt_public_questions_max"] = 5
-    r_path = tmp_path / "bad_range.yaml"
-    r_path.write_text(yaml.safe_dump(bad_range))
-    with pytest.raises(ValueError, match="ojt_public_questions_min"):
-        read_settings(r_path)
-
-    # 5개 모두 생략한 이전 YAML 은 publication_data() 가 동일(하위 호환)
-    legacy = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
-    for key in SETTINGS_REQUEST_FIELDS:
-        legacy["request"].pop(key)
-    l_path = tmp_path / "legacy.yaml"
-    l_path.write_text(yaml.safe_dump(legacy))
-    assert read_settings(l_path).publication_data() == current_pub
-    assert base["request"]["reason_max_chars"] == 200
+# --- 1. Config · packs 파싱 -----------------------------------------------------------
 
 
 @pytest.mark.parametrize("overrides", [

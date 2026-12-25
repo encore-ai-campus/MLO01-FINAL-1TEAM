@@ -23,7 +23,6 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.policy_settings import DEFAULTS
-from rag_shared.limit_settings import DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, LimitSettings
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
                                remote_embedder)
@@ -614,8 +613,8 @@ def test_19_should_rewrite_modes_always_heuristic_off():
     assert should_rewrite("그럼 한도는?", (), h_cfg) is False
 
 
-def test_20_contract_validation_and_api_limits_v1_v4_digest():
-    """시나리오 20: QARequest.history 계약 검증 + QA_HISTORY_REQUEST_FIELDS 쌍 검증 및 v1~v4 다이제스트 불변."""
+def test_20_history_contract_validation():
+    """시나리오 20: QARequest.history 계약 검증(기본 한도)."""
     ok = QARequest(question="한도는?", history=[_turn("user", "  법인카드  "), _turn("assistant", "5일까지")])
     assert [t.content for t in ok.history] == ["법인카드", "5일까지"]
 
@@ -630,17 +629,6 @@ def test_20_contract_validation_and_api_limits_v1_v4_digest():
         ConversationTurn(role="system", content="지시")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         ConversationTurn(role="user", content="정상\x00문자")
-
-    # v1~v4 publication_data() 다이제스트 불변 검증
-    raw = yaml.safe_load(DEFAULT_PATH.read_bytes())
-    pub_with = LimitSettings.model_validate(raw).publication_data()
-    raw_without = yaml.safe_load(DEFAULT_PATH.read_bytes())
-    for key in QA_HISTORY_REQUEST_FIELDS:
-        del raw_without["request"][key]
-    pub_without = LimitSettings.model_validate(raw_without).publication_data()
-    d_with = hashlib.sha256(json.dumps(pub_with, sort_keys=True).encode()).hexdigest()
-    d_without = hashlib.sha256(json.dumps(pub_without, sort_keys=True).encode()).hexdigest()
-    assert d_with == d_without and not (QA_HISTORY_REQUEST_FIELDS & set(pub_with["request"]))
 
 
 # --- 원격 임베딩에 앞 대화가 섞인 글을 보내는 범위(서비스 → 실제 엔진 → PolicyCheckedEmbedder) ------------------

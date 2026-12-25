@@ -1,5 +1,4 @@
 from textwrap import dedent
-import json
 import os
 import subprocess
 import sys
@@ -10,11 +9,7 @@ import pytest
 import yaml
 
 from rag_api.shared.config import Config
-from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
-    SETTINGS_REQUEST_FIELDS,
-    RequestLimits, request_limit, startup_settings,
-)
+from rag_shared.limit_settings import DEFAULT_PATH
 
 
 def test_defaults_and_env():
@@ -158,43 +153,14 @@ def test_qa_multiturn_config_defaults_env_and_validation():
             Config(database_url="x", **bad)
 
 
-# --- 요청 입력 한도(서버 시작 때 읽음, D8) -------------------------------------------------------------------------
-
-def test_request_limit_defaults_match_existing_contract():
-    assert startup_settings().request.model_dump() == {
-        "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200,
-        "search_dept_filter_max_items": 10, "dept_code_max_chars": 32, "search_doc_types_max_items": 4,
-        "search_limit_default": 10, "search_limit_max": 30, "search_cursor_max_chars": 64,
-        "archive_limit_default": 20, "archive_limit_max": 50,
-        "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500,
-        "qa_history_max_turns": 6, "qa_history_item_max_chars": 500, "qa_doc_ids_max_items": 10,
-        "doc_id_max_chars": 64, "doc_version_max_chars": 32, "chunk_id_max_chars": 128,
-        "feedback_answer_max_chars": 8000, "feedback_comment_max_chars": 1000, "feedback_cited_chunk_ids_max_items": 20,
-        "feedback_review_limit_default": 50, "feedback_review_limit_max": 200,
-        "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
-        "ojt_question_max_chars": 500, "reason_max_chars": 200,
-        "audit_limit_default": 100, "audit_limit_max": 500, "audit_range_max_days": 366, "audit_export_max_rows": 100000,
-        "concept_term_max_chars": 128, "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000,
-        "concept_query_max_chars": 100, "concept_candidate_limit_default": 50, "concept_candidate_limit_max": 200}
-
+# --- 호출 한도 파일(서버 시작 때 읽음) ------------------------------------------------------------------------------
 
 def limits_env(tmp_path, **limits):
     data = yaml.safe_load(DEFAULT_PATH.read_bytes())
-    data["request"].update(limits)
+    data.update(limits)
     path = tmp_path / "limits.yaml"
     path.write_text(yaml.safe_dump(data))
     return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps"), "RAG_API_LIMITS_FILE": str(path)}
-
-
-@pytest.mark.parametrize("name", RequestLimits.model_fields)
-def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, name):
-    monkeypatch.setenv(name.upper(), "")
-    startup_settings.cache_clear()
-    try:
-        with pytest.raises(ValueError, match=name.upper()):
-            request_limit(name)
-    finally:
-        startup_settings.cache_clear()
 
 
 # 앱 시작(lifespan 첫머리, DB 에 붙기 전)까지만 돌려 봄: 설정 파일이 틀리면 여기서 멈춤
@@ -206,13 +172,13 @@ def start(module, env):
     return subprocess.run([sys.executable, "-B", "-c", START.format(module=module)], env=env, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
-                                    {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
-                                    {"archive_limit_default": 51}, {"archive_limit_default": None},
-                                    {"feedback_review_limit_default": 201}, {"feedback_review_limit_max": None}])
-def test_invalid_request_limit_file_stops_startup(tmp_path, limits):
-    result = start("rag_pipeline.main", limits_env(tmp_path, **limits))
-    assert result.returncode == 1 and next(iter(limits)) in result.stderr
+@pytest.mark.parametrize("module", ["rag_api.main", "rag_pipeline.main"])
+@pytest.mark.parametrize(("change", "message"), [
+    ({"request": {"qa_question_max_chars": 300}}, "system_setting('request_limits')"),  # 옛 회사 파일: 조용히 무시하지 않음
+    ({"version": 0}, "version"), ({"policy_sync_timeout_ms": 1}, "policy_sync_timeout_ms must cover rate.timeout_ms")])
+def test_wrong_or_old_limits_file_stops_startup(tmp_path, module, change, message):
+    result = start(module, limits_env(tmp_path, **change))
+    assert result.returncode == 1 and message in result.stderr
 
 
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])

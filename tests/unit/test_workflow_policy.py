@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.workflow_policy import (
     DEFAULT_WORKFLOW_POLICY,
     DocumentWorkflowPolicy,
@@ -55,6 +56,13 @@ def test_default_constant_matches_retired_yaml_without_inner_version():
     assert DocumentWorkflowPolicy.model_validate(retired) == DEFAULT_WORKFLOW_POLICY
     with pytest.raises(ValidationError):
         DocumentWorkflowPolicy.model_validate({**_raw_default(), "version": 1})
+
+
+def test_old_request_limit_and_history_names_are_all_retired():
+    """옛 `request` 묶음 39개 + 답변 설정 셋. 새 이름인 document_query_max_chars 도 같은 자리를 알림."""
+    names = {name.upper() for name in RequestLimitsPolicy.model_fields}
+    assert len(names - {"DOCUMENT_QUERY_MAX_CHARS"}) == 33 and names <= RETIRED_ENV.keys()
+    assert len(RETIRED_ENV) == 1 + 3 + 34 + 6
 
 
 @pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())

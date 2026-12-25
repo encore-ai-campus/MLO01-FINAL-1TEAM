@@ -1,7 +1,7 @@
-"""Single operator file for startup request limits and published rate policy."""
+"""Single operator file for the published rate policy. 요청 한도는 DB `system_setting('request_limits')`."""
 import os
 import re
-from datetime import date, time
+from datetime import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator,
+    AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator,
 )
 
 from rag_shared.yaml_loader import UniqueKeyLoader
@@ -19,143 +19,17 @@ DEFAULT_PATH = Path(__file__).with_name("api_limits.yaml")
 PATH_ENV = "RAG_API_LIMITS_FILE"
 KEY_ENV = "RAG_RATE_LIMIT_KEY"
 Positive = Annotated[StrictInt, Field(gt=0)]
-NonNegative = Annotated[StrictInt, Field(ge=0)]
-# Request limits reach SQL (LIMIT n + 1) and request models; PostgreSQL integer keeps every one representable.
-REQUEST_LIMIT_MAX = 2**31 - 1
 Feature = Literal["search", "qa", "document", "upload", "archive", "feedback"]
 FEATURES = frozenset(("search", "qa", "document", "upload", "archive", "feedback"))
 PUBLIC_FEATURES = frozenset(("search", "document"))
-ARCHIVE_REQUEST_FIELDS = {"archive_limit_default", "archive_limit_max"}
-FEEDBACK_REQUEST_FIELDS = {"feedback_answer_max_chars", "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items"}
-REVIEW_PAGE_FIELDS = {"feedback_review_limit_default", "feedback_review_limit_max"}
-SETTINGS_REQUEST_FIELDS = {
-    "ojt_dept_questions_max",
-    "ojt_public_questions_min",
-    "ojt_public_questions_max",
-    "ojt_question_max_chars",
-    "reason_max_chars",
-}
-QA_HISTORY_REQUEST_FIELDS = {"qa_history_max_turns", "qa_history_item_max_chars"}
-AUDIT_REQUEST_FIELDS = {"audit_limit_default", "audit_limit_max", "audit_range_max_days", "audit_export_max_rows"}
-CONCEPT_REQUEST_FIELDS = {
-    "concept_term_max_chars",
-    "concept_synonyms_max_items",
-    "concept_description_max_chars",
-    "concept_query_max_chars",
-}
-CANDIDATE_PAGE_FIELDS = {"concept_candidate_limit_default", "concept_candidate_limit_max"}
 PROFILE_FEATURES = {
     "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
 
 
-def _ordered(default: int | None, maximum: int | None) -> bool:
-    """페이지 기본값 · 상한 짝: 둘 다 있고 기본값 <= 상한."""
-    return None not in (default, maximum) and default <= maximum
-
-
 class SettingsModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class RequestLimits(SettingsModel):
-    max_body_bytes: Positive
-    search_query_max_chars: Positive
-    search_dept_filter_max_items: Positive
-    dept_code_max_chars: Annotated[StrictInt, Field(gt=0, le=32)]  # 부서 코드 DB 열 폭 32(정책 설정화 계획 1.1 D6)
-    search_doc_types_max_items: Positive
-    search_limit_default: Positive
-    search_limit_max: Positive
-    search_cursor_max_chars: Positive
-    archive_limit_default: Positive | None = None
-    archive_limit_max: Positive | None = None
-    qa_question_max_chars: Positive
-    qa_previous_query_max_chars: Positive
-    qa_history_max_turns: Positive | None = None
-    qa_history_item_max_chars: Positive | None = None
-    qa_doc_ids_max_items: Positive
-    doc_id_max_chars: Positive
-    doc_version_max_chars: Positive
-    chunk_id_max_chars: Positive
-    upload_max_bytes: Positive
-    feedback_answer_max_chars: Positive | None = None
-    feedback_comment_max_chars: Positive | None = None
-    feedback_cited_chunk_ids_max_items: Positive | None = None
-    feedback_review_limit_default: Positive | None = None
-    feedback_review_limit_max: Positive | None = None
-    ojt_dept_questions_max: Positive | None = None
-    ojt_public_questions_min: NonNegative | None = None
-    ojt_public_questions_max: NonNegative | None = None
-    ojt_question_max_chars: Positive | None = None
-    reason_max_chars: Positive | None = None
-    # Audit ceilings are the operator's call (no policy cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
-    audit_limit_default: Positive | None = None
-    audit_limit_max: Positive | None = None
-    # A period longer than the whole calendar has no meaning and overflows timedelta.
-    audit_range_max_days: Annotated[StrictInt, Field(gt=0, le=(date.max - date.min).days + 1)] | None = None
-    audit_export_max_rows: Positive | None = None
-    concept_term_max_chars: Annotated[StrictInt, Field(gt=0, le=128)] | None = None
-    concept_synonyms_max_items: Positive | None = None
-    concept_description_max_chars: Positive | None = None
-    concept_query_max_chars: Positive | None = None
-    concept_candidate_limit_default: Positive | None = None
-    concept_candidate_limit_max: Positive | None = None
-
-    @field_validator("*")
-    @classmethod
-    def check_representable(cls, value):
-        if value is not None and value > REQUEST_LIMIT_MAX:
-            raise ValueError(f"request limits must not exceed {REQUEST_LIMIT_MAX}")
-        return value
-
-    @model_validator(mode="after")
-    def check_default(self):
-        if self.search_limit_default > self.search_limit_max:
-            raise ValueError("search_limit_default must not exceed search_limit_max")
-        if self.model_fields_set & ARCHIVE_REQUEST_FIELDS and (
-            self.archive_limit_default is None or self.archive_limit_max is None
-            or self.archive_limit_default > self.archive_limit_max
-        ):
-            raise ValueError("archive_limit_default and archive_limit_max must be supplied together in order")
-        if self.model_fields_set & FEEDBACK_REQUEST_FIELDS and any(
-            getattr(self, name) is None for name in FEEDBACK_REQUEST_FIELDS
-        ):
-            raise ValueError("feedback request limits must be supplied together")
-        if self.model_fields_set & REVIEW_PAGE_FIELDS and (
-            self.feedback_review_limit_default is None or self.feedback_review_limit_max is None
-            or self.feedback_review_limit_default > self.feedback_review_limit_max
-        ):
-            raise ValueError("feedback_review_limit_default and feedback_review_limit_max must be supplied together in order")
-        if self.model_fields_set & SETTINGS_REQUEST_FIELDS and (
-            any(getattr(self, name) is None for name in SETTINGS_REQUEST_FIELDS)
-            or self.ojt_public_questions_min > self.ojt_public_questions_max
-        ):
-            raise ValueError(
-                "settings request limits must be supplied together with"
-                " 0 <= ojt_public_questions_min <= ojt_public_questions_max"
-            )
-        if self.model_fields_set & QA_HISTORY_REQUEST_FIELDS and any(
-            getattr(self, name) is None for name in QA_HISTORY_REQUEST_FIELDS
-        ):
-            raise ValueError("qa history request limits must be supplied together")
-        audit_error = "audit request limits must be supplied together with audit_limit_default <= audit_limit_max"
-        if self.model_fields_set & AUDIT_REQUEST_FIELDS and any(
-            getattr(self, name) is None for name in AUDIT_REQUEST_FIELDS
-        ):
-            raise ValueError(audit_error)
-        # The group is complete here whenever audit_limit_default is set.
-        if self.audit_limit_default is not None and self.audit_limit_default > self.audit_limit_max:
-            raise ValueError(audit_error)
-        if self.model_fields_set & CONCEPT_REQUEST_FIELDS and any(
-            getattr(self, name) is None for name in CONCEPT_REQUEST_FIELDS
-        ):
-            raise ValueError("concept request limits must be supplied together")
-        if self.model_fields_set & CANDIDATE_PAGE_FIELDS and not _ordered(
-            self.concept_candidate_limit_default, self.concept_candidate_limit_max
-        ):
-            raise ValueError("concept_candidate_limit_default and concept_candidate_limit_max must be supplied together in order")
-        return self
 
 
 class Quota(SettingsModel):
@@ -224,8 +98,16 @@ class LimitSettings(SettingsModel):
     version: Positive
     # Bootstrap and refresh must be able to recover from a short admission budget.
     policy_sync_timeout_ms: Positive
-    request: RequestLimits
     rate: RatePolicy
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_moved_request(cls, data):
+        """옛 `request` 묶음을 조용히 무시하면 회사가 줄여 둔 한도가 기본값으로 넓어짐: 시작을 멈추고 옮긴 자리를 알림."""
+        if isinstance(data, dict) and "request" in data:
+            raise ValueError("request 묶음은 더 이상 쓰지 않습니다: DB system_setting('request_limits') 로 옮김. "
+                             "그 숫자를 설정으로 옮긴 뒤 묶음을 지우고 version 을 올려 주세요")
+        return data
 
     @model_validator(mode="after")
     def check_sync_budget(self):
@@ -234,18 +116,7 @@ class LimitSettings(SettingsModel):
         return self
 
     def publication_data(self) -> dict:
-        # List page size and settings, audit and concept request bounds are local to API startup.
-        # They do not require a new policy version.
-        omitted = (
-            REVIEW_PAGE_FIELDS
-            | SETTINGS_REQUEST_FIELDS
-            | QA_HISTORY_REQUEST_FIELDS
-            | AUDIT_REQUEST_FIELDS
-            | CONCEPT_REQUEST_FIELDS
-            | CANDIDATE_PAGE_FIELDS
-            | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
-        )
-        return self.model_dump(mode="json", exclude={"request": omitted})
+        return self.model_dump(mode="json")
 
 
 def settings_path() -> Path:
@@ -258,24 +129,7 @@ def read_settings(path: Path) -> LimitSettings:
 
 @lru_cache(maxsize=1)
 def startup_settings() -> LimitSettings:
-    conflicts = sorted(name.upper() for name in RequestLimits.model_fields if name.upper() in os.environ)
-    if conflicts:
-        raise ValueError(f"Move legacy environment settings to {PATH_ENV}: {', '.join(conflicts)}")
     return read_settings(settings_path())
-
-
-@lru_cache(maxsize=1)
-def bundled_request_limits(path: Path) -> RequestLimits:
-    return read_settings(path).request
-
-
-def request_limit(name: str, *, required: bool = True) -> int | None:
-    value = getattr(startup_settings().request, name)
-    if value is None:
-        value = getattr(bundled_request_limits(DEFAULT_PATH), name)
-        if value is None and required:
-            raise ValueError(f"Missing bundled request limit {name}")
-    return value
 
 
 def rate_key() -> bytes | None:
