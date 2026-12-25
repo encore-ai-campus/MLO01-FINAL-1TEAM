@@ -112,6 +112,16 @@ async def get_audit_log(conn, log_id: UUID) -> dict | None:
     }
 
 
+async def expiry_recorded(conn, doc_id: str, version_id: UUID, effective_to: str) -> bool:
+    """이 종료(판과 종료일이 모두 같음)의 `doc_expire` 가 이미 있는지. 담당자의 "오늘 종료"는 `after.effective_to`, 자동 종료는 `effective_to`.
+    종료일을 빼고 판만 보면 종료 뒤 연장 · 되살린 판이 다음에 끝날 때 기록이 빠짐."""
+    return await conn.fetchval(
+        "SELECT EXISTS (SELECT FROM auth_audit_log WHERE action = 'doc_expire'"
+        " AND detail_json->>'doc_id' = $1 AND detail_json->>'version_id' = $2"
+        " AND COALESCE(detail_json->>'effective_to', detail_json#>>'{after,effective_to}') = $3)",
+        doc_id, str(version_id), effective_to)
+
+
 _RESTORE_ACTION_KIND = {
     "doc_approve": "approve",
     "doc_rollback": "rollback",

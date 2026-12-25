@@ -1,10 +1,10 @@
 """정해진 시각 작업의 정리 다섯과 `maintain`: 실제 PG 와 실제 계정(`rag_batch`)으로 명령을 그대로 부름."""
 import asyncio
-import json
 from datetime import date
 
 import pytest
 from integration_common import MIGRATIONS, drop_setting_checks
+from jobs_common import caller
 from test_api_rate_limits import isolated_db
 from test_retention_policy import FIXTURE_SQL, picks
 
@@ -27,14 +27,7 @@ def scenario(monkeypatch, capsys):
     def run(fn):
         async def go():
             async with isolated_db() as db:
-                monkeypatch.setenv("DATABASE_URL", db.dsn("rag_batch"))
-
-                async def call(name):
-                    capsys.readouterr()
-                    code = await asyncio.to_thread(jobs.main, [name])
-                    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-                    return code, line["done"], line["failed"]
-                await fn(db.owner, call)
+                await fn(db.owner, caller(db, monkeypatch, capsys))
         asyncio.run(go())
     return run
 
