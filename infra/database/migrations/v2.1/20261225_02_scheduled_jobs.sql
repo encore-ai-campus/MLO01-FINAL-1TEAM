@@ -7,6 +7,10 @@
 -- 3. A CHECK for system_setting document_review_cycle (how often a document must be verified again), with the same rules
 -- as rag_shared/policy_settings/document_review_cycle.py; test_system_setting_checks.py compares both on generated values.
 -- If a stored row already fails it the migration stops and names the key (never the value).
+-- 4. fn_sync_doc_acl_to_semantics turned the terms (ontology_concept) of a closed document off but never on again, so a
+-- document closed by the daily job came back without its terms. When the pointer to the current version goes from NULL to a
+-- version, approved terms are now turned on with the document's present security level and departments. Revoked terms and the
+-- terms of a grade A document stay off, and knowledge_assertion rows are not turned on: publishing writes new ones.
 -- The owner of auth_audit_log is changed by the release prepare file, not here: only an administrator can do it.
 DO $scheduled_jobs_contract$
 BEGIN
@@ -16,6 +20,13 @@ BEGIN
           AND proowner = current_user::regrole AND NOT prosecdef
     ) THEN
         RAISE EXCEPTION 'Audit guard replacement requires the existing invoker function to be owned by the migration role';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_proc
+        WHERE oid = 'public.fn_sync_doc_acl_to_semantics()'::regprocedure
+          AND proowner = current_user::regrole AND prosecdef
+    ) THEN
+        RAISE EXCEPTION 'Term sync replacement requires the existing definer function to be owned by the migration role';
     END IF;
     IF NOT EXISTS (
         SELECT FROM pg_catalog.pg_class
@@ -108,3 +119,37 @@ EXCEPTION WHEN check_violation THEN
     RAISE EXCEPTION 'system_setting value fails the new check for: document_review_cycle. Fix that row through the policy API or by hand, then re-run';
 END;
 $review_cycle_validate$;
+
+CREATE OR REPLACE FUNCTION public.fn_sync_doc_acl_to_semantics() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $sync$
+DECLARE
+    -- The reason for keeping terms off existed before this update. The branch below runs only when none is left after it.
+    v_was_off CONSTANT BOOLEAN := OLD.current_version_id IS NULL;
+BEGIN
+    IF NEW.security_level = 'A' OR NEW.current_version_id IS NULL THEN
+        UPDATE public.ontology_concept SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
+        UPDATE public.knowledge_assertion SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
+    ELSE
+        -- Access may have been narrowed while the document was closed: copy it to the terms in the same statement that turns
+        -- them on, so a term never becomes active with its old, wider access.
+        IF v_was_off OR NEW.security_level IS DISTINCT FROM OLD.security_level OR NEW.allowed_depts IS DISTINCT FROM OLD.allowed_depts THEN
+            UPDATE public.ontology_concept
+               SET security_level = NEW.security_level, allowed_depts = NEW.allowed_depts,
+                   is_active = is_active OR (v_was_off AND status = 'approved')
+             WHERE source_doc_id = NEW.doc_id;
+            UPDATE public.knowledge_assertion
+               SET security_level = NEW.security_level, allowed_depts = NEW.allowed_depts
+             WHERE source_doc_id = NEW.doc_id;
+        END IF;
+        IF NEW.current_version_id IS DISTINCT FROM OLD.current_version_id THEN
+            UPDATE public.knowledge_assertion
+               SET is_active = FALSE
+             WHERE source_doc_id = NEW.doc_id
+               AND evidence_version_id IS NOT NULL
+               AND evidence_version_id <> NEW.current_version_id
+               AND is_active = TRUE;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$sync$;

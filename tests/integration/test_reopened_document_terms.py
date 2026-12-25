@@ -1,0 +1,113 @@
+"""닫혔던 문서가 다시 열리면 그 문서에서 나온 용어도 켜짐(증분 20261225_02 의 `fn_sync_doc_acl_to_semantics`).
+실제 종료 작업 · 되살리기 · 새 판 게시를 `rag_pipeline` 계정으로 지나감."""
+import asyncio
+from datetime import date, timedelta
+from uuid import UUID
+
+import asyncpg
+import pytest
+from jobs_common import caller
+from test_api_rate_limits import isolated_db, role_pool
+from test_ingest_reservation_recovery import rustfs
+from test_pipeline_management import DOC, enqueue, one, outcome, prepare, tokenizer, upload
+from test_pipeline_worker import CountingEmbedder, doc
+
+from rag_pipeline import worker
+from rag_pipeline.jobs import __main__ as jobs
+from rag_pipeline.storage import S3OriginalStore
+from rag_shared.current_version import today_kst
+
+__all__ = ["tokenizer"]
+EXTRA = "step_next: [T-FIN]\nrequired_form_id: T-HR\n"
+END = date(2035, 1, 1)
+
+
+async def _terms(owner):
+    return {r["concept_id"]: (r["is_active"], r["security_level"], r["allowed_depts"]) for r in await owner.fetch(
+        "SELECT concept_id, is_active, security_level, allowed_depts FROM ontology_concept WHERE source_doc_id = $1", DOC)}
+
+
+async def _edges(owner):
+    """켜진 연결. 같은 연결이 두 벌이면 목록에 두 번 나옴."""
+    return [tuple(r) for r in await owner.fetch(
+        "SELECT relation_type, object_key, evidence_version_id FROM knowledge_assertion WHERE source_doc_id = $1 AND is_active ORDER BY 1, 2", DOC)]
+
+
+async def _set(owner, level, depts):
+    await owner.execute("UPDATE document SET security_level = $2, allowed_depts = $3 WHERE doc_id = $1", DOC, level, depts)
+
+
+async def _start(db, pool, s3, raw, tok):
+    """게시된 문서 하나와, 그 문서에서 나온 승인 · 회수 · 후보 용어, 다른 출처의 꺼진 용어."""
+    await prepare(db.owner)
+    task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok)
+    job = await upload(pool, s3, raw, doc(DOC, start="2024-01-01", extra=EXTRA))
+    await one(task, pool)
+    vid = (await outcome(db.owner, UUID(job.job_id)))["version_id"]
+    await _set(db.owner, "B", ["FIN", "HR"])
+    await db.owner.execute("""
+        INSERT INTO ontology_concept (concept_id, canonical_term, description, knowledge_pack, source_doc_id, security_level, allowed_depts, status, is_active)
+        SELECT 'T-' || status, '시험 ' || status, 'd', 'base', $1, 'B', '{FIN,HR}'::text[], status, true FROM unnest(ARRAY['approved', 'revoked', 'candidate']) AS status
+        UNION ALL SELECT 'T-other', '시험 다른 출처', 'd', 'base', NULL, 'C', '{ALL_EMP}'::text[], 'approved', false""", DOC)
+    return task, vid
+
+
+async def _expire(owner, call, vid):
+    await owner.execute("UPDATE document_version SET effective_to = $2 WHERE version_id = $1", vid, today_kst() - timedelta(days=1))
+    assert await call("expire_due") == (jobs.OK, 1, 0)
+
+
+def _run(steps, tokenizer):
+    async def go(s3, raw):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
+            await steps(db, pool, app, s3, raw, *await _start(db, pool, s3, raw, tokenizer))
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))
+
+
+def test_reactivated_document_gets_its_approved_terms_back_with_its_present_access(tokenizer, monkeypatch, capsys):
+    async def steps(db, pool, app, s3, raw, task, vid):
+        owner, edges = db.owner, await _edges(db.owner)
+        assert len(edges) == 2
+        await _expire(owner, caller(db, monkeypatch, capsys), vid)
+        assert not any(on for on, _, _ in (await _terms(owner)).values()) and await _edges(owner) == []
+        await _set(owner, "B", ["FIN"])  # 닫혀 있는 동안 좁힘
+        await enqueue(owner, app, vid, "reactivate", end=END)
+        await one(task, pool)
+        assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", DOC) == vid
+        assert await _terms(owner) == {"T-approved": (True, "B", ["FIN"]), "T-revoked": (False, "B", ["FIN"]), "T-candidate": (False, "B", ["FIN"])}
+        assert await _edges(owner) == edges  # 연결은 새 줄 한 벌
+        assert await owner.fetchval("SELECT is_active FROM ontology_concept WHERE concept_id = 'T-other'") is False
+    _run(steps, tokenizer)
+
+
+def test_unpublished_then_corrected_document_gets_its_terms_back(tokenizer):
+    async def steps(db, pool, app, s3, raw, task, vid):
+        owner = db.owner
+        await owner.execute("UPDATE document_version SET version_status = 'archived', effective_to = $2 WHERE version_id = $1", vid, today_kst())
+        await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", DOC)
+        assert (await _terms(owner))["T-approved"][0] is False
+        await _set(owner, "B", ["FIN"])
+        job = await upload(pool, s3, raw, doc(DOC, start="2025-01-01", extra=EXTRA, body="## 제1조\n고친 본문입니다.\n"))
+        await one(task, pool)
+        result = await outcome(owner, UUID(job.job_id))
+        assert result["outcome"] == "done", result
+        assert {k: on for k, (on, _, _) in (await _terms(owner)).items()} == {"T-approved": True, "T-revoked": False, "T-candidate": False}
+        assert (await _terms(owner))["T-approved"][1:] == ("B", ["FIN"])
+        assert [e[2] for e in await _edges(owner)] == [result["version_id"]] * 2
+    _run(steps, tokenizer)
+
+
+def test_terms_of_a_grade_a_document_stay_off(tokenizer, monkeypatch, capsys):
+    async def steps(db, pool, app, s3, raw, task, vid):
+        owner = db.owner
+        await _expire(owner, caller(db, monkeypatch, capsys), vid)
+        await _set(owner, "A", ["FIN"])
+        await enqueue(owner, app, vid, "reactivate", end=END)
+        await one(task, pool)
+        assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", DOC) == vid
+        assert not any(on for on, _, _ in (await _terms(owner)).values()) and await _edges(owner) == []
+        async with pool.acquire() as conn:
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):  # 트리거를 직접 부를 수 없음
+                await conn.execute("SELECT fn_sync_doc_acl_to_semantics()")
+    _run(steps, tokenizer)
