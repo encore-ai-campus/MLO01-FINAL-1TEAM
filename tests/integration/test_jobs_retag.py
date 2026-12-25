@@ -258,6 +258,9 @@ def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
         owner = db.owner
         await _seed_doc(owner, "RT-1")
         await _seed_doc(owner, "RT-2")
+        # 오래전에 고친 문서로: 방금 고친 문서는 다시 하기를 빠뜨려도 "최근에 고친 문서"로 잡힘
+        await owner.execute("ALTER TABLE document DISABLE TRIGGER trg_document_updated_at")
+        await owner.execute("UPDATE document SET updated_at = now() - interval '9 days'")
         await owner.execute("""
             CREATE FUNCTION stop_1() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'stop'; END $f$;
             CREATE TRIGGER stop_1 BEFORE UPDATE ON chunk FOR EACH ROW WHEN (NEW.doc_id = 'RT-1') EXECUTE FUNCTION stop_1()""")
