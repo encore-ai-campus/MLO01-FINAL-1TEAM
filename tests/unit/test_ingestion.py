@@ -15,6 +15,7 @@ from rag_pipeline import ingestion, intake_store
 from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
 from rag_pipeline.storage import StorageAccessError, StorageTransientError
+from rag_shared import source_header
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import parse_source
@@ -645,7 +646,7 @@ def test_a_header_read_error_after_the_form_is_applied_is_422_not_500(app, monke
     """머리말을 쓰거나 고친 뒤 다시 읽다 ValueError 가 나도(지금은 닿는 입력이 없지만) 500 이 아니라 `DATA:FRONTMATTER_PARSE` 422."""
     def broken(text):
         raise ValueError("x")
-    monkeypatch.setattr(ingestion, "parse_source", broken)
+    monkeypatch.setattr(source_header, "parse_source", broken)
     for kw in ({"text": DOC, "effective_to": "2027-01-01"}, {"text": "본문\n", **FORM}):
         res = upload(app, **kw)
         assert res.status_code == 422 and issues(res) == ["DATA:FRONTMATTER_PARSE"], res.text

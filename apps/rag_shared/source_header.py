@@ -1,0 +1,73 @@
+"""화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
+import contextlib
+from typing import Any
+
+from rag_shared.errors import ApiError
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
+
+# 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
+FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
+             "allowed_depts", "security_level", "effective_from", "effective_to")
+
+
+def invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
+    return ApiError(422, "VALIDATION_FAILED", message, {"issues": issues})
+
+
+def _line(key: str, value: Any) -> str:
+    """`parse_source` 가 읽는 한 줄. 목록은 `[a, b]`, 정수는 그대로, 그 밖은 큰따옴표."""
+    if isinstance(value, list):
+        return f"{key}: [{', '.join(value)}]"
+    return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
+
+
+def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
+    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
+    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
+    for key in FORM_KEYS:
+        if key in meta:
+            continue
+        if key == "allowed_depts":
+            value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
+        else:
+            value = str(form.get(key) or "").strip()
+            if key == "source_tier" and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
+                with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
+                    value = int(value)
+        if value not in ("", []):
+            meta[key] = value
+    return meta
+
+
+def _parse(text: str) -> dict[str, Any]:
+    """`parse_source` 의 ValueError 를 `read_source` 와 같이 422 `DATA:FRONTMATTER_PARSE` 로."""
+    try:
+        return parse_source(text)[0]
+    except ValueError:
+        raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
+
+
+def with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
+    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
+    given = _form_meta(form, doc_id)
+    m = FRONTMATTER.match(text)
+    if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
+        raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
+    if m:
+        extra = sorted(set(given) - {"effective_to", "doc_id"})  # doc_id 는 새 버전의 대상(머리말과 같은지 따로 봄)
+        if extra:
+            raise invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
+        given = {k: v for k, v in given.items() if k == "effective_to"}
+        if not given:
+            return text, {}
+        current = _parse(text).get("effective_to")
+        if current not in ("", None, given["effective_to"]):
+            raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
+        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
+    else:
+        text = "---\n" + "\n".join(_line(k, v) for k, v in given.items()) + "\n---\n" + text
+    parsed = _parse(text)
+    if bad := [k for k, v in given.items() if parsed.get(k) != v]:
+        raise invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
+    return text, given
