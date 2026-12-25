@@ -1,7 +1,7 @@
 """팩 파일의 공통 모양: `manifest.json`, 읽어 들인 팩, 거절 예외, 줄마다 확인하는 읽기."""
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -66,6 +66,7 @@ class Pack:
     laws: tuple[dict, ...] = ()
     chunks: dict[UUID, list[dict]] | None = None
     vectors: dict[str, bytes] | None = None  # 임베딩 입력 글 → 담아 온 벡터
+    dept_map: dict[str, str] = field(default_factory=dict)  # 팩의 부서 코드 → 회사의 코드(`pack_departments`)
 
 
 @dataclass(frozen=True)

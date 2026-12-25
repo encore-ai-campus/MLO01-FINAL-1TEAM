@@ -8,6 +8,7 @@ from typing import Any
 
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
 from rag_pipeline.pack_database import InstallError, Kind, Run
+from rag_pipeline.pack_departments import check_same_map
 from rag_pipeline.pack_model import Pack, PackDocument
 from rag_pipeline.pack_ontology import PRIVILEGES as TERM_PRIVILEGES
 from rag_pipeline.pack_ontology import RETAG_PRIVILEGES, check_terms, write_terms
@@ -69,7 +70,7 @@ async def _check_departments(conn, pack: Pack) -> None:
     used = {code for row in owned for code in (row["dept_owner"], *row["allowed_depts"])} - WHOLE.keys()
     known = {r["dept_code"] for r in await conn.fetch("SELECT dept_code FROM department WHERE is_active")}
     if used - known:
-        raise InstallError(f"unknown or inactive departments: {', '.join(sorted(used - known))}")
+        raise InstallError(f"unknown or inactive departments (map them with RAG_PACK_DEPT_MAP): {', '.join(sorted(used - known))}")
 
 
 async def _other_documents(conn, docs: Collection[PackDocument]) -> set[str]:
@@ -88,6 +89,8 @@ async def _check(run: Run) -> set[str]:
     pack, done = run.pack, set(list(_units(run.pack))[:run.state["completed"]])
     async with run.conn.transaction():
         await lock_dictionary(run.conn, shared=False)
+        await check_same_map(run.conn, pack)
+        run.state["dept_map"] = pack.dept_map
         await _check_departments(run.conn, pack)
         waiting = [doc for doc in pack.docs if doc.doc_id not in done]
         run.others.update(await _other_documents(run.conn, waiting))

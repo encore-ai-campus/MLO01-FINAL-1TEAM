@@ -9,13 +9,16 @@ from urllib.parse import unquote, urlsplit
 import asyncpg
 
 from rag_pipeline import pack_knowledge, pack_law
-from rag_pipeline.graph_sync import PgGraphSync
+from rag_pipeline.age_sync import AgeGraphSync
+from rag_pipeline.graph_sync import GraphSync, PgGraphSync
 from rag_pipeline.law.store import LawEmbeddingError, embed_law
 from rag_pipeline.pack_checkpoint import (CONTROL_READ, CONTROL_WRITE, complete, create_checkpoint, get_checkpoint, initial_state,
                                           required_states, save_checkpoint)
 from rag_pipeline.pack_database import InstallError, Kind, Run, check_permissions
+from rag_pipeline.pack_departments import map_departments, parse_map
 from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
@@ -77,7 +80,7 @@ async def _write_units(run: Run, kind: Kind, vectors: Vectors, pending: set[str]
             await save_checkpoint(run.conn, run.pack, run.state)
 
 
-async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1) -> dict:
+async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1, graph_sync: GraphSync = PgGraphSync()) -> dict:
     await _check_target(conn, target)
     kind = KINDS[pack.manifest.kind]
     units = kind.units(pack)
@@ -91,7 +94,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         required = await required_states(conn, pack)
         state = saved or initial_state(pack)
         run = Run(conn, pack, state, {doc_id for s in (*required, state) for doc_id in s.get("other_documents", ())},
-                  frozenset(key for s in required for key in s.get("overlapping_terms", ())), PgGraphSync())
+                  frozenset(key for s in required for key in s.get("overlapping_terms", ())), graph_sync)
         pending = await kind.check(run)
         if pending.intersection(list(units)[:run.state["completed"]]):
             raise InstallError("previously completed pack data is missing")
@@ -131,6 +134,18 @@ def _embedding_from_env(tokenizer, cap):
                                  max_tokens=cap)
 
 
+async def _graph_sync_from_env(conn) -> GraphSync:
+    """워커와 같은 두 값. 다르게 두면 팩이 만든 관계가 AGE 그래프에 빠지므로, AGE 를 쓸 수 없으면 넣기 전에 멈춤."""
+    name = os.environ.get("AGE_GRAPH_NAME") or DEFAULT_AGE_GRAPH_NAME
+    try:
+        if validate_graph_backend(os.environ.get("GRAPH_BACKEND") or "pg") == "pg":
+            return PgGraphSync()
+        await verify_age_ready(conn, name)
+    except (RuntimeError, ValueError) as e:  # 틀린 값, AGE 가 없는 DB
+        raise InstallError(str(e)) from None
+    return AgeGraphSync(PgGraphSync(), name)
+
+
 async def apply_from_env(pack, tokenizer, cap):
     dsn = os.environ.get("RAG_PACK_DATABASE_URL", "")
     target = os.environ.get("RAG_PACK_TARGET_DATABASE", "")
@@ -138,12 +153,14 @@ async def apply_from_env(pack, tokenizer, cap):
     if (not target or parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname
             or parsed.username != "rag_pipeline" or unquote(parsed.path) != f"/{target}"):
         raise InstallError("explicit PostgreSQL URL for rag_pipeline and the named pack target are required")
+    pack = map_departments(pack, parse_map(os.environ.get("RAG_PACK_DEPT_MAP", "")))
     db_timeout_s = _positive_float_env("RAG_PACK_DB_TIMEOUT_S", DEFAULT_PACK_DB_TIMEOUT_S)
     conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
                                  server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
+        graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
-        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"),
+        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
                                 embedder_factory=(lambda: _embedding_from_env(tokenizer, cap)) if needs_server else None)
     finally:
         await conn.close()

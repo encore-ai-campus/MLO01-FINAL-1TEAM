@@ -19,6 +19,7 @@ from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.pack_checkpoint import checkpoint_name
 from rag_pipeline.pack_database import InstallError
+from rag_pipeline.pack_departments import map_departments
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack
 from rag_pipeline.worker import Worker
@@ -270,7 +271,31 @@ def test_unknown_departments_stop_the_install_before_any_write(tmp_path):
     pack = read(tmp_path, docs=[*FORMS, document("STD-ZZZ-901", dept_owner="ZZZ")], concepts=[concept("KP-9", "묶음부서표식", dept_owner="YYY")])
 
     async def check(bench):
-        with pytest.raises(InstallError, match="unknown or inactive departments: YYY, ZZZ"):
+        with pytest.raises(InstallError, match=r"unknown or inactive departments .*: YYY, ZZZ$"):
             await install(bench, pack)
         assert await counts(bench) == (0, 0, 0) and await state(bench, pack) is None
+    go(check)
+
+
+def test_a_department_map_applies_to_documents_and_terms_and_stays_the_same(tmp_path):
+    closed = document("STD-ZZZ-901", dept_owner="ZZZ", allowed_depts=["ZZZ", "FIN"], security_level="B")
+    first = read(tmp_path / "one", docs=[closed, *FORMS], concepts=[concept("KP-B", "묶음부서표식", dept_owner="ZZZ", security_level="B", allowed_depts=["ZZZ"],
+                                                                            source_doc_id="STD-ZZZ-901")])
+    second = read(tmp_path / "two", pack_id="more", docs=[document("STD-FIN-905")])
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % A)
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, map_departments(first, {"ZZZ": "HR"}))
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        for pack in (first, map_departments(first, {"ZZZ": "OPS"}), second):
+            with pytest.raises(InstallError, match='another department map: {"ZZZ": "HR"}'):
+                await install(bench, pack)
+        assert (await install(bench, map_departments(first, {"ZZZ": "HR"})))["status"] == "installed"
+        row = await bench.owner.fetchrow("SELECT dept_owner, allowed_depts, content_hash, version_id::text, raw_markdown FROM document JOIN document_version USING (doc_id)"
+                                         " WHERE doc_id = 'STD-ZZZ-901'")
+        same = document("STD-ZZZ-901", dept_owner="HR", allowed_depts=["HR", "FIN"], security_level="B")[0]  # 처음부터 그 코드로 적은 문서와 같은 판
+        assert (row["dept_owner"], row["allowed_depts"], row["content_hash"], row["version_id"]) == ("HR", ["HR", "FIN"], same["content_hash"], same["version_id"])
+        assert "ZZZ" not in row["raw_markdown"].split("---")[1].replace("STD-ZZZ-901", "")
+        assert tuple(await bench.owner.fetchrow("SELECT dept_owner, allowed_depts FROM ontology_concept")) == ("HR", ["HR"])
     go(check)
