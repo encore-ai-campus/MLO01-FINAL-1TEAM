@@ -14,7 +14,7 @@ from rag_pipeline.jobs import skip_failed
 from rag_pipeline.jobs.sweep import Sweep, load, next_sweep, save
 from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
 from rag_shared.tokenize import tsv_source
-from rag_shared.version_header import split_header
+from rag_shared.version_header import header_or_empty
 
 log = logging.getLogger(__name__)
 
@@ -43,21 +43,12 @@ class DictionaryChanged(Exception):
     """훑는 사이 사전이 바뀜: 새 사전을 올려 그 자리에서 계속."""
 
 
-def _header(raw: str) -> dict:
-    """머리말을 읽을 수 없으면 `{}`(문서 제목을 씀). `split_header` 는 깨진 날짜 · 너무 깊은 글에서 예외를 냄. 거기서 `{}` 로 바꾸면
-    지금은 오류로 끝나는 검수 변경점 화면이 못 읽은 판의 본문을 ADMIN 에게 열어 주므로 여기서만 바꿈."""
-    try:
-        return split_header(raw)[0]
-    except (ValueError, RecursionError):
-        return {}
-
-
 async def _retag_version(conn, dictionary, row) -> int:
     document = await conn.fetchrow(DOCUMENT_SQL, row["doc_id"])
     raw = await conn.fetchval(RAW_SQL, row["id"])
     if raw is None:  # 그 사이 지워졌거나 상태가 바뀜
         return 0
-    head, written = _header(raw), 0
+    head, written = header_or_empty(raw), 0  # 못 읽으면 문서 제목을 씀
     for table in ("chunk", "chunk_history"):
         chunks = await conn.fetch(f"SELECT chunk_id, section_path, content FROM {table} WHERE version_id = $1", row["id"])
         if chunks:

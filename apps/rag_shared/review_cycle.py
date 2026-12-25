@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 from rag_shared.current_version import KST
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.version_header import split_header
+from rag_shared.version_header import header_or_empty
 
 
 def add_months(d: date, months: int) -> date:
@@ -28,5 +28,5 @@ def review_due_on(doc_type: str, last_verified_at: datetime | None, created_at: 
     장은 현행 판 머리말(`head`)의 `chapter_id`. 읽을 수 없으면 장을 적은 규칙에 맞지 않음."""
     # 드라이버는 DB 시각을 UTC 로 주므로 한국 날짜로 바꿔 셈
     basis = max(t for t in (last_verified_at, created_at) if t is not None).astimezone(KST).date()
-    chapter = split_header(head)[0].get("chapter_id")
+    chapter = header_or_empty(head).get("chapter_id")
     return add_months(basis, _interval_months(cycle, doc_type, chapter))

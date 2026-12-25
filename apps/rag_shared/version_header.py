@@ -112,3 +112,12 @@ def split_header(raw: str) -> tuple[dict, str]:
     except yaml.YAMLError:
         meta = None
     return (meta if isinstance(meta, dict) else {}), raw[m.end():]
+
+
+def header_or_empty(raw: str) -> dict:
+    """머리말. 깨진 날짜 · 너무 깊은 글처럼 `split_header` 가 예외를 내는 것도 `{}`. 열람을 판정하는 자리에는 쓰지 않음:
+    지금은 오류로 끝나는 검수 변경점 화면이 못 읽은 판의 본문을 ADMIN 에게 열어 주게 됨."""
+    try:
+        return split_header(raw)[0]
+    except (ValueError, RecursionError):
+        return {}

@@ -73,7 +73,8 @@ def test_long_interval_only_for_configured_chapter_and_official_policy():
 
 
 @pytest.mark.parametrize("head", ["", "본문만\n", "---\ndoc_id: D\n---\n", "---\n: [\n---\n", "---\nchapter_id: [ch01]\n---\n",
-                                  "---\nchapter_id: 1\n---\n", "---\n- a\n---\n"])
+                                  "---\nchapter_id: 1\n---\n", "---\n- a\n---\n",
+                                  "---\nchapter_id: ch01\neffective_from: 2026-13-45\n---\n", "---\na: " + "[" * 3000 + "\n---\n"])
 def test_missing_or_unreadable_chapter_is_the_short_interval(head):
     assert stale(created=datetime(2025, 12, 1), head=head)  # 11개월: 긴 주기였다면 낡지 않음
 

@@ -100,6 +100,20 @@ def test_a_changed_cycle_applies_to_the_next_request_without_a_restart(api):
     api(run)
 
 
+def test_a_broken_header_date_uses_the_default_cycle_instead_of_failing_search_and_answer(api):
+    async def run(client, conn):
+        email = REQUESTERS["hr"][0]
+        head = "---\ndoc_id: T-ALL\nchapter_id: ch01\neffective_from: 2026-13-45\n---\n# 제목\n"
+        for age, badge in ((214, "unverified"), (10, None)):  # 장을 못 읽어 12개월이 아니라 6개월
+            async with aged(conn, verified=days_ago(age), published=days_ago(age), head=head):
+                found = await search(client, email, query="회사 규정 출장비 정산 기준")
+                answered = await ask(client, email, doc_ids=["T-ALL"])
+                assert (found.status_code, answered.status_code) == (200, 200)
+                assert next(d for d in found.json()["documents"] if d["doc_id"] == "T-ALL")["version_badge"] == badge
+                assert answered.json()["evidence"][0]["version_badge"] == badge
+    api(run)
+
+
 def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
     async def run(client, conn):
         old = days_ago(214)
