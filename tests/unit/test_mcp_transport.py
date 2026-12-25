@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from fakes import settings_snapshot
+from fakes import limited
 from mcp_fixture import QA_TOOL, TOOL, URL, VERSION, authenticate, wire
 from mcp import types
 from rag_api import main
@@ -20,11 +20,6 @@ from rag_api.contracts.common import trace_id
 from rag_api.contracts.qa import QARequest
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
-from rag_shared.policy_settings import DEFAULTS
-
-
-def limited(max_body_bytes, **values):
-    return settings_snapshot(request_limits=DEFAULTS["request_limits"].model_copy(update={"max_body_bytes": max_body_bytes, **values}))
 
 
 @pytest.fixture
@@ -32,7 +27,7 @@ def fixture(monkeypatch):
     @asynccontextmanager
     async def lifespan(app):
         app.state.active_pack = "it_service"
-        app.state.settings_snapshot = limited(1024)
+        app.state.settings_snapshot = limited(max_body_bytes=1024)
         yield
 
     monkeypatch.setattr(main, "lifespan", lifespan)
@@ -187,7 +182,7 @@ def test_mcp_body_limit_follows_the_running_setting(fixture):
             yield data[600:]
 
         for limit in (1024, 4096, 600):
-            app.state.settings_snapshot = limited(limit)
+            app.state.settings_snapshot = limited(max_body_bytes=limit)
             for size, status in ((limit, 200), (limit + 1, 413)):
                 data = raw + b" " * (size - len(raw))
                 for content in (data, pieces(data)):
@@ -216,7 +211,7 @@ def test_mcp_tool_arguments_follow_the_running_setting(fixture, monkeypatch):
         app = client._transport.app
         for tool, field, name in ((TOOL, "query", "search_query_max_chars"), (QA_TOOL, "question", "qa_question_max_chars")):
             for limit, length, code in ((3, 3, "SERVICE_UNAVAILABLE"), (3, 4, "VALIDATION_FAILED"), (900, 900, "SERVICE_UNAVAILABLE")):
-                app.state.settings_snapshot = limited(65536, **{name: limit})
+                app.state.settings_snapshot = limited(**{name: limit})
                 body, headers = wire(tool=tool, token="fin", arguments={field: "가" * length})
                 res = await client.post(URL, json=body, headers=headers)
                 result = json.loads(res.json()["result"]["content"][0]["text"])

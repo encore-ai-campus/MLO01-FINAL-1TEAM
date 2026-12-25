@@ -613,6 +613,17 @@ def test_19_should_rewrite_modes_always_heuristic_off():
     assert should_rewrite("그럼 한도는?", (), h_cfg) is False
 
 
+def test_19b_rewrite_off_sends_no_history_to_the_rewrite_llm():
+    """회사가 `off` 로 두면 이력이 있어도 다시 쓰기 LLM 을 부르지 않음(앞 대화가 밖으로 나가는 길)."""
+    calls = {}
+    for mode in ("always", "off"):
+        llm = FakeLLM(cfg=_local_cfg())
+        _ask(FakeEngine(result([chunk("A")])), llm, question="그럼 한도는?", history=[_turn("user", "법인카드 정산 기한은?")],
+             history_policy=HISTORY.model_copy(update={"rewrite_mode": mode}))
+        calls[mode] = len(llm.rewrite_calls)
+    assert calls == {"always": 1, "off": 0}
+
+
 def test_20_history_contract_validation():
     """시나리오 20: QARequest.history 계약 검증(기본 한도)."""
     ok = QARequest(question="한도는?", history=[_turn("user", "  법인카드  "), _turn("assistant", "5일까지")])
