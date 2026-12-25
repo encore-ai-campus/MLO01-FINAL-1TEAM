@@ -4,24 +4,25 @@
 확인할 수 없음). 날마다 돌아 며칠을 거른 뒤에도 한 번에 따라잡음. 주기를 늘려도 이미 열린 점검은 담당자가 확인해야 닫힘.
 """
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 from functools import partial
 
 from rag_pipeline.jobs import for_each, job_setting
 from rag_pipeline.review_flags import set_review_flags
-from rag_shared.current_version import current_predicate, today_kst
+from rag_shared.current_version import KST, current_predicate, today_kst
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on
+from rag_shared.review_cycle import review_due_on, reviewed_before
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import HEAD_CHARS
 from rag_shared.workflow_policy import REVIEW_REASONS
 
 OPEN_TASK = "task_type = 'quarterly_overdue' AND target_type = 'document' AND status = 'pending'"
-# 아직 할 일이 없는 현행 문서
+# 아직 할 일이 없고, 가장 짧은 주기로는 기한이 지났을 현행 문서. 나머지 문서의 원문은 읽지 않음
 CANDIDATES_SQL = f"""
 SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {{head}}) AS head
 FROM document d JOIN document_version v ON v.doc_id = d.doc_id
-WHERE {{current}} AND {{only}} AND NOT EXISTS (SELECT FROM review_task WHERE target_id = d.doc_id AND {OPEN_TASK})
+WHERE {{current}} AND {{only}} AND greatest(d.last_verified_at, v.created_at) < {{before}}
+  AND NOT EXISTS (SELECT FROM review_task WHERE target_id = d.doc_id AND {OPEN_TASK})
 ORDER BY d.doc_id
 """
 # 할 일은 열려 있는데 현행 판이 없는 문서
@@ -48,8 +49,9 @@ class Basis:
 
 
 async def _overdue(conn, basis: Basis, only: Sql) -> list[str]:
-    sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(basis.today), only=only)
     first_day = quarter_start(basis.today)
+    before = datetime.combine(reviewed_before(basis.cycle, first_day), time(), KST)
+    sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(basis.today), only=only, before=before)
     return [r["doc_id"] for r in await conn.fetch(sql, *args) if review_due_on(r, basis.cycle) < first_day]
 
 

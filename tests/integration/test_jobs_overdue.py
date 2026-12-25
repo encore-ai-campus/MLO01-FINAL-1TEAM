@@ -1,7 +1,8 @@
 """`quarterly_overdue`: 기한이 이번 분기 첫날보다 앞인 현행 문서에 할 일과 표시를 함께 열고, 닫힌 문서의 할 일은 닫음(실제 PG · `rag_pipeline`)."""
 import asyncio
 import json
-from datetime import date, datetime
+import random
+from datetime import date, datetime, time, timedelta
 
 import asyncpg
 import pytest
@@ -14,7 +15,9 @@ from test_pipeline_management import prepare
 from rag_api.documents.admin import mutations
 from rag_pipeline.jobs import __main__ as jobs, overdue
 from rag_shared.current_version import KST
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.review_cycle import add_months, review_due_on
+from rag_shared.sql import Sql
 
 TODAY = date(2027, 2, 10)  # 이번 분기 첫날은 2027-01-01. 기본 6개월이라 기준 날짜가 2026-07-01 앞이면 대상
 HEAD = "---\ndoc_id: {}\nchapter_id: {}\nreview_reason: low_confidence\n---\n"
@@ -195,4 +198,36 @@ def test_a_held_or_failing_document_is_left_alone_and_the_rest_continue(monkeypa
             assert await _states(owner, "OD-HELD", "OD-NEXT", "OD-STOP") == [NONE, OPENED, NONE]
             await owner.execute("DROP TRIGGER stop_a ON document")
             assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+    asyncio.run(go())
+
+
+def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
+    """원문을 읽기 전에 거른 결과가, 모두 읽어 계산한 것과 같음."""
+    async def go():
+        async with isolated_db() as db:
+            owner, pick = db.owner, random.Random(20261226)
+            kinds, rows = ["official_policy", "ojt_guide", "standard_template"], {}
+            for i in range(120):
+                doc_id, chapter, kind = f"RND-{i:03d}", pick.choice(["ch01", "ch02"]), pick.choice(kinds)
+                # 분기 첫날에서 거꾸로 여러 달의 앞뒤 하루를 섞음
+                day = lambda: add_months(date(2027, 1, 1), -pick.randint(0, 14)) + timedelta(days=pick.randint(-1, 1))  # noqa: E731
+                created, verified = (datetime.combine(day(), time(pick.choice([0, 8, 23]), 59), KST) for _ in range(2))
+                verified = pick.choice([None, verified])
+                await _seed(owner, doc_id, created, chapter=chapter, doc_type=kind, last_verified_at=verified)
+                rows[doc_id] = {"doc_type": kind, "last_verified_at": verified, "created_at": created, "head": HEAD.format(doc_id, chapter)}
+            for _ in range(25):
+                cycle = parse_setting("document_review_cycle", {"default_months": pick.randint(1, 14), "expiry_notice_days": 30, "rules": [
+                    {"doc_types": pick.sample(kinds, pick.randint(1, 2)), "chapters": pick.choice([[], ["ch01"]]), "months": pick.randint(1, 14)}
+                    for _ in range(pick.randint(0, 2))]})
+                want = sorted(d for d, r in rows.items() if review_due_on(r, cycle) < date(2027, 1, 1))
+                assert await overdue._overdue(owner, overdue.Basis(cycle, TODAY), Sql("TRUE")) == want, cycle
+
+            class Counted:
+                async def fetch(self, *args):
+                    self.rows = await owner.fetch(*args)
+                    return self.rows
+            conn = Counted()
+            await overdue._overdue(conn, overdue.Basis(DEFAULTS["document_review_cycle"], TODAY), Sql("TRUE"))
+            late = sum(max(t for t in (r["created_at"], r["last_verified_at"]) if t) < datetime(2026, 7, 1, tzinfo=KST) for r in rows.values())
+            assert 0 < len(conn.rows) == late < len(rows)
     asyncio.run(go())

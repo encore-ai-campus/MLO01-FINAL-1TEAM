@@ -25,6 +25,11 @@ def _interval_months(cycle: DocumentReviewCycle, doc_type: str, chapter) -> int:
     return cycle.default_months
 
 
+def reviewed_before(cycle: DocumentReviewCycle, day: date) -> date:
+    """기준 날짜가 이 날보다 앞이 아닌 문서는 어떤 규칙으로도 기한이 `day` 보다 앞이 아님. `day` 는 그달 1일."""
+    return add_months(day, -min([cycle.default_months, *(rule.months for rule in cycle.rules)]))
+
+
 def review_due_on(row: Mapping[str, Any], cycle: DocumentReviewCycle) -> date:
     """점검 기한. 이 날까지는 낡은 문서가 아님. `row` 는 문서의 `doc_type` · `last_verified_at` 과 현행 판의 `created_at` · `head`(머리말이 든 앞부분).
     기준은 확인 시각과 현행 판 게시 시각 가운데 늦은 쪽의 날짜. 장(`chapter_id`)을 읽을 수 없으면 장을 적은 규칙에 맞지 않음."""
