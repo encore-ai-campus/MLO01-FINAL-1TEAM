@@ -1,10 +1,10 @@
-"""감사 액션 목록(경계 계약 1.3, 31종)과 DB 감사 가드 증분(20261220_02)이 같은 것을 가리키는지."""
+"""감사 액션 목록(경계 계약 1.3, 31종)과 DB 감사 가드 증분(20261225_02)이 같은 것을 가리키는지."""
 import re
 from pathlib import Path
 
 from rag_shared.audit import AUDIT_ACTIONS
 
-GUARD = Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261220_02_audit_policy_ojt_actions.sql"
+GUARD = Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261225_02_scheduled_jobs.sql"
 
 
 def test_audit_actions_are_the_thirty_one_the_guard_allows():

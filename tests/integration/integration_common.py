@@ -125,10 +125,11 @@ INCREMENTS = {
         " 'chk_pipeline_job_restore_payload_object', 'chk_document_intake_warnings_items', 'chk_pipeline_checkpoint_metadata_object')"
         " AND convalidated"
     ),
+    "20261225_02_scheduled_jobs": "SELECT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE')",
 }
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
-                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks")
+                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks", "20261225_02_scheduled_jobs")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 

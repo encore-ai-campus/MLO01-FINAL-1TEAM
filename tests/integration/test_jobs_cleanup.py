@@ -4,22 +4,21 @@ import json
 from datetime import date
 
 import pytest
-from integration_common import drop_setting_checks
+from integration_common import MIGRATIONS, drop_setting_checks
 from test_api_rate_limits import isolated_db
 from test_retention_policy import FIXTURE_SQL, picks
 
 from rag_pipeline.jobs import __main__ as jobs, cleanup
 
 SUNDAY, MONDAY = date(2026, 12, 27), date(2026, 12, 28)
-AUDIT_OWNER_SQL = """
-SELECT format('ALTER TABLE %s OWNER TO rag_db_migrator', c.oid::regclass) FROM pg_class c
-WHERE c.oid = 'auth_audit_log'::regclass OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'auth_audit_log'::regclass)
-"""
+PREPARE = MIGRATIONS.parents[1] / "releases" / "rag-v2.4.8.prepare.sql"
 
 
-async def own_audit_table(owner) -> None:
-    for row in await owner.fetch(AUDIT_OWNER_SQL):
-        await owner.execute(row[0])
+async def prepare_release(owner) -> None:
+    """릴리스 준비 파일을 배포 도구처럼 관리자로 돌림(시험 DB 이름만 맞춤)."""
+    name = await owner.fetchval("SELECT current_database()")
+    await owner.execute("CREATE FUNCTION pg_temp.fingerprint(layout jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT layout'")
+    await owner.execute(PREPARE.read_text(encoding="utf-8").replace("rag_v21_teamdev", name))
 
 
 @pytest.fixture
@@ -104,7 +103,7 @@ def test_partitions_need_one_owner_and_come_back_after_one_is_removed(scenario):
     async def go(owner, call):
         # 칸이 다 있어도 주인이 다르면 알림
         assert await call("ensure_partitions") == (jobs.MISCONFIGURED, 0, 0)
-        await own_audit_table(owner)
+        await prepare_release(owner)
         await call("ensure_partitions")  # 받은 덤프의 분기와 오늘이 어긋나도 여기서 다 채워짐
         assert await call("ensure_partitions") == (jobs.OK, 0, 0)
         label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
