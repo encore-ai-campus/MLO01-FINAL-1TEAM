@@ -37,7 +37,7 @@ from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, WHOLE, security_level, validate_source
+from rag_shared.source_check import DOC_ID, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
 from rag_shared.source_header import invalid, kept_values, with_header
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
@@ -324,7 +324,9 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
         "knowledge_pack": {"type": "string", "description": "새 문서에서 보내지 않으면 회사가 켠 업무 팩"}, "dept_owner": _TEXT,
         "allowed_depts": {"type": "array", "items": _TEXT, "description": "같은 이름으로 여러 번 또는 쉼표로 이음(FIN,HR)"},
         "source_tier": {"type": "integer", "enum": [1, 2]}, "security_level": {"type": "string", "enum": ["A", "B", "C", "D"]},
-        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT}}}}}}
+        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT,
+        "source_org": {"type": "string", "description": f"참고한 원문의 기관 이름. {SOURCE_ORG_MAX}자까지"},
+        "source_url": {"type": "string", "format": "uri", "description": "참고한 원문의 주소(http · https)"}}}}}}}
 
 
 @router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({

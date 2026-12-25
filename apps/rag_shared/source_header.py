@@ -8,7 +8,7 @@ from rag_shared.version_header import FRONTMATTER, INT_TEXT, own_header, parse_s
 
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-             "allowed_depts", "security_level", "effective_from", "effective_to")
+             "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
 # 화면 입력으로 받지 않는 연결 칸. 값을 보내면 거부하고, 빈 값은 "연결을 비움"
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음

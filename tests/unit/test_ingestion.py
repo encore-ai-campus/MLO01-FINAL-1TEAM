@@ -838,6 +838,24 @@ def test_revision_keeps_unsent_values_of_the_previous_version(app):
     assert issues(upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008")) == ["DATA:MISSING_FIELD:effective_from"]
 
 
+def test_source_is_taken_from_the_form(app):
+    url = "https://www.moel.go.kr/policy/view.do?bbs_seq=20240100123&x=a,b#top"
+    assert upload(app, "본문\n", stored=[], **FORM, source_org="고용노동부", source_url=url).status_code == 202
+    new = parse_source(app.state.original_store.raw_bytes("IT-FIN-009").decode())[0]
+    assert (new["source_org"], new["source_url"]) == ("고용노동부", url)
+    with_previous(app)
+    revision = {"mode": "new_version", "doc_id": "IT-FIN-008", "effective_from": "2027-01-01"}
+    assert upload(app, "본문\n", stored=[], **revision, source_org="다라 협회").status_code == 202
+    revised = parse_source(app.state.original_store.raw_bytes("IT-FIN-008").decode())[0]
+    assert (revised["source_org"], revised["source_url"]) == ("다라 협회", PREVIOUS["source_url"])  # 보낸 것은 보낸 값, 안 보낸 것은 앞 판의 값
+    for bad in ("javascript:alert(1)", "www.moel.go.kr", "ftp://example.test/a"):
+        assert issues(upload(app, "본문\n", **revision, source_url=bad)) == ["DATA:INVALID_VALUE:source_url"]
+    assert issues(upload(app, "본문\n", **revision, source_org="가" * 129)) == ["DATA:INVALID_VALUE:source_org"]
+    assert upload(app, "본문\n", stored=[], **revision, source_org="가" * 128).status_code == 202
+    for key, value in (("source_org", "고용노동부"), ("source_url", url)):  # 머리말이 있는 파일
+        assert issues(upload(app, mode="new_version", doc_id="IT-FIN-008", **{key: value})) == [f"DATA:INVALID_VALUE:{key}"]
+
+
 @pytest.mark.parametrize("text", ["본문\n", DOC])
 def test_link_values_are_refused_not_dropped(app, text):
     with_previous(app)
