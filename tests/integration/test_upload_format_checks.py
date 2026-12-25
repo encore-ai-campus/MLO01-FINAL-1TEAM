@@ -1,0 +1,54 @@
+"""판의 변환 경고 CHECK(증분 20261226_01)와 코드의 꼴(`convert.errors.NOTICE`)이 같은 판정인지."""
+import asyncio
+import re
+
+import asyncpg
+from integration_common import FORMATS, MIGRATIONS
+from test_api_rate_limits import isolated_db
+
+from rag_pipeline.convert.errors import FORMATS as CONVERTED, NOTICE, NOTICES
+
+GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")]
+BAD = [
+    "", "WARN:CONVERT_IMAGE", "WARN:CONVERT_IMAGE:", "WARN:CONVERT_IMAGE:0", "WARN:CONVERT_IMAGE:01", "WARN:CONVERT_IMAGE:-1", "WARN:CONVERT_IMAGE:١",
+    "WARN:CONVERT_IMAGE:1:", "WARN:CONVERT_IMAGE:1:p", "WARN:CONVERT_IMAGE:1:p3,", "WARN:CONVERT_IMAGE:1:p3-", "WARN:CONVERT_IMAGE:1:p3, p4", "WARN:CONVERT_IMAGE:1:p３",
+    "WARN:CONVERT_NOBODY:1", "WARN:CONVERT_image:1", "warn:CONVERT_IMAGE:1", " WARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1 ", "WARN:CONVERT_IMAGE:1\n",
+    "\nWARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1\nWARN:CONVERT_TOC:1", "WARN:CONVERT_IMAGE:1:p3 홍길동", "WARN:PII_IN_HEADER:title:salary", "DATA:CONVERT_EMPTY",
+]
+INSERT = ("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, source_format, convert_warnings)"
+          " VALUES ('IT-FIN-700', 'v1.0', 'x', 'x', 'pdf', $1)")
+
+
+def test_the_migration_lists_every_warning_and_format_of_the_code():
+    sql = (MIGRATIONS / f"{FORMATS}.sql").read_text(encoding="utf-8")
+    listed = re.search(r"WARN:CONVERT_\('(.*?)'\):", re.sub(r"'\s*\n\s*'", "", sql), re.S)
+    names = "".join(re.findall(r"[A-Z_|]+", listed[1])) if listed else "".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M))
+    assert sorted(names.split("|")) == sorted(NOTICES)
+    assert {tuple(re.findall(r"'(\w+)'", group)) for group in re.findall(r"source_format IN \(([^)]*)\)", sql)} == {("md", *CONVERTED)}
+
+
+def test_the_db_takes_the_warnings_the_code_makes_and_nothing_else():
+    async def takes(conn, warnings) -> bool:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await conn.execute(INSERT, warnings)
+            return True
+        except asyncpg.CheckViolationError as e:
+            assert e.constraint_name == "chk_document_version_convert_warnings"
+            return False
+        finally:
+            await tr.rollback()
+
+    async def go():
+        async with isolated_db() as db:
+            await db.owner.execute("INSERT INTO document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)"
+                                   " VALUES ('IT-FIN-700', 't', 'official_policy', 'FIN', 'B', '{FIN}')")
+            for code in (*GOOD, *BAD):
+                assert await takes(db.owner, [code]) is (NOTICE.fullmatch(code) is not None), code
+                assert await takes(db.owner, [GOOD[0], code]) is (NOTICE.fullmatch(code) is not None), code
+            assert all(NOTICE.fullmatch(code) for code in GOOD) and not any(NOTICE.fullmatch(code) for code in BAD)
+            assert await takes(db.owner, []) and await takes(db.owner, GOOD)
+            for broken in ([None], [GOOD[0], None], [[GOOD[0]]], [[GOOD[0]], [GOOD[1]]]):
+                assert not await takes(db.owner, broken), broken
+    asyncio.run(go())

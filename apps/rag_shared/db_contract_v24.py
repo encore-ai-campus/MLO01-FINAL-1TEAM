@@ -111,6 +111,25 @@ FEATURES = {
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''ALL_EMP''::text]%'
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''PUBLIC''::text]%')
     """},
+    # 20261226_01: the format of an upload, and the conversion warnings shown to reviewers.
+    "upload-formats": {
+        "rag_app": """
+        SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = 'public.document_version'::regclass AND NOT a.attisdropped
+          AND a.attname IN ('source_format', 'convert_warnings') AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+    """,
+        "rag_pipeline": """
+        SELECT (SELECT count(*) = 4 FROM pg_catalog.pg_attribute a
+                WHERE NOT a.attisdropped AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'INSERT')
+                  AND (a.attrelid = 'public.document_version'::regclass AND a.attname IN ('source_format', 'convert_warnings')
+                       OR a.attrelid = 'public.document_intake'::regclass AND a.attname = 'source_format'
+                       OR a.attrelid = 'public.pipeline_job'::regclass AND a.attname = 'reservation_source_format'
+                          AND has_column_privilege(a.attrelid, a.attnum, 'UPDATE')))
+           AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = 'public.document_version'::regclass
+                         AND conname = 'chk_document_version_convert_warnings' AND convalidated)
+    """,
+    },
 }
 
 

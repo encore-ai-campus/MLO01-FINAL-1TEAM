@@ -8,6 +8,7 @@ DECLARE
     rate_limit boolean;
     review_update boolean;
     document_review boolean;
+    upload_formats boolean;
     version text;
     expected text[] := ARRAY[]::text[];
     pipeline_update_columns text[] := ARRAY[
@@ -23,7 +24,7 @@ BEGIN
     END IF;
     FOREACH version IN ARRAY ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
                                   '20261208_02','20261208_03','20261209_01','20261209_02',
-                                  '20261209_03','20261210_01'] LOOP
+                                  '20261209_03','20261210_01','20261226_01'] LOOP
         IF version = ANY(applied) AND NOT expected <@ applied THEN
             RAISE EXCEPTION 'Migration history is missing a prerequisite for %', version;
         END IF;
@@ -35,6 +36,7 @@ BEGIN
     rate_limit := '20261208_03' = ANY(applied);
     review_update := '20261209_01' = ANY(applied);
     document_review := '20261210_01' = ANY(applied);
+    upload_formats := '20261226_01' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -243,6 +245,9 @@ BEGIN
         IF document_review THEN
             pipeline_update_columns := array_append(pipeline_update_columns, 'reservation_requires_review');
         END IF;
+        IF upload_formats THEN
+            pipeline_update_columns := array_append(pipeline_update_columns, 'reservation_source_format');
+        END IF;
         IF NOT (
             has_table_privilege('rag_pipeline','public.pipeline_job','SELECT')
             AND has_table_privilege('rag_pipeline','public.pipeline_job','INSERT')
@@ -262,7 +267,9 @@ BEGIN
                     OR (a.attname = ANY(reservation_columns) AND
                         (NOT reservations OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE')))
                     OR (a.attname = 'reservation_requires_review' AND
-                        (NOT document_review OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
+                        (NOT document_review OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE')))
+                    OR (a.attname = 'reservation_source_format' AND
+                        (NOT upload_formats OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
           ) THEN
             RAISE EXCEPTION 'v2.4 pipeline_job ACLs differ from the expected staged privileges';
         END IF;
