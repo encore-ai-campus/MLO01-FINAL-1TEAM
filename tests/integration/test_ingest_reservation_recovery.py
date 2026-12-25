@@ -283,11 +283,11 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
             data = doc(doc_id, start="2020-01-01", extra="synthetic_unknown_marker: value\n").encode()
             text = "synthetic reason 010-1234-5678"
 
-            async def put_without_reply(s3_state, key, body, **kwargs):
+            async def put_without_reply(s3_state, key, body, reservation):
                 row = await owner.fetchrow("""
                     SELECT reservation_sha256, reservation_bytes, reservation_put_started_at FROM pipeline_job
                     WHERE reservation_intake_id=$1
-                """, UUID(kwargs["intake_id"]))
+                """, UUID(reservation.intake_id))
                 assert row["reservation_put_started_at"] and row["reservation_sha256"] == hashlib.sha256(body).hexdigest()
                 assert row["reservation_bytes"] == len(body)
                 assert await owner.fetchval("""
@@ -295,7 +295,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                     WHERE l.locktype='advisory' AND l.classid=2 AND l.granted
                       AND a.datname=current_database() AND a.usename='rag_pipeline' AND a.xact_start IS NULL
                 """) == 1
-                await put_original(s3_state, key, body, **kwargs)
+                await put_original(s3_state, key, body, reservation)
                 raise ReadTimeoutError(endpoint_url=os.environ["RAG_RECOVERY_S3"])
 
             async def recover_before_original(session, j, **kwargs):
