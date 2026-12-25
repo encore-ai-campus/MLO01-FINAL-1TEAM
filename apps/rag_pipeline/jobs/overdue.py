@@ -5,10 +5,9 @@
 """
 from datetime import date
 
-from rag_pipeline.jobs import JobConfigError, skip_failed
+from rag_pipeline.jobs import job_setting, skip_failed
 from rag_pipeline.review_flags import set_review_flags
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.sql import Sql, render
@@ -72,10 +71,7 @@ async def _apply(conn, find, change, doc_id: str, cycle: DocumentReviewCycle, to
 
 async def quarterly_overdue(conn, tally) -> None:
     """`done` 은 열거나 닫은 할 일 수. 사람이 한 일이 아니라 이벤트 로그에 쓰지 않음."""
-    try:
-        cycle = await read_policy(conn, "document_review_cycle")
-    except ValueError:
-        raise JobConfigError("document_review_cycle 설정 값이 틀립니다") from None
+    cycle = await job_setting(conn, "document_review_cycle")
     today = today_kst()
     for find, change in ((_orphans, _revoke), (_overdue, _open)):
         for doc_id in await find(conn, cycle, today, Sql("TRUE")):

@@ -20,7 +20,6 @@ from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy import denial_reason
-from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import HEAD_CHARS, split_header
@@ -37,13 +36,6 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {where} AND d.doc_id = {doc_id}
 ORDER BY is_current DESC, lv.effective_from DESC, lv.doc_version DESC
-"""
-
-# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
-VERIFY_SQL = """
-SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
-FROM document d JOIN document_version v ON v.version_id = d.current_version_id
-WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 고른 판의 원문과(있으면) 그 판의 조각. 문서 문을 다시 겸
@@ -139,15 +131,6 @@ def parse_chunk_id(chunk_id: str) -> tuple[str, str]:
     if not m:
         raise ApiError(422, "VALIDATION_FAILED", "chunk_id: {doc_id}::{doc_version}::cNNN 모양이어야 합니다.")
     return m[1], m[2]
-
-
-async def stale_docs(pool, where, doc_ids: list[str], today: date, cycle: DocumentReviewCycle) -> set[str]:
-    """`doc_ids` 중 낡은 현행 문서(응답에 나갈 문서만 기본 키로 한 번에 읽음)."""
-    if not doc_ids:
-        return set()
-    sql, args = render(VERIFY_SQL, where=where, doc_ids=doc_ids, head=HEAD_CHARS)
-    return {r["doc_id"] for r in await pool.fetch(sql, *args)
-            if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cycle) < today}
 
 
 def version_level(meta: dict, doc_level: str) -> str:

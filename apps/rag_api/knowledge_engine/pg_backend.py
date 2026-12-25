@@ -24,6 +24,8 @@ from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.review_cycle import review_due_on
+from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
@@ -134,6 +136,13 @@ def law_current(today: date) -> Sql:
     return Sql("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)",
                (today, today))
 
+
+# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
+VERIFY_SQL = """
+SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
+"""
 
 # 존재 공개 안내: 볼 수 없는 공개 표시 문서의 ID·제목·소관 부서명만. 본문·청크는 읽지 않음
 DISCOVERABLE_SQL = """
@@ -443,9 +452,9 @@ class DocumentStore:
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return set()
-        # ponytail: split_header(머리말 읽기)가 documents.service 에 있어 순환 import 를 피하려고 안에서 import
-        from rag_api.documents.service import stale_docs as _stale_docs
-        return await _stale_docs(self.pool, predicate(access_filter(ctx, packs, today)), ids, today, cycle)
+        rows = await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today)), doc_ids=ids, head=HEAD_CHARS)
+        return {r["doc_id"] for r in rows
+                if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cycle) < today}
 
 
 @dataclass(frozen=True)

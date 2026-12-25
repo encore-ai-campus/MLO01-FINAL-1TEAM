@@ -6,8 +6,7 @@ import os
 import asyncpg
 
 from rag_pipeline.age_maintenance import prune_age_graph
-from rag_pipeline.chunk_history import read_retention
-from rag_pipeline.jobs import JobConfigError, skip_failed
+from rag_pipeline.jobs import JobConfigError, job_setting, skip_failed
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend, verify_age_ready
 from rag_shared.audit import RETENTION_TABLES
 from rag_shared.current_version import today_kst
@@ -44,23 +43,16 @@ MAINTAIN_LIMIT_S = 10 * 3600.0
 SUNDAY = 6
 
 
-async def _check_retention(conn) -> None:
-    try:
-        await read_retention(conn)
-    except ValueError:
-        raise JobConfigError("retention_policy 설정 값이 틀립니다") from None
-
-
 async def purge_chunks(conn, tally) -> None:
     """문서마다 트랜잭션 하나. `done` 은 지운 청크 수."""
-    await _check_retention(conn)
+    await job_setting(conn, "retention_policy")  # 틀리면 DB 함수도 멈춤
     for row in await conn.fetch(PURGE_DOCS_SQL):
         with skip_failed(conn, tally):
             tally.done += await conn.fetchval("SELECT fn_purge_doc_chunks($1)", row["doc_id"])
 
 
 async def purge_job_results(conn, tally) -> None:
-    await _check_retention(conn)
+    await job_setting(conn, "retention_policy")  # 틀리면 DB 함수도 멈춤
     tally.done = await conn.fetchval("SELECT fn_purge_pipeline_job_results()")
 
 
