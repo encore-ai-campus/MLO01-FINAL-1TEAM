@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import date
 from types import SimpleNamespace
 
 import asyncpg
@@ -87,6 +88,7 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
 
     async def check(bench):
         embedder = CountingEmbedder()
+        await bench.owner.execute("INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('retag', '{\"fingerprint\": \"old\"}')")
         done = await install(bench, pack, embedder)
         assert (done["status"], done["changed_count"], done["retagged_chunks"], done["skipped_terms"]) == ("installed", 10, 2, 0)
         assert "skipped_documents" not in done and len(embedder.texts) == 4 and await counts(bench) == (4, 4, 2)
@@ -107,6 +109,38 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
         assert (await install(bench, pack, None))["status"] == "skipped"
         assert before == (await bench.owner.fetch("SELECT * FROM document ORDER BY 1"), await state(bench, pack))
         assert await bench.owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+        assert await bench.owner.fetchval("SELECT metadata_json->>'fingerprint' FROM pipeline_checkpoint WHERE pipeline_name = 'retag'") == ""
+    go(check)
+
+
+def test_a_document_waits_for_an_upload_that_is_taking_its_number(tmp_path):
+    pack = read(tmp_path, docs=[document(A)])
+
+    async def check(bench):
+        async with bench.owner.transaction():
+            await bench.owner.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", A)  # 업로드 예약이 번호를 정하는 동안 쥐는 잠금
+            task = asyncio.create_task(install(bench, pack))
+            async with asyncio.timeout(10):
+                while not await bench.owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND classid = 5 AND NOT granted)",
+                                                     bench.conn.get_server_pid()):
+                    assert not task.done()
+                    await asyncio.sleep(.02)
+            await company_document(bench, A)
+        done = await asyncio.wait_for(task, 10)
+        assert (done["changed_count"], done["other_documents"]) == (0, [A]) and await counts(bench) == (1, 0, 0)
+    go(check)
+
+
+def test_a_parent_skipped_by_the_common_pack_leaves_the_domain_term_without_one(tmp_path):
+    common = read(tmp_path / "common", concepts=TERMS)
+    domain = read(tmp_path / "domain", pack_id="it", requires=["common"], concepts=[concept("KP-IT", "묶음업종표식", knowledge_pack="it_service", parent_concept_id="KP-1")])
+
+    async def check(bench):
+        await bench.owner.execute("INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, allowed_depts, security_level)"
+                                  " VALUES ('COMPANY-1', 'v-test', '묶음 검증표식', '회사가 더한 용어', '{ALL_EMP}', 'C')")
+        assert (await install(bench, common))["overlapping_terms"] == ["KP-1"]
+        assert (await install(bench, domain))["changed_count"] == 1
+        assert await bench.owner.fetchval("SELECT parent_concept_id FROM ontology_concept WHERE concept_id = 'KP-IT'") is None
     go(check)
 
 
@@ -320,6 +354,8 @@ def test_a_term_stays_when_the_company_closed_its_source(tmp_path):
         assert (await install(bench, pack))["status"] == "installed"
         rows = await bench.owner.fetch("SELECT concept_id, source_doc_id FROM ontology_concept ORDER BY 1")
         assert [tuple(r) for r in rows] == [("KP-S1", None), ("KP-S2", None), ("KP-S3", D), ("KP-S4", None)]
+        dates = await bench.owner.fetchrow("SELECT effective_from, effective_to FROM document_version WHERE doc_id = 'STD-FIN-905'")
+        assert tuple(dates) == (date(2026, 1, 1), date(2026, 1, 2))  # 머리말의 날짜 그대로. 설치한 날로 바뀌지 않음
         with pytest.raises(InstallError, match="^KP-W: open to more readers than its source document STD-FIN-906$"):
             await install(bench, wide)
         assert await state(bench, wide) is None
