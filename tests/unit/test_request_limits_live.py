@@ -12,6 +12,7 @@ from rag_api.contracts.common import ApiError, Status
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app
 from rag_api.ontology_requests.routes import require_requester
+from rag_api.settings.departments import QADepartments
 from rag_pipeline.main import create_app as create_pipeline
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS, parse_setting, request_policy
@@ -93,6 +94,7 @@ FOLLOWED = [
     ("GET", "/admin/v1/feedback?limit=3", None, "feedback_review_limit_max", "query.limit"),
     ("GET", "/admin/v1/audit-logs?from=2026-12-01&to=2026-12-01&limit=3", None, "audit_limit_max", "query.limit"),
     ("GET", "/admin/v1/audit-logs?from=2026-12-01&to=2026-12-03", None, "audit_range_max_days", "to: 기간은 2일까지"),
+    ("GET", "/admin/v1/audit-logs/export?from=2026-12-01&to=2026-12-03", None, "audit_range_max_days", "to: 기간은 2일까지"),
     ("GET", "/admin/v1/ontology/candidates?limit=3", None, "concept_candidate_limit_max", "query.limit"),
     ("GET", "/admin/v1/ontology/requests/mine?limit=3", None, "concept_candidate_limit_max", "query.limit"),
     ("POST", "/admin/v1/ontology/concepts", {"concept_id": "C-1", "canonical_term": "가나다", "description": "가"},
@@ -215,20 +217,24 @@ def test_only_the_upload_route_gets_the_upload_size(app):
     assert request(pipe, "GET", "/healthz").status_code == 200
 
 
-def test_answer_gets_the_running_history_setting_and_question_length(app, monkeypatch):
+def test_answer_gets_every_running_setting(app, monkeypatch):
     """REST · MCP 공용 실행 경로가 이 요청이 고정한 판의 값을 답변 본체에 넘김."""
     from rag_api.qa import service
     seen = []
 
     async def answer(engine, llm, rules, settings, *_, **__):
-        seen.append((settings.history, settings.max_question_chars))
+        seen.append(settings)
         raise ApiError(503, "SERVICE_UNAVAILABLE", "여기까지만")
     monkeypatch.setattr(service, "answer", answer)
     app.state.engine = app.state.llm = app.state.rules = app.state.pool = None
     changed = parse_setting("qa_history", {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"})
-    for policy, length in ((DEFAULTS["qa_history"], 500), (changed, 900)):
+    kinds = DEFAULTS["input_pii_policy"].block_types
+    expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), kinds, 500, DEFAULTS["qa_history"]),
+                service.QASettings({"FIN": "회계"}, QADepartments({"FIN": ("회계",)}, {}), (*kinds, "phone_number"), 900, changed)]
+    for want in expected:
         app.state.settings_snapshot = settings_snapshot(
-            departments={}, qa_departments=None, qa_history=policy,
-            request_limits=LIMITS.model_copy(update={"qa_question_max_chars": length}))
-        assert post(app, QA, {"question": "가" * length}).status_code == 503
-    assert seen == [(DEFAULTS["qa_history"], 500), (changed, 900)]
+            departments=want.departments, qa_departments=want.qa_departments, qa_history=want.history,
+            input_pii_policy=DEFAULTS["input_pii_policy"].model_copy(update={"block_types": want.pii_block}),
+            request_limits=LIMITS.model_copy(update={"qa_question_max_chars": want.max_question_chars}))
+        assert post(app, QA, {"question": "가" * want.max_question_chars}).status_code == 503
+    assert seen == expected

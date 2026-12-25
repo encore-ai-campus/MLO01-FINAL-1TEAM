@@ -888,6 +888,15 @@ def test_values_of_cells_not_taken_from_the_form_are_refused_not_dropped(app, te
     assert meta["step_next"] == [] and meta.get("required_form_id") == (None if text == DOC else "STD-FIN-001")
 
 
+def test_access_values_come_from_the_document_not_the_header():
+    document = {"doc_id": "D-1", "title": "제목", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
+                "dept_owner": "HR", "allowed_depts": ["HR", "FIN"]}
+    raw = "---\ndoc_id: D-1\ndept_owner: FIN\nallowed_depts: [FIN]\n---\n본문"
+    for published in (True, False):
+        kept = source_header.kept_values(document, raw, published=published)
+        assert (kept["dept_owner"], kept["allowed_depts"]) == ("HR", ["HR", "FIN"])
+
+
 def test_kept_links_written_as_numbers_are_kept_as_text(app):
     """DB 를 직접 고친 판처럼 연결 목록에 숫자가 있어도 500 이 아니라 글로 이음."""
     document = {"doc_id": "IT-FIN-008", "dept_owner": "FIN", "allowed_depts": ["FIN"], **{k: PREVIOUS[k] for k in (

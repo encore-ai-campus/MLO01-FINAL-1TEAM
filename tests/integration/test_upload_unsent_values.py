@@ -184,6 +184,17 @@ def test_revision_takes_nothing_from_a_newer_version_that_was_never_published(to
     scene(tokenizer, go)
 
 
+def test_revision_after_an_access_change_takes_the_new_access_values(tokenizer):
+    async def go(send, publish, api, owner):
+        await revise(send, publish, "admin", "IT-HR-976", "하나.", mode="new", title="열람 문서", effective_from="2026-01-01", **FORM)
+        res = await api.patch(f"{DOCS}/IT-HR-976/acl", json={"security_level": "B", "allowed_depts": ["HR", "FIN"], "reason": "넓힘"},
+                              headers=_as("admin"))
+        assert res.status_code == 200, res.text
+        await revise(send, publish, "admin", "IT-HR-976", "둘.", effective_from="2026-02-01")
+        assert sorted((await head_of(owner, "IT-HR-976", "v1.1"))["allowed_depts"]) == ["FIN", "HR"]
+    scene(tokenizer, go)
+
+
 async def post_ok(api, path, status, **body):
     res = await api.post(f"{DOCS}/{path}", json=body, headers=_as("admin"))
     assert res.status_code == status, res.text
