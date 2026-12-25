@@ -118,6 +118,12 @@ def test_a_line_must_come_three_times_at_one_height_to_be_a_running_head():
     assert found.count("여비 규정") == 4 and codes == ()
 
 
+@pytest.mark.parametrize("title", ["[붙임 {}]", "<별첨 {}>", "[서식 {}]", "<양식 {}호>", "[첨부 {}] 신청서", "부록 {}", "[참고 {}]", "붙 임 제{}호"])
+def test_other_numbered_forms_keep_their_titles_too(title):
+    found, codes = read(*(text(60, 800, title.format(n)) + lines("신청인의 성명과 소속을 적는다.", top=700) for n in range(1, 5)))
+    assert all(title.format(n) in found for n in range(1, 5)) and codes == ()
+
+
 ENDLESS = "제3조(여비) 출장하는 사원에게 지급하는 여비의 금액과 방법 그리고 정산하는 절차는"
 
 

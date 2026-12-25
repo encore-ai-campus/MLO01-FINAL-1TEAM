@@ -47,10 +47,12 @@ def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], int]:
 
 
 def _is_running_head(line: Line, number: int, near: list[list[tuple[set[str], float]]]) -> bool:
-    """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별지 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
+    """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별지 · 붙임 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
     if _PAGE_NUMBER.fullmatch(line.text):
         return True
-    return not find_attached(line.text) and any(_pages_with(shape, line.top, near) >= REPEATED_PAGES for shape in _shapes(line, number))
+    if find_attached(line.text) or _NUMBERED_FORM.match(line.text):
+        return False
+    return any(_pages_with(shape, line.top, near) >= REPEATED_PAGES for shape in _shapes(line, number))
 
 
 def _pages_with(shape: str, top: float, near: list[list[tuple[set[str], float]]]) -> int:
