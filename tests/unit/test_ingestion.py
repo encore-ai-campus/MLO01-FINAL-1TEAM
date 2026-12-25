@@ -829,6 +829,19 @@ def test_revision_keeps_unsent_values_of_the_previous_version(app):
     assert issues(upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008")) == ["DATA:MISSING_FIELD:effective_from"]
 
 
+@pytest.mark.parametrize("text", ["본문\n", DOC])
+def test_link_values_are_refused_not_dropped(app, text):
+    with_previous(app)
+    form = {"mode": "new_version", "doc_id": "IT-FIN-008"} | ({} if text == DOC else {"effective_from": "2027-01-01"})
+    for key in ("step_prev", "step_next", "required_form_id"):
+        res = upload(app, text, **form, **{key: "IT-FIN-002"})
+        assert res.status_code == 422 and issues(res) == [f"DATA:INVALID_VALUE:{key}"]
+    # 빈 글자는 연결을 비움(머리말이 있는 파일에서는 아무 일도 없음)
+    assert upload(app, text, stored=[], **form, step_next="", step_prev=" ").status_code == 202
+    meta = parse_source(app.state.original_store.raw_bytes("IT-FIN-008").decode())[0]
+    assert meta["step_next"] == [] and meta.get("required_form_id") == (None if text == DOC else "STD-FIN-001")
+
+
 def test_file_with_header_takes_nothing_from_the_previous_version(app):
     calls = with_previous(app)
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
