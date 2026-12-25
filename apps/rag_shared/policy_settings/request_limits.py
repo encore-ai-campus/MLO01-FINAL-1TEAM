@@ -1,13 +1,13 @@
-"""`system_setting('request_limits')` — 회사가 정하는 요청 한도, `system_setting('qa_history')` — 답변에 앞 대화를 쓰는 방법.
+"""`system_setting('request_limits')` — 회사가 정하는 요청 한도.
 
-두 키 모두 모든 칸이 필수(기본을 채우지 않음, `retention_policy` 와 같음): 한 칸만 보내 나머지가 기본으로 돌아가지 않게.
+모든 칸이 필수(기본을 채우지 않음, `retention_policy` 와 같음): 한 칸만 보내 나머지가 기본으로 돌아가지 않게.
 범위의 끝은 기술 이유가 있는 것만 적고, 나머지는 DB 검사 함수 `fn_setting_is_int` 가 받는 자릿수까지다. DB CHECK
 (증분 20261225_01)와 범위 · 규칙이 같고 통합 시험이 견준다. 문서 ID 폭 같은 형식은 정책이 아니라 `source_check` 상수.
 """
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
+from pydantic import Field, StrictInt, model_validator
 
 from rag_shared.workflow_policy import PolicyModel
 
@@ -79,12 +79,6 @@ class RequestLimitsPolicy(PolicyModel):
         return self
 
 
-class QaHistoryPolicy(PolicyModel):
-    prompt_turns: Count  # 답변 프롬프트에 넣는 앞 대화의 턴 수(0 이면 넣지 않음)
-    include_assistant: StrictBool  # 앞 답변(assistant 턴)도 넣을지. 외부 LLM 에는 이 값과 관계없이 사용자 턴만
-    rewrite_mode: Literal["always", "heuristic", "off"]  # 이어지는 질문을 단독 질문으로 다시 쓰기
-
-
 DEFAULT_REQUEST_LIMITS = RequestLimitsPolicy(
     max_body_bytes=65_536, upload_max_bytes=2_097_152,
     search_query_max_chars=200, search_dept_filter_max_items=10, search_limit_default=10, search_limit_max=30,
@@ -100,4 +94,3 @@ DEFAULT_REQUEST_LIMITS = RequestLimitsPolicy(
     concept_query_max_chars=100, concept_candidate_limit_default=50, concept_candidate_limit_max=200,
     document_query_max_chars=100,
 )
-DEFAULT_QA_HISTORY = QaHistoryPolicy(prompt_turns=4, include_assistant=True, rewrite_mode="always")

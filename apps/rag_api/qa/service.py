@@ -27,7 +27,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
 from rag_shared.policy import denial_reason
-from rag_shared.policy_settings.request_limits import QaHistoryPolicy
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope

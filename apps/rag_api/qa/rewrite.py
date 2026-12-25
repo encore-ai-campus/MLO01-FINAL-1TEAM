@@ -14,7 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
 from rag_shared.cleanse import protect_pii
-from rag_shared.policy_settings.request_limits import QaHistoryPolicy
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)

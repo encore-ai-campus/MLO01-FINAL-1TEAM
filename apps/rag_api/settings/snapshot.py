@@ -17,7 +17,8 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
-from rag_shared.policy_settings.request_limits import QaHistoryPolicy, RequestLimitsPolicy
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
