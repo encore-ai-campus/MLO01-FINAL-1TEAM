@@ -246,16 +246,22 @@ def test_a_round_cut_short_is_finished_later_even_if_the_old_dictionary_comes_ba
 
 
 def test_a_version_that_cannot_be_written_is_left_to_the_nightly_job(scenario, monkeypatch, capsys):
+    """용어를 더했다가 그날 회수하면 새벽 작업에게는 사전이 어제와 같음. 그래도 되돌리지 못한 판을 다시 봐야 함."""
     async def go(db, pipe):
         owner, call = db.owner, caller(db, monkeypatch, capsys)
         for doc_id in ("W-HELD", "W-NEXT", "W-STOP"):
             await _seed_doc(owner, doc_id)
         await follow_dictionary(pipe)
         assert (await call("retag"))[0] == jobs.OK
+        await owner.execute("SET session_replication_role = replica; UPDATE document SET updated_at = now() - interval '9 days';"
+                            " SET session_replication_role = DEFAULT")
+        plain = await _rows(owner)
+        await _add_term(owner, "CON-1", "시험결재문서")
+        assert await follow_dictionary(pipe) == 3
         await owner.execute("""
             CREATE FUNCTION stop_1() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'stop'; END $f$;
             CREATE TRIGGER stop_1 BEFORE UPDATE ON chunk FOR EACH ROW WHEN (NEW.doc_id = 'W-STOP') EXECUTE FUNCTION stop_1()""")
-        await _add_term(owner, "CON-1", "시험결재문서")
+        await owner.execute("UPDATE ontology_concept SET status = 'revoked' WHERE concept_id = 'CON-1'")
         monkeypatch.setattr(dictionary_watch, "LOCK_TIMEOUT", "300ms")
         other = await asyncpg.connect(db.dsn("postgres"))
         try:
@@ -268,7 +274,7 @@ def test_a_version_that_cannot_be_written_is_left_to_the_nightly_job(scenario, m
         assert await follow_dictionary(pipe) == 0 and not (await _saved(owner))["changing"]  # 주기마다 되풀이하지 않음
         await owner.execute("DROP TRIGGER stop_1 ON chunk")
         assert (await call("retag"))[0] == jobs.OK
-        assert all(r["concept_ids"] == ["CON-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
+        assert {k: (r["tsv"], r["concept_ids"]) for k, r in (await _rows(owner)).items()} == {k: (r["tsv"], r["concept_ids"]) for k, r in plain.items()}
     scenario(go)
 
 
