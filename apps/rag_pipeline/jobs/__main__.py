@@ -15,7 +15,7 @@ from datetime import datetime
 import asyncpg
 
 from rag_pipeline.jobs import JobConfigError, Tally
-from rag_pipeline.jobs.registry import JOBS
+from rag_pipeline.jobs.registry import JOBS, PIPELINE
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
 from rag_shared import logs
 from rag_shared.current_version import KST
@@ -23,6 +23,9 @@ from rag_shared.current_version import KST
 log = logging.getLogger(__name__)
 OK, FAILED, MISCONFIGURED, BUSY = 0, 1, 2, 3
 CONNECT_TIMEOUT_S = CLOSE_TIMEOUT_S = 10
+# 문서를 고치는 작업은 사전 잠금을 쥔 채 문서 행을 기다려, 오래 기다리면 사전 편집과 업로드 게시까지 멈춤.
+# `rag_batch` 에는 걸지 않음: 색인 다시 만들기가 잠금을 기다리다 끊기면 못 쓰는 색인이 남음
+LOCK_TIMEOUT = "1min"
 # 다시 접속해도 같은 것: 읽을 수 없는 주소(ValueError), 없는 DB(3D000), 없는 계정 · 틀린 비밀번호(28…)
 WRONG_ADDRESS = (ValueError, asyncpg.InvalidCatalogNameError, asyncpg.InvalidAuthorizationSpecificationError)
 
@@ -45,13 +48,15 @@ async def _run_alone(conn, name: str, tally: Tally) -> int:
 
 
 async def _connect(name: str):
-    limit_s, dsn = JOBS[name].limit_s, os.environ.get("DATABASE_URL")
+    job, dsn = JOBS[name], os.environ.get("DATABASE_URL")
     if not dsn:
         raise JobConfigError("DATABASE_URL 이 없습니다")
     # statement_timeout: 이 프로세스가 죽어도 DB 에 남은 문장이 상한에서 끝남. command_timeout: 응답 없는 DB 의 ROLLBACK 도 끝남
-    settings = {"timezone": "Asia/Seoul", "statement_timeout": str(int(limit_s * 1000)), "application_name": f"rag_jobs:{name}"}
+    settings = {"timezone": "Asia/Seoul", "statement_timeout": str(int(job.limit_s * 1000)), "application_name": f"rag_jobs:{name}"}
+    if job.account == PIPELINE:
+        settings["lock_timeout"] = LOCK_TIMEOUT
     try:
-        return await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=limit_s, server_settings=settings)
+        return await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=job.limit_s, server_settings=settings)
     except WRONG_ADDRESS as e:  # 오류 글에는 비밀번호가 들 수 있어 종류만 옮김
         raise JobConfigError(f"DATABASE_URL 로 접속할 수 없습니다({getattr(e, 'sqlstate', None) or type(e).__name__})") from None
 

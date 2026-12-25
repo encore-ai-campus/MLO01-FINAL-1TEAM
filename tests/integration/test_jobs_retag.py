@@ -253,6 +253,23 @@ def test_a_dictionary_edited_every_day_still_reaches_every_chunk(scenario, monke
     scenario(go)
 
 
+def test_a_document_held_by_someone_is_left_for_the_next_run(scenario, monkeypatch):
+    async def go(db, call):
+        owner = db.owner
+        await _seed_doc(owner, "RT-1")
+        await _seed_doc(owner, "RT-2")
+        monkeypatch.setattr(jobs, "LOCK_TIMEOUT", "300ms")
+        other = await asyncpg.connect(db.dsn("postgres"))
+        try:
+            async with asyncio.timeout(20), other.transaction():
+                await other.execute("SELECT 1 FROM document WHERE doc_id = 'RT-1' FOR UPDATE")
+                assert await call("retag") == (jobs.FAILED, 4, 2)
+        finally:
+            await other.close()
+        assert await call("retag") == (jobs.OK, 4, 0)
+    scenario(go)
+
+
 def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
     async def go(db, call):
         owner = db.owner

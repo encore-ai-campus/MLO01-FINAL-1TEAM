@@ -131,6 +131,24 @@ def test_extension_committed_while_waiting_keeps_the_document_open(monkeypatch, 
     asyncio.run(go())
 
 
+def test_a_document_held_by_someone_is_left_for_the_next_run(monkeypatch, capsys):
+    async def go():
+        async with isolated_db() as db:
+            owner, call, today = db.owner, caller(db, monkeypatch, capsys), today_kst()
+            held, free = [await _seed(owner, d, today - timedelta(days=1)) for d in ("EXP-A", "EXP-B")]
+            monkeypatch.setattr(jobs, "LOCK_TIMEOUT", "300ms")
+            other = await asyncpg.connect(db.dsn("postgres"))
+            try:
+                async with asyncio.timeout(20), other.transaction():
+                    await other.execute("SELECT 1 FROM document WHERE doc_id = 'EXP-A' FOR UPDATE")
+                    assert await call("expire_due") == (jobs.FAILED, 1, 1)
+                    assert (await _state(owner, held), await _state(owner, free)) == (OPEN, CLOSED)
+            finally:
+                await other.close()
+            assert await call("expire_due") == (jobs.OK, 1, 0) and await _state(owner, held) == CLOSED
+    asyncio.run(go())
+
+
 def test_one_failing_document_rolls_back_alone(monkeypatch, capsys):
     async def go():
         async with isolated_db() as db:

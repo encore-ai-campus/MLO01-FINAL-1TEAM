@@ -74,6 +74,22 @@ def test_a_database_or_account_that_does_not_exist_is_a_configuration_error(monk
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("account,limit", [("rag_pipeline", "1min"), ("rag_batch", "0")])
+def test_only_jobs_that_lock_documents_give_up_waiting_for_a_lock(account, limit, monkeypatch):
+    seen = []
+
+    async def show(conn, tally):
+        seen.append(await conn.fetchval("SHOW lock_timeout"))
+
+    async def go():
+        async with isolated_db(()) as db:
+            monkeypatch.setitem(JOBS, "fixture", Job(show, account))
+            monkeypatch.setenv("DATABASE_URL", db.dsn(account))
+            assert await asyncio.to_thread(jobs.main, ["fixture"]) == jobs.OK
+    asyncio.run(go())
+    assert seen == [limit]
+
+
 def test_running_twice_at_once_is_busy_not_failed(monkeypatch):
     monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch"))
 
