@@ -1,4 +1,5 @@
 """팩 파일 읽기 · 검사(rag_pipeline.pack_input)의 거절 갈래와 오류 글 — 설치 CLI 가 그대로 보여 주는 글이라 문구까지 고정."""
+import contextlib
 import hashlib
 import json
 import os
@@ -175,7 +176,5 @@ def test_the_command_names_the_missing_file(tmp_path, capsys):
 def test_numbered_laws_need_a_version_name_the_sync_can_read(tmp_path, monkeypatch, code, version, fits):
     monkeypatch.setattr(pack_input, "count_embed_tokens", lambda tok, text: 8)
     root = write_pack(tmp_path, "law", laws=[law(code, version=version)])
-    if fits:
-        return pack_input.load_pack(root, tokenizer=object())
-    with pytest.raises(PackRejected, match=f"^{code}: version name"):
-        pack_input.load_pack(root, tokenizer=object())
+    with contextlib.nullcontext() if fits else pytest.raises(PackRejected, match=f"^{code}: version name"):
+        assert pack_input.load_pack(root, tokenizer=object()).laws

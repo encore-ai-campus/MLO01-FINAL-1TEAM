@@ -11,9 +11,9 @@ import os
 from pathlib import Path
 
 import asyncpg
+import pack_writer
+from pack_writer import json_line, vector_info
 
-from rag_pipeline.pack_vectors import input_digest
-from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.embedding import EMBED_DIM, embed_text
 from rag_shared.laws import NUMBERED_SQL, source_url
 
@@ -50,10 +50,6 @@ def _vector_row(sent: bytes) -> bytes:
     return bytes(row)
 
 
-def _line(row: dict) -> bytes:
-    return (json.dumps(row, ensure_ascii=False) + "\n").encode()
-
-
 async def write_files(conn, root: Path) -> tuple[int, list[str]]:
     """파일 셋을 쓰고 (판의 수, 벡터마다의 입력 글)을 돌려줌. DB 는 청크와 벡터를 한 줄에 두고 글을 고치지 않으므로, 벡터를 읽은 그 줄의
     글이 벡터를 만든 글임."""
@@ -62,23 +58,20 @@ async def write_files(conn, root: Path) -> tuple[int, list[str]]:
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         with (root / LAWS).open("wb") as laws, (root / CHUNKS).open("wb") as chunks, (root / VECTORS).open("wb") as vectors:
             for law in await conn.fetch(LAWS_SQL, NUMBERED_SQL):
-                laws.write(_line(_law_row(law)))
+                laws.write(json_line(_law_row(law)))
                 rows = await conn.fetch(CHUNKS_SQL, law["law_version_id"])
                 for chunk in rows:
                     row = _chunk_row(law, chunk)
                     vectors.write(_vector_row(chunk["vector"]))
                     inputs.append(row["embed_text"])
-                    chunks.write(_line(row))
+                    chunks.write(json_line(row))
                 count += 1
     return count, inputs
 
 
 def write_manifest(root: Path, args: argparse.Namespace, inputs: list[str]) -> None:
-    files = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in (LAWS, CHUNKS, VECTORS)}
-    manifest = {"pack_id": args.pack_id, "version": args.version, "kind": "law", "target_schema": "v2.3", "files": files,
-                "vectors": {"file": VECTORS, "model": args.model, "revision": args.model_revision, "tokenizer_sha256": KURE_V3_TOKENIZER_SHA256,
-                            "input_sha256": input_digest(inputs), "dimension": EMBED_DIM, "dtype": "float16"}}
-    (root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    pack_writer.write_manifest(root, {"pack_id": args.pack_id, "version": args.version, "kind": "law"}, (LAWS, CHUNKS, VECTORS),
+                               vector_info(VECTORS, inputs, args.model, args.model_revision))
 
 
 async def build(args: argparse.Namespace) -> None:
