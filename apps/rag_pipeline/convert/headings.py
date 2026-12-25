@@ -99,7 +99,9 @@ def join_name(number: str, name: str) -> str:
 
 
 def _supplement(found: re.Match, rest: str) -> Heading | None:
-    if _CITED.match(rest) or (not found[1] and _ABOUT_SUPPLEMENT.match(rest.strip())):
+    if _CITED.match(rest):
+        return None
+    if not found[1] and _ABOUT_SUPPLEMENT.match(rest.strip()):
         return None
     if _BARE_ARTICLE.match(rest.strip()) and not _ARTICLE.match(rest.strip()):  # `부칙 제2조에 따른`
         return None
