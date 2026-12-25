@@ -124,15 +124,22 @@ def test_table_of_contents_is_left_out_and_counted():
 
 
 @pytest.mark.parametrize("lines", [
-    ("부장 ........ 150", "과장 ........ 120", "사원 ........ 90"), ("부장 …… 150", "사원 …… 200"), ("근로기준법 제2조 … 제10조, 제11조 … 30",), ("제3조(한도)     150",)])
+    ("부장 ........ 150", "과장 ........ 120", "사원 ........ 90"), ("사원 …… 90", "과장 …… 120", "부장 …… 150"), ("서울 …… 50", "부산 …… 50", "대구 …… 50"),
+    ("1. 숙박비 ........ 90", "2. 식비 ........ 120", "3. 일비 ........ 150", "1. 숙박비는 실비로 한다."), ("부장 …… 150", "사원 …… 200"), ("근로기준법 제2조 … 제10조, 제11조 … 30",), ("제3조(한도)     150",)])
 def test_amounts_after_dots_are_not_a_table_of_contents(lines):
     markdown, codes = written("한도는 다음과 같다.", *lines, "단위는 천원이다.")
     assert all(number in markdown for line in lines for number in line.split()[-1:]) and codes == ()
 
 
+def test_a_table_of_contents_without_a_title_is_known_by_its_names_in_the_body():
+    toc = ("I. 목적 ........ 1", "제1조(정의) ........ 2", "3) 한도 ........ 2", "그림 차례 ........ 9")
+    markdown, codes = written("규범", *toc, "1. 목적", "여비를 정한다.", "제1조(정의) 여비란 교통비다.", "한도", "5만원이다.")
+    assert "...." not in markdown and codes == ("WARN:CONVERT_TOC:4",)
+
+
 def test_dotted_lines_that_go_on_and_count_up_are_a_table_of_contents():
     toc = ("1. 총칙 ........ 3", "2. 여비 ........ 5", "제3장 부칙      7")
-    markdown, codes = written("행동 규범", *toc, "1. 총칙", "이 규범은")
+    markdown, codes = written("행동 규범", *toc, "1. 총칙", "이 규범은", "2. 여비", "실비로 한다.", "제3장 부칙")
     assert "...." not in markdown and codes == ("WARN:CONVERT_TOC:3",)
     markdown, codes = written("목차", "1. 총칙 ........ 3", "여러 줄에 걸친 이름", "2. 여비 ........ 5", "본문이다.", "본문이다.", "본문이다.", "한도 ........ 150")
     assert "한도 ........ 150" in markdown and codes == ("WARN:CONVERT_TOC:3",)
