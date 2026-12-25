@@ -6,6 +6,7 @@ from collections.abc import Collection, Mapping
 from datetime import date, datetime
 from typing import Any
 
+from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_departments import check_same_map
@@ -30,7 +31,7 @@ DOCUMENT_PRIVILEGES = {
     ("document", "INSERT"): DOCUMENT,
     ("document", "UPDATE"): ("current_version_id", "title", "doc_type", "source_tier", "knowledge_pack", "classification_method", "sync_quarter",
                              "is_abandoned", "abandoned_at"),
-    ("document_version", "SELECT"): ("doc_id", "content_hash"),
+    ("document_version", "SELECT"): ("version_id", "doc_id", "content_hash", "source_intake_id"),
     ("document_version", "INSERT"): ("version_id", "doc_id", "doc_version", "sync_quarter", "source_origin", "source_intake_id", "uploaded_by",
                                      "raw_markdown", "pii_masked_count", "content_hash", "version_status", "effective_from", "effective_to",
                                      "source_org", "source_url"),
@@ -42,11 +43,13 @@ DOCUMENT_PRIVILEGES = {
     ("knowledge_assertion", "UPDATE"): ("status", "is_active"),
 }
 NUMBERED = tuple(f"{prefix}-" for prefix in ID_PREFIX.values())  # 업로드가 차례로 번호를 매기는 앞자리
-# 번호는 같은데 팩의 판을 가진 적이 없는 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호
+# 번호는 같은데 팩의 판을 가진 적이 없는 회사 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호. 접수 기록이 없는 판만 있으면 앞서 우리가 넣은 문서임
 OTHER_SQL = """
 SELECT p.doc_id FROM unnest($1::text[], $2::text[]) AS p(doc_id, content_hash)
 WHERE NOT EXISTS (SELECT FROM document_version v WHERE v.doc_id = p.doc_id AND v.content_hash = p.content_hash)
-  AND (EXISTS (SELECT FROM document d WHERE d.doc_id = p.doc_id) OR EXISTS (SELECT FROM pipeline_job j WHERE j.doc_lineage_key = p.doc_id))
+  AND (EXISTS (SELECT FROM document d LEFT JOIN document_version v ON v.doc_id = d.doc_id
+               WHERE d.doc_id = p.doc_id AND (v.version_id IS NULL OR v.source_intake_id IS NOT NULL))
+       OR EXISTS (SELECT FROM pipeline_job j WHERE j.doc_lineage_key = p.doc_id))
 """
 
 
@@ -102,7 +105,9 @@ async def _check(run: Run) -> set[str]:
         run.state["dept_map"] = pack.dept_map
         await _check_departments(run.conn, pack)
         waiting = [doc for doc in pack.docs if doc.doc_id not in done]
-        run.state["taken_documents"] = sorted(await _other_documents(run.conn, waiting))
+        found = "taken_documents" if run.state["completed"] else "other_documents"  # 아무것도 넣기 전이면 끌 연결이 없음
+        if others := await _other_documents(run.conn, waiting):
+            run.state[found] = sorted(others)
         stored = {r["doc_id"] for r in await run.conn.fetch("SELECT doc_id FROM document WHERE doc_id = ANY($1::text[])", [d.doc_id for d in waiting])}
         new = {doc.doc_id: doc for doc in waiting if doc.doc_id not in stored | _others(run)}
         arriving = {doc_id: {**doc.meta, **_access(doc), "live": _is_live(doc.meta)} for doc_id, doc in new.items()}
@@ -125,12 +130,16 @@ def _without(meta: Mapping[str, Any], others: Collection[str]) -> dict[str, Any]
 
 
 async def _leave_other_document(run: Run, doc: PackDocument) -> None:
-    """회사의 다른 문서는 그대로 두고 번호만 적음. 설치를 시작한 뒤 회사가 가져간 번호면, 앞서 넣은 문서에서 그리로 가는 연결이 있으므로 끔."""
-    run.state["other_documents"] = [*run.state.get("other_documents", ()), doc.doc_id]
+    """회사의 다른 문서는 그대로 둠. 설치를 시작한 뒤 회사가 가져간 번호면, 앞서 넣은 문서에서 그리로 가는 연결이 있으므로 끄고 수를 적음."""
+    if doc.doc_id in (known := run.state.get("other_documents", [])):
+        return
+    run.state["other_documents"] = [*known, doc.doc_id]
     # shortcut: 앞서 넣은 문서의 머리말에는 연결이 남아 그 판을 되돌리면 다시 생김, 머리말을 고칠 권한이 생기면 함께 고침
-    await run.conn.execute("UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE"
-                           " WHERE is_active AND evidence_version_id = ANY($1::uuid[]) AND $2 IN (subject_key, object_key)",
-                           [d.version_id for d in run.pack.docs], doc.doc_id)
+    revoked = row_count(await run.conn.execute(
+        "UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE"
+        " WHERE is_active AND evidence_version_id = ANY($1::uuid[]) AND $2 IN (subject_key, object_key)", [d.version_id for d in run.pack.docs], doc.doc_id))
+    if revoked:
+        run.state["revoked_links"] = run.state.get("revoked_links", {}) | {doc.doc_id: revoked}
 
 
 async def _write_document(run: Run, doc: PackDocument, vectors) -> int:

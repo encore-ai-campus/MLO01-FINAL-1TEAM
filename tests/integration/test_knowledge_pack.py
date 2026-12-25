@@ -225,10 +225,13 @@ def test_a_pack_waits_for_the_pack_it_requires(tmp_path):
 
 
 async def company_document(bench, doc_id, text="## 우리 회사의 다른 글"):
+    """업로드로 들어온 회사 문서. 이미 있는 문서면 새 판."""
     await bench.owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner) VALUES ($1, '회사 문서',"
-                              " 'standard_template', 2, 'base', 'FIN')", doc_id)
-    vid = await bench.owner.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from)"
-                                     " VALUES ($1, 'v1.0', $2, $3, 'active', '2026-01-01') RETURNING version_id", doc_id, text, "a" * 64)
+                              " 'standard_template', 2, 'base', 'FIN') ON CONFLICT DO NOTHING", doc_id)
+    intake = await bench.owner.fetchval("INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash)"
+                                        " VALUES ($1, 'standard_template', $2, $3) RETURNING intake_id", doc_id, f"s3://raw/{doc_id}", "a" * 64)
+    vid = await bench.owner.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, source_intake_id)"
+                                     " VALUES ($1, 'v8.0', $2, $3, 'active', '2026-01-01', $4) RETURNING version_id", doc_id, text, "a" * 64, intake)
     await bench.owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
 
 
@@ -267,6 +270,44 @@ def test_a_document_the_company_already_revised_counts_as_the_pack_document(tmp_
     go(check)
 
 
+def _older(doc_id, **meta):
+    return document(doc_id, body="## 제9조\n고치기 전의 글", **meta)
+
+
+SEEDED = [_older(A, step_next=[B]), _older(B, step_prev=[A], step_next=[C]), _older(C, step_prev=[B]), _older(D, step_prev=[C])]
+
+
+def test_links_that_were_there_before_the_install_stay(tmp_path):
+    """개발용 스크립트처럼 접수 기록 없이 옛 글을 넣어 둔 DB. 회사가 새 판을 올린 C 만 회사의 문서로 보고, 있던 연결은 그쪽 것도 그대로."""
+    seeded = read(tmp_path / "seeded", docs=SEEDED)
+    pack = read(tmp_path / "pack", concepts=TERMS, docs=[*FORMS, document("STD-FIN-905", step_prev=[B, C])])
+
+    async def check(bench):
+        await install(bench, seeded)
+        await bench.owner.execute("DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
+        await company_document(bench, C)
+        before = await edges(bench)
+        done = await install(bench, pack)
+        assert (done["skipped_documents"], done["other_documents"], done["changed_count"]) == (4, [C], 4) and "revoked_links" not in done
+        assert len(before) == 4 and await edges(bench) == sorted([*before, ("precedes", B, "STD-FIN-905", "STD-FIN-905")])
+        term = await bench.owner.fetchrow("SELECT source_doc_id, related_doc_ids FROM ontology_concept WHERE concept_id = 'KP-1'")
+        assert tuple(term) == (B, [])
+    go(check)
+
+
+def test_a_new_edition_of_a_pack_with_corrected_text_turns_nothing_off(tmp_path):
+    first = read(tmp_path / "first", docs=FORMS)
+    fixed = read(tmp_path / "fixed", pack_id="common-2", docs=[FORMS[0], document(B, body="## 제2조\n고친 글", step_prev=[A], step_next=[C]), *FORMS[2:]])
+
+    async def check(bench):
+        await install(bench, first)
+        before = await edges(bench)
+        done = await install(bench, fixed)
+        assert (done["status"], done["skipped_documents"]) == ("skipped", 4) and not {"other_documents", "revoked_links"} & done.keys()
+        assert len(before) == 4 and await edges(bench) == before
+    go(check)
+
+
 def test_numbers_taken_by_uploads_before_and_during_the_install(tmp_path):
     """설치 전에 접수한 업로드의 번호와, 끊긴 사이 회사가 만든 문서의 번호. 이미 만든 연결도 꺼짐."""
     pack = read(tmp_path, docs=FORMS)
@@ -284,7 +325,7 @@ def test_numbers_taken_by_uploads_before_and_during_the_install(tmp_path):
             await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
             await company_document(bench, A)
             done = await install(bench, pack)
-            assert (done["other_documents"], done["skipped_documents"]) == ([D, A], 2)
+            assert (done["other_documents"], done["skipped_documents"], done["revoked_links"]) == ([D, A], 2, {A: 1})
             assert await edges(bench) == [("precedes", B, C, B), ("precedes", B, C, C)]
     go(check)
 
