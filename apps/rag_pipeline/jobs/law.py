@@ -1,6 +1,7 @@
 """법령을 법제처와 맞추는 작업(계정 `rag_pipeline`). 법 하나를 맞추는 일은 `law/sync.py`, 여기는 어느 법을 부르고 실패를 어떻게 셀지."""
 import logging
 import re
+import sys
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -150,6 +151,8 @@ async def _receive(run: _Run) -> None:
         log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})
     finally:  # 끝은 한 번만 적히므로 다른 실패보다 먼저 알림: 코드 1 로 끝내면 다시 돌린 실행이 0 이라 묻힘
         if run.ended:
+            if error := sys.exception():
+                log.error("끝까지 돌지 못함. 남은 법은 다음 실행이 봄", exc_info=True, extra={"event": "law_sync.cut", "code": _why(error)})
             raise JobConfigError(f"없어진 행정규칙: {', '.join(run.ended)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")
 
 
