@@ -87,7 +87,7 @@ def test_markdown_signs_in_the_body_do_not_break_it():
 
 def test_titles_inside_table_cells_are_not_split():
     markdown, codes = written(Block(rows=(("현행", "개정"), ("제3조(숙박비) 1박 10만원", "제3조(숙박비) 1박 12만원"))))
-    assert "###" not in markdown and codes == ()
+    assert "###" not in markdown and codes == ("WARN:CONVERT_HEADING_IN_TABLE:2",)
 
 
 def cell(row, column, text, rows=1, columns=1):

@@ -113,6 +113,8 @@ class _Writer:
 
     def add(self, block: Block) -> None:
         if block.rows is not None:
+            cells = {cell for row in block.rows for cell in row}
+            self._notices.add("HEADING_IN_TABLE", sum(find_heading(cell) is not None for cell in cells))  # 나누지 않으므로 검수자에게 알림
             self.parts.append(_table(block.rows))
         elif heading := find_heading(block.text):
             self._heading(heading)
