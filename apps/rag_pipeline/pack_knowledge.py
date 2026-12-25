@@ -93,10 +93,6 @@ def _access(doc: PackDocument) -> dict[str, Any]:
     return {"security_level": security_level(doc.meta), "allowed_depts": doc.meta["allowed_depts"]}
 
 
-def _is_live(meta: Mapping[str, Any]) -> bool:
-    return not meta.get("effective_to") or date.fromisoformat(meta["effective_to"]) >= today_kst()
-
-
 async def _check(run: Run) -> set[str]:
     pack, done = run.pack, set(list(_units(run.pack))[:run.state["completed"]])
     async with run.conn.transaction():
@@ -110,7 +106,7 @@ async def _check(run: Run) -> set[str]:
             run.state[found] = sorted(others)
         stored = {r["doc_id"] for r in await run.conn.fetch("SELECT doc_id FROM document WHERE doc_id = ANY($1::text[])", [d.doc_id for d in waiting])}
         new = {doc.doc_id: doc for doc in waiting if doc.doc_id not in stored | _others(run)}
-        arriving = {doc_id: {**doc.meta, **_access(doc), "live": _is_live(doc.meta)} for doc_id, doc in new.items()}
+        arriving = {doc_id: {**doc.meta, **_access(doc)} for doc_id, doc in new.items()}
         pending = set(new)
         if pack.concepts and TERMS not in done:
             pending |= {TERMS} if await check_terms(run, arriving, _others(run)) else set()

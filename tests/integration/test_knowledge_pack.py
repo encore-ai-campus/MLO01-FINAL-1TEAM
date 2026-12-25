@@ -308,6 +308,30 @@ def test_a_new_edition_of_a_pack_with_corrected_text_turns_nothing_off(tmp_path)
     go(check)
 
 
+def test_a_term_stays_when_the_company_closed_its_source(tmp_path):
+    """끊긴 사이 회사가 출처 문서를 내림 · 부서로 좁힘, 그리고 종료일이 지난 문서. 출처 칸만 비고 나머지는 들어감."""
+    ended = document("STD-FIN-905", effective_from="2026-01-01", effective_to="2026-01-02")
+    terms = [concept(f"KP-S{n}", f"출처검증표식{n}", source_doc_id=doc_id) for n, doc_id in enumerate((B, C, D, "STD-FIN-905"), 1)]
+    pack = read(tmp_path / "pack", concepts=terms, docs=[*FORMS, ended])
+    wide = read(tmp_path / "wide", pack_id="wide", docs=[document("STD-FIN-906", security_level="B", allowed_depts=["FIN"])],
+                concepts=[concept("KP-W", "넓은표식", source_doc_id="STD-FIN-906")])
+
+    async def check(bench):
+        await bench.owner.execute("CREATE FUNCTION kp_term() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$;"
+                                  " CREATE TRIGGER kp_term BEFORE INSERT ON ontology_concept FOR EACH ROW EXECUTE FUNCTION kp_term()")
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack)
+        await bench.owner.execute("DROP TRIGGER kp_term ON ontology_concept; UPDATE document SET allowed_depts = '{FIN}', security_level = 'B' WHERE doc_id = 'STD-FIN-903'")
+        await bench.owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", B)
+        assert (await install(bench, pack))["status"] == "installed"
+        rows = await bench.owner.fetch("SELECT concept_id, source_doc_id FROM ontology_concept ORDER BY 1")
+        assert [tuple(r) for r in rows] == [("KP-S1", None), ("KP-S2", None), ("KP-S3", D), ("KP-S4", None)]
+        with pytest.raises(InstallError, match="^KP-W: open to more readers than its source document STD-FIN-906$"):
+            await install(bench, wide)
+        assert await state(bench, wide) is None
+    go(check)
+
+
 def test_numbers_taken_by_uploads_before_and_during_the_install(tmp_path):
     """설치 전에 접수한 업로드의 번호와, 끊긴 사이 회사가 만든 문서의 번호. 이미 만든 연결도 꺼짐."""
     pack = read(tmp_path, docs=FORMS)

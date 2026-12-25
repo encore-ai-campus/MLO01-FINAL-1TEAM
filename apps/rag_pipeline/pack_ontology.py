@@ -59,7 +59,7 @@ def _link(run: Run, new: NewTerms, stored: set[str], others: Collection[str]) ->
         if (parent := row["parent_concept_id"]) is None or parent in known:
             continue
         if parent not in skipped:
-            raise InstallError("concept parent is absent from the target and earlier pack rows")
+            raise InstallError(f"{row['concept_id']}: concept parent is absent from the target and earlier pack rows: {parent}")
         row["parent_concept_id"] = None
 
 
@@ -72,18 +72,30 @@ async def _linked_documents(conn, concepts, arriving: Mapping[str, dict]) -> dic
         FROM document d LEFT JOIN document_version v ON v.version_id=d.current_version_id AND v.doc_id=d.doc_id
         WHERE d.doc_id=ANY($1::text[]) ORDER BY d.doc_id FOR SHARE OF d
     """, list(ids), today_kst())}
-    if ids != docs.keys():
-        raise InstallError("concept references a missing source or related document")
+    for row in concepts:
+        if missing := {*row["related_doc_ids"], row["source_doc_id"]} - docs.keys() - {None}:
+            raise InstallError(f"{row['concept_id']}: missing source or related documents: {', '.join(sorted(missing))}")
     return docs
 
 
 def _fits_source(row: dict, source: dict) -> bool:
     """용어가 출처 문서보다 넓게 열리지 않는지."""
-    if not source["live"] or source["security_level"] == GRADE_A:
+    if source["security_level"] == GRADE_A:
         return False
     if row["security_level"] > source["security_level"]:
         return False
     return source["knowledge_pack"] in ("base", row["knowledge_pack"]) and acl_subset(row["allowed_depts"], source["allowed_depts"])
+
+
+def _leave_sources(rows: list[dict], docs: Mapping[str, dict], arriving: Collection[str]) -> None:
+    """출처를 회사가 내렸거나 좁혔거나 기간이 끝났으면 출처 칸만 비움. 이 팩이 넣을 문서보다 넓은 용어는 팩의 잘못이라 멈춤."""
+    for row in rows:
+        if (source := row["source_doc_id"]) is None:
+            continue
+        if not (fits := _fits_source(row, docs[source])) and source in arriving:
+            raise InstallError(f"{row['concept_id']}: open to more readers than its source document {source}")
+        if not fits or not docs[source].get("live"):
+            row["source_doc_id"] = None
 
 
 async def new_terms(run: Run, arriving: Mapping[str, dict], others: Collection[str]) -> NewTerms:
@@ -93,9 +105,7 @@ async def new_terms(run: Run, arriving: Mapping[str, dict], others: Collection[s
         raise InstallError("document row locking requires an effective column UPDATE grant")
     new, stored = await _skip_known(conn, run.pack.concepts)
     _link(run, new, stored, others)
-    docs = await _linked_documents(conn, new.rows, arriving)
-    if any(row["source_doc_id"] and not _fits_source(row, docs[row["source_doc_id"]]) for row in new.rows):
-        raise InstallError("concept exceeds the current source document grade or ACL")
+    _leave_sources(new.rows, await _linked_documents(conn, new.rows, arriving), arriving)
     active = await conn.fetch("SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active")
     try:
         combined_version([*active, *_used(new.rows)])

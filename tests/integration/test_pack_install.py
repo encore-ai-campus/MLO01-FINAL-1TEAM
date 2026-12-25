@@ -263,8 +263,8 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
     allowed = concept(term=term)
     root = write_pack(tmp_path / "ontology", "knowledge", "fixture-ontology", concepts=[allowed])
     pack = load_pack(root)
-    denied = load_pack(write_pack(tmp_path / "wider", "knowledge", "fixture-ontology-wider",
-                                  concepts=[concept("FIX-WIDE", "넓어진개념", source_doc_id="PACK-PRIVATE")]))
+    missing = load_pack(write_pack(tmp_path / "missing", "knowledge", "fixture-ontology-missing",
+                                   concepts=[concept("FIX-MISSING", "빠진개념", source_doc_id="NOWHERE-1", related_doc_ids=["NOWHERE-2", "PACK-PRIVATE"])]))
 
     async def run(pool):
         async with pool.acquire() as owner:
@@ -309,9 +309,9 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                     with pytest.raises(asyncpg.InsufficientPrivilegeError) as exc:
                         await login.execute(f"UPDATE chunk SET {col}=NULL WHERE chunk_id=$1", cid)
                     assert exc.value.sqlstate == "42501"
-                with pytest.raises(InstallError, match="current source document grade or ACL"):
-                    await apply_pack(login, denied, target)
-                assert await history(owner, denied) == (None, 0)
+                with pytest.raises(InstallError, match="^FIX-MISSING: missing source or related documents: NOWHERE-1, NOWHERE-2$"):
+                    await apply_pack(login, missing, target)
+                assert await history(owner, missing) == (None, 0)
                 before = await owner.fetchrow("""
                     SELECT c.tsv::text,c.content,c.embedding::text,v.raw_markdown,d.current_version_id
                     FROM chunk c JOIN document_version v USING(version_id) JOIN document d ON d.doc_id=c.doc_id WHERE c.chunk_id=$1
@@ -632,7 +632,7 @@ def test_packs_that_share_a_dictionary_version_add_to_the_company_dictionary(wit
                 assert [(r["concept_id"], r["parent_concept_id"]) for r in rows] == [
                     ("COMPANY-1", None), ("SPLIT-A", None), ("SPLIT-A1", "SPLIT-A"), ("SPLIT-B1", None), ("SPLIT-C", "SPLIT-A")]
                 assert [r["description"] for r in rows][:2] == ["회사가 더한 용어", "합성 사전 항목"]
-                with pytest.raises(InstallError, match="concept parent is absent"):
+                with pytest.raises(InstallError, match="^SPLIT-X: concept parent is absent .*: NOWHERE$"):
                     await apply_pack(login, orphan, target)
                 assert await history(owner, orphan) == (None, 0)
             finally:
