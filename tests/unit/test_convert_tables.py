@@ -73,6 +73,8 @@ def test_other_first_lines_are_not_folded(rows):
 def test_the_form_name_in_the_first_line_of_a_table_is_its_title():
     markdown, codes = read((span("[별지 1] 표준근로계약서", 2),), ("성명", "소속"), ("", "직위"))
     assert markdown.split("\n\n")[1:3] == ["## 별지 1 표준근로계약서", "| 성명 | 소속 |\n| --- | --- |\n|  | 직위 |"] and codes == ()
+    form = tc(p("[별지 2]") + p("출석통지서"), '<w:gridSpan w:val="2"/>')
+    assert "## 별지 2 출석통지서" in read((form,), ("성명", "소속"))[0]
     markdown, _ = read((span("[별표 1]에 따른 금액", 2),), ("서울", "12만"))
     assert "##" not in markdown and "| [별표 1]에 따른 금액 |" in markdown
 

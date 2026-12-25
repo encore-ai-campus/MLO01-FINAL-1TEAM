@@ -17,14 +17,18 @@ def table(cells: list[Cell]) -> list[Block]:
     if holds_articles(cells):
         return articles_of(cells)
     top = [cell for cell in cells if cell.row == cells[0].row]
-    if len(top) == 1 and _names_attached(top[0]):  # 서식의 첫 줄이 `[별지 제1호 서식]`
-        return [*top[0].blocks, *table(cells[1:])]
+    if len(top) == 1 and (name := _attached_name(top[0])):  # 서식의 첫 줄이 `[별지 제1호 서식]`
+        return [*name, *table(cells[1:])]
     rows = _rows([replace(cell, row=cell.row - cells[0].row) for cell in cells])
     return [Block(text=" ".join(filter(None, (flat(cell.blocks) for cell in cells))), rows=rows)] if rows else []
 
 
-def _names_attached(cell: Cell) -> bool:
-    return bool(cell.blocks) and find_attached(cell.blocks[0].text) is not None
+def _attached_name(cell: Cell) -> list[Block]:
+    """칸의 글 전체가 별표 제목이면 한 줄로(`[별지 1]` 과 이름이 두 문단), 첫 문단만 제목이면 그대로."""
+    whole = Block(flat(cell.blocks))
+    if find_attached(whole.text):
+        return [whole]
+    return cell.blocks if find_attached(next((block.text for block in cell.blocks if block.text), "")) else []
 
 
 def _rows(cells: list[Cell]) -> tuple[tuple[str, ...], ...]:
