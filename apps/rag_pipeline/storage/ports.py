@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
+from rag_shared.upload_formats import FORMATS, MARKDOWN
+
 StorageErrorKind = Literal["missing", "access", "request", "transient"]
 
 
@@ -23,6 +25,7 @@ class UploadReservation:
     uploaded_by: str
     size: int | None = None
     sha256: str | None = None
+    media_type: str = FORMATS[MARKDOWN].media_type  # 저장할 객체의 파일 종류. 대조에는 쓰지 않음
 
 
 class StorageError(Exception):

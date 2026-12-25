@@ -153,7 +153,7 @@ class S3OriginalStore:
             "Bucket": self.bucket,
             "Key": key,
             "Body": data,
-            "ContentType": "text/markdown; charset=utf-8",
+            "ContentType": reservation.media_type,
             "ChecksumSHA256": _checksum_b64(sha256),
             "Metadata": {"intake_id": reservation.intake_id, "uploaded_by": reservation.uploaded_by},
         }

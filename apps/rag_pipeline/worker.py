@@ -37,6 +37,7 @@ from rag_pipeline.config import (
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.original import Original, unpack
 from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
                                   point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
@@ -331,8 +332,8 @@ class Worker:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
-        text, order = await self._read(conn, job)
-        source = read_source(text)
+        original, order = await self._read(conn, job)
+        source = read_source(original.text)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
@@ -404,7 +405,7 @@ class Worker:
         await run_restore(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
-    async def _read(self, conn, job: Claimed) -> tuple[str, list[str]]:
+    async def _read(self, conn, job: Claimed) -> tuple[Original, list[str]]:
         try:
             ref = VersionRef(job.object_uri, job.object_version)
             data = await asyncio.to_thread(self.original_store.read_version, ref, job.file_hash)
@@ -428,10 +429,10 @@ class Worker:
             if exists:
                 raise JobError("TEMP:STORE_READ")
         try:
-            text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-        except UnicodeDecodeError:
+            original = unpack(data)
+        except ValueError:
             raise JobError("DATA:INVALID_VALUE:file") from None
-        return text, order
+        return original, order
 
     # --- ④ 임베딩 --------------------------------------------------------------------------------------------
     async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:

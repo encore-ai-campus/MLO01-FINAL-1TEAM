@@ -414,7 +414,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     # (라) 목록 정상: 새 판 v3(목록 0번)는 통과하고 건너뛰지 않음, 옛 판 v2(목록 1번)는 v3(목록 0번)에 의해 SKIP:SUPERSEDED + 근거 로그.
     conn_norm = FakeConn([v2.version_id])
     text, order = asyncio.run(worker._read(conn_norm, job_for(v3, body3, "trace-normal-new")))
-    assert text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
+    assert text.text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
     assert conn_norm.fetches == 1 and has_calls == []
     caplog.clear()
     with caplog.at_level("INFO"):
@@ -423,7 +423,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
 
     conn_old = FakeConn([v3.version_id])
     text_old, order_old = asyncio.run(worker._read(conn_old, job_for(v2, body2, "trace-normal-old")))
-    assert text_old == body2.decode() and has_calls == []
+    assert text_old.text == body2.decode() and has_calls == []
     caplog.clear()
     with caplog.at_level("INFO"):
         assert asyncio.run(worker._superseded(conn_old, job_for(v2, body2, "trace-normal-old"), order_old)) is True
@@ -457,7 +457,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     _remove_original(backend, store, doc_id, v3.version_id)
     conn_gone = FakeConn([v3.version_id])
     text_gone, order_gone = asyncio.run(worker._read(conn_gone, job_for(v2, body2, "trace-done-gone")))
-    assert text_gone == body2.decode() and order_gone == [v2.version_id, v1.version_id]
+    assert text_gone.text == body2.decode() and order_gone == [v2.version_id, v1.version_id]
     assert conn_gone.fetches == 1
     assert has_calls == [(doc_id, v3.version_id)]
     caplog.clear()

@@ -9,6 +9,8 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from rag_shared.upload_formats import HEADER_KEY
+
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
 DOC_ID_MAX = 64  # document.doc_id VARCHAR(64)(DB 열 폭)
 DOC_VERSION_MAX = 32  # document_version.doc_version VARCHAR(32)(DB 열 폭)
@@ -212,6 +214,8 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
             bad("security_level")
 
     errors.extend(_check_header_optional(meta, require_effective_from=True))
+    if HEADER_KEY in meta:  # 서버만 적는 칸
+        bad(HEADER_KEY)
 
     warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
     return errors, warnings
