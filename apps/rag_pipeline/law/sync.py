@@ -6,6 +6,7 @@
 """
 import asyncio
 import hashlib
+from bisect import bisect_left
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -129,9 +130,9 @@ async def _entries(source: LawSource, number: str, since: date | None) -> tuple[
 async def _receive_law(law: _Law, source: LawSource) -> _Received:
     line = timeline(*await _entries(source, law.number, min((r.entry.effective for r in law.rows), default=None)))
     first = refetch_from(line, law.rows)
-    wanted = [e for e in line if first and e.effective >= first and not e.repeals]
+    live = [e for e in line if not e.repeals]
     bodies = {}
-    for entry in wanted:
+    for entry in live[bisect_left(live, first, key=lambda e: e.effective):] if first else ():
         body = await source.law(entry.serial, entry.effective)
         if (body.text.number, body.text.effective) != (law.number, entry.effective):
             raise LawRejected("OTHER_LAW", version_name(entry))
