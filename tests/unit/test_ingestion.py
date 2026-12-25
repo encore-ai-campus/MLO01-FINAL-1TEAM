@@ -534,6 +534,7 @@ def test_source_org_is_limited_to_the_column_width(app):
 @pytest.mark.parametrize("line, code", [
     ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
     ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
+    ('source_url: "https://example.test/a?no=900101-1234567"', "DATA:PII_IN_HEADER:source_url:resident_registration_number"),
     ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
 ])
 def test_header_pii_blocks_upload(app, line, code):
@@ -547,6 +548,24 @@ def test_header_phone_and_salary_only_warn(app):
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text
     assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
+
+
+def test_source_url_phone_only_warns(app):
+    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/02-1234-5678")
+    assert res.status_code == 202 and "WARN:PII_IN_HEADER:source_url:phone_number" in res.json()["warnings"], res.text
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=265959&efYd=20250223#0000",
+    "https://www.law.go.kr/LSW/admRulLsInfoP.do?admRulSeq=2100000248758",
+    "https://www.law.go.kr/LSW/flDownload.do?flSeq=1234567890123456",
+    "https://www.law.go.kr/법령/근로기준법/(20520,20241022)",
+    "https://www.moel.go.kr/policy/policydata/view.do?bbs_seq=20240100123",
+    "https://www.moel.go.kr/common/downloadFile.do?file_seq=21240100456&bbs_seq=20240100123&bbs_id=29",
+])
+def test_public_source_urls_are_not_taken_for_personal_data(app, url):
+    res = upload(app, "본문\n", stored=[], **FORM, source_url=url)
+    assert res.status_code == 202 and res.json()["warnings"] == [], res.text
 
 
 @pytest.mark.parametrize("reason, code", [
