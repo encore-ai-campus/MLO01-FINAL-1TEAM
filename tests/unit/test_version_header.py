@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rag_shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
+from rag_shared.version_header import HASH_META_KEYS, content_hash, own_header, parse_source, render_header, split_header, version_id
 
 SRC = """---
 doc_id: IT-FIN-008
@@ -116,6 +116,14 @@ def test_header_carries_level_and_rule_edge_keys_without_changing_the_content_ha
     assert content_hash({"doc_id": "D-1", "security_level": "A"}, "b") == content_hash({"doc_id": "D-1", "security_level": "C"}, "b")
     empty, _ = split_header(render_header({"doc_id": "D-1"}))
     assert (empty["security_level"], empty["step_prev"], empty["required_form_id"]) == (None, None, None)  # 없으면 null
+
+
+def test_own_header_is_empty_when_unreadable_or_of_another_document():
+    raw = render_header({"doc_id": "D-1", "title": "제목"}) + "본문"
+    assert own_header(raw, "D-1")["title"] == "제목"
+    for bad in (None, "", "본문", "---\ndoc_id: D-1", "---\na: [b\n---\n본문", "---\ndoc_id: D-1\neffective_from: 2026-13-45\n---\n본문",
+                raw.replace("D-1", "D-2")):
+        assert own_header(bad, "D-1") == {}, bad
 
 
 def test_parse_source_turns_old_version_key_into_doc_version_once():

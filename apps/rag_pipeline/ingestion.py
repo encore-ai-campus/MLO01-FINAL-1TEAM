@@ -38,7 +38,7 @@ from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, security_level, validate_source
 from rag_shared.source_header import KEPT_KEYS, invalid, with_header
-from rag_shared.version_header import split_header
+from rag_shared.version_header import own_header
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -506,11 +506,8 @@ LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 
 def _previous(row) -> dict[str, Any]:
     """문서 행 + 앞 판 원문 → 이을 값. 앞 판의 머리말을 읽을 수 없으면 아무것도 잇지 않음."""
-    try:
-        head, _ = split_header(row["raw_markdown"] or "")
-    except (ValueError, RecursionError):
-        return {}
-    if head.get("doc_id") != row["doc_id"]:
+    head = own_header(row["raw_markdown"], row["doc_id"])
+    if not head:
         return {}
     return {"title": row["title"], "doc_type": row["doc_type"], "dept_owner": row["dept_owner"],
             "allowed_depts": list(row["allowed_depts"]), **{k: head.get(k) for k in KEPT_KEYS}}
