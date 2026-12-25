@@ -39,7 +39,7 @@ class Source:
                      "STD-OPS-901": ({"knowledge_pack": "it_service"}, BODY), "STD-SLS-901": ({"knowledge_pack": "ecommerce"}, BODY),
                      "IT-FIN-001": (COMPANY, "## 제1조\n가상상사의 규정")}
         self.demo = {"IT-FIN-001"}
-        self.names = {"anywhere": ["가상 상사"], "words": ["본 프로젝트"]}
+        self.names = {"anywhere": ["가상 상사"], "words": ["본 프로젝트"], "product": ["security_level", "Golden QA"]}  # 머리말과 용어의 칸 이름은 걸리지 않음
         self.lines = [{"doc_id": FORM, "line": 19, "before": "옛 줄(`IT-FIN-001`)입니다.", "after": "고친 줄입니다."}]
         self.terms = [concept("CON-1", "합성공통표식", source_doc_id="IT-FIN-001", related_doc_ids=["IT-FIN-001", OTHER], description="옛 설명"),
                       concept("CON-IT-1", "합성업종표식", knowledge_pack="it_service", parent_concept_id="CON-1", related_doc_ids=[BENCH]),
@@ -127,6 +127,9 @@ BAD = {
     "목록에 없는 번호": (lambda s: _body(s, "근거는 IT-HR-099 입니다."), f"{OTHER} 19줄"),
     "소문자 번호": (lambda s: _body(s, "근거는 ec-hr-099 입니다."), f"{OTHER} 19줄"),
     "우리끼리 쓰는 말": (lambda s: _body(s, "이것은 본 프로젝트 입니다."), f"{OTHER} 19줄"),
+    "본문에 제품의 칸 이름": (lambda s: _body(s, "`security_level` 을 적습니다."), f"{OTHER} 19줄"),
+    "본문 첫 칸에 제품의 칸 이름": (lambda s: _body(s, "security_level: B"), f"{OTHER} 19줄"),
+    "용어 설명에 제품 이름": (lambda s: s.terms[2].update(description="GoldenQA 문항"), "CON-EC-1"),
     "제목에 회사 이름": (lambda s: _doc(s, OTHER, {"title": "가상상사 서식"}), f"{OTHER} 3줄"),
     "용어 설명에 회사 이름": (lambda s: s.terms[2].update(description="가상 상사 기준"), "CON-EC-1"),
     "고칠 줄이 다름": (lambda s: s.lines[0].update(before="다른 줄"), f"{FORM} 19줄: 고칠 글이 원본과 다릅니다"),
