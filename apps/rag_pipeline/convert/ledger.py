@@ -11,7 +11,7 @@ from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.package import Package
 from rag_pipeline.convert.places import LeftOut
 
-_IGNORED = re.compile(r"[\s()\[\]【】（）<>|\\#]+")  # 제목의 괄호 모양 · 빈칸 · Markdown 기호는 바꿔 쓰는 것이라 견주지 않음
+_IGNORED = re.compile(r"[\s()\[\]【】（）〔〕〈〉＜＞<>|\\#]+")  # 제목의 괄호 모양 · 빈칸 · Markdown 기호는 바꿔 쓰는 것이라 견주지 않음
 
 
 class Ledger:

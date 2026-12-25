@@ -7,7 +7,7 @@ from rag_pipeline.clauses import path_of, push_hash, stacked
 from rag_pipeline.convert.blocks import Block
 from rag_pipeline.convert.errors import MAX_MARKDOWN_CHARS, ConvertError, Notices
 from rag_pipeline.convert.headings import (
-    SUPPLEMENT, TOC_LEADER, Heading, find_heading, join_name, looks_like_heading, names_previous, number_only)
+    ATTACHED, SUPPLEMENT, TOC_LEADER, Heading, find_heading, join_name, looks_like_heading, names_previous, number_only)
 
 _TOC_GAP = re.compile(r"(?:\s{3,}|\t\s*)\d{1,4}$")  # 점선 없이 벌려 쓴 꼴은 장 · 조로 시작하는 줄에만
 _TOC_TITLE = re.compile(r"[<\[【]?\s*(?:목\s*차|차\s*례)\s*[>\]】]?")
@@ -126,7 +126,7 @@ class _Writer:
     def _heading(self, heading: Heading) -> None:
         if heading.level is None:
             self.parts.append(f"### {heading.title}")
-        elif heading.level == SUPPLEMENT:
+        elif heading.level in (SUPPLEMENT, ATTACHED):
             self._levels = {}
             self.parts.append(f"## {heading.title}")
         else:

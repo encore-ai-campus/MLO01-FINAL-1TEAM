@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 
 from rag_pipeline.clauses import LEVELS, nested
+from rag_pipeline.convert.attached import find_attached
 
 _NO = r"제\s*(\d+(?:\s*-\s*\d+)?)\s*"
 _ARTICLE_NO = rf"{_NO}조(?:\s*의\s*(\d+))?"
@@ -30,17 +31,19 @@ _NAME = re.compile(r"[(\[【（].*|(?![①-⑳\d제]|[가-하][.)]|[-•·※○
 
 @dataclass(frozen=True)
 class Heading:
-    """`level` 은 편 · 장 · 절 · 관의 자리(`LEVELS`), 조문은 None, 부칙은 -1. `rest` 는 같은 줄에 붙어 있던 본문."""
+    """`level` 은 편 · 장 · 절 · 관의 자리(`LEVELS`), 조문은 None, 부칙은 -1, 별표 · 별지는 -2. `rest` 는 같은 줄에 붙어 있던 본문."""
     title: str
     rest: str = ""
     level: int | None = None
 
 
-SUPPLEMENT = -1
+SUPPLEMENT, ATTACHED = -1, -2
 
 
 def find_heading(line: str) -> Heading | None:
     line = line.strip()
+    if attached := find_attached(line):
+        return Heading(*attached, ATTACHED)
     if found := _SUPPLEMENT.match(line):
         return _supplement(found, line[found.end():])
     return _level(line) if _LEVEL.match(line) else _article(line)

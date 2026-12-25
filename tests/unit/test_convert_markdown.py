@@ -3,7 +3,7 @@ import pytest
 
 from rag_pipeline.convert.blocks import Block, Cell, plain, table
 from rag_pipeline.convert.errors import Notices
-from rag_pipeline.convert.headings import find_heading
+from rag_pipeline.convert.headings import ATTACHED, find_heading
 from rag_pipeline.convert.markdown import write
 from rag_shared.chunk_split import merge_sections
 
@@ -45,6 +45,31 @@ def test_only_the_title_is_taken(line, title, rest):
     "제2장 및 제3장의 규정은 준용한다.", "부칙 제2조에 따른 경과조치는 다음과 같다.", "부칙에 따른 경과조치", "부칙 및 별표의 금액", "부칙(제3호)의 규정에 따라", "제1항의 금액"])
 def test_sentences_citing_an_article_are_not_titles(line):
     assert find_heading(line) is None
+
+
+@pytest.mark.parametrize("line, title, rest", [
+    ("[별표 1]", "별표 1", ""), ("<별지제1호서식><개정2018.01.18.>", "별지제1호서식", "<개정2018.01.18.>"),
+    ("【별지 제1호 서식】 (제7조 제3항 관련)", "별지 제1호 서식 (제7조 제3항 관련)", ""), ("[별지제1호서식]-심의의결서", "별지제1호서식 -심의의결서", ""),
+    ("[별표 3] 면접시험(일반면접)用", "별표 3 면접시험(일반면접)用", ""), ("<별지 제1호서식＞", "별지 제1호서식", ""), ("〔별표 5의2〕", "별표 5의2", ""),
+    ("[별표1]<개정 2019. 3. 1.> 여비 지급표", "별표1", "<개정 2019. 3. 1.> 여비 지급표"), ("[별지 제1-1호 서식]", "별지 제1-1호 서식", ""),
+    ("별지 1.", "별지 1.", ""), ("별표 (제6조 관련)", "별표 (제6조 관련)", ""), ("별지8호서식 질문지/답변서", "별지8호서식 질문지/답변서", ""), ("별표 2 여비 지급 기준표", "별표 2 여비 지급 기준표", "")])
+def test_attached_tables_and_forms_get_their_own_title(line, title, rest):
+    found = find_heading(line)
+    assert (found.title, found.rest, found.level) == (title, rest, ATTACHED)
+
+
+@pytest.mark.parametrize("line", [
+    "<별표 1>과 같다. 단, 예외가 있다.", "[별표 4]에 의한 점수를 더한다.", "[별표 5의 2] 내지 [별표 5의 4]와 같다.", "[별지 제16호] 또는 전자문서", "<별표2>의 규정에 의한 금액",
+    "별지 제15호 서식으로 그 반환 비용을 청구한다.", "[별표 1 참조]", "별도로 정한다", "별표", "별지 참고 자료", "별표 1에 따른 금액", "별표 1 기준에 따라 산정한 금액을",
+    "별표 1과 별표 2", "[별표 1] 금액을 지급한다.", "별표 1 " + "가" * 50])
+def test_words_about_a_table_are_not_titles(line):
+    assert find_heading(line) is None
+
+
+def test_the_table_after_the_supplement_is_not_cited_as_its_last_article():
+    long = " 그 밖의 사항은 따로 정한다." * 30
+    found = sections("제1장 총칙", "제1조(목적) 가" + long, "부칙", "제1조(시행일) 나" + long, "[별표 1] 여비 지급표 (제6조 관련)", Block(rows=(("구분", "한도"), ("서울", "12만원"))))
+    assert "12만원" in found["별표 1 여비 지급표 (제6조 관련)"] and "12만원" not in found["부칙 > 제1조(시행일)"]
 
 
 def test_article_body_stays_in_the_chunk():
