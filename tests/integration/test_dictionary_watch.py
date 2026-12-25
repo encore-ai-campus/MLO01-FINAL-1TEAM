@@ -2,6 +2,8 @@
 (실제 PG · `rag_pipeline`, 용어와 문서는 실제 관리 API · 작업 · 워커로 바꿈)."""
 import asyncio
 import json
+import threading
+import time
 from datetime import date
 
 import asyncpg
@@ -173,6 +175,122 @@ def test_only_present_versions_holding_a_changed_term_are_written(scenario):
         await owner.execute("DELETE FROM ontology_concept")
         assert await follow_dictionary(pipe) == 3
         assert {k: r["tsv"] for k, r in (await _rows(owner)).items()} == {k: r["tsv"] for k, r in before.items()}
+    scenario(go)
+
+
+def test_the_first_round_only_records_even_with_terms_already_there(scenario):
+    async def go(db, pipe):
+        await _add_term(db.owner, "CON-1", "시험결재문서")
+        await _seed_doc(db.owner, "W-1")
+        await _seed_law(db.owner, "LAW-ON")
+        before = await _rows(db.owner)
+        assert await follow_dictionary(pipe) == 0 and _written(before, await _rows(db.owner)) == set()
+        saved = await _saved(db.owner)
+        assert list(saved["terms"]) == ["CON-1"] and saved["fingerprint"] and not saved["changing"]
+    scenario(go)
+
+
+def test_a_document_published_while_searching_does_not_stop_the_round(scenario, monkeypatch):
+    """판을 읽은 뒤 청크를 읽기 전에 새 문서가 커밋됨."""
+    async def go(db, pipe):
+        await _seed_doc(db.owner, "W-1")
+        await follow_dictionary(pipe)
+        await _add_term(db.owner, "CON-1", "시험결재문서")
+        real, published = retag_chunks.version_index_inputs, []
+
+        async def publish():
+            conn = await asyncpg.connect(db.dsn("postgres"))
+            await _seed_doc(conn, "W-NEW")
+            await conn.close()
+
+        def then_someone_publishes(*args, **kwargs):
+            if not published:
+                published.append(threading.Thread(target=asyncio.run, args=(publish(),)))
+                published[0].start()
+                published[0].join()
+            return real(*args, **kwargs)
+        monkeypatch.setattr(retag_chunks, "version_index_inputs", then_someone_publishes)
+        assert await follow_dictionary(pipe) > 0 and published
+        assert (await _rows(db.owner))["W-1::v1.1::c001"]["concept_ids"] == ["CON-1"] and not (await _saved(db.owner))["changing"]
+    scenario(go)
+
+
+@pytest.mark.parametrize("turned", ["off", "on"])
+def test_a_publish_that_read_the_old_dictionary_is_waited_for(scenario, tokenizer, monkeypatch, turned):
+    """CARD-B 의 게시가 사전을 읽고 커밋하기 전에 CARD-SRC 가 닫히거나(off) 다른 워커가 되살려(on) 용어가 바뀜."""
+    async def go(db, pipe):
+        owner = db.owner
+        await prepare(owner)
+        vids = await _card_documents(owner)
+        await _source_term(owner)
+
+        async def close(doc_id):
+            await owner.execute("UPDATE document_version SET effective_to = $2 WHERE version_id = $1", vids[doc_id], PAST)
+            async with pipe.acquire() as conn:
+                await expiry.expire_due(conn, Tally())
+        await close("CARD-B")
+        if turned == "on":
+            await close("CARD-SRC")
+        await follow_dictionary(pipe)
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        class Slow(worker.Worker):
+            async def _finish(self, *args):
+                reached.set()
+                await release.wait()
+                return await super()._finish(*args)
+        async with role_pool(db, "rag_app") as app, asyncio.timeout(60):
+            async def reopen(kind, doc_id):
+                monkeypatch.setattr(management, "DOC", doc_id)
+                await enqueue(owner, app, vids[doc_id], "reactivate", end=END)
+                return asyncio.create_task(one(kind(pipe, MemoryOriginalStore(), CountingEmbedder(), tokenizer), pipe))
+            held = await reopen(Slow, "CARD-B")
+            await reached.wait()
+            if turned == "on":
+                await (await reopen(worker.Worker, "CARD-SRC"))
+            else:
+                await close("CARD-SRC")
+            round_ = asyncio.create_task(follow_dictionary(pipe))
+            while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND NOT granted"
+                                           " AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"):
+                assert not round_.done(), "커밋 앞의 게시를 기다리지 않고 끝남"
+                await asyncio.sleep(0.02)
+            release.set()
+            await asyncio.gather(held, round_)
+        rows = await _rows(owner)
+        assert rows["CARD-B::v1.0::c001"]["concept_ids"] == (["CON-CARD"] if turned == "on" else [])
+        for doc_id in ("CARD-B", "CARD-C"):
+            source = retag_chunks.tsv_source(doc_id, "제1조", BODIES[doc_id])
+            assert rows[f"{doc_id}::v1.0::c001"]["tsv"] == await owner.fetchval("SELECT to_tsvector('simple', $1)::text", source)
+    scenario(go)
+
+
+def test_a_publish_that_never_ends_delays_others_only_up_to_the_limit(scenario, monkeypatch, capsys):
+    async def go(db, pipe):
+        owner, call = db.owner, caller(db, monkeypatch, capsys)
+        await _seed_doc(owner, "W-1")
+        await follow_dictionary(pipe)
+        assert (await call("retag"))[0] == jobs.OK
+        monkeypatch.setattr(dictionary_watch, "LOCK_TIMEOUT", "1s")
+        endless, other = [await asyncpg.connect(db.dsn("rag_pipeline")) for _ in range(2)]
+        try:
+            async with asyncio.timeout(20), endless.transaction():
+                await lock_dictionary(endless)
+                await _add_term(owner, "CON-1", "시험결재문서")
+                round_ = asyncio.create_task(follow_dictionary(pipe))
+                while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)"):
+                    await asyncio.sleep(0.02)
+                began = time.monotonic()
+                async with other.transaction():  # 다른 게시
+                    await lock_dictionary(other)
+                assert time.monotonic() - began < 2
+                assert await round_ == 1  # 기다리기를 그만두고 나머지를 함
+                assert await follow_dictionary(pipe) == 0 and not (await _saved(owner))["changing"]
+        finally:
+            await endless.close()
+            await other.close()
+        # 기다리지 못한 것은 새벽 작업이 모두 다시 봄
+        assert await owner.fetchval("SELECT metadata_json->>'fingerprint' FROM pipeline_checkpoint WHERE pipeline_name = 'retag'") == ""
     scenario(go)
 
 

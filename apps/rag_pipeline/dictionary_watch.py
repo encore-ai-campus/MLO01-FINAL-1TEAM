@@ -9,7 +9,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass, field
 
-from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts
+from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
 from rag_pipeline.jobs import Tally, skip_failed
 from rag_pipeline.jobs.sweep import look_again
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 PERIOD_S = 5.0
 WATCH_KEY = "dictionary-watch"
-LOCK_TIMEOUT = "1min"  # 누가 문서를 오래 잡고 있으면 그 판은 새벽 `retag` 에 맡김. 기다리는 동안 사전 잠금을 쥐고 있어 용어 수정이 막힘
+LOCK_TIMEOUT = "1min"  # 게시나 문서를 누가 오래 잡고 있으면 새벽 `retag` 에 맡김. 기다리는 동안 용어 수정과 다른 게시도 기다림
 LOAD_SQL = "SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'dictionary-applied'"
 SAVE_SQL = """
 INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('dictionary-applied', $1::jsonb)
@@ -65,15 +65,23 @@ async def _save(conn, applied: Applied) -> None:
 async def _targets(conn, changed: list[str]) -> list[tuple]:
     """바뀐 표기가 든 지금 판과 켜진 법령."""
     found = []
-    async with conn.transaction():
+    async with conn.transaction(isolation="repeatable_read"):  # 판과 청크를 다른 때에 읽으면 그 사이 게시된 청크의 판을 모름
         for stage, (version, live_sql) in LIVE.items():
             ids = {row[version] async for row, _, _ in changed_chunks(conn, changed, law=stage == "laws")}
             found += [(stage, row) for row in await conn.fetch(live_sql, list(ids))]
     return found
 
 
+async def _wait_for_publishing(conn) -> None:
+    """앞 사전을 읽고 아직 커밋하지 않은 게시가 끝나기를 기다림: 그 청크는 찾기에 보이지 않음. 용어를 켜고 끄는 문서 변경은 게시와 함께 돌 수 있음."""
+    async with conn.transaction():
+        await lock_dictionary(conn, shared=False)
+
+
 async def _retag(conn, dictionary: IndexDictionary, changed: list[str]) -> Tally:
     tally = Tally()
+    with skip_failed(conn, tally):  # 상한 안에 끝나지 않으면 못 고친 판처럼 새벽에 맡기고 나머지를 함
+        await _wait_for_publishing(conn)
     for stage, row in await _targets(conn, changed):
         with skip_failed(conn, tally):
             tally.done += await retag_one(conn, dictionary, stage, row)
