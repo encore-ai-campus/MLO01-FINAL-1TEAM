@@ -203,6 +203,23 @@ def test_version_whose_chunks_were_removed_is_stored_again(run):
     run(check)
 
 
+def test_version_turned_on_again_uses_the_dictionary_of_that_day(run):
+    """꺼진 판은 밤 재표시가 건너뜀: 그 사이 더한 용어로 찾을 수 있어야 함. 켜져 있던 판은 밤 재표시의 몫이라 그대로."""
+    async def check(bench):
+        await bench.sync(world := World(LAW, [C, X], "2026-12-25"))
+        await bench.sync(world.on("2026-12-26", [C]))
+        await bench.owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, description, knowledge_pack, security_level, allowed_depts)"
+                                  " VALUES ('T-LAW-AGAIN', '번째 조문', '시험', 'base', 'C', '{ALL_EMP}')")
+        try:
+            assert (await bench.sync(world.on("2026-12-27", [C, X]))).added == ()
+        finally:
+            await bench.owner.execute("DELETE FROM ontology_concept WHERE concept_id = 'T-LAW-AGAIN'")
+        found = await bench.conn.fetch("SELECT law_version, bool_and(tsv @@ '번째조문'::tsquery) AS term FROM law_chunk JOIN law_reference USING (law_version_id)"
+                                       " WHERE content LIKE '%번째 조문%' GROUP BY 1")
+        assert dict(found) == {"20261210-100": False, "20270301-200": True}
+    run(check)
+
+
 # ---- 받지 못하거나 이상한 답: 있는 것이 그대로이고 다음 날 들어옴
 
 def _broken(change):

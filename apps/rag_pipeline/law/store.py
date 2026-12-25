@@ -13,6 +13,7 @@ from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.law.ports import Entry
 from rag_pipeline.law.versions import Slot, Stored, parse_name, split_articles
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
+from rag_pipeline.retag_chunks import retag_one
 from rag_shared.embedding import embed_text
 from rag_shared.tokenize import tsv_source
 
@@ -75,12 +76,17 @@ async def stored_text(conn, row: Stored) -> str:
 
 
 async def switch_versions(conn, slots: Sequence[Slot], rows: Sequence[Stored]) -> int:
-    """있는 줄의 켜짐과 끝을 맞춤. 다른 줄만 쓰고 그 수를 돌려줌."""
+    """있는 줄의 켜짐과 끝을 맞춤. 다른 줄만 쓰고 그 수를 돌려줌. 다시 켠 판은 꺼져 있는 동안 밤 재표시가 건너뛰었으므로 지금 사전으로
+    다시 표시함(부르는 쪽이 사전을 먼저 잠금)."""
     wanted = {s.stored.law_version_id: s.end for s in slots if s.stored}
     changes = [(r.law_version_id, "active", wanted[r.law_version_id]) for r in rows
                if r.law_version_id in wanted and (r.on, r.end) != (True, wanted[r.law_version_id])]
     changes += [(r.law_version_id, "repealed", r.end) for r in rows if r.on and r.law_version_id not in wanted]
     await conn.executemany("UPDATE law_reference SET status = $2, effective_to = $3 WHERE law_version_id = $1", changes)
+    if back := [r for r in rows if r.law_version_id in wanted and not r.on]:
+        dictionary = await IndexDictionary.load(conn)
+        for row in back:
+            await retag_one(conn, dictionary, "laws", {"id": row.law_version_id})
     return len(changes)
 
 
