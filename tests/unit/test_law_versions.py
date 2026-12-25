@@ -54,6 +54,11 @@ def test_repealed_law_starts_at_its_last_version():
     assert [(s.entry, s.end) for s in slots] == [(OLD, date(2026, 12, 19))]
 
 
+def test_list_between_a_repeal_and_the_next_law_is_complete():
+    repeal, again = _entry("2026-12-20", 300, repeals=True), _entry("2027-06-01", 301, "scheduled")
+    assert timeline([OLD, repeal, again], None) == timeline([OLD, repeal, again], OLD.effective) == [OLD, repeal, again]
+
+
 def test_refetch_starts_at_the_earliest_change():
     assert refetch_from([NOW, NEXT], [_row(NOW), _row(NEXT)]) is None
     inserted = _entry("2027-03-01", 300, "scheduled")

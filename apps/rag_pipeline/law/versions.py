@@ -69,14 +69,16 @@ def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:
     `since` 가 없으면(처음) 현행 판부터, 현행 판이 없는 폐지된 법은 폐지 전 마지막 판부터."""
     ordered = sorted(entries, key=lambda e: (e.effective, e.promulgated, e.serial))
     current = [e.effective for e in ordered if e.state == "current"]
+    started = [e for e in ordered if e.state != "scheduled"]
+    repealed = bool(started) and started[-1].repeals  # 폐지됐으면 뒤에 시행 예정인 새 법이 있어도 현행이 없음
     if not ordered:
         raise LawRejected("EMPTY_LIST", "목록")
-    if not (current or ordered[-1].repeals) and any(e.state == "past" for e in ordered):
+    if started and not (current or repealed):
         raise LawRejected("INCOMPLETE_LIST", "목록")
     if since is None and current:
         since = min(current)
-    elif since is None and ordered[-1].repeals:
-        since = max((e.effective for e in ordered if not e.repeals), default=None)
+    elif since is None and repealed:
+        since = max((e.effective for e in started if not e.repeals), default=None)
     by_day = {e.effective: e for e in ordered}
     return [e for day, e in by_day.items() if since is None or day >= since]
 
