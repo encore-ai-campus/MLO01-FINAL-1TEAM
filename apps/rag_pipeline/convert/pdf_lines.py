@@ -116,7 +116,7 @@ def _numbered(line: str) -> tuple[str, int, bool]:
     found = _TITLE_NUMBER.match("".join(title.title.split())) if title else None
     if not found:
         return "", 0, False
-    return found[1] or found[4] or "", int(found[2]), bool(found[3] or found[5])
+    return (found[1] or "") + (found[4] or ""), int(found[2]), bool(found[3] or found[5])
 
 
 def _with_sides(pages: list[list[Line | Block]]) -> Iterator[tuple[Line | Block, tuple[float, float]]]:
