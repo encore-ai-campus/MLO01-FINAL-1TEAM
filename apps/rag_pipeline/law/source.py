@@ -1,7 +1,7 @@
 """법제처 연결(`LawSource` 구현). 인증키와 주소, 법령 · 행정규칙 API 의 차이는 이 모듈만 앎.
 
 인증키는 주소 뒤 `OC=` 로 나감. 그래서 이 모듈 밖으로 나가는 오류에는 까닭의 이름과 법령 번호만 있고, 원래 예외(주소가 든 객체)는
-이어 붙이지 않음. httpx 가 주소를 INFO 로 남기는 줄도 이 연결의 것은 버림.
+이어 붙이지 않음. httpx 가 주소를 INFO 로 남기는 줄도 이 연결의 것은 버리고, httpcore 의 기록은 WARNING 부터 남김.
 """
 import asyncio
 import json
@@ -50,6 +50,7 @@ class LawGoKrSource:
         self._key_forms = {form.encode() for form in (self._key, quote(self._key, safe=""), quote_plus(self._key), escaped)}
         self._interval_s, self._next = interval_s, 0.0
         logging.getLogger("httpx").addFilter(_without_key)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)  # DEBUG 는 응답 머리를 남겨, 넘기는 답의 주소에 든 키가 보임
         self._client = httpx.AsyncClient(timeout=30.0, follow_redirects=False, transport=transport)
 
     @classmethod

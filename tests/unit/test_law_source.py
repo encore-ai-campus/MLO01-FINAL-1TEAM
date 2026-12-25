@@ -5,6 +5,7 @@ import traceback
 from datetime import date
 from pathlib import Path
 
+import httpcore
 import httpx
 import pytest
 
@@ -107,6 +108,21 @@ def test_successful_call_does_not_log_the_address(caplog):
         _versions(lambda _: _list([_row("20270101", 1)]))
         logging.getLogger("httpx").info("다른 연결의 기록")
     assert "OC=" not in caplog.text and KEY not in caplog.text and "다른 연결의 기록" in caplog.text
+
+
+def test_connection_log_does_not_show_the_key_at_debug(caplog, monkeypatch):
+    """실제 httpcore 를 지나게 함(소켓만 가짜). 넘기는 답의 머리에 키가 든 주소가 있음."""
+    raw = f"HTTP/1.1 302 Found\r\nLocation: https://elsewhere.invalid/?OC={KEY}\r\nContent-Length: 0\r\n\r\n".encode()
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool = httpcore.AsyncConnectionPool(network_backend=httpcore.AsyncMockBackend([raw]))
+    monkeypatch.setattr(logging.getLogger("httpcore"), "level", logging.NOTSET)
+
+    async def go():
+        source = LawGoKrSource(KEY, interval_s=0, transport=transport)
+        await source.versions("001872", None)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LawSourceError, match="HTTP_302"):
+        asyncio.run(go())
+    assert not any(form in caplog.text for form in (KEY, "te+st", "te%20st", "OC="))
 
 
 def test_law_body_is_asked_by_serial_and_day():
