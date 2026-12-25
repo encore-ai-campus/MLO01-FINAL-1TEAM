@@ -25,7 +25,6 @@ def term_key(term: str) -> str:
 async def find_overlap(conn, concept: Mapping[str, Any]) -> Overlap | None:
     mine = {term_key(t): t for t in (concept["canonical_term"], *concept["synonyms"])}
     for other in await conn.fetch(SAME_ACL_SQL, concept["concept_id"], concept["security_level"], concept["allowed_depts"]):
-        for key in map(term_key, (other["canonical_term"], *other["synonyms"])):
-            if key in mine:
-                return Overlap(mine[key], other["concept_id"])
+        if shared := [key for key in map(term_key, (other["canonical_term"], *other["synonyms"])) if key in mine]:
+            return Overlap(mine[shared[0]], other["concept_id"])
     return None

@@ -101,8 +101,10 @@ async def _check(run: Run) -> set[str]:
         stored = {r["doc_id"] for r in await run.conn.fetch("SELECT doc_id FROM document WHERE doc_id = ANY($1::text[])", [d.doc_id for d in waiting])}
         new = {doc.doc_id: doc for doc in waiting if doc.doc_id not in stored | run.others}
         arriving = {doc_id: {**doc.meta, **_access(doc), "live": _is_live(doc.meta)} for doc_id, doc in new.items()}
-        has_terms = bool(pack.concepts) and TERMS not in done and await check_terms(run, arriving)
-    return set(new) | ({TERMS} if has_terms else set())
+        pending = set(new)
+        if pack.concepts and TERMS not in done:
+            pending |= {TERMS} if await check_terms(run, arriving) else set()
+    return pending
 
 
 def _without(meta: Mapping[str, Any], others: Collection[str]) -> dict[str, Any]:

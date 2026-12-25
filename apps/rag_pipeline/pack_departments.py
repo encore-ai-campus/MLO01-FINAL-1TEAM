@@ -16,7 +16,9 @@ from rag_shared.version_header import content_hash, version_id
 
 
 def _is_code(value: Any) -> bool:
-    return isinstance(value, str) and value == value.strip() and 0 < len(value) <= DEPT_CODE_MAX and value not in WHOLE
+    if not isinstance(value, str) or value in WHOLE:
+        return False
+    return value == value.strip() and 0 < len(value) <= DEPT_CODE_MAX
 
 
 def parse_map(raw: str) -> dict[str, str]:

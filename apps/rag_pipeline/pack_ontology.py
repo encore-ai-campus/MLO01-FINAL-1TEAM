@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
 from rag_pipeline.jobs.sweep import look_again
-from rag_pipeline.pack_database import InstallError, Run, check_permissions, column_list, insert_rows
+from rag_pipeline.pack_database import InstallError, Run, check_permissions, insert_rows
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
@@ -96,7 +96,9 @@ async def _linked_documents(conn, concepts, arriving: Mapping[str, dict]) -> dic
 
 def _fits_source(row: dict, source: dict) -> bool:
     """용어가 출처 문서보다 넓게 열리지 않는지."""
-    if not source["live"] or source["security_level"] == GRADE_A or row["security_level"] > source["security_level"]:
+    if not source["live"] or source["security_level"] == GRADE_A:
+        return False
+    if row["security_level"] > source["security_level"]:
         return False
     return source["knowledge_pack"] in ("base", row["knowledge_pack"]) and acl_subset(row["allowed_depts"], source["allowed_depts"])
 

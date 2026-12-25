@@ -19,7 +19,7 @@ def is_company_id(doc_id: str) -> bool:
 
 
 def refuse_company_document(meta: Mapping[str, Any]) -> None:
-    if meta["doc_type"] in DOC_TYPES and meta["source_tier"] == SOURCE_TIER and not is_company_id(meta["doc_id"]):
+    if all((meta["doc_type"] in DOC_TYPES, meta["source_tier"] == SOURCE_TIER, not is_company_id(meta["doc_id"]))):
         return
     raise PackRejected(f"{meta['doc_id']}: a pack may hold only standard templates and public references")
 

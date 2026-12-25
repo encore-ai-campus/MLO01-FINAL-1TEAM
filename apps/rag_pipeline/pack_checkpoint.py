@@ -50,8 +50,8 @@ def _check_state(state: dict, final: list, units: Sequence[str]) -> None:
     complete = state.get("status") == "complete"
     if state.get("status") not in ("installing", "complete") or not _is_count(state.get("changed_count")):
         raise InstallError("pack checkpoint and completed history disagree")
-    logged = [("installed" if state["changed_count"] else "skipped", state["changed_count"])] if complete else []
-    if [(r["status"], r["changed_count"]) for r in final] != logged or (complete and state["completed"] != len(units)):
+    logged = [("installed" if state["changed_count"] else "skipped", state["changed_count"], len(units))] if complete else []
+    if [(r["status"], r["changed_count"], state["completed"]) for r in final] != logged:
         raise InstallError("pack checkpoint and completed history disagree")
 
 
