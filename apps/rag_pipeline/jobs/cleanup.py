@@ -117,11 +117,11 @@ async def maintain(conn, tally) -> None:
     """정리로 줄이 많이 지워지는 표의 자리 거두기 · 통계. 한국 날짜로 일요일이면 청크 색인 다시 만들기."""
     for table in VACUUM_TABLES:
         await _maintain_one(conn, tally, f"VACUUM (ANALYZE) {table}", STATEMENT_LIMIT_S)
-    if today_kst().weekday() != SUNDAY:
-        return
-    if await conn.fetchval(INVALID_INDEXES_SQL, list(REINDEX_TABLES)):
+    if await conn.fetchval(INVALID_INDEXES_SQL, list(REINDEX_TABLES)):  # 날마다 봄: 남아 있으면 다음 DB 배포도 멈춤
         tally.failed += 1
-        log.error("못 쓰는 색인이 남아 색인을 다시 만들지 않음(DBA 가 지워야 함)", extra={"event": "job.invalid_index"})
+        log.error("못 쓰는 색인이 남아 있음(DBA 가 지워야 함). 지울 때까지 색인을 다시 만들지 않음", extra={"event": "job.invalid_index"})
+        return
+    if today_kst().weekday() != SUNDAY:
         return
     for index in await conn.fetch(INDEXES_SQL, list(REINDEX_TABLES)):
         limit_s = VECTOR_INDEX_LIMIT_S if index["is_vector"] else STATEMENT_LIMIT_S

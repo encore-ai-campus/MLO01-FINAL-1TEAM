@@ -147,9 +147,10 @@ def test_maintain_leaves_indexes_alone_when_an_invalid_one_remains(scenario, mon
     nodes = "SELECT array_agg(relfilenode ORDER BY relname) FROM pg_class WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'chunk'::regclass)"
 
     async def go(owner, call):
-        monkeypatch.setattr(cleanup, "today_kst", lambda: SUNDAY)
         await owner.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = (SELECT max(indexrelid) FROM pg_index WHERE indrelid = 'chunk_history'::regclass)")
         before = await owner.fetchval(nodes)
-        assert await call("maintain") == (jobs.FAILED, 3, 1)
+        for day in (MONDAY, SUNDAY):  # 색인을 만들지 않는 날에도 알림
+            monkeypatch.setattr(cleanup, "today_kst", lambda: day)
+            assert await call("maintain") == (jobs.FAILED, 3, 1)
         assert await owner.fetchval(nodes) == before
     scenario(go)
