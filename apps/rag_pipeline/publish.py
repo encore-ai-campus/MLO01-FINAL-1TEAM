@@ -97,10 +97,10 @@ async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vector
         rows)
 
 
-async def point_to_version(conn, vid: uuid.UUID, meta: Mapping[str, Any], *, method: str, sync_quarter: str) -> None:
-    """문서의 현행 포인터 · 메타를 이 판으로 옮기고 버림을 풂."""
+async def point_to_version(conn, vid: uuid.UUID, head: Mapping[str, Any], sync_quarter: str) -> None:
+    """문서의 현행 포인터 · 메타를 이 판의 머리말대로 옮기고 버림을 풂."""
     await conn.execute(
         "UPDATE document SET current_version_id = $2, title = $3, doc_type = $4, source_tier = $5,"
         " knowledge_pack = $6, classification_method = $7, sync_quarter = $8,"
         " is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1",
-        meta["doc_id"], vid, meta["title"], meta["doc_type"], meta["source_tier"], meta["knowledge_pack"], method, sync_quarter)
+        head["doc_id"], vid, head["title"], head["doc_type"], head["source_tier"], head["knowledge_pack"], head["classification_method"], sync_quarter)

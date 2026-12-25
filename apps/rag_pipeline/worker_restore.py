@@ -85,7 +85,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
         await demote_version_chunks(conn, job.doc_id, request.current_id)
     await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
     updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
-    await point_to_version(conn, vid, head, method=head["classification_method"], sync_quarter=target["sync_quarter"])
+    await point_to_version(conn, vid, head, target["sync_quarter"])
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
     await conn.execute(

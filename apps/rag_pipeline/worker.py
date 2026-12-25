@@ -496,7 +496,7 @@ class Worker:
             return
         if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
             await set_review_flags(conn, doc, None)
-        await point_to_version(conn, vid, meta, method=MANUAL, sync_quarter=this_quarter)
+        await point_to_version(conn, vid, head, this_quarter)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
 
