@@ -168,7 +168,17 @@ def test_pending_and_rejected_versions_stay_and_an_unreadable_header_uses_the_do
     scenario(go)
 
 
-def test_stops_at_the_time_limit_continues_and_starts_over_when_the_dictionary_changes(scenario, monkeypatch):
+def _ticks(monkeypatch, n):
+    """판을 n - 1 개 보고 나면 시간이 다 됨."""
+    monkeypatch.setattr(retag, "BUDGET_S", n)
+    monkeypatch.setattr(retag, "time", SimpleNamespace(monotonic=itertools.count().__next__))
+
+
+async def _sweep(owner):
+    return json.loads(await owner.fetchval("SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"))
+
+
+def test_stops_at_the_time_limit_and_continues_from_there_when_the_dictionary_changes(scenario, monkeypatch):
     async def go(db, call):
         owner = db.owner
         await _add_term(owner, "CON-RT-1", "시험결재문서")
@@ -176,27 +186,20 @@ def test_stops_at_the_time_limit_continues_and_starts_over_when_the_dictionary_c
             await _seed_doc(owner, f"RT-{i}")
         await _seed_law(owner, "LAW-ON")
 
-        def ticks(n):  # 판을 n 개 보고 나면 시간이 다 됨
-            monkeypatch.setattr(retag, "BUDGET_S", n)
-            monkeypatch.setattr(retag, "time", SimpleNamespace(monotonic=itertools.count().__next__))
-
-        async def sweep():
-            return json.loads(await owner.fetchval("SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"))
-        ticks(4)
+        _ticks(monkeypatch, 4)
         assert await call("retag") == (jobs.OK, 6, 0)  # 판 셋
-        first = await sweep()
-        ticks(3)
+        first = await _sweep(owner)
+        _ticks(monkeypatch, 3)
         assert await call("retag") == (jobs.OK, 4, 0)  # 이어서 둘. 다시 보지 않음
-        assert (await sweep())["started_at"] == first["started_at"]
-        await _add_term(owner, "CON-RT-2", "연차")  # 끝나기 전에 사전이 바뀜 → 처음부터
-        ticks(100)
-        code, done, failed = await call("retag")
-        assert (code, failed) == (jobs.OK, 0) and done >= 2 + 2 + 5  # 남은 판 하나 · 법령 + 이미 지나간 판의 연차 청크
+        assert (await _sweep(owner))["started_at"] == first["started_at"]
+        await _add_term(owner, "CON-RT-2", "연차")  # 끝나기 전에 사전이 바뀜 → 그 자리에서 끝까지, 그다음 앞쪽
+        _ticks(monkeypatch, 100)
+        assert await call("retag") == (jobs.OK, 2 + 2 + 5, 0)  # 남은 판 하나 · 법령 + 이미 지나간 판의 연차 청크
         rows = await _rows(owner)
         assert all(r["concept_ids"] == (["CON-RT-1"] if r["content"] == HIT else ["CON-RT-2"])
                    for k, r in rows.items() if not k.startswith("LAW"))
         assert all(r["tsv"] for r in rows.values())
-        state = await sweep()
+        state = await _sweep(owner)
         assert state["finished"] and state["started_at"] > first["started_at"]
     scenario(go)
 
@@ -217,8 +220,36 @@ def test_dictionary_edited_between_versions_never_leaves_old_terms(scenario, mon
             return await original(conn, walk, row)
         monkeypatch.setattr(retag, "_retag_one", edit_after_first)
         code, _, failed = await call("retag")
-        assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 처음부터 여섯
+        assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 남은 다섯 · 앞의 하나
         assert all(r["concept_ids"] == ["CON-RT-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
+    scenario(go)
+
+
+def test_a_dictionary_edited_every_day_still_reaches_every_chunk(scenario, monkeypatch):
+    """하루에 판 넷(전체 열둘 + 법령)까지만 보고 날마다 용어가 하나씩 더해져도 뒤쪽 판이 밀리지 않음."""
+    async def go(db, call):
+        owner, never = db.owner, []
+        for i in range(6):
+            await _seed_doc(owner, f"RT-{i}")
+        await _seed_law(owner, "LAW-ON")
+        for day, term in enumerate(["낱말하나", "낱말둘", "낱말셋", "낱말넷", "연차", "시험결재문서"]):
+            await _add_term(owner, f"CON-{day}", term)
+            _ticks(monkeypatch, 5)
+            assert (await call("retag"))[0] == jobs.OK
+            never.append(sum(not r["tsv"] for r in (await _rows(owner)).values()))
+        assert never == [18, 10, 2, 0, 0, 0]
+        days = 0
+        while not (await _sweep(owner))["finished"]:
+            _ticks(monkeypatch, 5)
+            assert (await call("retag"))[0] == jobs.OK
+            days += 1
+        assert days <= 4  # 사전이 멈춘 뒤 한 바퀴
+        for k, r in (await _rows(owner)).items():
+            assert r["tsv"] == await _expected(owner, "시험법" if k.startswith("LAW") else k.split("::")[0], r["content"])
+            assert k.startswith("LAW") or r["concept_ids"] == (["CON-5"] if r["content"] == HIT else ["CON-4"])
+        _ticks(monkeypatch, 100)
+        assert await call("retag") == (jobs.OK, 0, 0)
+        assert (await _sweep(owner))["since"] is not None
     scenario(go)
 
 

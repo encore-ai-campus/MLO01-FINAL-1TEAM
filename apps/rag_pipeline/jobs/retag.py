@@ -1,6 +1,6 @@
 """사전이나 문서 열람 값이 바뀐 청크를 다시 표시(경계 계약 2.6 · 4.13, 계정 `rag_pipeline`).
 
-사전에서 색인에 쓰는 열과 토큰화 규칙의 지문이 지난번과 다르면 지금 판 · 지난 판 · 켜진 법령을 처음부터 훑고, 같으면 그 뒤로 고쳐진
+사전에서 색인에 쓰는 열과 토큰화 규칙의 지문이 지난번과 다르면 지금 판 · 지난 판 · 켜진 법령을 모두 훑고, 같으면 그 뒤로 고쳐진
 문서만 봅니다. 결과를 다시 계산해 다른 청크만 씁니다. 본문과 임베딩은 건드리지 않습니다. 어디까지 봤는지는 `sweep.py`.
 """
 import json
@@ -25,20 +25,22 @@ PAGE = 200
 VERSIONS_SQL = """
 SELECT v.version_id AS id, v.doc_id FROM document_version v JOIN document d ON d.doc_id = v.doc_id
 WHERE v.version_id > $1 AND v.version_status IN ('active', 'archived') AND ($2::timestamptz IS NULL OR d.updated_at >= $2)
+  AND ($3::uuid IS NULL OR v.version_id <= $3)
   AND (EXISTS (SELECT FROM chunk c WHERE c.version_id = v.version_id)
        OR EXISTS (SELECT FROM chunk_history c WHERE c.version_id = v.version_id))
-ORDER BY v.version_id LIMIT $3
+ORDER BY v.version_id LIMIT $4
 """
 LAWS_SQL = """
 SELECT law_version_id AS id FROM law_reference
-WHERE law_version_id > $1 AND status = 'active' AND $2::timestamptz IS NULL ORDER BY law_version_id LIMIT $3
+WHERE law_version_id > $1 AND status = 'active' AND $2::timestamptz IS NULL AND ($3::uuid IS NULL OR law_version_id <= $3)
+ORDER BY law_version_id LIMIT $4
 """
 DOCUMENT_SQL = "SELECT title, knowledge_pack, allowed_depts, security_level FROM document WHERE doc_id = $1 FOR UPDATE"
 RAW_SQL = "SELECT raw_markdown FROM document_version WHERE version_id = $1 AND version_status IN ('active', 'archived')"
 
 
 class DictionaryChanged(Exception):
-    """훑는 사이 사전이 바뀜: 새 사전으로 처음부터."""
+    """훑는 사이 사전이 바뀜: 새 사전을 올려 그 자리에서 계속."""
 
 
 def _header(raw: str) -> dict:
