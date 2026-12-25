@@ -13,7 +13,7 @@ LAST = "maintain"  # 같은 묶음의 다른 작업이 끝난 뒤(성공 · 실�
 PIPELINE, BATCH = "RAG_JOB_RUNNER_PIPELINE", "RAG_JOB_RUNNER_BATCH"  # 명령 앞부분을 적는 환경 변수. DB 계정마다 하나
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
-# 작업 → (기본 시각, 명령 앞부분). 03:00 작업은 한 DAG 로 묶고, 시각이 다른 작업은 자기 DAG 로 돎
+# 작업 → (기본 시각, 명령 앞부분). 기본이 03:00 인 작업 가운데 `maintain` 과 시각이 같은 것은 한 DAG 로 묶고, 나머지는 자기 DAG 로 돎
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
@@ -39,7 +39,7 @@ class DagPlan:
 
 
 def read_times(raw: str) -> tuple[dict[str, str], list[str]]:
-    """변수 글 → (올바른 시각만, 틀린 것의 설명). 틀린 작업은 기본 시각으로 돌고 설명은 03:00 묶음의 첫 작업이 실패로 알림."""
+    """변수 글 → (올바른 시각만, 틀린 것의 설명). 틀린 작업은 기본 시각으로 돌고 설명은 밤 묶음의 첫 작업이 실패로 알림."""
     if not raw.strip():
         return {}, []
     try:
@@ -60,6 +60,7 @@ def read_times(raw: str) -> tuple[dict[str, str], list[str]]:
 
 
 def plan(times: dict[str, str]) -> list[DagPlan]:
-    nightly = tuple(job for job, (default, _) in JOBS.items() if default == NIGHTLY and times.get(job, NIGHTLY) == NIGHTLY)
-    alone = [DagPlan(f"rag_{job}", times.get(job, default), (job,)) for job, (default, _) in JOBS.items() if job not in nightly]
-    return [DagPlan("rag_nightly", NIGHTLY, nightly), *alone]
+    """묶음의 시각은 `maintain` 의 시각: 밤 작업을 모두 옮겨도 `maintain` 이 나머지가 끝난 뒤에 돎."""
+    at = {job: times.get(job, default) for job, (default, _) in JOBS.items()}
+    nightly = tuple(job for job, (default, _) in JOBS.items() if default == NIGHTLY and at[job] == at[LAST])
+    return [DagPlan("rag_nightly", at[LAST], nightly), *(DagPlan(f"rag_{job}", at[job], (job,)) for job in JOBS if job not in nightly)]

@@ -30,6 +30,19 @@ def test_a_changed_time_moves_only_that_job():
     assert "retag" not in plans["rag_nightly"].jobs and "purge_chunks" in plans["rag_nightly"].jobs
 
 
+def test_the_nightly_bundle_moves_with_maintenance_so_it_still_runs_last():
+    night = [job for job, (at, _) in schedule.JOBS.items() if at == schedule.NIGHTLY]
+    moved, expiry = schedule.plan(dict.fromkeys(night, "04:00"))
+    assert (moved.dag_id, moved.cron, list(moved.jobs)) == ("rag_nightly", "0 4 * * *", night)
+    assert expiry.jobs == ("expire_due",)
+    # 옮기지 않은 작업은 제 시각에 따로 돎
+    plans = {p.dag_id: p for p in schedule.plan({"maintain": "04:00", "retag": "04:00"})}
+    assert (plans["rag_nightly"].cron, plans["rag_nightly"].jobs) == ("0 4 * * *", ("retag", "maintain"))
+    assert (plans["rag_purge_chunks"].cron, plans["rag_purge_chunks"].jobs) == ("0 3 * * *", ("purge_chunks",))
+    # 종료 작업은 시각이 같아져도 묶음에 들어가지 않음
+    assert schedule.plan({"expire_due": "03:00"})[1].dag_id == "rag_expire_due"
+
+
 @pytest.mark.parametrize("raw,count", [("", 0), ("{}", 0), ("03:00", 1), ("[1]", 1), ('{"retag": "25:00"}', 1), ('{"retag": "3:00"}', 1),
                                        ('{"retag": 3}', 1), ('{"no_job": "03:00", "retag": "0 3 * * *"}', 2)])
 def test_wrong_values_are_reported_and_the_default_time_stays(raw, count):
