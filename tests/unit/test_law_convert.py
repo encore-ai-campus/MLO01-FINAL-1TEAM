@@ -27,7 +27,7 @@ def test_law_articles_keep_branch_number_and_chapter():
     assert list(articles) == ["제1조 (목적)", "제2조 (정의)", "제35조 (삭제)", "제76조의2 (직장 내 괴롭힘의 금지)"]
     assert law.articles == 4 and law.markdown.startswith("# 근로기준법\n\n## 제1장 총칙\n\n### 제1조 (목적)\n제1조(목적) 이 법은")
     assert "## 제6장의2 직장 내 괴롭힘의 금지\n" in law.markdown  # 제목 뒤의 <신설 …> 은 뗌
-    assert articles["제35조 (삭제)"] == "제35조 삭제 <2019.1.15>"
+    assert articles["제35조 (삭제)"].startswith("제35조 삭제 <2019.1.15>\n\n[2019.1.15 법률 제16270호에 의하여 2015.12.23 헌법재판소에서 위헌 결정된")
     assert "부칙" not in law.markdown
 
 
@@ -55,7 +55,7 @@ def test_headings_below_a_section_are_kept_in_law_only():
     markdown = from_law_json(json.dumps(law).encode()).markdown
     assert [line for line in markdown.splitlines() if line.startswith("## ")] == [
         "## 제4관 굴착작업 · 제1속 굴착면의 기울기 등", "## 제4관 굴착작업 · 제1속 굴착면의 기울기 등 · 제2항 재판상 파양"]
-    assert "## " not in _rule_of("제1조(목적) 가\n제1항 나").markdown
+    assert "\n## " not in _rule_of("제1조(목적) 가\n제1항 나").markdown
 
 
 def test_article_that_moved_away_says_so():
