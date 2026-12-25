@@ -7,6 +7,7 @@ import yaml
 
 from rag_pipeline.pack_input import READERS
 from rag_shared.embedding import embed_text
+from rag_shared.version_header import content_hash, parse_source, version_id
 
 
 def concept(key="TEST-PACK-1", term="팩검증표식", **changes):
@@ -36,6 +37,30 @@ def law_chunk(version, content=None):
             "content": content, "embed_text": embed_text(version["title"], "ch01", "총칙", section, content)}
 
 
+def markdown(doc_id, body="## 제1조\n합성 서식 본문", **meta):
+    """머리말까지 든 원문. 값이 None 인 칸은 뺌."""
+    head = {"doc_id": doc_id, "title": f"합성 서식 {doc_id}", "doc_type": "standard_template", "source_tier": 2, "knowledge_pack": "base",
+            "chapter_id": "ch08", "chapter_name": "합성 장", "dept_owner": "FIN", "allowed_depts": ["ALL_EMP"], "step_prev": [], "step_next": [],
+            "effective_from": "", "doc_version": "v1.0", "version_status": "active"} | meta
+    lines = (f"{k}: [{', '.join(v)}]" if isinstance(v, list) else f"{k}: {v}" if isinstance(v, int) else f'{k}: "{v}"'
+             for k, v in head.items() if v is not None)
+    return "---\n" + "\n".join(lines) + f"\n---\n{body}\n"
+
+
+def document(doc_id="STD-FIN-901", body="## 제1조\n합성 서식 본문", **meta):
+    """(documents.jsonl 한 줄, 그 청크들). 청크는 본문 전체 하나."""
+    text = markdown(doc_id, body, **meta)
+    head, body = parse_source(text)
+    digest, version = content_hash(head, body), str(head.get("doc_version"))
+    row = {"doc_id": doc_id, "doc_version": version, "version_id": version_id(doc_id, version, digest), "content_hash": digest, "markdown": text}
+    return row, [{"chunk_id": f"{doc_id}::{version}::c001", "version_id": row["version_id"], "doc_id": doc_id, "chunk_index": 1, "section_path": "제1조",
+                  "content": body, "embed_text": embed_text(head["title"], head["chapter_id"], head["chapter_name"], "제1조", body)}]
+
+
+def write_lines(path, rows):
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+
+
 def manifest(root, kind, pack_id):
     files = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in sorted(set().union(*READERS[kind].file_sets))
              if (root / name).is_file()}
@@ -43,13 +68,15 @@ def manifest(root, kind, pack_id):
                                                   "target_schema": "v2.3", "files": files}))
 
 
-def write_pack(root, kind, pack_id="fixture", *, concepts=(), laws=(), chunks=None):
+def write_pack(root, kind, pack_id="fixture", *, concepts=(), docs=(), laws=(), chunks=None):
     root.mkdir(parents=True, exist_ok=True)
-    if kind == "knowledge":
+    if concepts:
         (root / "ontology_concepts_v2.yaml").write_text(yaml.safe_dump(list(concepts), allow_unicode=True))
-    else:
-        for name, rows in (("law_reference_v2_1.jsonl", laws),
-                           ("law_chunk_v2_1.jsonl", chunks if chunks is not None else map(law_chunk, laws))):
-            (root / name).write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+    if docs:
+        write_lines(root / "documents.jsonl", [row for row, _ in docs])
+        write_lines(root / "chunks.jsonl", [chunk for _, made in docs for chunk in made])
+    if laws:
+        write_lines(root / "law_reference_v2_1.jsonl", laws)
+        write_lines(root / "law_chunk_v2_1.jsonl", chunks if chunks is not None else map(law_chunk, laws))
     manifest(root, kind, pack_id)
     return root

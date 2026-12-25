@@ -1,10 +1,12 @@
-"""지식 팩의 파일: 용어를 읽고 확인함."""
+"""지식 팩의 파일: 용어(`ontology_concepts_v2.yaml`)와 문서. 어느 한쪽만 있어도 됨."""
 from operator import itemgetter
 from typing import Annotated, Literal
 
 import yaml
 from pydantic import Field, field_validator
 
+from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS, read_documents
+from rag_pipeline.pack_guard import refuse_company_links
 from rag_pipeline.pack_model import Id, Input, Nonempty, Reader, Version, unique
 from rag_shared.pack_validation import unique_index
 from rag_shared.source_check import _grade_fits_depts
@@ -78,11 +80,13 @@ def _concepts(raw: bytes) -> tuple[dict, ...]:
         for key in ("source_doc_id", "parent_concept_id"):
             row[key] = row[key] or None
         _check_concept_acl(row["security_level"], row["allowed_depts"])
+        refuse_company_links(row)
     return _parents_first(by_id)
 
 
 def _read(data: dict[str, bytes]) -> tuple[dict, list[str]]:
-    return {"concepts": _concepts(data[TERMS])}, []
+    docs, texts = read_documents(data) if DOCUMENTS in data else ((), [])
+    return {"concepts": _concepts(data[TERMS]) if TERMS in data else (), "docs": docs}, texts
 
 
-READER = Reader((frozenset({TERMS}),), _read)
+READER = Reader((frozenset({TERMS}), frozenset({DOCUMENTS, CHUNKS}), frozenset({DOCUMENTS, CHUNKS, TERMS})), _read)

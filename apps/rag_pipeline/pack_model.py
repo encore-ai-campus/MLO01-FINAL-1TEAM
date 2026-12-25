@@ -2,12 +2,14 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from rag_pipeline.pack_vectors import VectorInfo
+from rag_shared.chunking import Chunk
+from rag_shared.source_header import LINK_KEYS
 
 Nonempty = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
 Id = Annotated[Nonempty, Field(max_length=64)]
@@ -34,10 +36,32 @@ class Manifest(Input):
 
 
 @dataclass(frozen=True)
+class PackDocument:
+    """문서 하나의 현행 판. `meta` · `body` 는 `parse_source` 의 값."""
+    meta: dict[str, Any]
+    body: str
+    doc_version: str
+    content_hash: str
+    version_id: UUID
+    chunks: tuple[Chunk, ...]
+
+    @property
+    def doc_id(self) -> str:
+        return self.meta["doc_id"]
+
+    @property
+    def links(self) -> list[str]:
+        """머리말이 가리키는 문서: 앞뒤 단계와 필수 양식."""
+        values = [self.meta.get(key) or [] for key in LINK_KEYS]
+        return [ref for value in values for ref in (value if isinstance(value, list) else [value])]
+
+
+@dataclass(frozen=True)
 class Pack:
     manifest: Manifest
     sha256: str
     concepts: tuple[dict, ...] = ()
+    docs: tuple[PackDocument, ...] = ()
     laws: tuple[dict, ...] = ()
     chunks: dict[UUID, list[dict]] | None = None
     vectors: dict[str, bytes] | None = None  # 임베딩 입력 글 → 담아 온 벡터
