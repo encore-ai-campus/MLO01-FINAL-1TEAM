@@ -34,9 +34,11 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
+from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
 from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
                                   point_to_version, version_head)
@@ -67,21 +69,23 @@ from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
-from rag_shared.policy_settings import parse_setting, reject_retired_env
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy, REVIEW_REASONS
+from rag_shared.policy_settings import reject_retired_env
+from rag_shared.upload_formats import MARKDOWN
+from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수(§4.6 [제안: 백엔드])
 PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
 POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
-SETTING_INVALID = "TEMP:SETTING_INVALID"  # 정책 값이 틀리고 들고 있는 값도 없음: 횟수를 쓰지 않고 대기(_retry)
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
 WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore')
   AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
+  AND ($2 OR NOT EXISTS (SELECT 1 FROM document_intake i           -- 변환할 차례를 못 잡았으면 바꿀 것이 없는 작업만(convert_step)
+                         WHERE i.intake_id = j.intake_id AND i.source_format <> $3))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
@@ -90,20 +94,9 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
-       coalesce(i.requires_review, FALSE) AS requires_review,
+       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
-WORKFLOW_POLICY_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'document_workflow_policy'"
-
-
-
-class JobError(Exception):
-    """작업을 끝내거나 다시 시도할 까닭. `code` 는 `DATA:*`·`SKIP:*`·`TEMP:*`·`OPS:*`(§4.6)."""
-
-    def __init__(self, code: str):
-        super().__init__(code)
-        self.code = code
-
 
 class PlanChanged(Exception):
     """잠근 뒤 전제가 계획 때와 다름(§4.4 ⑤-2). 되돌리고 다시 계획."""
@@ -126,6 +119,8 @@ class Claimed:
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
     requires_review: bool = False
+    source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
+    convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
 
@@ -224,6 +219,7 @@ class Worker:
     retry_delays_s: tuple[int | float, ...] | None = None
     embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
+    convert_memory_bytes: int | None = None
     workflow_policy: DocumentWorkflowPolicy | None = None
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
@@ -231,31 +227,19 @@ class Worker:
     _approve_header = staticmethod(approve_header)
 
     async def _workflow_policy(self, conn, job: Claimed) -> DocumentWorkflowPolicy:
-        """작업 트랜잭션 안에서 설정 한 행을 읽어 이 작업에만 씀(계획 0.2: 워커는 다음 작업부터). 틀린 값이면 이 작업만 일시 실패.
-        `workflow_policy` 는 시험 통로(설정 행 대신)."""
+        """`workflow_policy` 는 시험 통로(설정 행 대신)."""
         if self.workflow_policy is not None:
             return self.workflow_policy
-        raw = await conn.fetchval(WORKFLOW_POLICY_SQL)
-        try:
-            policy = DEFAULT_WORKFLOW_POLICY if raw is None else parse_setting("document_workflow_policy", raw)
-        except ValueError:  # 앱 둘과 같이 이전 값 유지. 들고 있는 값이 없으면(막 켜진 워커) 고쳐질 때까지 대기(_retry)
-            held = self.last_policy.get("document_workflow_policy")
-            log.warning("작업 설정 검증 실패, %s", "이전 값으로 처리" if held is not None else "고쳐질 때까지 작업 대기", extra={
-                "event": "worker.setting_invalid", "key": "document_workflow_policy", "trace_id": job.trace_id})
-            if held is None:
-                raise JobError(SETTING_INVALID) from None
-            return held
-        self.last_policy["document_workflow_policy"] = policy
-        return policy
+        return await job_policy(conn, "document_workflow_policy", self.last_policy, job.trace_id)
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
-    async def claim(self, conn) -> Claimed | None:
+    async def claim(self, conn, *, may_convert: bool = True) -> Claimed | None:
         tried: list[uuid.UUID] = []
         for _ in range(20):
             held: list[tuple[int, str]] = []  # 잡은 세션 잠금. 이 아래에서 예외가 나면 트랜잭션을 닫은 뒤 풂(세션 잠금은 되돌림으로 풀리지 않음)
             try:
                 async with conn.transaction():
-                    row = await conn.fetchrow(CLAIM_SQL, tried)
+                    row = await conn.fetchrow(CLAIM_SQL, tried, may_convert, MARKDOWN)
                     if row is None:
                         return None
                     jid, lineage = row["job_id"], row["doc_lineage_key"]
@@ -271,7 +255,7 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]),
+                                       requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
                                            "allowed_depts": list(r["accepted_allowed_depts"])})
@@ -293,18 +277,28 @@ class Worker:
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
         """할 일이 있었으면 True."""
-        job = await self.claim(conn)
-        if job is None:
-            return False
+        turn = ConvertTurn(conn)
         try:
-            should_archive = await self.process(conn, job)
+            job = await self.claim(conn, may_convert=await turn.take())
+            if job is None:
+                return False
+            if job.source_format == MARKDOWN:
+                await turn.give()
+            job.convert_turn = turn
+            should_archive = await self._run(conn, job)
         finally:
-            if not conn.is_closed():
-                await self.release(conn, job)
+            await turn.give()
         if should_archive and self.archive_store is not None:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)
         return True
+
+    async def _run(self, conn, job: Claimed) -> bool:
+        try:
+            return await self.process(conn, job)
+        finally:
+            if not conn.is_closed():
+                await self.release(conn, job)
 
     async def process(self, conn, job: Claimed) -> bool:
         try:
@@ -333,7 +327,8 @@ class Worker:
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
         original, order = await self._read(conn, job)
-        source = read_source(original.text)
+        text, converted = await convert_original(conn, job, original, self.last_policy, self.convert_memory_bytes)
+        source = read_source(text)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
@@ -372,12 +367,13 @@ class Worker:
                 )
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
+            warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
-                    await self._publish(conn, job, p, state, vectors, order)
+                    await self._publish(conn, job, p, state, vectors, order, warnings)
                 return None
             except PlanChanged:
                 continue
@@ -451,7 +447,8 @@ class Worker:
             vectors.update(zip(batch, got))
 
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
-    async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
+    async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str],
+                       convert_warnings: tuple[str, ...] = ()) -> None:
         await lock_dictionary(conn)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
@@ -486,7 +483,7 @@ class Worker:
         access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
         head = version_head(meta, access, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values())), pending=pending)
+                                              sum(p.pii_counts.values()), job.source_format, convert_warnings), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:
@@ -644,6 +641,7 @@ async def main() -> None:
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                          convert_memory_bytes=cfg.convert_memory_mb << 20,
                                           last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:

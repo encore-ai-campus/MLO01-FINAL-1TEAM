@@ -22,6 +22,7 @@ DEFAULT_EMBED_BATCH_SIZE = 32
 DEFAULT_RECONCILE_PERIOD_S = 300.0
 DEFAULT_RECONCILE_STALE_MINUTES = 10
 DEFAULT_SSE_POLL_S = 1.0
+DEFAULT_CONVERT_MEMORY_MB = 512
 
 
 def _parse_retry_delays(name: str, raw: str | None, default: tuple[int, ...]) -> tuple[int, ...]:
@@ -56,6 +57,7 @@ class Config:
     embed_model: str = "nlpai-lab/KURE-v3"
     embed_api_key: str = "unused"
     embed_timeout_s: float = 30.0    # 파이프라인 묶음 시간 제한(경계 계약 3.4)
+    convert_memory_mb: int = DEFAULT_CONVERT_MEMORY_MB  # 문서 하나를 바꾸는 프로세스의 메모리 상한(Linux). 서버마다 다름
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
     embed_max_tokens: int = EMBED_MAX_TOKENS
@@ -93,6 +95,7 @@ class Config:
         for name, value in (
             ("WORKER_CONCURRENCY", self.worker_concurrency),
             ("EMBED_SLOTS", self.embed_slots),
+            ("CONVERT_MEMORY_MB", self.convert_memory_mb),
             ("PIPE_DB_POOL_MIN_SIZE", self.db_pool_min_size),
             ("PIPE_DB_POOL_MAX_SIZE", self.db_pool_max_size),
             ("WORKER_PLAN_RETRIES", self.worker_plan_retries),
@@ -149,7 +152,9 @@ class Config:
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
-                   number("WORKER_CONCURRENCY", int, cls.worker_concurrency), number("EMBED_SLOTS", int, cls.embed_slots),
+                   worker_concurrency=number("WORKER_CONCURRENCY", int, cls.worker_concurrency),
+                   embed_slots=number("EMBED_SLOTS", int, cls.embed_slots),
+                   convert_memory_mb=number("CONVERT_MEMORY_MB", int, cls.convert_memory_mb),
                    embed_max_tokens=number("EMBED_MAX_TOKENS", int, cls.embed_max_tokens),
                    chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None, law_raw_bucket=e("LAW_RAW_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),

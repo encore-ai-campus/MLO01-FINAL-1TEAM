@@ -13,6 +13,7 @@ from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
 from rag_shared.chunking import Chunk
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
+from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import render_header
 
 MANUAL = "manual_frontmatter"  # 머리말을 사람이 적은 문서의 분류 방법
@@ -37,6 +38,8 @@ class NewVersion:
     intake_id: uuid.UUID | None = None
     uploaded_by: uuid.UUID | None = None
     pii_masked_count: int = 0
+    source_format: str = MARKDOWN
+    convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것(코드 · 개수 · 쪽). 판이 있는 동안 남음
 
 
 @dataclass(frozen=True)
@@ -73,12 +76,13 @@ async def insert_version(conn, version: NewVersion, *, pending: bool = False) ->
     head = version.head
     await conn.execute(
         "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
-        " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url)"
-        " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url,"
+        " source_format, convert_warnings)"
+        " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         version.version_id, head["doc_id"], version.doc_version, version.sync_quarter, version.intake_id, version.uploaded_by,
         render_header(head) + version.body, version.pii_masked_count, version.content_hash, "pending_review" if pending else "active",
         date.fromisoformat(head["effective_from"]), date.fromisoformat(head["effective_to"]) if head.get("effective_to") else None,
-        head["source_org"], head["source_url"])
+        head["source_org"], head["source_url"], version.source_format, list(version.convert_warnings))
 
 
 async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float] | str]) -> None:

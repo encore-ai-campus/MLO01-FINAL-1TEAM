@@ -1,0 +1,229 @@
+"""문서 형식 업로드의 워커 단계: 바꾼 글이 검수 대기로 들어가고, 한 번에 하나만 바꾸고, 실패해도 다음 작업이 돎."""
+import asyncio
+import json
+import uuid
+
+import pytest
+from convert_files import docx, lines, pdf
+from fakes import real_tokenizer_path
+from formats_common import FILES, FIRST, SECOND, site
+from test_ingest_reservation_recovery import rustfs
+
+from rag_pipeline import convert_step
+from rag_pipeline.convert.errors import NOTICE, Converted
+from rag_pipeline.original import unpack
+from rag_pipeline.reconcile import reconcile_reservations
+from rag_pipeline.storage import S3OriginalStore
+from rag_shared.embed_tokens import load_tokenizer
+
+MD = "## 제1조 (목적)\n{}번째 규정이다.\n"
+
+
+@pytest.fixture(scope="module")
+def tokenizer():
+    return load_tokenizer(real_tokenizer_path())
+
+
+@pytest.fixture
+def on_site(tokenizer):
+    """`on_site(async fn(site))`."""
+    def run(fn):
+        async def go(s3, raw):
+            async with site(s3, raw, tokenizer) as s:
+                await fn(s)
+                assert await s.advisory_locks() == 0  # 어떤 끝에서도 잠금이 남지 않음
+        with rustfs() as fixture:
+            asyncio.run(go(*fixture))
+    return run
+
+
+async def setting(s, **changes):
+    value = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60} | changes
+    await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_formats', $1::jsonb)"
+                          " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_a_document_becomes_a_version_waiting_for_review(on_site, name):
+    """관리자가 올려도 검수 대기. 조문의 본문이 조각에 있고, 번호가 칸으로 나뉜 표는 종류만 경고하고, 원본은 바이트 그대로."""
+    async def go(s):
+        got = await s.accepted(f"여비규정.{name.upper()}", FILES[name], "admin")
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert (v["version_status"], v["source_format"]) == ("pending_review", name)
+        assert "WARN:CONVERT_PII_PHONE_NUMBER:1" in v["convert_warnings"] and all(NOTICE.fullmatch(w) for w in v["convert_warnings"])
+        chunks = {r["section_path"]: r["content"] for r in await s.owner.fetch("SELECT section_path, content FROM chunk_history WHERE version_id = $1", v["version_id"])}
+        assert any(FIRST in c and "제1조" in path for path, c in chunks.items()) and any(SECOND in c and "제2조" in path for path, c in chunks.items())
+        intake = await s.owner.fetchrow("SELECT * FROM document_intake WHERE doc_lineage_key = $1", got["doc_id"])
+        assert (intake["source_format"], intake["requires_review"], intake["warnings"]) == (name, True, [])
+        obj = s.s3.get_object(Bucket=s.raw, Key=f"{got['doc_id']}.md")
+        assert obj["ContentType"] == "application/octet-stream" and unpack(obj["Body"].read()).file == FILES[name]
+        detail = json.loads(await s.owner.fetchval("SELECT detail_json::text FROM auth_audit_log WHERE action = 'doc_upload'"))
+        assert detail["source_format"] == name and "여비규정" not in json.dumps(detail, ensure_ascii=False)
+        # 같은 파일을 다시: 바뀐 글이 같아 건너뜀. 반려된 뒤라도 같음
+        await s.owner.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", v["version_id"])
+        again = await s.accepted(f"다른이름.{name}", FILES[name], "admin", mode="new_version", doc_id=got["doc_id"])
+        await s.run()
+        assert (await s.result(again["job_id"]))["result_code"] == "SKIP:UNCHANGED"
+    on_site(go)
+
+
+def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypatch):
+    """워커 둘. 하나가 바꾸는 동안 다른 하나는 바꿀 것이 없는 작업만 고르고, 기다리는 문서의 행은 건드리지 않음."""
+    async def go(s):
+        busy, finish, seen = asyncio.Event(), asyncio.Event(), []
+
+        async def slow(file, kind, limits):
+            seen.append(file)
+            busy.set()
+            assert await s.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = 'rag_pipeline'"
+                                          " AND xact_start IS NOT NULL") == 0  # 바꾸는 동안 열린 트랜잭션 없음
+            await finish.wait()
+            return Converted("### 제1조(목적)\n\n규정이다.\n", ())
+        monkeypatch.setattr(convert_step, "convert", slow)
+        first, second = [await s.accepted("a.pdf", FILES["pdf"], title=f"규정 {n}") for n in range(2)]
+        text = await s.accepted("b.md", MD.format(1).encode(), "admin", title="글 규정")
+        waiting = "SELECT job_status, attempt_count, next_run_at, locked_at FROM pipeline_job WHERE job_id = $1"
+        before = await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"]))
+        one = asyncio.create_task(s.run())
+        await busy.wait()
+        await s.run()  # 다른 워커: 둘째 문서를 지나 글을 처리
+        assert (await s.result(text["job_id"]))["outcome"] == "done"
+        async with s.pipe_pool.acquire() as conn:
+            assert await s.worker().run_once(conn) is False  # 남은 것은 바꿀 문서뿐
+        assert await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"])) == before
+        assert (await s.status(second["job_id"]))["queue_position"] == 0
+        finish.set()
+        await one
+        await s.run()
+        assert len(seen) == 2 and [(await s.result(j["job_id"]))["outcome"] for j in (first, second)] == ["done", "done"]
+    on_site(go)
+
+
+def test_the_turn_is_given_back_before_embedding(on_site):
+    async def go(s):
+        held = []
+
+        async def before_publish(conn, job, plan):
+            held.append(await s.advisory_locks(convert_step.CONVERT_LOCK))
+        await s.accepted("a.docx", FILES["docx"])
+        w = s.worker(hooks={"before_publish": before_publish})
+        embed = w._embed
+
+        async def spied(conn, chunks, vectors):
+            await before_publish(conn, None, None)
+            await embed(conn, chunks, vectors)
+        w._embed = spied
+        await s.run(w=w)
+        assert held == [0, 0]
+    on_site(go)
+
+
+def test_a_file_that_cannot_be_converted_fails_once_and_the_next_job_runs(on_site, caplog):
+    """이름 그대로 결과에 남고 다시 하지 않음. 로그에는 코드 · 형식 · 걸린 시간만, 문서의 글과 파일 이름은 없음."""
+    async def go(s):
+        secret = "비밀문장입니다"
+        bad = [("a.pdf", pdf(("", (595, 842), [])), "SCANNED"), ("a.docx", docx(f"<w:p><w:ins><w:r><w:t>{secret}</w:t></w:r></w:ins></w:p>"), "TRACKED_CHANGES"),
+               ("a.docx", docx(secret, newThing=f"<w:t>{secret}</w:t>"), "TEXT_LOST")]
+        jobs = [(await s.accepted(f"{secret}.{n.split('.')[1]}", data, title="규정"), code) for n, data, code in bad]
+        good = await s.accepted("b.docx", FILES["docx"])
+        await s.run(4)
+        for job, code in jobs:
+            r = await s.result(job["job_id"])
+            assert (r["outcome"], r["result_code"], r["error_message"], r["attempt_count"]) == ("failed", f"DATA:CONVERT_{code}", f"DATA:CONVERT_{code}", 0)
+            view = await s.status(job["job_id"])
+            assert (view["status"], view["errors"]) == ("failed", [f"DATA:CONVERT_{code}"])
+        assert (await s.result(good["job_id"]))["outcome"] == "done"
+        logged = [r for r in caplog.records if getattr(r, "event", None) == "worker.convert_failed"]
+        assert [(r.code, r.format) for r in logged] == [(f"DATA:CONVERT_{c}", n.split(".")[1]) for n, _, c in bad]
+        assert all(r.duration_ms >= 0 and r.trace_id == job["trace_id"] for r, (job, _) in zip(logged, jobs))
+        left = [json.dumps(dict(r), default=str, ensure_ascii=False) for table in ("pipeline_job_result", "auth_audit_log", "document_intake")
+                for r in await s.owner.fetch(f"SELECT * FROM {table}")]
+        assert secret not in "".join(left) + "".join(str(vars(r)) for r in caplog.records)
+    on_site(go)
+
+
+def test_the_limits_are_the_ones_at_the_time_of_the_job(on_site):
+    async def go(s):
+        pages = pdf(lines("제1조(목적) 규정이다."), lines("제2조(적용) 모두에게 적용한다."))
+        first = await s.accepted("a.pdf", pages)
+        await setting(s, max_pages=1)  # 접수한 뒤에 바꿈
+        await s.run()
+        assert (await s.result(first["job_id"]))["result_code"] == "DATA:CONVERT_TOO_MANY_PAGES"
+        await setting(s, max_pages=2)
+        second = await s.accepted("a.pdf", pages, title="다른 규정")
+        await s.run()
+        assert (await s.result(second["job_id"]))["outcome"] == "done"
+    on_site(go)
+
+
+def test_a_wrong_setting_waits_without_using_a_retry_unless_a_value_is_held(on_site):
+    """문서 작성 · 검수 정책과 같은 방식(`job_policy`)."""
+    async def go(s):
+        await s.owner.execute("ALTER TABLE system_setting DROP CONSTRAINT chk_system_setting_upload_formats")
+        await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_formats', '[1]')")
+        job = await s.accepted("a.docx", FILES["docx"])
+        await s.run()
+        row = await s.owner.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(job["job_id"]))
+        assert tuple(row) == ("pending", 0) and await s.advisory_locks() == 0
+        await setting(s)
+        await s.owner.execute("UPDATE pipeline_job SET next_run_at = now()")
+        await s.run()
+        assert (await s.result(job["job_id"]))["outcome"] == "done"
+        await s.owner.execute("UPDATE system_setting SET setting_value = '[1]' WHERE setting_key = 'upload_formats'")
+        held = await s.accepted("a.docx", FILES["docx"], title="다른 규정")
+        await s.run()
+        assert (await s.result(held["job_id"]))["outcome"] == "done"
+    on_site(go)
+
+
+def test_a_lost_connection_frees_the_turn_and_the_job_is_done_again(on_site, monkeypatch):
+    """바꾸는 도중에 연결이 끊김: 잠금은 PG 가 풀고, 다른 워커가 이어받아 결과는 한 번."""
+    async def go(s):
+        real = convert_step.convert
+
+        async def cut(file, kind, limits):
+            await s.owner.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND classid = $1"
+                                  " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", convert_step.CONVERT_LOCK)
+            return await real(file, kind, limits)
+        job = await s.accepted("a.docx", FILES["docx"])
+        monkeypatch.setattr(convert_step, "convert", cut)
+        with pytest.raises(Exception):  # noqa: B017 — 끊긴 연결의 오류. 상주 루프가 다시 연결함
+            await s.run()
+        assert await s.advisory_locks() == 0
+        monkeypatch.setattr(convert_step, "convert", real)
+        assert await s.worker().take_over() == 1
+        await s.run()
+        assert (await s.result(job["job_id"]))["outcome"] == "done"
+        assert await s.owner.fetchval("SELECT count(*) FROM document_version WHERE doc_id = $1", job["doc_id"]) == 1
+    on_site(go)
+
+
+def test_an_upload_cut_after_the_store_keeps_its_format(on_site, monkeypatch):
+    """저장한 뒤 접수를 확정하지 못한 예약: 대조가 예약의 형식으로 접수 기록을 만들고 워커가 바꿈."""
+    async def go(s):
+        from rag_pipeline.intake_store import PgIntake
+
+        async def lost(self, job, **kw):
+            raise OSError("cut")
+        with monkeypatch.context() as m:
+            m.setattr(PgIntake, "record_intake", lost)
+            assert (await s.upload("a.pdf", FILES["pdf"], doc_id="IT-FIN-501", title="규정", doc_type="official_policy", source_tier="1", dept_owner="FIN",
+                                   allowed_depts="FIN", effective_from="2026-12-01")).status_code == 503
+        await s.owner.execute("UPDATE pipeline_job SET reservation_put_started_at = now() - interval '11 minutes'")
+        await reconcile_reservations(s.pipe_pool, S3OriginalStore(s.s3, s.raw))
+        intake = await s.owner.fetchrow("SELECT via, source_format, requires_review FROM document_intake")
+        assert tuple(intake) == ("reconcile", "pdf", True)
+        assert json.loads(await s.owner.fetchval("SELECT detail_json::text FROM auth_audit_log WHERE action = 'doc_upload'"))["source_format"] == "pdf"
+        await s.run()
+        assert (await s.version("IT-FIN-501"))["source_format"] == "pdf"
+    on_site(go)
+
+
+def test_a_receipt_that_disagrees_with_the_object_fails(on_site):
+    async def go(s):
+        job = await s.accepted("a.docx", FILES["docx"])
+        await s.owner.execute("UPDATE document_intake SET source_format = 'pdf'")
+        await s.run()
+        assert (await s.result(job["job_id"]))["result_code"] == "DATA:INVALID_VALUE:file"
+    on_site(go)

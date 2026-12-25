@@ -55,7 +55,7 @@ class _Conn:
         self.value, self.calls = value, 0
 
     async def fetchval(self, sql, *args):
-        assert "document_workflow_policy" in sql
+        assert args == ("document_workflow_policy",)
         self.calls += 1
         return self.value
 
