@@ -50,8 +50,8 @@ class _Guarded(io.RawIOBase):
     def read(self, size: int = -1) -> bytes:
         data = self._raw.read(_BLOCK if size is None or size < 0 else min(size, _BLOCK))
         self._budget.take(len(data))
-        if self._probe and data:
-            self._probe.Parse(data, False)
+        if self._probe:
+            self._probe.Parse(data, not data)  # 다 읽었으면 끝을 알림: expat 은 큰 조각(긴 주석)의 해석을 끝까지 미룸
             if self._root:  # DOCTYPE 은 첫 요소보다 앞에만 올 수 있음
                 self._probe = None
         return data

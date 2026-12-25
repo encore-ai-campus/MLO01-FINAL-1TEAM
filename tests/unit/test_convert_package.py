@@ -80,6 +80,13 @@ def test_doctype_is_refused_in_any_encoding(dtd, encoding):
     assert code(body, xml.encode(encoding)) == "UNSAFE_XML"
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("size", [20_000, 40_000, 1_000_000])
+def test_doctype_behind_a_long_comment_is_refused(size, encoding):
+    xml = document("<w:p>&m;</w:p>", f'<?xml version="1.0" encoding="{encoding}"?><!--{"a" * size}--><!DOCTYPE d [<!ENTITY m "12만원">]>')
+    assert code(body, xml.encode(encoding), 1 << 23) == "UNSAFE_XML"
+
+
 def test_plain_xml_reads_in_any_encoding():
     xml = document("<w:p>가나다</w:p><w:p>라</w:p>", '<?xml version="1.0" encoding="utf-16"?>')
     assert body(xml.encode("utf-16")) == ["가나다", "라"]
