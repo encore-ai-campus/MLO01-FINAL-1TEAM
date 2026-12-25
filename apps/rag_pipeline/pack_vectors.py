@@ -47,9 +47,9 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True)) / (math.hypot(*a) * math.hypot(*b))
 
 
-async def lowest_cosine(conn, vectors: dict[str, bytes], chunks: Sequence[tuple[str, str]], embedder, slots: int) -> float:
-    """(청크 ID, 입력 글) 가운데 고르게 몇 개를 이 서버에서 계산해 팩의 값과 견줌. 가장 낮은 코사인."""
+async def lowest_cosine(conn, chunks: Sequence[tuple[bytes, str]], embedder, slots: int) -> float:
+    """(담아 온 벡터, 입력 글) 가운데 고르게 몇 개를 이 서버에서 계산해 견줌. 가장 낮은 코사인."""
     sample = chunks[::max(1, len(chunks) // SAMPLES)][:SAMPLES]
     async with embedding_slot(conn, slots):
         made = await asyncio.to_thread(embedder.embed_passages, [text for _, text in sample])
-    return min(_cosine(_ROW.unpack(vectors[key]), vector) for (key, _), vector in zip(sample, made, strict=True))
+    return min(_cosine(_ROW.unpack(packed), vector) for (packed, _), vector in zip(sample, made, strict=True))

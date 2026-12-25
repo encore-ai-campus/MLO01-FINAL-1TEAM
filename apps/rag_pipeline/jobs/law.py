@@ -2,6 +2,7 @@
 import logging
 import re
 from argparse import ArgumentParser, ArgumentTypeError
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 
@@ -39,36 +40,6 @@ class _SourceDown(Exception):
     """법제처가 멈춤: 남은 법을 부르지 않음."""
 
 
-@dataclass
-class _Laws:
-    """법 하나씩: 실패한 법은 까닭을 남기고 세고 다음으로."""
-    conn: object
-    tally: Tally
-    silent: int = 0
-
-    @contextmanager
-    def one(self, number: str):
-        try:
-            yield
-        except Exception as e:  # 받기 · 확인 · 임베딩 · 저장소 · DB 오류에 공통 부모가 없어 여기서 모두 받음
-            if connection_lost(self.conn):
-                raise
-            self._failed(number, e)
-        else:
-            self.silent = 0
-
-    def _failed(self, number: str, error: Exception) -> None:
-        self.tally.failed += 1
-        code = getattr(error, "code", None) or getattr(error, "sqlstate", None) or storage_error_name(error)
-        what = "법령을 맞추지 못함"
-        if isinstance(error, LawRejected) and code == "SHRUNK":
-            what = f"조문이 절반 아래로 줄어 넣지 않음. 맞는 개정이면 --accept {error.what} 으로 다시 돌림"
-        log.warning("%s: %s", what, number, extra={"event": "law_sync.failed", "key": number, "code": str(code)})
-        self.silent = self.silent + 1 if isinstance(error, LawSourceError) and error.no_answer else 0
-        if self.silent == MAX_SILENT:
-            raise _SourceDown from None
-
-
 @asynccontextmanager
 async def _law_tools(conn):
     """환경 변수에서 만듦. 임베딩 값은 워커와 같은 자리(`Config` · `load_embedder`)."""
@@ -90,34 +61,69 @@ async def _law_tools(conn):
         store.close()
 
 
-async def _targets(tools: LawTools, laws: _Laws, extra: tuple[str, ...]) -> dict[str, list[OldLaw]]:
-    """맞출 법과 그 옛 줄. 옛 번호만 있는 법은 법제처에 한 번 물어야 번호를 앎."""
-    targets = {law_id: [] for law_id in (*await numbered_laws(tools.conn), *extra)}
-    for old in await old_laws(tools.conn):
-        with laws.one(old.doc_codes[0]):
-            targets.setdefault(await identify(tools.source, old), []).append(old)
-    return targets
+def _why(error: Exception) -> str:
+    """까닭의 이름. 예외의 글은 남기지 않음(답의 글이나 DB 의 값이 들 수 있음)."""
+    if isinstance(error, (LawSourceError, LawRejected)):
+        return error.code
+    return getattr(error, "sqlstate", None) or storage_error_name(error)
 
 
-async def _sync_one(law_id: str, old: list[OldLaw], tools: LawTools, tally: Tally, accept: set[str]) -> None:
-    outcome = await sync_law(law_id, tools, old=old, accept=accept)
-    tally.done += any((outcome.added, outcome.switched, outcome.old_off))
-    if outcome.ended:
-        tally.failed += 1
-        log.warning("행정규칙이 없어져 끝을 적음. 번호가 바뀐 것이면 새 번호를 law_sync 설정의 extra_law_ids 에 더해야 함: %s", law_id,
-                    extra={"event": "law_sync.rule_ended", "key": law_id})
+@dataclass
+class _Run:
+    """실행 하나: 법 하나씩 맞추고, 실패한 법은 까닭을 남기고 세고 다음으로."""
+    tools: LawTools
+    policy: LawSyncPolicy
+    accept: list[tuple[str, str]]
+    tally: Tally
+    silent: int = 0  # 연달아 답하지 않은 수
 
+    async def every_law(self) -> None:
+        for law_id in self.policy.excluded_law_ids:  # 번호를 아는 것은 법제처가 멈춘 날에도 꺼짐
+            with self._one(law_id):
+                await self._drop(law_id)
+        for law_id, old in sorted((await self._targets()).items()):
+            with self._one(law_id):
+                await (self._drop if law_id in self.policy.excluded_law_ids else self._sync)(law_id, old)
 
-async def _sync_all(tools: LawTools, laws: _Laws, policy: LawSyncPolicy, accept: list[tuple[str, str]]) -> None:
-    for law_id in policy.excluded_law_ids:  # 번호를 아는 것은 법제처가 멈춘 날에도 꺼짐
-        with laws.one(law_id):
-            laws.tally.done += bool(await drop_law(tools.conn, law_id))
-    for law_id, old in sorted((await _targets(tools, laws, policy.extra_law_ids)).items()):
-        with laws.one(law_id):
-            if law_id in policy.excluded_law_ids:
-                laws.tally.done += bool(await drop_law(tools.conn, law_id, old))
-            else:
-                await _sync_one(law_id, old, tools, laws.tally, {name for number, name in accept if number == law_id})
+    async def _targets(self) -> dict[str, list[OldLaw]]:
+        """맞출 법과 그 옛 줄. 옛 번호만 있는 법은 법제처에 한 번 물어야 번호를 앎."""
+        targets = {law_id: [] for law_id in (*await numbered_laws(self.tools.conn), *self.policy.extra_law_ids)}
+        for old in await old_laws(self.tools.conn):
+            with self._one(old.doc_codes[0]):
+                targets.setdefault(await identify(self.tools.source, old), []).append(old)
+        return targets
+
+    async def _drop(self, law_id: str, old: Sequence[OldLaw] = ()) -> None:
+        self.tally.done += bool(await drop_law(self.tools.conn, law_id, old))
+
+    async def _sync(self, law_id: str, old: Sequence[OldLaw]) -> None:
+        outcome = await sync_law(law_id, self.tools, old=old, accept={name for number, name in self.accept if number == law_id})
+        self.tally.done += any((outcome.added, outcome.switched, outcome.old_off))
+        if outcome.ended:
+            self.tally.failed += 1
+            log.warning("행정규칙이 없어져 끝을 적음. 번호가 바뀐 것이면 새 번호를 law_sync 설정의 extra_law_ids 에 더해야 함: %s", law_id,
+                        extra={"event": "law_sync.rule_ended", "key": law_id})
+
+    @contextmanager
+    def _one(self, number: str):
+        try:
+            yield
+        except Exception as e:  # 받기 · 확인 · 임베딩 · 저장소 · DB 오류에 공통 부모가 없어 여기서 모두 받음
+            if connection_lost(self.tools.conn):
+                raise
+            self._failed(number, e)
+        else:
+            self.silent = 0
+
+    def _failed(self, number: str, error: Exception) -> None:
+        self.tally.failed += 1
+        code, what = _why(error), "법령을 맞추지 못함"
+        if isinstance(error, LawRejected) and code == "SHRUNK":
+            what = f"조문이 절반 아래로 줄어 넣지 않음. 맞는 개정이면 --accept {error.what} 으로 다시 돌림"
+        log.warning("%s: %s", what, number, extra={"event": "law_sync.failed", "key": number, "code": code})
+        self.silent = self.silent + 1 if getattr(error, "no_answer", False) else 0
+        if self.silent == MAX_SILENT:
+            raise _SourceDown from None
 
 
 async def law_sync(conn, tally, accept=()) -> None:
@@ -132,6 +138,6 @@ async def law_sync(conn, tally, accept=()) -> None:
             log.error("팩을 설치하는 중이라 법령을 맞추지 않음. 설치가 끊겼으면 같은 명령으로 끝내야 함", extra={"event": "law_sync.pack_installing"})
             return
         try:
-            await _sync_all(tools, _Laws(conn, tally), policy, accept)
+            await _Run(tools, policy, accept, tally).every_law()
         except _SourceDown:
             log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})

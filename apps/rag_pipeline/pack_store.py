@@ -87,15 +87,17 @@ def initial_state(pack):
     return meta
 
 
-async def _choose_vectors(conn, pack, pending, embedder, slots) -> tuple[bool, str]:
+async def _choose_vectors(conn, pack, embedder, slots) -> tuple[bool, str]:
     """(팩의 벡터를 쓰는지, 결과에 적을 말). 임베딩 서버가 있으면 몇 개를 견줘 다른 모델의 값이면 모두 새로 계산."""
     if pack.vectors is None:
+        if embedder is None:
+            raise InstallError("embedding settings required for new law versions")
         return False, "computed"
     if embedder is None:
         return True, "pack (not compared: no embedding server)"
-    chunks = [(c["law_chunk_id"], c["embed_text"]) for law in pending for c in pack.chunks[law["law_version_id"]]]
+    chunks = [(pack.vectors[c["law_chunk_id"]], c["embed_text"]) for group in pack.chunks.values() for c in group]
     try:
-        lowest = await lowest_cosine(conn, pack.vectors, chunks, embedder, slots)
+        lowest = await lowest_cosine(conn, chunks, embedder, slots)
     except Exception as e:
         raise InstallError(f"embedding server failed while comparing pack vectors ({type(e).__name__})") from None
     if lowest < MIN_COSINE:
@@ -135,9 +137,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
             if slots < 1:
                 raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
         embedder = embedder_factory() if pending and not ontology and embedder_factory else None
-        if pending and not ontology and embedder is None and pack.vectors is None:
-            raise InstallError("embedding settings required for new law versions")
-        packed, how = await _choose_vectors(conn, pack, pending, embedder, slots) if pending and not ontology else (False, None)
+        packed, how = await _choose_vectors(conn, pack, embedder, slots) if pending and not ontology else (False, None)
         if not state:
             state = initial_state(pack)
             await conn.execute("INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ($1, $2::jsonb)",
