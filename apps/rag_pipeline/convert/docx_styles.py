@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert.errors import Notices
-from rag_pipeline.convert.numbers import shape
+from rag_pipeline.convert.numbers import Counter, shape
 from rag_pipeline.convert.package import Package
 from rag_pipeline.convert.xml_read import every, first, whole
 
@@ -64,7 +64,7 @@ class Styles:
 @dataclass
 class _Definition:
     levels: dict[int, Element] = field(default_factory=dict)
-    counts: dict[int, int] = field(default_factory=dict)
+    counter: Counter = field(default_factory=Counter)
 
 
 class Numbering:
@@ -93,32 +93,17 @@ class Numbering:
         if definition is None or level not in self._levels(number, definition):
             return ""
         levels = self._levels(number, definition)
-        self._restart(number_id, number, definition)
-        counts = definition.counts
-        for upper in range(level):  # 앞 수준이 한 번도 안 나왔으면 시작 값으로 봄
-            counts.setdefault(upper, self._start(levels.get(upper)))
-        counts[level] = counts[level] + 1 if level in counts else self._start(levels[level])
-        for lower in [k for k in counts if k > level and value(levels.get(k), "w:lvlRestart") != "0"]:
-            del counts[lower]
-        return self._text(levels, level, counts)
-
-    def _restart(self, number_id: str, number: Element, definition: _Definition) -> None:
-        if number_id in self._started:
-            return
+        starts = {whole(o.get("w:ilvl")): whole(start) for o in every(number, "w:lvlOverride") if (start := value(o, "w:startOverride")) is not None}
+        if number_id not in self._started and starts:
+            definition.counter.restart(min(starts))
         self._started.add(number_id)
-        for override in every(number, "w:lvlOverride"):
-            if (start := value(override, "w:startOverride")) is not None:
-                level = whole(override.get("w:ilvl"))
-                definition.counts = {k: v for k, v in definition.counts.items() if k < level} | {level: whole(start) - 1}
+        definition.counter.next(level, lambda k: starts.get(k, whole(value(levels.get(k), "w:start"), 1)), lambda k: _goes_on(levels.get(k), level))
+        return self._text(levels, level, definition.counter.counts)
 
     @staticmethod
     def _levels(number: Element, definition: _Definition) -> dict[int, Element]:
         changed = {whole(o.get("w:ilvl")): first(o, "w:lvl") for o in every(number, "w:lvlOverride")}
         return definition.levels | {k: v for k, v in changed.items() if v is not None}
-
-    @staticmethod
-    def _start(level: Element | None) -> int:
-        return whole(value(level, "w:start"), 1)
 
     def _text(self, levels: dict[int, Element], level: int, counts: dict[int, int]) -> str:
         kind = value(levels[level], "w:numFmt") or "decimal"
@@ -138,3 +123,9 @@ class Numbering:
 
         text = re.sub(r"%([1-9])", shown, value(levels[level], "w:lvlText") or "")
         return text + ("" if value(levels[level], "w:suff") == "nothing" or not text else " ")
+
+
+def _goes_on(level: Element | None, used: int) -> bool:
+    """`used` 수준의 번호가 하나 늘어도 이 아래 수준이 이어서 세는지. 0 은 다시 시작하지 않음, N 은 N 번째 수준까지에서만 다시 시작."""
+    restart = value(level, "w:lvlRestart")
+    return restart is not None and used >= whole(restart)

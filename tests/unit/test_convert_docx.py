@@ -38,6 +38,40 @@ def test_automatic_numbers_become_text():
     assert text.split("\n\n") == ["### 제1조(목적)", "이 규정은", "가. 서울", "나. 부산", "### 제2조(정의)", "여비란", "가. 대구", "### 제1조(시행일)", "다시 1조\n"]
 
 
+def levels(*shapes, overrides=""):
+    """shapes: (시작, 글자 꼴, 더 적을 것). 번호 1 은 그대로, 2 는 `overrides` 를 붙인 것."""
+    each = "".join(f'<w:lvl w:ilvl="{i}"><w:start w:val="{start}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{label}"/>{more}</w:lvl>' for i, (start, label, more) in enumerate(shapes))
+    return (f'<w:abstractNum w:abstractNumId="0">{each}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+            f'<w:num w:numId="2"><w:abstractNumId w:val="0"/>{overrides}</w:num>')
+
+
+def restart_at(level, start):
+    return f'<w:lvlOverride w:ilvl="{level}"><w:startOverride w:val="{start}"/></w:lvlOverride>'
+
+
+def test_article_numbers_go_on_across_chapters():
+    chapters = levels((1, "제%1장", ""), (1, "제%2조", '<w:lvlRestart w:val="0"/>'))
+    text, _ = read(numbered("총칙"), numbered("(목적) 가", level=1), numbered("(정의) 나", level=1), numbered("여비"), numbered("(한도) 다", level=1), numbering=chapters)
+    assert [line for line in text.splitlines() if line.startswith("#")] == ["## 제1장 총칙", "### 제1조(목적)", "### 제2조(정의)", "## 제2장 여비", "### 제3조(한도)"]
+
+
+def test_a_level_restarts_only_after_the_level_it_names():
+    third = levels((1, "%1.", ""), (1, "%2)", ""), (1, "(%3)", '<w:lvlRestart w:val="1"/>'))
+    text, _ = read(*(numbered("가", level=n) for n in (0, 1, 2, 1, 2, 0, 1, 2)), numbering=third)
+    assert text.split() == "1. 가 1) 가 (1) 가 2) 가 (2) 가 2. 가 1) 가 (1) 가".split()
+
+
+def test_a_number_starts_again_from_the_given_value():
+    text, _ = read(numbered("가"), numbered("나"), numbered("다", number=2), numbered("라", number=2), numbering=levels((1, "%1.", ""), overrides=restart_at(0, 5)))
+    assert text.split() == "1. 가 2. 나 5. 다 6. 라".split()
+
+
+def test_a_restart_first_used_at_a_lower_level_has_no_zero():
+    both = levels((1, "%1.", ""), (1, "%1.%2", ""), overrides=restart_at(0, 1) + restart_at(1, 1))
+    text, _ = read(numbered("가"), numbered("나", number=2, level=1), numbered("다", number=2, level=1), numbering=both)
+    assert text.split() == "1. 가 1.1 나 1.2 다".split()
+
+
 def test_numbers_come_from_the_style_and_can_be_turned_off():
     styled = p(run("(목적) 가"), '<w:pStyle w:val="Clause"/>')
     off = p(run("번호 끔"), '<w:pStyle w:val="Clause"/><w:numPr><w:numId w:val="0"/></w:numPr>')

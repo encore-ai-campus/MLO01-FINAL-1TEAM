@@ -64,6 +64,12 @@ def test_paragraph_numbers_outlines_and_bullets():
     assert text.split("\n\n") == ["### 제1조(목적)", "가", "가. 서울", "나. 부산", "### 제2조(정의)", "나", "가. 대구", "- 점", "### 제3조(개요)", "다\n"]
 
 
+def test_numbers_start_from_the_given_value_and_paths_are_told():
+    shapes = SHAPES.replace('level="1" start="1"', 'level="1" start="7"').replace("^2.", "^N")
+    text, codes = read(hp("(목적) 가", "1"), hp("서울", "2"), header=shapes)
+    assert text.split("\n\n") == ["### 제7조(목적)", "가", "7.가. 서울\n"] and codes == ("NUMBER_SHAPE:1",)
+
+
 def test_tables_with_captions_merges_and_nesting():
     inner = htbl((0, 0, 1, 1, "12만"), (0, 1, 1, 1, "평일"))
     table = htbl((0, 0, 1, 1, "구분"), (0, 1, 1, 2, "한도"), (1, 0, 2, 1, "숙박"), (1, 1, 1, 1, "서울"), (1, 2, 1, 1, hp(hrun(inner))), (2, 1, 1, 1, "그 밖"), (2, 2, 1, 1, "9만"))

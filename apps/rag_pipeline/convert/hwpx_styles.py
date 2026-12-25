@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert.errors import Notices
-from rag_pipeline.convert.numbers import shape
+from rag_pipeline.convert.numbers import Counter, shape
 from rag_pipeline.convert.package import Package
 from rag_pipeline.convert.xml_read import every, whole
 
@@ -12,7 +12,7 @@ from rag_pipeline.convert.xml_read import every, whole
 @dataclass
 class _Numbering:
     heads: dict[int, Element]
-    counts: dict[int, int] = field(default_factory=dict)
+    counter: Counter = field(default_factory=lambda: Counter(first=1))
 
 
 class Numbering:
@@ -39,13 +39,9 @@ class Numbering:
         level = whole(heading.get("level")) + 1  # 문단은 0부터, 번호 정의는 1부터 셈
         if numbering is None or level not in numbering.heads:
             return ""
-        counts = numbering.counts
-        for upper in range(1, level):
-            counts.setdefault(upper, self._start(numbering, upper))
-        counts[level] = counts[level] + 1 if level in counts else self._start(numbering, level)
-        for lower in [k for k in counts if k > level]:
-            del counts[lower]
+        numbering.counter.next(level, lambda k: self._start(numbering, k))
         text = re.sub(r"\^(\d{1,2})", lambda found: self._shown(numbering, int(found[1])), numbering.heads[level].text or "")
+        text = re.sub(r"\^([nN])", lambda found: self._path(numbering, level, "." if found[1] == "N" else ""), text)
         return f"{text} " if text.strip() else ""
 
     @staticmethod
@@ -53,8 +49,13 @@ class Numbering:
         head = numbering.heads.get(level)
         return whole(head.get("start"), 1) if head is not None else 1
 
+    def _path(self, numbering: _Numbering, level: int, end: str) -> str:
+        """첫 수준부터의 번호를 점으로 이음: 1.2.3. 실물에서 보지 못한 꼴이라 알림도 남김."""
+        self._notices.add("NUMBER_SHAPE")
+        return ".".join(self._shown(numbering, k) for k in range(1, level + 1)) + end
+
     def _shown(self, numbering: _Numbering, level: int) -> str:
-        head, count = numbering.heads.get(level), numbering.counts.get(level, 1)
+        head, count = numbering.heads.get(level), numbering.counter.counts.get(level, 1)
         text = shape(count, head.get("numFormat", "DIGIT") if head is not None else "DIGIT")
         if text is None:
             self._notices.add("NUMBER_SHAPE")

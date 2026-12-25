@@ -55,3 +55,21 @@ def shape(n: int, name: str) -> str | None:
     if name not in _SHAPES:
         return None
     return _SHAPES[name](n) if 0 < n < 1000 else str(n)
+
+
+class Counter:
+    """번호 정의 하나의 수준마다 센 값. 아직 안 쓴 수준은 들어 있지 않음."""
+
+    def __init__(self, first: int = 0):
+        self._first = first
+        self.counts: dict[int, int] = {}
+
+    def restart(self, level: int) -> None:
+        self.counts = {k: v for k, v in self.counts.items() if k < level}
+
+    def next(self, level: int, start: Callable[[int], int], keeps: Callable[[int], bool] = lambda lower: False) -> None:
+        """`level` 을 하나 셈. 앞 수준이 안 나왔으면 시작 값으로 채우고, `keeps` 가 아닌 아래 수준은 다시 시작."""
+        for upper in range(self._first, level):
+            self.counts.setdefault(upper, start(upper))
+        self.counts[level] = self.counts[level] + 1 if level in self.counts else start(level)
+        self.counts = {k: v for k, v in self.counts.items() if k <= level or keeps(k)}
