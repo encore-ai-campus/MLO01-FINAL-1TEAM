@@ -1,12 +1,12 @@
-"""판을 맞추는 규칙(rag_pipeline.law.store 의 순수 함수). 날짜마다의 답은 통합 시험(test_law_sync)이 실제 DB 로 봄."""
+"""판을 맞추는 규칙(rag_pipeline.law.versions). 날짜마다의 답은 통합 시험(test_law_sync)이 실제 DB 로 봄."""
 from datetime import date, timedelta
 from itertools import permutations
 from uuid import uuid4
 
 import pytest
 
-from rag_pipeline.law.source import Entry
-from rag_pipeline.law.store import LawRejected, Stored, refetch_from, settle, timeline, version_name
+from rag_pipeline.law.ports import Entry
+from rag_pipeline.law.versions import LawRejected, Stored, refetch_from, settle, timeline, version_name
 
 
 def _entry(day, serial, state="past", repeals=False, promulgated=None):

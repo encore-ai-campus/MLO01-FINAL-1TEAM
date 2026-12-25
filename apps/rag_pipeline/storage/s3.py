@@ -326,7 +326,7 @@ def _is_intact_archive(result: dict, version_id: str, data: bytes, expected_sha2
     return _checksum_b64(sha256) == result.get("ChecksumSHA256")
 
 
-def _make_s3_client(cfg: Config, *, max_attempts: int | None = None):
+def make_s3_client(cfg: Config, *, max_attempts: int | None = None):
     kwargs: dict[str, Any] = {
         "connect_timeout": cfg.s3_connect_timeout_s,
         "read_timeout": cfg.s3_read_timeout_s,
@@ -338,7 +338,7 @@ def _make_s3_client(cfg: Config, *, max_attempts: int | None = None):
 
 def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3OriginalStore:
     return S3OriginalStore(
-        _make_s3_client(cfg, max_attempts=max_attempts),
+        make_s3_client(cfg, max_attempts=max_attempts),
         cfg.raw_bucket,
         kms_key_id=cfg.kms_key_id,
     )
@@ -347,4 +347,4 @@ def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3O
 def build_archive_store(cfg: Config) -> S3ArchiveStore | None:
     if not cfg.chunk_archive_bucket:
         return None
-    return S3ArchiveStore(_make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket)
+    return S3ArchiveStore(make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket)

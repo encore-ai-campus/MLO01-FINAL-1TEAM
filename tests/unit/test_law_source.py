@@ -8,7 +8,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from rag_pipeline.law.source import Entry, LawGoKrSource, LawSourceError
+from rag_pipeline.law.ports import Entry, LawSourceError
+from rag_pipeline.law.source import LawGoKrSource
 
 KEY = "te st+key/1"  # 주소에서 모양이 바뀌는 글자를 넣음
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "law"

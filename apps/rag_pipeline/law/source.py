@@ -1,4 +1,4 @@
-"""법령을 주는 곳의 포트 `LawSource` 와 법제처 구현. 인증키와 주소, 법령 · 행정규칙 API 의 차이는 이 모듈만 앎.
+"""법제처 연결(`LawSource` 구현). 인증키와 주소, 법령 · 행정규칙 API 의 차이는 이 모듈만 앎.
 
 인증키는 주소 뒤 `OC=` 로 나감. 그래서 이 모듈 밖으로 나가는 오류에는 까닭의 이름과 법령 번호만 있고, 원래 예외(주소가 든 객체)는
 이어 붙이지 않음. httpx 가 주소를 INFO 로 남기는 줄도 이 연결의 것은 버림.
@@ -8,14 +8,13 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass
 from datetime import date
-from typing import Protocol
 from urllib.parse import quote, quote_plus, urlsplit
 
 import httpx
 
-from rag_pipeline.law.convert import LawFormatError, LawText, from_law_json, from_rule_xml, law_day, law_number, listed
+from rag_pipeline.law.convert import LawFormatError, from_law_json, from_rule_xml, law_day, law_number, listed
+from rag_pipeline.law.ports import Entry, LawBody, LawSourceError
 
 DEFAULT_LAW_API_BASE_URL = "https://www.law.go.kr/DRF/"
 REPEALS = frozenset({"폐지", "일괄폐지", "타법폐지"})  # `폐지제정` 은 새 법
@@ -25,49 +24,6 @@ LAST_DAY = "20991231"
 NO_RULE = "일치하는 행정규칙이 없습니다"
 REQUEST_TIMEOUT_S = 60.0
 INTERVAL_S = 1.0  # 법제처를 1초에 한 번만 부름
-
-
-class LawSourceError(Exception):
-    """받지 못했거나 믿을 수 없는 답. `code` 는 까닭의 이름."""
-
-    def __init__(self, code: str, number: str) -> None:
-        super().__init__(f"{number}: {code}")
-        self.code = code
-
-
-@dataclass(frozen=True)
-class Entry:
-    """법령 목록의 한 줄. 판은 (시행일, 일련번호) 짝."""
-    effective: date
-    promulgated: date
-    serial: int
-    state: str = "past"
-    repeals: bool = False
-
-    @property
-    def key(self) -> tuple[date, int]:
-        return self.effective, self.serial
-
-
-@dataclass(frozen=True)
-class LawBody:
-    raw: bytes
-    suffix: str  # 원본의 형식: json · xml
-    text: LawText
-
-
-class LawSource(Protocol):
-    async def versions(self, number: str, since: date | None) -> list[Entry]:
-        """법령의 판 목록(폐지 포함). `since` 가 있으면 시행일이 그날부터인 것만. 받은 수가 모자라면 오류."""
-        ...
-
-    async def law(self, serial: int, effective: date) -> LawBody: ...
-
-    async def rule(self, number: str) -> LawBody | None:
-        """행정규칙의 지금 판. "없음"이라는 답이면 None."""
-        ...
-
-    async def rule_version(self, serial: int) -> LawBody | None: ...
 
 
 def _without_key(record: logging.LogRecord) -> bool:

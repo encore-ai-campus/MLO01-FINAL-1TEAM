@@ -7,10 +7,11 @@ from rag_pipeline.storage.address import (
     parse_s3_uri,
     same_archive_uri,
 )
-from rag_pipeline.storage.law_raw import LawRawStore, S3LawRawStore, build_law_raw_store, law_raw_key
+from rag_pipeline.storage.law_raw import S3LawRawStore, build_law_raw_store, law_raw_key
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
     ArchiveStore,
+    LawRawStore,
     OriginalStore,
     StorageAccessError,
     StorageAddressError,

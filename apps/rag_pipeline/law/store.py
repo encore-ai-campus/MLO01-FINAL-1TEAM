@@ -1,22 +1,19 @@
-"""법령 판의 저장: 임베딩 · 행 넣기(팩 설치와 동기화가 같이 씀), 받은 목록에 저장된 줄을 맞추는 규칙, 옛 번호의 줄 끄기.
+"""법령 판의 DB 읽고 쓰기: 임베딩 · 행 넣기(팩 설치와 동기화가 같이 씀), 켜짐과 기간, 옛 번호의 줄 끄기.
 
-판 하나가 `law_reference` 한 줄이고 이름은 `<시행일>-<일련번호>`. 번호가 그대로인데 시행 전에 글이 바뀐 판은 `.2`, `.3` 으로 새 줄을 넣음.
-맞추는 규칙(`timeline` · `refetch_from` · `settle`)은 순수 함수이고 오늘 날짜를 보지 않음. 쓰는 판은 모두 `active` 이고 끝(`effective_to`)을
-미리 적어 두므로 시행일이 되면 저절로 바뀜. `repealed` 는 쓰지 않는 줄을 끄는 데만 씀.
+쓰는 판은 모두 `active` 이고 `repealed` 는 쓰지 않는 줄을 끄는 데만 씀. 어떤 줄을 켤지는 `versions.py` 가 정함.
 """
 import asyncio
-import hashlib
 import math
-import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
-from uuid import UUID
+from datetime import date
 
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
-from rag_pipeline.law.source import Entry
+from rag_pipeline.law.ports import Entry
+from rag_pipeline.law.versions import Slot, Stored, parse_name, split_articles
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
+from rag_shared.embedding import embed_text
 from rag_shared.tokenize import tsv_source
 
 LAW = ("law_version_id", "doc_code", "law_version", "title", "category", "source_org", "promulgated_date",
@@ -56,91 +53,6 @@ async def write_law(conn, law, chunks, vectors):
            for c, v in zip(chunks, vectors, strict=True)])
 
 
-# ---- 받은 목록에 맞추는 규칙(순수 함수)
-
-Key = tuple[date, int]  # (시행일, 일련번호)
-_NAME = re.compile(r"(\d{8})-(\d+)(?:\.(\d+))?")
-
-
-class LawRejected(Exception):
-    """받은 답이 확인에 걸림: 그 법은 아무것도 바꾸지 않음. `code` 는 까닭의 이름."""
-
-    def __init__(self, code: str, what: str) -> None:
-        super().__init__(f"{what}: {code}")
-        self.code = code
-
-
-@dataclass(frozen=True)
-class Stored:
-    law_version_id: UUID
-    entry: Entry
-    revision: int
-    on: bool
-    end: date | None
-    digest: str  # 글의 SHA-256
-    searchable: bool  # 청크가 있음. 지워진 줄은 다시 켜지 않고 새로 넣음
-
-
-@dataclass(frozen=True)
-class Slot:
-    """켜 둘 판 하나. `stored` 가 없으면 새로 넣음."""
-    entry: Entry
-    end: date | None
-    stored: Stored | None
-    revision: int
-
-
-def version_name(entry: Entry, revision: int = 1) -> str:
-    return f"{entry.effective:%Y%m%d}-{entry.serial}" + (f".{revision}" if revision > 1 else "")
-
-
-def text_digest(markdown: str) -> str:
-    return hashlib.sha256(markdown.encode()).hexdigest()
-
-
-def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:
-    """온전한 목록인지 보고, 날짜마다 나중에 공포된 하나만 남겨 시행일 순으로. 폐지는 경계로 남김.
-    `since` 가 없으면(처음) 현행 판부터, 현행 판이 없는 폐지된 법은 폐지 전 마지막 판부터."""
-    ordered = sorted(entries, key=lambda e: (e.effective, e.promulgated, e.serial))
-    current = [e.effective for e in ordered if e.state == "current"]
-    if not ordered:
-        raise LawRejected("EMPTY_LIST", "목록")
-    if not (current or ordered[-1].repeals) and any(e.state == "past" for e in ordered):
-        raise LawRejected("INCOMPLETE_LIST", "목록")
-    if since is None and current:
-        since = min(current)
-    elif since is None and ordered[-1].repeals:
-        since = max((e.effective for e in ordered if not e.repeals), default=None)
-    by_day = {e.effective: e for e in ordered}
-    return [e for day, e in by_day.items() if since is None or day >= since]
-
-
-def refetch_from(line: Sequence[Entry], rows: Sequence[Stored]) -> date | None:
-    """생긴 판과 사라진 판 가운데 가장 이른 시행일. 여기부터 뒤는 번호가 그대로여도 글이 달라졌을 수 있음. 바뀐 것이 없으면 None."""
-    changed = {e.key for e in line if not e.repeals} ^ {r.entry.key for r in rows if r.on}
-    return min(changed)[0] if changed else None
-
-
-def _pick(entry: Entry, rows: Sequence[Stored], digest: str | None) -> tuple[Stored | None, int]:
-    same = sorted((r for r in rows if r.entry.key == entry.key), key=lambda r: (r.on, r.revision), reverse=True)
-    if digest is None:  # 다시 받지 않은 판: 켜져 있는 줄 그대로
-        return same[0], same[0].revision
-    for row in same:
-        if row.digest == digest and row.searchable:
-            return row, row.revision
-    return None, 1 + max((r.revision for r in same), default=0)
-
-
-def settle(line: Sequence[Entry], rows: Sequence[Stored], digests: dict[Key, str], last_end: date | None = None) -> list[Slot]:
-    """남은 항목마다 켜 둘 줄 하나와 그 끝(다음 항목의 하루 전). 여기에 없는 줄은 모두 끔. `digests` 는 이번에 받은 글."""
-    slots = []
-    for entry, after in zip(line, [*line[1:], None]):
-        if not entry.repeals:
-            end = after.effective - timedelta(days=1) if after else last_end
-            slots.append(Slot(entry, end, *_pick(entry, rows, digests.get(entry.key))))
-    return slots
-
-
 # ---- 저장된 줄
 
 async def stored_versions(conn, doc_code: str) -> list[Stored]:
@@ -152,11 +64,14 @@ async def stored_versions(conn, doc_code: str) -> list[Stored]:
     """, doc_code)
     found = []
     for r in rows:
-        day, serial, revision = _NAME.fullmatch(r["law_version"]).groups()
-        effective = date.fromisoformat(day)
-        found.append(Stored(r["law_version_id"], Entry(effective, r["promulgated_date"] or effective, int(serial)), int(revision or 1),
-                            r["status"] == "active", r["effective_to"], r["digest"], r["searchable"]))
+        effective, serial, revision = parse_name(r["law_version"])
+        found.append(Stored(r["law_version_id"], Entry(effective, r["promulgated_date"] or effective, serial), revision, r["status"] == "active",
+                            r["effective_to"], r["digest"], r["searchable"]))
     return found
+
+
+async def stored_text(conn, row: Stored) -> str:
+    return await conn.fetchval("SELECT content_markdown FROM law_reference WHERE law_version_id = $1", row.law_version_id)
 
 
 async def switch_versions(conn, slots: Sequence[Slot], rows: Sequence[Stored]) -> int:
@@ -167,6 +82,29 @@ async def switch_versions(conn, slots: Sequence[Slot], rows: Sequence[Stored]) -
     changes += [(r.law_version_id, "repealed", r.end) for r in rows if r.on and r.law_version_id not in wanted]
     await conn.executemany("UPDATE law_reference SET status = $2, effective_to = $3 WHERE law_version_id = $1", changes)
     return len(changes)
+
+
+async def stored_vectors(conn, doc_code: str, needed: Collection[str]) -> dict[str, str]:
+    """이 법의 저장된 판(꺼진 줄 포함)에서 임베딩 입력 글이 같은 청크의 벡터."""
+    rows = await conn.fetch("SELECT law_chunk_id, title, section_path, content FROM law_chunk JOIN law_reference USING (law_version_id)"
+                            " WHERE law_chunk.doc_code = $1", doc_code)
+    same = {r["law_chunk_id"]: text for r in rows if (text := embed_text(r["title"], None, None, r["section_path"], r["content"])) in needed}
+    found = await conn.fetch("SELECT law_chunk_id, embedding::text AS vector FROM law_chunk WHERE law_chunk_id = ANY($1::text[])", list(same))
+    return {same[r["law_chunk_id"]]: r["vector"] for r in found}
+
+
+async def stored_category(conn, doc_code: str) -> str | None:
+    return await conn.fetchval("SELECT category FROM law_reference WHERE doc_code = $1 ORDER BY effective_from DESC LIMIT 1", doc_code)
+
+
+async def log_sync(conn, doc_code: str, added: Sequence[tuple], switched: int) -> None:
+    """`added` 는 새 판마다 (판 이름, 원본의 SHA-256, 원본 주소, 바뀐 조문 수): 한 줄씩. 새 판 없이 켜짐이나 끝만 바뀌었으면(폐지 ·
+    미뤄짐) 판 없이 한 줄."""
+    rows = [(doc_code, *version) for version in added]
+    if not rows and switched:
+        rows = [(doc_code, None, None, None, 0)]
+    await conn.executemany("INSERT INTO data_sync_log (sync_kind, source_key, sync_version, file_hash, raw_uri, changed_count, status)"
+                           " VALUES ('law_sync', $1, $2, $3, $4, $5, 'synced')", rows)
 
 
 # ---- 옛 번호(팩)의 줄
@@ -205,3 +143,12 @@ async def turn_off_old(conn, doc_code: str, old: Sequence[OldLaw], today: date) 
         RETURNING 1
     """, doc_code, [code for law in old for code in law.doc_codes], today)
     return len(done)
+
+
+async def old_articles(conn, old: Sequence[OldLaw]) -> int:
+    """새 번호로 처음 받을 때는 옛 줄을 합쳐 앞 판으로 셈."""
+    if not old:
+        return 0
+    latest = max(old, key=lambda law: law.effective)
+    rows = await conn.fetch("SELECT content_markdown FROM law_reference WHERE doc_code = ANY($1::text[])", list(latest.doc_codes))
+    return sum(len(split_articles(r["content_markdown"])) for r in rows)

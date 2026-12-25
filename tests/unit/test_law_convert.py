@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rag_pipeline.law.convert import LawFormatError, from_law_json, from_rule_xml, split_articles
+from rag_pipeline.law.convert import LawFormatError, from_law_json, from_rule_xml
+from rag_pipeline.law.versions import split_articles
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "law"
 
@@ -21,7 +22,7 @@ def _articles(text):
 
 def test_law_articles_keep_branch_number_and_chapter():
     law = from_law_json(_raw("law_labor.json"))
-    assert (law.number, law.title, law.ministry, law.effective) == ("001872", "근로기준법", "고용노동부", date(2026, 12, 8))
+    assert (law.number, law.title, law.source_org, law.effective) == ("001872", "근로기준법", "법제처 국가법령정보센터 (고용노동부)", date(2026, 12, 8))
     articles = _articles(law)
     assert list(articles) == ["제1조 (목적)", "제2조 (정의)", "제35조 (삭제)", "제76조의2 (직장 내 괴롭힘의 금지)"]
     assert law.articles == 4 and law.markdown.startswith("# 근로기준법\n\n## 제1장 총칙\n\n### 제1조 (목적)\n제1조(목적) 이 법은")

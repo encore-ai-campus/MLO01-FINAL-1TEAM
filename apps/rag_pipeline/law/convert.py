@@ -9,6 +9,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
+from rag_pipeline.law.ports import LawText
+
 LEVELS = "편장절관"
 _LEVEL = re.compile(r"제\d+(?:-\d+)?([편장절관])(?:의\d+)?(?=\s|<|$)")
 _TITLE = r"\(((?:[^()]|\([^()]*\))*)\)"  # 제목 안의 괄호 한 겹까지: 제3조(전자(세금)계산서)
@@ -19,23 +21,11 @@ _IMAGE = re.compile(r"</?img\b[^>]*>", re.I)
 _NOTE = re.compile(r"\s*<[^<>]*>")  # 제목 뒤의 <개정 2009.12.31>
 _CLAUSES = (("항", ""), ("호", "  "), ("목", "    "))
 WHOLE = "본문"
+LAW_ORG, RULE_ORG = "법제처 국가법령정보센터", "법제처 행정규칙"
 
 
 class LawFormatError(ValueError):
     """답이 약속한 모양이 아님. 글에는 까닭의 이름만 두고 답의 내용을 넣지 않음."""
-
-
-@dataclass(frozen=True)
-class LawText:
-    number: str  # 법령ID 여섯 자리, 행정규칙ID
-    serial: int | None  # 행정규칙만. 법령의 본문에는 일련번호가 없음
-    title: str
-    ministry: str
-    effective: date
-    promulgated: date
-    in_force: bool  # 행정규칙의 `현행여부`. 법령은 목록이 알려 주므로 늘 True
-    articles: int
-    markdown: str
 
 
 @dataclass(frozen=True)
@@ -106,12 +96,6 @@ def _render(title: str, units: list[_Unit]) -> tuple[int, str]:
     return count, "\n\n".join(blocks) + "\n"
 
 
-def split_articles(markdown: str) -> list[tuple[str, str]]:
-    """저장한 글 → (`### ` 뒤의 조문 이름, 조문 글). 장 제목은 뺌."""
-    parts = re.split(r"^### ", re.sub(r"^## .*\n?", "", markdown, flags=re.M), flags=re.M)[1:]
-    return [(head.strip(), text.strip()) for head, _, text in (part.partition("\n") for part in parts)]
-
-
 # ---- 법령(JSON)
 
 def _clause_lines(node: dict, kinds=_CLAUSES) -> Iterator[str]:
@@ -153,7 +137,7 @@ def from_law_json(raw: bytes) -> LawText:
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise LawFormatError("NOT_LAW_JSON") from None
     count, markdown = _render(title, units)
-    return LawText(number, None, title, ministry, *days, True, count, markdown)
+    return LawText(number, None, title, f"{LAW_ORG} ({ministry})", *days, True, count, markdown)
 
 
 # ---- 행정규칙(XML)
@@ -224,5 +208,5 @@ def from_rule_xml(raw: bytes) -> LawText:
     title = base.findtext("행정규칙명", "").strip()
     count, markdown = _render(title, _rule_units(cells) if cells else [])
     return LawText(law_number(base.findtext("행정규칙ID")), int(law_number(base.findtext("행정규칙일련번호"))), title,
-                   base.findtext("소관부처명", "").strip(), law_day(base.findtext("시행일자")), law_day(base.findtext("발령일자")),
+                   f"{RULE_ORG} ({base.findtext('소관부처명', '').strip()})", law_day(base.findtext("시행일자")), law_day(base.findtext("발령일자")),
                    base.findtext("현행여부", "").strip() == "Y", count, markdown)

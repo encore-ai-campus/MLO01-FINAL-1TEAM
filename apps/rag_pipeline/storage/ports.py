@@ -144,6 +144,16 @@ class ArchiveStore(Protocol):
     def close(self) -> None: ...
 
 
+class LawRawStore(Protocol):
+    """법령 원본(주는 곳의 답 그대로) 저장소 포트."""
+
+    def put_once(self, key: str, data: bytes) -> str | None:
+        """한 번 쓰면 바꾸지 않음. 저장한 주소, 같은 이름에 다른 글이 이미 있으면 None. 같은 글이 있으면 그 주소."""
+        ...
+
+    def close(self) -> None: ...
+
+
 async def check_store(store: OriginalStore | ArchiveStore, *, timeout_s: float) -> None:
     """저장소 기동 확인을 지정한 시간 상한 안에서 실행한다."""
     async with asyncio.timeout(timeout_s):

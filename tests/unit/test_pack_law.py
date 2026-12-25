@@ -1,6 +1,8 @@
 """법령 팩 더하기(rag_pipeline.pack_law)의 판정 갈래 — 저장된 판과 견주기 · 임베딩 응답 검사. DB 대신 가짜 연결."""
 import asyncio
 import math
+import subprocess
+import sys
 
 import pytest
 
@@ -118,3 +120,11 @@ def test_vectors_outside_the_contract(vectors):
 def test_embedder_failure_is_hidden():
     with pytest.raises(InstallError, match="^law embedding failed$"):
         asyncio.run(embed_law(_Conn(), CHUNKS, _Embedder(RuntimeError("secret")), 1))
+
+
+def test_pack_install_does_not_load_the_law_service():
+    """팩 설치는 바깥에 나가지 않는 명령: 법제처 연결과 HTTP 라이브러리를 부르는 우리 모듈을 읽지 않음(openai 가 쓰는 httpx 는 별개)."""
+    code = ("import sys; import rag_pipeline.install_pack, rag_pipeline.pack_store; ours = {n: m for n, m in sys.modules.items() if n.startswith('rag_pipeline')};"
+            " print([n for n, m in ours.items() if hasattr(m, 'httpx') or n in ('rag_pipeline.law.source', 'rag_pipeline.law.convert')], 'rag_pipeline.law.store' in ours)")
+    out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["[]", "True"]

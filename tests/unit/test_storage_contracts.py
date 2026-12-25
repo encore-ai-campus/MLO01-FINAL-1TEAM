@@ -581,7 +581,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
     from rag_pipeline.storage import s3 as s3_adapter
 
     client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
     cfg = Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id="arn:aws:kms:key/cfg-1")
     store = build_original_store(cfg)
     assert store.kms_key_id == "arn:aws:kms:key/cfg-1"
@@ -609,7 +609,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
 
     # kms_key_id 미설정 시 SSE-KMS 인자를 보내지 않는다.
     plain_client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
     plain_store = build_original_store(Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id=None))
     assert plain_store.kms_key_id is None
     with Stubber(plain_client) as stub:

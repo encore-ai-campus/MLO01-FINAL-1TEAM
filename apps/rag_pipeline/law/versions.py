@@ -1,0 +1,107 @@
+"""받은 목록에 저장된 판을 맞추는 규칙. DB 도 바깥 호출도 없는 순수 함수이고 오늘 날짜를 보지 않음.
+
+판 하나의 이름은 `<시행일>-<일련번호>`. 번호가 그대로인데 시행 전에 글이 바뀐 판은 `.2`, `.3` 으로 새로 넣음.
+쓰는 판은 모두 켜 두고 끝을 미리 적으므로 시행일이 되면 저절로 바뀜.
+"""
+import hashlib
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from uuid import UUID
+
+from rag_pipeline.law.ports import Entry
+
+Key = tuple[date, int]  # (시행일, 일련번호)
+_NAME = re.compile(r"(\d{8})-(\d+)(?:\.(\d+))?")
+
+
+class LawRejected(Exception):
+    """받은 답이 확인에 걸림: 그 법은 아무것도 바꾸지 않음. `code` 는 까닭의 이름."""
+
+    def __init__(self, code: str, what: str) -> None:
+        super().__init__(f"{what}: {code}")
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Stored:
+    law_version_id: UUID
+    entry: Entry
+    revision: int
+    on: bool
+    end: date | None
+    digest: str  # 글의 SHA-256
+    searchable: bool  # 청크가 있음. 지워진 줄은 다시 켜지 않고 새로 넣음
+
+
+@dataclass(frozen=True)
+class Slot:
+    """켜 둘 판 하나. `stored` 가 없으면 새로 넣음."""
+    entry: Entry
+    end: date | None
+    stored: Stored | None
+    revision: int
+
+
+def version_name(entry: Entry, revision: int = 1) -> str:
+    return f"{entry.effective:%Y%m%d}-{entry.serial}" + (f".{revision}" if revision > 1 else "")
+
+
+def parse_name(name: str) -> tuple[date, int, int]:
+    """판 이름 → (시행일, 일련번호, 몇 번째 글)."""
+    day, serial, revision = _NAME.fullmatch(name).groups()
+    return date.fromisoformat(day), int(serial), int(revision or 1)
+
+
+def text_digest(markdown: str) -> str:
+    return hashlib.sha256(markdown.encode()).hexdigest()
+
+
+def split_articles(markdown: str) -> list[tuple[str, str]]:
+    """저장한 글 → (`### ` 뒤의 조문 이름, 조문 글). 장 제목은 뺌."""
+    parts = re.split(r"^### ", re.sub(r"^## .*\n?", "", markdown, flags=re.M), flags=re.M)[1:]
+    return [(head.strip(), text.strip()) for head, _, text in (part.partition("\n") for part in parts)]
+
+
+def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:
+    """온전한 목록인지 보고, 날짜마다 나중에 공포된 하나만 남겨 시행일 순으로. 폐지는 경계로 남김.
+    `since` 가 없으면(처음) 현행 판부터, 현행 판이 없는 폐지된 법은 폐지 전 마지막 판부터."""
+    ordered = sorted(entries, key=lambda e: (e.effective, e.promulgated, e.serial))
+    current = [e.effective for e in ordered if e.state == "current"]
+    if not ordered:
+        raise LawRejected("EMPTY_LIST", "목록")
+    if not (current or ordered[-1].repeals) and any(e.state == "past" for e in ordered):
+        raise LawRejected("INCOMPLETE_LIST", "목록")
+    if since is None and current:
+        since = min(current)
+    elif since is None and ordered[-1].repeals:
+        since = max((e.effective for e in ordered if not e.repeals), default=None)
+    by_day = {e.effective: e for e in ordered}
+    return [e for day, e in by_day.items() if since is None or day >= since]
+
+
+def refetch_from(line: Sequence[Entry], rows: Sequence[Stored]) -> date | None:
+    """생긴 판과 사라진 판 가운데 가장 이른 시행일. 여기부터 뒤는 번호가 그대로여도 글이 달라졌을 수 있음. 바뀐 것이 없으면 None."""
+    changed = {e.key for e in line if not e.repeals} ^ {r.entry.key for r in rows if r.on}
+    return min(changed)[0] if changed else None
+
+
+def _pick(entry: Entry, rows: Sequence[Stored], digest: str | None) -> tuple[Stored | None, int]:
+    same = sorted((r for r in rows if r.entry.key == entry.key), key=lambda r: (r.on, r.revision), reverse=True)
+    if digest is None:  # 다시 받지 않은 판: 켜져 있는 줄 그대로
+        return same[0], same[0].revision
+    for row in same:
+        if row.digest == digest and row.searchable:
+            return row, row.revision
+    return None, 1 + max((r.revision for r in same), default=0)
+
+
+def settle(line: Sequence[Entry], rows: Sequence[Stored], digests: dict[Key, str], last_end: date | None = None) -> list[Slot]:
+    """남은 항목마다 켜 둘 줄 하나와 그 끝(다음 항목의 하루 전). 여기에 없는 줄은 모두 끔. `digests` 는 이번에 받은 글."""
+    slots = []
+    for entry, after in zip(line, [*line[1:], None]):
+        if not entry.repeals:
+            end = after.effective - timedelta(days=1) if after else last_end
+            slots.append(Slot(entry, end, *_pick(entry, rows, digests.get(entry.key))))
+    return slots

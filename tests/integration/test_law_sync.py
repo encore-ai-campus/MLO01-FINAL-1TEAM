@@ -28,9 +28,11 @@ from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
 
 from rag_api.settings import ontology
-from rag_pipeline.law.source import LawGoKrSource, LawSourceError
-from rag_pipeline.law.store import LawRejected, old_laws
+from rag_pipeline.law.ports import LawSourceError
+from rag_pipeline.law.source import LawGoKrSource
+from rag_pipeline.law.store import old_laws
 from rag_pipeline.law.sync import LawTools, identify, sync_law
+from rag_pipeline.law.versions import LawRejected
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack

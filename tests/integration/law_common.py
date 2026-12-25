@@ -4,8 +4,8 @@ from datetime import date
 
 from integration_common import fake_vec
 from rag_api.knowledge_engine.pg_backend import law_current
-from rag_pipeline.law.convert import LawText
-from rag_pipeline.law.source import REPEALS, Entry, LawBody, LawSourceError
+from rag_pipeline.law.ports import Entry, LawBody, LawSourceError, LawText
+from rag_pipeline.law.source import REPEALS
 from rag_shared.sql import render
 
 REPEAL = "폐지"
