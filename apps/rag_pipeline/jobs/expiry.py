@@ -1,14 +1,9 @@
 """종료일이 지난 현행 판 닫기(경계 계약 4.11, 계정 `rag_pipeline`)."""
-import logging
-
-import asyncpg
-
 from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.jobs import skip_failed
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-
-log = logging.getLogger(__name__)
 
 DUE_SQL = """
 SELECT d.doc_id FROM document d JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
@@ -41,10 +36,5 @@ async def expire_document(conn, doc_id: str, today) -> bool:
 async def expire_due(conn, tally) -> None:
     today = today_kst()
     for row in await conn.fetch(DUE_SQL, today):
-        try:
+        with skip_failed(conn, tally):
             tally.done += await expire_document(conn, row["doc_id"], today)
-        except asyncpg.PostgresError as e:
-            if conn.is_closed():
-                raise
-            tally.failed += 1
-            log.warning("문서 하나를 닫지 못함", extra={"event": "job.item_failed", "code": e.sqlstate})

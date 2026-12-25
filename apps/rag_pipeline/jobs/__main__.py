@@ -32,23 +32,28 @@ async def _close(conn) -> None:
         conn.terminate()
 
 
+async def _run_alone(conn, name: str, tally: Tally) -> int:
+    job = JOBS[name]
+    if not await conn.fetchval("SELECT session_user = $1 AND current_user = $1", job.account):
+        raise JobConfigError(f"이 작업의 DB 계정은 {job.account} 입니다")
+    if not await try_advisory_lock(conn, RECONCILE_LOCK, f"scheduled-job:{name}"):  # 연결을 닫을 때 풀림
+        return BUSY
+    await job.run(conn, tally)
+    return FAILED if tally.failed else OK
+
+
 async def _execute(name: str, tally: Tally) -> int:
-    job, dsn = JOBS[name], os.environ.get("DATABASE_URL")
+    limit_s, dsn = JOBS[name].limit_s, os.environ.get("DATABASE_URL")
     if not dsn:
         raise JobConfigError("DATABASE_URL 이 없습니다")
     # statement_timeout: 이 프로세스가 죽어도 DB 에 남은 문장이 상한에서 끝남. command_timeout: 응답 없는 DB 의 ROLLBACK 도 끝남
-    conn = await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=job.limit_s, server_settings={
-        "timezone": "Asia/Seoul", "statement_timeout": str(int(job.limit_s * 1000)), "application_name": f"rag_jobs:{name}"})
+    conn = await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=limit_s, server_settings={
+        "timezone": "Asia/Seoul", "statement_timeout": str(int(limit_s * 1000)), "application_name": f"rag_jobs:{name}"})
     try:
-        async with asyncio.timeout(job.limit_s):
-            if not await conn.fetchval("SELECT session_user = $1 AND current_user = $1", job.account):
-                raise JobConfigError(f"이 작업의 DB 계정은 {job.account} 입니다")
-            if not await try_advisory_lock(conn, RECONCILE_LOCK, f"scheduled-job:{name}"):  # 연결을 닫을 때 풀림
-                return BUSY
-            await job.run(conn, tally)
+        async with asyncio.timeout(limit_s):
+            return await _run_alone(conn, name, tally)
     finally:
         await _close(conn)
-    return FAILED if tally.failed else OK
 
 
 async def _run(name: str, tally: Tally) -> int:

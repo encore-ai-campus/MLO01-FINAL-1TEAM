@@ -69,9 +69,8 @@ async def _retag_version(conn, dictionary, fingerprint: str, row) -> int:
         written = 0
         for table, update in RETAG_SQL.items():
             chunks = await conn.fetch(f"SELECT chunk_id, section_path, content FROM {table} WHERE version_id = $1", row["id"])
-            if chunks:
-                payload = _retag_payload(chunks, dictionary, head, document)
-                written += _row_count(await conn.execute(update, payload, dictionary.version))
+            payload = _retag_payload(chunks, dictionary, head, document)
+            written += _row_count(await conn.execute(update, payload, dictionary.version))
         return written
 
 
@@ -93,7 +92,8 @@ def next_sweep(state: dict, fingerprint: str, now: datetime) -> dict:
     sweep, done = state.get("sweep"), state.get("done")
     if sweep and sweep["fingerprint"] == fingerprint:
         return sweep
-    full = not done or done["fingerprint"] != fingerprint or bool(sweep and sweep["full"])
+    same = bool(done and done["fingerprint"] == fingerprint)
+    full = not same or bool(sweep and sweep["full"])
     since = None if full else (datetime.fromisoformat(done["started_at"]) - OVERLAP).isoformat()
     return {"fingerprint": fingerprint, "started_at": now.isoformat(), "full": full, "since": since,
             "stage": "documents", "after": None, "redo": False}
@@ -103,8 +103,8 @@ async def _save(conn, state: dict) -> None:
     await conn.execute(SAVE_SQL, json.dumps(state))
 
 
-async def _walk(conn, tally, dictionary, state: dict, deadline: float) -> bool:
-    """`state["sweep"]` 의 자리부터 끝까지. 시간이 다 되면 False."""
+async def _remaining(conn, state: dict, deadline: float):
+    """`state["sweep"]` 의 자리부터 (훑기, 고치는 함수, 판) 하나씩. 시간이 다 되면 멈추고, 끝까지 가면 `stage` 가 None."""
     sweep = state["sweep"]
     since = sweep["since"] and datetime.fromisoformat(sweep["since"])
     while sweep["stage"]:
@@ -112,22 +112,28 @@ async def _walk(conn, tally, dictionary, state: dict, deadline: float) -> bool:
         rows = await conn.fetch(page_sql, UUID(sweep["after"] or "0" * 32), since, PAGE)
         for row in rows:
             if time.monotonic() >= deadline:
-                return False
-            try:
-                tally.done += await retag_one(conn, dictionary, sweep["fingerprint"], row)
-            except (ValueError, RecursionError, asyncpg.PostgresError) as e:
-                if conn.is_closed():
-                    raise
-                tally.failed += 1
-                # 머리말이 깨진 판은 다시 해도 같아 넘어감. DB 오류는 다시 하면 될 수 있어 이 훑기를 마친 것으로 치지 않음
-                sweep["redo"] |= isinstance(e, asyncpg.PostgresError)
-                log.warning("판 하나를 다시 표시하지 못함",
-                            extra={"event": "job.item_failed", "code": getattr(e, "sqlstate", None) or type(e).__name__})
+                return
+            yield sweep, retag_one, row
             sweep["after"] = str(row["id"])
         if len(rows) < PAGE:
             sweep["stage"], sweep["after"] = following, None
         await _save(conn, state)
-    return True
+
+
+def _skip_version(conn, tally, sweep: dict, error: Exception) -> None:
+    """머리말이 깨진 판은 다시 해도 같아 넘어감. DB 오류는 다시 하면 될 수 있어 이 훑기를 마친 것으로 치지 않음."""
+    if conn.is_closed():
+        raise error
+    tally.fail(error)
+    sweep["redo"] |= isinstance(error, asyncpg.PostgresError)
+
+
+async def _walk(conn, tally, dictionary, remaining) -> None:
+    async for sweep, retag_one, row in remaining:
+        try:
+            tally.done += await retag_one(conn, dictionary, sweep["fingerprint"], row)
+        except (ValueError, RecursionError, asyncpg.PostgresError) as e:
+            _skip_version(conn, tally, sweep, e)
 
 
 async def retag(conn, tally) -> None:
@@ -140,12 +146,12 @@ async def retag(conn, tally) -> None:
         state["sweep"] = next_sweep(state, fingerprint, await conn.fetchval("SELECT clock_timestamp()"))
         await _save(conn, state)  # 쓰기 전에 적음: 도중에 죽어도 이 사전으로 일부를 썼다는 것이 남음
         try:
-            finished = await _walk(conn, tally, dictionary, state, deadline)
+            await _walk(conn, tally, dictionary, _remaining(conn, state, deadline))
         except DictionaryChanged:
             continue
         break
     sweep = state["sweep"]
-    if not finished:
+    if sweep["stage"]:
         log.info("시간이 다 되어 다음 실행이 이어서 함", extra={"event": "job.partial"})
     elif sweep["redo"]:
         sweep |= {"stage": "documents", "after": None, "redo": False}

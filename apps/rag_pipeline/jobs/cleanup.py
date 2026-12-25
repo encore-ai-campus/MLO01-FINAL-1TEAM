@@ -7,7 +7,7 @@ import asyncpg
 
 from rag_pipeline.age_maintenance import prune_age_graph
 from rag_pipeline.chunk_history import read_retention
-from rag_pipeline.jobs import JobConfigError
+from rag_pipeline.jobs import JobConfigError, skip_failed
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend, verify_age_ready
 from rag_shared.audit import RETENTION_TABLES
 from rag_shared.current_version import today_kst
@@ -55,13 +55,8 @@ async def purge_chunks(conn, tally) -> None:
     """문서마다 트랜잭션 하나. `done` 은 지운 청크 수."""
     await _check_retention(conn)
     for row in await conn.fetch(PURGE_DOCS_SQL):
-        try:
+        with skip_failed(conn, tally):
             tally.done += await conn.fetchval("SELECT fn_purge_doc_chunks($1)", row["doc_id"])
-        except asyncpg.PostgresError as e:
-            if conn.is_closed():
-                raise
-            tally.failed += 1
-            log.warning("문서 하나의 청크 정리 실패", extra={"event": "job.item_failed", "code": e.sqlstate})
 
 
 async def purge_job_results(conn, tally) -> None:

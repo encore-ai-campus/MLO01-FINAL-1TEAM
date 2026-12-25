@@ -1,5 +1,11 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
+import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
+
+import asyncpg
+
+log = logging.getLogger(__name__)
 
 
 class JobConfigError(Exception):
@@ -11,3 +17,19 @@ class Tally:
     """작업이 도는 동안 채움: 시간 상한에 걸려도 그때까지 한 일이 결과 줄에 남음."""
     done: int = 0
     failed: int = 0
+
+    def fail(self, error: Exception) -> None:
+        self.failed += 1
+        log.warning("항목 하나를 처리하지 못함", extra={"event": "job.item_failed",
+                                              "code": getattr(error, "sqlstate", None) or type(error).__name__})
+
+
+@contextmanager
+def skip_failed(conn, tally: Tally):
+    """문서 하나의 DB 오류를 세고 다음 문서로 넘어가게 함. 연결이 끊겼으면 그대로 올림."""
+    try:
+        yield
+    except asyncpg.PostgresError as e:
+        if conn.is_closed():
+            raise
+        tally.fail(e)
