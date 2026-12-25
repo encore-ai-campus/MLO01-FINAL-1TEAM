@@ -60,11 +60,21 @@ def test_list_between_a_repeal_and_the_next_law_is_complete():
 
 
 def test_refetch_starts_at_the_earliest_change():
-    assert refetch_from([NOW, NEXT], [_row(NOW), _row(NEXT)]) is None
+    TODAY = date(2028, 1, 1)  # 모든 판이 이미 시행됨
+    assert refetch_from([NOW, NEXT], [_row(NOW), _row(NEXT)], TODAY) is None
     inserted = _entry("2027-03-01", 300, "scheduled")
-    assert refetch_from([NOW, inserted, NEXT], [_row(NOW), _row(NEXT)]) == inserted.effective
-    assert refetch_from([NOW, NEXT], [_row(NOW), _row(inserted), _row(NEXT)]) == inserted.effective  # 사라진 판
-    assert refetch_from([NOW], [_row(NOW, on=False)]) == NOW.effective
+    assert refetch_from([NOW, inserted, NEXT], [_row(NOW), _row(NEXT)], TODAY) == inserted.effective
+    assert refetch_from([NOW, NEXT], [_row(NOW), _row(inserted), _row(NEXT)], TODAY) == inserted.effective  # 사라진 판
+    assert refetch_from([NOW], [_row(NOW, on=False)], TODAY) == NOW.effective
+
+
+def test_versions_of_today_and_later_are_always_fetched():
+    rows, last = [_row(NOW), _row(NEXT)], _entry("2028-01-01", 1, "scheduled")
+    assert refetch_from([NOW, NEXT], rows, date(2026, 12, 25)) == NEXT.effective
+    assert refetch_from([NOW, NEXT], rows, NEXT.effective) == NEXT.effective
+    assert refetch_from([NOW, NEXT], rows, NEXT.effective + timedelta(days=1)) is None
+    assert refetch_from([NOW, NEXT, last], rows, date(2026, 12, 25)) == NEXT.effective  # 바뀐 날보다 이름
+    assert refetch_from([NOW, _entry("2027-09-01", 2, repeals=True)], rows[:1], date(2026, 12, 25)) is None  # 폐지에는 본문이 없음
 
 
 def test_changed_text_of_the_same_serial_gets_a_new_revision():

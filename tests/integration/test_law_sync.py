@@ -108,6 +108,7 @@ def run():
 C, F1, F2, F3 = ("2026-12-10", "2026-06-09", 100, ""), ("2027-01-01", "2026-04-07", 90, ""), ("2027-06-10", "2026-06-09", 101, ""), ("2028-01-01", "2026-06-09", 102, "")
 X = ("2027-03-01", "2027-01-15", 200, "")
 BASE = [C, F1, F2, F3]
+HIDDEN, F9 = ("2027-01-01", "2020-12-29", 224, ""), ("2027-01-01", "2026-12-22", 290, "")  # 같은 날에는 나중에 공포된 F9 만 남음
 GONE, AGAIN = ("2027-09-01", "2027-01-09", 230, "타법폐지"), ("2028-03-01", "2027-01-09", 240, "폐지제정")
 CASES = {
     "앞날에 끼어든 개정": ([("2026-12-25", BASE), ("2027-01-16", BASE + [X])], ["2027-02-15", "2027-04-01", "2027-07-01", "2028-03-01"]),
@@ -128,6 +129,9 @@ CASES = {
                          ["2027-02-28", "2027-03-01", "2027-07-01", "2028-03-01"]),
     "앞날 판뿐이던 법에 더 이른 판이 끼어듦": ([("2026-12-25", [F1]), ("2026-12-28", [("2026-12-27", "2026-12-26", 80, ""), F1])],
                               ["2026-12-26", "2026-12-27", "2026-12-31", "2027-01-01"]),
+    "같은 날에 가려진 판이 미뤄짐": ([("2026-12-25", [C, HIDDEN, F9]), ("2026-12-28", [C, ("2029-01-01", *HIDDEN[1:]), F9])],
+                        ["2026-12-31", "2027-01-01", "2028-12-31", "2029-01-01"]),
+    "먼저 공포된 판이 같은 날의 목록에 나중에 나타남": ([("2026-12-25", [C, F9]), ("2026-12-28", [C, HIDDEN, F9])], ["2026-12-31", "2027-01-01"]),
     "멈춘 사이 시행됐다가 다시 바뀜": ([("2026-12-25", [C]), ("2027-08-01", [C, ("2027-02-01", "2027-01-20", 110, ""), ("2027-07-01", "2027-05-20", 111, "")])],
                          ["2027-01-31", "2027-02-01", "2027-06-30", "2027-07-01"]),
 }
@@ -171,6 +175,23 @@ def test_version_changes_at_midnight_without_a_run(run):
         await bench.sync(World(LAW, [C, F1], "2026-12-25"))
         assert await bench.answers("2026-12-31") == [(CODE, "20261210-100")]
         assert await bench.answers("2027-01-01") == [(CODE, "20270101-90")]
+    run(check)
+
+
+def test_text_changed_on_the_eve_is_caught_on_the_day(run):
+    """시행일 새벽에 한 번 더 받음. 시행된 뒤에는 다시 받지 않음. 글이 같은 날은 원본도 로그도 늘지 않음."""
+    async def check(bench):
+        await bench.sync(world := World(LAW, [C, F1], "2026-12-30"))
+        before, kept = await snapshot(bench.conn), dict(bench.raw.objects)
+        world.asked.clear()
+        await bench.sync(world.on("2026-12-31", [C, F1]))
+        assert world.asked == [("2027-01-01", 90)]
+        assert await snapshot(bench.conn) == before and bench.raw.objects == kept
+        world.fail[90] = lambda body: law_body(LAW, "시험법", body.text.effective, "전날 저녁에 바뀐 글")
+        assert (await bench.sync(world.on("2027-01-01", [C, F1]))).added == ("20270101-90.2",)
+        assert await bench.answers("2027-01-01") == [(CODE, "20270101-90.2")]
+        world.asked.clear()
+        assert (await bench.sync(world.on("2027-01-02", [C, F1]))).added == () and world.asked == []
     run(check)
 
 
@@ -265,6 +286,7 @@ def test_shortened_law_is_accepted_by_name(run):
             await bench.sync(world, accept=["20270101-90"])
         assert (await bench.sync(world, accept=["20270301-200"])).added == ("20270301-200",)
         assert (await bench.sync(world.on("2027-01-17", [C, X]))).added == ()  # 받은 뒤에는 이름이 없어도 됨
+        assert world.asked[-2:] == [("2027-03-01", 200)] * 2  # 앞날 판이라 날마다 다시 받지만 걸리지 않음
         earlier = ("2027-02-01", "2027-01-17", 150, "")
         done = await bench.sync(world.on("2027-01-18", [C, earlier, X]))  # 앞에 끼어든 개정 때문에 짧은 판을 다시 받는 날도
         assert done.added == ("20270201-150",) and world.asked[-1] == ("2027-03-01", 200)

@@ -1,4 +1,5 @@
-"""받은 목록에 저장된 판을 맞추는 규칙. DB 도 바깥 호출도 없는 순수 함수이고 오늘 날짜를 보지 않음.
+"""받은 목록에 저장된 판을 맞추는 규칙. DB 도 바깥 호출도 없는 순수 함수. 어느 줄을 켤지는 오늘 날짜를 보지 않고,
+오늘은 어디서부터 다시 받을지(`refetch_from`)에만 씀.
 
 판 하나의 이름은 `<시행일>-<일련번호>`. 번호가 그대로인데 시행 전에 글이 바뀐 판은 `.2`, `.3` 으로 새로 넣음.
 쓰는 판은 모두 켜 두고 끝을 미리 적으므로 시행일이 되면 저절로 바뀜.
@@ -83,10 +84,14 @@ def timeline(entries: Sequence[Entry], since: date | None) -> list[Entry]:
     return [e for day, e in by_day.items() if since is None or day >= since]
 
 
-def refetch_from(line: Sequence[Entry], rows: Sequence[Stored]) -> date | None:
-    """생긴 판과 사라진 판 가운데 가장 이른 시행일. 여기부터 뒤는 번호가 그대로여도 글이 달라졌을 수 있음. 바뀐 것이 없으면 None."""
-    changed = {e.key for e in line if not e.repeals} ^ {r.entry.key for r in rows if r.on}
-    return min(changed)[0] if changed else None
+def refetch_from(line: Sequence[Entry], rows: Sequence[Stored], today: date) -> date | None:
+    """본문을 받기 시작할 시행일. 여기부터 뒤는 번호가 그대로여도 글이 달라졌을 수 있음. 받을 것이 없으면 None.
+    생긴 판과 사라진 판 가운데 가장 이른 날과, 오늘이나 그 뒤에 시행되는 첫 판의 날 가운데 이른 쪽. 앞날 판은 날마다 다시 받음: 같은 날의
+    다른 판에 가려진 판이 미뤄지거나 끼어들면 목록에 남는 번호는 그대로인데 글이 바뀜. 오늘 시행되는 판도 어제 새벽 뒤에 바뀌었을 수 있음."""
+    live = [e for e in line if not e.repeals]
+    changed = {e.key for e in live} ^ {r.entry.key for r in rows if r.on}
+    days = [day for day, _ in changed] + [e.effective for e in live if e.effective >= today]
+    return min(days, default=None)
 
 
 def _pick(entry: Entry, rows: Sequence[Stored], digest: str | None) -> tuple[Stored | None, int]:

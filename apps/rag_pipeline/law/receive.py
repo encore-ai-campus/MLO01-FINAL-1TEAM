@@ -31,7 +31,7 @@ class Received:
 
 async def receive(law: Law, source: LawSource, today: date) -> Received:
     """목록을 받아 어느 판을 쓸지 정하고 필요한 본문을 모두 받음. 하나라도 받지 못하면 예외."""
-    return await (_receive_rule(law, source, today) if law.is_rule else _receive_law(law, source))
+    return await (_receive_rule(law, source, today) if law.is_rule else _receive_law(law, source, today))
 
 
 async def _entries(source: LawSource, number: str, since: date | None) -> tuple[list[Entry], date | None]:
@@ -43,9 +43,9 @@ async def _entries(source: LawSource, number: str, since: date | None) -> tuple[
     return entries, min([since, *(e.effective for e in entries if e.state != "past")])
 
 
-async def _receive_law(law: Law, source: LawSource) -> Received:
+async def _receive_law(law: Law, source: LawSource, today: date) -> Received:
     line = timeline(*await _entries(source, law.number, min((r.entry.effective for r in law.rows), default=None)))
-    first = refetch_from(line, law.rows)
+    first = refetch_from(line, law.rows, today)
     live = [e for e in line if not e.repeals]
     bodies = {}
     for entry in live[bisect_left(live, first, key=lambda e: e.effective):] if first else ():
