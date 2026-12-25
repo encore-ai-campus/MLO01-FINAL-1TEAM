@@ -8,6 +8,7 @@ from fakes_pack import concept, document, write_lines, write_pack
 
 from rag_pipeline.pack_guard import COMPANY_PREFIXES, is_company_id, refuse_company_document
 from rag_pipeline.pack_input import load_pack
+from rag_pipeline.pack_knowledge import _units
 from rag_pipeline.pack_model import PackRejected
 from rag_shared.embed_tokens import load_tokenizer
 
@@ -24,6 +25,13 @@ def test_documents_and_terms_are_read_together(tmp_path):
     assert [(d.doc_id, d.doc_version, len(d.chunks), d.links) for d in pack.docs] == [("STD-FIN-901", "v1.0", 1, ["BM-FIN-001"]), ("BM-FIN-001", "v1.2", 1, [])]
     assert [str(d.version_id) for d in pack.docs] == [row["version_id"] for row, _ in docs] and len(pack.concepts) == 1
     assert load(write_pack(tmp_path / "docs", "knowledge", docs=docs)).concepts == ()
+
+
+def test_the_highest_number_of_each_prefix_goes_in_first(tmp_path):
+    ids = ("STD-LGL-999", "STD-LGL-1000", "STD-LGL-X", "STD-FIN-002", "STD-FIN-010", "BM-FIN-001")
+    pack = load(write_pack(tmp_path, "knowledge", docs=[document(i, knowledge_pack="base" if i.startswith("STD") else "benchmark") for i in ids]))
+    units = list(_units(pack))
+    assert sorted(units[:2]) == ["STD-FIN-010", "STD-LGL-1000"] and sorted(units) == sorted(ids)
 
 
 def _change(root, name, edit):

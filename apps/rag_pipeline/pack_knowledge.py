@@ -57,7 +57,8 @@ def _units(pack: Pack) -> dict[str, Any]:
     """앞 묶음에는 용어가 가리키는 문서와 함께 업로드가 매기는 앞자리(`STD-FIN-`)마다 번호가 가장 큰 문서도 둠: 설치하는 동안 올린 새 문서는 가장 큰 번호 + 1 을 받으므로,
     아직 넣지 않은 팩의 번호를 회사가 가져가지 않음. 묶음 안에서는 번호가 큰 것부터."""
     linked = {ref for c in pack.concepts for ref in (*c["related_doc_ids"], c["source_doc_id"])}
-    highest = {doc_id.rpartition("-")[0]: doc_id for doc_id in sorted(doc.doc_id for doc in pack.docs) if doc_id.startswith(NUMBERED)}
+    numbered = [doc.doc_id.rpartition("-") for doc in pack.docs if doc.doc_id.startswith(NUMBERED)]
+    highest = {prefix: f"{prefix}-{tail}" for prefix, _, tail in sorted((n for n in numbered if n[2].isdecimal()), key=lambda n: int(n[2]))}
     first = linked.union(highest.values())
     docs = sorted(pack.docs, key=lambda doc: doc.doc_id, reverse=True)
     return ({doc.doc_id: doc for doc in docs if doc.doc_id in first} | ({TERMS: pack.concepts} if pack.concepts else {})
