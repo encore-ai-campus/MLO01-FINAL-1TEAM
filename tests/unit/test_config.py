@@ -341,11 +341,11 @@ def test_pipeline_operational_constants_env_and_validation(monkeypatch):
 
 
 def test_pack_cli_operational_constants_and_env_overrides(monkeypatch):
-    from rag_pipeline import pack_ontology, pack_store
+    from rag_pipeline import pack_ontology, pack_store, retag_chunks
     from rag_pipeline.pack_database import InstallError
 
     assert (pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S, pack_store.DEFAULT_PACK_DB_TIMEOUT_S) == (30.0, 5.0)
-    assert (pack_ontology.DEFAULT_ONTOLOGY_BATCH_SIZE, pack_ontology.DEFAULT_VERSION_PREFETCH) == (256, 64)
+    assert (pack_ontology.DEFAULT_ONTOLOGY_BATCH_SIZE, retag_chunks.VERSION_PREFETCH) == (256, 64)
     for key in ("RAG_PACK_EMBED_TIMEOUT_S", "RAG_PACK_DB_TIMEOUT_S", "RAG_PACK_ONTOLOGY_BATCH_SIZE"):
         monkeypatch.delenv(key, raising=False)
     assert pack_store._positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", pack_store.DEFAULT_PACK_EMBED_TIMEOUT_S) == 30.0
