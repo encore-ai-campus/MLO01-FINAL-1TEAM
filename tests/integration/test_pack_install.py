@@ -15,7 +15,9 @@ from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
 from rag_pipeline.pack_ontology import PRIVILEGES as ONTOLOGY_PRIVILEGES
 from rag_pipeline.pack_ontology import RETAG_PRIVILEGES
-from rag_pipeline.pack_store import CONTROL_PRIVILEGES, InstallError, apply_pack, checkpoint_name
+from rag_pipeline.pack_checkpoint import CONTROL_PRIVILEGES, checkpoint_name
+from rag_pipeline.pack_database import InstallError
+from rag_pipeline.pack_store import apply_pack
 from rag_shared import tokenize
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.tokenize import tsv_source
@@ -117,7 +119,7 @@ def test_law_apply_resume_duplicate_overlap_and_completion_atomicity(with_pool, 
                 with pytest.raises(asyncpg.RaiseError):
                     await apply_pack(login, pack, target, embedder_factory=lambda: fake)
                 state, count = await history(owner, pack)
-                assert state["completed"] == [laws[0]["law_version_id"]] and count == 0
+                assert state["completed"] == 1 and count == 0
                 assert await owner.fetchval("SELECT count(*) FROM law_chunk WHERE doc_code LIKE 'LAW-API-FIX-%'") == 1
                 distinct = read_law_pack(tmp_path / "changed", [*laws[:1], law("LAW-API-FIX-B", content="바뀐 합성")],
                                          "fixture-law-atomic")
@@ -139,7 +141,7 @@ def test_law_apply_resume_duplicate_overlap_and_completion_atomicity(with_pool, 
                 with pytest.raises(asyncpg.RaiseError):
                     await apply_pack(login, pack, target, embedder_factory=lambda: fake)
                 incomplete, logs = await history(owner, pack)
-                assert incomplete["status"] == "installing" and len(incomplete["completed"]) == 2 and logs == 0
+                assert incomplete["status"] == "installing" and incomplete["completed"] == 2 and logs == 0
                 assert await owner.fetchval("SELECT count(*) FROM law_chunk WHERE doc_code LIKE 'LAW-API-FIX-%'") == 2
                 await owner.execute("DROP TRIGGER pack_fixture_fail_complete ON pipeline_checkpoint")
                 result = await apply_pack(login, pack, target)
@@ -259,9 +261,9 @@ async def seed_index_law(owner, code, content):
 def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_dsn, tmp_path):
     term = "공유 검증표식"
     allowed = concept(term=term)
-    root = write_pack(tmp_path / "ontology", "ontology", "fixture-ontology", concepts=[allowed])
+    root = write_pack(tmp_path / "ontology", "knowledge", "fixture-ontology", concepts=[allowed])
     pack = load_pack(root)
-    denied = load_pack(write_pack(tmp_path / "wider", "ontology", "fixture-ontology-wider",
+    denied = load_pack(write_pack(tmp_path / "wider", "knowledge", "fixture-ontology-wider",
                                   concepts=[concept("FIX-WIDE", "넓어진개념", source_doc_id="PACK-PRIVATE")]))
 
     async def run(pool):
@@ -348,7 +350,7 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                 assert (await apply_pack(login, pack, target))["status"] == "skipped"
                 private = concept("FIX-PRIVATE", term, dict_version="v-private", dept_owner="FIN",
                                   security_level="B", allowed_depts=["FIN"], source_doc_id="PACK-PRIVATE")
-                extra = load_pack(write_pack(tmp_path / "private", "ontology", "fixture-private", concepts=[private]))
+                extra = load_pack(write_pack(tmp_path / "private", "knowledge", "fixture-private", concepts=[private]))
                 assert (await apply_pack(login, extra, target))["changed_count"] == 1
                 assert (await apply_pack(login, extra, target))["status"] == "skipped"
                 both = await owner.fetch("""
@@ -360,7 +362,7 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                 assert await owner.fetchval("SELECT concept_ids FROM chunk WHERE chunk_id=$1", cid) == [allowed["concept_id"]]
                 assert set(await owner.fetchval("SELECT concept_ids FROM chunk WHERE chunk_id=$1", private_id)) == {
                     allowed["concept_id"], private["concept_id"]}
-                collision = load_pack(write_pack(tmp_path / "same-id", "ontology", "fixture-same-id",
+                collision = load_pack(write_pack(tmp_path / "same-id", "knowledge", "fixture-same-id",
                     concepts=[allowed | {"dict_version": "v-other", "description": "합성 충돌"}]))
                 with pytest.raises(InstallError, match="concept identifier already exists with different content"):
                     await apply_pack(login, collision, target)
@@ -430,8 +432,8 @@ def test_retag_uses_proposed_pending_acl_and_stamps_the_installed_pack(with_pool
     private = concept("ACL-B", term, dict_version="rv1", knowledge_pack="ecommerce",
                       security_level="B", dept_owner="FIN", allowed_depts=["FIN"])
     public = concept("ACL-C", term, dict_version="rv2", knowledge_pack="it_service", synonyms=[alias])
-    initial = load_pack(write_pack(tmp_path / "b", "ontology", "acl-variant-private", concepts=[private]))
-    update = load_pack(write_pack(tmp_path / "c", "ontology", "acl-variant-public", concepts=[public]))
+    initial = load_pack(write_pack(tmp_path / "b", "knowledge", "acl-variant-private", concepts=[private]))
+    update = load_pack(write_pack(tmp_path / "c", "knowledge", "acl-variant-public", concepts=[public]))
     body = f"{term} · {alias}"
 
     async def run(pool):
@@ -517,7 +519,7 @@ def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_ds
     matched = f"＊ {color}\t정합표식 ·"
     acl = {"dept_owner": "FIN", "security_level": "B", "allowed_depts": ["FIN"]} if case == "identical" else {}
     entry = concept(f"RT-{case}", term, dict_version=version, **acl)
-    pack = load_pack(write_pack(tmp_path / "retag", "ontology", f"retag-{case}", concepts=[entry]))
+    pack = load_pack(write_pack(tmp_path / "retag", "knowledge", f"retag-{case}", concepts=[entry]))
 
     async def run(pool):
         async with pool.acquire() as owner:
@@ -573,7 +575,7 @@ def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_ds
                     assert logs == 0 and await snapshot() == before
                     assert not await owner.fetchval("SELECT EXISTS (SELECT FROM ontology_concept WHERE concept_id=$1)", entry["concept_id"])
                     if case == "race":
-                        assert state["status"] == "installing" and state["completed"] == [] and state["changed_count"] == 0
+                        assert state["status"] == "installing" and state["completed"] == 0 and state["changed_count"] == 0
                     else:
                         assert state is None
                     columns = RETAG_PRIVILEGES[(needed, "UPDATE")]

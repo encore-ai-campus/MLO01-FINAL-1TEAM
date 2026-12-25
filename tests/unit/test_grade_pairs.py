@@ -32,7 +32,7 @@ def test_index_acl_matches_the_old_pairing(grade, acl):
 
 @pytest.mark.parametrize(("grade", "acl"), list(product("BCD", ACLS)))
 def test_pack_concept_acl_matches_the_old_pairing(grade, acl):
-    # pack_input._concepts 는 모델이 등급을 B · C · D 로, 앞 검사가 빈 목록 · 겹침을 거른 뒤 이 판정만 부름
+    # pack_knowledge_input._concepts 는 모델이 등급을 B · C · D 로, 앞 검사가 빈 목록 · 겹침을 거른 뒤 이 판정만 부름
     assert _grade_fits_depts(grade, acl) is old_concept_ok(grade, acl)
 
 

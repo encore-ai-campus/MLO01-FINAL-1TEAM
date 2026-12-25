@@ -9,6 +9,7 @@ import pytest
 from fakes_pack import law, write_pack
 from rag_pipeline import pack_input
 from rag_pipeline.law.store import CHUNK, LAW, embed_law
+from rag_pipeline.pack_checkpoint import _completed
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_law import pending_laws
 
@@ -128,3 +129,17 @@ def test_pack_install_does_not_load_the_law_service():
             " print([n for n, m in ours.items() if hasattr(m, 'httpx') or n in ('rag_pipeline.law.source', 'rag_pipeline.law.convert')], 'rag_pipeline.law.store' in ours)")
     out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.split() == ["[]", "True"]
+
+
+UNITS = ["가", "나", "다"]
+
+
+@pytest.mark.parametrize("saved,done", [(0, 0), (2, 2), (3, 3), ([], 0), (["가", "나"], 2), (UNITS, 3)])
+def test_progress_is_a_count_and_older_law_records_list_the_finished_units(saved, done):
+    assert _completed(saved, UNITS) == done
+
+
+@pytest.mark.parametrize("saved", [None, -1, 4, True, "2", ["나"], ["가", "다"], [*UNITS, "라"]])
+def test_progress_that_does_not_fit_the_pack_is_refused(saved):
+    with pytest.raises(InstallError, match="disagree"):
+        _completed(saved, UNITS)

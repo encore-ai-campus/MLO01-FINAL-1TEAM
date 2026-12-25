@@ -3,9 +3,9 @@ import json
 import os
 
 from rag_pipeline.chunk_history import row_count
-from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version
+from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
 from rag_pipeline.jobs.sweep import look_again
-from rag_pipeline.pack_database import InstallError, check_permissions, column_list, insert_rows
+from rag_pipeline.pack_database import InstallError, Kind, Run, check_permissions, column_list, insert_rows
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
@@ -54,13 +54,6 @@ async def pending_concepts(conn, pack) -> list[dict]:
     same_version = {key for key, row in by_id.items() if row["dict_version"] == version}
     if same_version and same_version != {r["concept_id"] for r in concepts}:
         raise InstallError("dictionary version already identifies a different snapshot")
-    if await conn.fetchval("""
-        SELECT EXISTS (
-            SELECT 1 FROM pipeline_checkpoint
-            WHERE pipeline_name LIKE 'external-pack:%' AND metadata_json->>'dictionary_version'=$1
-              AND metadata_json->>'dictionary_sha256' IS DISTINCT FROM $2)
-    """, version, pack.dictionary_sha256):
-        raise InstallError("dictionary version already recorded with a different hash")
 
     ref_ids = {ref for row in concepts for ref in row["related_doc_ids"]}
     sources = {row["source_doc_id"] for row in concepts if row["source_doc_id"]}
@@ -156,3 +149,21 @@ async def write_ontology(conn, pending):
     written = await retag_ontology(conn, pending)
     await look_again(conn)
     return written
+
+
+async def _check(run: Run) -> set[str]:
+    async with run.conn.transaction():
+        await lock_dictionary(run.conn, shared=False)
+        pending = await pending_concepts(run.conn, run.pack)
+        await retag_ontology(run.conn, pending, preview=True)
+    return {"terms"} if pending else set()
+
+
+async def _write(run: Run, concepts, vectors) -> int:
+    await lock_dictionary(run.conn, shared=False)
+    if new := await pending_concepts(run.conn, run.pack):
+        run.state["retagged_chunks"], run.state["retagged_law_chunks"] = await write_ontology(run.conn, new)
+    return len(new)
+
+
+KIND = Kind(units=lambda pack: {"terms": pack.concepts}, privileges=lambda pack: PRIVILEGES, check=_check, texts=lambda pack, concepts: [], write=_write)

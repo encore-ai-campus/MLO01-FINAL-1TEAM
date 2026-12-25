@@ -5,7 +5,7 @@ from uuid import uuid5, NAMESPACE_URL
 
 import yaml
 
-from rag_pipeline.pack_input import REQUIRED
+from rag_pipeline.pack_input import READERS
 from rag_shared.embedding import embed_text
 
 
@@ -37,14 +37,15 @@ def law_chunk(version, content=None):
 
 
 def manifest(root, kind, pack_id):
-    files = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in sorted(REQUIRED[kind])}
+    files = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in sorted(set().union(*READERS[kind].file_sets))
+             if (root / name).is_file()}
     (root / "manifest.json").write_text(json.dumps({"pack_id": pack_id, "version": "1", "kind": kind,
                                                   "target_schema": "v2.3", "files": files}))
 
 
 def write_pack(root, kind, pack_id="fixture", *, concepts=(), laws=(), chunks=None):
     root.mkdir(parents=True, exist_ok=True)
-    if kind == "ontology":
+    if kind == "knowledge":
         (root / "ontology_concepts_v2.yaml").write_text(yaml.safe_dump(list(concepts), allow_unicode=True))
     else:
         for name, rows in (("law_reference_v2_1.jsonl", laws),
