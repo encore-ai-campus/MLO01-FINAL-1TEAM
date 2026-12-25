@@ -40,10 +40,12 @@ class Sweep:
 
     def next_stage(self) -> bool:
         """이 단계를 다 봄. 더 볼 것이 없으면 False."""
-        following = STAGES.index(self.stage) + 1
-        if self._in_last_stage() or (following == len(STAGES) and not self.until):
+        if self._in_last_stage():
             return False
+        following = STAGES.index(self.stage) + 1
         if following == len(STAGES):
+            if not self.until:
+                return False
             following, self.last_lap = 0, True
         self.stage, self.after = STAGES[following], None
         return True
