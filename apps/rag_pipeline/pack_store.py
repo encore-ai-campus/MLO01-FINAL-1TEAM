@@ -13,6 +13,7 @@ from rag_pipeline.law.store import embed_law, write_law
 from rag_pipeline.pack_database import InstallError, check_permissions
 from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
 from rag_pipeline.pack_law import pending_laws
+from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.embedding import OpenAIEmbeddingClient
 
@@ -86,6 +87,22 @@ def initial_state(pack):
     return meta
 
 
+async def _choose_vectors(conn, pack, pending, embedder, slots) -> tuple[bool, str]:
+    """(팩의 벡터를 쓰는지, 결과에 적을 말). 임베딩 서버가 있으면 몇 개를 견줘 다른 모델의 값이면 모두 새로 계산."""
+    if pack.vectors is None:
+        return False, "computed"
+    if embedder is None:
+        return True, "pack (not compared: no embedding server)"
+    chunks = [(c["law_chunk_id"], c["embed_text"]) for law in pending for c in pack.chunks[law["law_version_id"]]]
+    try:
+        lowest = await lowest_cosine(conn, pack.vectors, chunks, embedder, slots)
+    except Exception as e:
+        raise InstallError(f"embedding server failed while comparing pack vectors ({type(e).__name__})") from None
+    if lowest < MIN_COSINE:
+        return False, f"computed (pack vectors differ from this embedding server: cosine {lowest:.3f})"
+    return True, "pack"
+
+
 async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1) -> dict:
     who = await conn.fetchrow("SELECT current_database() AS db, session_user AS login, current_user AS effective")
     if (who["db"], who["login"], who["effective"]) != (target, "rag_pipeline", "rag_pipeline"):
@@ -118,8 +135,9 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
             if slots < 1:
                 raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
         embedder = embedder_factory() if pending and not ontology and embedder_factory else None
-        if pending and not ontology and embedder is None:
+        if pending and not ontology and embedder is None and pack.vectors is None:
             raise InstallError("embedding settings required for new law versions")
+        packed, how = await _choose_vectors(conn, pack, pending, embedder, slots) if pending and not ontology else (False, None)
         if not state:
             state = initial_state(pack)
             await conn.execute("INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ($1, $2::jsonb)",
@@ -140,7 +158,10 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
                 if str(vid) in state["completed"]:
                     continue
                 chunks = pack.chunks[vid]
-                vectors = await embed_law(conn, chunks, embedder, slots) if vid in pending_ids else None
+                vectors = None
+                if vid in pending_ids:
+                    vectors = ([vector_text(pack.vectors[c["law_chunk_id"]]) for c in chunks] if packed
+                               else await embed_law(conn, chunks, embedder, slots))
                 async with conn.transaction():
                     await lock_dictionary(conn)
                     if await pending_laws(conn, replace(pack, laws=(law,), chunks={vid: chunks})):
@@ -160,6 +181,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
             state["status"] = "complete"
             await save_checkpoint(conn, name, state)
         return {"status": status, "changed_count": state["changed_count"], "sha256": pack.sha256,
+                **({"vectors": how} if how else {}),
                 **{k: state[k] for k in ("retagged_chunks", "retagged_law_chunks") if k in state}}
 
 
@@ -198,7 +220,8 @@ async def apply_from_env(pack, tokenizer, cap):
     conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
                                  server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
+        needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
         return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"),
-                                embedder_factory=lambda: _embedding_from_env(tokenizer, cap))
+                                embedder_factory=(lambda: _embedding_from_env(tokenizer, cap)) if needs_server else None)
     finally:
         await conn.close()

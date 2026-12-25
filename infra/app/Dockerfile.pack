@@ -1,0 +1,11 @@
+# 팩 하나를 담은 이미지: 켜면 그 팩을 설치하고 끝남. 빌드 자리(context)는 팩 폴더 하나(README-pack-install.md).
+ARG APP_IMAGE
+FROM ${APP_IMAGE}
+
+COPY --chown=10001:10001 . /packs
+
+ENV RAG_PACK_DIR=/packs \
+    RAG_PACK_TOKENIZER_PATH=/app/model/tokenizer.json
+
+ENTRYPOINT ["python", "-m", "rag_pipeline.install_pack"]
+CMD ["--apply"]

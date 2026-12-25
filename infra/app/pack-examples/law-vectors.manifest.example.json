@@ -1,0 +1,19 @@
+{
+  "pack_id": "law",
+  "version": "20261226",
+  "kind": "law",
+  "target_schema": "v2.3",
+  "files": {
+    "law_reference_v2_1.jsonl": "<sha256>",
+    "law_chunk_v2_1.jsonl": "<sha256>",
+    "law_chunk_vectors.f16": "<sha256>"
+  },
+  "vectors": {
+    "file": "law_chunk_vectors.f16",
+    "model": "nlpai-lab/KURE-v3",
+    "revision": "<model revision>",
+    "tokenizer_sha256": "<sha256>",
+    "dimension": 1024,
+    "dtype": "float16"
+  }
+}

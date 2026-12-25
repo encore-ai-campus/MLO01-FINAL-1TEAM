@@ -14,7 +14,8 @@ from uuid import UUID
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from rag_shared.embed_tokens import count_embed_tokens
+from rag_pipeline.pack_vectors import VectorInfo, read_vectors
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, count_embed_tokens
 from rag_shared.pack_validation import LAW_CHUNK_KEYS, checked_embed_text, group_chunks, law_header, unique_index
 from rag_shared.source_check import _grade_fits_depts
 
@@ -35,6 +36,7 @@ class Manifest(Input):
     version: Version
     target_schema: Literal["v2.3"]
     files: dict[str, Sha]
+    vectors: VectorInfo | None = None  # 없으면 설치할 때 계산
 
 
 class Concept(Input):
@@ -107,6 +109,7 @@ class Pack:
     laws: tuple[dict, ...] = ()
     chunks: dict[UUID, list[dict]] | None = None
     dictionary_sha256: str | None = None
+    vectors: dict[str, bytes] | None = None  # 청크 ID → 담아 온 벡터
 
 
 def _unique(pairs):
@@ -216,17 +219,30 @@ def _has_valid_law_fields(row: dict) -> bool:
     return hashlib.sha256(row["content_markdown"].encode()).hexdigest() == row["content_hash"]
 
 
-def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
+def _check_files(manifest: Manifest, names: dict[str, str], tokenizer_sha256: str) -> None:
+    """종류가 요구하는 파일과, 벡터 정보가 있으면 그 파일까지만."""
+    required = set(REQUIRED[manifest.kind])
+    if vectors := manifest.vectors:
+        if manifest.kind != "law" or vectors.file not in manifest.files:
+            raise ValueError("vectors must name a listed file of a law pack")
+        if vectors.tokenizer_sha256 != tokenizer_sha256:
+            raise ValueError("pack vectors were made with another tokenizer")
+        required.add(Path(vectors.file).name)
+    if set(names) != required or len(manifest.files) != len(names):
+        raise ValueError("manifest does not list exactly the required files")
+
+
+def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=KURE_V3_TOKENIZER_SHA256) -> Pack:
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         manifest = Manifest.model_validate(json.loads(_read(fd, "manifest.json"), object_pairs_hook=_unique))
         names = {Path(path).name: path for path in manifest.files}
-        if set(names) != REQUIRED[manifest.kind] or len(manifest.files) != len(names):
-            raise ValueError("manifest does not list exactly the required files")
+        _check_files(manifest, names, tokenizer_sha256)
         data = _read_listed(fd, names, manifest.files)
     finally:
         os.close(fd)
-    digest = hashlib.sha256(json.dumps(manifest.model_dump(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # 벡터가 없는 팩의 지문은 이 칸이 생기기 전과 같아야 함: 이미 설치한 팩을 다른 팩으로 보지 않게
+    digest = hashlib.sha256(json.dumps(manifest.model_dump(exclude_none=True), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if manifest.kind == "ontology":
         raw = data["ontology_concepts_v2.yaml"]
         return Pack(manifest, digest, concepts=_concepts(raw), dictionary_sha256=hashlib.sha256(raw).hexdigest())
@@ -258,4 +274,5 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024) -> Pack:
         text = checked_embed_text(c, title, law_header(c, title), "law_chunk_id")
         if count_embed_tokens(tokenizer, text) > max_tokens:
             raise ValueError("law chunk exceeds embedding token limit")
-    return Pack(manifest, digest, laws=tuple(laws), chunks=grouped)
+    vectors = read_vectors(data[Path(manifest.vectors.file).name], [c["law_chunk_id"] for c in chunks]) if manifest.vectors else None
+    return Pack(manifest, digest, laws=tuple(laws), chunks=grouped, vectors=vectors)

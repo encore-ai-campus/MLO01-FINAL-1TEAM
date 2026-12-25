@@ -24,16 +24,15 @@ def main(argv=None) -> int:
         if not 0 < cap <= EMBED_MAX_TOKENS:
             raise ValueError("invalid embedding limit")
         tokenizer_path = os.environ.get("RAG_PACK_TOKENIZER_PATH")
-        tokenizer = (load_verified_tokenizer(tokenizer_path, os.environ.get("RAG_PACK_TOKENIZER_SHA256",
-                                                                           KURE_V3_TOKENIZER_SHA256))
-                     if tokenizer_path else None)
-        pack = load_pack(args.pack_dir, tokenizer=tokenizer, max_tokens=cap)
+        expected = os.environ.get("RAG_PACK_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256)
+        tokenizer = load_verified_tokenizer(tokenizer_path, expected) if tokenizer_path else None
+        pack = load_pack(args.pack_dir, tokenizer=tokenizer, max_tokens=cap, tokenizer_sha256=expected)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         print(f"Pack validation failed ({type(exc).__name__})", file=sys.stderr)
         return 1
     if args.check:
         print(json.dumps({"kind": pack.manifest.kind, "sha256": pack.sha256, "concepts": len(pack.concepts),
-                          "law_versions": len(pack.laws), "law_chunks": sum(map(len, (pack.chunks or {}).values()))}))
+                          "law_versions": len(pack.laws), "law_chunks": sum(map(len, (pack.chunks or {}).values())), "vectors": len(pack.vectors or ())}))
         return 0
     from rag_pipeline.pack_store import InstallError, apply_from_env
     try:
