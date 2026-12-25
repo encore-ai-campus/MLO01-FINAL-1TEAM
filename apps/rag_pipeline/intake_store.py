@@ -14,6 +14,7 @@ from rag_shared import audit
 from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
+from rag_shared.upload_formats import MARKDOWN
 
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
 
@@ -59,6 +60,7 @@ class Reservation:
     warnings: list[str]
     requires_review: bool = False
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
+    source_format: str = MARKDOWN
 
 
 @dataclass
@@ -80,14 +82,15 @@ class Job:
     finished_at: str | None = None
     trace_id: str | None = None
     requires_review: bool = False
+    source_format: str = MARKDOWN
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
 
     def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음."""
+        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그·형식은 내보내지 않음."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review", "source_format"):
             del out[k]
         return out
 
@@ -124,9 +127,10 @@ SELECT EXISTS (
 )"""
 
 
-RESERVED_SQL = """
+RESERVED_SQL = f"""
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
        reservation_source_type, reservation_warnings, reservation_requires_review,
+       coalesce(reservation_source_format, '{MARKDOWN}') AS reservation_source_format,
        reservation_sha256, reservation_bytes, reservation_put_started_at
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
@@ -181,14 +185,14 @@ class PgIntake:
             if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
                 raise reservation_conflict()
             ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
-                   reservation.warnings, bool(reservation.requires_review)) if reservation else (None, None, None, None, None)
+                   reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review, accepted_security_level, accepted_allowed_depts)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
         return doc_id
 
@@ -273,20 +277,21 @@ class PgIntake:
                 "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": iid,
                 "reservation_uploaded_by": actor, "reservation_source_type": source_type,
                 "reservation_warnings": job.warnings, "reservation_requires_review": bool(job.requires_review),
-                "reservation_sha256": job.sha256,
+                "reservation_source_format": job.source_format, "reservation_sha256": job.sha256,
             }
             if any(row[key] != value for key, value in identity.items()):
                 raise ReservationChanged("확정할 작업 예약이 일치하지 않습니다")
             await conn.execute("""
                 INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,
-                    object_version_id, file_hash, uploaded_by, trace_id, warnings, requires_review)
-                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                    object_version_id, file_hash, uploaded_by, trace_id, warnings, requires_review, source_format)
+                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             """, iid, via, job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, actor, job.trace_id, job.warnings, bool(job.requires_review))
+                job.sha256, actor, job.trace_id, job.warnings, bool(job.requires_review),
+                job.source_format)
             await conn.execute("""
                 UPDATE pipeline_job SET job_status = 'pending', intake_id = $2,
                     reservation_intake_id = NULL, reservation_uploaded_by = NULL, reservation_source_type = NULL,
-                    reservation_warnings = NULL, reservation_requires_review = NULL,
+                    reservation_warnings = NULL, reservation_requires_review = NULL, reservation_source_format = NULL,
                     reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)

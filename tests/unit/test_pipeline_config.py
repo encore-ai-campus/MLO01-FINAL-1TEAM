@@ -396,6 +396,6 @@ def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_i
     (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
     assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
     assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
-    assert image_db.features("PIPE").split(",")[-1] == "ingest_accepted_scope"  # 이 저장소의 PIPE 코드
+    assert image_db.features("PIPE").split(",")[-2:] == ["ingest_accepted_scope", "upload-formats"]  # 이 저장소의 PIPE 코드
     with pytest.raises(RuntimeError, match="Invalid"):
         asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))

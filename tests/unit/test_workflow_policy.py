@@ -147,6 +147,22 @@ def test_schema_validation_enforces_all_invariants():
         DocumentWorkflowPolicy.model_validate(data)
 
 
+def test_a_review_format_goes_to_review_whoever_uploads_it():
+    """바꾼 글은 역할과 관계없이 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 409. Markdown 은 전과 같음."""
+    admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)
+    kw = dict(mode="new_version", doc_type="official_policy", sec_level="C", dept_owner="FIN", existing_dept_owner="FIN",
+              existing_doc_type="official_policy", review_formats=("pdf",))
+
+    def decide(source_format, pending=False, policy=DEFAULT_WORKFLOW_POLICY):
+        d = evaluate_upload(policy, admin, **kw, source_format=source_format, existing_has_pending_review=pending)
+        return d.allowed, d.requires_review, d.http_status
+    assert decide("pdf") == (True, True, 200) and decide("pdf", pending=True) == (False, True, 409)
+    assert decide("md") == decide("docx") == decide("md", pending=True) == (True, False, 200)
+    overwrite = DEFAULT_WORKFLOW_POLICY.model_copy(update={
+        "upload": DEFAULT_WORKFLOW_POLICY.upload.model_copy(update={"block_overwrite_pending_review": False})})
+    assert decide("pdf", pending=True, policy=overwrite) == (True, True, 200)
+
+
 def test_evaluate_upload_default_roles_and_p1_2_guards():
     policy = DEFAULT_WORKFLOW_POLICY
     admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)

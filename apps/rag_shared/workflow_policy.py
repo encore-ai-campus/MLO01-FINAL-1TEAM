@@ -2,6 +2,7 @@
 
 값은 DB `system_setting('document_workflow_policy')`(판은 그 행의 `version` 열 하나), 행이 없으면 `DEFAULT_WORKFLOW_POLICY`.
 """
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
+from rag_shared.upload_formats import MARKDOWN
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 UPLOAD_MODES = ("new", "new_version")
@@ -237,7 +239,10 @@ def evaluate_upload(
     existing_doc_type: str | None,
     existing_has_pending_review: bool,
     existing_sec_level: str | None = None,
+    source_format: str = MARKDOWN,
+    review_formats: Collection[str] = (),
 ) -> UploadDecision:
+    """`review_formats`(설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
     if not can_start_upload(policy, ctx):
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
                               message="문서 업로드 권한이 없습니다.", audit_reason="role_required")
@@ -267,7 +272,7 @@ def evaluate_upload(
         if not (own_ok and (mode != "new_version" or existing_ok)):
             return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
                                   message="본인 부서 소관 문서만 업로드할 수 있습니다.", audit_reason="dept_forbidden")
-    requires_review = not (
+    requires_review = source_format in review_formats or not (
         doc_type in rule.auto_publish_doc_types
         and sec_level in rule.auto_publish_security_levels
         and mode in rule.auto_publish_modes

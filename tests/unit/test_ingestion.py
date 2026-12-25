@@ -251,7 +251,7 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     conn.fetchrow = AsyncMock(return_value={
         "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": uuid.UUID(job.intake_id),
         "reservation_uploaded_by": uuid.UUID(job.uploader), "reservation_source_type": "official_policy",
-        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_requires_review": False,
+        "reservation_warnings": ["WARN:UNKNOWN_KEY:redacted"], "reservation_requires_review": False, "reservation_source_format": "md",
         "reservation_sha256": job.sha256,
         "reservation_put_started_at": datetime.now(UTC)})
     conn.execute = AsyncMock(side_effect=["INSERT 0 1", "UPDATE 1"])
@@ -262,7 +262,7 @@ def test_intake_insert_retains_warning_codes(monkeypatch):
     asyncio.run(ingestion.PgIntake(pool).finalize_intake(job, "official_policy", {}, None))
 
     query, *args = conn.execute.await_args_list[0].args
-    assert "INSERT INTO document_intake" in query and args[-2] == ["WARN:UNKNOWN_KEY:redacted"] and args[-1] is False
+    assert "INSERT INTO document_intake" in query and args[-3:] == [["WARN:UNKNOWN_KEY:redacted"], False, "md"]
     assert "person@example.test" not in repr(conn.execute.await_args_list)
 
 
@@ -292,7 +292,8 @@ def test_new_version_of_an_existing_document(app):
 # --- 입력 검사(422) ----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kw, expect", [
-    ({"name": "a.docx"}, ["DATA:INVALID_VALUE:file"]),
+    ({"name": "a.xlsx"}, ["DATA:INVALID_VALUE:file"]),
+    ({"name": "a.docx"}, ["DATA:CONVERT_FORMAT_MISMATCH"]),
     ({"text": "머리말 없음".encode("cp949")}, ["DATA:INVALID_VALUE:file"]),
     ({"mode": "replace"}, ["DATA:INVALID_VALUE:mode"]),
     ({"mode": "new_version"}, ["DATA:MISSING_FIELD:doc_id"]),

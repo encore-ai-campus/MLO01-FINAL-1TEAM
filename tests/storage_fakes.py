@@ -102,7 +102,9 @@ class MemoryOriginalStore:
             raise exc
         if hashlib.sha256(data).hexdigest() != sha256:
             raise StorageContentError("Original checksum differs")
-        return self.put(doc_id, data, intake_id=reservation.intake_id, uploaded_by=reservation.uploaded_by)
+        ref = self.put(doc_id, data, intake_id=reservation.intake_id, uploaded_by=reservation.uploaded_by)
+        self.stored[-1]["reservation"] = reservation  # 받은 그대로(파일 종류)
+        return ref
 
     def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
         if exc := self.fail.get("read"):

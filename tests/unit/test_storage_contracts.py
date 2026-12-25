@@ -910,6 +910,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
                 "reservation_put_started_at": None,
                 "reservation_warnings": [],
                 "reservation_requires_review": False,
+                "reservation_source_format": "md",
                 "reservation_source_type": "official_policy",
             }
 

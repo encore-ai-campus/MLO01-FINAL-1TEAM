@@ -13,20 +13,20 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from starlette.datastructures import FormData, UploadFile
+from starlette.datastructures import FormData
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes, reservation_conflict)
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
+from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
@@ -39,6 +39,7 @@ from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
 from rag_shared.source_header import invalid, kept_values, with_header
+from rag_shared.upload_formats import FORMATS, MARKDOWN, shown
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -172,11 +173,13 @@ def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
     return block, warn
 
 
-async def put_raw(state, doc_id: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str) -> VersionRef:
+async def put_raw(state, doc_id: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str,
+                  source_format: str = MARKDOWN) -> VersionRef:
     """원천 저장소에 사전 확정한 SHA-256 과 원본을 저장해 주소·판 ID 를 받습니다.
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
     timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
-    reservation = UploadReservation(intake_id=intake_id, uploaded_by=uploaded_by, size=len(data), sha256=sha256)
+    reservation = UploadReservation(intake_id=intake_id, uploaded_by=uploaded_by, size=len(data), sha256=sha256,
+                                    media_type=FORMATS[source_format].media_type)
     async with asyncio.timeout(timeout_s):
         return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, sha256)
 
@@ -206,6 +209,7 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: DocumentWorkflowPolicy,
+    **source: Any,  # 올린 형식과 늘 검수로 보낼 형식(`evaluate_upload`)
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
@@ -240,6 +244,7 @@ def _check_access(
         existing_doc_type=existing.doc_type if existing else None,
         existing_sec_level=existing.security_level if existing else None,
         existing_has_pending_review=existing.has_pending_review if existing else False,
+        **source,
     )
     if not decision.allowed and decision.http_status == 403:
         raise _UploadDenied(403, decision.error_code, decision.message, decision.audit_reason or "role_required")
@@ -310,7 +315,8 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
     "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
                    "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
     "properties": {
-        "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
+        "file": {"type": "string", "format": "binary", "description": f"원본 파일. 기본은 {shown(FORMATS)}, 회사 설정에 따라 다름. "
+                                                                      "Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"},
         "mode": {"type": "string", "enum": ["new", "new_version"]},
         "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
         "reason": {"type": "string", "description": f"올리는 까닭. 앞 200자만 업로드 기록에. {_PII_BLOCK_TEXT} "
@@ -342,20 +348,17 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
          "호출 한도를 확인하지 못한 경우에도 반환합니다.",
 }))
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
-    """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
+    """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
-    if not isinstance(file, UploadFile) or PurePosixPath(file.filename or "").suffix.lower() != ".md":
-        raise invalid(["DATA:INVALID_VALUE:file"], "Markdown(.md) 파일 하나를 올립니다.")
+    formats = request_policy(request, "upload_formats")
+    source_format = upload_format(file, formats.allowed)
     if mode not in ("new", "new_version"):
         raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
-    try:
-        raw = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeDecodeError:
-        raise invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
-    formed = not raw.startswith("---")  # 머리말 없는 파일
+    uploaded = await read_upload(file, source_format)
+    formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
     revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
@@ -369,7 +372,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if revising and _can_see(ctx, existing):
         fallback = await request.app.state.lookup_previous(target)
     values = form_values(form)
-    text, given = with_header(raw, values, assign and assign + "000", fallback=fallback)
+    text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
     if source.parse_error:
         raise invalid([source.parse_error])
@@ -399,7 +402,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
+        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy, source_format=source_format,
+                                                         review_formats=formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -409,20 +413,22 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope)
+    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
+                              source_format=source_format)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
             doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
                                            assign=assign, reservation=reservation)
             if assign:
-                text, given = with_header(raw, values, doc_id, fallback=fallback)
-            data = text.encode("utf-8") if given else await _original(file)
+                text, given = with_header(uploaded.text, values, doc_id, fallback=fallback)
+            data = uploaded.stored(text, rewritten=bool(given))
             key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()
             await session.prepare_put(job_id, sha, len(data))
             try:
-                ref = await put_raw(request.app.state, doc_id, data, uploaded_by=uploader, intake_id=intake_id, sha256=sha)
+                ref = await put_raw(request.app.state, doc_id, data, uploaded_by=uploader, intake_id=intake_id, sha256=sha,
+                                    source_format=source_format)
             except Exception as exc:
                 if isinstance(exc, StorageError) and exc.definitive_put_failure:
                     await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
@@ -430,10 +436,10 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                     raise
                 raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
             job = Job(job_id, uploader, doc_id, ref.uri, ref.version_id, sha, intake_id,
-                      warnings=warnings, trace_id=tid, requires_review=requires_review)
+                      warnings=warnings, trace_id=tid, requires_review=requires_review, source_format=source_format)
             detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": ref.version_id,
                       "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
-                      "requires_review": requires_review, "trace_id": tid}
+                      "requires_review": requires_review, "source_format": source_format, "trace_id": tid}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
@@ -446,12 +452,6 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": job.warnings, "trace_id": tid}
-
-
-async def _original(file: UploadFile) -> bytes:
-    """머리말을 고치지 않은 파일은 올린 바이트 그대로 저장(재설계 v0.6 결정 27: 원본을 그대로 둠)."""
-    await file.seek(0)
-    return await file.read()
 
 
 async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:

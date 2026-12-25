@@ -3,10 +3,13 @@ import asyncio
 import re
 
 import asyncpg
+import pytest
 from integration_common import FORMATS, MIGRATIONS
-from test_api_rate_limits import isolated_db
+from test_api_rate_limits import isolated_db, role_pool
 
-from rag_pipeline.convert.errors import FORMATS as CONVERTED, NOTICE, NOTICES
+from rag_pipeline.convert.errors import NOTICE, NOTICES
+from rag_shared.db_contract_v24 import FEATURES
+from rag_shared.upload_formats import FORMATS as UPLOAD_FORMATS
 
 GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")]
 BAD = [
@@ -24,7 +27,7 @@ def test_the_migration_lists_every_warning_and_format_of_the_code():
     listed = re.search(r"WARN:CONVERT_\('(.*?)'\):", re.sub(r"'\s*\n\s*'", "", sql), re.S)
     names = "".join(re.findall(r"[A-Z_|]+", listed[1])) if listed else "".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M))
     assert sorted(names.split("|")) == sorted(NOTICES)
-    assert {tuple(re.findall(r"'(\w+)'", group)) for group in re.findall(r"source_format IN \(([^)]*)\)", sql)} == {("md", *CONVERTED)}
+    assert {tuple(re.findall(r"'(\w+)'", group)) for group in re.findall(r"source_format IN \(([^)]*)\)", sql)} == {tuple(UPLOAD_FORMATS)}
 
 
 def test_the_db_takes_the_warnings_the_code_makes_and_nothing_else():
@@ -51,4 +54,14 @@ def test_the_db_takes_the_warnings_the_code_makes_and_nothing_else():
             assert await takes(db.owner, []) and await takes(db.owner, GOOD)
             for broken in ([None], [GOOD[0], None], [[GOOD[0]]], [[GOOD[0]], [GOOD[1]]]):
                 assert not await takes(db.owner, broken), broken
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("role", ["rag_app", "rag_pipeline"])
+def test_the_image_check_tells_whether_the_increment_is_there(role):
+    """기동 확인 `upload-formats`: 증분이 없으면 거짓이라 기능 이름을 대고 멈추고(`verify_v24`), 있으면 지나감."""
+    async def go():
+        for increments, there in ((("20261209_03_settings",), False), (None, True)):
+            async with isolated_db(*([increments] if increments else [])) as db, role_pool(db, role) as pool:
+                assert await pool.fetchval(FEATURES["upload-formats"][role]) is there
     asyncio.run(go())
