@@ -55,9 +55,8 @@ def articles_of(cells: list[Cell]) -> list[Block]:
         own = lead.get(row)
         titles = [heading.title.split("(")[0] for heading in _articles(own)] if own else []
         blocks += own.blocks if own else []
-        for cell in beside.get(row, []):
-            if cell.row == row or titles:  # 여러 조문에 걸쳐 합친 칸은 조문마다 되풀이
-                blocks += _quoted(cell, names, list(dict.fromkeys(titles)))
+        for cell in (cell for cell in beside.get(row, []) if cell.row == row or titles):  # 여러 조문에 걸쳐 합친 칸은 조문마다 되풀이
+            blocks += _quoted(cell, names, list(dict.fromkeys(titles)))
     return blocks
 
 
