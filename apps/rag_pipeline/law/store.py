@@ -15,7 +15,7 @@ from rag_pipeline.law.versions import Slot, Stored
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_pipeline.retag_chunks import look_again, retag_one
 from rag_shared.embedding import embed_text
-from rag_shared.laws import DOC_CODE, NUMBERED_SQL, parse_name, split_articles
+from rag_shared.laws import DOC_CODE, NUMBERED_SQL, OLD_PART, RULE, parse_name, split_articles
 from rag_shared.tokenize import tsv_source
 
 LAW = ("law_version_id", "doc_code", "law_version", "title", "category", "source_org", "promulgated_date",
@@ -157,11 +157,11 @@ async def old_laws(conn) -> list[OldLaw]:
         WITH old AS (SELECT substring(doc_code from '\d+') AS serial, doc_code LIKE 'LAW-API-ADM-%' AS is_rule, min(effective_from) AS effective,
                regexp_replace(min(title), '^\[[^\]]*\] | \(\d+/\d+\)$', '', 'g') AS title, min(category) AS category,
                array_agg(doc_code ORDER BY doc_code) AS doc_codes, bool_or(status = 'active') AS used
-        FROM law_reference WHERE doc_code ~ '^LAW-API-(ADM-)?\d+-P\d+$' GROUP BY 1, 2)
+        FROM law_reference WHERE doc_code ~ $2 GROUP BY 1, 2)
         SELECT * FROM old WHERE used OR NOT EXISTS (SELECT FROM law_reference n WHERE n.doc_code ~ $1
             AND regexp_replace(n.title, '\s', '', 'g') = regexp_replace(old.title, '\s', '', 'g'))
         ORDER BY is_rule, serial
-    """, NUMBERED_SQL)
+    """, NUMBERED_SQL, f"^{DOC_CODE}({RULE})?[0-9]+{OLD_PART}")
     return [OldLaw(int(r["serial"]), r["is_rule"], r["effective"], r["title"], r["category"], tuple(r["doc_codes"])) for r in rows]
 
 
