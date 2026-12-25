@@ -38,6 +38,8 @@ HEAD = ("---\ndoc_id: {0}\ntitle: {0}\ndoc_type: official_policy\nsource_tier: 1
         "allowed_depts: [ALL_EMP]\nsecurity_level: C\neffective_from: 2026-01-01\nclassification_method: manual_frontmatter\n---\n")
 BODIES = {"CARD-SRC": "법인카드 정산은 매월 말일까지 한다", "CARD-B": "부서장은 법인카드 정산 내역을 확인한다",
           "CARD-C": "법인카드 정산이 늦으면 한도를 줄인다", "ETC-1": "연차 신청은 사흘 전에 한다"}
+WAITING = ("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"  # 이 DB 에서 사전 잠금을 기다리는 쪽이 있음
+           " AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))")
 SAVED = "SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'dictionary-applied'"
 
 
@@ -246,17 +248,19 @@ def test_a_publish_that_read_the_old_dictionary_is_waited_for(scenario, tokenize
                 return asyncio.create_task(one(kind(pipe, MemoryOriginalStore(), CountingEmbedder(), tokenizer), pipe))
             held = await reopen(Slow, "CARD-B")
             await reached.wait()
-            if turned == "on":
-                await (await reopen(worker.Worker, "CARD-SRC"))
-            else:
-                await close("CARD-SRC")
-            round_ = asyncio.create_task(follow_dictionary(pipe))
-            while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND NOT granted"
-                                           " AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"):
-                assert not round_.done(), "커밋 앞의 게시를 기다리지 않고 끝남"
-                await asyncio.sleep(0.02)
-            release.set()
-            await asyncio.gather(held, round_)
+            try:
+                if turned == "on":
+                    await (await reopen(worker.Worker, "CARD-SRC"))
+                else:
+                    await close("CARD-SRC")
+                round_ = asyncio.create_task(follow_dictionary(pipe))
+                while not await owner.fetchval(WAITING):
+                    assert not round_.done(), "커밋 앞의 게시를 기다리지 않고 끝남"
+                    await asyncio.sleep(0.02)
+            finally:
+                release.set()
+                await held
+            await round_
         rows = await _rows(owner)
         assert rows["CARD-B::v1.0::c001"]["concept_ids"] == (["CON-CARD"] if turned == "on" else [])
         for doc_id in ("CARD-B", "CARD-C"):
@@ -278,7 +282,8 @@ def test_a_publish_that_never_ends_delays_others_only_up_to_the_limit(scenario, 
                 await lock_dictionary(endless)
                 await _add_term(owner, "CON-1", "시험결재문서")
                 round_ = asyncio.create_task(follow_dictionary(pipe))
-                while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)"):
+                while not await owner.fetchval(WAITING):
+                    assert not round_.done(), "커밋 앞의 게시를 기다리지 않고 끝남"
                     await asyncio.sleep(0.02)
                 began = time.monotonic()
                 async with other.transaction():  # 다른 게시
