@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from rag_pipeline.chunk_history import retag_payload, row_count
 from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
 from rag_pipeline.jobs import skip_failed
-from rag_pipeline.jobs.sweep import Sweep, load, next_sweep, save
+from rag_pipeline.jobs.sweep import LOCK_SQL, Sweep, save, start
 from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import header_or_empty
@@ -110,20 +110,24 @@ async def _walk(conn, tally, walk: Walk) -> bool:
         await save(conn, walk.sweep)
 
 
+async def _begin(conn, deadline: float) -> Walk:
+    """지금 사전을 올리고 볼 것을 정함. 확인 기록을 잠근 채 사전을 읽어, 그 사이 끝난 설치의 표시를 놓치지 않음."""
+    async with conn.transaction():
+        await conn.execute(LOCK_SQL)
+        dictionary = await IndexDictionary.load(conn)
+        return Walk(dictionary, await start(conn, dictionary_fingerprint([row for row, _ in dictionary.patterns])), deadline)
+
+
 async def retag(conn, tally) -> None:
     """`done` 은 고쳐 쓴 청크 수."""
     deadline = time.monotonic() + BUDGET_S
-    sweep = await load(conn)
     while True:
-        dictionary = await IndexDictionary.load(conn)
-        fingerprint = dictionary_fingerprint([row for row, _ in dictionary.patterns])
-        sweep = next_sweep(sweep, fingerprint, await conn.fetchval("SELECT clock_timestamp()"))
-        await save(conn, sweep)  # 쓰기 전에 적음: 도중에 죽어도 이 사전으로 일부를 썼다는 것이 남음
+        walk = await _begin(conn, deadline)
         try:
-            finished = await _walk(conn, tally, Walk(dictionary, sweep, deadline))
+            finished = await _walk(conn, tally, walk)
             break
         except DictionaryChanged:
-            continue
+            await save(conn, walk.sweep)
     if not finished:
         log.info("시간이 다 되어 다음 실행이 이어서 함", extra={"event": "job.partial"})
-    await save(conn, sweep.close() if finished else sweep)
+    await save(conn, walk.sweep.close() if finished else walk.sweep)
