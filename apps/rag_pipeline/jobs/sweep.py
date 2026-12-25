@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from rag_shared.current_version import KST
+
 STAGES = ("documents", "laws")
 # updated_at 은 고친 트랜잭션이 시작한 시각이라, 훑기 앞에 시작해 뒤에 커밋된 변경은 하루 겹쳐 봐야 잡힘
 OVERLAP = timedelta(days=1)
@@ -54,15 +56,16 @@ class Sweep:
 def next_sweep(last: Sweep | None, fingerprint: str, now: datetime) -> Sweep:
     """마친 적이 없으면 모두, 하던 것이 있으면 이어서, 같은 사전으로 마쳤으면 그 뒤로 고쳐진 문서만.
     하던 중에 사전이 바뀌었으면 그 자리에서 새 사전으로 모두: 처음으로 돌아가면 사전이 날마다 바뀌는 회사에서 뒤쪽 판에 영영 닿지 않음."""
+    at = now.astimezone(KST).isoformat()
     if last is None:
-        return Sweep(fingerprint, now.isoformat())
+        return Sweep(fingerprint, at)
     if last.fingerprint != fingerprint:
         if last.finished:
-            return Sweep(fingerprint, now.isoformat())
-        return Sweep(fingerprint, now.isoformat(), stage=last.stage, after=last.after, until=[last.stage, last.after])
+            return Sweep(fingerprint, at)
+        return Sweep(fingerprint, at, stage=last.stage, after=last.after, until=[last.stage, last.after])
     if not last.finished:
         return last
-    return Sweep(fingerprint, now.isoformat(), (datetime.fromisoformat(last.started_at) - OVERLAP).isoformat())
+    return Sweep(fingerprint, at, (datetime.fromisoformat(last.started_at) - OVERLAP).isoformat())
 
 
 async def load(conn) -> Sweep | None:

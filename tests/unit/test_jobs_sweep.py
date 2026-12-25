@@ -1,6 +1,6 @@
 """`retag` 가 무엇을 얼마나 볼지 고르는 규칙과 사전 지문."""
 import random
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -16,7 +16,7 @@ ROW = {"concept_id": "C", "dict_version": "v1", "canonical_term": "결재", "syn
 
 
 def test_same_dictionary_looks_only_at_recently_changed_documents_with_a_day_of_overlap():
-    sweep = next_sweep(DONE, "a", NOW)
+    sweep = next_sweep(DONE, "a", NOW.astimezone(UTC))  # DB 시각은 UTC 로 읽힘
     assert (sweep.started_at, sweep.finished) == (NOW.isoformat(), False)
     assert datetime.fromisoformat(sweep.since) == NOW - timedelta(days=2)
 
