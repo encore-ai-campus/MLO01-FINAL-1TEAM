@@ -111,7 +111,7 @@ OMITTED = [
     ("/admin/v1/ontology/requests/mine", "concept_candidate_limit_default"),
     ("/admin/v1/audit-logs?from=2026-12-01&to=2026-12-01", "audit_limit_default"),
     (SEARCH, "search_limit_default"), (ARCHIVE, "archive_limit_default")]
-SIZED = [(create_app, "max_body_bytes", 65536), (create_pipeline, "upload_max_bytes", 2097152)]
+SIZED = [(create_app, "max_body_bytes", 65536), (create_pipeline, "upload_max_bytes", 10485760)]
 
 
 def test_every_request_limit_has_a_case_here():
@@ -157,6 +157,12 @@ def test_ui_context_tells_the_screen_only_the_input_limits(app):
         "ojt_question_max_chars": 500, "ojt_dept_questions_max": 10, "ojt_public_questions_min": 3, "ojt_public_questions_max": 5,
         "reason_max_chars": 200, "document_query_max_chars": 100, "concept_query_max_chars": 100, "concept_term_max_chars": 128,
         "concept_synonyms_max_items": 50, "concept_description_max_chars": 2000, "upload_max_bytes": 5}
+
+
+def test_ui_context_tells_the_screen_the_formats_but_not_the_conversion_limits(app):
+    formats = DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf"), "review": ("pdf",)})
+    app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"}, upload_formats=formats)
+    assert request(app, "GET", "/api/v1/ui/context").json()["upload_formats"] == {"allowed": ["md", "pdf"], "review": ["pdf"]}
 
 
 def test_swagger_shows_the_default_in_words_not_a_fixed_number(app):

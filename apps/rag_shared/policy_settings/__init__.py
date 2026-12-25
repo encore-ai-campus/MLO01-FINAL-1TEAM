@@ -20,6 +20,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
+from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -51,9 +52,10 @@ KEYS: dict[str, type[BaseModel]] = {
     "document_review_cycle": DocumentReviewCycle,
     "document_terms": DocumentTermsPolicy,
     "law_sync": LawSyncPolicy,
+    "upload_formats": UploadFormatsPolicy,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가 읽음
-PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits")
+PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits", "upload_formats")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
     "admin_features": AdminFeatures(),
@@ -66,6 +68,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "document_review_cycle": DEFAULT_REVIEW_CYCLE,
     "document_terms": DEFAULT_DOCUMENT_TERMS,
     "law_sync": DEFAULT_LAW_SYNC,
+    "upload_formats": DEFAULT_UPLOAD_FORMATS,
 }
 
 

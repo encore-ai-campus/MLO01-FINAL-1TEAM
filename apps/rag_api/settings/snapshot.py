@@ -23,6 +23,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
+from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
@@ -72,6 +73,7 @@ class AppSettingsSnapshot:
     document_review_cycle: DocumentReviewCycle = DEFAULTS["document_review_cycle"]
     document_terms: DocumentTermsPolicy = DEFAULTS["document_terms"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 트리거
     law_sync: LawSyncPolicy = DEFAULTS["law_sync"]  # 받는 곳은 PIPE 의 작업, APP 은 조회 API 의 `future_known`
+    upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]  # 쓰는 곳은 접수 앱 · 워커, APP 은 화면에 알려 줌
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

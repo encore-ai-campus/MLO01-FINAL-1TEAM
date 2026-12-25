@@ -93,11 +93,11 @@ def test_body_and_upload_size_change_on_both_running_apps(monkeypatch):
             async def search(size):
                 r = await client.post(SEARCH, headers=ADMIN | {"content-type": "application/json"}, content=b'{"query": ""}' + b" " * size)
                 return r.status_code
-            assert (await upload(30_000), await upload(3_000_000), await search(20_000)) == (422, 413, 422)
+            assert (await upload(3_000_000), await upload(11_000_000), await search(20_000)) == (422, 413, 422)
             await limits.put(upload_max_bytes=20_000, max_body_bytes=16_384)
             assert (await upload(10_000), await upload(30_000), await search(10_000), await search(20_000)) == (422, 413, 422, 413)
-            await limits.put(upload_max_bytes=4_000_000)
-            assert (await upload(3_000_000), await search(20_000)) == (422, 422)
+            await limits.put(upload_max_bytes=12_000_000)
+            assert (await upload(11_000_000), await search(20_000)) == (422, 422)
 
     asyncio.run(run())
 

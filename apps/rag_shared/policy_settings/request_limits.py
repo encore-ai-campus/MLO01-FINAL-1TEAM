@@ -80,7 +80,7 @@ class RequestLimitsPolicy(PolicyModel):
 
 
 DEFAULT_REQUEST_LIMITS = RequestLimitsPolicy(
-    max_body_bytes=65_536, upload_max_bytes=2_097_152,
+    max_body_bytes=65_536, upload_max_bytes=10_485_760,
     search_query_max_chars=200, search_dept_filter_max_items=10, search_limit_default=10, search_limit_max=30,
     archive_limit_default=20, archive_limit_max=50,
     qa_question_max_chars=500, qa_previous_query_max_chars=500, qa_history_max_turns=6, qa_history_item_max_chars=500,

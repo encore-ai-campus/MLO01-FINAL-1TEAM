@@ -19,7 +19,7 @@ Trim = BeforeValidator(lambda v: v.strip() if isinstance(v, str) else v)
 
 def test_defaults_are_the_values_of_the_old_bundled_file():
     assert RAW == {
-        "max_body_bytes": 65536, "upload_max_bytes": 2097152, "search_query_max_chars": 200, "search_dept_filter_max_items": 10,
+        "max_body_bytes": 65536, "upload_max_bytes": 10485760, "search_query_max_chars": 200, "search_dept_filter_max_items": 10,
         "search_limit_default": 10, "search_limit_max": 30, "archive_limit_default": 20, "archive_limit_max": 50,
         "qa_question_max_chars": 500, "qa_previous_query_max_chars": 500, "qa_history_max_turns": 6,
         "qa_history_item_max_chars": 500, "qa_doc_ids_max_items": 10, "feedback_answer_max_chars": 8000,

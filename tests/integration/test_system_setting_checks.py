@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -81,6 +81,10 @@ def _limits(**changes) -> dict:
     return DEFAULTS["request_limits"].model_dump(mode="json") | changes
 
 
+def _formats(**changes) -> dict:
+    return DEFAULTS["upload_formats"].model_dump(mode="json") | changes
+
+
 def _limit_edges() -> Iterator[dict]:
     """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
     for name, field in RequestLimitsPolicy.model_fields.items():
@@ -140,6 +144,7 @@ BASES: dict[str, list] = {
     "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
                  {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
+    "upload_formats": [_formats(), _formats(allowed=["md"], review=[]), _formats(review=["md", "pdf"], max_pages=600, timeout_seconds=300)],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -196,6 +201,12 @@ RELATED: dict[str, list] = {
         {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["001872"]},                    # 두 목록에 함께
         {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-21828", "001872"]},
         {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-1872"]},
+    ],
+    "upload_formats": [
+        *(_formats(**change) for change in (
+            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"], "review": ["docx"]}, {"allowed": ["pdf", "md"], "review": ["pdf"]},
+            {"allowed": ["MD"], "review": []}, {"allowed": [["md"]], "review": []}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
+            {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301})),
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},

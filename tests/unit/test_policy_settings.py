@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync"]
+                          "law_sync", "upload_formats"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -34,6 +34,26 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
+    assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
+
+
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+
+
+@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+                                    {"max_pages": 600, "timeout_seconds": 300}])
+def test_upload_formats_accepts_the_ends_and_markdown_only(change):
+    assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
+    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
+def test_upload_formats_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("upload_formats", raw)
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}

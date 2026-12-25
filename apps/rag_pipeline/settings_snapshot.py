@@ -14,6 +14,7 @@ from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, used_versions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
@@ -51,6 +52,7 @@ class PipeSettingsSnapshot:
     document_workflow_policy: DocumentWorkflowPolicy = DEFAULTS["document_workflow_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
+    upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]
 
 
 async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = None) -> PipeSettingsSnapshot:

@@ -48,7 +48,7 @@ UI_LIMITS = frozenset((
 
 @router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
-    """WEB 화면의 부서 선택 메뉴 · 워크플로우 권한 요약 · 입력칸 한도를 제공한다."""
+    """WEB 화면의 부서 선택 메뉴 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식을 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     return {
@@ -57,6 +57,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "authenticated": active,
         "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
+        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
     }
 
 
