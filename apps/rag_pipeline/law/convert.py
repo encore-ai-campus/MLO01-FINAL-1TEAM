@@ -20,6 +20,7 @@ _ROMAN = re.compile(r"([Ⅰ-Ⅻ]+|[IVX]+)\s*[.．]\s*(.+)")  # 첫 제목만 영
 _IMAGE = re.compile(r"<img\b[^>]*>(?:\s*<img\b[^>]*>)*", re.I)
 IMAGE_MARK = "[수식/도표 원문 참조]"  # 법령 팩과 같은 글자
 _NOTE = re.compile(r"\s*<[^<>]*>")  # 제목 뒤의 <개정 2009.12.31>
+_EFFECT = re.compile("위헌|헌법불합치|유효함")  # 조문의 효력을 바꾸는 참고자료. `[본조신설 …]` 같은 이력만 있는 것은 넣지 않음
 _CLAUSES = (("항", ""), ("호", "  "), ("목", "    "))
 WHOLE = "본문"
 LAW_ORG, RULE_ORG = "법제처 국가법령정보센터", "법제처 행정규칙"
@@ -116,7 +117,8 @@ def _law_units(node: dict) -> list[_Unit]:
     branch = str(node.get("조문가지번호") or "").strip()
     name = f"제{law_number(node.get('조문번호'))}조" + (f"의{law_number(branch)}" if branch else "")
     title = _flat(node.get("조문제목")).strip() or ("삭제" if _REMOVED.match(lead) else "")
-    text = _clean("\n\n".join([lead, *_clause_lines(node)]))
+    note = _flat(node.get("조문참고자료")).strip()
+    text = _clean("\n\n".join([lead, *_clause_lines(node), *([note] if _EFFECT.search(note) else [])]))
     return [_Unit(f"{name} ({title})" if title else name, text)]
 
 

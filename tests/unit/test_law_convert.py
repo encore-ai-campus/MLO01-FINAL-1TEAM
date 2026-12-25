@@ -39,6 +39,21 @@ def test_law_paragraphs_items_and_subitems():
     assert "## 제2장 거주자의 종합소득 및 퇴직소득에 대한 납세의무 · 제1절 비과세\n" in law.markdown
 
 
+def _law_with(**changes):
+    law = json.loads(_raw("law_labor.json"))
+    node = next(n for n in law["법령"]["조문"]["조문단위"] if n["조문여부"] == "조문")
+    node.update(changes)
+    return from_law_json(json.dumps(law).encode())
+
+
+def test_only_notes_about_effect_are_kept():
+    unfit = "[전문개정 2010.5.14][헌법불합치, 2021헌마785, 2026.11.26 제17조 제2항은 헌법에 합치되지 아니한다.]"
+    for note in (unfit, "[단순위헌, 2014헌바148]", "[본조신설 2023.6.13][부칙 제2조의 규정에 의하여 2027년 12월 31일까지 유효함]"):
+        assert split_articles(_law_with(조문참고자료=note).markdown)[0][1].endswith(f"목적으로 한다.\n\n{note}")
+    for note in ("[본조신설 2012.2.1]", None):
+        assert split_articles(_law_with(조문참고자료=note).markdown)[0][1].endswith("목적으로 한다.")
+
+
 def test_rule_with_a_cell_per_article():
     rule = from_rule_xml(_raw("rule_cells.xml"))
     assert (rule.number, rule.serial, rule.in_force) == ("21828", 2100000289968, True)
