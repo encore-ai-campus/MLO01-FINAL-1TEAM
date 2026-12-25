@@ -35,6 +35,7 @@ from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 
 # {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
@@ -79,13 +80,15 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 
 @dataclass(frozen=True)
 class Edit:
-    """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`."""
+    """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`,
+    `limits` 는 `request_limits`."""
     pool: object
     ctx: AuthContext
     trace_id: str
     ip: str | None
     policy: OntologyPolicy
     pii_block: tuple[str, ...]
+    limits: RequestLimitsPolicy
     audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
 
 
@@ -187,11 +190,11 @@ async def _record(conn, edit: Edit, detail: dict) -> UUID:
                               edit.ip)
 
 
-def create_fields(policy: OntologyPolicy, body: ConceptCreateRequest) -> dict:
+def create_fields(edit: Edit, body: ConceptCreateRequest) -> dict:
     """추가할 필드: 보낸 값을 정리하고(보내지 않은 allowed_depts 만 빠짐, C · D 는 서버가 채움) 보내지 않은 용어 종류 · 등급은
     모델 기본값(기동 때 굳음) 대신 요청 때 설정 ontology_policy.create_defaults(C11)."""
-    sent = cleaned(body.model_dump(exclude_none=True))
-    return sent | {name: value for name, value in policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
+    sent = cleaned(body.model_dump(exclude_none=True), edit.limits)
+    return sent | {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
 
 
 async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
@@ -213,7 +216,7 @@ async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
 
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
-    sent = create_fields(edit.policy, body)
+    sent = create_fields(edit, body)
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     async with edit.pool.acquire() as conn, conn.transaction():
         concept = await insert_concept(conn, edit, sent)
@@ -256,7 +259,7 @@ async def apply_update(conn, edit: Edit, concept_id: str, sent: dict) -> dict:
 
 
 async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest) -> ConceptResponse:
-    sent = cleaned(body.model_dump(exclude_unset=True))
+    sent = cleaned(body.model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)

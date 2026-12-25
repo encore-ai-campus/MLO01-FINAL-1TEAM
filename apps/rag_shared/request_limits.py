@@ -30,8 +30,8 @@ def limits_scope(policy: RequestLimitsPolicy) -> Iterator[None]:
 
 
 def current_limits() -> RequestLimitsPolicy:
-    """지금 요청의 한도. 요청 모델의 검증 안에서만 씀: 범위 밖에서는 아무 표시 없이 기본값이라, `request` 가 있는 자리는
-    `request_policy(request, "request_limits")` 로 읽어 인자로 넘긴다."""
+    """지금 요청의 한도. 요청 모델의 검증 안에서만 씀: 범위 밖에서는 아무 표시 없이 기본값이라, 서비스 코드는 라우트가
+    `request_policy(request, "request_limits")` 로 읽은 값을 인자로 받는다."""
     return _limits.get(DEFAULTS["request_limits"])
 
 

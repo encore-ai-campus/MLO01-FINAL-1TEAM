@@ -53,7 +53,8 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
     return ontology_admin.Edit(request.app.state.pool, ctx, trace_id(request), client_ip(request),
-                               request_policy(request, "ontology_policy"), pii_block(request))  # 요청 고정 스냅샷
+                               request_policy(request, "ontology_policy"), pii_block(request),  # 요청 고정 스냅샷
+                               request_policy(request, "request_limits"))
 
 
 @router.get(CONCEPTS, summary="용어 사전 목록",

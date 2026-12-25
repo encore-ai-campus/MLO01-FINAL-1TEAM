@@ -27,6 +27,7 @@ class Viewer:
     user_id: UUID
     trace_id: str
     ip: str | None
+    max_days: int  # 조회 기간 상한(요청에 고정한 설정 `audit_range_max_days`)
 
 
 def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[datetime, datetime]],
@@ -59,7 +60,7 @@ async def _check_period(conn, start: datetime, end: datetime) -> None:
 @asynccontextmanager
 async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) -> AsyncIterator[tuple]:
     """기간 확인 → `audit_log_view` → 본문(호출자)을 한 트랜잭션에서. 연결과 조회 조건(이번 감사 행 제외, `size` 는 호출자)을 넘김."""
-    start, end = query.window()
+    start, end = query.window(viewer.max_days)
     detail = {**query.conditions(), "trace_id": viewer.trace_id, **({"export": True} if export else {})}
     try:
         async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
@@ -79,7 +80,7 @@ def _item(row) -> AuditLogItem:
 
 
 async def list_logs(pool, query: AuditLogQuery, viewer: Viewer) -> AuditLogListResponse:
-    after = query.cursor_key(*query.window())
+    after = query.cursor_key(*query.window(viewer.max_days))
     async with _audited(pool, query, viewer, export=False) as (conn, scope):
         rows = await fetch_logs(conn, replace(scope, size=query.limit + 1, after=after))
     page = rows[:query.limit]

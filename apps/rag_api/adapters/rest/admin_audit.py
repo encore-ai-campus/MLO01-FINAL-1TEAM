@@ -41,7 +41,8 @@ _ERRORS = error_responses({
 
 
 async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("audit_logs"))]) -> view.Viewer:
-    return view.Viewer(ctx.user_id, trace_id(request), client_ip(request))
+    return view.Viewer(ctx.user_id, trace_id(request), client_ip(request),
+                       request_policy(request, "request_limits").audit_range_max_days)
 
 
 AuditAdmin = Annotated[view.Viewer, Depends(require_audit_admin)]

@@ -114,15 +114,15 @@ def query(**kw):
 
 
 def test_window_is_kst_inclusive_and_bounded_by_to():
-    assert query().window() == (datetime(2026, 12, 1, tzinfo=KST), datetime(2026, 12, 3, tzinfo=KST))
-    assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window()[1] == datetime(2027, 1, 2, tzinfo=KST)
-    assert query(reason="role_required").window() == query(action="doc_reject,acl_denied", reason="not_found").window()
+    assert query().window(366) == (datetime(2026, 12, 1, tzinfo=KST), datetime(2026, 12, 3, tzinfo=KST))
+    assert query(**{"from": "2026-01-01", "to": "2027-01-01"}).window(366)[1] == datetime(2027, 1, 2, tzinfo=KST)
+    assert query(reason="role_required").window(366) == query(action="doc_reject,acl_denied", reason="not_found").window(366)
     with pytest.raises(ApiError) as exc:
-        query(action="doc_reject", reason="role_required").window()
+        query(action="doc_reject", reason="role_required").window(366)
     assert exc.value.extra == {"field": "reason"}
     for bad in ({"from": "2026-01-01", "to": "2027-01-02"}, {"from": "2026-12-03"}):
         with pytest.raises(ApiError) as exc:
-            query(**bad).window()
+            query(**bad).window(366)
         assert exc.value.extra == {"field": "to"}
 
 
@@ -140,7 +140,7 @@ def test_filters_conditions_and_unknown_values():
 
 
 def test_cursor_round_trip_shape_and_window():
-    start, end = query().window()
+    start, end = query().window(366)
     stamp = datetime(2026, 12, 1, 0, 0, 0, 5, tzinfo=UTC)
     cursor = audit_cursor(stamp, OWN)
     assert cursor == f"2026-12-01T09:00:00.000005|{OWN}" and len(cursor) <= 64  # 한국 시각, 시간대 표기 없음
@@ -261,9 +261,9 @@ def test_end_dates_without_utc_are_422_before_db(path, day, field):
 
 
 def test_dates_next_to_the_ends_convert_and_missing_side_is_skipped():
-    assert query(**{"from": "0001-01-02", "to": "0001-01-02"}).window() == (
+    assert query(**{"from": "0001-01-02", "to": "0001-01-02"}).window(366) == (
         datetime(1, 1, 2, tzinfo=KST), datetime(1, 1, 3, tzinfo=KST))
-    assert query(**{"from": "9999-12-30", "to": "9999-12-30"}).window() == (
+    assert query(**{"from": "9999-12-30", "to": "9999-12-30"}).window(366) == (
         datetime(9999, 12, 30, tzinfo=KST), datetime(9999, 12, 31, tzinfo=KST))
     assert (kst_range_unconvertible(date.min, None), kst_range_unconvertible(None, date.max)) == ("start", "end")
     assert kst_range_unconvertible(None, None) is None

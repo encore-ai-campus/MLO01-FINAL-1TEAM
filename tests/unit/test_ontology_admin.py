@@ -19,10 +19,11 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
-from rag_shared.policy_settings import parse_setting
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
 
+LIMITS = DEFAULTS["request_limits"]
 ADMIN = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="HR",
                     extra_depts=["FIN"], active_pack="it_service", snapshot_at=datetime.now(UTC))
 
@@ -35,7 +36,7 @@ def field_of(call) -> tuple[int, str | None]:
 
 def test_text_is_trimmed_nfc_and_synonyms_deduplicated():
     decomposed = unicodedata.normalize("NFD", "지출결의서")
-    out = cleaned({"canonical_term": f"  {decomposed} ", "synonyms": ["지결", " 지결 ", "구품"], "allowed_depts": None})
+    out = cleaned({"canonical_term": f"  {decomposed} ", "synonyms": ["지결", " 지결 ", "구품"], "allowed_depts": None}, LIMITS)
     assert out == {"canonical_term": "지출결의서", "synonyms": ["지결", "구품"], "allowed_depts": None}
 
 
@@ -55,12 +56,12 @@ def test_text_is_trimmed_nfc_and_synonyms_deduplicated():
     ({"concept_id": "C" * 65}, "concept_id"),
 ])
 def test_bad_text_is_422_with_field(fields, field):
-    assert field_of(lambda: cleaned(fields)) == (422, field)
+    assert field_of(lambda: cleaned(fields, LIMITS)) == (422, field)
 
 
 def test_concept_id_pattern_accepts_spec_examples():
-    assert cleaned({"concept_id": " CON-HR-002B "}) == {"concept_id": "CON-HR-002B"}
-    assert cleaned({"concept_id": "9" + "-" * 63})["concept_id"] == "9" + "-" * 63
+    assert cleaned({"concept_id": " CON-HR-002B "}, LIMITS) == {"concept_id": "CON-HR-002B"}
+    assert cleaned({"concept_id": "9" + "-" * 63}, LIMITS)["concept_id"] == "9" + "-" * 63
 
 
 def test_term_key_ignores_spaces_and_case():
