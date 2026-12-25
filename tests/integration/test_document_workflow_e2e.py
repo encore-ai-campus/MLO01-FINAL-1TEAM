@@ -67,6 +67,7 @@ def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: DocumentWo
     app.state.original_store = S3OriginalStore(s3, raw_bucket)
     app.state.intake = PgIntake(pool)
     app.state.lookup_doc = ingestion.pg_lookup(pool)
+    app.state.lookup_previous = ingestion.pg_previous(pool)
     app.state.settings_snapshot = settings_snapshot(
         departments={"FIN": True, "HR": True, "ENG": True, "LGL": True, "COMMON": True},
     )

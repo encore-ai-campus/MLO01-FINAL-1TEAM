@@ -42,7 +42,11 @@ def make_app(*, auth_resolver=None):
     async def lookup(doc_id):
         return docs.get(doc_id)
     app.state.cfg = Config("x", "raw")
+
+    async def nothing_kept(doc_id):
+        return {}
     app.state.active_pack, app.state.departments, app.state.lookup_doc = "it_service", DEPTS, lookup
+    app.state.lookup_previous = nothing_kept
     app.state.original_store = MemoryOriginalStore(bucket="raw")
     app.state.intake = MemoryIntake(docs)
     return app
@@ -765,14 +769,18 @@ PREVIOUS = {"title": "지금 제목", "doc_type": "official_policy", "dept_owner
             "required_form_id": "STD-FIN-001"}
 
 
-def with_previous(app, doc_id="IT-FIN-008", info=DocInfo("FIN", ("FIN",), "B", previous=PREVIOUS)) -> list[str]:
-    """그 문서의 조회 결과를 바꿔 끼움. 조회한 문서 ID 를 담는 목록을 돌려줌."""
+def with_previous(app, info=DocInfo("FIN", ("FIN",), "B")) -> list[tuple[str, str]]:
+    """IT-FIN-008 의 조회 결과를 바꿔 끼움. (조회 이름, 문서 ID)를 담는 목록을 돌려줌."""
     calls = []
 
     async def lookup(asked):
-        calls.append(asked)
-        return info if asked == doc_id else None
-    app.state.lookup_doc = lookup
+        calls.append(("doc", asked))
+        return info if asked == "IT-FIN-008" else None
+
+    async def previous(asked):
+        calls.append(("previous", asked))
+        return PREVIOUS
+    app.state.lookup_doc, app.state.lookup_previous = lookup, previous
     return calls
 
 
@@ -810,7 +818,7 @@ def test_revision_keeps_unsent_values_of_the_previous_version(app):
     kept = stored_meta()
     assert {k: kept[k] for k in PREVIOUS} == PREVIOUS and kept["effective_from"] == "2027-01-01"
     assert kept["effective_to"] == "" and "security_level" not in kept
-    assert calls == ["IT-FIN-008"]  # 한 번만 조회
+    assert calls == [("doc", "IT-FIN-008"), ("previous", "IT-FIN-008")]  # 한 번씩만 조회
     # 보낸 값은 보낸 대로, 빈 글자는 비움. 나머지는 이음
     changed = stored_meta(title="새 제목", source_org="", source_url="", chapter_name="")
     assert (changed["title"], changed["source_org"], changed["source_url"]) == ("새 제목", "", "")
@@ -822,22 +830,23 @@ def test_revision_keeps_unsent_values_of_the_previous_version(app):
 
 
 def test_file_with_header_takes_nothing_from_the_previous_version(app):
-    with_previous(app)
+    calls = with_previous(app)
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
-    assert app.state.original_store.raw_bytes("IT-FIN-008") == DOC.encode()
+    assert app.state.original_store.raw_bytes("IT-FIN-008") == DOC.encode() and calls == [("doc", "IT-FIN-008")]
 
 
 @pytest.mark.parametrize("role, dept, level", [("DEPT_MANAGER", "HR", "B"), ("EMPLOYEE", "LGL", "A"), ("ADMIN", "LGL", "A")])
 def test_unsent_values_do_not_reveal_a_hidden_document(app, role, dept, level):
-    """볼 수 없는 문서와 없는 문서는 칸을 빼고 올려도 상태 · 본문 · 감사가 같음."""
+    """볼 수 없는 문서와 없는 문서는 칸을 빼고 올려도 상태 · 본문 · 감사 · 하는 조회가 같음(앞 판은 읽지 않음)."""
     act_as(app, who(role, "FIN"))
     seen = []
-    for info in (DocInfo(dept, (dept,), level, previous={**PREVIOUS, "dept_owner": dept, "allowed_depts": [dept]}), None):
-        with_previous(app, info=info)
+    for info in (DocInfo(dept, (dept,), level), None):
+        calls = with_previous(app, info)
         res = upload(app, "본문\n", mode="new_version", doc_id="IT-FIN-008", effective_from="2027-01-01")
         body = res.json()
         body["error"].pop("trace_id")
         seen.append((res.status_code, body))
+        assert calls == [("doc", "IT-FIN-008")]
     assert seen[0] == seen[1] and seen[0][0] == 422 and app.state.intake.denied == []
     assert seen[0][1]["error"]["issues"] == [f"DATA:MISSING_FIELD:{k}" for k in
                                              ("title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")]

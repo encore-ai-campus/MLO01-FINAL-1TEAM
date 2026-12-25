@@ -74,6 +74,7 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.lookup_doc = ingestion.pg_lookup(pool)
+        app.state.lookup_previous = ingestion.pg_previous(pool)
         original_store = build_original_store(cfg)
         app.state.original_store = original_store
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음

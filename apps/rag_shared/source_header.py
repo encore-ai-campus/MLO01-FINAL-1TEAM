@@ -4,14 +4,27 @@ from collections.abc import Mapping
 from typing import Any
 
 from rag_shared.errors import ApiError
-from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, own_header, parse_source
 
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to")
-# 개정에서 화면이 보내지 않으면 앞 판의 머리말에서 잇는 값. 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
-KEPT_KEYS = ("source_tier", "knowledge_pack", "chapter_id", "chapter_name", "source_org", "source_url", "step_prev", "step_next",
-             "required_form_id")
+# 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
+_ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
+_DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
+_VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", "step_prev", "step_next", "required_form_id")  # 늘 앞 판의 머리말
+
+
+def kept_values(document: Mapping[str, Any], previous: str | None, *, published: bool) -> dict[str, Any]:
+    """개정에서 이을 값. `document` 는 문서 행, `previous` 는 앞 판의 원문, `published` 는 앞 판이 게시된 적이 있는지.
+    되돌린 판의 머리말에는 옛 업무 팩이 남아 있어 게시된 문서는 문서 행을 믿고, 게시된 적이 없는 문서의 행은 첫 판의 값에
+    머물러 있어 머리말을 믿음. 앞 판의 머리말을 읽을 수 없으면 아무것도 잇지 않음."""
+    head = own_header(previous, document["doc_id"])
+    if not head:
+        return {}
+    current = document if published else head
+    return ({k: document[k] for k in _ACCESS_KEYS} | {k: current.get(k) for k in _DOCUMENT_KEYS}
+            | {k: head.get(k) for k in _VERSION_KEYS})
 
 
 def invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:

@@ -12,7 +12,7 @@ import hashlib
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -38,8 +38,7 @@ from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, WHOLE, security_level, validate_source
-from rag_shared.source_header import KEPT_KEYS, invalid, with_header
-from rag_shared.version_header import own_header
+from rag_shared.source_header import invalid, kept_values, with_header
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -76,8 +75,6 @@ class DocInfo:
     security_level: str
     doc_type: str = "official_policy"
     has_pending_review: bool = False
-    # 개정에서 화면이 보내지 않은 칸을 채울 값: 문서의 지금 값 + 앞 판의 머리말(`KEPT_KEYS`). 머리말을 읽을 수 없으면 비어 있음
-    previous: Mapping[str, Any] = field(default_factory=dict)
 
 
 # 응답 모델(Swagger · 응답 검사). 필드 순서는 지금 내는 JSON 순서 그대로(약속서 03E 3 · 4.1 · 5절)
@@ -366,10 +363,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    # 볼 수 없는 문서는 없는 문서와 똑같이 아무것도 잇지 않음. 이으면 응답이 달라져 있는지가 드러남
     existing = await _revision_target(request, ctx, target) if revising else None
-    previous = existing.previous if existing and _can_see(ctx, existing) else {}
-    fallback = {"knowledge_pack": ctx.active_pack} if mode == "new" else previous
+    fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
+    # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
+    if revising and _can_see(ctx, existing):
+        fallback = await request.app.state.lookup_previous(target)
     values = form_values(form)
     text, given = with_header(raw, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
@@ -515,34 +513,17 @@ async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentE
 LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 
 
-def _previous(row) -> dict[str, Any]:
-    """문서 행 + 앞 판 원문 → 이을 값. 앞 판의 머리말을 읽을 수 없으면 아무것도 잇지 않음."""
-    head = own_header(row["raw_markdown"], row["doc_id"])
-    if not head:
-        return {}
-    return {"title": row["title"], "doc_type": row["doc_type"], "dept_owner": row["dept_owner"],
-            "allowed_depts": list(row["allowed_depts"]), **{k: head.get(k) for k in KEPT_KEYS}}
-
-
 def pg_lookup(pool) -> LookupDoc:
-    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부와 이을 값(PostgreSQL).
-    앞 판은 현행 판, 없으면(반려된 새 문서 등) 가장 최근 판."""
+    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부(PostgreSQL)."""
     async def lookup(doc_id: str) -> DocInfo | None:
         row = await pool.fetchrow(
             """
-            SELECT d.doc_id, d.title, d.dept_owner, d.allowed_depts, d.security_level, d.doc_type, prev.raw_markdown,
+            SELECT d.dept_owner, d.allowed_depts, d.security_level, d.doc_type,
                    EXISTS (
                        SELECT 1 FROM document_version v
                        WHERE v.doc_id = d.doc_id AND v.version_status = 'pending_review'
                    ) AS has_pending_review
             FROM document d
-            LEFT JOIN LATERAL (
-                SELECT v.raw_markdown FROM document_version v
-                WHERE v.doc_id = d.doc_id
-                ORDER BY v.version_id IS NOT DISTINCT FROM d.current_version_id DESC,
-                         fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
-                LIMIT 1
-            ) prev ON TRUE
             WHERE d.doc_id = $1
             """,
             doc_id,
@@ -554,9 +535,30 @@ def pg_lookup(pool) -> LookupDoc:
                 row["security_level"],
                 row["doc_type"],
                 bool(row["has_pending_review"]),
-                _previous(row),
             )
             if row
             else None
         )
     return lookup
+
+
+def pg_previous(pool) -> Callable[[str], Awaitable[Mapping[str, Any]]]:
+    """개정에서 이을 값(PostgreSQL). 볼 수 있다고 판정한 문서에만 부름.
+    앞 판은 현행 판 → 게시했던(archived) 가장 최근 판 → 가장 최근 판(한 번도 게시되지 않은 문서)."""
+    # shortcut: 되돌린 뒤 내린 문서는 마지막 현행이 아니라 번호가 가장 큰 archived 판을 고름, 내린 판을 따로 기록하게 되면 바꿈
+    async def previous(doc_id: str) -> Mapping[str, Any]:
+        row = await pool.fetchrow(
+            """
+            SELECT d.doc_id, d.title, d.doc_type, d.source_tier, d.knowledge_pack, d.dept_owner, d.allowed_depts, v.raw_markdown,
+                   v.version_status IN ('active', 'archived') AS published
+            FROM document d
+            JOIN document_version v ON v.doc_id = d.doc_id
+            WHERE d.doc_id = $1
+            ORDER BY v.version_id IS NOT DISTINCT FROM d.current_version_id DESC, v.version_status = 'archived' DESC,
+                     fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
+            LIMIT 1
+            """,
+            doc_id,
+        )
+        return kept_values(row, row["raw_markdown"], published=row["published"]) if row else {}
+    return previous
