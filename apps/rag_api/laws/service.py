@@ -2,6 +2,7 @@
 import asyncio
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 
 from rag_api.contracts.common import ApiError, Status
@@ -30,9 +31,9 @@ async def _in_force(conn, codes: Sequence[str], on: date) -> dict[str, dict]:
     return {row["doc_code"]: row for row in await conn.fetch(sql, *args)}
 
 
-def _future_known(law_id: str, enabled: bool) -> bool:
-    """행정규칙은 법제처가 시행 예정 판을 주지 않고, 동기화를 끈 회사는 새 개정을 받지 않음."""
-    return enabled and not law_id.startswith(RULE)
+def _future_known(law_id: str) -> bool:
+    """행정규칙은 법제처가 시행 예정 판을 주지 않음."""
+    return not law_id.startswith(RULE)
 
 
 def _law_id(doc_code: str) -> str:
@@ -75,36 +76,39 @@ def _hits(query: str, ranked: Sequence[LawRow], versions: dict[str, dict], limit
     return list(found.values())
 
 
-async def find(engine: KnowledgeEngine, pool, asked: LawSearchQuery, *, pack: str, enabled: bool, trace_id: str) -> LawSearchResponse:
-    """`enabled` 는 회사 설정 `law_sync.enabled`."""
-    on = asked.as_of_date or today_kst()
-    # 한 조문이 여러 조각으로 나뉘거나 여러 조문이 한 조각에 묶여 있어 넉넉히 봄
-    ranked, status = await engine.find_laws(asked.q, pack=pack, on=on, k=max(LAW_TOP_K, 2 * asked.limit))
-    versions = await _in_force(pool, list({row.doc_code for row in ranked}), on) if ranked else {}
-    laws = await asyncio.to_thread(_hits, asked.q, ranked, versions, asked.limit)  # 토큰화가 이벤트 루프를 막지 않게
-    return LawSearchResponse(laws=laws, as_of_date=on, future_known=enabled and all(_future_known(law.law_id, enabled) for law in laws),
-                             source=SOURCE, status=Status(is_fallback=status.is_fallback, reason_codes=list(status.reason_codes)),
-                             trace_id=trace_id)
-
-
-# ---- 보기
-
 def _state(row, today: date) -> str:
     if row["effective_from"] > today:
         return "scheduled"
     return "past" if row["effective_to"] and row["effective_to"] < today else "in_force"
 
 
-async def view(pool, law_id: str, as_of_date: date | None, *, enabled: bool, trace_id: str) -> LawResponse:
-    doc_code, today = f"{DOC_CODE}{law_id}", today_kst()
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):  # 조문과 판 목록이 같은 때의 것
-        version = (await _in_force(conn, [doc_code], as_of_date or today)).get(doc_code)
-        periods = await conn.fetch(PERIODS_SQL, doc_code)
-    if version is None:
-        raise ApiError(404, "NOT_FOUND", "그 번호의 법령이 없거나 기준일에 시행 중인 판이 없습니다.")
-    articles = [LawArticle(article=article, heading=heading, text=text)
-                for (article, heading), text in ((article_name(name), text) for name, text in split_articles(version["content_markdown"]))]
-    return LawResponse(law_id=law_id, title=version["title"], effective_from=version["effective_from"], effective_to=version["effective_to"],
-                       articles=articles, versions=[LawPeriod(**dict(row), state=_state(row, today)) for row in periods],
-                       future_known=_future_known(law_id, enabled), source=SOURCE,
-                       source_url=source_url(doc_code, version["law_version"]), trace_id=trace_id)
+@dataclass(frozen=True)
+class LawReader:
+    """요청 하나. `enabled` 는 회사 설정 `law_sync.enabled`."""
+    pool: object
+    enabled: bool
+    trace_id: str
+
+    async def find(self, engine: KnowledgeEngine, asked: LawSearchQuery, pack: str) -> LawSearchResponse:
+        on = asked.as_of_date or today_kst()
+        # 한 조문이 여러 조각으로 나뉘거나 여러 조문이 한 조각에 묶여 있어 넉넉히 봄
+        ranked, status = await engine.find_laws(asked.q, pack=pack, on=on, k=max(LAW_TOP_K, 2 * asked.limit))
+        versions = await _in_force(self.pool, list({row.doc_code for row in ranked}), on) if ranked else {}
+        laws = await asyncio.to_thread(_hits, asked.q, ranked, versions, asked.limit)  # 토큰화가 이벤트 루프를 막지 않게
+        return LawSearchResponse(laws=laws, as_of_date=on, future_known=self.enabled and all(map(_future_known, (law.law_id for law in laws))),
+                                 source=SOURCE, status=Status(is_fallback=status.is_fallback, reason_codes=list(status.reason_codes)),
+                                 trace_id=self.trace_id)
+
+    async def view(self, law_id: str, as_of_date: date | None) -> LawResponse:
+        doc_code, today = f"{DOC_CODE}{law_id}", today_kst()
+        async with self.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):  # 조문과 판 목록이 같은 때의 것
+            version = (await _in_force(conn, [doc_code], as_of_date or today)).get(doc_code)
+            periods = await conn.fetch(PERIODS_SQL, doc_code)
+        if version is None:
+            raise ApiError(404, "NOT_FOUND", "그 번호의 법령이 없거나 기준일에 시행 중인 판이 없습니다.")
+        articles = [LawArticle(article=article, heading=heading, text=text)
+                    for (article, heading), text in ((article_name(name), text) for name, text in split_articles(version["content_markdown"]))]
+        return LawResponse(law_id=law_id, title=version["title"], effective_from=version["effective_from"], effective_to=version["effective_to"],
+                           articles=articles, versions=[LawPeriod(**dict(row), state=_state(row, today)) for row in periods],
+                           future_known=self.enabled and _future_known(law_id), source=SOURCE,
+                           source_url=source_url(doc_code, version["law_version"]), trace_id=self.trace_id)
