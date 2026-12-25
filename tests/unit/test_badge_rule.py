@@ -3,9 +3,9 @@ from datetime import date, datetime
 
 import pytest
 
-from rag_api.contracts.common import add_months, is_unverified, version_badge
-from rag_api.documents.service import is_stale
+from rag_api.contracts.common import version_badge
 from rag_api.shared.config import Config
+from rag_shared.review_cycle import add_months, review_due_on
 
 CFG = Config(database_url="x")
 TODAY = date(2026, 11, 25)
@@ -26,23 +26,6 @@ def test_add_months_is_calendar_months_clamped_to_month_end(start, months, end):
     assert add_months(start, months) == end
 
 
-@pytest.mark.parametrize("basis, long, stale", [
-    (date(2026, 5, 25), False, False),  # 기준 + 6개월 = 오늘 → 아님
-    (date(2026, 5, 24), False, True),   # 하루 지나면 낡음
-    (date(2025, 11, 25), True, False),  # 긴 주기(12개월)도 같은 경계
-    (date(2025, 11, 24), True, True),
-    (date(2026, 5, 24), True, False),   # 같은 날짜가 긴 주기면 아직
-])
-def test_is_unverified_boundary(basis, long, stale):
-    assert is_unverified(basis, long, TODAY, CFG) is stale
-
-
-def test_is_unverified_uses_the_configured_months():
-    cfg = Config(database_url="x", verify_interval_months=1, verify_long_interval_months=2)
-    assert is_unverified(date(2026, 10, 24), False, TODAY, cfg) and not is_unverified(date(2026, 10, 25), False, TODAY, cfg)
-    assert is_unverified(date(2026, 9, 24), True, TODAY, cfg) and not is_unverified(date(2026, 9, 25), True, TODAY, cfg)
-
-
 def test_version_badge_scheduled_wins_over_unverified():
     future, past = date(2026, 11, 26), date(2026, 11, 25)
     assert version_badge(future, TODAY, stale=True) == "scheduled" and version_badge(future, TODAY) == "scheduled"
@@ -53,7 +36,18 @@ HEAD = "---\ndoc_id: D\nchapter_id: {}\n---\n# 제목\n"
 
 
 def stale(doc_type="official_policy", verified=None, created=datetime(2026, 5, 24, 9), head=HEAD.format("ch03")):
-    return is_stale(doc_type, verified, created, head, TODAY, CFG)
+    return review_due_on(doc_type, verified, created, head, CFG) < TODAY
+
+
+@pytest.mark.parametrize("created, chapter, expected", [
+    (datetime(2026, 5, 25), "ch03", False),  # 기준 + 6개월 = 오늘 → 아님
+    (datetime(2026, 5, 24), "ch03", True),   # 하루 지나면 낡음
+    (datetime(2025, 11, 25), "ch01", False),  # 긴 주기(12개월)도 같은 경계
+    (datetime(2025, 11, 24), "ch01", True),
+    (datetime(2026, 5, 24), "ch01", False),  # 같은 날짜가 긴 주기면 아직
+])
+def test_the_due_day_itself_is_not_stale(created, chapter, expected):
+    assert stale(created=created, head=HEAD.format(chapter)) is expected
 
 
 def test_basis_is_the_later_of_verified_and_published():
@@ -79,7 +73,7 @@ def test_missing_or_unreadable_chapter_is_the_short_interval(head):
     assert stale(created=datetime(2025, 12, 1), head=head)  # 11개월: 긴 주기였다면 낡지 않음
 
 
-def test_other_long_interval_chapters_from_config():
-    cfg = Config(database_url="x", verify_long_interval_chapters="ch01,ch02")
-    assert not is_stale("official_policy", None, datetime(2025, 12, 1), HEAD.format("ch02"), TODAY, cfg)
-    assert is_stale("official_policy", None, datetime(2025, 12, 1), HEAD.format("ch03"), TODAY, cfg)
+def test_months_and_chapters_come_from_the_configuration():
+    cfg = Config(database_url="x", verify_interval_months=1, verify_long_interval_months=2, verify_long_interval_chapters="ch01,ch02")
+    due = lambda chapter: review_due_on("official_policy", None, datetime(2026, 9, 25), HEAD.format(chapter), cfg)  # noqa: E731
+    assert due("ch02") == date(2026, 11, 25) and due("ch03") == date(2026, 10, 25)

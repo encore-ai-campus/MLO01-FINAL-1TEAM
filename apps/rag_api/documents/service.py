@@ -7,12 +7,12 @@ import asyncio
 import re
 import weakref
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date
 from typing import NoReturn
 
 from rag_api.audit import service as audit
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, is_unverified, version_badge
+from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render, visible_set
 from rag_api.knowledge_engine.engine import KnowledgeEngine
@@ -20,6 +20,7 @@ from rag_api.rules.values import Rules
 from rag_api.shared.config import Config
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy import denial_reason
+from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import split_header
 
@@ -141,22 +142,13 @@ def parse_chunk_id(chunk_id: str) -> tuple[str, str]:
     return m[1], m[2]
 
 
-def is_stale(doc_type: str, last_verified_at: datetime | None, created_at: datetime, head: str, today: date, cfg: Config) -> bool:
-    """낡은 문서인지(경계 계약 4.11). 기준 시각 = 확인 시각과 현행 판 게시 시각 중 늦은 쪽(없는 쪽은 뺌), 날짜로 비교.
-    긴 주기는 현행 판 머리말의 `chapter_id` 가 설정한 장이고 공식 사규일 때만. 머리말이 없거나 장을 읽을 수 없으면 짧은 주기.
-    ponytail: DB 의 TIMESTAMP 는 연결 시간대(한국)의 벽시계라 `.date()` 로 바로 봄."""
-    basis = max(t for t in (last_verified_at, created_at) if t is not None).date()
-    chapter = split_header(head)[0].get("chapter_id")
-    return is_unverified(basis, doc_type == "official_policy" and chapter in cfg.long_interval_chapters, today, cfg)
-
-
 async def stale_docs(pool, where, doc_ids: list[str], today: date, cfg: Config) -> set[str]:
     """`doc_ids` 중 낡은 현행 문서(응답에 나갈 문서만 기본 키로 한 번에 읽음)."""
     if not doc_ids:
         return set()
     sql, args = render(VERIFY_SQL, where=where, doc_ids=doc_ids, head=HEAD_CHARS)
     return {r["doc_id"] for r in await pool.fetch(sql, *args)
-            if is_stale(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], today, cfg)}
+            if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cfg) < today}
 
 
 def version_level(meta: dict, doc_level: str) -> str:
@@ -275,8 +267,8 @@ async def view(engine: KnowledgeEngine, pool, departments: dict[str, str], rules
     is_current = wanted["is_current"]
     badge = "previous"  # 이전 판은 배지가 이것 하나
     if is_current:
-        badge = version_badge(wanted["effective_from"], today, stale=is_stale(
-            wanted["doc_type"], wanted["last_verified_at"], wanted["current_created_at"], wanted["head"], today, engine.cfg))
+        due = review_due_on(wanted["doc_type"], wanted["last_verified_at"], wanted["current_created_at"], wanted["head"], engine.cfg)
+        badge = version_badge(wanted["effective_from"], today, stale=due < today)
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
