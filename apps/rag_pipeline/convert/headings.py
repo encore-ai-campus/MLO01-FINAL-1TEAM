@@ -16,7 +16,9 @@ _REMOVED = re.compile(rf"{_ARTICLE_NO}\s*[<(\[]?\s*삭\s*제(?![가-힣])")
 _BARE_ARTICLE = re.compile(rf"{_ARTICLE_NO}")
 _LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?([.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
 _DOTTED = re.compile(rf"{_ARTICLE_NO}\s*([.:])\s+(\S.*)")  # `제1조. 목적`: 점이 있어 `제10조에 따른` 과 헷갈리지 않음
-_SUPPLEMENT = re.compile(r"부\s*칙\s*(?:[<(\[〈【（].*|제\s*\d+\s*호.*|\d{4}\s*[.년].*)?")
+_DATE = r"\d{4}\s*[.년]\s*\d{1,2}\s*[.월]\s*\d{1,2}\s*[.일]?"
+_SUPPLEMENT_NOTE = rf"[<(\[〈【（][^>)\]〉】）]*[>)\]〉】）](?:\s*<[^>]*>)*|제\s*\d+\s*호(?:[\s,]*{_DATE})?(?=\s|$)|{_DATE}(?=\s|$)"
+_SUPPLEMENT = re.compile(rf"부\s*칙(?=[\s<(\[〈【（]|$)\s*({_SUPPLEMENT_NOTE})?")  # `부칙 <제12호, 2020. 1. 1.>` 까지만 제목
 # 닫는 괄호 뒤가 이 꼴이면 다른 조를 가리키는 문장. `이 · 가` 는 뺌: `제1조(목적)이 규정은` 은 조문
 _CITED = re.compile(r"(?:의|에|을|를|은|는|과|와|로|으로|에서|에게|에는|에도|부터|까지)(?=\s|$)|\s*[,，·ㆍ、]|\s*(?:및|또는|내지)\s|\s*제\s*\d+\s*[항호]")
 _LEVEL_SENTENCE = re.compile(r"(?:및|또는|내지|의|에|에서)\s|.*(?:다|[.。])$")
@@ -39,8 +41,8 @@ SUPPLEMENT = -1
 
 def find_heading(line: str) -> Heading | None:
     line = line.strip()
-    if _SUPPLEMENT.fullmatch(line) and len(line) <= MAX_LEVEL_TITLE:
-        return Heading(re.sub(r"^부\s*칙", "부칙", line), level=SUPPLEMENT)
+    if found := _SUPPLEMENT.match(line):
+        return _supplement(found, line[found.end():])
     return _level(line) if _LEVEL.match(line) else _article(line)
 
 
@@ -66,6 +68,13 @@ def join_name(number: str, name: str) -> str:
     if _LEVEL.fullmatch(number) or name[0] in _OPENING:
         return f"{number} {name}"
     return f"{number}({name})"
+
+
+def _supplement(found: re.Match, rest: str) -> Heading | None:
+    cited = _CITED.match(rest) or (_BARE_ARTICLE.match(rest.strip()) and not _ARTICLE.match(rest.strip()))  # `부칙 제2조에 따른`
+    if cited:
+        return None
+    return Heading(re.sub(r"^부\s*칙", "부칙", " ".join(found[0].split())), rest.strip(), SUPPLEMENT)
 
 
 def _level(line: str) -> Heading | None:
