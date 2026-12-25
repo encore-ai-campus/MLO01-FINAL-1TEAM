@@ -69,11 +69,6 @@ def cleaned(fields: dict, limits: RequestLimitsPolicy) -> dict:
     return {name: value if value is None or name not in _CLEAN else _CLEAN[name](value, limits) for name, value in fields.items()}
 
 
-def term_key(term: str) -> str:
-    """표기 충돌 비교 열쇠: 공백 · 대소문자 무시(명세 3.2 충돌)."""
-    return "".join(term.split()).casefold()
-
-
 # --- 요청 -----------------------------------------------------------------------------------------------------
 
 

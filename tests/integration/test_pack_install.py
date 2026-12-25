@@ -364,9 +364,9 @@ def test_ontology_apply_acl_retag_and_effective_column_rights(with_pool, test_ds
                     allowed["concept_id"], private["concept_id"]}
                 collision = load_pack(write_pack(tmp_path / "same-id", "knowledge", "fixture-same-id",
                     concepts=[allowed | {"dict_version": "v-other", "description": "합성 충돌"}]))
-                with pytest.raises(InstallError, match="concept identifier already exists with different content"):
-                    await apply_pack(login, collision, target)
-                assert await history(owner, collision) == (None, 0)
+                kept = await apply_pack(login, collision, target)
+                assert (kept["status"], kept["changed_count"], kept["skipped_terms"], kept["overlapping_terms"]) == ("skipped", 0, 1, [])
+                assert await owner.fetchval("SELECT description FROM ontology_concept WHERE concept_id=$1", allowed["concept_id"]) == allowed["description"]
                 await owner.execute("UPDATE ontology_concept SET description='합성 운영 변경' WHERE concept_id=$1",
                                     allowed["concept_id"])
                 finished = await history(owner, pack)
@@ -607,5 +607,39 @@ def test_ontology_requires_update_only_for_changed_index_rows(with_pool, test_ds
             finally:
                 await login.close()
                 await owner.execute("DELETE FROM ontology_concept WHERE concept_id=$1", entry["concept_id"])
+
+    with_pool(run)
+
+
+def test_packs_that_share_a_dictionary_version_add_to_the_company_dictionary(with_pool, test_dsn, tmp_path):
+    """한 사전(같은 판)을 나눈 두 팩. 회사가 같은 판으로 더한 용어가 있고, 그 표기가 팩의 용어와 겹침."""
+    first = load_pack(write_pack(tmp_path / "first", "knowledge", "split-first", concepts=[
+        concept("SPLIT-A", "나눔갑표식"), concept("SPLIT-B", "나눔을표식", synonyms=["나눔 병 표식"]),
+        concept("SPLIT-B1", "나눔정표식", parent_concept_id="SPLIT-B"), concept("SPLIT-A1", "나눔무표식", parent_concept_id="SPLIT-A")]))
+    second = load_pack(write_pack(tmp_path / "second", "knowledge", "split-second", concepts=[
+        concept("SPLIT-A", "나눔갑표식", description="다른 설명"), concept("SPLIT-C", "나눔기표식", parent_concept_id="SPLIT-A")]))
+    orphan = load_pack(write_pack(tmp_path / "orphan", "knowledge", "split-orphan", concepts=[concept("SPLIT-X", "나눔경표식", parent_concept_id="NOWHERE")]))
+
+    async def run(pool):
+        async with pool.acquire() as owner:
+            target = await owner.fetchval("SELECT current_database()")
+            login = await pack_login(owner, test_dsn, ONTOLOGY_TEST_PRIVILEGES | RETAG_PRIVILEGES)
+            try:
+                await owner.execute("INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, allowed_depts, security_level)"
+                                    " VALUES ('COMPANY-1', 'v-test', '나눔병 표식', '회사가 더한 용어', '{ALL_EMP}', 'C')")
+                done = await apply_pack(login, first, target)
+                assert (done["changed_count"], done["skipped_terms"], done["overlapping_terms"]) == (3, 1, ["SPLIT-B"])
+                done = await apply_pack(login, second, target)
+                assert (done["changed_count"], done["skipped_terms"], done["overlapping_terms"]) == (1, 1, [])
+                rows = await owner.fetch("SELECT concept_id, parent_concept_id, description FROM ontology_concept"
+                                         " WHERE concept_id LIKE 'SPLIT-%' OR concept_id = 'COMPANY-1' ORDER BY concept_id")
+                assert [(r["concept_id"], r["parent_concept_id"]) for r in rows] == [
+                    ("COMPANY-1", None), ("SPLIT-A", None), ("SPLIT-A1", "SPLIT-A"), ("SPLIT-B1", None), ("SPLIT-C", "SPLIT-A")]
+                assert [r["description"] for r in rows][:2] == ["회사가 더한 용어", "합성 사전 항목"]
+                with pytest.raises(InstallError, match="concept parent is absent"):
+                    await apply_pack(login, orphan, target)
+                assert await history(owner, orphan) == (None, 0)
+            finally:
+                await login.close()
 
     with_pool(run)

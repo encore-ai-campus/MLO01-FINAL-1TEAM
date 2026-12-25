@@ -14,8 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validat
 
 from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
-from rag_api.contracts.ontology import Concept, term_key
+from rag_api.contracts.ontology import Concept
 from rag_shared.request_limits import page_size
+from rag_shared.term_overlap import term_key
 
 TASK_TYPES = ("ontology_candidate", "dict_candidate")  # review_task.task_type CHECK(계약 값)
 CONCEPT_TASK = "dict_candidate"  # 대상 ID 가 concept_id 인 작업 종류

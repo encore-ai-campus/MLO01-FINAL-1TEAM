@@ -20,6 +20,7 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
 DEFAULT_PACK_DB_TIMEOUT_S = 5.0
 INSTALL_KEY = "external-pack-install"
+REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms")  # 결과에 함께 알리는 상태 값
 KINDS: dict[str, Kind] = {"knowledge": pack_ontology.KIND, "law": pack_law.KIND}
 
 
@@ -99,7 +100,7 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1)
         status = await complete(conn, pack, run.state)
         return {"status": status, "changed_count": run.state["changed_count"], "sha256": pack.sha256,
                 **({"vectors": vectors.how} if vectors.how else {}),
-                **{k: run.state[k] for k in ("retagged_chunks", "retagged_law_chunks") if k in run.state}}
+                **{k: run.state[k] for k in REPORTED if k in run.state}}
 
 
 def _positive_float_env(name: str, default: float) -> float:
