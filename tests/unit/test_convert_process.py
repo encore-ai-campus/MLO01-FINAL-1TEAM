@@ -87,6 +87,11 @@ def test_running_out_of_memory_and_crashes_have_codes(monkeypatch):
         assert failure(GOOD, "docx") == f"DATA:CONVERT_{code}"
 
 
+def test_running_out_of_memory_while_answering_has_a_code(monkeypatch):
+    child_that(monkeypatch, "import json; from rag_pipeline.convert.errors import Converted; json.dumps = lambda *_: (_ for _ in ()).throw(MemoryError()); return Converted('가', ())")
+    assert failure(GOOD, "docx") == "DATA:CONVERT_TOO_LARGE"
+
+
 def test_document_text_does_not_leak_through_errors(monkeypatch, capfd):
     child_that(monkeypatch, "import sys, logging; print('홍길동 900101', file=sys.stderr); logging.warning('홍길동'); raise ValueError('홍길동 900101')")
     with pytest.raises(ConvertError) as e:

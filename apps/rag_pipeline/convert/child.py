@@ -26,16 +26,17 @@ def _end_with_parent(parent: int) -> None:
     os._exit(1)
 
 
-def _answer(kind: str, limits: Limits) -> dict[str, object]:
+def _answer(kind: str, limits: Limits) -> bytes:
     try:
         done = run(sys.stdin.buffer.read(), kind, limits)
+        return json.dumps({"markdown": done.markdown, "warnings": done.warnings}).encode()
     except ConvertError as e:
-        return {"code": e.code}
+        code = e.code
     except MemoryError:
         os._exit(OUT_OF_MEMORY)  # 답을 만들 메모리도 없을 수 있음
     except Exception:  # noqa: BLE001  예외의 글에 문서의 글이 섞일 수 있어 까닭을 남기지 않음
-        return {"code": ConvertError("FAILED").code}
-    return {"markdown": done.markdown, "warnings": done.warnings}
+        code = ConvertError("FAILED").code
+    return json.dumps({"code": code}).encode()
 
 
 def main() -> None:
@@ -43,4 +44,4 @@ def main() -> None:
     limits = Limits(*numbers)
     _limit(limits)
     threading.Thread(target=_end_with_parent, args=(parent,), daemon=True).start()
-    sys.stdout.buffer.write(json.dumps(_answer(kind, limits)).encode())
+    sys.stdout.buffer.write(_answer(kind, limits))
