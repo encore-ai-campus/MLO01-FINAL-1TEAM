@@ -181,6 +181,20 @@ def test_a_dead_law_index_is_a_fallback_and_both_dead_is_503(laws, monkeypatch):
             raise asyncpg.ConnectionDoesNotExistError("끊김")
         monkeypatch.setattr(pg_backend, "_vector_fetch", down)
         assert (await get(q="해오름휴가")).json()["status"]["reason_codes"] == ["EMBEDDING_UNAVAILABLE"]
-        monkeypatch.setattr(pg_backend, "_fetch", down)
+        monkeypatch.setattr(pg_backend, "_fetch_with", down)
         assert (await get(q="해오름휴가")).status_code == 503
+    laws(check)
+
+
+def test_every_call_on_a_connection_is_planned_with_its_own_values(laws, test_dsn):
+    """PostgreSQL 이 여섯 번째부터 값을 모르는 계획으로 바꾸면 색인을 버려, 오래 쓴 연결에서만 수백 배 느려짐."""
+    async def check(get):
+        async with asyncpg.create_pool(test_dsn, min_size=1, max_size=1) as pool:
+            index = pg_backend.PgLawIndex(pool)
+            for numbered in (False, True):
+                for _ in range(10):
+                    assert await index.keyword(TODAY, "해오름휴가", 15, numbered=numbered)
+                    assert await index.vector(TODAY, fake_vec("해오름휴가"), 15, numbered=numbered)
+            plans = await pool.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE statement LIKE $1", "%FROM law_chunk%")
+            assert [tuple(p) for p in plans] == [(0, 10)] * 4
     laws(check)
