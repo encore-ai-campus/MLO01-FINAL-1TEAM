@@ -16,6 +16,7 @@ from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
 from rag_pipeline.main import Config, create_app
 from rag_pipeline.storage import StorageAccessError, StorageTransientError
 from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import parse_source
 
 URL = "/admin/v1/ingestion/uploads"
@@ -329,7 +330,7 @@ def test_form_values_that_would_not_read_back_are_rejected(app):
 
 
 def test_too_large_is_413(app):
-    assert upload(app, DOC + "가" * ingestion.MAX_UPLOAD_BYTES).status_code == 413
+    assert upload(app, DOC + "가" * DEFAULTS["request_limits"].upload_max_bytes).status_code == 413
 
 
 # --- 권한 ---------------------------------------------------------------------------------------------------

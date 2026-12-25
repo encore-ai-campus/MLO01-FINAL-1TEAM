@@ -207,25 +207,32 @@ def test_legacy_request_limit_names_are_rejected_even_when_empty(monkeypatch, na
         startup_settings.cache_clear()
 
 
+# 앱 시작(lifespan 첫머리, DB 에 붙기 전)까지만 돌려 봄: 설정 파일이 틀리면 여기서 멈춤
+START = ("import asyncio; from {module} import app; "
+         "asyncio.run(app.router.lifespan_context(app).__aenter__())")
+
+
+def start(module, env):
+    return subprocess.run([sys.executable, "-B", "-c", START.format(module=module)], env=env, capture_output=True, text=True)
+
+
 @pytest.mark.parametrize("limits", [{"qa_question_max_chars": 0}, {"doc_id_max_chars": -1},
                                     {"search_limit_default": 31}, {"upload_max_bytes": "2.5"},
                                     {"archive_limit_default": 51}, {"archive_limit_default": None},
                                     {"feedback_review_limit_default": 201}, {"feedback_review_limit_max": None}])
-def test_invalid_request_limit_file_stops_import(tmp_path, limits):
-    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=limits_env(tmp_path, **limits),
-                            capture_output=True, text=True)
+def test_invalid_request_limit_file_stops_startup(tmp_path, limits):
+    result = start("rag_pipeline.main", limits_env(tmp_path, **limits))
     assert result.returncode == 1 and next(iter(limits)) in result.stderr
 
 
 @pytest.mark.parametrize("nest, fragment", [("root", "version: 5\n"), ("nested", "  enabled: true\n")])
-def test_duplicate_yaml_key_stops_app_import(tmp_path, nest, fragment):
+def test_duplicate_yaml_key_stops_app_startup(tmp_path, nest, fragment):
     env = limits_env(tmp_path)
     path = Path(env["RAG_API_LIMITS_FILE"])
     original = path.read_text()
     edited = original + fragment if nest == "root" else original.replace("  enabled: false\n", "  enabled: false\n" + fragment)
     path.write_text(edited)
-    result = subprocess.run([sys.executable, "-B", "-c", "import rag_pipeline.main"], env=env,
-                            capture_output=True, text=True)
+    result = start("rag_pipeline.main", env)
     assert result.returncode == 1 and "duplicate mapping key" in result.stderr
 
 
@@ -258,54 +265,8 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
     result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     for module in ("rag_api.main", "rag_pipeline.main"):
-        result = subprocess.run([sys.executable, "-B", "-c", f"import {module}"], env=env,
-                                capture_output=True, text=True)
+        result = start(module, env)
         assert result.returncode == 1 and "FileNotFoundError" in result.stderr
-
-
-_BODY_LIMIT_PROBE = dedent("""
-    import asyncio
-    import json
-    from datetime import UTC, datetime
-
-    import httpx
-
-    from rag_api.main import create_app as create_api
-    from rag_pipeline.ingestion import MAX_UPLOAD_BYTES
-    from rag_pipeline.main import create_app as create_pipeline
-    from rag_shared.auth_context import AuthContext, get_auth_context
-
-    async def run():
-        api = create_api()
-        api.state.active_pack = "it_service"
-        api_transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=api_transport, base_url="http://test") as client:
-            path = "/api/v1/search/documents"
-            short = await client.post(path, json={"query": ""})
-            content = b'{"query": ""}' + b" " * 2048
-            large = await client.post(path, content=content, headers={"Content-Type": "application/json"})
-
-        pipeline = create_pipeline()
-        async def uploader():
-            return AuthContext(principal_type="user", status="ACTIVE", role="ADMIN", active_pack="it_service",
-                               snapshot_at=datetime.now(UTC))
-
-        pipeline.dependency_overrides[get_auth_context] = uploader
-        pipeline_transport = httpx.ASGITransport(app=pipeline, raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=pipeline_transport, base_url="http://test") as client:
-            path = "/admin/v1/ingestion/uploads"
-            upload = await client.post(path, data={"mode": "new"}, files={"file": ("wrong.txt", b"x" * 5000)})
-        print(json.dumps([short.status_code, large.status_code, upload.status_code, MAX_UPLOAD_BYTES]))
-
-    asyncio.run(run())
-""")
-
-
-@pytest.mark.parametrize("upload_limit, upload_status", [(2097152, 422), (4096, 413)])
-def test_body_limits_from_yaml_reach_both_http_routes(tmp_path, upload_limit, upload_status):
-    env = limits_env(tmp_path, max_body_bytes=1024, upload_max_bytes=upload_limit)
-    result = subprocess.run([sys.executable, "-B", "-c", _BODY_LIMIT_PROBE], env=env, capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == [422, 413, upload_status, upload_limit]
 
 
 @pytest.mark.parametrize("configured, expected", [(None, 1024), ("768", 768)])

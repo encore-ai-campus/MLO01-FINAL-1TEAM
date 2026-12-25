@@ -9,6 +9,7 @@ from contextvars import ContextVar
 
 from fastapi import Request
 from pydantic_core import PydanticKnownError, core_schema
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.policy_settings import DEFAULTS, request_policy
@@ -33,16 +34,21 @@ def current_limits() -> RequestLimitsPolicy:
 
 
 class RequestLimitsMiddleware:
-    """요청 처음에 설정 판을 고정하고 그 판의 한도를 끝까지 씀. 스냅샷이 아직 없으면 기본값."""
+    """요청 처음에 설정 판을 고정하고 그 판의 한도를 끝까지 씀. 스냅샷이 아직 없으면 기본값.
+    본문 크기도 그 판의 값으로 받는 도중에 끊음(413): `upload_path` 로의 POST 만 `upload_max_bytes`, 나머지는 `max_body_bytes`."""
 
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
+    def __init__(self, app: ASGIApp, upload_path: str | None = None) -> None:
+        self.app, self.upload_path = app, upload_path
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        with limits_scope(request_policy(Request(scope), "request_limits")):
-            await self.app(scope, receive, send)
+        limits = request_policy(Request(scope), "request_limits")
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        is_upload = scope["method"] == "POST" and path == self.upload_path
+        size = limits.upload_max_bytes if is_upload else limits.max_body_bytes
+        with limits_scope(limits):
+            await RequestBodyLimitMiddleware(self.app, size)(scope, receive, send)
 
 
 class _Check:

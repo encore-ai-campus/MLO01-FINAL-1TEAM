@@ -4,20 +4,27 @@ from contextlib import asynccontextmanager
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
 pytest.importorskip("mcp")
 
+from fakes import settings_snapshot
 from mcp_fixture import QA_TOOL, TOOL, URL, VERSION, authenticate, wire
 from mcp import types
 from rag_api import main
 from rag_api.adapters.mcp import endpoint
 from rag_api.contracts.common import trace_id
 from rag_api.contracts.qa import QARequest
+from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
+from rag_shared.policy_settings import DEFAULTS
+
+
+def limited(max_body_bytes, **values):
+    return settings_snapshot(request_limits=DEFAULTS["request_limits"].model_copy(update={"max_body_bytes": max_body_bytes, **values}))
 
 
 @pytest.fixture
@@ -25,10 +32,10 @@ def fixture(monkeypatch):
     @asynccontextmanager
     async def lifespan(app):
         app.state.active_pack = "it_service"
+        app.state.settings_snapshot = limited(1024)
         yield
 
     monkeypatch.setattr(main, "lifespan", lifespan)
-    monkeypatch.setattr(main, "MAX_BODY_BYTES", 1024)
     validator = AsyncMock(side_effect=AssertionError("invalid transport reached the tool"))
     monkeypatch.setattr(endpoint, "run_search", validator)
     qa = AsyncMock(side_effect=AssertionError("rejected QA reached the service"))
@@ -164,6 +171,60 @@ def test_mcp_sdk_origin_host_and_declared_or_split_request_limit(fixture):
 
     run(scenario)
     assert auth.await_count == 5
+
+
+def test_mcp_body_limit_follows_the_running_setting(fixture):
+    """시작할 때 SDK 에 준 값이 아니라 요청이 고정한 판의 max_body_bytes 로 끊음. 413 은 SDK 의 지금 모양 그대로."""
+    run, _ = fixture
+
+    async def scenario(client):
+        body, headers = wire("server/discover")
+        app = client._transport.app
+        raw = json.dumps(body).encode()
+
+        async def pieces(data):
+            yield data[:600]
+            yield data[600:]
+
+        for limit in (1024, 4096, 600):
+            app.state.settings_snapshot = limited(limit)
+            for size, status in ((limit, 200), (limit + 1, 413)):
+                data = raw + b" " * (size - len(raw))
+                for content in (data, pieces(data)):
+                    res = await client.post(URL, content=content, headers=headers)
+                    assert res.status_code == status, (limit, size, res.text)
+                    assert res.headers["Cache-Control"] == "no-store"
+                    assert status == 200 or res.text == "Request body too large"
+
+    run(scenario)
+
+
+def test_mcp_tool_arguments_follow_the_running_setting(fixture, monkeypatch):
+    """도구 인자 검사도 요청이 고정한 판으로(SDK 가 다른 작업에서 불러도)."""
+    run, _ = fixture
+    seen = []
+
+    async def reached(request, actor, body, tid):
+        seen.append(len(getattr(body, "query", None) or body.question))
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "여기까지만")
+
+    monkeypatch.setattr(endpoint, "run_search", reached)
+    monkeypatch.setattr(endpoint, "run_qa", reached)
+    monkeypatch.setattr(endpoint, "limits_scope", spy := Mock(side_effect=endpoint.limits_scope))
+
+    async def scenario(client):
+        app = client._transport.app
+        for tool, field, name in ((TOOL, "query", "search_query_max_chars"), (QA_TOOL, "question", "qa_question_max_chars")):
+            for limit, length, code in ((3, 3, "SERVICE_UNAVAILABLE"), (3, 4, "VALIDATION_FAILED"), (900, 900, "SERVICE_UNAVAILABLE")):
+                app.state.settings_snapshot = limited(65536, **{name: limit})
+                body, headers = wire(tool=tool, token="fin", arguments={field: "가" * length})
+                res = await client.post(URL, json=body, headers=headers)
+                result = json.loads(res.json()["result"]["content"][0]["text"])
+                assert result["error"]["code"] == code, (tool, limit, length)
+
+
+    run(scenario)
+    assert seen == [3, 900, 3, 900] and spy.call_count == 6
 
 
 def test_mcp_rejects_non_loopback_peer_before_auth(fixture):

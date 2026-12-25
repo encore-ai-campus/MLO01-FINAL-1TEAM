@@ -29,6 +29,7 @@ from rag_api import main
 from rag_api.contracts.search import SearchRequest, SearchResponse
 from rag_api.search import service
 from rag_shared.limit_settings import startup_settings
+from rag_shared.policy_settings import DEFAULTS
 
 REST = "/api/v1/search/documents"
 QUERY = {"query": "회사 규정 출장비 정산 기준"}
@@ -221,13 +222,14 @@ def test_sdk_search_matches_rest_acl_pack_and_fallback(test_dsn, app_settings, m
                 before = search.await_count
                 auth_before = auth.await_count
                 rpc, headers = wire(arguments=QUERY, token="fin")
-                over_limit = json.dumps(rpc).encode() + b" " * main.MAX_BODY_BYTES
+                limit = DEFAULTS["request_limits"].max_body_bytes
+                over_limit = json.dumps(rpc).encode() + b" " * limit
                 declared = await rest.post(URL, content=over_limit, headers=headers)
                 assert declared.status_code == 413 and "Content-Length" in declared.request.headers
 
                 async def pieces():
-                    yield over_limit[:main.MAX_BODY_BYTES]
-                    yield over_limit[main.MAX_BODY_BYTES:]
+                    yield over_limit[:limit]
+                    yield over_limit[limit:]
 
                 split = await rest.post(URL, content=pieces(), headers=headers)
                 assert split.status_code == 413 and "Content-Length" not in split.request.headers

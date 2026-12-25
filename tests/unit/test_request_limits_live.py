@@ -10,6 +10,7 @@ from rag_api.adapters.rest import public
 from rag_api.contracts.common import Status
 from rag_api.contracts.search import SearchResponse
 from rag_api.main import create_app
+from rag_pipeline.main import create_app as create_pipeline
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.request_limits import current_limits
@@ -144,3 +145,54 @@ def test_swagger_shows_the_default_in_words_not_a_fixed_number(app):
     limit = schemas["SearchRequest"]["properties"]["limit"]
     assert not {"maximum", "default"} & limit.keys() and "10" in limit["description"] and "30" in limit["description"]
     assert "limit" not in schemas["SearchRequest"]["required"]
+
+
+# --- 본문 크기: 실제 앱 두 개, 한도와 한도 + 1 바이트, 길이를 알린 요청과 청크 -------------------------------------------
+
+UPLOAD = "/admin/v1/ingestion/uploads"
+MULTIPART = "multipart/form-data; boundary=probe"
+HEAD = (b'--probe\r\nContent-Disposition: form-data; name="mode"\r\n\r\nnew\r\n--probe\r\nContent-Disposition: form-data; '
+        b'name="file"; filename="wrong.txt"\r\nContent-Type: text/plain\r\n\r\n')
+TAIL = b"\r\n--probe--\r\n"
+
+
+async def _pieces(data):
+    half = len(data) // 2
+    yield data[:half]
+    yield data[half:]
+
+
+def _send(app, path, size, chunked):
+    """`size` 바이트 본문. 끊기지 않으면 두 앱 모두 내용이 틀려 422."""
+    if path == UPLOAD:
+        data, kind = HEAD + b"x" * (size - len(HEAD) - len(TAIL)) + TAIL, MULTIPART
+    else:
+        data, kind = b'{"query": ""}' + b" " * (size - 13), "application/json"
+    assert len(data) == size
+    return request(app, "POST", path, content=_pieces(data) if chunked else data, headers={"content-type": kind})
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["length", "chunked"])
+@pytest.mark.parametrize(("make", "path", "name", "default"), [
+    (create_app, SEARCH, "max_body_bytes", 65536), (create_pipeline, UPLOAD, "upload_max_bytes", 2097152)], ids=["app", "pipe"])
+def test_body_limit_follows_the_running_setting_with_the_same_413(app, make, path, name, default, chunked):
+    target = make()
+    target.dependency_overrides[get_auth_context] = app.dependency_overrides[get_auth_context]
+    for snapshot, limit in ((None, default), (limited(**{name: default * 2}), default * 2), (limited(**{name: 20000}), 20000)):
+        target.state.settings_snapshot = snapshot
+        target.state.active_pack = "it_service"
+        assert _send(target, path, limit, chunked).status_code == 422
+        over = _send(target, path, limit + 1, chunked)
+        assert over.status_code == 413
+        if chunked:  # 받다가 끊음: 공통 오류. 길이를 알린 요청은 서버 기본 글
+            assert over.json()["error"]["code"] == "VALIDATION_FAILED" and over.json()["error"]["trace_id"]
+        else:
+            assert over.text == "Content Too Large" and over.headers["content-type"].startswith("text/plain")
+
+
+def test_only_the_upload_route_gets_the_upload_size(app):
+    pipe = create_pipeline()
+    pipe.state.settings_snapshot = limited(max_body_bytes=20000)
+    for method, path in (("POST", UPLOAD + "/"), ("GET", UPLOAD), ("POST", "/internal/v1/settings/sync")):
+        assert request(pipe, method, path, content=b"x" * 20001).status_code == 413, (method, path)
+    assert request(pipe, "GET", "/healthz").status_code == 200
