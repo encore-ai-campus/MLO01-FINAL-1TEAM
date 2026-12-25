@@ -90,6 +90,7 @@ class Fixed(BaseModel):
     q: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1, max_length=5)] = "a"
     optional: Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=5)] | None = None
     normalized: Annotated[PgText, Field(min_length=1, max_length=5), Trim] | None = None
+    plain: Annotated[PgText, Field(max_length=5)] | None = None
     items: list[Annotated[PgText, Field(max_length=3)]] = Field(default=[], max_length=2)
     limit: int = Field(default=2, ge=1, le=4)
     strict: StrictInt = Field(default=2, ge=1, le=4)
@@ -99,6 +100,7 @@ class Live(BaseModel):
     q: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), MaxChars("search_query_max_chars")] = "a"
     optional: Annotated[PgText, StringConstraints(strip_whitespace=True), MaxChars("search_query_max_chars")] | None = None
     normalized: Annotated[PgText, Field(min_length=1), MaxChars("search_query_max_chars"), Trim] | None = None
+    plain: Annotated[PgText, MaxChars("search_query_max_chars")] | None = None
     items: Annotated[list[Annotated[PgText, Field(max_length=3)]], MaxItems("search_dept_filter_max_items")] = []
     limit: page_size("search_limit")
     strict: page_size("search_limit", StrictInt)
@@ -108,7 +110,7 @@ TEXTS = ("abcde", "abcdef", "", "   ", "  abcde ", "a\x00", "abcde\x00", "abc\x0
 LISTS = ([], ["a", "b"], ["a", "b", "c"], [1, "b", "c"], ["abcd", "b", "c"], ["a", "b", "c", 4], ["abcd", 1], ["a\x00"], "글",
          {"a": 1}, None)
 NUMBERS = (1, 4, 5, 0, -1, "3", "9", 1.5, True, None, 10**20)
-CASES = [{name: v} for name in ("q", "optional", "normalized") for v in TEXTS]
+CASES = [{name: v} for name in ("q", "optional", "normalized", "plain") for v in TEXTS]
 CASES += [{"items": v} for v in LISTS] + [{name: v} for name in ("limit", "strict") for v in NUMBERS]
 CASES += [{}, {"q": "abcdef", "items": [1, 2, 3], "limit": 9}]
 

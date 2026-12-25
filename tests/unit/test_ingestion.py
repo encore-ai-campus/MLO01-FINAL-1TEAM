@@ -876,16 +876,25 @@ def test_source_is_taken_from_the_form(app):
 
 
 @pytest.mark.parametrize("text", ["본문\n", DOC])
-def test_link_values_are_refused_not_dropped(app, text):
+def test_values_of_cells_not_taken_from_the_form_are_refused_not_dropped(app, text):
     with_previous(app)
     form = {"mode": "new_version", "doc_id": "IT-FIN-008"} | ({} if text == DOC else {"effective_from": "2027-01-01"})
-    for key in ("step_prev", "step_next", "required_form_id"):
+    for key in ("step_prev", "step_next", "required_form_id", "glossary_terms"):
         res = upload(app, text, **form, **{key: "IT-FIN-002"})
         assert res.status_code == 422 and issues(res) == [f"DATA:INVALID_VALUE:{key}"]
     # 빈 글자는 연결을 비움(머리말이 있는 파일에서는 아무 일도 없음)
-    assert upload(app, text, stored=[], **form, step_next="", step_prev=" ").status_code == 202
+    assert upload(app, text, stored=[], **form, step_next="", step_prev=" ", glossary_terms="").status_code == 202
     meta = parse_source(app.state.original_store.raw_bytes("IT-FIN-008").decode())[0]
     assert meta["step_next"] == [] and meta.get("required_form_id") == (None if text == DOC else "STD-FIN-001")
+
+
+def test_access_values_come_from_the_document_not_the_header():
+    document = {"doc_id": "D-1", "title": "제목", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "base",
+                "dept_owner": "HR", "allowed_depts": ["HR", "FIN"]}
+    raw = "---\ndoc_id: D-1\ndept_owner: FIN\nallowed_depts: [FIN]\n---\n본문"
+    for published in (True, False):
+        kept = source_header.kept_values(document, raw, published=published)
+        assert (kept["dept_owner"], kept["allowed_depts"]) == ("HR", ["HR", "FIN"])
 
 
 def test_kept_links_written_as_numbers_are_kept_as_text(app):

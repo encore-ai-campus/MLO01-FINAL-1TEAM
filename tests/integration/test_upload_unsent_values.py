@@ -184,6 +184,48 @@ def test_revision_takes_nothing_from_a_newer_version_that_was_never_published(to
     scene(tokenizer, go)
 
 
+def test_revision_after_an_access_change_takes_the_new_access_values(tokenizer):
+    async def go(send, publish, api, owner):
+        await revise(send, publish, "admin", "IT-HR-976", "하나.", mode="new", title="열람 문서", effective_from="2026-01-01", **FORM)
+        res = await api.patch(f"{DOCS}/IT-HR-976/acl", json={"security_level": "B", "allowed_depts": ["HR", "FIN"], "reason": "넓힘"},
+                              headers=_as("admin"))
+        assert res.status_code == 200, res.text
+        await revise(send, publish, "admin", "IT-HR-976", "둘.", effective_from="2026-02-01")
+        assert sorted((await head_of(owner, "IT-HR-976", "v1.1"))["allowed_depts"]) == ["FIN", "HR"]
+    scene(tokenizer, go)
+
+
+async def post_ok(api, path, status, **body):
+    res = await api.post(f"{DOCS}/{path}", json=body, headers=_as("admin"))
+    assert res.status_code == status, res.text
+
+
+@pytest.mark.parametrize("way, kept", [("rollback", "v1.0"), ("reactivate", "v1.0"), ("forgotten", "v1.1")])
+def test_revision_of_a_withdrawn_document_follows_the_version_published_last(tokenizer, way, kept):
+    """옛 판으로 되돌리거나 되살린 뒤 내린 문서는 번호가 더 큰 버린 판이 아니라 마지막으로 게시됐던 판에서 이음.
+    작업 결과가 보관 기간이 지나 지워졌으면(`forgotten`) 번호가 가장 큰 판."""
+    async def go(send, publish, api, owner):
+        doc_id = "IT-HR-975"
+        await revise(send, publish, "admin", doc_id, "하나.", mode="new", title="처음 제목", effective_from="2026-01-01", **FORM)
+        await revise(send, publish, "admin", doc_id, "둘.", title="잘못 올린 제목", chapter_id="ch99", chapter_name="잘못 올린 장",
+                     source_org="잘못 적은 기관", effective_from="2026-02-01")
+        rows = await versions(owner, doc_id)
+        if way == "reactivate":
+            await post_ok(api, f"{doc_id}/unpublish", 200, reason="내림")
+            await post_ok(api, f"{doc_id}/reactivate", 202, version_id=str(rows["v1.0"]["version_id"]), effective_to=None)
+        else:
+            await post_ok(api, f"{doc_id}/rollback", 202, current_version_id=str(rows["v1.1"]["version_id"]))
+        await publish()
+        await post_ok(api, f"{doc_id}/unpublish", 200, reason="내림")
+        if way == "forgotten":
+            await owner.execute("DELETE FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id)
+        await revise(send, publish, "admin", doc_id, "셋.", effective_from="2026-03-01")
+        before, after = await head_of(owner, doc_id, kept), await head_of(owner, doc_id, "v1.2")
+        assert after["title"] == "처음 제목"
+        assert [after[k] for k in ("chapter_id", "chapter_name", "source_org")] == [before[k] for k in ("chapter_id", "chapter_name", "source_org")]
+    scene(tokenizer, go)
+
+
 def test_hidden_and_missing_documents_answer_the_same_when_values_are_left_out(tokenizer):
     """응답 · 감사뿐 아니라 하는 일도 같음: 앞 판의 원문은 볼 수 있는 문서에서만 읽음(응답 시간으로도 드러나지 않게)."""
     sql = []

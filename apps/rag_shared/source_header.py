@@ -9,8 +9,8 @@ from rag_shared.version_header import FRONTMATTER, INT_TEXT, own_header, parse_s
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
              "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
-# 화면 입력으로 받지 않는 연결 칸. 값을 보내면 거부하고, 빈 값은 "연결을 비움"
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
+REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않는 칸. 값을 보내면 거부하고, 연결 칸의 빈 값은 "연결을 비움"
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
@@ -86,8 +86,8 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
         raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
-    if links := [k for k in LINK_KEYS if _clean(form.get(k))]:
-        raise invalid([f"DATA:INVALID_VALUE:{k}" for k in links], "앞뒤 업무 · 필수 서식 연결은 화면 입력으로 받지 않습니다.")
+    if refused := [k for k in REFUSED_KEYS if _clean(form.get(k))]:
+        raise invalid([f"DATA:INVALID_VALUE:{k}" for k in refused], "앞뒤 업무 · 필수 서식 · 용어는 화면 입력으로 받지 않습니다.")
     if m:
         extra = sorted(set(given) - {"effective_to", "doc_id"})  # doc_id 는 새 버전의 대상(머리말과 같은지 따로 봄)
         if extra:
