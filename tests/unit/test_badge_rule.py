@@ -36,7 +36,7 @@ HEAD = "---\ndoc_id: D\nchapter_id: {}\n---\n# 제목\n"
 
 
 def stale(doc_type="official_policy", verified=None, created=datetime(2026, 5, 24, 9), head=HEAD.format("ch03")):
-    return review_due_on(doc_type, verified, created, head, CYCLE) < TODAY
+    return review_due_on({"doc_type": doc_type, "last_verified_at": verified, "created_at": created, "head": head}, CYCLE) < TODAY
 
 
 @pytest.mark.parametrize("created, chapter, expected", [
@@ -84,7 +84,9 @@ def test_the_first_matching_rule_decides_and_the_default_covers_the_rest():
         {"doc_types": ["official_policy"], "chapters": ["ch01", "ch02"], "months": 2},
         {"doc_types": ["official_policy", "ojt_guide"], "chapters": [], "months": 3},
         {"doc_types": ["ojt_guide"], "chapters": ["ch01"], "months": 4}]})
-    due = lambda doc_type, head: review_due_on(doc_type, None, datetime(2026, 1, 31, 12), head, cycle)  # noqa: E731
+
+    def due(doc_type, head):
+        return review_due_on({"doc_type": doc_type, "last_verified_at": None, "created_at": datetime(2026, 1, 31, 12), "head": head}, cycle)
     assert due("official_policy", HEAD.format("ch02")) == date(2026, 3, 31)
     assert due("official_policy", HEAD.format("ch03")) == due("official_policy", "머리말 없음") == date(2026, 4, 30)  # 장을 비운 규칙
     assert due("ojt_guide", HEAD.format("ch01")) == date(2026, 4, 30)  # 앞 규칙에 가려 넷째 달이 되지 않음

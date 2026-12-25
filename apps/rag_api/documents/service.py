@@ -249,8 +249,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     is_current = wanted["is_current"]
     badge = "previous"  # 이전 판은 배지가 이것 하나
     if is_current:
-        due = review_due_on(wanted["doc_type"], wanted["last_verified_at"], wanted["current_created_at"], wanted["head"],
-                            settings.review_cycle)
+        due = review_due_on({**wanted, "created_at": wanted["current_created_at"]}, settings.review_cycle)
         badge = version_badge(wanted["effective_from"], today, stale=due < today)
 
     workflow = None

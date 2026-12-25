@@ -1,5 +1,6 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -43,3 +44,10 @@ def skip_failed(conn, tally: Tally):
         if conn.is_closed():
             raise
         tally.fail(e)
+
+
+async def for_each(conn, tally: Tally, doc_ids: Iterable[str], act: Callable[[str], Awaitable[int]]) -> None:
+    """문서마다 `act` 를 부르고 고친 수를 셈. 실패한 문서는 세고 넘어감."""
+    for doc_id in doc_ids:
+        with skip_failed(conn, tally):
+            tally.done += await act(doc_id)

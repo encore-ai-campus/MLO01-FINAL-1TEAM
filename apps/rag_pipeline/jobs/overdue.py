@@ -3,9 +3,11 @@
 점검 기한이 이번 분기 첫날보다 앞인 현행 문서에 할 일을 하나 열고, 현행 판이 없는 문서의 열린 점검은 닫음(닫힌 문서에서는 담당자가
 확인할 수 없음). 날마다 돌아 며칠을 거른 뒤에도 한 번에 따라잡음. 주기를 늘려도 이미 열린 점검은 담당자가 확인해야 닫힘.
 """
+from dataclasses import dataclass
 from datetime import date
+from functools import partial
 
-from rag_pipeline.jobs import job_setting, skip_failed
+from rag_pipeline.jobs import for_each, job_setting
 from rag_pipeline.review_flags import set_review_flags
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
@@ -38,14 +40,21 @@ def quarter_start(day: date) -> date:
     return date(day.year, (day.month - 1) // 3 * 3 + 1, 1)
 
 
-async def _overdue(conn, cycle: DocumentReviewCycle, today: date, only: Sql) -> list[str]:
-    sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(today), only=only)
-    return [r["doc_id"] for r in await conn.fetch(sql, *args)
-            if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cycle) < quarter_start(today)]
+@dataclass(frozen=True)
+class Basis:
+    """실행 하나가 처음에 읽어 끝까지 쓰는 것."""
+    cycle: DocumentReviewCycle
+    today: date
 
 
-async def _orphans(conn, cycle: DocumentReviewCycle, today: date, only: Sql) -> list[str]:
-    sql, args = render(ORPHANS_SQL, current=current_predicate(today), only=only)
+async def _overdue(conn, basis: Basis, only: Sql) -> list[str]:
+    sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(basis.today), only=only)
+    first_day = quarter_start(basis.today)
+    return [r["doc_id"] for r in await conn.fetch(sql, *args) if review_due_on(r, basis.cycle) < first_day]
+
+
+async def _orphans(conn, basis: Basis, only: Sql) -> list[str]:
+    sql, args = render(ORPHANS_SQL, current=current_predicate(basis.today), only=only)
     return [r["doc_id"] for r in await conn.fetch(sql, *args)]
 
 
@@ -57,11 +66,12 @@ async def _revoke(conn, document) -> None:
     await conn.execute(REVOKE_SQL, document["doc_id"])
 
 
-async def _apply(conn, find, change, doc_id: str, cycle: DocumentReviewCycle, today: date) -> bool:
+async def _apply(conn, step, basis: Basis, doc_id: str) -> bool:
     """문서 하나: 할 일과 문서 표시를 한 트랜잭션에서. 문서 행을 먼저 잠그고(담당자 확인 · 반려와 같은 차례) 아직 대상인지 다시 봄."""
+    find, change = step
     async with conn.transaction():
         document = await conn.fetchrow(LOCK_SQL, doc_id)
-        if not await find(conn, cycle, today, Sql("d.doc_id = $?", (doc_id,))):
+        if not await find(conn, basis, Sql("d.doc_id = $?", (doc_id,))):
             return False
         await change(conn, document)
         reason = document["review_reason"]
@@ -71,9 +81,7 @@ async def _apply(conn, find, change, doc_id: str, cycle: DocumentReviewCycle, to
 
 async def quarterly_overdue(conn, tally) -> None:
     """`done` 은 열거나 닫은 할 일 수. 사람이 한 일이 아니라 이벤트 로그에 쓰지 않음."""
-    cycle = await job_setting(conn, "document_review_cycle")
-    today = today_kst()
-    for find, change in ((_orphans, _revoke), (_overdue, _open)):
-        for doc_id in await find(conn, cycle, today, Sql("TRUE")):
-            with skip_failed(conn, tally):
-                tally.done += await _apply(conn, find, change, doc_id, cycle, today)
+    basis = Basis(await job_setting(conn, "document_review_cycle"), today_kst())
+    for step in ((_orphans, _revoke), (_overdue, _open)):
+        find, _ = step
+        await for_each(conn, tally, await find(conn, basis, Sql("TRUE")), partial(_apply, conn, step, basis))

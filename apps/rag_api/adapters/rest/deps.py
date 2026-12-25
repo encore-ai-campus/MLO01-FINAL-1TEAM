@@ -10,6 +10,7 @@ from rag_api.contracts.documents_admin import ReasonValidationError
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_ID_MAX
@@ -51,6 +52,10 @@ def _check_feedback_pack(request: Request, ctx: AuthContext) -> None:
 async def require_feedback_user(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
     _check_feedback_pack(request, ctx)
     return ctx
+
+
+def review_cycle(request: Request) -> DocumentReviewCycle:
+    return request_policy(request, "document_review_cycle")
 
 
 def pii_block(request: Request) -> tuple[str, ...]:

@@ -453,8 +453,7 @@ class DocumentStore:
         if not ids:
             return set()
         rows = await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today)), doc_ids=ids, head=HEAD_CHARS)
-        return {r["doc_id"] for r in rows
-                if review_due_on(r["doc_type"], r["last_verified_at"], r["created_at"], r["head"], cycle) < today}
+        return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
 
 
 @dataclass(frozen=True)
