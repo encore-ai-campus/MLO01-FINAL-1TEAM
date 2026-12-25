@@ -262,6 +262,9 @@ def test_shortened_law_is_accepted_by_name(run):
             await bench.sync(world, accept=["20270101-90"])
         assert (await bench.sync(world, accept=["20270301-200"])).added == ("20270301-200",)
         assert (await bench.sync(world.on("2027-01-17", [C, X]))).added == ()  # 받은 뒤에는 이름이 없어도 됨
+        earlier = ("2027-02-01", "2027-01-17", 150, "")
+        done = await bench.sync(world.on("2027-01-18", [C, earlier, X]))  # 앞에 끼어든 개정 때문에 짧은 판을 다시 받는 날도
+        assert done.added == ("20270201-150",) and world.asked[-1] == ("2027-03-01", 200)
     run(check)
 
 

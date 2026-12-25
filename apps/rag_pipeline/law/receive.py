@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from rag_pipeline.law.ports import Entry, LawBody, LawSource, LawSourceError
 from rag_pipeline.law.store import OldLaw, old_articles, stored_text
-from rag_pipeline.law.versions import Key, LawRejected, Stored, refetch_from, split_articles, timeline, version_name
+from rag_pipeline.law.versions import Key, LawRejected, Slot, Stored, refetch_from, split_articles, timeline, version_name
 
 
 @dataclass(frozen=True)
@@ -86,12 +86,11 @@ async def _receive_rule(law: Law, source: LawSource, today: date) -> Received:
 
 # ---- 확인
 
-async def check(conn, got: Received, accept: Collection[str]) -> dict[Key, str]:
-    """받은 본문마다 조문이 하나 이상이고 앞 판의 절반 아래로 줄지 않았는지. 견줄 때 읽은 앞 판의 글을 돌려줌(없으면 빈 글)."""
+async def check(conn, got: Received, slots: Sequence[Slot], accept: Collection[str]) -> dict[Key, str]:
+    """새로 넣을 판마다 조문이 하나 이상이고 앞 판의 절반 아래로 줄지 않았는지. 견줄 때 읽은 앞 판의 글을 돌려줌(없으면 빈 글).
+    저장된 줄과 글이 같은 판은 넣을 때 확인을 지났으므로 보지 않음: `accept` 로 받은 짧은 판이 다시 받을 때마다 걸리지 않게."""
     previous = {}
-    for entry in got.line:
-        if entry.key not in got.bodies:
-            continue
+    for entry in (slot.entry for slot in slots if slot.stored is None):
         count, name = got.bodies[entry.key].text.articles, version_name(entry)
         if not count:
             raise LawRejected("NO_ARTICLE", name)

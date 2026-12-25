@@ -77,7 +77,7 @@ async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), 
     law = Law(law_id.removeprefix(RULE), law_id.startswith(RULE), doc_code, rows, old)
     got = await receive(law, tools.source, tools.today)
     slots = settle(got.line, rows, {key: text_digest(body.text.markdown) for key, body in got.bodies.items()}, got.last_end)
-    previous = await check(conn, got, accept)
+    previous = await check(conn, got, slots, accept)
     fresh = await _prepare(got, slots, previous, tools)
     async with conn.transaction():
         await lock_dictionary(conn)
