@@ -3,6 +3,7 @@ set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261225_03_law_sync.sql"
+prepare_file="infra/database/releases/rag-v2.4.9.prepare.sql"
 
 catalog() {
     psql_fixture -c "SELECT p.oid, p.proowner, p.proacl, p.prosecdef, encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex'),
@@ -36,20 +37,25 @@ CREATE FUNCTION pg_temp.left_over() RETURNS text LANGUAGE sql AS $f$
     SELECT string_agg(DISTINCT name, ',' ORDER BY name) FROM law JOIN public.law_chunk ON law_version_id = id
 $f$;
 INSERT INTO public.pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('external-pack:law-contract', '{"kind": "law", "status": "installing"}');
-GRANT SELECT ON law TO rag_batch;
+-- rag_batch may not use temporary tables, so the counts travel in a setting.
 SET LOCAL ROLE rag_batch;
-CREATE TEMP TABLE deleted AS SELECT 1 AS step, public.fn_purge_law_chunks() AS n;
+DO $first$ BEGIN PERFORM set_config('contract.purged', public.fn_purge_law_chunks()::text, true); END; $first$;
 RESET ROLE;
 UPDATE public.pipeline_checkpoint SET metadata_json = '{"kind": "law", "status": "complete"}' WHERE pipeline_name = 'external-pack:law-contract';
 SET LOCAL ROLE rag_batch;
-INSERT INTO deleted SELECT 2, public.fn_purge_law_chunks();
-INSERT INTO deleted SELECT 3, public.fn_purge_law_chunks();
+DO $again$
+BEGIN
+    FOR i IN 1..2 LOOP
+        PERFORM set_config('contract.purged', current_setting('contract.purged') || ',' || public.fn_purge_law_chunks(), true);
+    END LOOP;
+END;
+$again$;
 RESET ROLE;
 DO $purged$
 BEGIN
-    IF (SELECT array_agg(n ORDER BY step) FROM deleted) <> ARRAY[0, 4, 0] OR pg_temp.left_over() <> 'now,out,used'
+    IF current_setting('contract.purged') <> '0,4,0' OR pg_temp.left_over() <> 'now,out,used'
        OR (SELECT count(*) FROM law JOIN public.law_reference r ON r.law_version_id = law.id) <> 5 THEN
-        RAISE EXCEPTION 'contract 20261225_03: purged law chunks % left %', (SELECT array_agg(n ORDER BY step) FROM deleted), pg_temp.left_over();
+        RAISE EXCEPTION 'contract 20261225_03: purged law chunks % left %', current_setting('contract.purged'), pg_temp.left_over();
     END IF;
 END;
 $purged$;
@@ -116,7 +122,38 @@ if grep -F marker_value_4b8e <<<"$output"; then
     exit 1
 fi
 
-# 6. Migration history: every versioned file up to this one, read from the folder.
+# 6. Without the right to read law_reference the migration stops; the release prepare file gives exactly that right, twice is
+#    the same, and it stops outside the release runner.
+must_stop() {
+    local pattern=$1 output
+    if output=$(psql_fixture 2>&1); then
+        echo "contract 20261225_03: expected a stop matching: $pattern"
+        exit 1
+    fi
+    grep -E "$pattern" <<<"$output"
+}
+revoke='REVOKE SELECT ON public.law_reference FROM rag_db_migrator;'
+{ printf '%s\n' 'BEGIN;' "$revoke" 'SET LOCAL ROLE rag_db_migrator;'; cat "$mig_file"; } | must_stop 'Migration role must read public.law_reference'
+{ echo 'BEGIN;'; cat "$prepare_file"; } | must_stop 'Unexpected DB01 law sync target or law_reference owner'
+{
+    printf '%s\n' 'BEGIN;' "$revoke" "CREATE FUNCTION pg_temp.fingerprint(layout jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT layout';"
+    cat "$prepare_file" "$prepare_file"
+    cat <<'SQL'
+DO $granted$
+BEGIN
+    IF NOT has_table_privilege('rag_db_migrator', 'public.law_reference', 'SELECT')
+       OR has_table_privilege('rag_db_migrator', 'public.law_reference', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'contract 20261225_03: unexpected law_reference privileges after the prepare file';
+    END IF;
+END;
+$granted$;
+SET LOCAL ROLE rag_batch;
+SELECT public.fn_purge_law_chunks();
+ROLLBACK;
+SQL
+} | psql_fixture
+
+# 7. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261225_03 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 

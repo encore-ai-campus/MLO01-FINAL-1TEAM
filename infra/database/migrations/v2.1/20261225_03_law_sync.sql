@@ -7,6 +7,7 @@
 -- 2. A CHECK for system_setting law_sync with the same rules as rag_shared/policy_settings/law_sync.py;
 -- test_system_setting_checks.py compares both on generated values. If a stored row already fails, the migration stops
 -- and names the key (never the value).
+-- The right to read law_reference is given by the release prepare file, not here: only an administrator can do it.
 DO $law_sync_contract$
 BEGIN
     IF (
