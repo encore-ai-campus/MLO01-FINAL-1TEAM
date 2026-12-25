@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
-from rag_api.contracts.ontology import ConceptCreateRequest, term_key
+from rag_api.contracts.ontology import ConceptCreateRequest
 from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateScope, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests import service as requests
@@ -25,6 +25,7 @@ from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS,
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.term_overlap import term_key
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
 SCOPE = {"status": "approved", "security_level": "B", "allowed_depts": ["FIN", "HR"], "source_doc_id": "D-SRC",

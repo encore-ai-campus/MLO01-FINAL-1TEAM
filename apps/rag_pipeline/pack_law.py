@@ -1,8 +1,10 @@
 """Add law versions and their chunks without replacing any stored version."""
-from rag_pipeline.index_dictionary import INDEX_COLUMNS
-from rag_pipeline.law.store import CHUNK, LAW
-from rag_pipeline.pack_database import InstallError, column_list
-from rag_pipeline.pack_input import check_active_periods
+from dataclasses import replace
+
+from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
+from rag_pipeline.law.store import CHUNK, LAW, write_law
+from rag_pipeline.pack_database import InstallError, Kind, Run, column_list
+from rag_pipeline.pack_law_input import check_active_periods
 
 PRIVILEGES = {("ontology_concept", "SELECT"): INDEX_COLUMNS,
               ("law_reference", "SELECT"): LAW, ("law_reference", "INSERT"): LAW,
@@ -49,3 +51,24 @@ async def pending_laws(conn, pack) -> list[dict]:
     except ValueError as exc:
         raise InstallError("overlapping active law periods in target") from exc
     return pending
+
+
+async def _check(run: Run) -> set[str]:
+    async with run.conn.transaction():
+        return {str(law["law_version_id"]) for law in await pending_laws(run.conn, run.pack)}
+
+
+async def _write(run: Run, law: dict, vectors) -> int:
+    vid = law["law_version_id"]
+    chunks = run.pack.chunks[vid]
+    await lock_dictionary(run.conn)
+    if not await pending_laws(run.conn, replace(run.pack, laws=(law,), chunks={vid: chunks})):
+        return 0
+    if not vectors:
+        raise InstallError("law disappeared after preflight; rerun the same pack")
+    await write_law(run.conn, law, chunks, vectors)
+    return 1 + len(chunks)
+
+
+KIND = Kind(units=lambda pack: {str(law["law_version_id"]): law for law in pack.laws}, privileges=lambda pack: PRIVILEGES, check=_check,
+            texts=lambda pack, law: [c["embed_text"] for c in pack.chunks[law["law_version_id"]]], write=_write)

@@ -24,7 +24,6 @@ from rag_api.contracts.ontology import (
     ConceptUpdateRequest,
     cleaned,
     invalid,
-    term_key,
 )
 from rag_api.documents.admin.common import _conflict, _escape_like, _non_outside_grade_a_sql, _validate_grade_depts
 from rag_api.settings import departments as dept_store
@@ -37,6 +36,7 @@ from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
+from rag_shared.term_overlap import find_overlap
 
 # {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `_non_outside_grade_a_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
 # 출처 문서의 등급 · 부서(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
@@ -56,13 +56,6 @@ RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_id
 # 개념 행보다 먼저 잡는 출처 문서 행 잠금(값은 읽지 않음). 출처 ID 는 바뀌지 않음(추가 때만 씀)
 SOURCE_LOCK_SQL = ("SELECT 1 FROM document WHERE doc_id = (SELECT source_doc_id FROM ontology_concept WHERE concept_id = $1)"
                    " FOR SHARE OF document")
-# 표기 충돌 후보: 승인 · 활성인 다른 개념 중 등급 · 열람 값(집합)이 같은 것
-SAME_ACL_SQL = """
-SELECT concept_id, canonical_term, synonyms FROM ontology_concept
-WHERE status = 'approved' AND is_active AND concept_id <> $1 AND security_level = $2
-  AND allowed_depts @> $3::text[] AND allowed_depts <@ $3::text[]
-ORDER BY concept_id
-"""
 # 추가할 개념의 사전 판: 승인 · 활성 개념에 가장 많이 쓰인 값, 같으면 사전 순 뒤(명세 4절)
 DICT_VERSION_SQL = """
 SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active
@@ -159,14 +152,6 @@ async def _related(conn, ctx: AuthContext, requested: list[str], kept: list[str]
     return [*kept, *requested]
 
 
-async def _check_terms(conn, concept_id: str, row: dict) -> None:
-    mine = {term_key(t): t for t in (row["canonical_term"], *row["synonyms"])}
-    for other in await conn.fetch(SAME_ACL_SQL, concept_id, row["security_level"], row["allowed_depts"]):
-        term = next((mine[k] for k in map(term_key, (other["canonical_term"], *other["synonyms"])) if k in mine), None)
-        if term is not None:
-            raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=term, concept_id=other["concept_id"])
-
-
 async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
     """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌)."""
     names = set(sent)
@@ -180,7 +165,8 @@ async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, ctx, row["related_doc_ids"], hidden)
     if names & TERM_FIELDS:
-        await _check_terms(conn, row["concept_id"], row)
+        if found := await find_overlap(conn, row):
+            raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, concept_id=found.concept_id)
     return row
 
 

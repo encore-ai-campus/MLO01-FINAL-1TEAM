@@ -1,188 +1,122 @@
 """Install a verified pack into the explicit v2.3 target, retaining unit checkpoints."""
-import hashlib
-import json
 import math
 import os
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import asyncpg
 
-from rag_pipeline.index_dictionary import lock_dictionary
-from rag_pipeline.law.store import embed_law, write_law
-from rag_pipeline.pack_database import InstallError, check_permissions
-from rag_pipeline.pack_law import PRIVILEGES as LAW_PRIVILEGES
-from rag_pipeline.pack_law import pending_laws
+from rag_pipeline import pack_knowledge, pack_law
+from rag_pipeline.age_sync import AgeGraphSync
+from rag_pipeline.graph_sync import GraphSync, PgGraphSync
+from rag_pipeline.law.store import LawEmbeddingError, embed_law
+from rag_pipeline.pack_checkpoint import (CONTROL_READ, CONTROL_WRITE, complete, create_checkpoint, get_checkpoint, initial_state,
+                                          required_states, save_checkpoint)
+from rag_pipeline.pack_database import InstallError, Kind, Run, check_permissions
+from rag_pipeline.pack_departments import map_departments, parse_map
 from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
+from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
 DEFAULT_PACK_DB_TIMEOUT_S = 5.0
 INSTALL_KEY = "external-pack-install"
-CHECKPOINT_PREFIX = "external-pack:"
-CONTROL_READ = {
-    ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "metadata_json"),
-    ("data_sync_log", "SELECT"): ("sync_kind", "source_key", "sync_version", "file_hash", "status", "changed_count"),
-}
-CONTROL_WRITE = {
-    ("pipeline_checkpoint", "INSERT"): ("pipeline_name", "metadata_json"),
-    ("pipeline_checkpoint", "UPDATE"): ("last_processed_at", "metadata_json"),
-    ("data_sync_log", "INSERT"): ("sync_kind", "source_key", "sync_version", "file_hash", "changed_count", "status"),
-}
-CONTROL_PRIVILEGES = CONTROL_READ | CONTROL_WRITE
+REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms", "skipped_documents", "other_documents")  # 결과에 함께 알리는 상태 값
+KINDS: dict[str, Kind] = {"knowledge": pack_knowledge.KIND, "law": pack_law.KIND}
 
 
-def checkpoint_name(pack) -> str:
-    key = f"{pack.manifest.pack_id}\0{pack.manifest.version}".encode()
-    return CHECKPOINT_PREFIX + hashlib.sha256(key).hexdigest()[:64 - len(CHECKPOINT_PREFIX)]
+@dataclass(frozen=True)
+class Vectors:
+    """임베딩 입력 글의 벡터: 팩이 담아 온 것이 있으면 그것, 없으면 이 서버에서 계산. `how` 는 결과에 적을 말."""
+    how: str | None = None
+    packed: Mapping[str, bytes] | None = None
+    embedder: Any = None
+    slots: int = 1
+
+    async def of(self, conn, texts: Sequence[str]) -> list:
+        if self.packed is not None:
+            return [vector_text(self.packed[text]) for text in texts]
+        try:
+            return await embed_law(conn, [{"embed_text": text} for text in texts], self.embedder, self.slots)
+        except LawEmbeddingError as e:
+            raise InstallError(str(e).removeprefix("law ")) from None
 
 
-async def get_checkpoint(conn, pack, name):
-    saved = await conn.fetchval("SELECT metadata_json FROM pipeline_checkpoint WHERE pipeline_name = $1", name)
-    rows = await conn.fetch("""
-        SELECT file_hash, status, changed_count FROM data_sync_log
-        WHERE sync_kind='pack_install' AND source_key=$1 AND sync_version=$2
-    """, pack.manifest.pack_id, pack.manifest.version)
-    if any(r["file_hash"] != pack.sha256 for r in rows):
-        raise InstallError("pack ID and version already recorded with a different hash")
-    final = [r for r in rows if r["status"] in ("installed", "skipped")]
-    if not saved:
-        if final:
-            raise InstallError("completed pack history has no corresponding checkpoint")
-        return None
-    state = json.loads(saved)
-    if not isinstance(state, dict):
-        raise InstallError("invalid pack checkpoint")
-    identity = (state.get("pack_id"), state.get("version"), state.get("kind"), state.get("sha256"))
-    if identity != (pack.manifest.pack_id, pack.manifest.version, pack.manifest.kind, pack.sha256):
-        raise InstallError("pack checkpoint has a different identity or hash")
-    completed = state.get("completed")
-    units = {"ontology"} if pack.manifest.kind == "ontology" else {str(r["law_version_id"]) for r in pack.laws}
-    if (state.get("status") not in ("installing", "complete") or not isinstance(completed, list)
-            or any(not isinstance(unit, str) or unit not in units for unit in completed)
-            or len(set(completed)) != len(completed) or type(state.get("changed_count")) is not int
-            or state["changed_count"] < 0 or len(final) != int(state["status"] == "complete")
-            or (state["status"] == "complete" and set(completed) != units)):
-        raise InstallError("pack checkpoint and completed history disagree")
-    if final:
-        status = "installed" if state["changed_count"] else "skipped"
-        if (final[0]["status"], final[0]["changed_count"]) != (status, state["changed_count"]):
-            raise InstallError("pack checkpoint and completed history disagree")
-    return state
-
-
-async def save_checkpoint(conn, name, state) -> None:
-    await conn.execute("""
-        UPDATE pipeline_checkpoint SET metadata_json=$2::jsonb, last_processed_at=now()
-        WHERE pipeline_name=$1
-    """, name, json.dumps(state))
-
-
-def initial_state(pack):
-    meta = {"pack_id": pack.manifest.pack_id, "version": pack.manifest.version, "kind": pack.manifest.kind,
-            "sha256": pack.sha256, "status": "installing", "completed": [], "changed_count": 0}
-    if pack.dictionary_sha256 is not None:
-        meta.update(dictionary_version=pack.concepts[0]["dict_version"], dictionary_sha256=pack.dictionary_sha256)
-    return meta
-
-
-async def _choose_vectors(conn, pack, embedder, slots) -> tuple[bool, str]:
-    """(팩의 벡터를 쓰는지, 결과에 적을 말). 임베딩 서버가 있으면 몇 개를 견줘 다른 모델의 값이면 모두 새로 계산."""
+async def _choose_vectors(conn, pack, embedder, slots) -> Vectors:
+    """임베딩 서버가 있으면 몇 개를 견줘 다른 모델의 값이면 모두 새로 계산."""
+    if int(slots) < 1:
+        raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
+    server = Vectors("computed", embedder=embedder, slots=int(slots))
     if pack.vectors is None:
         if embedder is None:
-            raise InstallError("embedding settings required for new law versions")
-        return False, "computed"
+            raise InstallError("embedding settings required for packs without vectors")
+        return server
     if embedder is None:
-        return True, "pack (not compared: no embedding server)"
-    chunks = [(pack.vectors[c["law_chunk_id"]], c["embed_text"]) for group in pack.chunks.values() for c in group]
+        return Vectors("pack (not compared: no embedding server)", pack.vectors)
     try:
-        lowest = await lowest_cosine(conn, chunks, embedder, slots)
+        lowest = await lowest_cosine(conn, [(row, text) for text, row in pack.vectors.items()], embedder, server.slots)
     except Exception as e:
         raise InstallError(f"embedding server failed while comparing pack vectors ({type(e).__name__})") from None
     if lowest < MIN_COSINE:
-        return False, f"computed (pack vectors differ from this embedding server: cosine {lowest:.3f})"
-    return True, "pack"
+        return Vectors(f"computed (pack vectors differ from this embedding server: cosine {lowest:.3f})", embedder=embedder, slots=server.slots)
+    return Vectors("pack", pack.vectors)
 
 
-async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1) -> dict:
+def _keep_source(state: dict, vectors: Vectors) -> None:
+    """처음에 고른 쪽을 확인 기록에 적고, 이어 넣을 때 다르면 멈춤: 한 팩에 두 모델의 벡터가 섞이지 않게."""
+    source = "computed" if vectors.packed is None else "pack"
+    if (first := state.setdefault("vectors", source)) != source:
+        raise InstallError(f"this install began with vectors from '{first}' and would continue with '{source}'; "
+                           "use the embedding server settings of the first run")
+
+
+async def _check_target(conn, target: str) -> None:
     who = await conn.fetchrow("SELECT current_database() AS db, session_user AS login, current_user AS effective")
     if (who["db"], who["login"], who["effective"]) != (target, "rag_pipeline", "rag_pipeline"):
         raise InstallError("database and both PostgreSQL role identities must match the explicit pack target")
-    ontology = pack.manifest.kind == "ontology"
-    if ontology:
-        from rag_pipeline.pack_ontology import PRIVILEGES, pending_concepts, retag_ontology, write_ontology
-    else:
-        PRIVILEGES = LAW_PRIVILEGES
-    name = checkpoint_name(pack)
+
+
+async def _write_units(run: Run, kind: Kind, vectors: Vectors, pending: set[str]) -> None:
+    for name, unit in list(kind.units(run.pack).items())[run.state["completed"]:]:
+        made = await vectors.of(run.conn, kind.texts(run.pack, unit)) if name in pending else []
+        async with run.conn.transaction():
+            run.state["changed_count"] += await kind.write(run, unit, made)
+            run.state["completed"] += 1
+            await save_checkpoint(run.conn, run.pack, run.state)
+
+
+async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1, graph_sync: GraphSync = PgGraphSync()) -> dict:
+    await _check_target(conn, target)
+    kind = KINDS[pack.manifest.kind]
+    units = kind.units(pack)
     async with advisory_lock(conn, RECONCILE_LOCK, INSTALL_KEY, wait=True):
         await check_permissions(conn, CONTROL_READ)
-        state = await get_checkpoint(conn, pack, name)
-        if state and state["status"] == "complete":
+        saved = await get_checkpoint(conn, pack, list(units))
+        if saved and saved["status"] == "complete":
             return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
         # Permissions and all conflicts are checked before the reservation writes any rows.
-        await check_permissions(conn, CONTROL_WRITE | PRIVILEGES)
-        async with conn.transaction():
-            if ontology:
-                await lock_dictionary(conn, shared=False)
-                pending = await pending_concepts(conn, pack)
-                await retag_ontology(conn, pending, preview=True)
-            else:
-                pending = await pending_laws(conn, pack)
-        unit = (lambda _row: "ontology") if ontology else (lambda row: str(row["law_version_id"]))
-        if state and any(unit(row) in state["completed"] for row in pending):
+        await check_permissions(conn, CONTROL_WRITE | kind.privileges(pack))
+        required = await required_states(conn, pack)
+        state = saved or initial_state(pack)
+        run = Run(conn, pack, state, {doc_id for s in (*required, state) for doc_id in s.get("other_documents", ())},
+                  frozenset(key for s in required for key in s.get("overlapping_terms", ())), graph_sync)
+        pending = await kind.check(run)
+        if pending.intersection(list(units)[:run.state["completed"]]):
             raise InstallError("previously completed pack data is missing")
-        if pending and not ontology:
-            slots = int(slots)
-            if slots < 1:
-                raise InstallError("RAG_PACK_EMBED_SLOTS must be positive")
-        embedder = embedder_factory() if pending and not ontology and embedder_factory else None
-        packed, how = await _choose_vectors(conn, pack, embedder, slots) if pending and not ontology else (False, None)
-        if not state:
-            state = initial_state(pack)
-            await conn.execute("INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ($1, $2::jsonb)",
-                               name, json.dumps(state))
-        if ontology and "ontology" not in state["completed"]:
-            async with conn.transaction():
-                await lock_dictionary(conn, shared=False)
-                new = await pending_concepts(conn, pack)
-                if new:
-                    state["retagged_chunks"], state["retagged_law_chunks"] = await write_ontology(conn, new)
-                state["changed_count"] += len(new)
-                state["completed"].append("ontology")
-                await save_checkpoint(conn, name, state)
-        if not ontology:
-            pending_ids = {law["law_version_id"] for law in pending}
-            for law in pack.laws:
-                vid = law["law_version_id"]
-                if str(vid) in state["completed"]:
-                    continue
-                chunks = pack.chunks[vid]
-                vectors = None
-                if vid in pending_ids:
-                    vectors = ([vector_text(pack.vectors[c["law_chunk_id"]]) for c in chunks] if packed
-                               else await embed_law(conn, chunks, embedder, slots))
-                async with conn.transaction():
-                    await lock_dictionary(conn)
-                    if await pending_laws(conn, replace(pack, laws=(law,), chunks={vid: chunks})):
-                        if vectors is None:
-                            raise InstallError("law disappeared after preflight; rerun the same pack")
-                        await write_law(conn, law, chunks, vectors)
-                        state["changed_count"] += 1 + len(chunks)
-                    state["completed"].append(str(vid))
-                    await save_checkpoint(conn, name, state)
-
-        status = "installed" if state["changed_count"] else "skipped"
-        async with conn.transaction():
-            await conn.execute("""
-                INSERT INTO data_sync_log (sync_kind, source_key, sync_version, file_hash, changed_count, status)
-                VALUES ('pack_install', $1, $2, $3, $4, $5)
-            """, pack.manifest.pack_id, pack.manifest.version, pack.sha256, state["changed_count"], status)
-            state["status"] = "complete"
-            await save_checkpoint(conn, name, state)
-        return {"status": status, "changed_count": state["changed_count"], "sha256": pack.sha256,
-                **({"vectors": how} if how else {}),
-                **{k: state[k] for k in ("retagged_chunks", "retagged_law_chunks") if k in state}}
+        vectors = Vectors()
+        if any(kind.texts(pack, units[name]) for name in pending):
+            vectors = await _choose_vectors(conn, pack, embedder_factory() if embedder_factory else None, slots)
+            _keep_source(state, vectors)
+        if not saved:
+            await create_checkpoint(conn, pack, run.state)
+        await _write_units(run, kind, vectors, pending)
+        status = await complete(conn, pack, run.state)
+        return {"status": status, "changed_count": run.state["changed_count"], "sha256": pack.sha256,
+                **({"vectors": vectors.how} if vectors.how else {}),
+                **{k: run.state[k] for k in REPORTED if k in run.state}}
 
 
 def _positive_float_env(name: str, default: float) -> float:
@@ -209,6 +143,18 @@ def _embedding_from_env(tokenizer, cap):
                                  max_tokens=cap)
 
 
+async def _graph_sync_from_env(conn) -> GraphSync:
+    """워커와 같은 두 값. 다르게 두면 팩이 만든 관계가 AGE 그래프에 빠지므로, AGE 를 쓸 수 없으면 넣기 전에 멈춤."""
+    name = os.environ.get("AGE_GRAPH_NAME") or DEFAULT_AGE_GRAPH_NAME
+    try:
+        if validate_graph_backend(os.environ.get("GRAPH_BACKEND") or "pg") == "pg":
+            return PgGraphSync()
+        await verify_age_ready(conn, name)
+    except (RuntimeError, ValueError) as e:  # 틀린 값, AGE 가 없는 DB
+        raise InstallError(str(e)) from None
+    return AgeGraphSync(PgGraphSync(), name)
+
+
 async def apply_from_env(pack, tokenizer, cap):
     dsn = os.environ.get("RAG_PACK_DATABASE_URL", "")
     target = os.environ.get("RAG_PACK_TARGET_DATABASE", "")
@@ -216,12 +162,14 @@ async def apply_from_env(pack, tokenizer, cap):
     if (not target or parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname
             or parsed.username != "rag_pipeline" or unquote(parsed.path) != f"/{target}"):
         raise InstallError("explicit PostgreSQL URL for rag_pipeline and the named pack target are required")
+    pack = map_departments(pack, parse_map(os.environ.get("RAG_PACK_DEPT_MAP", "")))
     db_timeout_s = _positive_float_env("RAG_PACK_DB_TIMEOUT_S", DEFAULT_PACK_DB_TIMEOUT_S)
     conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
                                  server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
+        graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
-        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"),
+        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
                                 embedder_factory=(lambda: _embedding_from_env(tokenizer, cap)) if needs_server else None)
     finally:
         await conn.close()

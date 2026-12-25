@@ -56,7 +56,9 @@ def vector_text(row: bytes) -> str:
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    return sum(x * y for x, y in zip(a, b, strict=True)) / (math.hypot(*a) * math.hypot(*b))
+    """셀 수 없는 값(`NaN`)은 가장 먼 것으로: `min` 과 크기 비교는 `NaN` 을 지나침."""
+    value = sum(x * y for x, y in zip(a, b, strict=True)) / (math.hypot(*a) * math.hypot(*b))
+    return value if math.isfinite(value) else -1.0
 
 
 async def lowest_cosine(conn, chunks: Sequence[tuple[bytes, str]], embedder, slots: int) -> float:

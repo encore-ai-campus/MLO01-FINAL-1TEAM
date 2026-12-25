@@ -14,7 +14,6 @@ from rag_api.contracts.ontology import (
     ConceptListResponse,
     ConceptUpdateRequest,
     cleaned,
-    term_key,
 )
 from rag_api.settings import ontology_admin
 from rag_api.main import create_app
@@ -22,6 +21,7 @@ from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
+from rag_shared.term_overlap import term_key
 
 LIMITS = DEFAULTS["request_limits"]
 ADMIN = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="HR",

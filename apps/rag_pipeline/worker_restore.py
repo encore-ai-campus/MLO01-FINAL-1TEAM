@@ -6,6 +6,7 @@ from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_c
                                         retag_current_version_chunks)
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.publish import ChunkOwner, insert_chunks, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.storage import (
@@ -84,11 +85,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
         await demote_version_chunks(conn, job.doc_id, request.current_id)
     await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
     updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
-    await worker._apply_published_metadata(
-        conn, job.doc_id, vid, head,
-        classification_method=head["classification_method"],
-        sync_quarter=target["sync_quarter"],
-    )
+    await point_to_version(conn, vid, head, target["sync_quarter"])
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
     await conn.execute(
@@ -223,5 +220,5 @@ async def run_restore(worker, conn, job) -> None:
             ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
             if ready_pin != read_pin:
                 raise _job_error("SKIP:STATE_CHANGED")
-            await worker._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
+            await insert_chunks(conn, ChunkOwner(job.doc_id, vid, head, doc), chunks, [vectors[c.embed_text] for c in chunks])
         await finish_restore(worker, conn, job, request, doc, ready, head, vid)

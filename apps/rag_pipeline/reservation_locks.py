@@ -42,3 +42,9 @@ async def _release(conn, namespace: int, key: str) -> None:
         return
     with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
         await unlock_advisory(conn, namespace, key)
+
+
+async def lock_document_id(conn, doc_id: str) -> None:
+    """업로드 예약(`PgIntake.reserve`)의 채번(6) · 문서 번호(5) 잠금을 같은 차례로. 이 트랜잭션이 넣는 번호를 업로드가 함께 가져가지 않게."""
+    await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", "".join(doc_id.rpartition("-")[:2]))
+    await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", doc_id)

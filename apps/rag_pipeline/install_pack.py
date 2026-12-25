@@ -32,8 +32,9 @@ def main(argv=None) -> int:
         print(f"Pack validation failed ({type(exc).__name__}){reason}", file=sys.stderr)
         return 1
     if args.check:
-        print(json.dumps({"kind": pack.manifest.kind, "sha256": pack.sha256, "concepts": len(pack.concepts),
-                          "law_versions": len(pack.laws), "law_chunks": sum(map(len, (pack.chunks or {}).values())), "vectors": len(pack.vectors or ())}))
+        law_chunks = sum(map(len, (pack.chunks or {}).values()))
+        print(json.dumps({"kind": pack.manifest.kind, "sha256": pack.sha256, "documents": len(pack.docs), "chunks": sum(len(d.chunks) for d in pack.docs),
+                          "concepts": len(pack.concepts), "law_versions": len(pack.laws), "law_chunks": law_chunks, "vectors": len(pack.vectors or ())}))
         return 0
     from rag_pipeline.pack_store import InstallError, apply_from_env
     try:

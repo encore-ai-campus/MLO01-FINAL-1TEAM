@@ -27,11 +27,13 @@ ALLOWED = {
     ("rag_api/contracts/search.py", "max_length=DOC_ID_MAX"): DB_WIDTH,
     ("rag_api/contracts/search.py", "max_length=DEPT_CODE_MAX"): DB_WIDTH,
     ("rag_api/ontology_requests/contracts.py", "max_length=64"): "ontology_concept.concept_id VARCHAR(64)",
-    ("rag_pipeline/pack_input.py", "max_length=64"): "팩 파일의 ID, DB 열 폭",
-    ("rag_pipeline/pack_input.py", "max_length=32"): "팩 파일의 판, DB 열 폭",
-    ("rag_pipeline/pack_input.py", "max_length=128"): "팩 파일의 용어 · 출처 · 조각 ID, DB 열 폭",
-    ("rag_pipeline/pack_input.py", "max_length=255"): "팩 파일의 제목, DB 열 폭",
-    ("rag_pipeline/pack_input.py", "le=2147483647"): "chunk_index INTEGER",
+    ("rag_pipeline/pack_model.py", "max_length=64"): "팩 파일의 ID, DB 열 폭",
+    ("rag_pipeline/pack_model.py", "max_length=32"): "팩 파일의 판, DB 열 폭",
+    ("rag_pipeline/pack_model.py", "max_length=128"): "팩 파일의 조각 ID, DB 열 폭",
+    ("rag_pipeline/pack_knowledge_input.py", "max_length=128"): "팩 파일의 용어, DB 열 폭",
+    ("rag_pipeline/pack_law_input.py", "max_length=128"): "팩 파일의 출처, DB 열 폭",
+    ("rag_pipeline/pack_law_input.py", "max_length=255"): "팩 파일의 제목, DB 열 폭",
+    ("rag_pipeline/pack_law_input.py", "le=2147483647"): "chunk_index INTEGER",
 }
 
 

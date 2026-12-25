@@ -45,8 +45,8 @@ def test_every_half_precision_value_survives_the_text_form():
 
 def test_vectors_follow_the_order_of_the_chunk_file(tmp_path):
     second = struct.pack("<1024e", *[0.0] * 1023, 1.0)
-    pack = load(add_vectors(write_pack(tmp_path, "law", laws=[law("LAW-A"), law("LAW-B")]), ROW + second))
-    assert pack.vectors == {"LAW-A::2026::c001": ROW, "LAW-B::2026::c001": second}
+    pack = load(add_vectors(write_pack(tmp_path, "law", laws=[law("LAW-A"), law("LAW-B", content="다른 본문")]), ROW + second))
+    assert list(pack.vectors.items()) == list(zip(texts(tmp_path), (ROW, second)))
 
 
 @pytest.mark.parametrize("raw,info", [
@@ -102,7 +102,7 @@ def test_listed_files_may_be_in_a_folder(tmp_path):
     assert len(load(root).laws) == 1
 
 
-def test_an_unlisted_vector_file_and_vectors_of_an_ontology_pack_are_refused(tmp_path):
+def test_an_unlisted_vector_file_and_vectors_of_a_pack_without_chunks_are_refused(tmp_path):
     from fakes_pack import concept
     root = add_vectors(write_pack(tmp_path / "law", "law", laws=[law()]), ROW)
     manifest = json.loads((root / "manifest.json").read_text())
@@ -111,7 +111,7 @@ def test_an_unlisted_vector_file_and_vectors_of_an_ontology_pack_are_refused(tmp
     with pytest.raises(ValueError):
         load(root)
     with pytest.raises(ValueError):
-        load(add_vectors(write_pack(tmp_path / "terms", "ontology", concepts=[concept()]), ROW))
+        load(add_vectors(write_pack(tmp_path / "terms", "knowledge", concepts=[concept()]), ROW))
 
 
 def test_a_pack_without_vectors_keeps_its_old_fingerprint(tmp_path):
