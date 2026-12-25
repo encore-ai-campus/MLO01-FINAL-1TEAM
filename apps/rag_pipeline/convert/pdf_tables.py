@@ -9,6 +9,7 @@ from pdfplumber.table import Table, merge_edges
 from rag_pipeline.convert.blocks import Block, Cell, flat
 from rag_pipeline.convert.pdf_lines import Line
 
+PAGE_FULL = 0.8  # 표의 아래가 쪽 높이의 이만큼을 넘으면 쪽 끝까지 찬 표. 실물에서 이어진 표는 0.89 안팎
 SNAP = 3  # 이만큼 떨어진 선은 같은 자리로 봄(도구의 기본값)
 type Box = tuple[float, float, float, float]
 
@@ -17,7 +18,8 @@ type Box = tuple[float, float, float, float]
 class PageTable:
     top: float
     lefts: list[float]  # 열마다의 왼쪽 선
-    cells: list[Cell]
+    cells: list[Cell]  # 줄의 차례
+    full: bool = True  # 쪽 아래까지 참
 
 
 def find_tables(page: Any) -> list[Table]:
@@ -61,15 +63,15 @@ def page_table(found: Table, text_in: Callable[[Box], str]) -> PageTable:
     lefts = sorted({cell[0] for cell in found.cells})
     cells = [Cell(tops.index(box[1]), lefts.index(box[0]), sum(box[1] <= y < box[3] for y in tops), sum(box[0] <= x < box[2] for x in lefts), [Block(text_in(box))])
              for box in sorted(found.cells, key=lambda box: (box[1], box[0]))]
-    return PageTable(found.bbox[1], lefts, cells)
+    return PageTable(found.bbox[1], lefts, cells, found.bbox[3] >= float(found.page.height) * PAGE_FULL)
 
 
 def join_tables(pages: list[list[Line | PageTable]]) -> list[list[Line | PageTable]]:
-    """쪽 끝의 표와 다음 쪽 첫머리의 표가 같은 열이면 하나로."""
+    """쪽 아래까지 찬 표와 다음 쪽 첫머리의 표가 같은 열이면 하나로. 쪽이 남았으면 거기서 끝난 표."""
     joined: list[list[Line | PageTable]] = []
     last: PageTable | None = None
     for page in pages:
-        goes_on = bool(page) and _same_columns(last, page[0])
+        goes_on = bool(page) and _goes_on(last, page[0])
         if goes_on:
             _extend(last, page[0])
             page = page[1:]
@@ -79,10 +81,10 @@ def join_tables(pages: list[list[Line | PageTable]]) -> list[list[Line | PageTab
     return joined
 
 
-def _same_columns(last: PageTable | None, following: Line | PageTable) -> bool:
-    if last is None or not isinstance(following, PageTable):
+def _goes_on(last: PageTable | None, following: Line | PageTable) -> bool:
+    if last is None or not last.full:
         return False
-    if len(last.lefts) != len(following.lefts):
+    if not isinstance(following, PageTable) or len(last.lefts) != len(following.lefts):
         return False
     return all(abs(a - b) <= SNAP for a, b in zip(last.lefts, following.lefts))
 
@@ -90,6 +92,7 @@ def _same_columns(last: PageTable | None, following: Line | PageTable) -> bool:
 def _extend(last: PageTable, following: PageTable) -> None:
     height, more = last.cells[-1].row + 1, following.cells[-1].row + 1
     again = _repeated_head(_texts(last, more), _texts(following, more))
+    last.full = following.full
     last.cells += [replace(cell, row=cell.row - again + height) for cell in following.cells if cell.row >= again]
 
 

@@ -211,6 +211,14 @@ def test_a_table_going_on_to_the_next_page_is_one_table():
     assert read(first, grid(60, 800, [80, 90, 80], [head, ["구매", "", "O"]]))[0].count("| 사무 |") == 2  # 열의 자리가 다르면 다른 표
 
 
+def test_a_table_that_ends_before_the_page_does_is_not_joined():
+    pay, course = [["직급", "금액"], ["사원", "3만원"]], [["교육명", "시간"], ["안전 교육", "8시간"]]
+    assert read(grid(60, 700, [80, 80], pay), grid(60, 800, [80, 80], course))[0].count("| --- |") == 2
+    middle = grid(60, 760, [80, 80], [["직급", "금액"], *([f"{n}급", "3만원"] for n in range(33))])  # 쪽 끝까지 찬 뒤 다음 쪽에서 끝남
+    found, _ = read(middle, grid(60, 800, [80, 80], [["직급", "금액"], ["임원", "9만원"]]), grid(60, 800, [80, 80], course))
+    assert found.count("| --- |") == 2 and "| 임원 | 9만원 |\n\n| 교육명 | 시간 |" in found
+
+
 def test_a_table_over_hundreds_of_pages_takes_no_time():
     pages = [[PageTable(1.0, [1.0, 2.0], [Cell(row, column, 1, 1, [Block(f"{page} {row}" if row else "머리")]) for row in range(40) for column in range(2)])] for page in range(600)]
     started = time.monotonic()
