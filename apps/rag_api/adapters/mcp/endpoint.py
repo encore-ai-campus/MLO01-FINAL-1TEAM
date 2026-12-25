@@ -53,24 +53,26 @@ def _arguments[Body: BaseModel](model: type[Body], params: types.CallToolRequest
         raise ApiError(422, "VALIDATION_FAILED", message) from None
 
 
+async def _run_tool(request: Request, params: types.CallToolRequestParams, tid: str) -> BaseModel:
+    actor = request.state.mcp_auth
+    if params.name == QA_TOOL:
+        await require_active(actor)
+        qa_body = _arguments(QARequest, params, "질문 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
+        return await run_qa(request, actor, qa_body, tid)
+    search_body = _arguments(SearchRequest, params, "검색 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
+    return await run_search(request, actor, search_body, tid)
+
+
 async def _call_tool(ctx: ServerRequestContext, params: types.CallToolRequestParams) -> types.CallToolResult:
     if params.name not in (SEARCH_TOOL, QA_TOOL):
         raise MCPError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool"))
     request = ctx.request
-    actor = request.state.mcp_auth
     tid = trace_id(request)
-    is_qa = params.name == QA_TOOL
-    operation = "QA" if is_qa else "검색"
+    operation = "QA" if params.name == QA_TOOL else "검색"
     try:
         # SDK 는 도구를 다른 작업에서 부를 수 있어 미들웨어가 연 범위에 기대지 않고 이 요청의 판으로 다시 엶
         with limits_scope(request_policy(request, "request_limits")):
-            if is_qa:
-                await require_active(actor)
-                qa_body = _arguments(QARequest, params, "질문 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
-                response = await run_qa(request, actor, qa_body, tid)
-            else:
-                search_body = _arguments(SearchRequest, params, "검색 입력 형식 또는 요청 스키마의 제한을 위반했습니다.")
-                response = await run_search(request, actor, search_body, tid)
+            response = await _run_tool(request, params, tid)
         return _result(response.model_dump(mode="json"))
     except ApiError as exc:
         retry = {"retry_after": int(exc.headers["Retry-After"])} if exc.code == "RATE_LIMITED" and exc.headers else {}

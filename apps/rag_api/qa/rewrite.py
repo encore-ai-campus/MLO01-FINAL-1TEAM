@@ -158,12 +158,8 @@ async def rewrite_query(
     pack: str,
     trace_id: str,
     max_chars: int,
-    policy: QaHistoryPolicy,
 ) -> RewriteResult:
-    """후속 질문 경량 LLM Rewrite를 수행하고, 실패·미승인·비정상 출력 시 `rule_rewrite`로 안전 폴백합니다."""
-    if not should_rewrite(question, history, policy):
-        return RewriteResult(question, "none", False)
-
+    """(`should_rewrite` 가 참일 때) 후속 질문 경량 LLM Rewrite를 수행하고, 실패·미승인·비정상 출력 시 `rule_rewrite`로 안전 폴백합니다."""
     def _fallback(reason: str) -> RewriteResult:
         log.warning(
             "QA 멀티턴 Query Rewrite 규칙 폴백: reason=%s",

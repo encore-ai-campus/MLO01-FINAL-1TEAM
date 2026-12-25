@@ -22,7 +22,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
-from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history
+from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
@@ -170,10 +170,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         tuple(t for t in clean_history if t.role == "user")
         if (not llm_is_local or embed_is_remote) else clean_history
     )
-    if rewrite_history:
+    if should_rewrite(req.question, rewrite_history, history_policy):
         rewrite_res = await rewrite_query(
             req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_question_chars, policy=history_policy,
+            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_question_chars,
         )
     else:
         rewrite_res = RewriteResult(req.question, "none", False)
