@@ -776,6 +776,14 @@ def with_previous(app, doc_id="IT-FIN-008", info=DocInfo("FIN", ("FIN",), "B", p
     return calls
 
 
+def test_the_same_values_as_json_make_the_same_header(app):
+    """발행 전 점검은 폼이 아니라 JSON 값으로 같은 함수를 부름: 정수 · 목록 · null 그대로."""
+    assert upload(app, "본문\n", stored=[], **FORM, chapter_name="").status_code == 202
+    values = {**FORM, "source_tier": 1, "allowed_depts": ["FIN", "HR"], "chapter_name": None}
+    text, _ = source_header.with_header("본문\n", values)
+    assert text == app.state.original_store.raw_bytes("IT-FIN-009").decode()
+
+
 def test_new_document_without_a_pack_takes_the_pack_the_company_turned_on(app):
     act_as(app, who().model_copy(update={"active_pack": "ecommerce"}))
     form, stored = {k: v for k, v in FORM.items() if k != "knowledge_pack"}, []

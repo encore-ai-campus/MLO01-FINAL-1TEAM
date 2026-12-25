@@ -20,7 +20,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
@@ -32,11 +32,12 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
+from rag_shared.policy import GRADE_A
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, security_level, validate_source
+from rag_shared.source_check import DOC_ID, WHOLE, security_level, validate_source
 from rag_shared.source_header import KEPT_KEYS, invalid, with_header
 from rag_shared.version_header import own_header
 from rag_shared.workflow_policy import (
@@ -198,9 +199,9 @@ def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
     if existing is None:
         return False
-    if ctx.role == "ADMIN" and existing.security_level != "A":
+    if ctx.role == "ADMIN" and existing.security_level != GRADE_A:
         return True
-    whole = set() if ctx.role == "ADMIN" else {"ALL_EMP", "PUBLIC"}
+    whole = set() if ctx.role == "ADMIN" else set(WHOLE)
     return bool({ctx.dept_code, *ctx.extra_depts, *whole} & set(existing.allowed_depts))
 
 
@@ -225,7 +226,7 @@ def _check_access(
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and existing.security_level == "A" else "not_found"
+        reason = "grade_a_denied" if existing and existing.security_level == GRADE_A else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level
@@ -289,7 +290,15 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
         raise
 
 
-async def _revised(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
+def form_values(form: FormData) -> dict[str, Any]:
+    """화면 폼 → 보낸 칸만 든 값. 허용 부서는 여러 번 보내거나 쉼표로 이음."""
+    values = dict(form)
+    if "allowed_depts" in form:
+        values["allowed_depts"] = [dept for sent in form.getlist("allowed_depts") for dept in str(sent).split(",")]
+    return values
+
+
+async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
     """머리말 없는 개정의 대상 문서. 업로드 방식이 막힌 역할과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
     if not can_use_upload_mode(_workflow_policy(request), ctx, "new_version") or not DOC_ID.fullmatch(doc_id):
         return None
@@ -350,6 +359,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     except UnicodeDecodeError:
         raise invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
     formed = not raw.startswith("---")  # 머리말 없는 파일
+    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
@@ -357,10 +367,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
     # 볼 수 없는 문서는 없는 문서와 똑같이 아무것도 잇지 않음. 이으면 응답이 달라져 있는지가 드러남
-    existing = await _revised(request, ctx, target) if formed and mode == "new_version" else None
+    existing = await _revision_target(request, ctx, target) if revising else None
     previous = existing.previous if existing and _can_see(ctx, existing) else {}
-    unsent = {"knowledge_pack": ctx.active_pack} if mode == "new" else previous
-    text, given = with_header(raw, form, assign and assign + "000", unsent=unsent)
+    fallback = {"knowledge_pack": ctx.active_pack} if mode == "new" else previous
+    values = form_values(form)
+    text, given = with_header(raw, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
     if source.parse_error:
         raise invalid([source.parse_error])
@@ -387,7 +398,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
-    if not assign and not (formed and mode == "new_version"):  # 머리말 없는 개정은 위에서 조회함
+    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
@@ -407,7 +418,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
                                            assign=assign, reservation=reservation)
             if assign:
-                text, given = with_header(raw, form, doc_id, unsent=unsent)
+                text, given = with_header(raw, values, doc_id, fallback=fallback)
             data = text.encode("utf-8") if given else await _original(file)
             key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()

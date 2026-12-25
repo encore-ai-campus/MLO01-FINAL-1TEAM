@@ -25,24 +25,28 @@ def _line(key: str, value: Any) -> str:
     return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
 
 
-def _unsent_line(key: str, value: Any) -> str:
+def _fallback_line(key: str, value: Any) -> str:
     """이은 값 한 줄. 앞 판이 갖고 있던 큰따옴표는 작은따옴표로 감싸야 같은 값으로 읽힘."""
     return f"{key}: '{value}'" if isinstance(value, str) and '"' in value else _line(key, value)
 
 
-def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
-    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
+def _clean(value: Any) -> Any:
+    """화면 입력 값 하나: 앞뒤 공백을 자른 글, 목록이면 빈 것을 뺀 글의 목록."""
+    if isinstance(value, list):
+        return [text for item in value if (text := str(item).strip())]
+    return "" if value is None else str(value).strip()
+
+
+def _form_meta(form: Mapping[str, Any], doc_id: str | None = None) -> dict[str, Any]:
+    """화면 입력 → 머리말 값. 빈 값은 뺌. `doc_id` 는 서버가 매긴 문서 ID."""
     meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
     for key in FORM_KEYS:
         if key in meta:
             continue
-        if key == "allowed_depts":
-            value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
-        else:
-            value = str(form.get(key) or "").strip()
-            if key == "source_tier" and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
-                with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
-                    value = int(value)
+        value = _clean(form.get(key))
+        if key == "source_tier" and isinstance(value, str) and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
+            with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
+                value = int(value)
         if value not in ("", []):
             meta[key] = value
     return meta
@@ -56,10 +60,12 @@ def _parse(text: str) -> dict[str, Any]:
         raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
-def with_header(text: str, form, doc_id: str | None = None, *, unsent: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,
+                fallback: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
     쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID.
-    `unsent` 는 머리말이 없을 때 화면이 칸째 보내지 않은 값을 채울 값. 빈 글자로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
+    `form` 은 보낸 칸만 든 값(허용 부서는 목록). `fallback` 은 머리말이 없을 때 칸째 보내지 않은 값을 채울 값이고,
+    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
     given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
@@ -76,8 +82,8 @@ def with_header(text: str, form, doc_id: str | None = None, *, unsent: Mapping[s
             raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
         text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
     else:
-        filled = {k: v for k, v in (unsent or {}).items() if k not in form and v not in (None, "", [])}
-        lines = [*(_line(k, v) for k, v in given.items()), *(_unsent_line(k, v) for k, v in filled.items())]
+        filled = {k: v for k, v in (fallback or {}).items() if k not in form and v not in (None, "", [])}
+        lines = [*(_line(k, v) for k, v in given.items()), *(_fallback_line(k, v) for k, v in filled.items())]
         text = "---\n" + "\n".join(lines) + "\n---\n" + text
         given |= filled
     parsed = _parse(text)
