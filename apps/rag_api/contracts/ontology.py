@@ -16,7 +16,7 @@ from rag_api.contracts.documents_admin import OptionalReason
 from rag_shared.errors import ApiError
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.ontology_policy import TermType  # DB CHECK 계약 값, 설정 검증과 한 곳
-from rag_shared.request_limits import current_limits, max_chars
+from rag_shared.request_limits import current_limits, MaxChars
 from rag_shared.source_check import COMMON_DEPT, DEPT_CODE_MAX, DOC_ID_MAX
 
 CONCEPT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{0,63}")  # ontology_concept.concept_id VARCHAR(64)
@@ -81,7 +81,7 @@ class ConceptListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: ConceptStatus | None = None
     knowledge_pack: Pack | None = None
-    q: Annotated[PgText, max_chars("concept_query_max_chars")] | None = None
+    q: Annotated[PgText, MaxChars("concept_query_max_chars")] | None = None
 
 
 class ConceptCreateRequest(BaseModel):

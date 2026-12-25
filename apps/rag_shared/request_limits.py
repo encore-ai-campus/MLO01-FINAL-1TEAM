@@ -3,11 +3,13 @@
 요청 모델은 앱이 뜰 때 만들어지므로 숫자를 박지 않고, 이 요청이 고정한 설정 판의 값을 `ContextVar` 로 넘긴다
 (FastAPI 가 본문 검증에 값을 넘길 자리를 주지 않음). 오류의 종류 · 글 · 순서는 pydantic 의 `max_length` · `le` 와 같다.
 """
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Annotated, Any
 
 from fastapi import Request
+from pydantic import Field
 from pydantic_core import PydanticKnownError, core_schema
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -65,7 +67,7 @@ class _Check:
         return {**handler(schema), "description": f"{self.describe()}, 회사 설정에 따라 다름"}
 
 
-class max_chars(_Check):
+class MaxChars(_Check):
     """글자 수 상한. 앞뒤 공백 지움 · 하한 → 길이 → 글 모양(`PgText` 의 NUL) 순서."""
 
     def describe(self) -> str:
@@ -88,7 +90,7 @@ class max_chars(_Check):
         return {**shown, "pattern": schema["steps"][1]["pattern"]}
 
 
-class max_items(_Check):
+class MaxItems(_Check):
     """목록 개수 상한. 항목보다 먼저 봄."""
 
     def describe(self) -> str:
@@ -103,8 +105,8 @@ class max_items(_Check):
         return core_schema.no_info_before_validator_function(self.check, handler(source))
 
 
-class at_most(_Check):
-    """쪽 크기 상한(`<이름>_max`). 짝인 `<이름>_default` 는 `default_of` 로 채움."""
+class AtMost(_Check):
+    """쪽 크기 상한(`<이름>_max`). 짝인 `<이름>_default` 와 함께 `page_size` 로만 씀."""
 
     def describe(self) -> str:
         page = getattr(DEFAULTS["request_limits"], self.name.removesuffix("_max") + "_default")
@@ -119,7 +121,6 @@ class at_most(_Check):
         return core_schema.no_info_after_validator_function(self.check, handler(source))
 
 
-def default_of(name: str) -> Callable[[], int]:
-    """`Field(default_factory=…)` 용: 안 보낸 쪽 크기를 그 순간의 설정으로."""
-    getattr(DEFAULTS["request_limits"], name)  # 틀린 이름은 앱이 뜰 때 드러남
-    return lambda: getattr(current_limits(), name)
+def page_size(name: str, kind: Any = int) -> Any:
+    """쪽 크기 한 칸의 타입: 안 보내면 그 순간의 `<name>_default`, 상한 `<name>_max`."""
+    return Annotated[kind, Field(ge=1, default_factory=lambda: getattr(current_limits(), f"{name}_default")), AtMost(f"{name}_max")]

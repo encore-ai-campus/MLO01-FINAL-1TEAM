@@ -8,7 +8,7 @@ from pydantic import BaseModel, BeforeValidator, Field, StrictInt, StringConstra
 from rag_api.contracts.common import PgText
 from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, parse_setting
 from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPolicy
-from rag_shared.request_limits import at_most, current_limits, default_of, limits_scope, max_chars, max_items
+from rag_shared.request_limits import MaxChars, MaxItems, current_limits, limits_scope, page_size
 
 LIMITS = DEFAULTS["request_limits"]
 RAW = LIMITS.model_dump(mode="json")
@@ -96,12 +96,12 @@ class Fixed(BaseModel):
 
 
 class Live(BaseModel):
-    q: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), max_chars("search_query_max_chars")] = "a"
-    optional: Annotated[PgText, StringConstraints(strip_whitespace=True), max_chars("search_query_max_chars")] | None = None
-    normalized: Annotated[PgText, Field(min_length=1), max_chars("search_query_max_chars"), Trim] | None = None
-    items: Annotated[list[Annotated[PgText, Field(max_length=3)]], max_items("search_dept_filter_max_items")] = []
-    limit: Annotated[int, Field(ge=1), at_most("search_limit_max")] = Field(default_factory=default_of("search_limit_default"))
-    strict: Annotated[StrictInt, Field(ge=1), at_most("search_limit_max")] = Field(default_factory=default_of("search_limit_default"))
+    q: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), MaxChars("search_query_max_chars")] = "a"
+    optional: Annotated[PgText, StringConstraints(strip_whitespace=True), MaxChars("search_query_max_chars")] | None = None
+    normalized: Annotated[PgText, Field(min_length=1), MaxChars("search_query_max_chars"), Trim] | None = None
+    items: Annotated[list[Annotated[PgText, Field(max_length=3)]], MaxItems("search_dept_filter_max_items")] = []
+    limit: page_size("search_limit")
+    strict: page_size("search_limit", StrictInt)
 
 
 TEXTS = ("abcde", "abcdef", "", "   ", "  abcde ", "a\x00", "abcde\x00", "abc\x00def", "가나다라마바", 3, None, ["a"])
@@ -148,7 +148,7 @@ def test_schema_shows_defaults_in_words_and_no_fixed_company_number():
     assert not Live.model_json_schema().get("required")
 
 
-@pytest.mark.parametrize("make", [max_chars, max_items, at_most, default_of])
+@pytest.mark.parametrize("make", [MaxChars, MaxItems, page_size])
 def test_a_wrong_name_fails_when_the_app_is_built(make):
     with pytest.raises(AttributeError):
         make("no_such_limit")

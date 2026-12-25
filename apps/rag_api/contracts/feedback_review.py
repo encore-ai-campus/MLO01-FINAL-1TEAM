@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.contracts.documents_admin import StrictDate
 from rag_api.contracts.feedback import Normalized
-from rag_shared.request_limits import at_most, default_of, max_chars
+from rag_shared.request_limits import MaxChars, page_size
 
 ReviewStatus = Literal["open", "in_review", "resolved", "dismissed"]
 FeedbackType = Literal["like", "error_report", "revision_request"]
@@ -28,8 +28,7 @@ class ReviewListQuery(BaseModel):
     type: Annotated[PgText, csv_choices(get_args(FeedbackType))] | None = Field(
         default=None, description="like, error_report, revision_request 중 쉼표로 구분한 목록")
     sort: ReviewSort = "newest"
-    limit: Annotated[int, Field(ge=1), at_most("feedback_review_limit_max")] = Field(
-        default_factory=default_of("feedback_review_limit_default"))
+    limit: page_size("feedback_review_limit")
     cursor: PgText | None = None
     golden: bool = False
 
@@ -127,7 +126,7 @@ class FeedbackUpdateRequest(BaseModel):
     """보낸 필드만 바꿈. `resolution_note` 를 null 이나 빈 글로 보내면 메모를 지움."""
     model_config = ConfigDict(extra="forbid")
     review_status: ReviewStatus | None = None
-    resolution_note: Annotated[PgText, max_chars("feedback_comment_max_chars"), Normalized] | None = None
+    resolution_note: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
     is_golden_candidate: bool | None = None
 
     @model_validator(mode="after")

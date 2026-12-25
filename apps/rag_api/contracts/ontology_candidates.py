@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validat
 from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
 from rag_api.contracts.ontology import Concept, term_key
-from rag_shared.request_limits import at_most, default_of
+from rag_shared.request_limits import page_size
 
 TASK_TYPES = ("ontology_candidate", "dict_candidate")  # review_task.task_type CHECK(계약 값)
 CONCEPT_TASK = "dict_candidate"  # 대상 ID 가 concept_id 인 작업 종류
@@ -82,8 +82,7 @@ class CandidatePayload(BaseModel):
         return self
 
 
-CandidateLimit = Annotated[int, Field(ge=1, default_factory=default_of("concept_candidate_limit_default")),
-                           at_most("concept_candidate_limit_max")]
+CandidateLimit = page_size("concept_candidate_limit")
 
 
 class CandidateListQuery(BaseModel):

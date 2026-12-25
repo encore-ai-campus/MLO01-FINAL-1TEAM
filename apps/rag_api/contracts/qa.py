@@ -6,21 +6,21 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
 from rag_api.contracts.common import DiscoverableNotice, DocTypeOut, PgText, RelatedLaw, SourceTier, Status
-from rag_shared.request_limits import max_chars, max_items
+from rag_shared.request_limits import MaxChars, MaxItems
 from rag_shared.source_check import DOC_ID_MAX
 
 
 class ConversationTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), max_chars("qa_history_item_max_chars")]
+    content: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), MaxChars("qa_history_item_max_chars")]
 
 
 class QARequest(BaseModel):
     # 회사가 정하는 한도는 이 요청이 고정한 설정(request_limits)에서 읽음. 앞뒤 공백은 지우고 셈
-    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), max_chars("qa_question_max_chars")]
-    doc_ids: Annotated[list[Annotated[PgText, Field(max_length=DOC_ID_MAX)]], max_items("qa_doc_ids_max_items")] = []
-    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True), max_chars("qa_previous_query_max_chars")] | None = None
-    history: Annotated[list[ConversationTurn], max_items("qa_history_max_turns")] = []
+    question: Annotated[PgText, StringConstraints(strip_whitespace=True, min_length=1), MaxChars("qa_question_max_chars")]
+    doc_ids: Annotated[list[Annotated[PgText, Field(max_length=DOC_ID_MAX)]], MaxItems("qa_doc_ids_max_items")] = []
+    previous_query: Annotated[PgText, StringConstraints(strip_whitespace=True), MaxChars("qa_previous_query_max_chars")] | None = None
+    history: Annotated[list[ConversationTurn], MaxItems("qa_history_max_turns")] = []
     from_ojt: StrictBool = False
 
 

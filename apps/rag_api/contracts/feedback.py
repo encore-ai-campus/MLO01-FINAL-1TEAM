@@ -8,7 +8,7 @@ from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_v
 from rag_api.contracts.common import ApiError, PgText
 from rag_api.documents.service import parse_chunk_id
 from rag_shared.errors import ErrorDetail
-from rag_shared.request_limits import max_chars, max_items
+from rag_shared.request_limits import MaxChars, MaxItems
 from rag_shared.source_check import CHUNK_ID_MAX
 
 
@@ -23,10 +23,10 @@ FeedbackField = Literal["question", "answer", "comment"]
 
 class FeedbackRequest(BaseModel):
     feedback_type: Literal["like", "error_report", "revision_request"]
-    question: Annotated[PgText, Field(min_length=1), max_chars("qa_question_max_chars"), Normalized]
-    answer: Annotated[PgText, max_chars("feedback_answer_max_chars"), Normalized] | None = None
-    comment: Annotated[PgText, max_chars("feedback_comment_max_chars"), Normalized] | None = None
-    cited_chunk_ids: Annotated[list[ChunkId], max_items("feedback_cited_chunk_ids_max_items")] = Field(default_factory=list)
+    question: Annotated[PgText, Field(min_length=1), MaxChars("qa_question_max_chars"), Normalized]
+    answer: Annotated[PgText, MaxChars("feedback_answer_max_chars"), Normalized] | None = None
+    comment: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
+    cited_chunk_ids: Annotated[list[ChunkId], MaxItems("feedback_cited_chunk_ids_max_items")] = Field(default_factory=list)
 
     @field_validator("cited_chunk_ids")
     @classmethod

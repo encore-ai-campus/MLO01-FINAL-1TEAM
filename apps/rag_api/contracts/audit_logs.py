@@ -9,7 +9,7 @@ from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp
 from rag_api.contracts.documents_admin import StrictDate
 from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 31종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
-from rag_shared.request_limits import at_most, current_limits, default_of
+from rag_shared.request_limits import current_limits, page_size
 from rag_shared.source_check import DOC_ID_MAX
 
 # 22차 회신 1-3: acl_denied 의 detail_json.reason 5종
@@ -64,8 +64,7 @@ class AuditExportQuery(BaseModel):
 
 
 class AuditLogQuery(AuditExportQuery):
-    limit: Annotated[int, Field(ge=1), at_most("audit_limit_max")] = Field(
-        default_factory=default_of("audit_limit_default"))
+    limit: page_size("audit_limit")
     cursor: Annotated[PgText, Field(max_length=64)] | None = Field(default=None, description="앞 응답의 next_cursor")
 
     def cursor_key(self, start: datetime, end: datetime) -> tuple[datetime, UUID] | None:
