@@ -2,7 +2,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from rag_pipeline.jobs import cleanup, expiry
+from rag_pipeline.jobs import cleanup, expiry, retag
 
 PIPELINE, BATCH = "rag_pipeline", "rag_batch"
 DEFAULT_LIMIT_S = 2 * 3600.0
@@ -17,6 +17,7 @@ class Job:
 
 JOBS: dict[str, Job] = {
     "expire_due": Job(expiry.expire_due, PIPELINE),
+    "retag": Job(retag.retag, PIPELINE),
     "purge_chunks": Job(cleanup.purge_chunks, BATCH),
     "purge_job_results": Job(cleanup.purge_job_results, BATCH),
     "purge_rate_counters": Job(cleanup.purge_rate_counters, BATCH),

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from rag_shared.dictionary_lock import DICTIONARY_LOCK, lock_dictionary  # noqa: F401 (re-exported for pipeline callers)
 from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, _grade_fits_depts, is_nonempty_title
-from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko, tokenizer_version
 
 INDEX_COLUMNS = ("concept_id", "dict_version", "canonical_term", "synonyms", "knowledge_pack",
                  "allowed_depts", "status", "is_active")
@@ -61,6 +61,16 @@ def combined_version(rows) -> str:
     return f"{prefix}{versions[-1][:budget]}#{digest}"
 
 
+async def index_concepts(conn):
+    return await conn.fetch(INDEX_CONCEPTS + " ORDER BY concept_id")
+
+
+def dictionary_fingerprint(rows) -> str:
+    """색인 결과를 정하는 것 전부의 지문: 켜진 개념의 색인 열 + 토큰화 규칙의 판. 관리 화면의 용어 수정은 dict_version 을 바꾸지 않음."""
+    concepts = [[row[c] for c in INDEX_COLUMNS if c not in ("status", "is_active")] for row in rows]
+    return hashlib.sha256(json.dumps([tokenizer_version(), concepts]).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class IndexDictionary:
     version: str
@@ -71,7 +81,7 @@ class IndexDictionary:
         if pending:
             rows = await conn.fetch(PROSPECTIVE_CONCEPTS + " ORDER BY concept_id", json.dumps(pending))
         else:
-            rows = await conn.fetch(INDEX_CONCEPTS + " ORDER BY concept_id")
+            rows = await index_concepts(conn)
         version = combined_version(rows)
         load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
         patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])

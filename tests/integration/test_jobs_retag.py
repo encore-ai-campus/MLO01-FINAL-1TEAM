@@ -1,0 +1,239 @@
+"""`retag`: 용어나 열람 값이 바뀐 청크만 다시 표시(실제 PG · `rag_pipeline` 계정, 용어 고치기는 실제 관리 API)."""
+import asyncio
+import itertools
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import asyncpg
+import pytest
+from integration_common import apply_increment, fake_vec
+from jobs_common import caller, wait_blocked
+from test_api_documents_admin import _insert_doc, _insert_ver, _seed_users
+from test_api_ontology_admin import CONCEPTS, _make_app, _seed as seed_ontology
+from test_api_rate_limits import http, isolated_db, role_pool
+
+from rag_pipeline.index_dictionary import IndexDictionary
+from rag_pipeline.jobs import __main__ as jobs, retag
+from rag_shared.tokenize import tsv_source
+
+HIT, MISS = "시험결재문서 를 제출한다", "연차 신청은 상신한다"
+CHUNKS_SQL = """
+SELECT chunk_id AS id, content, xmin::text AS xmin, tsv::text AS tsv, concept_ids, applied_dict_version FROM chunk
+UNION ALL SELECT chunk_id, content, xmin::text, tsv::text, concept_ids, applied_dict_version FROM chunk_history
+UNION ALL SELECT law_chunk_id, content, xmin::text, tsv::text, '{}', '' FROM law_chunk
+"""
+
+
+def _head(doc_id, **extra):
+    return "---\n" + "".join(f"{k}: {v}\n" for k, v in ({"doc_id": doc_id, "title": doc_id} | extra).items()) + "---\n"
+
+
+async def _add_chunks(owner, table, doc_id, tag, vid):
+    for i, text in enumerate((HIT, MISS), 1):
+        await owner.execute(
+            f"INSERT INTO {table} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+            " VALUES ($1, $2, $3, $4, '제1조', $5, '', $6::halfvec)", f"{doc_id}::{tag}::c{i:03d}", doc_id, vid, i, text, str(fake_vec(text)))
+
+
+async def _seed_doc(owner, doc_id, **header):
+    """지금 판 v1.1 과 지난 판 v1.0. 판마다 용어가 든 청크와 관계없는 청크 하나씩."""
+    await _insert_doc(owner, doc_id, doc_id)
+    old = await _insert_ver(owner, doc_id, "v1.0", "archived", head=_head(doc_id, **header))
+    new = await _insert_ver(owner, doc_id, "v1.1", "active", head=_head(doc_id, **header), current=True)
+    await _add_chunks(owner, "chunk_history", doc_id, "v1.0", old)
+    await _add_chunks(owner, "chunk", doc_id, "v1.1", new)
+
+
+async def _seed_law(owner, code, status="active"):
+    vid = await owner.fetchval("INSERT INTO law_reference (doc_code, law_version, title, effective_from, content_markdown, status)"
+                               " VALUES ($1, 'v1', '시험법', $2, '-', $3) RETURNING law_version_id", code, date(2020, 1, 1), status)
+    for i, text in enumerate((HIT, MISS), 1):
+        await owner.execute("INSERT INTO law_chunk (law_chunk_id, law_version_id, doc_code, chunk_index, section_path, content, tsv, embedding)"
+                            " VALUES ($1, $2, $3, $4, '제1조', $5, '', $6::halfvec)", f"{code}::c{i:03d}", vid, code, i, text, str(fake_vec(text)))
+
+
+async def _rows(owner):
+    return {r["id"]: dict(r) for r in await owner.fetch(CHUNKS_SQL)}
+
+
+def _written(before, after):
+    return {k for k in after if after[k]["xmin"] != before[k]["xmin"]}
+
+
+async def _expected(owner, title, text):
+    """지금 사전으로 새로 게시했을 때의 값."""
+    await IndexDictionary.load(owner)
+    return await owner.fetchval("SELECT to_tsvector('simple', $1)::text", tsv_source(title, "제1조", text))
+
+
+async def _add_term(owner, concept_id, term, dict_version="v9.1"):
+    await owner.execute("INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, knowledge_pack, dept_owner,"
+                        " security_level, allowed_depts) VALUES ($1, $2, $3, 'd', 'base', 'FIN', 'C', '{ALL_EMP}')", concept_id, dict_version, term)
+
+
+@pytest.fixture
+def scenario(monkeypatch, capsys):
+    def run(fn):
+        async def go():
+            async with isolated_db() as db:
+                await _seed_users(db.owner)
+                await db.owner.execute("DELETE FROM ontology_concept")  # 기준 DB 의 사전과 시험 용어가 섞이지 않게
+                await fn(db, caller(db, monkeypatch, capsys))
+        asyncio.run(go())
+    return run
+
+
+def test_admin_edits_reach_current_past_and_law_chunks_and_nothing_else(scenario):
+    async def go(db, call):
+        owner = db.owner
+        await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
+        await seed_ontology(owner)
+        await _seed_doc(owner, "RT-1")
+        await _seed_law(owner, "LAW-ON")
+        await _seed_law(owner, "LAW-OFF", "repealed")
+        assert await call("retag") == (jobs.OK, 6, 0)  # 첫 실행: 시험이 비워 둔 tsv 를 모두 채움. 꺼진 법령은 그대로
+        assert await call("retag") == (jobs.OK, 0, 0)
+        hits = {"RT-1::v1.0::c001", "RT-1::v1.1::c001", "LAW-ON::c001"}
+        async with role_pool(db, "rag_app") as app, http(_make_app(app)) as client:
+            edits = [
+                (client.post, CONCEPTS, {"concept_id": "CON-RT-1", "canonical_term": "시험결재문서", "description": "d"}, ["CON-RT-1"], hits),
+                # 대표어는 그대로라 토큰은 같고, 다른 말을 더해도 관계없는 청크는 쓰지 않음
+                (client.patch, f"{CONCEPTS}/CON-RT-1", {"synonyms": ["연차"]}, ["CON-RT-1"], {"RT-1::v1.0::c002", "RT-1::v1.1::c002"}),
+                (client.post, f"{CONCEPTS}/CON-RT-1/revoke", {}, [], None),
+            ]
+            for send, url, body, concepts, wrote in edits:
+                before = await _rows(owner)
+                response = await send(url, json=body)
+                assert response.status_code in (200, 201), response.text
+                code, done, failed = await call("retag")
+                after = await _rows(owner)
+                changed = _written(before, after)
+                assert (code, done, failed) == (jobs.OK, len(changed), 0)
+                assert changed == wrote if wrote is not None else changed >= hits
+                for k in hits:
+                    title = "시험법" if k.startswith("LAW") else "RT-1"
+                    assert after[k]["tsv"] == await _expected(owner, title, HIT)
+                    assert k.startswith("LAW") or after[k]["concept_ids"] == concepts
+                assert await call("retag") == (jobs.OK, 0, 0)
+        # 관계없는 용어가 든 새 사전 판: 판 글자는 바뀌지만 아무 청크도 쓰지 않음
+        before = await _rows(owner)
+        await _add_term(owner, "CON-RT-2", "무관한낱말")
+        assert await call("retag") == (jobs.OK, 0, 0) and _written(before, await _rows(owner)) == set()
+    scenario(go)
+
+
+def test_grade_change_committed_after_the_run_is_caught_next_time(scenario):
+    async def go(db, call):
+        owner = db.owner
+        await _add_term(owner, "CON-RT-1", "시험결재문서")
+        await _seed_doc(owner, "RT-1")
+        await _seed_doc(owner, "RT-2")
+        other = await asyncpg.connect(db.dsn("postgres"))
+        try:
+            async with other.transaction():  # 실행 앞에 시작해 실행 뒤에 커밋
+                await other.execute("UPDATE document SET is_discoverable = false WHERE doc_id = 'RT-NONE'")
+                assert await call("retag") == (jobs.OK, 8, 0)
+                await other.execute("UPDATE document SET security_level = 'A', allowed_depts = '{FIN}' WHERE doc_id = 'RT-1'")
+            before = await _rows(owner)
+            assert before["RT-1::v1.1::c001"]["concept_ids"] == ["CON-RT-1"]
+            assert await call("retag") == (jobs.OK, 2, 0)
+            after = await _rows(owner)
+            assert _written(before, after) == {"RT-1::v1.0::c001", "RT-1::v1.1::c001"}
+            assert all(after[k]["concept_ids"] == [] for k in _written(before, after))
+        finally:
+            await other.close()
+    scenario(go)
+
+
+def test_pending_and_rejected_versions_stay_and_a_broken_header_fails_alone(scenario):
+    async def go(db, call):
+        owner = db.owner
+        await _add_term(owner, "CON-RT-1", "시험결재문서")
+        await _seed_doc(owner, "RT-1")
+        for tag, status in (("v2.0", "pending_review"), ("v2.1", "rejected")):
+            vid = await _insert_ver(owner, "RT-1", tag, status, head=_head("RT-1", security_level="A"))
+            await _add_chunks(owner, "chunk_history", "RT-1", tag, vid)
+        await _seed_doc(owner, "RT-BAD", effective_from="2026-13-45")
+        assert await call("retag") == (jobs.FAILED, 4, 2)
+        rows = await _rows(owner)
+        assert {k for k, r in rows.items() if r["tsv"]} == {f"RT-1::{t}::c00{i}" for t in ("v1.0", "v1.1") for i in (1, 2)}
+    scenario(go)
+
+
+def test_stops_at_the_time_limit_continues_and_starts_over_when_the_dictionary_changes(scenario, monkeypatch):
+    async def go(db, call):
+        owner = db.owner
+        await _add_term(owner, "CON-RT-1", "시험결재문서")
+        for i in range(3):
+            await _seed_doc(owner, f"RT-{i}")
+        await _seed_law(owner, "LAW-ON")
+
+        def ticks(n):  # 판을 n 개 보고 나면 시간이 다 됨
+            monkeypatch.setattr(retag, "BUDGET_S", n)
+            monkeypatch.setattr(retag, "time", SimpleNamespace(monotonic=itertools.count().__next__))
+
+        async def sweep():
+            return json.loads(await owner.fetchval("SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"))
+        ticks(4)
+        assert await call("retag") == (jobs.OK, 6, 0)  # 판 셋
+        first = (await sweep())["sweep"]
+        ticks(3)
+        assert await call("retag") == (jobs.OK, 4, 0)  # 이어서 둘. 다시 보지 않음
+        assert (await sweep())["sweep"]["started_at"] == first["started_at"]
+        await _add_term(owner, "CON-RT-2", "연차")  # 끝나기 전에 사전이 바뀜 → 처음부터
+        ticks(100)
+        code, done, failed = await call("retag")
+        assert (code, failed) == (jobs.OK, 0) and done >= 2 + 2 + 5  # 남은 판 하나 · 법령 + 이미 지나간 판의 연차 청크
+        rows = await _rows(owner)
+        assert all(r["concept_ids"] == (["CON-RT-1"] if r["content"] == HIT else ["CON-RT-2"])
+                   for k, r in rows.items() if not k.startswith("LAW"))
+        assert all(r["tsv"] for r in rows.values())
+        state = await sweep()
+        assert list(state) == ["done"] and state["done"]["started_at"] > first["started_at"]
+    scenario(go)
+
+
+def test_dictionary_edited_between_versions_never_leaves_old_terms(scenario, monkeypatch):
+    async def go(db, call):
+        owner = db.owner
+        for i in range(3):
+            await _seed_doc(owner, f"RT-{i}")
+        original, calls = retag._retag_version, []
+
+        async def edit_after_first(conn, dictionary, fingerprint, row):
+            if len(calls) == 1:
+                side = await asyncpg.connect(db.dsn("postgres"))
+                await _add_term(side, "CON-RT-1", "시험결재문서")
+                await side.close()
+            calls.append(row["id"])
+            return await original(conn, dictionary, fingerprint, row)
+        monkeypatch.setitem(retag.STAGES, "documents", (retag.VERSIONS_SQL, edit_after_first, "laws"))
+        code, _, failed = await call("retag")
+        assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 처음부터 여섯
+        assert all(r["concept_ids"] == ["CON-RT-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
+    scenario(go)
+
+
+def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
+    async def go(db, call):
+        owner = db.owner
+        await _seed_doc(owner, "RT-1")
+        await _seed_doc(owner, "RT-2")
+        await owner.execute("""
+            CREATE FUNCTION stop_1() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'stop'; END $f$;
+            CREATE TRIGGER stop_1 BEFORE UPDATE ON chunk FOR EACH ROW WHEN (NEW.doc_id = 'RT-1') EXECUTE FUNCTION stop_1()""")
+        other = await asyncpg.connect(db.dsn("postgres"))
+        try:
+            async with other.transaction():
+                await retag.lock_dictionary(other, shared=False)
+                await _add_term(other, "CON-RT-1", "시험결재문서")
+                job = asyncio.create_task(call("retag"))
+                await wait_blocked(owner, "retag", job)
+            assert await job == (jobs.FAILED, 6, 1)
+        finally:
+            await other.close()
+        await owner.execute("DROP TRIGGER stop_1 ON chunk")
+        assert await call("retag") == (jobs.OK, 2, 0)  # 사전이 그대로여도 못 한 판을 다시 봄
+        assert await call("retag") == (jobs.OK, 0, 0)
+    scenario(go)
