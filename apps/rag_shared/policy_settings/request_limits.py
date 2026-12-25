@@ -73,9 +73,9 @@ class RequestLimitsPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_order(self):
-        for low, high in ORDERED:
-            if getattr(self, low) > getattr(self, high):
-                raise ValueError(f"{low} must not exceed {high}; change both together")
+        broken = [f"{low} must not exceed {high}" for low, high in ORDERED if getattr(self, low) > getattr(self, high)]
+        if broken:
+            raise ValueError("; ".join(broken) + "; change them together")
         return self
 
 

@@ -68,6 +68,13 @@ def test_paired_limits_must_stay_in_order_and_the_message_names_both(low, high):
     parse_setting("request_limits", together)
 
 
+def test_every_broken_pair_is_named_at_once():
+    message = _refused("request_limits", RAW | {"qa_question_max_chars": 1000, "search_limit_default": 31})
+    for low, high in (("search_limit_default", "search_limit_max"), ("qa_question_max_chars", "qa_previous_query_max_chars"),
+                      ("qa_question_max_chars", "qa_history_item_max_chars")):
+        assert f"{low} must not exceed {high}" in message
+
+
 def test_unknown_or_wrong_items_are_refused():
     _refused("request_limits", RAW | {"typo": 1})
     good = {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}
