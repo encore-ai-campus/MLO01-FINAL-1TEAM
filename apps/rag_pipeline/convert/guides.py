@@ -17,3 +17,4 @@ GUIDES = {f"DATA:CONVERT_{name}": text for name, text in {
     "EMPTY": "문서에서 글을 찾지 못했습니다. 빈 문서이거나, 글이 옆으로 돌아간 PDF 일 수 있습니다. 바로 세워 다시 저장한 뒤 올려 주세요.",
     "FAILED": f"문서를 바꾸지 못했습니다. {_TELL_US}",
 }.items()}
+ERRORS_TEXT = "실패한 까닭의 코드. 문서를 글로 바꾸지 못했을 때의 안내:\n" + "\n".join(f"- `{code}`: {text}" for code, text in GUIDES.items())

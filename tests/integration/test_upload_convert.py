@@ -227,3 +227,23 @@ def test_a_receipt_that_disagrees_with_the_object_fails(on_site):
         await s.run()
         assert (await s.result(job["job_id"]))["result_code"] == "DATA:INVALID_VALUE:file"
     on_site(go)
+
+
+def test_the_reviewer_and_the_uploader_see_the_format_and_the_warnings(on_site):
+    """검수 목록 · 상세는 판에서 읽어, 작업 결과가 정리된 뒤에도 보임. 진행 상태는 접수 경고와 변환 경고를 합침."""
+    async def go(s):
+        job = await s.accepted("a.docx", FILES["docx"], reason="연락처 010-1234-5678")
+        assert (await s.status(job["job_id"]))["warnings"] == job["warnings"] == ["WARN:PII_IN_REASON:phone_number"]
+        await s.run()
+        converted = (await s.version(job["doc_id"]))["convert_warnings"]
+        assert converted and (await s.status(job["job_id"]))["warnings"] == job["warnings"] + converted
+        await s.owner.execute("DELETE FROM pipeline_job_result")
+        listed = (await s.call("GET", "?view=review", "admin")).json()["documents"]
+        detail = (await s.call("GET", f"/{job['doc_id']}", "fin")).json()
+        for shown in (listed[0]["pending"], detail["pending"]):
+            assert (shown["source_format"], shown["warnings"]) == ("docx", converted)
+        await s.accepted("a.md", MD.format(1).encode(), title="글 규정")
+        await s.run()
+        listed = (await s.call("GET", "?view=review", "admin")).json()["documents"]
+        assert [(d["pending"]["source_format"], d["pending"]["warnings"]) for d in listed] == [("docx", converted), ("md", [])]
+    on_site(go)

@@ -70,6 +70,8 @@ def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=Non
         "created_at": created or datetime(2026, 7, 1, 9, 0, tzinfo=KST),
         "pii_purged_at": None,
         "head": head,
+        "source_format": "md",
+        "convert_warnings": [],
         "content_hash": "a" * 64,
     }
 
@@ -287,6 +289,8 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
+        "source_format": "pdf",
+        "convert_warnings": ["WARN:CONVERT_IMAGE:2:p3-4"],
         "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
                  'allowed_depts: [HR]\nsecurity_level: B\nreview_reason: manual_review\n---\n'),
     }
@@ -295,6 +299,7 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
     mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=mgr_ctx, policy=policy)
     assert mgr_view.pending is not None
     assert mgr_view.pending.review_reason == "manual_review"
+    assert (mgr_view.pending.source_format, mgr_view.pending.warnings) == ("pdf", ["WARN:CONVERT_IMAGE:2:p3-4"])
     assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
     admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=admin_ctx, policy=policy)
     assert admin_view.pending is not None

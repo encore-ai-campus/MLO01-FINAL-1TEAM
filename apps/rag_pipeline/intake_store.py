@@ -9,6 +9,7 @@ from typing import Any
 import asyncpg
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
+from rag_pipeline.convert.errors import NOTICE
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
 from rag_shared.cleanse import LABELS
@@ -49,6 +50,8 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
                 result.append(warning)
             elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
                     and parts[1] in LABELS):
+                result.append(warning)
+            elif NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
                 result.append(warning)
     return result
 
@@ -114,7 +117,7 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
@@ -329,4 +332,4 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), warnings=row["warnings"] or [], trace_id=row["trace_id"])
+                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"])

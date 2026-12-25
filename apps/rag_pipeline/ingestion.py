@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import FormData
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
+from rag_pipeline.convert.guides import ERRORS_TEXT
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes, reservation_conflict)
 from rag_pipeline.settings_snapshot import request_pipe_departments
@@ -95,8 +96,9 @@ class JobView(BaseModel):
     doc_version: str | None
     version_id: str | None
     queue_position: int | None
-    errors: list[str]
-    warnings: list[str] = Field(description="접수 원장에 저장된 경고 코드. 저장된 경고가 없으면 빈 배열입니다.")
+    errors: list[str] = Field(description=ERRORS_TEXT)
+    warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
+                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). 없으면 빈 배열입니다.")
     accepted_at: str
     finished_at: str | None
     trace_id: str | None

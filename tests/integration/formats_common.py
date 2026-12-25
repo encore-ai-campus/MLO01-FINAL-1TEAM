@@ -62,7 +62,7 @@ class Site:
         return res.json()
 
     async def call(self, method, path, actor="admin", **kw):
-        res = await self.admin.request(method, f"{DOCS}/{path}", headers=_as(actor), **kw)
+        res = await self.admin.request(method, DOCS + path, headers=_as(actor), **kw)
         check(self.apps[1], res)
         return res
 

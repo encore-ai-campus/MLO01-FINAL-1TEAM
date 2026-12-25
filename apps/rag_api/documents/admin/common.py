@@ -46,9 +46,12 @@ WHERE {scope}{extra}
 ORDER BY d.doc_id ASC
 """
 
-VERSIONS_FOR_DOCS_SQL = """
+_VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
+
+VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = ANY({doc_ids}::text[])
@@ -63,18 +66,9 @@ FROM document d
 WHERE {scope} AND d.doc_id = {doc_id}
 """
 
-LOCK_DOC_SQL = """
-SELECT d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
-       d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
-       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at
-FROM document d
-WHERE {scope} AND d.doc_id = {doc_id}
-FOR UPDATE
-"""
+LOCK_DOC_SQL = GET_DOC_SQL + "FOR UPDATE\n"
 
-DETAIL_VERSIONS_SQL = """
-SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
+DETAIL_VERSIONS_SQL = _VERSION_ROW + """,
        (EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = d.doc_id)
         OR EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = d.doc_id)
        ) AS has_chunks
@@ -84,9 +78,7 @@ WHERE {scope} AND d.doc_id = {doc_id}
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
-DOC_VERSIONS_SQL = """
-SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
+DOC_VERSIONS_SQL = _VERSION_ROW + """,
        v.content_hash, public.fn_parse_doc_version_key(v.doc_version) AS version_key
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
@@ -402,6 +394,8 @@ def build_document(
             uploaded_at=_to_kst(pending_row["created_at"]),
             can_approve=can_approve,
             can_reject=can_reject,
+            source_format=pending_row["source_format"],
+            warnings=pending_row["convert_warnings"],
         )
 
     has_archived_or_expired = any(

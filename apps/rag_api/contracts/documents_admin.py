@@ -11,6 +11,7 @@ from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
 from rag_shared.request_limits import MaxChars
 from rag_shared.source_check import DEPT_CODE_MAX
+from rag_shared.upload_formats import MARKDOWN, FormatName
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -125,6 +126,8 @@ class PendingVersionSummary(BaseModel):
     uploaded_at: datetime
     can_approve: bool = True
     can_reject: bool = True
+    source_format: FormatName = Field(MARKDOWN, description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
+    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`")
 
 
 class DocumentFlags(BaseModel):
