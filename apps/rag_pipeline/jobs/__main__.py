@@ -1,0 +1,78 @@
+"""정해진 시각 작업 하나를 돌리는 명령: `python -m rag_pipeline.jobs <이름>`(환경 변수 `DATABASE_URL`).
+
+Airflow 도 사람도 같은 명령을 부름. 마지막 줄에 결과 한 줄(JSON)을 내고 종료 코드로 알림:
+0 끝남 / 1 실패(다시 하면 될 수 있음) / 2 설정 잘못(다시 해도 같음) / 3 같은 작업이 이미 돌고 있음.
+"""
+import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime
+
+import asyncpg
+
+from rag_pipeline.jobs.registry import JOBS, JobConfigError, Tally
+from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
+from rag_shared import logs
+from rag_shared.current_version import KST
+
+log = logging.getLogger(__name__)
+OK, FAILED, MISCONFIGURED, BUSY = 0, 1, 2, 3
+CONNECT_TIMEOUT_S = CLOSE_TIMEOUT_S = 10
+
+
+async def _close(conn) -> None:
+    try:
+        await conn.close(timeout=CLOSE_TIMEOUT_S)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+        conn.terminate()
+
+
+async def _execute(name: str, tally: Tally) -> int:
+    job, dsn = JOBS[name], os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise JobConfigError("DATABASE_URL 이 없습니다")
+    # statement_timeout: 이 프로세스가 죽어도 DB 에 남은 문장이 상한에서 끝남. command_timeout: 응답 없는 DB 의 ROLLBACK 도 끝남
+    conn = await asyncpg.connect(dsn, timeout=CONNECT_TIMEOUT_S, command_timeout=job.limit_s, server_settings={
+        "timezone": "Asia/Seoul", "statement_timeout": str(int(job.limit_s * 1000)), "application_name": f"rag_jobs:{name}"})
+    try:
+        async with asyncio.timeout(job.limit_s):
+            if not await conn.fetchval("SELECT session_user = $1 AND current_user = $1", job.account):
+                raise JobConfigError(f"이 작업의 DB 계정은 {job.account} 입니다")
+            if not await try_advisory_lock(conn, RECONCILE_LOCK, f"scheduled-job:{name}"):  # 연결을 닫을 때 풀림
+                return BUSY
+            await job.run(conn, tally)
+    finally:
+        await _close(conn)
+    return FAILED if tally.failed else OK
+
+
+async def _run(name: str, tally: Tally) -> int:
+    try:
+        return await _execute(name, tally)
+    except (JobConfigError, asyncpg.ClientConfigurationError) as e:
+        reason = str(e) if isinstance(e, JobConfigError) else "DATABASE_URL 을 읽을 수 없습니다"  # 접속 글에는 비밀번호가 들 수 있음
+        log.error("작업 설정이 잘못됨: %s", reason, extra={"event": "job.misconfigured", "code": type(e).__name__})
+        return MISCONFIGURED
+    except Exception as e:
+        log.error("작업 실패", exc_info=True, extra={"event": "job.failed", "code": getattr(e, "sqlstate", None) or type(e).__name__})
+        return FAILED
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m rag_pipeline.jobs", description="정해진 시각 작업 하나를 돌립니다")
+    parser.add_argument("job", choices=sorted(JOBS))  # 모르는 이름은 argparse 가 코드 2 로 끝냄
+    name = parser.parse_args(argv).job
+    logs.setup("rag_jobs")
+    started, clock, tally = datetime.now(KST), time.monotonic(), Tally()
+    code = asyncio.run(_run(name, tally))
+    print(json.dumps({"job": name, "started_at": started.isoformat(timespec="seconds"),
+                      "took_ms": int((time.monotonic() - clock) * 1000), "done": tally.done, "failed": tally.failed}), flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
