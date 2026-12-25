@@ -546,8 +546,9 @@ def pg_lookup(pool) -> LookupDoc:
 
 def pg_previous(pool) -> Callable[[str], Awaitable[Mapping[str, Any]]]:
     """개정에서 이을 값(PostgreSQL). 볼 수 있다고 판정한 문서에만 부름.
-    앞 판은 현행 판 → 게시했던(archived) 가장 최근 판 → 가장 최근 판(한 번도 게시되지 않은 문서)."""
-    # shortcut: 되돌린 뒤 내린 문서는 마지막 현행이 아니라 번호가 가장 큰 archived 판을 고름, 내린 판을 따로 기록하게 되면 바꿈
+    앞 판은 현행 판 → 마지막으로 게시됐던(archived) 판 → 가장 최근 판(한 번도 게시되지 않은 문서).
+    되돌리기 · 되살리기는 옛 번호의 판을 다시 게시하므로 번호가 아니라 그 판의 작업이 끝난 시각으로 고름."""
+    # shortcut: 작업 결과가 보관 기간이 지나 지워지면 번호가 가장 큰 archived 판을 고름, 게시 시각을 판에 기록하게 되면 바꿈
     async def previous(doc_id: str) -> Mapping[str, Any]:
         row = await pool.fetchrow(
             """
@@ -557,6 +558,8 @@ def pg_previous(pool) -> Callable[[str], Awaitable[Mapping[str, Any]]]:
             JOIN document_version v ON v.doc_id = d.doc_id
             WHERE d.doc_id = $1
             ORDER BY v.version_id IS NOT DISTINCT FROM d.current_version_id DESC, v.version_status = 'archived' DESC,
+                     (SELECT max(r.finished_at) FROM pipeline_job_result r
+                      WHERE r.doc_lineage_key = d.doc_id AND r.version_id = v.version_id AND r.outcome = 'done') DESC NULLS LAST,
                      fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
             LIMIT 1
             """,
