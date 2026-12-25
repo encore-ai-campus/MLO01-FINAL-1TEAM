@@ -138,6 +138,23 @@ def test_a_form_name_alone_is_a_title_even_after_an_endless_line(line):
     assert "\n## 별" in read(lines(ENDLESS, line, "성명을 적는다."))[0]
 
 
+UNFINISHED = "휴가를 쓰려는 사람은 그 까닭과 기간을 적은 신청서를 소속 부서의 장에게 내되 취업규칙"
+
+
+@pytest.mark.parametrize("line", ["제15조(연차휴가) 기준에 따라 휴가를 시작하는 날의 사흘 전까지 전자결재로", "제2장 근로시간에서 정한 바에 따라 휴가를 시작하는 날의 사흘 전까지 전자결재로",
+                                  "제2조(정의) 각 호에 따라 휴가를 시작하는 날의 사흘 전까지 전자결재로 신청서를", "제9장 휴가 기준에 따라 휴가를 시작하는 날의 사흘 전까지 전자결재로 신청서를"])
+def test_a_sentence_going_on_with_an_article_or_chapter_is_not_cut(line):
+    found, _ = read(lines("제3장 휴가", "제7조(신청) 휴가는 다음과 같이 신청한다.", UNFINISHED, line, "신청서를 낸다.", "제8조(승인) 부서의 장이 승인한다."))
+    assert [title for title in found.splitlines() if title.startswith("#")] == ["## 제3장 휴가", "### 제7조(신청)", "### 제8조(승인)"]
+    assert f"취업규칙 {line} 신청서를 낸다." in found
+
+
+@pytest.mark.parametrize("title", ["제8조(승인) 부서의 장이", "제7조의2(취소) 부서의 장이", "제1조(시행일) 이 규정은", "제4장 급여", "제12조(급여)"])
+def test_a_title_after_an_item_without_a_full_stop_is_a_title(title):
+    found, _ = read(lines("제3장 휴가", "제7조(신청) 휴가는 다음과 같이 신청한다.", "3. 그 밖에 대표이사가 휴가를 쓰는 데에 필요하다고 인정하여 따로 정하는 서류와 그에 관한 사항", title, "따로 정한다."))
+    assert found.count("#") == (7 if "장 " in title else 8) and "사항\n\n#" in found
+
+
 def test_a_line_is_as_big_as_most_of_its_letters():
     first = lines(ENDLESS)
     mixed = text(60, 744, "[별표 1]", size=11.5) + text(150, 744, "기준에 의하여 직급과 출장지와 출장 일수에 따라 지급하되 그 금액이")

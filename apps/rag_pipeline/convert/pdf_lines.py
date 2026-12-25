@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 
 from rag_pipeline.convert.attached import find_attached, names_only
 from rag_pipeline.convert.blocks import Block
-from rag_pipeline.convert.headings import ATTACHED, find_heading, looks_like_heading
+from rag_pipeline.convert.headings import find_heading, looks_like_heading
 from rag_pipeline.convert.toc import LEADER
 
 NEAR_PAGES, REPEATED_PAGES = 4, 3  # 앞뒤 네 쪽 안에서 (자기를 넣어) 세 쪽 이상
@@ -20,6 +20,7 @@ _ITEM = re.compile(r"\(?\d{1,3}[.)](?!\d)|\(?[가-하][.)]|\d{1,2}-\d{1,2}\s|[IV
 _OVER_HYPHEN = re.compile(r"\d-\n\d|\d\n-\d")
 _NUMBERED_FORM = re.compile(r"[\[<【〔〈(]?\s*(?:붙\s*임|별\s*첨|서\s*식|양\s*식|첨\s*부|부\s*록|참\s*고)\s*(?:제\s*)?\d")
 _ENDED = re.compile(r"(?:다|[.。:>\])】〕])$")  # 문장이나 줄이 끝난 꼴
+_TITLE_NUMBER = re.compile(r"(?:(별[표지])\D*?|제)(\d+)(-\d+)?(?:호|([조편장절관]))?(의\d+)?")
 _BOTH_DIGITS = re.compile(r"\d\n\d")  # `100분의 5` 와 `16. 장비`: 이으면 값이 바뀜
 
 
@@ -35,6 +36,7 @@ class Line:
     in_margin: bool = False  # 머리글 · 바닥글이 놓이는 높이
     bullet: bool = False  # 줄 맨 앞의 알 수 없는 글자를 `-` 로 바꿈
     main_size: float = 0.0  # 그 줄에서 가장 많은 글자의 크기. 괄호나 영문 몇 자만 다른 줄이 있음
+    in_turn: bool = False  # 앞 제목의 다음 번호로 시작하는 줄: 마침표 없는 항목 뒤에 와도 제목
     goes_on: bool = False  # 앞줄에서 이어진 줄: 제목처럼 보여도 문장의 가운데
 
 
@@ -71,8 +73,10 @@ def _shapes(line: Line, number: int) -> set[str]:
 def join_lines(pages: list[list[Line | Block]]) -> Iterator[Block]:
     lines = [item for page in pages for item in page if isinstance(item, Line)]
     known = sum(line.space_after for line in lines) >= len(lines) * KNOWN_BREAK_SHARE
-    text, last = "", None
+    text, last, titles = "", None, _Titles()
     for item, sides in _with_sides(pages):
+        if isinstance(item, Line):
+            item = replace(item, in_turn=titles.expects(item.text))
         glue = _glue(*last, item, known) if last and isinstance(item, Line) else None
         if glue is not None:
             text, last = text + glue + item.text, (replace(item, goes_on=True), sides)
@@ -80,10 +84,37 @@ def join_lines(pages: list[list[Line | Block]]) -> Iterator[Block]:
         if text:
             yield Block(text)
         text, last = (item.text, (item, sides)) if isinstance(item, Line) else ("", None)
+        titles.pass_by(text)
         if isinstance(item, Block):
             yield item
     if text:
         yield Block(text)
+
+
+class _Titles:
+    """지나온 제목의 번호(조 · 장 · 별표마다). 진짜 제목은 차례로 오고, 문장 속의 언급은 대개 앞이나 먼 뒤를 가리킴."""
+
+    def __init__(self) -> None:
+        self._last: dict[str, int] = {}
+
+    def expects(self, line: str) -> bool:
+        kind, number, branch = _numbered(line)
+        before = self._last.get(kind)
+        if before is None or number == 1:
+            return number == 1 and not kind.startswith("별")  # 규정마다 제1조로 돌아가고, 별표는 제목보다 언급이 먼저 나옴
+        return number == before + 1 or (number == before and branch)
+
+    def pass_by(self, line: str) -> None:
+        kind, number, _ = _numbered(line)
+        if kind:
+            self._last[kind] = number
+
+
+def _numbered(line: str) -> tuple[str, int, bool]:
+    """제목으로 읽히는 줄의 (종류, 번호, 가지 번호인지). 아니면 종류가 빔."""
+    title = find_heading(line)
+    found = _TITLE_NUMBER.match("".join(title.title.split())) if title else None
+    return (found[1] or found[4] or "", int(found[2]), bool(found[3] or found[5])) if found else ("", 0, False)
 
 
 def _with_sides(pages: list[list[Line | Block]]) -> Iterator[tuple[Line | Block, tuple[float, float]]]:
@@ -101,7 +132,7 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return ""
     if _BOTH_DIGITS.search(border) or _is_whole_title(line):
         return None
-    if _starts_item(following.text) and not _cites_attached(line, following):
+    if _starts_item(following.text) and not _cites(line, following):
         return None
     if not _runs_on(line, sides, following):
         return None
@@ -112,15 +143,17 @@ def _starts_item(text: str) -> bool:
     return any((_ITEM.match(text), looks_like_heading(text), find_heading(text)))
 
 
-def _cites_attached(line: Line, following: Line) -> bool:
-    """`… 정산하는 절차는` / `[별표 1] 기준에 의하여 …`: 끝나지 않은 문장 뒤의 별표는 제목이 아님. 제목으로 보면 그 줄이 조각의 본문에서 빠짐.
-    마침표 없는 각주 다음의 제목은 글자 크기가 다름."""
-    if names_only(following.text) or _ENDED.search(line.text):
+def _cites(line: Line, following: Line) -> bool:
+    """`… 사람은 취업규칙` / `제15조(연차휴가) 기준에 따라 …`: 끝나지 않은 문장 뒤의 별표 · 장 · 조문은 제목이 아님.
+    제목으로 보면 문장이 끊기고 뒤의 글이 틀린 조문 아래로 감. 마침표 없는 항목 다음의 진짜 제목은 번호가 이어지거나 글자 크기가 다름."""
+    if following.in_turn or _ENDED.search(line.text):
         return False
     if abs(line.main_size - following.main_size) >= SAME_SIZE:
         return False
     found = find_heading(following.text)
-    return found is not None and found.level == ATTACHED
+    if found is None or names_only(following.text):
+        return False
+    return found.level is not None or bool(found.rest)  # `제15조(연차휴가)` 뿐인 줄은 제목
 
 
 def _is_whole_title(line: Line) -> bool:
