@@ -149,10 +149,10 @@ def test_a_sentence_going_on_with_an_article_or_chapter_is_not_cut(line):
     assert f"취업규칙 {line} 신청서를 낸다." in found
 
 
-@pytest.mark.parametrize("title", ["제8조(승인) 부서의 장이", "제7조의2(취소) 부서의 장이", "제1조(시행일) 이 규정은", "제4장 급여", "제12조(급여)"])
+@pytest.mark.parametrize("title", ["제8조(승인) 부서의 장이", "제7조의2(취소) 부서의 장이", "제1조(시행일) 이 규정은", "제4장 급여", "제12조(급여)", "부칙 <2020. 1. 1.> 이 규정은"])
 def test_a_title_after_an_item_without_a_full_stop_is_a_title(title):
     found, _ = read(lines("제3장 휴가", "제7조(신청) 휴가는 다음과 같이 신청한다.", "3. 그 밖에 대표이사가 휴가를 쓰는 데에 필요하다고 인정하여 따로 정하는 서류와 그에 관한 사항", title, "따로 정한다."))
-    assert found.count("#") == (7 if "장 " in title else 8) and "사항\n\n#" in found
+    assert found.count("#") == (8 if "조" in title else 7) and "사항\n\n#" in found
 
 
 def test_a_line_is_as_big_as_most_of_its_letters():

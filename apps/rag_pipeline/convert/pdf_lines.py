@@ -102,7 +102,7 @@ class _Titles:
         before = self._last.get(kind)
         if before is None or number == 1:
             return number == 1 and not kind.startswith("별")  # 규정마다 제1조로 돌아가고, 별표는 제목보다 언급이 먼저 나옴
-        return number == before + 1 or (number == before and branch)
+        return number == before + 1 or (before if branch else None) == number
 
     def pass_by(self, line: str) -> None:
         kind, number, _ = _numbered(line)
@@ -114,7 +114,9 @@ def _numbered(line: str) -> tuple[str, int, bool]:
     """제목으로 읽히는 줄의 (종류, 번호, 가지 번호인지). 아니면 종류가 빔."""
     title = find_heading(line)
     found = _TITLE_NUMBER.match("".join(title.title.split())) if title else None
-    return (found[1] or found[4] or "", int(found[2]), bool(found[3] or found[5])) if found else ("", 0, False)
+    if not found:
+        return "", 0, False
+    return found[1] or found[4] or "", int(found[2]), bool(found[3] or found[5])
 
 
 def _with_sides(pages: list[list[Line | Block]]) -> Iterator[tuple[Line | Block, tuple[float, float]]]:
@@ -150,9 +152,9 @@ def _cites(line: Line, following: Line) -> bool:
         return False
     if abs(line.main_size - following.main_size) >= SAME_SIZE:
         return False
-    found = find_heading(following.text)
-    if found is None or names_only(following.text):
+    if not _numbered(following.text)[0] or names_only(following.text):  # 번호가 없는 부칙은 문장 속의 언급과 가를 수 없어 제목으로 둠
         return False
+    found = find_heading(following.text)
     return found.level is not None or bool(found.rest)  # `제15조(연차휴가)` 뿐인 줄은 제목
 
 
