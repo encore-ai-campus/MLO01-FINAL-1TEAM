@@ -19,8 +19,10 @@ _BARE_ARTICLE = re.compile(rf"{_ARTICLE_NO}")
 _LEVEL = re.compile(rf"{_NO}([편장절관])(?:\s*의\s*(\d+))?([.:](?!\d)|(?=\s|$))")  # `제1장. 총칙` 도
 _DOTTED = re.compile(rf"{_ARTICLE_NO}\s*([.:])\s+(\S.*)")  # `제1조. 목적`: 점이 있어 `제10조에 따른` 과 헷갈리지 않음
 _DATE = r"\d{4}\s*[.년]\s*\d{1,2}\s*[.월]\s*\d{1,2}\s*[.일]?"
-_SUPPLEMENT_NOTE = rf"[<(\[〈【（][^>)\]〉】）]*[>)\]〉】）](?:\s*<[^>]*>)*|제\s*\d+\s*호(?:[\s,]*{_DATE})?(?=\s|$)|{_DATE}(?=\s|$)"
+_SUPPLEMENT_NOTE = rf"[<(\[〈【（]{nested('<([〈【（', '>)]〉】）')}[>)\]〉】）](?:\s*<[^>]*>)*|제\s*\d+\s*호(?:[\s,]*{_DATE})?(?=\s|$)|{_DATE}(?=\s|$)"
 _SUPPLEMENT = re.compile(rf"부\s*칙(?=[\s<(\[〈【（]|$)\s*({_SUPPLEMENT_NOTE})?")  # `부칙 <제12호, 2020. 1. 1.>` 까지만 제목
+# `부칙 개정 때에는 이사회의 승인을 얻는다.` 는 문장. 시행일이나 `이 규정은 …` 으로 시작하는 글은 부칙의 본문
+_ABOUT_SUPPLEMENT = re.compile(r"(?!이\s|본\s|제\s*\d|[①-⑳\d(<]|.*시\s*행).*다[.。]?$")
 # 닫는 괄호 뒤가 이 꼴이면 다른 조를 가리키는 문장. `이 · 가` 는 뺌: `제1조(목적)이 규정은` 은 조문
 _CITED = re.compile(r"(?:의|에|을|를|은|는|과|와|로|으로|에서|에게|에는|에도|부터|까지)(?=\s|$)|\s*[,，·ㆍ、]|\s*(?:및|또는|내지)\s|\s*제\s*\d+\s*[항호]")
 _LEVEL_SENTENCE = re.compile(r"(?:및|또는|내지|의|에|에서)\s|.*(?:다|[.。])$")
@@ -97,7 +99,7 @@ def join_name(number: str, name: str) -> str:
 
 
 def _supplement(found: re.Match, rest: str) -> Heading | None:
-    if _CITED.match(rest):
+    if _CITED.match(rest) or (not found[1] and _ABOUT_SUPPLEMENT.match(rest.strip())):
         return None
     if _BARE_ARTICLE.match(rest.strip()) and not _ARTICLE.match(rest.strip()):  # `부칙 제2조에 따른`
         return None

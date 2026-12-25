@@ -92,6 +92,21 @@ def test_the_start_date_written_beside_the_supplement_stays_in_the_chunk():
     assert found["부칙(2026. 1. 1.)"] == "이 규정은 공포한 날부터 시행한다."
 
 
+@pytest.mark.parametrize("line", ["부칙 개정 때에는 이사회의 승인을 얻는다.", "부칙 변경은 대표이사가 정한다", "부 칙 개정안은 사원에게 알린다."])
+def test_sentences_about_the_supplement_are_not_titles(line):
+    markdown, _ = written("제9조(개정) 이사회가 고친다.", line)
+    assert markdown.count("#") == 3 and line in markdown
+
+
+@pytest.mark.parametrize("line, title, rest", [
+    ("부칙(2020. 1. 1.(제정)) 이 규정은 공포한 날부터 시행한다.", "부칙(2020. 1. 1.(제정))", "이 규정은 공포한 날부터 시행한다."),
+    ("부칙 <제12호(2020. 1. 1.)> 경과한 뒤에 쓴다.", "부칙 <제12호(2020. 1. 1.)>", "경과한 뒤에 쓴다."),
+    ("부칙 공포한 날부터 시행한다.", "부칙", "공포한 날부터 시행한다."), ("부칙 이 규정은 공포한 날부터 쓴다.", "부칙", "이 규정은 공포한 날부터 쓴다."), ("부칙 경과조치", "부칙", "경과조치")])
+def test_the_supplement_keeps_its_date_and_its_body(line, title, rest):
+    found = find_heading(line)
+    assert (found.title, found.rest) == (title, rest)
+
+
 def test_a_number_alone_takes_its_name_from_the_next_line():
     markdown, codes = written("제2장", "여비", "제3조", "(숙박비) 1박 12만원으로 한다.", "제4조", "일비", "1일 3만원")
     assert markdown.split("\n\n") == ["## 제2장 여비", "### 제3조(숙박비)", "1박 12만원으로 한다.", "### 제4조(일비)", "1일 3만원\n"]
