@@ -83,11 +83,11 @@ def refetch_from(line: Sequence[Entry], rows: Sequence[Stored], today: date) -> 
 def last_used(rows: Sequence[Stored]) -> list[Stored]:
     """모두 꺼진 법에서 끄기 전에 쓰던 판. 끌 때 끝은 그대로 두므로 저장된 기간을 잇달아 따라감: 앞 판의 기간 안에서 시작하는 줄은 밀려났던
     판이고, 같은 날의 줄은 뒤의 것. 청크가 지워진 줄도 밀려났던 판."""
+    ordered = sorted((r for r in rows if r.searchable), key=lambda r: (r.entry.effective, r.entry.promulgated, r.entry.serial, r.revision))
     line: list[Stored] = []
-    for row in sorted((r for r in rows if r.searchable), key=lambda r: (r.entry.effective, r.entry.promulgated, r.entry.serial, r.revision)):
-        if line and line[-1].entry.effective == row.entry.effective:
-            line[-1] = row
-        elif not line or line[-1].end and line[-1].end < row.entry.effective:
+    for day, row in {r.entry.effective: r for r in ordered}.items():
+        end = line[-1].end if line else date.min
+        if end and end < day:
             line.append(row)
     return line
 

@@ -142,6 +142,17 @@ class _Run:
             raise _SourceDown from None
 
 
+async def _receive(run: _Run) -> None:
+    try:
+        async with _law_tools(run.conn) as tools:
+            await run.every_law(tools)
+    except _SourceDown:
+        log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})
+    finally:  # 끝은 한 번만 적히므로 다른 실패보다 먼저 알림: 코드 1 로 끝내면 다시 돌린 실행이 0 이라 묻힘
+        if run.ended:
+            raise JobConfigError(f"없어진 행정규칙: {', '.join(run.ended)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")
+
+
 async def law_sync(conn, tally, accept=()) -> None:
     """`done` 은 바뀐 법의 수. 팩 설치와는 같은 잠금으로 겹치지 않음: 설치가 끊긴 동안 줄을 넣거나 고치면 이어서 설치하지 못함."""
     policy = await job_setting(conn, "law_sync")
@@ -154,12 +165,6 @@ async def law_sync(conn, tally, accept=()) -> None:
         await run.drop_excluded()
         if not policy.enabled:
             log.info("법령 받기가 꺼져 있어 저장된 법령만 맞춤", extra={"event": "law_sync.disabled"})
-            return await run.use_stored()
-        try:
-            async with _law_tools(conn) as tools:
-                await run.every_law(tools)
-        except _SourceDown:
-            log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})
-        finally:  # 끝은 한 번만 적히므로 다른 실패보다 먼저 알림: 코드 1 로 끝내면 다시 돌린 실행이 0 이라 묻힘
-            if run.ended:
-                raise JobConfigError(f"없어진 행정규칙: {', '.join(run.ended)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")
+            await run.use_stored()
+        else:
+            await _receive(run)
