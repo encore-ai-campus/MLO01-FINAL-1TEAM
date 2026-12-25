@@ -14,7 +14,8 @@ from datetime import datetime
 
 import asyncpg
 
-from rag_pipeline.jobs.registry import JOBS, JobConfigError, Tally
+from rag_pipeline.jobs import JobConfigError, Tally
+from rag_pipeline.jobs.registry import JOBS
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
 from rag_shared import logs
 from rag_shared.current_version import KST

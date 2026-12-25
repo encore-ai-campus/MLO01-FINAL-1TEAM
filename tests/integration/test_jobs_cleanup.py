@@ -1,0 +1,163 @@
+"""정해진 시각 작업의 정리 다섯과 `maintain`: 실제 PG 와 실제 계정(`rag_batch`)으로 명령을 그대로 부름."""
+import asyncio
+import json
+from datetime import date
+
+import pytest
+from integration_common import drop_setting_checks
+from test_api_rate_limits import isolated_db
+from test_retention_policy import FIXTURE_SQL, picks
+
+from rag_pipeline.jobs import __main__ as jobs, cleanup
+
+SUNDAY, MONDAY = date(2026, 12, 27), date(2026, 12, 28)
+AUDIT_OWNER_SQL = """
+SELECT format('ALTER TABLE %s OWNER TO rag_db_migrator', c.oid::regclass) FROM pg_class c
+WHERE c.oid = 'auth_audit_log'::regclass OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'auth_audit_log'::regclass)
+"""
+
+
+async def own_audit_table(owner) -> None:
+    for row in await owner.fetch(AUDIT_OWNER_SQL):
+        await owner.execute(row[0])
+
+
+@pytest.fixture
+def scenario(monkeypatch, capsys):
+    """`scenario(async fn(owner, call))`: `call(이름)` 은 그 작업 명령을 `rag_batch` 로 돌려 (종료 코드, done, failed)."""
+    def run(fn):
+        async def go():
+            async with isolated_db() as db:
+                monkeypatch.setenv("DATABASE_URL", db.dsn("rag_batch"))
+
+                async def call(name):
+                    capsys.readouterr()
+                    code = await asyncio.to_thread(jobs.main, [name])
+                    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+                    return code, line["done"], line["failed"]
+                await fn(db.owner, call)
+        asyncio.run(go())
+    return run
+
+
+def test_purge_chunks_does_what_the_function_does_then_nothing(scenario):
+    async def go(owner, call):
+        await owner.execute(FIXTURE_SQL)
+        deleted, left, _ = await picks(owner)
+        assert await call("purge_chunks") == (jobs.OK, sum(deleted.values()), 0) and sum(deleted.values()) > 0
+        assert [r[0] for r in await owner.fetch("SELECT chunk_id FROM chunk_history WHERE doc_id LIKE 'ret-%' ORDER BY 1")] == left
+        assert await call("purge_chunks") == (jobs.OK, 0, 0)
+    scenario(go)
+
+
+def test_purge_chunks_also_clears_a_rejected_version_left_in_the_current_table(scenario):
+    async def go(owner, call):
+        await owner.execute(FIXTURE_SQL)
+        await owner.execute("DELETE FROM chunk_history")
+        await owner.execute("""
+            INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)
+            SELECT doc_id || '::' || version_status, doc_id, version_id, 1, 's', 'c', '', ('[' || repeat('0,', 1023) || '0]')::halfvec
+            FROM document_version WHERE doc_id = 'ret-c' AND version_status IN ('active', 'rejected')""")
+        assert await call("purge_chunks") == (jobs.OK, 1, 0)
+        assert await owner.fetchval("SELECT string_agg(chunk_id, ',') FROM chunk") == "ret-c::active"
+    scenario(go)
+
+
+def test_one_failing_document_does_not_stop_the_others(scenario):
+    async def go(owner, call):
+        await owner.execute(FIXTURE_SQL)
+        deleted, _, _ = await picks(owner)
+        assert deleted["ret-a"] and deleted["ret-c"]
+        await owner.execute("""
+            CREATE FUNCTION stop_ret_a() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'marker-ret-a'; END $f$;
+            CREATE TRIGGER stop_ret_a BEFORE DELETE ON chunk_history FOR EACH ROW WHEN (OLD.doc_id = 'ret-a') EXECUTE FUNCTION stop_ret_a()""")
+        assert await call("purge_chunks") == (jobs.FAILED, sum(deleted.values()) - deleted["ret-a"], 1)
+    scenario(go)
+
+
+@pytest.mark.parametrize("name", ["purge_chunks", "purge_job_results"])
+def test_wrong_retention_value_is_a_configuration_error(scenario, name):
+    async def go(owner, call):
+        await owner.execute(FIXTURE_SQL)
+        await drop_setting_checks(owner, "retention_policy")
+        await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('retention_policy', '{\"chunk_keep_years\": 0}')")
+        assert await call(name) == (jobs.MISCONFIGURED, 0, 0)
+    scenario(go)
+
+
+def test_job_results_and_rate_counters_older_than_the_limit_are_removed_once(scenario):
+    async def go(owner, call):
+        await owner.execute("""
+            INSERT INTO pipeline_job_result (job_id, job_type, doc_lineage_key, outcome, finished_at)
+            SELECT gen_random_uuid(), 'ingest', 'job-' || days, 'done', NOW() - make_interval(days => days) FROM unnest(ARRAY[89, 91, 400]) days;
+            INSERT INTO api_rate.policy (singleton, version, digest, settings) VALUES (true, 1, 'x', '{"idle_retention_seconds": 86400}');
+            INSERT INTO api_rate.counter (subject_key, last_seen) VALUES ('old', NOW() - interval '3 days'), ('new', NOW())""")
+        assert await call("purge_job_results") == (jobs.OK, 2, 0)
+        assert await call("purge_job_results") == (jobs.OK, 0, 0)
+        assert await owner.fetchval("SELECT string_agg(doc_lineage_key, ',') FROM pipeline_job_result") == "job-89"
+        assert await call("purge_rate_counters") == (jobs.OK, 1, 0)
+        assert await call("purge_rate_counters") == (jobs.OK, 0, 0)
+    scenario(go)
+
+
+def test_partitions_need_one_owner_and_come_back_after_one_is_removed(scenario):
+    async def go(owner, call):
+        # 칸이 다 있어도 주인이 다르면 알림
+        assert await call("ensure_partitions") == (jobs.MISCONFIGURED, 0, 0)
+        await own_audit_table(owner)
+        await call("ensure_partitions")  # 받은 덤프의 분기와 오늘이 어긋나도 여기서 다 채워짐
+        assert await call("ensure_partitions") == (jobs.OK, 0, 0)
+        label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
+        for table in ("auth_audit_log", "answer_feedback"):
+            await owner.execute(f"DROP TABLE {table}_{label}")
+        assert await call("ensure_partitions") == (jobs.OK, 2, 0)
+        assert await owner.fetchval("SELECT count(*) FROM pg_inherits WHERE inhrelid IN ($1::text::regclass, $2::text::regclass)",
+                                    f"auth_audit_log_{label}", f"answer_feedback_{label}") == 2
+        await owner.execute(f"ALTER TABLE auth_audit_log_{label} OWNER TO postgres")  # 붙은 칸 하나만 달라도 알림
+        assert await call("ensure_partitions") == (jobs.MISCONFIGURED, 0, 0)
+    scenario(go)
+
+
+def test_graph_job_does_nothing_without_age_and_rejects_a_wrong_backend(scenario, monkeypatch):
+    async def go(owner, call):
+        monkeypatch.delenv("GRAPH_BACKEND", raising=False)
+        assert await call("prune_graph") == (jobs.OK, 0, 0)
+        monkeypatch.setenv("GRAPH_BACKEND", "neo4j")
+        assert await call("prune_graph") == (jobs.MISCONFIGURED, 0, 0)
+        monkeypatch.setenv("GRAPH_BACKEND", "age")  # 시험 DB 에 AGE 가 없음
+        assert await call("prune_graph") == (jobs.FAILED, 0, 0)
+    scenario(go)
+
+
+def test_maintain_reindexes_only_on_sunday_and_reports_a_skipped_table(scenario, monkeypatch):
+    nodes = "SELECT array_agg(relfilenode ORDER BY relname) FROM pg_class WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = ANY($1::text[]::regclass[]))"
+    tables = list(cleanup.REINDEX_TABLES)
+
+    async def go(owner, call):
+        await owner.execute(FIXTURE_SQL)
+        before = await owner.fetchval(nodes, tables)
+        monkeypatch.setattr(cleanup, "today_kst", lambda: MONDAY)
+        assert await call("maintain") == (jobs.OK, 3, 0)
+        assert await owner.fetchval(nodes, tables) == before
+        assert await owner.fetchval("SELECT last_vacuum IS NOT NULL AND last_analyze IS NOT NULL FROM pg_stat_user_tables WHERE relname = 'chunk_history'")
+        monkeypatch.setattr(cleanup, "today_kst", lambda: SUNDAY)
+        assert await call("maintain") == (jobs.OK, 3 + len(before), 0)
+        after = await owner.fetchval(nodes, tables)
+        assert len(after) == len(before) and not set(after) & set(before)
+        # 권한이 없으면 VACUUM 은 경고만 내고 성공함
+        monkeypatch.setattr(cleanup, "today_kst", lambda: MONDAY)
+        await owner.execute("REVOKE MAINTAIN ON chunk_history FROM rag_batch")
+        assert await call("maintain") == (jobs.FAILED, 2, 1)
+    scenario(go)
+
+
+def test_maintain_leaves_indexes_alone_when_an_invalid_one_remains(scenario, monkeypatch):
+    nodes = "SELECT array_agg(relfilenode ORDER BY relname) FROM pg_class WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'chunk'::regclass)"
+
+    async def go(owner, call):
+        monkeypatch.setattr(cleanup, "today_kst", lambda: SUNDAY)
+        await owner.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = (SELECT max(indexrelid) FROM pg_index WHERE indrelid = 'chunk_history'::regclass)")
+        before = await owner.fetchval(nodes)
+        assert await call("maintain") == (jobs.FAILED, 3, 1)
+        assert await owner.fetchval(nodes) == before
+    scenario(go)
