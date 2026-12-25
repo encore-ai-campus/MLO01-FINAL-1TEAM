@@ -143,6 +143,13 @@ class _Run:
             raise _SourceDown from None
 
 
+def _rules_ended(numbers: Sequence[str]) -> JobConfigError:
+    """없어진 규칙을 알리는 오류. 도중에 멈춘 것이면 이 오류에 덮이므로 그 까닭을 먼저 기록에 남김."""
+    if error := sys.exception():
+        log.error("끝까지 돌지 못함. 남은 법은 다음 실행이 봄", exc_info=True, extra={"event": "law_sync.cut", "code": _why(error)})
+    return JobConfigError(f"없어진 행정규칙: {', '.join(numbers)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")
+
+
 async def _receive(run: _Run) -> None:
     try:
         async with _law_tools(run.conn) as tools:
@@ -151,9 +158,7 @@ async def _receive(run: _Run) -> None:
         log.error("법제처가 연달아 %d번 답하지 않아 그만둠", MAX_SILENT, extra={"event": "law_sync.source_down"})
     finally:  # 끝은 한 번만 적히므로 다른 실패보다 먼저 알림: 코드 1 로 끝내면 다시 돌린 실행이 0 이라 묻힘
         if run.ended:
-            if error := sys.exception():
-                log.error("끝까지 돌지 못함. 남은 법은 다음 실행이 봄", exc_info=True, extra={"event": "law_sync.cut", "code": _why(error)})
-            raise JobConfigError(f"없어진 행정규칙: {', '.join(run.ended)}. 번호가 바뀌었으면 law_sync 설정의 extra_law_ids 에 더해야 함")
+            raise _rules_ended(run.ended)
 
 
 async def law_sync(conn, tally, accept=()) -> None:
