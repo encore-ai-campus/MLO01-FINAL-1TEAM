@@ -12,6 +12,7 @@ NEAR_PAGES, REPEATED_PAGES = 4, 3  # 앞뒤 네 쪽 안에서 (자기를 넣어)
 SAME_HEIGHT = 3.0  # 쪽마다 조금 흔들리는 폭
 FULL_LINE = 2.0  # 오른쪽 끝까지 남은 자리가 글자 크기의 이만큼 안이면 꽉 찬 줄
 LONG_LINE = 0.6  # 양쪽을 맞추지 않은 글: 문장이 끝나지 않았고 폭의 이만큼을 넘으면 이어진 줄
+SAME_SIZE = 0.5  # 한 문장이 줄을 바꾸면 글자 크기는 같음
 PARAGRAPH_GAP = 1.0  # 줄 사이가 글자 크기의 이만큼 넘게 비면 다른 문단
 KNOWN_BREAK_SHARE = 0.05  # 줄 끝에 빈칸 글자가 있는 줄이 이만큼이면 그 표시를 믿음
 _PAGE_NUMBER = re.compile(r"([-–—])\s*\d{1,4}\s*\1|\d{1,4}\s*/\s*\d{1,4}|\d{1,4}\s*쪽")  # 숫자만 있는 줄은 본문의 값일 수 있어 되풀이될 때만 뺌
@@ -33,6 +34,7 @@ class Line:
     space_after: bool  # 줄 끝에 빈칸 글자가 있음: 낱말 사이에서 줄이 바뀜
     in_margin: bool = False  # 머리글 · 바닥글이 놓이는 높이
     bullet: bool = False  # 줄 맨 앞의 알 수 없는 글자를 `-` 로 바꿈
+    main_size: float = 0.0  # 그 줄에서 가장 많은 글자의 크기. 괄호나 영문 몇 자만 다른 줄이 있음
     goes_on: bool = False  # 앞줄에서 이어진 줄: 제목처럼 보여도 문장의 가운데
 
 
@@ -99,7 +101,7 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return ""
     if _BOTH_DIGITS.search(border) or _is_whole_title(line):
         return None
-    if _starts_item(following.text) and not _cites_attached(line.text, following.text):
+    if _starts_item(following.text) and not _cites_attached(line, following):
         return None
     if not _runs_on(line, sides, following):
         return None
@@ -110,11 +112,14 @@ def _starts_item(text: str) -> bool:
     return any((_ITEM.match(text), looks_like_heading(text), find_heading(text)))
 
 
-def _cites_attached(text: str, following: str) -> bool:
-    """`… 정산하는 절차는` / `[별표 1] 기준에 의하여 …`: 끝나지 않은 문장 뒤의 별표는 제목이 아님. 제목으로 보면 그 줄이 조각의 본문에서 빠짐."""
-    if names_only(following) or _ENDED.search(text):
+def _cites_attached(line: Line, following: Line) -> bool:
+    """`… 정산하는 절차는` / `[별표 1] 기준에 의하여 …`: 끝나지 않은 문장 뒤의 별표는 제목이 아님. 제목으로 보면 그 줄이 조각의 본문에서 빠짐.
+    마침표 없는 각주 다음의 제목은 글자 크기가 다름."""
+    if names_only(following.text) or _ENDED.search(line.text):
         return False
-    found = find_heading(following)
+    if abs(line.main_size - following.main_size) >= SAME_SIZE:
+        return False
+    found = find_heading(following.text)
     return found is not None and found.level == ATTACHED
 
 

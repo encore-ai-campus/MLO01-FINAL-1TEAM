@@ -138,6 +138,17 @@ def test_a_form_name_alone_is_a_title_even_after_an_endless_line(line):
     assert "\n## 별" in read(lines(ENDLESS, line, "성명을 적는다."))[0]
 
 
+def test_a_line_is_as_big_as_most_of_its_letters():
+    first = lines(ENDLESS)
+    mixed = text(60, 744, "[별표 1]", size=11.5) + text(150, 744, "기준에 의하여 직급과 출장지와 출장 일수에 따라 지급하되 그 금액이")
+    assert "## 별" not in read(first + mixed)[0]
+
+
+def test_a_bigger_title_on_the_next_page_after_an_endless_line_is_a_title():
+    note = lines("※ 직제 및 정원규정 제7조 직원 채용시 일반직 4급부터 6급까지 시험과목을 준용")
+    assert "\n## 별표 3 면접시험\n" in read(note, text(60, 760, "[별표 3] 면접시험", size=11) + lines("주제발표와 토론", top=740))[0]
+
+
 def test_a_form_title_after_a_finished_sentence_is_a_title():
     assert "\n## 별표 1 여비 지급표\n" in read(lines(ENDLESS + " 따로 정한다.", "[별표 1] 여비 지급표", "서울은 12만원"))[0]
 

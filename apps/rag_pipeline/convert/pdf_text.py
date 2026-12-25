@@ -83,7 +83,8 @@ def _line(found: dict[str, Any], spaces: list[dict[str, Any]], height: float) ->
     space_after = text[-1:].isspace() or any(char["x0"] >= found["x1"] - 1 for char in own)
     margin = height * MARGIN_SHARE
     return Line(_BULLET.sub("- ", text, count=1).strip() if _BULLET.match(text) else text.strip(), found["x0"], found["x1"], found["top"], found["bottom"], size, space_after,
-                in_margin=found["bottom"] < margin or found["top"] > height - margin > 0, bullet=bool(_BULLET.match(text)))
+                in_margin=found["bottom"] < margin or found["top"] > height - margin > 0, bullet=bool(_BULLET.match(text)),
+                main_size=statistics.mode(round(char["size"], 1) for char in found["chars"]))
 
 
 def _gap(found: dict[str, Any], spaces: list[dict[str, Any]], size: float) -> float:
