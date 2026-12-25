@@ -9,14 +9,23 @@ new_digest=1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5
 
 catalog() {
     psql_fixture -c "SELECT p.oid, p.proowner, p.proacl, p.prosecdef, encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex'),
-            (SELECT a.attacl FROM pg_attribute a WHERE a.attrelid = 'public.document'::regclass AND a.attname = 'replaced_by_doc_id')
-        FROM pg_catalog.pg_proc p WHERE p.oid = 'public.v21_guard_audit_action()'::regprocedure"
+            (SELECT a.attacl FROM pg_attribute a WHERE a.attrelid = 'public.document'::regclass AND a.attname = 'replaced_by_doc_id'),
+            (SELECT string_agg(conname || pg_get_constraintdef(oid) || convalidated, ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass)
+        FROM pg_catalog.pg_proc p WHERE p.oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_sync_doc_acl_to_semantics()'::regprocedure,
+            'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure) ORDER BY p.oid"
 }
 
 # 1. Same owner, invoker rights and trigger; the audit guard body is the reviewed one.
 test "$(psql_fixture -c "SELECT count(*) FROM pg_catalog.pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure AND proowner = 'rag_db_migrator'::regrole AND NOT prosecdef AND encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') = '$new_digest'")" = 1
 test "$(psql_fixture -c "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.auth_audit_log'::regclass AND tgname = 'trg_v21_guard_audit_action' AND tgenabled IN ('O', 'A') AND tgfoid = 'public.v21_guard_audit_action()'::regprocedure")" = 1
 test "$(psql_fixture -c "SELECT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE') AND NOT has_column_privilege('rag_pipeline', 'public.document', 'replaced_by_doc_id', 'UPDATE WITH GRANT OPTION') AND NOT has_column_privilege('rag_pipeline', 'public.document', 'dept_owner', 'UPDATE') AND NOT has_column_privilege('rag_batch', 'public.document', 'replaced_by_doc_id', 'UPDATE')")" = t
+# The CHECK next to the eleven of 20261223_02 and 20261225_01 with one new check function, which only rag_app may run.
+test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' AND convalidated AND conname LIKE 'chk\_system\_setting\_%'")" = 12
+test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_setting\_is\_%' OR p.proname LIKE 'fn\_check\_setting\_%')")" = 13
+test "$(psql_fixture -c "SELECT provolatile = 'i' AND NOT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND proowner = 'rag_db_migrator'::regrole AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE') FROM pg_proc WHERE oid = 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure")" = t
+# The term sync keeps its definer rights, owner, search_path and trigger, and no service role may call it.
+test "$(psql_fixture -c "SELECT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND proowner = 'rag_db_migrator'::regrole AND NOT EXISTS (SELECT FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r WHERE has_function_privilege(r, p.oid, 'EXECUTE')) FROM pg_proc p WHERE oid = 'public.fn_sync_doc_acl_to_semantics()'::regprocedure")" = t
+test "$(psql_fixture -c "SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.document'::regclass AND tgname = 'trg_document_sync_semantics' AND tgenabled IN ('O', 'A') AND tgfoid = 'public.fn_sync_doc_acl_to_semantics()'::regprocedure")" = 1
 
 # 2. Behavioral checks inside a rolled-back transaction: doc_expire without a person only, builder_publish with one.
 psql_fixture <<'SQL'
@@ -47,6 +56,91 @@ $pipe_check$;
 RESET ROLE;
 SET LOCAL ROLE rag_app;
 INSERT INTO public.auth_audit_log (action, actor_user_id, detail_json) VALUES ('doc_expire', '00000000-0000-4000-8000-0000000e0201', '{}');
+ROLLBACK;
+SQL
+
+# 2a. document_review_cycle as rag_app: the default and both ends pass, everything else is a check violation (never a cast error).
+psql_fixture <<'SQL'
+BEGIN;
+CREATE FUNCTION pg_temp.expect(p_value jsonb, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+    v_got text := '';
+BEGIN
+    BEGIN
+        INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('document_review_cycle', p_value)
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+        RAISE EXCEPTION USING ERRCODE = 'P0099';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+    WHEN OTHERS THEN v_got := SQLSTATE;
+    END;
+    IF v_got <> p_want THEN
+        RAISE EXCEPTION 'contract 20261225_02 document_review_cycle=% : expected [%], got [%]', p_value, p_want, v_got;
+    END IF;
+END;
+$f$;
+CREATE FUNCTION pg_temp.cycle(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $f$
+    SELECT '{"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}]}'::jsonb || p_change
+$f$;
+CREATE FUNCTION pg_temp.rule(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $f$
+    SELECT pg_temp.cycle(jsonb_build_object('rules', jsonb_build_array(pg_temp.cycle() #> '{rules,0}' || p_change)))
+$f$;
+SET LOCAL ROLE rag_app;
+SELECT pg_temp.expect(v, '') FROM (VALUES
+    (pg_temp.cycle()), (pg_temp.cycle('{"rules": []}')), (pg_temp.cycle('{"default_months": 1, "expiry_notice_days": 1}')),
+    (pg_temp.cycle('{"default_months": 120, "expiry_notice_days": 365}')), (pg_temp.rule('{"chapters": [], "months": 1}')),
+    (pg_temp.rule('{"doc_types": ["ojt_guide", "standard_template", "benchmark_reference"], "months": 120}'))) AS ok(v);
+SELECT pg_temp.expect(v, '23514') FROM (VALUES
+    ('{}'::jsonb), ('null'), ('[]'), ('"x"'), (pg_temp.cycle() - 'default_months'), (pg_temp.cycle() - 'rules'),
+    (pg_temp.cycle() - 'expiry_notice_days'), (pg_temp.cycle('{"typo": 1}')), (pg_temp.cycle('{"default_months": 0}')),
+    (pg_temp.cycle('{"default_months": 121}')), (pg_temp.cycle('{"default_months": 6.0}')), (pg_temp.cycle('{"default_months": "6"}')),
+    (pg_temp.cycle('{"default_months": null}')), (pg_temp.cycle('{"expiry_notice_days": 0}')), (pg_temp.cycle('{"expiry_notice_days": 366}')),
+    (pg_temp.cycle('{"rules": {}}')), (pg_temp.cycle('{"rules": [1]}')), (pg_temp.cycle('{"rules": [{}]}')), (pg_temp.rule('{"typo": 1}')),
+    (pg_temp.rule('{"months": 0}')), (pg_temp.rule('{"months": 121}')), (pg_temp.rule('{"months": "12"}')),
+    (pg_temp.rule('{"doc_types": []}')), (pg_temp.rule('{"doc_types": ["law"]}')), (pg_temp.rule('{"doc_types": ["ojt_guide", "ojt_guide"]}')),
+    (pg_temp.rule('{"chapters": null}')), (pg_temp.rule('{"chapters": [1]}')), (pg_temp.rule('{"chapters": [""]}')),
+    (pg_temp.rule('{"chapters": [" ch01"]}')), (pg_temp.rule('{"chapters": ["ch01", "ch01"]}'))) AS bad(v);
+ROLLBACK;
+SQL
+
+# 2b. Terms follow their document as rag_pipeline: off when it closes, on again with the document's present access when it
+#     reopens; revoked and grade A terms and relations stay off.
+psql_fixture <<'SQL'
+BEGIN;
+INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+VALUES ('jobs-terms', 'jobs fixture', 'official_policy', 'HR', 'B', '{HR,FIN}');
+INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash)
+VALUES ('00000000-0000-4000-8000-0000000e0202', 'jobs-terms', 'v1', 'jobs fixture', 'jobs-terms-hash');
+UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
+INSERT INTO public.ontology_concept (concept_id, canonical_term, description, source_doc_id, security_level, allowed_depts, status)
+SELECT 'jobs-' || s, 'jobs ' || s, 'jobs fixture', 'jobs-terms', 'B', '{HR,FIN}'::text[], s FROM unnest(ARRAY['approved', 'revoked']) s;
+INSERT INTO public.knowledge_assertion (subject_key, subject_name, relation_type, object_key, object_name, source_doc_id, evidence_version_id, security_level, allowed_depts, status)
+SELECT 'jobs-terms', 'jobs fixture', relation_type, 'jobs-other', 'jobs fixture', 'jobs-terms', '00000000-0000-4000-8000-0000000e0202', 'B', '{HR,FIN}'::text[], 'approved'
+FROM public.ontology_relation_type LIMIT 1;
+SET LOCAL ROLE rag_pipeline;
+UPDATE public.document SET current_version_id = NULL WHERE doc_id = 'jobs-terms';
+RESET ROLE;
+UPDATE public.document SET allowed_depts = '{HR}' WHERE doc_id = 'jobs-terms';
+SET LOCAL ROLE rag_pipeline;
+UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
+RESET ROLE;
+DO $terms$
+BEGIN
+    IF (SELECT string_agg(concept_id || is_active || security_level || allowed_depts::text, ',' ORDER BY concept_id)
+        FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms') <> 'jobs-approvedtrueB{HR},jobs-revokedfalseB{HR}'
+       OR (SELECT count(*) FILTER (WHERE is_active) + 10 * count(*) FROM public.knowledge_assertion WHERE source_doc_id = 'jobs-terms') <> 10 THEN
+        RAISE EXCEPTION 'contract 20261225_02: terms of a reopened document';
+    END IF;
+END;
+$terms$;
+UPDATE public.document SET current_version_id = NULL, security_level = 'A' WHERE doc_id = 'jobs-terms';
+UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-0000000e0202' WHERE doc_id = 'jobs-terms';
+DO $grade_a$
+BEGIN
+    IF EXISTS (SELECT FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms' AND is_active) THEN
+        RAISE EXCEPTION 'contract 20261225_02: a grade A term was turned on';
+    END IF;
+END;
+$grade_a$;
 ROLLBACK;
 SQL
 
@@ -117,8 +211,25 @@ before=$(catalog)
 } | psql_fixture
 test "$(catalog)" = "$before"
 
-# 5. Migration history: every versioned file up to this one, read from the folder.
+# 5. A stored value that already fails stops the migration, names the key and does not print the value.
+if output=$({
+    printf '%s\n' 'BEGIN;' 'ALTER TABLE public.system_setting DROP CONSTRAINT chk_system_setting_document_review_cycle;'
+    printf '%s\n' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('document_review_cycle', '\"marker_value_4b8e\"') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;"
+    printf '%s\n' 'SET LOCAL ROLE rag_db_migrator;'
+    cat "$mig_file"
+    printf '\nROLLBACK;\n'
+} | psql_fixture 2>&1); then
+    echo 'contract 20261225_02: a stored wrong value did not stop the migration'
+    exit 1
+fi
+grep -F 'system_setting value fails the new check for: document_review_cycle.' <<<"$output"
+if grep -F marker_value_4b8e <<<"$output"; then
+    echo 'contract 20261225_02: the migration error printed the stored value'
+    exit 1
+fi
+
+# 6. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261225_02 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261225_02 rag_pipeline writes doc_expire without a person and builder_publish, audit partitions need the prepared owner, idempotent\n'
+printf 'PASS: 20261225_02 rag_pipeline writes doc_expire without a person and builder_publish, audit partitions need the prepared owner, the review cycle check, terms of a reopened document, idempotent\n'
