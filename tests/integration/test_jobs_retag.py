@@ -210,16 +210,16 @@ def test_dictionary_edited_between_versions_never_leaves_old_terms(scenario, mon
         owner = db.owner
         for i in range(3):
             await _seed_doc(owner, f"RT-{i}")
-        original, calls = retag._retag_one, []
+        original, calls = retag.retag_one, []
 
-        async def edit_after_first(conn, walk, row):
+        async def edit_after_first(conn, dictionary, stage, row):
             if len(calls) == 1:
                 side = await asyncpg.connect(db.dsn("postgres"))
                 await _add_term(side, "CON-RT-1", "시험결재문서")
                 await side.close()
             calls.append(row["id"])
-            return await original(conn, walk, row)
-        monkeypatch.setattr(retag, "_retag_one", edit_after_first)
+            return await original(conn, dictionary, stage, row)
+        monkeypatch.setattr(retag, "retag_one", edit_after_first)
         code, _, failed = await call("retag")
         assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 남은 다섯 · 앞의 하나
         assert all(r["concept_ids"] == ["CON-RT-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
@@ -285,7 +285,7 @@ def test_waits_for_an_open_edit_and_a_database_error_is_done_again(scenario):
         other = await asyncpg.connect(db.dsn("postgres"))
         try:
             async with other.transaction():
-                await retag.lock_dictionary(other, shared=False)
+                await lock_dictionary(other, shared=False)
                 await _add_term(other, "CON-RT-1", "시험결재문서")
                 job = asyncio.create_task(call("retag"))
                 await wait_blocked(owner, "retag", job)
@@ -331,7 +331,7 @@ def test_an_install_during_the_sweep_is_not_forgotten_when_the_sweep_ends(monkey
             owner, call = db.owner, caller(db, monkeypatch, capsys)
             await _seed_users(owner)
             await _seed_doc(owner, "RV-2")
-            real, seen = retag._retag_one, []
+            real, seen = retag.retag_one, []
 
             async def install_meanwhile(*args):
                 if not seen:  # 법령 적재처럼 사전은 그대로 두고 표시만 남김
@@ -340,7 +340,7 @@ def test_an_install_during_the_sweep_is_not_forgotten_when_the_sweep_ends(monkey
                     await conn.close()
                 seen.append(1)
                 return await real(*args)
-            monkeypatch.setattr(retag, "_retag_one", install_meanwhile)
+            monkeypatch.setattr(retag, "retag_one", install_meanwhile)
             state = "SELECT metadata_json->>'fingerprint' FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"
             assert (await call("retag"))[0] == jobs.OK and await owner.fetchval(state) == ""
             first = len(seen)

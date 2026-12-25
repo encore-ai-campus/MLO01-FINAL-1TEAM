@@ -2,6 +2,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from functools import cached_property
 
 from rag_shared.dictionary_lock import DICTIONARY_LOCK, lock_dictionary  # noqa: F401 (re-exported for pipeline callers)
 from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, _grade_fits_depts, is_nonempty_title
@@ -71,6 +72,10 @@ def dictionary_fingerprint(rows) -> str:
     return hashlib.sha256(json.dumps([tokenizer_version(), concepts]).encode()).hexdigest()
 
 
+def _load_terms(rows, version: str) -> None:
+    load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
+
+
 @dataclass(frozen=True)
 class IndexDictionary:
     version: str
@@ -82,11 +87,23 @@ class IndexDictionary:
             rows = await conn.fetch(PROSPECTIVE_CONCEPTS + " ORDER BY concept_id", json.dumps(pending))
         else:
             rows = await index_concepts(conn)
+        return cls.of(rows)
+
+    @classmethod
+    def of(cls, rows):
         version = combined_version(rows)
-        load_dictionary([ConceptTerm(r["canonical_term"], tuple(r["synonyms"])) for r in rows], version)
+        _load_terms(rows, version)
         patterns = tuple((r, tuple(tokens for term in (r["canonical_term"], *r["synonyms"])
                                    if (tokens := tokenize_ko(term)))) for r in rows)
         return cls(version, patterns)
+
+    @cached_property
+    def fingerprint(self) -> str:
+        return dictionary_fingerprint([row for row, _ in self.patterns])
+
+    def install(self) -> None:
+        """토큰화에 이 사전을 다시 올림. 올린 사전은 프로세스 전체의 것이라, 토큰화 앞에 다른 작업이 끼어들 수 있었으면 부름."""
+        _load_terms([row for row, _ in self.patterns], self.version)
 
     def concepts(self, source: str, pack: str, readers, grade: str) -> list[str]:
         if grade == "A" or not readers:
