@@ -21,6 +21,7 @@ async def wait_blocked(owner, name, task) -> None:
     """작업 `name` 의 DB 연결이 잠금을 기다릴 때까지."""
     async with asyncio.timeout(10):
         while not await owner.fetchval(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock')", f"rag_jobs:{name}"):
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1"
+                " AND wait_event_type = 'Lock')", f"rag_jobs:{name}"):
             assert not task.done(), "잠금을 기다리지 않고 끝남"
             await asyncio.sleep(0.02)

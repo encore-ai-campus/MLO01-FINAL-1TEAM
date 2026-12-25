@@ -50,7 +50,8 @@ def test_exit_code_and_single_result_line(run, limit, role, code, counts, logged
         async with isolated_db(()) as db:
             monkeypatch.setenv("DATABASE_URL", db.dsn(role))
             got = await asyncio.to_thread(jobs.main, ["fixture"])
-            left = await db.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'rag_jobs:fixture'")
+            left = await db.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                                           " AND application_name = 'rag_jobs:fixture'")
             return got, left
 
     got, left = asyncio.run(go())
