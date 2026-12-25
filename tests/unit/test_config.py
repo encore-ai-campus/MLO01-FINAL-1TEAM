@@ -214,7 +214,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     import asyncio
     from unittest.mock import AsyncMock, Mock
 
-    from rag_pipeline import worker
+    from rag_pipeline import embedding_slots, worker
     from rag_shared import embed_tokens
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
@@ -234,7 +234,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: MemoryOriginalStore())
     monkeypatch.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     client = Mock()
-    monkeypatch.setattr(worker, "OpenAIEmbeddingClient", client)
+    monkeypatch.setattr(embedding_slots, "OpenAIEmbeddingClient", client)
 
     received = []
 

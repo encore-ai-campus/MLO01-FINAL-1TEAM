@@ -39,7 +39,7 @@ from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.storage import (
     ArchiveStore,
@@ -60,7 +60,7 @@ from rag_shared.age import verify_age_ready
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.tokenize import tsv_source
@@ -640,15 +640,10 @@ class Worker:
 
 async def main() -> None:
     from rag_shared.db_contract_v24 import verify_pipeline_release
-    from rag_shared.embed_tokens import load_verified_tokenizer
     logs.setup("rag_pipeline_worker")
     cfg = Config.from_env()
     reject_retired_env()
-    tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    embedder = OpenAIEmbeddingClient(
-        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
-        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
-    )
+    tok, embedder = load_embedder(cfg)
     # 배경 루프 넷(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary) + take_over 여유 하나.
     pool = await asyncpg.create_pool(
         cfg.database_url,
