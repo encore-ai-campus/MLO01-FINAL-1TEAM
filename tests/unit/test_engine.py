@@ -967,13 +967,14 @@ def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor():
 
 
 def test_pg_law_vector_widens_hnsw_only_for_laws():
-    """법령 벡터 PG 어댑터만 SET LOCAL hnsw.ef_search = 200. 사내 벡터 · 키워드 · 법령 키워드는 그대로(계획 3.1·4G)."""
+    """법령 벡터 PG 어댑터만 SET LOCAL hnsw.ef_search = 200(계획 3.1·4G). 부를 때마다 값으로 계획을 짜는 것은 법령 둘, 사내는 그대로."""
     flt = access_filter(HR, ["base", "it_service"], D1)
     vec = [1.0] + [0.0] * 1023
     law_vec_pool = FakePool([])
     asyncio.run(PgLawIndex(law_vec_pool).vector(D1, vec, 15))
     assert pg_backend.LAW_EF_SEARCH == 200
-    assert law_vec_pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'", "SET LOCAL hnsw.ef_search = 200"]
+    assert law_vec_pool.executed == [
+        "SET LOCAL hnsw.iterative_scan = 'relaxed_order'; SET LOCAL plan_cache_mode = 'force_custom_plan'; SET LOCAL hnsw.ef_search = 200"]
 
     internal_vec_pool = FakePool([])
     asyncio.run(PgVectorIndex(internal_vec_pool).search(flt, vec, 20))
@@ -982,7 +983,7 @@ def test_pg_law_vector_widens_hnsw_only_for_laws():
     kw_pool, law_kw_pool = FakePool([]), FakePool([])
     asyncio.run(PgKeywordIndex(kw_pool).search(flt, "지결", 20))
     asyncio.run(PgLawIndex(law_kw_pool).keyword(D1, "지결", 15))
-    assert kw_pool.executed == [] and law_kw_pool.executed == []
+    assert kw_pool.executed == [] and law_kw_pool.executed == ["SET LOCAL plan_cache_mode = 'force_custom_plan'"]
 
 
 def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_graph():
