@@ -1,12 +1,13 @@
 """Add the pack's terms and change affected index fields in the same transaction."""
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
-from rag_pipeline.pack_database import InstallError, Run, check_permissions, insert_rows
+from rag_pipeline.pack_database import InstallError, check_permissions, insert_rows
+from rag_pipeline.pack_kind import Run
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks, look_again
 from rag_pipeline.retag_sql import DOC_HAS_DIFF, LAW_HAS_DIFF, LAW_UPDATE, doc_update
 from rag_shared.current_version import today_kst
@@ -65,16 +66,17 @@ async def _skip_known(conn, concepts) -> tuple[NewTerms, set[str]]:
     return NewTerms(rows, len(concepts) - len(fresh), overlapping), stored
 
 
-def _link(run: Run, new: NewTerms, stored: set[str]) -> None:
+def _link(run: Run, new: NewTerms, stored: set[str], others: Collection[str]) -> None:
     """건너뛴 것으로 가는 연결을 뺌: 표기가 겹쳐 건너뛴 용어는 사전에 없으므로 상위를 비우고, 번호만 같은 회사 문서는 가리키지 않음."""
     known = stored | {row["concept_id"] for row in new.rows}
+    skipped = {key for state in run.required for key in state.get("overlapping_terms", ())}.union(new.overlapping)
     for row in new.rows:
-        row["related_doc_ids"] = [ref for ref in row["related_doc_ids"] if ref not in run.others]
-        if row["source_doc_id"] in run.others:
+        row["related_doc_ids"] = [ref for ref in row["related_doc_ids"] if ref not in others]
+        if row["source_doc_id"] in others:
             row["source_doc_id"] = None
         if (parent := row["parent_concept_id"]) is None or parent in known:
             continue
-        if parent not in run.missing_terms.union(new.overlapping):
+        if parent not in skipped:
             raise InstallError("concept parent is absent from the target and earlier pack rows")
         row["parent_concept_id"] = None
 
@@ -102,13 +104,13 @@ def _fits_source(row: dict, source: dict) -> bool:
     return source["knowledge_pack"] in ("base", row["knowledge_pack"]) and acl_subset(row["allowed_depts"], source["allowed_depts"])
 
 
-async def new_terms(run: Run, arriving: Mapping[str, dict]) -> NewTerms:
+async def new_terms(run: Run, arriving: Mapping[str, dict], others: Collection[str]) -> NewTerms:
     """넣을 용어를 고르고, 그 용어의 상위와 출처 문서를 모두 봄. 사전을 혼자 잠근 트랜잭션 안에서."""
     conn = run.conn
     if not await conn.fetchval("SELECT has_any_column_privilege('public.document', 'UPDATE')"):
         raise InstallError("document row locking requires an effective column UPDATE grant")
     new, stored = await _skip_known(conn, run.pack.concepts)
-    _link(run, new, stored)
+    _link(run, new, stored, others)
     docs = await _linked_documents(conn, new.rows, arriving)
     if any(row["source_doc_id"] and not _fits_source(row, docs[row["source_doc_id"]]) for row in new.rows):
         raise InstallError("concept exceeds the current source document grade or ACL")
@@ -180,16 +182,16 @@ async def write_ontology(conn, pending):
     return written
 
 
-async def check_terms(run: Run, arriving: Mapping[str, dict]) -> bool:
+async def check_terms(run: Run, arriving: Mapping[str, dict], others: Collection[str]) -> bool:
     """쓰기 전에 충돌과 권한을 봄. 새로 넣을 용어가 있으면 참."""
-    new = await new_terms(run, arriving)
+    new = await new_terms(run, arriving, others)
     await retag_ontology(run.conn, new.rows, preview=True)
     return bool(new.rows)
 
 
-async def write_terms(run: Run) -> int:
+async def write_terms(run: Run, others: Collection[str]) -> int:
     await lock_dictionary(run.conn, shared=False)
-    new = await new_terms(run, {})
+    new = await new_terms(run, {}, others)
     if new.rows:
         run.state["retagged_chunks"], run.state["retagged_law_chunks"] = await write_ontology(run.conn, new.rows)
     run.state["skipped_terms"] = new.existing + len(new.overlapping)

@@ -7,8 +7,9 @@ from datetime import date, datetime
 from typing import Any
 
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
-from rag_pipeline.pack_database import InstallError, Kind, Run
+from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_departments import check_same_map
+from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_model import Pack, PackDocument
 from rag_pipeline.pack_ontology import PRIVILEGES as TERM_PRIVILEGES
 from rag_pipeline.pack_ontology import RETAG_PRIVILEGES, check_terms, write_terms
@@ -81,6 +82,11 @@ async def _other_documents(conn, docs: Collection[PackDocument]) -> set[str]:
     return {r["doc_id"] for r in await conn.fetch(OTHER_SQL, [doc.doc_id for doc in docs], [doc.content_hash for doc in docs])}
 
 
+def _others(run: Run) -> set[str]:
+    """번호만 같은 회사의 다른 문서(먼저 설치한 팩이 알아낸 것까지). 이리로 가는 연결은 만들지 않음."""
+    return {doc_id for state in (*run.required, run.state) for key in ("other_documents", "taken_documents") for doc_id in state.get(key, ())}
+
+
 def _access(doc: PackDocument) -> dict[str, Any]:
     return {"security_level": security_level(doc.meta), "allowed_depts": doc.meta["allowed_depts"]}
 
@@ -97,13 +103,13 @@ async def _check(run: Run) -> set[str]:
         run.state["dept_map"] = pack.dept_map
         await _check_departments(run.conn, pack)
         waiting = [doc for doc in pack.docs if doc.doc_id not in done]
-        run.others.update(await _other_documents(run.conn, waiting))
+        run.state["taken_documents"] = sorted(await _other_documents(run.conn, waiting))
         stored = {r["doc_id"] for r in await run.conn.fetch("SELECT doc_id FROM document WHERE doc_id = ANY($1::text[])", [d.doc_id for d in waiting])}
-        new = {doc.doc_id: doc for doc in waiting if doc.doc_id not in stored | run.others}
+        new = {doc.doc_id: doc for doc in waiting if doc.doc_id not in stored | _others(run)}
         arriving = {doc_id: {**doc.meta, **_access(doc), "live": _is_live(doc.meta)} for doc_id, doc in new.items()}
         pending = set(new)
         if pack.concepts and TERMS not in done:
-            pending |= {TERMS} if await check_terms(run, arriving) else set()
+            pending |= {TERMS} if await check_terms(run, arriving, _others(run)) else set()
     return pending
 
 
@@ -121,7 +127,6 @@ def _without(meta: Mapping[str, Any], others: Collection[str]) -> dict[str, Any]
 
 async def _leave_other_document(run: Run, doc: PackDocument) -> None:
     """회사의 다른 문서는 그대로 두고 번호만 적음. 설치를 시작한 뒤 회사가 가져간 번호면, 앞서 넣은 문서에서 그리로 가는 연결이 있으므로 끔."""
-    run.others.add(doc.doc_id)
     run.state["other_documents"] = [*run.state.get("other_documents", ()), doc.doc_id]
     # shortcut: 앞서 넣은 문서의 머리말에는 연결이 남아 그 판을 되돌리면 다시 생김, 머리말을 고칠 권한이 생기면 함께 고침
     await run.conn.execute("UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE"
@@ -133,7 +138,7 @@ async def _write_document(run: Run, doc: PackDocument, vectors) -> int:
     conn, this_quarter = run.conn, quarter(datetime.now(KST))
     await lock_dictionary(conn)
     await lock_document_id(conn, doc.doc_id)
-    if is_other := doc.doc_id in run.others or bool(await _other_documents(conn, [doc])):
+    if is_other := doc.doc_id in _others(run) or bool(await _other_documents(conn, [doc])):
         await _leave_other_document(run, doc)
     if is_other or not await insert_document(conn, doc.meta, this_quarter):
         run.state["skipped_documents"] = run.state.get("skipped_documents", 0) + 1
@@ -142,7 +147,7 @@ async def _write_document(run: Run, doc: PackDocument, vectors) -> int:
         raise InstallError("document disappeared after preflight; rerun the same pack")
     access = _access(doc)
     start = date.fromisoformat(doc.meta["effective_from"]) if doc.meta["effective_from"] else today_kst()
-    head = version_head(_without(doc.meta, run.others), access, start)
+    head = version_head(_without(doc.meta, _others(run)), access, start)
     await insert_version(conn, NewVersion(doc.version_id, doc.doc_version, doc.content_hash, head, doc.body, this_quarter))
     await insert_chunks(conn, ChunkOwner(doc.doc_id, doc.version_id, head, head), doc.chunks, vectors)
     await point_to_version(conn, doc.version_id, head, this_quarter)
@@ -151,7 +156,7 @@ async def _write_document(run: Run, doc: PackDocument, vectors) -> int:
 
 
 async def _write(run: Run, unit, vectors) -> int:
-    return await (_write_document(run, unit, vectors) if isinstance(unit, PackDocument) else write_terms(run))
+    return await (_write_document(run, unit, vectors) if isinstance(unit, PackDocument) else write_terms(run, _others(run)))
 
 
 KIND = Kind(units=_units, privileges=_privileges, check=_check,
