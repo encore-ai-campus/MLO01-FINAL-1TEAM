@@ -7,7 +7,7 @@ from pydantic import Field, field_validator
 
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS, read_documents
 from rag_pipeline.pack_guard import refuse_company_links
-from rag_pipeline.pack_model import Id, Input, Nonempty, Reader, Version, unique
+from rag_pipeline.pack_model import Id, Input, Nonempty, Reader, Split, Version, unique
 from rag_shared.pack_validation import unique_index
 from rag_shared.source_check import _grade_fits_depts
 
@@ -84,8 +84,8 @@ def _concepts(raw: bytes) -> tuple[dict, ...]:
     return _parents_first(by_id)
 
 
-def _read(data: dict[str, bytes]) -> tuple[dict, list[str]]:
-    docs, texts = read_documents(data) if DOCUMENTS in data else ((), [])
+def _read(data: dict[str, bytes], split: Split) -> tuple[dict, list[str]]:
+    docs, texts = read_documents(data, split) if DOCUMENTS in data else ((), [])
     return {"concepts": _concepts(data[TERMS]) if TERMS in data else (), "docs": docs}, texts
 
 

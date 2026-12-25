@@ -25,9 +25,7 @@ from rag_pipeline.pack_departments import map_departments
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack
 from rag_pipeline.worker import Worker
-from rag_shared.chunking import chunk_markdown
 from rag_shared.tokenize import tsv_source
-from rag_shared.version_header import parse_source
 
 __all__ = ["keep_process_dictionary"]
 COUNTS = "SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM chunk) AS chunks, (SELECT count(*) FROM ontology_concept) AS terms"
@@ -95,7 +93,7 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
         assert await edges(bench) == [("precedes", A, B, A), ("precedes", A, B, B), ("precedes", B, C, B), ("precedes", B, C, C)]
         rows = await bench.owner.fetch("""
             SELECT d.doc_id, v.doc_version, v.version_status, v.content_hash, v.version_id::text, v.source_intake_id, v.uploaded_by, v.chunk_archive_uri,
-                   v.effective_from = (now() AT TIME ZONE 'Asia/Seoul')::date AS today, c.concept_ids, c.applied_dict_version, c.tsv::text, c.content, d.title
+                   v.effective_from = (now() AT TIME ZONE 'Asia/Seoul')::date AS today, c.concept_ids, c.applied_dict_version, c.tsv::text, c.section_path, c.content, d.title
             FROM document d JOIN document_version v ON v.version_id = d.current_version_id JOIN chunk c USING (version_id) ORDER BY 1""")
         assert [(r["doc_id"], r["doc_version"], r["content_hash"], r["version_id"]) for r in rows] == [
             (row["doc_id"], row["doc_version"], row["content_hash"], row["version_id"]) for row, _ in FORMS]
@@ -104,7 +102,7 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
         assert [r["concept_ids"] for r in rows] == [[], ["KP-1"], [], ["KP-1"]] and rows[1]["applied_dict_version"] == "v-test"
         await IndexDictionary.load(bench.owner)  # 용어를 다 넣은 뒤의 사전으로 만든 색인과 같음
         for r in rows:
-            assert r["tsv"] == await bench.owner.fetchval("SELECT to_tsvector('simple', $1)::text", tsv_source(r["title"], "제1조", r["content"]))
+            assert r["tsv"] == await bench.owner.fetchval("SELECT to_tsvector('simple', $1)::text", tsv_source(r["title"], r["section_path"], r["content"]))
         before = await bench.owner.fetch("SELECT * FROM document ORDER BY 1"), await state(bench, pack)
         assert (await install(bench, pack, None))["status"] == "skipped"
         assert before == (await bench.owner.fetch("SELECT * FROM document ORDER BY 1"), await state(bench, pack))
@@ -114,12 +112,8 @@ def test_documents_terms_and_steps_go_in_and_a_second_run_changes_nothing(tmp_pa
 
 def test_a_pack_document_equals_the_uploaded_one(tmp_path):
     """판 번호가 v1.0 이고 정제가 바꾸지 않는 문서는 업로드로 넣은 것과 판 · 해시 · 청크 · 관계가 같음."""
-    text = document(A, body="## 제1조 (목적)\n외주 대금 정산 절차를 정한다.\n\n## 제2조 (기한)\n대금은 검수 후 30일 안에 정산한다.", step_next=[A.replace("1", "7")])[0]["markdown"]
-    meta, body = parse_source(text)
-    made = document(A, body=body, step_next=[A.replace("1", "7")])[0]
-    chunks = [{"chunk_id": c.chunk_id, "version_id": made["version_id"], "doc_id": A, "chunk_index": n, "section_path": c.section_path, "content": c.content,
-               "embed_text": c.embed_text} for n, c in enumerate(chunk_markdown(meta, body, TOKENIZER), 1)]
-    pack = read(tmp_path, docs=[(made, chunks), document(A.replace("1", "7"))])
+    form = document(A, body="## 제1조 (목적)\n외주 대금 정산 절차를 정한다.\n\n## 제2조 (기한)\n대금은 검수 후 30일 안에 정산한다.", step_next=[A.replace("1", "7")])
+    pack, text = read(tmp_path, docs=[form, document(A.replace("1", "7"))]), form[0]["markdown"]
     parts = ("SELECT doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts, classification_method, sync_quarter,"
              " is_admin_review_needed, review_reason, current_version_id FROM document WHERE doc_id = $1",
              "SELECT version_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to, source_org, source_url,"

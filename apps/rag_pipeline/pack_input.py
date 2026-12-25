@@ -10,6 +10,7 @@ from pathlib import Path
 from rag_pipeline import pack_knowledge_input, pack_law_input
 from rag_pipeline.pack_model import Manifest, Pack, PackRejected, Reader, unique
 from rag_pipeline.pack_vectors import input_digest, read_vectors
+from rag_shared.chunking import Chunk, chunk_markdown
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, count_embed_tokens
 
 READERS: dict[str, Reader] = {"knowledge": pack_knowledge_input.READER, "law": pack_law_input.READER}
@@ -105,6 +106,12 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=K
         os.close(fd)
     # 벡터가 없는 팩의 지문은 이 칸이 생기기 전과 같아야 함: 이미 설치한 팩을 다른 팩으로 보지 않게
     digest = hashlib.sha256(json.dumps(manifest.model_dump(exclude_none=True), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    contents, texts = READERS[manifest.kind].read(data)
+
+    def split(meta: dict, body: str) -> list[Chunk]:
+        if tokenizer is None:
+            raise ValueError("packs with chunks require the verified KURE tokenizer")
+        return chunk_markdown(meta, body, tokenizer, max_tokens)
+
+    contents, texts = READERS[manifest.kind].read(data, split)
     _check_token_limit(texts, tokenizer, max_tokens)
     return Pack(manifest, digest, vectors=_read_packed(manifest, data, texts), **contents)

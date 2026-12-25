@@ -69,11 +69,14 @@ class Pack:
     dept_map: dict[str, str] = field(default_factory=dict)  # 팩의 부서 코드 → 회사의 코드(`pack_departments`)
 
 
+Split = Callable[[dict[str, Any], str], list[Chunk]]  # (머리말, 본문) → 업로드와 같은 방법으로 쪼갠 청크
+
+
 @dataclass(frozen=True)
 class Reader:
     """한 종류의 파일 읽기. `file_sets` 는 받는 파일 이름의 묶음들(벡터 파일은 빼고), `read` 는 (`Pack` 에 넣을 값, 청크 파일 차례의 임베딩 입력 글)."""
     file_sets: tuple[frozenset[str], ...]
-    read: Callable[[dict[str, bytes]], tuple[dict, list[str]]]
+    read: Callable[[dict[str, bytes], Split], tuple[dict, list[str]]]
 
 
 def unique(pairs):

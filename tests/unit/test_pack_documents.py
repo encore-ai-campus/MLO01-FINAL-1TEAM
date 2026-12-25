@@ -12,6 +12,7 @@ from rag_pipeline.pack_knowledge import _units
 from rag_pipeline.pack_model import PackRejected
 from rag_shared.embed_tokens import load_tokenizer
 
+OTHER_TEXT = "^STD-FIN-901: the chunks were not made from this text$"
 STANDARD = {"doc_type": "standard_template", "source_tier": 2, "doc_id": "STD-FIN-901"}
 
 
@@ -51,8 +52,9 @@ def _change(root, name, edit):
     ("documents.jsonl", lambda rows: rows[0].update(doc_version="v9.9"), "another document or version|version ID|chunk"),
     ("documents.jsonl", lambda rows: rows.append(dict(rows[0])), "doc_id"),
     ("documents.jsonl", lambda rows: rows.append(document("STD-FIN-902")[0]), "missing chunks"),
-    ("chunks.jsonl", lambda rows: rows[0].update(content="다른 글"), "embed_text"),
-    ("chunks.jsonl", lambda rows: rows[0].update(chunk_id="STD-FIN-901::v1.0::c1"), "chunk identifier"),
+    ("chunks.jsonl", lambda rows: rows[0].update(content="다른 글"), OTHER_TEXT),
+    ("chunks.jsonl", lambda rows: rows[0].update(document(body="## 제1조\n사규의 글")[1][0] | {"version_id": rows[0]["version_id"]}), OTHER_TEXT),
+    ("chunks.jsonl", lambda rows: rows[0].update(chunk_id="STD-FIN-901::v1.0::c1"), OTHER_TEXT),
     ("chunks.jsonl", lambda rows: rows[0].update(chunk_index=2), "chunk_index"),
 ])
 def test_a_file_that_does_not_fit_the_others_is_refused(tmp_path, name, edit, message):
