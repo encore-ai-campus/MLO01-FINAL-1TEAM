@@ -302,7 +302,7 @@ def _older(doc_id, **meta):
     return document(doc_id, body="## 제9조\n고치기 전의 글", **meta)
 
 
-SEEDED = [_older(A, step_next=[B]), _older(B, step_prev=[A], step_next=[C]), _older(C, step_prev=[B]), _older(D, step_prev=[C])]
+SEEDED = [_older(A, step_next=[B]), FORMS[1], _older(C, step_prev=[B]), _older(D, step_prev=[C])]  # B 는 팩의 글과 같은 판
 
 
 def test_links_that_were_there_before_the_install_stay(tmp_path):
