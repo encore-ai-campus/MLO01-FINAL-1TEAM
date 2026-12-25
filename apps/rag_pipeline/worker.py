@@ -121,6 +121,7 @@ class Claimed:
     requires_review: bool = False
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
+    convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
 
@@ -327,7 +328,7 @@ class Worker:
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
         original, order = await self._read(conn, job)
-        text, converted = await convert_original(conn, job, original, self.last_policy, self.convert_memory_bytes)
+        text, converted = await convert_original(self, conn, job, original)
         source = read_source(text)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
@@ -367,13 +368,13 @@ class Worker:
                 )
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            warnings = with_pii_left(converted, p.body)
+            job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
-                    await self._publish(conn, job, p, state, vectors, order, warnings)
+                    await self._publish(conn, job, p, state, vectors, order)
                 return None
             except PlanChanged:
                 continue
@@ -447,8 +448,7 @@ class Worker:
             vectors.update(zip(batch, got))
 
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
-    async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str],
-                       convert_warnings: tuple[str, ...] = ()) -> None:
+    async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
@@ -483,7 +483,7 @@ class Worker:
         access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
         head = version_head(meta, access, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values()), job.source_format, convert_warnings), pending=pending)
+                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:

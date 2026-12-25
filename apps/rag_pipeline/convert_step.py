@@ -38,14 +38,14 @@ class ConvertTurn:
         self.held = False
 
 
-async def convert_original(conn, job, original: Original, last_policy: dict, memory_bytes: int | None) -> tuple[str, tuple[str, ...] | None]:
+async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...] | None]:
     """(글, 변환 경고). 올린 Markdown 은 그대로이고 경고는 `None`. 상한은 이 작업을 처리할 때의 설정이고, 바꾸는 동안 트랜잭션을 열지 않음."""
     if original.source_format != job.source_format:  # 접수 기록과 다른 모양의 원본
         raise JobError("DATA:INVALID_VALUE:file")
     if original.source_format == MARKDOWN:
         return original.text, None
-    policy = await job_policy(conn, "upload_formats", last_policy, job.trace_id)
-    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=memory_bytes), job.trace_id)
+    policy = await job_policy(conn, "upload_formats", worker.last_policy, job.trace_id)
+    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), job.trace_id)
     if job.convert_turn is not None:
         await job.convert_turn.give()
     return original.text + done.markdown, done.warnings
