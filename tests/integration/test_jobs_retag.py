@@ -184,10 +184,10 @@ def test_stops_at_the_time_limit_continues_and_starts_over_when_the_dictionary_c
             return json.loads(await owner.fetchval("SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'retag'"))
         ticks(4)
         assert await call("retag") == (jobs.OK, 6, 0)  # 판 셋
-        first = (await sweep())["sweep"]
+        first = await sweep()
         ticks(3)
         assert await call("retag") == (jobs.OK, 4, 0)  # 이어서 둘. 다시 보지 않음
-        assert (await sweep())["sweep"]["started_at"] == first["started_at"]
+        assert (await sweep())["started_at"] == first["started_at"]
         await _add_term(owner, "CON-RT-2", "연차")  # 끝나기 전에 사전이 바뀜 → 처음부터
         ticks(100)
         code, done, failed = await call("retag")
@@ -197,7 +197,7 @@ def test_stops_at_the_time_limit_continues_and_starts_over_when_the_dictionary_c
                    for k, r in rows.items() if not k.startswith("LAW"))
         assert all(r["tsv"] for r in rows.values())
         state = await sweep()
-        assert list(state) == ["done"] and state["done"]["started_at"] > first["started_at"]
+        assert state["finished"] and state["started_at"] > first["started_at"]
     scenario(go)
 
 
@@ -206,16 +206,16 @@ def test_dictionary_edited_between_versions_never_leaves_old_terms(scenario, mon
         owner = db.owner
         for i in range(3):
             await _seed_doc(owner, f"RT-{i}")
-        original, calls = retag._retag_version, []
+        original, calls = retag._retag_one, []
 
-        async def edit_after_first(conn, dictionary, fingerprint, row):
+        async def edit_after_first(conn, walk, row):
             if len(calls) == 1:
                 side = await asyncpg.connect(db.dsn("postgres"))
                 await _add_term(side, "CON-RT-1", "시험결재문서")
                 await side.close()
             calls.append(row["id"])
-            return await original(conn, dictionary, fingerprint, row)
-        monkeypatch.setitem(retag.STAGES, "documents", (retag.VERSIONS_SQL, edit_after_first, "laws"))
+            return await original(conn, walk, row)
+        monkeypatch.setattr(retag, "_retag_one", edit_after_first)
         code, _, failed = await call("retag")
         assert (code, failed) == (jobs.OK, 0) and len(calls) == 2 + 6  # 하나 끝 · 하나에서 알아챔 · 처음부터 여섯
         assert all(r["concept_ids"] == ["CON-RT-1"] for r in (await _rows(owner)).values() if r["content"] == HIT)
