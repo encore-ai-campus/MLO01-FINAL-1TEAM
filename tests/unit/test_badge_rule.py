@@ -1,5 +1,5 @@
 """낡은 문서 배지 `unverified`(경계 계약 4.11): 달력 개월 더하기, 기준 날짜, 긴 주기 대상, scheduled 우선."""
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -56,6 +56,11 @@ def test_basis_is_the_later_of_verified_and_published():
     assert not stale(verified=datetime(2025, 1, 1), created=datetime(2026, 11, 1))  # 게시(개정)가 더 늦음 = 확인으로 봄
     assert stale(verified=datetime(2025, 1, 1), created=datetime(2025, 2, 1))       # 둘 다 오래됨
     assert stale(verified=None, created=datetime(2025, 1, 1))                       # 확인 시각 없음 → 게시 시각만
+
+
+def test_basis_day_is_the_korean_day_of_the_utc_time_from_the_database():
+    at = datetime(2026, 5, 24, 15, tzinfo=UTC)  # 한국 05-25 00:00
+    assert not stale(created=at) and stale(created=at - timedelta(seconds=1))
 
 
 def test_long_interval_only_for_configured_chapter_and_official_policy():
