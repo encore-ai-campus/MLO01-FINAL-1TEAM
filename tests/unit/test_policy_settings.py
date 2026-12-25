@@ -8,7 +8,8 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms"]
+                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
+                          "law_sync"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -32,6 +33,7 @@ def test_defaults_match_current_behavior():
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
+    assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
@@ -146,3 +148,18 @@ def test_parse_accepts_db_json_text_and_rejects_unknown_key():
     with pytest.raises(KeyError):
         parse_setting("active_packs", {})
     assert set(LABELS) == set(DEFAULTS["input_pii_policy"].block_types) | set(DEFAULTS["input_pii_policy"].mask_types)
+
+
+LAWS = {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001"]}
+
+
+def test_law_sync_accepts_law_and_rule_numbers():
+    assert parse_setting("law_sync", LAWS).model_dump(mode="json") == LAWS
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in LAWS.items() if k != name} for name in LAWS), LAWS | {"typo": 1}, LAWS | {"enabled": "true"},
+    *(LAWS | {"extra_law_ids": v} for v in (["1872"], ["ADM-021828"], ["001872\n"], [1872], "001872", None, ["001873", "001873"], ["000001"]))])
+def test_law_sync_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("law_sync", raw)

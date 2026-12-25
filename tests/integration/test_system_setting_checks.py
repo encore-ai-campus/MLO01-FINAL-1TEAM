@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -138,6 +138,8 @@ BASES: dict[str, list] = {
             {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
     ],
     "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
+    "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
+                 {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -186,6 +188,14 @@ RELATED: dict[str, list] = {
         *(_limits(**{low: _limits()[high] + step}) for low, high in ORDERED for step in (0, 1)),  # 짝 규칙 9개의 되는 쪽 · 안 되는 쪽
         _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000, qa_history_item_max_chars=1000),
         _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000),
+    ],
+    "law_sync": [
+        *({"enabled": True, "extra_law_ids": [], "excluded_law_ids": ids} for ids in (
+            ["1872"], ["0018720"], ["ADM-"], ["ADM-021828"], ["ADM-0"], ["adm-21828"], ["21828"], ["LAW-API-001872"], ["001872\n"], [" 001872"],
+            ["٠٠١٨٧٢"], ["ADM-" + "9" * 20], ["ADM-" + "9" * 21], ["001872", "001872"], ["001872", "001873"])),
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["001872"]},                    # 두 목록에 함께
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-21828", "001872"]},
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-1872"]},
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},

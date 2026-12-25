@@ -15,6 +15,7 @@ from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCL
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
+from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
@@ -49,8 +50,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "qa_history": QaHistoryPolicy,
     "document_review_cycle": DocumentReviewCycle,
     "document_terms": DocumentTermsPolicy,
+    "law_sync": LawSyncPolicy,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가 읽음
 PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
@@ -63,6 +65,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "qa_history": DEFAULT_QA_HISTORY,
     "document_review_cycle": DEFAULT_REVIEW_CYCLE,
     "document_terms": DEFAULT_DOCUMENT_TERMS,
+    "law_sync": DEFAULT_LAW_SYNC,
 }
 
 

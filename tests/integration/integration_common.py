@@ -133,11 +133,12 @@ INCREMENTS = {
         "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
         " AND conname = 'chk_system_setting_document_review_cycle')"
     ),
+    "20261225_03_law_sync": "SELECT to_regprocedure('public.fn_purge_law_chunks()') IS NOT NULL",
 }
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
                     "20261223_02_system_setting_checks", "20261223_05_stored_value_checks",
-                    "20261225_01_request_limits_check", "20261225_02_scheduled_jobs")
+                    "20261225_01_request_limits_check", "20261225_02_scheduled_jobs", "20261225_03_law_sync")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"
