@@ -310,8 +310,7 @@ _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file", "mode"],
     "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
-                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다. "
-                   "연결 칸(`step_prev` · `step_next` · `required_form_id`)은 값을 받지 않아 보내면 422 입니다.",
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
     "properties": {
         "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
         "mode": {"type": "string", "enum": ["new", "new_version"]},
