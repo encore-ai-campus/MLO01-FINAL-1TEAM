@@ -28,6 +28,7 @@ from storage_fakes import MemoryLawRawStore
 from test_api_rate_limits import isolated_db
 
 from rag_api.settings import ontology
+from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.law.ports import LawSourceError
 from rag_pipeline.law.source import LawGoKrSource
 from rag_pipeline.law.store import old_laws
@@ -244,6 +245,23 @@ def test_version_turned_on_again_uses_the_dictionary_of_that_day(run):
     run(check)
 
 
+def test_dictionary_edit_in_progress_is_waited_for(run):
+    """용어를 고치는 트랜잭션이 끝난 뒤의 사전으로 넣어야 함: 기다리지 않으면 옛 용어로 표시한 청크가 남음."""
+    async def check(bench):
+        edit = bench.owner.transaction()
+        await edit.start()
+        await lock_dictionary(bench.owner, shared=False)
+        task = asyncio.create_task(bench.sync(World(LAW, [C], "2026-12-25")))
+        pid = bench.conn.get_server_pid()
+        async with asyncio.timeout(10):
+            while not await bench.owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)", pid):
+                assert not task.done(), "사전 잠금을 기다리지 않고 넣음"
+                await asyncio.sleep(0.02)
+        await edit.rollback()
+        assert (await task).added == ("20261210-100",)
+    run(check)
+
+
 # ---- 받지 못하거나 이상한 답: 있는 것이 그대로이고 다음 날 들어옴
 
 def _broken(change):
@@ -362,6 +380,27 @@ def test_old_rows_give_way_to_the_new_number(run, tmp_path):
     run(check)
 
 
+def test_first_version_is_compared_with_all_old_rows_together(run, tmp_path):
+    async def check(bench):
+        await _install(bench, tmp_path, _old(*range(1, 10)))  # 옛 줄 아홉에 조문 아홉, 새 판은 넷
+        world = World(LAW, [C], "2026-12-25")
+        with pytest.raises(LawRejected, match="SHRUNK"):
+            await _sync_with_old(bench, world)
+        assert (await bench.sync(world, old=await old_laws(bench.conn), accept=["20261210-100"])).old_off == 9
+    run(check)
+
+
+def test_new_version_that_was_turned_off_does_not_turn_off_old_rows(run, tmp_path):
+    async def check(bench):
+        await bench.sync(world := World(LAW, [C], "2026-12-25"))
+        await _install(bench, tmp_path, _old(1, 2))
+        world.on("2026-12-26", [("2027-03-01", "2026-12-10", 100, "")])  # 시행이 시작된 판이 목록에서 사라지고 앞날로 미뤄짐
+        done = await _sync_with_old(bench, world)
+        assert (done.switched, done.old_off) == (1, 0)
+        assert [code for code, _ in await bench.answers("2026-12-26", *OLD_CODES)] == OLD_CODES[:2]
+    run(check)
+
+
 def test_old_rows_stay_while_every_new_version_is_in_the_future(run, tmp_path):
     async def check(bench):
         await _install(bench, tmp_path, _old(1, 2))
@@ -448,7 +487,11 @@ def test_missing_rule_ends_once_and_can_come_back(run):
         with pytest.raises(LawSourceError):  # 두 번째 물음도 답이 없으면 장애
             await _rule_sync(bench, world, "2026-12-26")
         assert await snapshot(bench.conn) == before
-        world.repealed[500] = "2026-07-15"
+        world.repealed[500], world.still_in_force = "2026-07-15", True
+        with pytest.raises(LawSourceError):  # "없음"이라면서 옛 번호로는 현행이라는 답: 믿을 수 없음
+            await _rule_sync(bench, world, "2026-12-26")
+        assert await snapshot(bench.conn) == before
+        world.still_in_force = False
         assert [(await _rule_sync(bench, world, d)).ended for d in ("2026-12-27", "2026-12-28", "2026-12-29")] == [True, False, False]
         assert len(await bench.answers("2026-12-26", RULE_CODE)) == 1 and await bench.answers("2026-12-27", RULE_CODE) == []
         world.now = ("2026-07-15", 500)

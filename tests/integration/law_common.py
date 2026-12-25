@@ -65,7 +65,7 @@ class RuleWorld:
     """행정규칙 하나. `now` 는 지금 판(시행일, 일련번호), None 이면 "없음"이라는 답."""
 
     def __init__(self, number, now):
-        self.number, self.now, self.repealed = number, now, {}
+        self.number, self.now, self.repealed, self.still_in_force = number, now, {}, False
 
     def _body(self, version, in_force=True):
         return law_body(self.number, "시험고시", day(version[0]), f"개정{version[1]}", version[1], in_force=in_force)
@@ -74,7 +74,7 @@ class RuleWorld:
         return self._body(self.now) if self.now else None
 
     async def rule_version(self, serial):
-        return self._body((self.repealed[serial], serial), in_force=False) if serial in self.repealed else None
+        return self._body((self.repealed[serial], serial), in_force=self.still_in_force) if serial in self.repealed else None
 
 
 class CountingEmbedder:

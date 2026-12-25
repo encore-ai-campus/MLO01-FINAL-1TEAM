@@ -150,6 +150,17 @@ def test_unusable_body(answer, code):
         _call(lambda _: answer, lambda s: s.law(1, date(2026, 12, 8)))
 
 
+def test_answer_that_never_ends_is_cut(monkeypatch):
+    """조금씩 계속 오는 답은 읽기 시간 제한에 걸리지 않으므로 전체 시간으로 끊음."""
+    monkeypatch.setattr("rag_pipeline.law.source.REQUEST_TIMEOUT_S", 0.02)
+
+    async def slow(_):
+        await asyncio.sleep(0.3)
+        return _list([_row("20270101", 1)])
+    with pytest.raises(LawSourceError, match="TimeoutError"):
+        asyncio.run(LawGoKrSource(KEY, interval_s=0, transport=httpx.MockTransport(slow)).versions("001872", None))
+
+
 def test_calls_are_paced(monkeypatch):
     waits = []
 
