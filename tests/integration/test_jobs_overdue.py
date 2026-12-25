@@ -1,4 +1,4 @@
-"""`quarterly_overdue`: 기한이 이번 분기 첫날보다 앞인 현행 문서에 할 일과 표시를 함께 열고, 닫힌 문서의 할 일은 닫음(실제 PG · `rag_pipeline`)."""
+"""`quarterly_overdue`: 기한이 이번 분기 첫날보다 앞인 현행 문서에 할 일과 표시를 함께 열고, 그렇지 않게 된 문서의 할 일은 닫음(실제 PG · `rag_pipeline`)."""
 import asyncio
 import json
 import random
@@ -110,7 +110,7 @@ def test_closed_documents_lose_the_task_and_reopened_ones_get_it_back(monkeypatc
     asyncio.run(go())
 
 
-def test_the_saved_cycle_decides_and_an_open_task_waits_for_the_person(monkeypatch, capsys):
+def test_the_saved_cycle_opens_and_closes_and_a_person_can_close_too(monkeypatch, capsys):
     async def go():
         async with isolated_db() as db, role_pool(db, "rag_app") as app:
             owner, call = db.owner, caller(db, monkeypatch, capsys)
@@ -123,14 +123,21 @@ def test_the_saved_cycle_decides_and_an_open_task_waits_for_the_person(monkeypat
             assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
             await _cycle(owner, default_months=1)
             assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
-            await _cycle(owner, default_months=12)  # 늘려도 열린 점검은 남음
-            assert await call("quarterly_overdue") == (jobs.OK, 0, 0) and await _states(owner, "OD-A", "OD-B") == [OPENED] * 2
+            await _cycle(owner, default_months=12)  # 늘리면 닫히고, 되돌리면 새로 열림
+            before = await owner.fetchval("SELECT count(*) FROM auth_audit_log")
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            assert await _states(owner, "OD-A", "OD-B") == [(False, None, ["revoked"])] * 2
+            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before
+            await _cycle(owner, default_months=1)
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            assert await _states(owner, "OD-A", "OD-B") == [(True, "quarterly_overdue", ["revoked", "pending"])] * 2
             async with http(_make_app(app)) as client:
                 verified = await client.post(f"{DOCS}/OD-A/verify", headers=_as("fin"))
                 assert verified.status_code == 200 and verified.json()["review_reason"] is None
-            assert await _states(owner, "OD-A") == [(False, None, ["approved"])]
+            assert await _states(owner, "OD-A") == [(False, None, ["revoked", "approved"])]
             await _cycle(owner)
-            assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
+            assert await call("quarterly_overdue") == (jobs.OK, 1, 0)  # 확인한 OD-A 는 그대로, 기한이 뒤로 간 OD-B 는 닫힘
+            assert await _states(owner, "OD-A", "OD-B") == [(False, None, ["revoked", "approved"]), (False, None, ["revoked", "revoked"])]
             # CHECK 를 거치지 않고 들어온 틀린 값
             await owner.execute("ALTER TABLE system_setting DROP CONSTRAINT chk_system_setting_document_review_cycle")
             await _cycle(owner, default_months=0)
@@ -174,6 +181,29 @@ def test_verifying_at_the_same_moment_leaves_no_half_state(monkeypatch, capsys, 
     asyncio.run(go())
 
 
+def test_a_new_version_closes_the_task_and_a_task_still_due_survives_the_quarter(monkeypatch, capsys):
+    async def go():
+        async with isolated_db() as db:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await _seed_users(owner)
+            old = await _seed(owner, "OD-NEW", at("2025-01-01"))
+            await _seed(owner, "OD-NEW-R", at("2025-01-01"), review_needed=True, review_reason="low_confidence")
+            await _seed(owner, "OD-KEEP", at("2025-01-01"))
+            assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
+            await owner.execute("UPDATE document_version SET version_status = 'archived' WHERE version_id = $1", old)
+            await _insert_ver(owner, "OD-NEW", "v2.0", "active", head=HEAD.format("OD-NEW", "ch02"), created_at=at("2027-02-09"), current=True)
+            await owner.execute("UPDATE document SET last_verified_at = $1 WHERE doc_id = 'OD-NEW-R'", at("2027-02-09"))
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            assert await _states(owner, "OD-NEW", "OD-NEW-R", "OD-KEEP") == [
+                (False, None, ["revoked"]), (True, "low_confidence", ["revoked"]), OPENED]
+            monkeypatch.setattr(overdue, "today_kst", lambda: date(2027, 4, 1))
+            assert await call("quarterly_overdue") == (jobs.OK, 0, 0) and await _states(owner, "OD-KEEP") == [OPENED]
+            monkeypatch.setattr(overdue, "today_kst", lambda: date(2027, 10, 1))  # 새 판의 기한 2027-08-09 도 지남
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            assert await _states(owner, "OD-NEW", "OD-KEEP") == [(True, "quarterly_overdue", ["revoked", "pending"]), OPENED]
+    asyncio.run(go())
+
+
 def test_a_held_or_failing_document_is_left_alone_and_the_rest_continue(monkeypatch, capsys):
     async def go():
         async with isolated_db() as db:
@@ -206,7 +236,7 @@ def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
     async def go():
         async with isolated_db() as db:
             owner, pick = db.owner, random.Random(20261226)
-            kinds, rows = ["official_policy", "ojt_guide", "standard_template"], {}
+            kinds, rows, opened = ["official_policy", "ojt_guide", "standard_template"], {}, set()
             for i in range(120):
                 doc_id, chapter, kind = f"RND-{i:03d}", pick.choice(["ch01", "ch02"]), pick.choice(kinds)
                 # 분기 첫날에서 거꾸로 여러 달의 앞뒤 하루를 섞음
@@ -214,20 +244,26 @@ def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
                 created, verified = (datetime.combine(day(), time(pick.choice([0, 8, 23]), 59), KST) for _ in range(2))
                 verified = pick.choice([None, verified])
                 await _seed(owner, doc_id, created, chapter=chapter, doc_type=kind, last_verified_at=verified)
+                if pick.random() < 0.3:
+                    await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)"
+                                        " VALUES ('quarterly_overdue', 'document', $1, 'FIN')", doc_id)
+                    opened.add(doc_id)
                 rows[doc_id] = {"doc_type": kind, "last_verified_at": verified, "created_at": created, "head": HEAD.format(doc_id, chapter)}
             for _ in range(25):
                 cycle = parse_setting("document_review_cycle", {"default_months": pick.randint(1, 14), "expiry_notice_days": 30, "rules": [
                     {"doc_types": pick.sample(kinds, pick.randint(1, 2)), "chapters": pick.choice([[], ["ch01"]]), "months": pick.randint(1, 14)}
                     for _ in range(pick.randint(0, 2))]})
-                want = sorted(d for d, r in rows.items() if review_due_on(r, cycle) < date(2027, 1, 1))
-                assert await overdue._overdue(owner, overdue.Basis(cycle, TODAY), Sql("TRUE")) == want, cycle
+                due = {d: review_due_on(r, cycle) < date(2027, 1, 1) for d, r in rows.items()}
+                want = {d: is_due for d, is_due in due.items() if is_due != (d in opened)}
+                assert await overdue._mismatched(owner, overdue.Basis(cycle, TODAY), Sql("TRUE")) == want, cycle
 
             class Counted:
                 async def fetch(self, *args):
                     self.rows = await owner.fetch(*args)
                     return self.rows
             conn = Counted()
-            await overdue._overdue(conn, overdue.Basis(DEFAULTS["document_review_cycle"], TODAY), Sql("TRUE"))
-            late = sum(max(t for t in (r["created_at"], r["last_verified_at"]) if t) < datetime(2026, 7, 1, tzinfo=KST) for r in rows.values())
+            await overdue._mismatched(conn, overdue.Basis(DEFAULTS["document_review_cycle"], TODAY), Sql("TRUE"))
+            late = sum(d in opened or max(t for t in (r["created_at"], r["last_verified_at"]) if t) < datetime(2026, 7, 1, tzinfo=KST)
+                       for d, r in rows.items())
             assert 0 < len(conn.rows) == late < len(rows)
     asyncio.run(go())
