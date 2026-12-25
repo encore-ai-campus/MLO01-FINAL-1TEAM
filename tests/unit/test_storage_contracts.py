@@ -9,11 +9,12 @@ import boto3
 import pytest
 from botocore.exceptions import ChecksumError, ClientError, EndpointConnectionError, FlexibleChecksumError
 from botocore.stub import ANY, Stubber
-from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
+from storage_fakes import MemoryArchiveStore, MemoryLawRawStore, MemoryOriginalStore
 
 from rag_pipeline.chunk_history import RETENTION_SQL
 from rag_pipeline.storage import (
     S3ArchiveStore,
+    S3LawRawStore,
     S3OriginalStore,
     StorageAccessError,
     StorageAddressError,
@@ -25,6 +26,7 @@ from rag_pipeline.storage import (
     VersionRef,
     archive_key,
     archive_uri,
+    law_raw_key,
     original_key,
     original_uri,
     parse_s3_uri,
@@ -1023,3 +1025,35 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
         getattr(r, "event", None) == "chunk_history.migrate_prepare_failed" and getattr(r, "code", None) == "ClientError"
         for r in caplog.records
     )
+
+
+# --- LawRawStore(법령 원본) -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_law_raw_is_written_once(backend):
+    store = MemoryLawRawStore() if backend == "memory" else S3LawRawStore(_InMemoryS3Client(), "law")
+    key = law_raw_key("LAW-API-001872", "20261208-285279", "json")
+    assert key == "law/LAW-API-001872/20261208-285279.json"
+    assert store.put_once(key, b"one") == f"s3://law/{key}"
+    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 끊긴 뒤 다시 해도 같은 글이면 그 주소
+    assert store.put_once(key, b"two") is None
+    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 앞의 글이 그대로 있음
+
+
+def test_law_raw_keeps_type_and_encryption():
+    client = _stub_client()
+    with Stubber(client) as stub:
+        stub.add_response("put_object", {"VersionId": "v1"}, {
+            "Bucket": "law", "Key": "law/a/1.xml", "Body": b"x", "ContentType": "application/xml; charset=utf-8",
+            "ChecksumSHA256": _b64(_sha(b"x")), "IfNoneMatch": "*", "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-1"})
+        assert S3LawRawStore(client, "law", kms_key_id="key-1").put_once("law/a/1.xml", b"x") == "s3://law/law/a/1.xml"
+
+
+@pytest.mark.parametrize("operation", ["put", "get"])
+def test_law_raw_translates_errors(operation):
+    client = _InMemoryS3Client()
+    store = S3LawRawStore(client, "law")
+    store.put_once("law/a/1.json", b"one")
+    client.fail[operation] = EndpointConnectionError(endpoint_url="http://x")
+    with pytest.raises(StorageTransientError):
+        store.put_once("law/a/1.json", b"two")

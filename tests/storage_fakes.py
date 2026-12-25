@@ -1,4 +1,4 @@
-"""저장소 포트(`OriginalStore` · `ArchiveStore`)의 메모리 가짜 구현. 단위 · 통합 시험 공용."""
+"""저장소 포트(`OriginalStore` · `ArchiveStore` · `LawRawStore`)의 메모리 가짜 구현. 단위 · 통합 시험 공용."""
 import hashlib
 import uuid
 from dataclasses import dataclass
@@ -235,3 +235,15 @@ class MemoryArchiveStore:
         if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise StorageContentError("Archive object identity or checksum differs")
         return data
+
+
+class MemoryLawRawStore:
+    """`LawRawStore` 포트의 메모리 가짜."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put_once(self, key: str, data: bytes) -> str | None:
+        return f"s3://law/{key}" if self.objects.setdefault(key, data) == data else None
+
+    def close(self) -> None: ...

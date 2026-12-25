@@ -60,6 +60,24 @@ def _translate_s3_error(exc: Exception, *, is_put: bool = False) -> StorageError
     return StorageTransientError(str(exc), definitive_put_failure=False, cause_name=cause_name)
 
 
+def put_new(client: Any, data: bytes, sha256: str, **kw: Any) -> dict | None:
+    """같은 이름의 객체가 없을 때만 씀. 이미 있으면 None."""
+    try:
+        return client.put_object(**kw, Body=data, ChecksumSHA256=_checksum_b64(sha256), IfNoneMatch="*")
+    except (ClientError, BotoCoreError) as exc:
+        if isinstance(exc, ClientError) and exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
+            return None
+        raise _translate_s3_error(exc, is_put=True) from None
+
+
+def read_object(client: Any, **kw: Any) -> bytes:
+    try:
+        with client.get_object(**kw)["Body"] as body:
+            return body.read()
+    except (ClientError, BotoCoreError) as exc:
+        raise _translate_s3_error(exc) from None
+
+
 def _parse_s3_ref(ref: VersionRef, expected_bucket: str, label: str) -> tuple[str, str]:
     try:
         bucket, key = parse_s3_uri(ref.uri)
@@ -152,12 +170,7 @@ class S3OriginalStore:
 
     def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
         bucket, key = _parse_s3_ref(ref, self.bucket, "Original")
-        try:
-            res = self._client.get_object(Bucket=bucket, Key=key, VersionId=ref.version_id)
-            with res["Body"] as body:
-                data = body.read()
-        except (ClientError, BotoCoreError) as exc:
-            raise _translate_s3_error(exc) from None
+        data = read_object(self._client, Bucket=bucket, Key=key, VersionId=ref.version_id)
         if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise StorageContentError("Original checksum differs", cause_name="ValueError")
         return data
@@ -269,26 +282,13 @@ class S3ArchiveStore:
 
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         key = archive_key(version_id)
-        uri = archive_uri(self.bucket, version_id)
-        try:
-            put = self._client.put_object(
-                Bucket=self.bucket,
-                Key=key,
-                Body=data,
-                ContentType="application/json",
-                ChecksumSHA256=_checksum_b64(sha256),
-                IfNoneMatch="*",
-            )
-        except ClientError as exc:
-            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
-                return None
-            raise _translate_s3_error(exc, is_put=True) from None
-        except BotoCoreError as exc:
-            raise _translate_s3_error(exc, is_put=True) from None
+        put = put_new(self._client, data, sha256, Bucket=self.bucket, Key=key, ContentType="application/json")
+        if put is None:
+            return None
         put_version = put.get("VersionId")
         if not put_version or put_version == "null":
             raise ValueError("Archive PUT did not return a VersionId")
-        return VersionRef(uri, put_version)
+        return VersionRef(archive_uri(self.bucket, version_id), put_version)
 
     def latest_ref(self, version_id: str | UUID) -> VersionRef:
         key = archive_key(version_id)

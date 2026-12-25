@@ -7,6 +7,7 @@ from rag_pipeline.storage.address import (
     parse_s3_uri,
     same_archive_uri,
 )
+from rag_pipeline.storage.law_raw import LawRawStore, S3LawRawStore, build_law_raw_store, law_raw_key
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
     ArchiveStore,
@@ -34,8 +35,10 @@ from rag_pipeline.storage.s3 import (
 
 __all__ = [
     "ArchiveStore",
+    "LawRawStore",
     "OriginalStore",
     "S3ArchiveStore",
+    "S3LawRawStore",
     "S3OriginalStore",
     "STORE_ERROR_CODES",
     "StorageAccessError",
@@ -51,8 +54,10 @@ __all__ = [
     "archive_key",
     "archive_uri",
     "build_archive_store",
+    "build_law_raw_store",
     "build_original_store",
     "check_store",
+    "law_raw_key",
     "original_key",
     "original_uri",
     "parse_s3_uri",
