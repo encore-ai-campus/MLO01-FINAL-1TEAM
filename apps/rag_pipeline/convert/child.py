@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from rag_pipeline.convert.errors import ConvertError, Limits
+from rag_pipeline.convert.errors import OUT_OF_MEMORY, ConvertError, Limits
 from rag_pipeline.convert.read import run
 
 PARENT_CHECK_SECONDS = 1.0
@@ -32,7 +32,7 @@ def _answer(kind: str, limits: Limits) -> dict[str, object]:
     except ConvertError as e:
         return {"code": e.code}
     except MemoryError:
-        return {"code": ConvertError("TOO_LARGE").code}
+        os._exit(OUT_OF_MEMORY)  # 답을 만들 메모리도 없을 수 있음
     except Exception:  # noqa: BLE001  예외의 글에 문서의 글이 섞일 수 있어 까닭을 남기지 않음
         return {"code": ConvertError("FAILED").code}
     return {"markdown": done.markdown, "warnings": done.warnings}

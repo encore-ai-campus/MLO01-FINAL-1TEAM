@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 FORMATS = ("docx", "hwpx", "pdf")
 MAX_XML_BYTES = 50 << 20  # 읽는 XML 의 합. 회사 정책이 아니라 서버를 지키는 값
+OUT_OF_MEMORY = 77  # 변환 프로세스가 메모리가 모자라 끝날 때의 끝 코드
 MAX_MARKDOWN_CHARS = 5_000_000  # 합친 칸을 되풀이해 글이 불어나는 것까지 막음
 
 FAILURES = frozenset(f"DATA:CONVERT_{name}" for name in (

@@ -10,13 +10,13 @@ import signal
 import sys
 from pathlib import Path
 
-from rag_pipeline.convert.errors import FAILURES, FORMATS, Converted, ConvertError, Limits
+from rag_pipeline.convert.errors import FAILURES, FORMATS, OUT_OF_MEMORY, Converted, ConvertError, Limits
 
 _APPS = str(Path(__file__).resolve().parents[2])
 # `-I` 는 환경 변수와 지금 폴더의 모듈을 읽지 않음. 앱의 자리만 직접 알려 줌
 _START = f"import sys; sys.path.insert(0, {_APPS!r}); from rag_pipeline.convert.child import main; main()"
 _ENV = {"LANG": "C.UTF-8", "PATH": os.defpath}  # DB 비밀번호 같은 워커의 환경을 넘기지 않음
-_KILLED = {-signal.SIGXCPU: "TIMEOUT", -signal.SIGKILL: "TOO_LARGE"}  # SIGKILL 은 메모리가 모자라 운영체제가 끝낸 것
+_ENDED = {-signal.SIGXCPU: "TIMEOUT", OUT_OF_MEMORY: "TOO_LARGE", -signal.SIGKILL: "TOO_LARGE"}  # SIGKILL 은 메모리가 모자라 운영체제가 끝낸 것
 
 
 async def convert(data: bytes, kind: str, limits: Limits) -> Converted:
@@ -40,7 +40,7 @@ async def convert(data: bytes, kind: str, limits: Limits) -> Converted:
 
 def _result(returncode: int, answer: bytes) -> Converted:
     if returncode != 0:
-        raise ConvertError(_KILLED.get(returncode, "FAILED"))
+        raise ConvertError(_ENDED.get(returncode, "FAILED"))
     found = json.loads(answer)
     if (code := found.get("code")) is not None:
         raise ConvertError(code.removeprefix("DATA:CONVERT_") if code in FAILURES else "FAILED")
