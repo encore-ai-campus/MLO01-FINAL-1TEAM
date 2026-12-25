@@ -2,6 +2,7 @@
 import pytest
 from convert_files import docx, p, run, tbl, tc, word_part
 
+from rag_pipeline.convert import blocks
 from rag_pipeline.convert import docx as reader
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.read import run as convert
@@ -154,7 +155,7 @@ def test_a_reader_that_forgets_a_place_fails(monkeypatch, rule, body):
         monkeypatch.setattr(reader._Docx, rule, lambda self, el, out: None)
         assert failure("앞", body, **notes) == "TEXT_LOST"
     monkeypatch.undo()
-    monkeypatch.setattr(reader, "plain", lambda text: text.replace("12만원", "").replace("대외비", "").replace("각주", ""))
+    monkeypatch.setattr(blocks, "plain", lambda text: text.replace("12만원", "").replace("대외비", "").replace("각주", ""))
     assert failure("앞", body, **notes) == "TEXT_LOST"
 
 

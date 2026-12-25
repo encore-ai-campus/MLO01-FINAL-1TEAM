@@ -2,7 +2,7 @@
 import pytest
 from convert_files import HP, docx, hp, hrun, htbl, hwpx, tbl, tc
 
-from rag_pipeline.convert import hwpx as reader
+from rag_pipeline.convert import blocks
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.read import run as convert
 
@@ -99,7 +99,7 @@ def test_sections_are_read_in_number_order_and_unknown_parts_fail():
 @pytest.mark.parametrize("body", [hp("한도<hp:tab/>12만원"), hp(hrun('<hp:textart text="12만원"/>'))])
 def test_a_reader_that_drops_text_fails(monkeypatch, body):
     """변형: 글 사이의 표시 뒤를 버리는, 널리 쓰는 읽기의 결함."""
-    monkeypatch.setattr(reader, "plain", lambda text: text.replace("12만원", ""))
+    monkeypatch.setattr(blocks, "plain", lambda text: text.replace("12만원", ""))
     assert failure("앞", body) == "TEXT_LOST"
 
 

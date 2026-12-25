@@ -1,7 +1,8 @@
 """변환기가 내는 글의 단위(문단 · 표)와, 표를 만드는 규칙. 형식과 관계없이 같음."""
 import re
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from rag_pipeline.convert.errors import ConvertError
 
@@ -15,10 +16,11 @@ _PLAIN = {**_INVISIBLE, **dict.fromkeys(map(ord, "\u00a0\u2007\u202f\u2002\u2003
 
 @dataclass(frozen=True)
 class Block:
-    """문단 하나(`text`) 또는 표 하나(`rows`). `toc` 는 원본이 차례라고 밝힌 줄."""
+    """문단 하나(`text`) 또는 표 하나(`rows`). `toc` 는 원본이 차례라고 밝힌 줄, `number` 는 글 앞에 붙은 자동 번호."""
     text: str = ""
     rows: tuple[tuple[str, ...], ...] | None = None
     toc: bool = False
+    number: str = ""
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,20 @@ class Cell:
     rows: int
     columns: int
     blocks: list[Block]
+
+
+@dataclass
+class Inline:
+    """읽고 있는 문단 하나: 글과, 문단 뒤에 놓을 것(글상자 · 표 · 각주)."""
+    parts: list[str] = field(default_factory=list)
+    later: list[Callable[[], list[Block]]] = field(default_factory=list)
+
+    def finish(self, label: str = "", toc: bool = False) -> list[Block]:
+        text = plain("".join(self.parts)).strip()
+        blocks = [Block(label + text, toc=toc, number=label.strip())] if text else []
+        for more in self.later:
+            blocks += more()
+        return blocks
 
 
 def plain(text: str) -> str:

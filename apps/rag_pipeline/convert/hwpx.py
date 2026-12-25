@@ -1,11 +1,11 @@
 """한글(.hwpx) → 문단과 표. 머리글 · 각주 · 숨은 설명이 본문 XML 안에 섞여 있어 자리마다 가름."""
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert import places
-from rag_pipeline.convert.blocks import IMAGE, Block, Cell, flat, plain, table
+from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline, flat, table
 from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.hwpx_styles import Numbering
 from rag_pipeline.convert.ledger import Ledger
@@ -18,9 +18,7 @@ _IN_TEXT = {"hp:tab": "\t", "hp:lineBreak": "\n", "hp:nbSpace": " ", "hp:fwSpace
 
 
 @dataclass
-class _Inline:
-    parts: list[str] = field(default_factory=list)
-    later: list[Callable[[], list[Block]]] = field(default_factory=list)
+class _Inline(Inline):
     guide: int | None = None  # 열린 누름틀이 시작한 자리
 
 
@@ -79,11 +77,7 @@ class _Hwpx:
         out = _Inline()
         for child in el:
             self._walk(child, out)
-        text = plain("".join(out.parts))
-        blocks = [Block(label + text.strip())] if text.strip() else []
-        for more in out.later:
-            blocks += more()
-        return blocks
+        return out.finish(label)
 
     def _table(self, el: Element) -> list[Block]:
         caption = [block for child in every(el, "hp:caption") for block in self._container(child)]

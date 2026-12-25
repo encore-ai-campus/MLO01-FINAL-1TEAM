@@ -1,10 +1,10 @@
 """Word(.docx) → 문단과 표. 읽는 규칙은 `Final_Project_local/tools/document_extraction` 의 추출 도구에서 넓힘."""
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from xml.etree.ElementTree import Element
 
 from rag_pipeline.convert import places
-from rag_pipeline.convert.blocks import IMAGE, Block, Cell, plain, table
+from rag_pipeline.convert.blocks import IMAGE, Block, Cell, Inline, table
 from rag_pipeline.convert.docx_styles import Numbering, Styles, switched_on, value
 from rag_pipeline.convert.errors import ConvertError, Notices
 from rag_pipeline.convert.ledger import Ledger
@@ -17,11 +17,8 @@ UNKNOWN_SYMBOL = "[기호]"
 
 
 @dataclass
-class _Inline:
-    """한 문단의 글과, 문단 뒤에 놓을 것(글상자 · 각주)."""
+class _Inline(Inline):
     paragraph: Element | None = None
-    parts: list[str] = field(default_factory=list)
-    later: list[Callable[[], list[Block]]] = field(default_factory=list)
 
 
 def read_docx(package: Package, notices: Notices) -> tuple[Iterator[Block], Ledger]:
@@ -94,24 +91,16 @@ class _Docx:
             self.ledger.drop(el, "EMBEDDED")
             return [Block(IMAGE)]
         if el.tag in self._inline_rules and el.tag != "w:sdt":  # 문단 밖에 바로 놓인 수식
-            return self._finish(self._walk(el, _Inline()), "", False)
+            return self._walk(el, _Inline()).finish()
         return self._container(el)
 
     def _paragraph(self, el: Element) -> list[Block]:
-        out = _Inline(el)
+        out = _Inline(paragraph=el)
         for child in el:
             self._walk(child, out)
         number = self._styles.number_of(el)
         label = self._numbering.label(*number) if number else ""
-        return self._finish(out, label, self._styles.is_toc(el))
-
-    @staticmethod
-    def _finish(out: _Inline, label: str, toc: bool) -> list[Block]:
-        text = plain("".join(out.parts))
-        blocks = [Block(label + text.strip(), toc=toc)] if text.strip() else []
-        for more in out.later:
-            blocks += more()
-        return blocks
+        return out.finish(label, self._styles.is_toc(el))
 
     def _table(self, el: Element) -> list[Block]:
         cells: list[Cell] = []
