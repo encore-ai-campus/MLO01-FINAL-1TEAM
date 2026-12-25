@@ -39,7 +39,7 @@ async def admin_get_version_markdown(request: Request, doc_id: DocIdPath, versio
     """그 판을 올린 사람과 검수할 수 있는 사람. 원문 보기와 같은 호출 한도."""
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
-    name, text = await documents_admin.get_version_markdown(request.app.state.pool, doc_id, version_id, ctx, tid,
-                                                            ip=client_ip(request), policy=workflow_policy(request))
+    name, text = await documents_admin.get_version_markdown(
+        request.app.state.pool, doc_id, version_id, documents_admin.Reader(ctx, workflow_policy(request), tid, client_ip(request)))
     return Response(text, media_type="text/markdown", headers={
         "Cache-Control": _PRIVATE_NO_STORE, "Content-Disposition": f'attachment; filename="{name}"'})

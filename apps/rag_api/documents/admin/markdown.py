@@ -4,6 +4,7 @@
 소속 밖 A급은 관리자도 받지 못합니다.
 """
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -30,6 +31,15 @@ STATUSES = ("pending_review", "rejected")
 VIA = "version_markdown"  # 감사의 경로
 
 
+@dataclass(frozen=True)
+class Reader:
+    """누가, 어떤 회사 규칙 아래에서 받는지. `trace_id` · `ip` 는 감사에 남김."""
+    ctx: AuthContext
+    policy: DocumentWorkflowPolicy
+    trace_id: str
+    ip: str | None
+
+
 def _denied_reason(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> str | None:
     """막는 까닭(감사의 `reason`). 문서의 지금 열람 부서에 들지 않거나, 문서 · 판 가운데 하나라도 소속 밖 A급이거나, 머리말을 못 읽음."""
     if reason := _review_access(ctx, doc, target).reason:
@@ -49,10 +59,10 @@ def _check_reviewer(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mappi
         raise ApiError(403, decision.error_code, decision.message)
 
 
-async def get_version_markdown(pool, doc_id: str, version_id: UUID, ctx: AuthContext, trace_id: str, *, ip: str | None,
-                               policy: DocumentWorkflowPolicy) -> tuple[str, str]:
+async def get_version_markdown(pool, doc_id: str, version_id: UUID, reader: Reader) -> tuple[str, str]:
     """(파일 이름, 다시 올릴 수 있는 글). 글은 개인정보를 가린 본문."""
-    reviewable = scope_predicate(ctx, policy=policy, include_designated=True, require_pending_for_designated=False,
+    ctx, trace_id, ip = reader.ctx, reader.trace_id, reader.ip
+    reviewable = scope_predicate(ctx, policy=reader.policy, include_designated=True, require_pending_for_designated=False,
                                  exclude_outside_grade_a=False)
     scope = Sql("(") + reviewable + Sql(" OR EXISTS (SELECT 1 FROM document_version mine WHERE mine.doc_id = d.doc_id"
                                         " AND mine.version_id = $? AND mine.uploaded_by = $?))", (version_id, ctx.user_id))
@@ -66,7 +76,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, ctx: AuthCon
     if reason := _denied_reason(ctx, doc, target):
         audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, VIA, reason, trace_id), ip)
         raise not_found()
-    _check_reviewer(policy, ctx, doc, target)
+    _check_reviewer(reader.policy, ctx, doc, target)
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:
         raise not_found()
     if target["version_status"] not in STATUSES:
