@@ -68,6 +68,8 @@ CODES = {
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
         200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/markdown"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 429: ["RATE_LIMITED"], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/approve"): {
         202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
         409: ["REVIEW_VERSION_CHANGED", "CONFLICT"], 413: [], **ADMIN_COMMON},
@@ -242,7 +244,7 @@ def test_managed_ojt_questions_schema_matches_contract():
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
     admin_routes = [route for route in CODES if route[1].startswith(ADMIN_DOCS)]
-    assert len(admin_routes) == 16
+    assert len(admin_routes) == 17
     for method, path in admin_routes:
         responses = API["paths"][path][method.lower()]["responses"]
         ok_status = "202" if "202" in responses else "200"

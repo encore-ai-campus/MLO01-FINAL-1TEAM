@@ -88,7 +88,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}

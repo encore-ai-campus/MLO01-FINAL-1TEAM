@@ -1,10 +1,11 @@
 """화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
 import contextlib
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
 
 from rag_shared.errors import ApiError
-from rag_shared.version_header import FRONTMATTER, INT_TEXT, own_header, parse_source
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, body_of, own_header, parse_source
 
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
@@ -66,6 +67,15 @@ def _form_meta(form: Mapping[str, Any], doc_id: str | None = None) -> dict[str, 
         if value not in ("", []):
             meta[key] = value
     return meta
+
+
+def render_upload(document: Mapping[str, Any], raw: str, *, effective_from: date, effective_to: date | None) -> str:
+    """판의 원문 → 그대로 다시 올릴 수 있는 글(머리말 + 본문). 판 머리말을 그대로 내면 서버만 쓰는 칸과 `null` 이 섞여 접수가 거부하거나
+    출처가 "null" 이 됨. 열람 값 · 소관 부서는 문서의 지금 값이라 새 판의 불변 검사를 지나고, 종료일은 판의 칸에서 옮겨 적음."""
+    values = {"doc_id": document["doc_id"], **kept_values(document, raw, published=False), "security_level": document["security_level"],
+              "effective_from": effective_from.isoformat(), "effective_to": effective_to and effective_to.isoformat()}
+    lines = [_fallback_line(k, values[k]) for k in (*FORM_KEYS, *LINK_KEYS) if values.get(k) not in (None, "", [])]
+    return "---\n" + "\n".join(lines) + "\n---\n" + body_of(raw)
 
 
 def _parse(text: str) -> dict[str, Any]:

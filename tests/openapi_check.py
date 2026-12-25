@@ -24,6 +24,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/admin/v1/documents/restore-jobs/{job_id}"),
         ("GET", "/admin/v1/documents/{doc_id}"),
         ("GET", "/admin/v1/documents/{doc_id}/versions/{version_id}/diff"),
+        ("GET", "/admin/v1/documents/{doc_id}/versions/{version_id}/markdown"),
         ("POST", "/admin/v1/documents/{doc_id}/versions/{version_id}/approve"),
         ("POST", "/admin/v1/documents/{doc_id}/versions/{version_id}/reject"),
         ("POST", "/admin/v1/documents/{doc_id}/abandon"),
