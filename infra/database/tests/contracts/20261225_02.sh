@@ -103,7 +103,7 @@ ROLLBACK;
 SQL
 
 # 2b. Terms follow their document as rag_pipeline: off when it closes, on again when it reopens, never wider than the document:
-#     a wider term takes the document's present access and a narrower one keeps its own; revoked and grade A terms and relations stay off.
+#     a term with the document's access follows it, a narrower one keeps its own (through grade A too) until it lies outside; revoked and grade A terms and relations stay off.
 psql_fixture <<'SQL'
 BEGIN;
 INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
@@ -146,6 +146,12 @@ RESET ROLE;
 UPDATE public.document SET security_level = 'A' WHERE doc_id = 'jobs-terms';
 UPDATE public.document SET security_level = 'B' WHERE doc_id = 'jobs-terms';
 INSERT INTO lowered SELECT count(*) FILTER (WHERE is_active) FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
+CREATE TEMP TABLE access (step int, terms text);
+INSERT INTO access SELECT 1, string_agg(concept_id || allowed_depts::text, ',' ORDER BY concept_id) FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
+UPDATE public.document SET security_level = 'C', allowed_depts = '{ALL_EMP}' WHERE doc_id = 'jobs-terms';
+INSERT INTO access SELECT 2, string_agg(concept_id || allowed_depts::text, ',' ORDER BY concept_id) FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
+UPDATE public.document SET security_level = 'B', allowed_depts = '{FIN}' WHERE doc_id = 'jobs-terms';
+INSERT INTO access SELECT 3, string_agg(concept_id || allowed_depts::text, ',' ORDER BY concept_id) FROM public.ontology_concept WHERE source_doc_id = 'jobs-terms';
 UPDATE public.document SET security_level = 'A' WHERE doc_id = 'jobs-terms';
 DO $grade_a$
 BEGIN
@@ -154,6 +160,11 @@ BEGIN
     END IF;
     IF (SELECT array_agg(n ORDER BY n) FROM lowered) <> ARRAY[0, 2]::bigint[] THEN
         RAISE EXCEPTION 'contract 20261225_02: terms after grade A do not follow the setting';
+    END IF;
+    IF (SELECT array_agg(terms ORDER BY step) FROM access) <> ARRAY[
+        'jobs-approved{HR,LGL},jobs-narrow{HR},jobs-revoked{HR,LGL}', 'jobs-approved{ALL_EMP},jobs-narrow{HR},jobs-revoked{ALL_EMP}',
+        'jobs-approved{FIN},jobs-narrow{FIN},jobs-revoked{FIN}'] THEN
+        RAISE EXCEPTION 'contract 20261225_02: a narrower term was widened, or a term did not follow its document';
     END IF;
 END;
 $grade_a$;

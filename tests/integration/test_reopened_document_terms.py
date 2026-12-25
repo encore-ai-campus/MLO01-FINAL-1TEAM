@@ -162,6 +162,36 @@ def test_reopening_never_widens_a_term_and_never_leaves_one_wider_than_its_docum
     asyncio.run(go())
 
 
+def test_a_term_set_narrower_stays_narrower_through_grade_a_and_a_wider_document():
+    """문서와 값이 같던 용어는 문서를 따라가고, 좁게 정한 용어는 문서의 새 값을 벗어날 때만 문서 값으로."""
+    async def go():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _insert_doc(owner, DOC, DOC, level="D", allowed=("PUBLIC",))
+            vid = await _insert_ver(owner, DOC, "v1.0", "active", current=True)
+            await owner.execute("""
+                INSERT INTO ontology_concept (concept_id, canonical_term, description, source_doc_id, security_level, allowed_depts, status)
+                VALUES ('T-same', 'a', 'd', $1, 'D', '{PUBLIC}', 'approved'), ('T-staff', 'b', 'd', $1, 'C', '{ALL_EMP}', 'approved'),
+                       ('T-hr', 'c', 'd', $1, 'B', '{HR}', 'approved')""", DOC)
+            before = await _terms(owner)
+
+            async def access():
+                return {k: (level, depts) for k, (_, level, depts) in (await _terms(owner)).items()}
+            await _set(owner, "A", ["HR"])
+            await _set(owner, "D", ["PUBLIC"])
+            for version in (None, vid):  # 닫았다 열면 켜짐
+                await owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", DOC, version)
+            assert await _terms(owner) == before
+            await _set(owner, "B", ["HR", "FIN"])
+            assert await access() == {"T-same": ("B", ["HR", "FIN"]), "T-staff": ("B", ["HR", "FIN"]), "T-hr": ("B", ["HR"])}
+            await owner.execute("UPDATE ontology_concept SET allowed_depts = '{FIN,HR}' WHERE concept_id = 'T-same'")  # 적힌 차례만 다름
+            await _set(owner, "C", ["ALL_EMP"])
+            assert await access() == {"T-same": ("C", ["ALL_EMP"]), "T-staff": ("C", ["ALL_EMP"]), "T-hr": ("B", ["HR"])}
+            await _set(owner, "B", ["FIN"])
+            assert await access() == dict.fromkeys(("T-same", "T-staff", "T-hr"), ("B", ["FIN"]))
+    asyncio.run(go())
+
+
 def test_terms_after_grade_a_follow_the_company_setting():
     async def go():
         async with isolated_db() as db, role_pool(db, "rag_app") as app:

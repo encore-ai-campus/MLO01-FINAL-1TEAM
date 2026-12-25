@@ -10,8 +10,9 @@
 -- the keys (never the values).
 -- 4. fn_sync_doc_acl_to_semantics turned the terms (ontology_concept) of a closed document off but never on again, so a
 -- document closed by the daily job came back without its terms. When the pointer to the current version goes from NULL to a
--- version, approved terms are now turned on. A term that lies outside the document's present access (it was narrowed while
--- the document was closed) first takes the document's values; a term set narrower than its document keeps its own. Revoked
+-- version, approved terms are now turned on. Terms used to take the document's access on every change of it, which widened
+-- a term set narrower than its document (even back and forth through grade A). Now a term with the same access as the
+-- document follows it, and a narrower one takes the document's access only when it lies outside of it. Revoked
 -- terms and the terms of a grade A document stay off. Lowering an open document from grade A turns its terms on only when
 -- system_setting document_terms.turn_on_after_grade_a is true (default false); and knowledge_assertion rows are not turned on: publishing writes new ones.
 -- The owner of auth_audit_log is changed by the release prepare file, not here: only an administrator can do it.
@@ -144,6 +145,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $sync
 DECLARE
     -- The reason for keeping terms off existed before this update. The branch below runs only when none is left after it.
     v_was_off BOOLEAN := OLD.current_version_id IS NULL;
+    v_access_changed BOOLEAN := (NEW.security_level, NEW.allowed_depts) IS DISTINCT FROM (OLD.security_level, OLD.allowed_depts);
 BEGIN
     IF OLD.security_level = 'A' AND NOT v_was_off THEN
         SELECT coalesce(bool_or(setting_value -> 'turn_on_after_grade_a' = 'true'), false) INTO v_was_off
@@ -153,24 +155,26 @@ BEGIN
         UPDATE public.ontology_concept SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
         UPDATE public.knowledge_assertion SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
     ELSE
-        IF NEW.security_level IS DISTINCT FROM OLD.security_level OR NEW.allowed_depts IS DISTINCT FROM OLD.allowed_depts THEN
+        -- One rule for every change of access and for reopening: a term with the document's access follows it, and a term
+        -- set narrower moves only when it falls outside the new access. A term fits when the document is open to PUBLIC or
+        -- ALL_EMP, or every department of the term is one of the document's (index_dictionary.py acl_subset).
+        IF v_was_off OR v_access_changed THEN
             UPDATE public.ontology_concept
                SET security_level = NEW.security_level, allowed_depts = NEW.allowed_depts
-             WHERE source_doc_id = NEW.doc_id;
+             WHERE source_doc_id = NEW.doc_id
+               AND (security_level, allowed_depts) IS DISTINCT FROM (NEW.security_level, NEW.allowed_depts)
+               AND ((security_level = OLD.security_level AND allowed_depts <@ OLD.allowed_depts AND allowed_depts @> OLD.allowed_depts)
+                    OR NOT (security_level <= NEW.security_level
+                            AND ('PUBLIC' = ANY (NEW.allowed_depts)
+                                 OR ('ALL_EMP' = ANY (NEW.allowed_depts) AND 'PUBLIC' <> ALL (allowed_depts))
+                                 OR allowed_depts <@ NEW.allowed_depts)));
+        END IF;
+        IF v_access_changed THEN
             UPDATE public.knowledge_assertion
                SET security_level = NEW.security_level, allowed_depts = NEW.allowed_depts
              WHERE source_doc_id = NEW.doc_id;
         END IF;
         IF v_was_off THEN
-            -- Narrow before turning on, so a term is never active with wider access than its document. A term fits when
-            -- the document is open to PUBLIC or ALL_EMP, or every department of the term is one of the document's (index_dictionary.py acl_subset).
-            UPDATE public.ontology_concept
-               SET security_level = NEW.security_level, allowed_depts = NEW.allowed_depts
-             WHERE source_doc_id = NEW.doc_id
-               AND NOT (security_level <= NEW.security_level
-                        AND ('PUBLIC' = ANY (NEW.allowed_depts)
-                             OR ('ALL_EMP' = ANY (NEW.allowed_depts) AND 'PUBLIC' <> ALL (allowed_depts))
-                             OR allowed_depts <@ NEW.allowed_depts));
             UPDATE public.ontology_concept SET is_active = TRUE
              WHERE source_doc_id = NEW.doc_id AND status = 'approved' AND is_active = FALSE;
         END IF;
