@@ -258,7 +258,8 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["admin_features"]["is_default"] is True
-    assert dict(pipe.state.settings_snapshot.policy_versions) == {"document_workflow_policy": 1, "input_pii_policy": 0}
+    assert dict(pipe.state.settings_snapshot.policy_versions) == {
+        "document_workflow_policy": 1, "input_pii_policy": 0, "request_limits": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies
