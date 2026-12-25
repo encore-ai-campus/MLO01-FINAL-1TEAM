@@ -92,10 +92,11 @@ class IndexDictionary:
         if grade == "A" or not readers:
             return []
         words = source.split()
+        present = set(words)
         return [
             row["concept_id"] for row, patterns in self.patterns
             if row["knowledge_pack"] in ("base", pack) and acl_subset(readers, row["allowed_depts"])
-            and any(pattern == words[i:i + len(pattern)] for pattern in patterns for i in range(len(words)))
+            and any(pattern == words[i:i + len(pattern)] for pattern in patterns if pattern[0] in present for i in range(len(words)))
         ]
 
 
