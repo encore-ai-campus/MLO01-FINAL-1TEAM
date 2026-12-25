@@ -115,7 +115,7 @@ INCREMENTS = {
     ),
     "20261223_01_retention_policy": "SELECT to_regprocedure('public.fn_purge_pipeline_job_results()') IS NOT NULL",
     "20261223_02_system_setting_checks": (
-        "SELECT count(*) = 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
+        "SELECT count(*) >= 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
         " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
     ),
     "20261223_05_stored_value_checks": (
@@ -125,12 +125,18 @@ INCREMENTS = {
         " 'chk_pipeline_job_restore_payload_object', 'chk_document_intake_warnings_items', 'chk_pipeline_checkpoint_metadata_object')"
         " AND convalidated"
     ),
+    "20261225_01_request_limits_check": (
+        "SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
+        " AND conname IN ('chk_system_setting_request_limits', 'chk_system_setting_qa_history')"
+    ),
 }
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
-                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks")
+                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks",
+                    "20261225_01_request_limits_check")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
+LIMIT_CHECKS = "20261225_01_request_limits_check"
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -145,8 +151,8 @@ async def apply_increment(conn, name: str) -> bool:
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
     if name in OWNER_INCREMENTS:  # 바꾸는 함수 · 제약을 더하는 표의 소유자로 넣음
-        if name in (SETTING_CHECKS, VALUE_CHECKS):
-            table = "system_setting" if name == SETTING_CHECKS else "ontology_concept"
+        if name in (SETTING_CHECKS, VALUE_CHECKS, LIMIT_CHECKS):
+            table = "ontology_concept" if name == VALUE_CHECKS else "system_setting"
             owner_role = await conn.fetchval(f"SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.{table}'::regclass")
         else:
             owner_role = await conn.fetchval(
