@@ -1,0 +1,24 @@
+{
+  "pack_id": "it_service",
+  "version": "20261226",
+  "kind": "knowledge",
+  "requires": [
+    "common"
+  ],
+  "target_schema": "v2.3",
+  "files": {
+    "documents.jsonl": "<sha256>",
+    "chunks.jsonl": "<sha256>",
+    "ontology_concepts_v2.yaml": "<sha256>",
+    "chunk_vectors.f16": "<sha256>"
+  },
+  "vectors": {
+    "file": "chunk_vectors.f16",
+    "model": "nlpai-lab/KURE-v3",
+    "revision": "<model revision>",
+    "tokenizer_sha256": "<sha256>",
+    "input_sha256": "<sha256>",
+    "dimension": 1024,
+    "dtype": "float16"
+  }
+}

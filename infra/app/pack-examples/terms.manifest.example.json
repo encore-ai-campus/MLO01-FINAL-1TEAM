@@ -1,0 +1,9 @@
+{
+  "pack_id": "more-terms",
+  "version": "20270101",
+  "kind": "knowledge",
+  "target_schema": "v2.3",
+  "files": {
+    "ontology_concepts_v2.yaml": "<sha256>"
+  }
+}

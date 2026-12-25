@@ -24,3 +24,8 @@ services:
       RAG_PACK_EMBED_MODEL: ${RAG_PACK_EMBED_MODEL:-nlpai-lab/KURE-v3}
       RAG_PACK_EMBED_API_KEY: ${RAG_PACK_EMBED_API_KEY:-}
       RAG_PACK_EMBED_SLOTS: ${RAG_PACK_EMBED_SLOTS:-1}
+      # 부서 코드가 다른 회사의 대응표. 예: {"ENG": "DEV", "CX": "CS"}
+      RAG_PACK_DEPT_MAP: ${RAG_PACK_DEPT_MAP:-}
+      # 워커와 같은 값. 다르면 팩이 만든 관계가 그래프에 빠짐
+      GRAPH_BACKEND: ${GRAPH_BACKEND:-pg}
+      AGE_GRAPH_NAME: ${AGE_GRAPH_NAME:-rag_graph}
