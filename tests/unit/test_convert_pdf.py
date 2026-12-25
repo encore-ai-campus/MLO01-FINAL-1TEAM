@@ -3,6 +3,7 @@ import pytest
 from convert_files import grid, lines, pdf, text
 
 from rag_pipeline.convert.errors import ConvertError, Limits
+from rag_pipeline.convert.pdf_lines import Line, join_lines
 from rag_pipeline.convert.read import run as convert
 
 LIMITS = Limits(max_pages=5, timeout_seconds=60)
@@ -89,3 +90,35 @@ def test_unknown_glyphs_fail_by_page_or_are_reported():
 def test_page_limit_and_broken_files():
     assert failure(pdf(*[lines("가")] * 6)) == "TOO_MANY_PAGES"
     assert failure(b"%PDF-1.7\n" + b"x" * 100) == "BROKEN"
+
+
+# ---- 머리글과 줄 잇기
+
+def test_forms_on_pages_in_a_row_keep_their_titles():
+    pages = [text(60, 800, f"[별지 제{n}호 서식]") + lines(f"신청서 {n}", "신청인의 성명과 소속을 적는다.", top=700) for n in range(1, 4)]
+    found, codes = read(*pages)
+    assert [line for line in found.splitlines() if line.startswith("#")] == [f"## 별지 제{n}호 서식" for n in (1, 2, 3)] and codes == ()
+
+
+def test_amounts_at_the_top_of_pages_are_not_running_heads():
+    pages = [text(60, 800, f"{n}호봉 {2100 + n * 37},000원") + text(60, 784, f"한도는 {n * 10}만원") + lines("그 밖의 글", top=600) for n in range(1, 5)]
+    found, codes = read(*pages)
+    assert all(f"{n}호봉 {2100 + n * 37},000원" in found and f"한도는 {n * 10}만원" in found for n in range(1, 5)) and codes == ()
+
+
+def test_a_line_must_come_three_times_at_one_height_to_be_a_running_head():
+    body = lines("본문의 글이다.", top=600)
+    assert read(text(60, 800, "여비 규정") + body, text(60, 800, "여비 규정") + body, body)[0].count("여비 규정") == 2
+    found, codes = read(*(text(60, 800 - n * 12, "여비 규정") + body for n in range(4)))
+    assert found.count("여비 규정") == 4 and codes == ()
+
+
+def test_a_centred_supplement_title_does_not_swallow_the_next_line():
+    found, _ = read(lines(FULL) + text(270, 700, "부 칙") + text(60, 684, "이 정관은 1981년 9월 1일부터 시행한다.") + text(270, 640, "제2장 회의") + text(60, 624, "이사회는 둔다."))
+    assert found.split("\n\n")[1:] == ["## 부칙", "이 정관은 1981년 9월 1일부터 시행한다.", "## 제2장 회의", "이사회는 둔다.\n"]
+
+
+@pytest.mark.parametrize("item", ["VI. 위반 시 제재", "‣ 한국어로", "1-4 회계", "➁ 기안은", "ㅇ 원칙은"])
+def test_items_on_the_next_line_are_not_joined(item):
+    full, following = (Line(s, 60, 560, top, top + 10, 10, True) for s, top in ((FULL, 100), (item, 114)))
+    assert [block.text for block in join_lines([[full, following]])] == [FULL, item]

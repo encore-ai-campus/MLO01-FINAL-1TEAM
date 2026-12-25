@@ -85,6 +85,20 @@ def lines(*texts, x=60, top=760, gap=16):
     return "".join(text(x, top - i * gap, s) for i, s in enumerate(texts))
 
 
+def sideways(x, y, s, size=10):
+    """왼쪽으로 90도 돌린 글."""
+    return f"BT /KO {size} Tf 0 1 -1 0 {x} {y} Tm <{s.encode('utf-16-be').hex()}> Tj ET\n"
+
+
+def words(x, y, s, gap, size=10):
+    """빈칸 글자를 쓰지 않고 낱말 사이를 글자 크기의 `gap` 만큼 벌린 글."""
+    out = ""
+    for word in s.split():
+        out += text(x, y, word, size=size)
+        x += (len(word) + gap) * size
+    return out
+
+
 def rule(x0, y0, x1, y1):
     return f"{x0} {y0} m {x1} {y1} l S\n"
 
@@ -98,8 +112,17 @@ def grid(x, y, widths, rows, sides=True, height=20):
     return out + "".join(text(x + sum(widths[:j]) + 3, y - i * height - 14, cell) for i, row in enumerate(rows) for j, cell in enumerate(row))
 
 
+def merged_sides(x, y, height=20):
+    """왼쪽 · 오른쪽 선이 없고 첫 열과 끝 열의 두 줄이 합쳐진 표. 합친 자리의 가로선은 가운데 열에만 있음."""
+    lines_at = [(x, 240, 0), (x, 240, 1), (x + 80, 80, 2), (x, 240, 3)]
+    out = "".join(rule(left, y - i * height, left + width, y - i * height) for left, width, i in lines_at)
+    out += "".join(rule(x + at, y, x + at, y - 3 * height) for at in (80, 160))
+    cells = [(0, 0, "구분"), (0, 1, "품목"), (0, 2, "비고"), (1.5, 0, "금지"), (1, 1, "담배"), (2, 1, "의약품"), (1.5, 2, "판매 금지")]
+    return out + "".join(text(x + column * 80 + 3, y - row * height - 14, s) for row, column, s in cells)
+
+
 def pdf(*pages):
-    """pages: 내용, 또는 (내용, 그림의 폭과 높이, 주석 [(종류, 글)])."""
+    """pages: 내용, 또는 (내용, 그림의 폭과 높이, 주석 [(종류, 글) 또는 주석 그대로], 쪽에 더 적을 것)."""
     objects = [b""]
 
     def add(body):
@@ -114,15 +137,16 @@ def pdf(*pages):
     image = add(b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream")
     tree, kids = add(b""), []
     for page in pages:
-        content, picture, notes = page if isinstance(page, tuple) else (page, None, [])
+        content, picture, notes, *more = page if isinstance(page, tuple) else (page, None, [])
         data = (content + (f"q {picture[0]} 0 0 {picture[1]} 0 0 cm /Im1 Do Q\n" if picture else "")).encode("latin-1")
         stream = add(b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream")
         marks = []
-        for kind, s in notes:
+        marks += [add(note) for note in notes if isinstance(note, str)]
+        for kind, s in (note for note in notes if isinstance(note, tuple)):
             value = "<feff" + s.encode("utf-16-be").hex() + ">"
             marks.append(add(f"<< /Type /Annot /Subtype /{'Widget /FT /Tx /T (f1) /V' if kind == 'Widget' else 'FreeText /Contents'} {value} /Rect [100 400 300 420] >>"))
         kids.append(add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /Contents {stream} 0 R /Resources << /Font << /KO {ko} 0 R /CID {broken} 0 R >> "
-                        f"/XObject << /Im1 {image} 0 R >> >> /Annots [{' '.join(f'{i} 0 R' for i in marks)}] >>"))
+                        f"/XObject << /Im1 {image} 0 R >> >> /Annots [{' '.join(f'{i} 0 R' for i in marks)}] {' '.join(more)} >>"))
     objects[tree] = f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>".encode()
     root = add(f"<< /Type /Catalog /Pages {tree} 0 R >>")
     out, offsets = b"%PDF-1.7\n", []

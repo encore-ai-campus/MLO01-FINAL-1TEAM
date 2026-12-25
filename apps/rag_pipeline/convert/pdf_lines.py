@@ -3,8 +3,9 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from rag_pipeline.convert.attached import find_attached
 from rag_pipeline.convert.blocks import Block
-from rag_pipeline.convert.headings import looks_like_heading
+from rag_pipeline.convert.headings import find_heading, looks_like_heading
 from rag_pipeline.convert.toc import LEADER
 
 NEAR_PAGES, REPEATED_PAGES = 4, 3  # 앞뒤 네 쪽 안에서 (자기를 넣어) 세 쪽 이상
@@ -14,7 +15,7 @@ LONG_LINE = 0.6  # 양쪽을 맞추지 않은 글: 문장이 끝나지 않았고
 PARAGRAPH_GAP = 1.0  # 줄 사이가 글자 크기의 이만큼 넘게 비면 다른 문단
 KNOWN_BREAK_SHARE = 0.05  # 줄 끝에 빈칸 글자가 있는 줄이 이만큼이면 그 표시를 믿음
 _PAGE_NUMBER = re.compile(r"([-–—])\s*\d{1,4}\s*\1|\d{1,4}\s*/\s*\d{1,4}|\d{1,4}\s*쪽")  # 숫자만 있는 줄은 본문의 값일 수 있어 되풀이될 때만 뺌
-_ITEM = re.compile(r"\(?\d{1,3}[.)](?!\d)|\(?[가-하][.)]|[①-⑳㉠-㉻ⅰ-ⅻⅠ-Ⅻ]|[-–•·ㆍ※○●◦□■◆◇▶▷*◎☞]|[\[<【]?\s*별\s*[표지]|부\s*칙(?:\s|$|<)|[<\[【]")
+_ITEM = re.compile(r"\(?\d{1,3}[.)](?!\d)|\(?[가-하][.)]|\d{1,2}-\d{1,2}\s|[IVX]{1,5}\.\s|ㅇ\s|[①-⑳➀-➓㉠-㉻ⅰ-ⅻⅠ-Ⅻ]|[-–•‣▪·ㆍ※○●◦□■◆◇▶▷❍➤⇒*◎☞]|[<\[【]")
 _OVER_HYPHEN = re.compile(r"\d-\n\d|\d\n-\d")
 _BOTH_DIGITS = re.compile(r"\d\n\d")  # `100분의 5` 와 `16. 장비`: 이으면 값이 바뀜
 
@@ -29,32 +30,35 @@ class Line:
     size: float
     space_after: bool  # 줄 끝에 빈칸 글자가 있음: 낱말 사이에서 줄이 바뀜
     in_margin: bool = False  # 머리글 · 바닥글이 놓이는 높이
+    bullet: bool = False  # 줄 맨 앞의 알 수 없는 글자를 `-` 로 바꿈
 
 
 def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], int]:
     """(머리글 · 바닥글 · 쪽 번호를 뺀 쪽들, 뺀 줄 수). 규정집은 규정마다 머리글이 달라 가까운 쪽끼리 견줌."""
-    margins = [[(_shape(line), line.top) for line in lines if line.in_margin] for lines in pages]
+    margins = [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
     kept = []
     for number, lines in enumerate(pages):
         near = margins[max(0, number - NEAR_PAGES):number + NEAR_PAGES + 1]
-        kept.append([line for line in lines if not (line.in_margin and _is_running_head(line, near))])
+        kept.append([line for line in lines if not (line.in_margin and _is_running_head(line, number, near))])
     return kept, sum(map(len, pages)) - sum(map(len, kept))
 
 
-def _is_running_head(line: Line, near: list[list[tuple[str, float]]]) -> bool:
-    return bool(_PAGE_NUMBER.fullmatch(line.text)) or _repeats(line, near)
+def _is_running_head(line: Line, number: int, near: list[list[tuple[set[str], float]]]) -> bool:
+    """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별지 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
+    if _PAGE_NUMBER.fullmatch(line.text):
+        return True
+    return not find_attached(line.text) and any(_pages_with(shape, line.top, near) >= REPEATED_PAGES for shape in _shapes(line, number))
 
 
-def _repeats(line: Line, near: list[list[tuple[str, float]]]) -> bool:
-    """같은 줄이 가까운 쪽들의 같은 높이에 있는지."""
-    shape = _shape(line)
-    return sum(any(shape == other and abs(line.top - top) <= SAME_HEIGHT for other, top in margin) for margin in near) >= REPEATED_PAGES
+def _pages_with(shape: str, top: float, near: list[list[tuple[set[str], float]]]) -> int:
+    return sum(any(shape in shapes and abs(top - other) <= SAME_HEIGHT for shapes, other in margin) for margin in near)
 
 
-def _shape(line: Line) -> str:
-    """쪽마다 바뀌는 숫자를 지운 모양. 조문은 숫자가 다르면 다른 줄이라 그대로 둠."""
+def _shapes(line: Line, number: int) -> set[str]:
+    """견줄 꼴: 글자 그대로와, 숫자 하나가 쪽과 함께 느는 것(쪽 번호). 다른 숫자가 다르면 다른 줄이라 금액 · 호봉은 남음."""
     text = "".join(line.text.split())
-    return text if looks_like_heading(line.text) else re.sub(r"\d+", "0", text)
+    numbers = [] if looks_like_heading(line.text) else re.finditer(r"\d{1,4}", text)
+    return {text, *(f"{text[:found.start()]}#{int(found[0]) - number}#{text[found.end():]}" for found in numbers)}
 
 
 def join_lines(pages: list[list[Line | Block]]) -> Iterator[Block]:
@@ -90,13 +94,19 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return ""
     if _BOTH_DIGITS.search(border) or _starts_item(following.text):
         return None
-    if not _runs_on(line, sides, following):
+    if _is_whole_title(line.text) or not _runs_on(line, sides, following):
         return None
     return " " if line.space_after or not known else ""
 
 
 def _starts_item(text: str) -> bool:
-    return bool(_ITEM.match(text)) or looks_like_heading(text)
+    return bool(_ITEM.match(text)) or looks_like_heading(text) or find_heading(text) is not None
+
+
+def _is_whole_title(text: str) -> bool:
+    """장 · 부칙 · 별표 이름만 있는 줄. 가운데 정렬한 제목은 다음 줄이 이어진 것처럼 보임."""
+    found = find_heading(text)
+    return found is not None and found.level is not None and not found.rest
 
 
 def _runs_on(line: Line, sides: tuple[float, float], following: Line) -> bool:
@@ -105,4 +115,13 @@ def _runs_on(line: Line, sides: tuple[float, float], following: Line) -> bool:
     left, right = sides
     if right - line.x1 <= line.size * FULL_LINE:
         return True
-    return line.x1 - left > (right - left) * LONG_LINE and not line.text.endswith((".", "다", ">", "]", ":"))
+    return line.x1 - line.x0 > (right - left) * LONG_LINE and not line.text.endswith((".", "다", ">", "]", ":"))
+
+
+def join_cell(lines: list[str]) -> str:
+    """칸 안에서 바뀐 줄을 이음. 하이픈이 걸친 번호는 붙이고, 항목이 시작하면 줄을 남김."""
+    text = ""
+    for line in lines:
+        over_hyphen = _OVER_HYPHEN.search(f"{text[-2:]}\n{line[:2]}")
+        text += ("" if over_hyphen or not text else "\n" if _starts_item(line) else " ") + line
+    return text
