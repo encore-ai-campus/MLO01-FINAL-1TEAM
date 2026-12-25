@@ -382,8 +382,9 @@ def test_retag_looks_again_only_when_laws_were_written_with_another_dictionary(r
         assert (await today.call("retag"))[0] == jobs.OK and await recorded() == now
         await today.set(extra_law_ids=[A, B])
         assert (await today.sync())[1] == 1 and await recorded() == now
-        await today.set(excluded_law_ids=[B])
-        await today.sync()
+        for excluded in ([B], [], [B]):
+            await today.set(excluded_law_ids=excluded)
+            assert (await today.sync())[1] == 1 and await recorded() == now  # 같은 사전으로 다시 켠 것도
         await today.owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, description, knowledge_pack, security_level, allowed_depts)"
                                   " VALUES ('T-NEW', '새 용어', '시험', 'base', 'C', '{ALL_EMP}')")
         assert (await today.sync())[1] == 0 and await recorded() == now  # 아무것도 쓰지 않은 날
