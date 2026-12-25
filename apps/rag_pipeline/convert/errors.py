@@ -33,6 +33,8 @@ NOTICES = frozenset((
     "HEADING_IN_TABLE",  # 표 칸의 조문을 나누지 않음
     "MARGIN_LINE",  # PDF 에서 되풀이되는 머리글 · 쪽 번호를 뺌
     "OCR_LAYER",  # 스캔한 그림 위에 글자를 입힌 쪽. 글자가 틀릴 수 있음
+    "PII_ACCOUNT_NUMBER", "PII_CARD_NUMBER", "PII_DRIVER_LICENSE_NUMBER",  # 개인정보를 가린 뒤에도 남은 번호 모양(pii_left.py)
+    "PII_PASSPORT_NUMBER", "PII_PHONE_NUMBER", "PII_RESIDENT_REGISTRATION_NUMBER",
     "ROTATED",  # 옆으로 돌린 글자를 뺌
     "TEXT_BESIDE_TABLE",  # 표의 높이에 있지만 표에 들지 못한 글
     "TOC",  # 차례로 보고 뺀 줄
@@ -41,7 +43,7 @@ NOTICES = frozenset((
     "UNREAD_PAGE",  # 글자를 읽지 못한 쪽
     "UNUSED_HEADING",  # 조문 제목으로 시작하지만 제목으로 쓰지 못한 줄
 ))
-NOTICE = re.compile(rf"WARN:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9]\d*(?::p\d+(?:-\d+)?(?:,p\d+(?:-\d+)?)*)?")  # 경고 하나의 꼴
+NOTICE = re.compile(rf"WARN:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?")  # 경고 하나의 꼴. DB CHECK(20261226_01)와 같음
 
 
 class ConvertError(Exception):
