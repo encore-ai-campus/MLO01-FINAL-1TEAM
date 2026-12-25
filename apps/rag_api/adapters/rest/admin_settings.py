@@ -136,6 +136,10 @@ async def get_managed_ojt_questions(request: Request, response: Response, ctx: D
     return result
 
 
+def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
+    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"))
+
+
 @router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
@@ -153,10 +157,7 @@ async def put_department_ojt_questions(
     body: OjtQuestionsUpdateRequest,
     ctx: DocManager,
 ) -> OjtQuestionsResponse:
-    result = await ojt.update_department_questions(
-        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
-        limits=request_policy(request, "request_limits"),
-    )
+    result = await ojt.update_department_questions(_ojt_edit(request, ctx), dept_code, body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -176,10 +177,7 @@ async def put_public_ojt_questions(
     body: OjtQuestionsUpdateRequest,
     ctx: DocAdmin,
 ) -> OjtQuestionsResponse:
-    result = await ojt.update_public_questions(
-        request.app.state.pool, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
-        limits=request_policy(request, "request_limits"),
-    )
+    result = await ojt.update_public_questions(_ojt_edit(request, ctx), body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

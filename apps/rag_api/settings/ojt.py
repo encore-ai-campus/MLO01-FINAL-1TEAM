@@ -2,7 +2,8 @@
 import json
 import unicodedata
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
+from typing import Any, Literal
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -162,53 +163,46 @@ async def managed_questions(pool, ctx: AuthContext, trace_id: str) -> ManagedOjt
     return ManagedOjtQuestionsResponse(public=public, departments=departments, trace_id=trace_id)
 
 
-async def update_department_questions(
-    pool,
-    dept_code: str,
-    body: OjtQuestionsUpdateRequest,
-    ctx: AuthContext,
-    trace_id: str,
-    *,
-    limits: RequestLimitsPolicy,
-    app=None,
-    ip: str | None = None,
-) -> OjtQuestionsResponse:
+@dataclass(frozen=True)
+class OjtEdit:
+    """추천 질문 쓰기 요청 묶음. `limits` 는 요청에 고정한 스냅샷의 `request_limits`."""
+    app: Any  # DB 연결, 저장 뒤 다시 읽을 설정 스냅샷
+    ctx: AuthContext
+    trace_id: str
+    ip: str | None
+    limits: RequestLimitsPolicy
+
+
+async def update_department_questions(edit: OjtEdit, dept_code: str, body: OjtQuestionsUpdateRequest) -> OjtQuestionsResponse:
     """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 같은 트랜잭션에 이벤트 로그 `ojt_update` 한 줄(정책 설정화 계획 1.5)."""
+    ctx, limits = edit.ctx, edit.limits
     if ctx.role != "ADMIN" and dept_code != ctx.dept_code:
         raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
     cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=limits.ojt_dept_questions_max,
                                      max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
-    async with pool.acquire() as conn:
+    async with edit.app.state.pool.acquire() as conn:
         async with conn.transaction():
             before = await _write_dept(conn, dept_code, payload)
             await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
-                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": trace_id,
-            }, ip)
-        await refresh_app_snapshot(app, conn)
-    return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)
+                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": edit.trace_id,
+            }, edit.ip)
+        await refresh_app_snapshot(edit.app, conn)
+    return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=edit.trace_id)
 
 
-async def update_public_questions(
-    pool,
-    body: OjtQuestionsUpdateRequest,
-    ctx: AuthContext,
-    trace_id: str,
-    *,
-    limits: RequestLimitsPolicy,
-    app=None,
-    ip: str | None = None,
-) -> OjtQuestionsResponse:
+async def update_public_questions(edit: OjtEdit, body: OjtQuestionsUpdateRequest) -> OjtQuestionsResponse:
     """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 같은 트랜잭션에 `ojt_update` 한 줄."""
+    limits = edit.limits
     cleaned = validate_ojt_questions(body.questions, min_items=limits.ojt_public_questions_min,
                                      max_items=limits.ojt_public_questions_max, max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
-    async with pool.acquire() as conn:
+    async with edit.app.state.pool.acquire() as conn:
         async with conn.transaction():
-            before_version, after_version, before = await _write_public(conn, payload, ctx)
-            await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
+            before_version, after_version, before = await _write_public(conn, payload, edit.ctx)
+            await audit.record_new_action(conn, "ojt_update", edit.ctx.user_id, {
                 "scope": "public", "before_version": before_version, "after_version": after_version,
-                "before": before, "after": cleaned, "trace_id": trace_id,
-            }, ip)
-        await refresh_app_snapshot(app, conn)
-    return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=trace_id)
+                "before": before, "after": cleaned, "trace_id": edit.trace_id,
+            }, edit.ip)
+        await refresh_app_snapshot(edit.app, conn)
+    return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=edit.trace_id)
