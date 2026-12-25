@@ -211,6 +211,13 @@ def test_source_that_does_not_answer_is_given_up_after_five_in_a_row(run):
         today.source.down = True
         assert await today.sync() == (jobs.FAILED, 0, job.MAX_SILENT) and len(today.source.calls) == job.MAX_SILENT
 
+        await today.owner.executemany("INSERT INTO law_reference (law_version_id, doc_code, law_version, title, effective_from, content_markdown)"
+                                      " VALUES (gen_random_uuid(), $1, '20261210-1', '뺀 법', '2026-12-10', '글')", [(code_of(n),) for n in numbers[1::2]])
+        await today.set(extra_law_ids=[*numbers[::2], "000009", "000010"], excluded_law_ids=numbers[1::2])  # 사이사이 끄는 법은 답이 아님
+        assert await today.sync() == (jobs.FAILED, 4, job.MAX_SILENT) and len(today.source.calls) == job.MAX_SILENT
+        await today.owner.execute("DELETE FROM law_reference")
+        await today.set(extra_law_ids=numbers)
+
         # 답은 왔는데 그 법만 틀린 것은 멈춘 것으로 보지 않음: 다섯이 넘어도 끝까지 감
         today.source = LawGoKr(*(World(n, [], "2026-12-25") for n in numbers))
         assert await today.sync() == (jobs.FAILED, 0, 8) and len(today.source.calls) == 8

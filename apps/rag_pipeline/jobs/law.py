@@ -75,7 +75,7 @@ class _Run:
     policy: LawSyncPolicy
     accept: list[tuple[str, str]]
     tally: Tally
-    silent: int = 0  # 연달아 답하지 않은 수
+    silent: int = 0  # 연달아 답하지 않은 수. 답을 받았을 때만 0 으로(법을 끄는 일은 법제처를 부르지 않음)
     ended: list[str] = field(default_factory=list)  # 이번에 끝을 적은 없어진 행정규칙
 
     async def every_law(self) -> None:
@@ -92,6 +92,7 @@ class _Run:
         for old in await old_laws(self.tools.conn):
             with self._one(old.doc_codes[0]):
                 targets.setdefault(await identify(self.tools.source, old), []).append(old)
+                self.silent = 0
         return targets
 
     async def _drop(self, law_id: str, old: Sequence[OldLaw] = ()) -> None:
@@ -99,6 +100,7 @@ class _Run:
 
     async def _sync(self, law_id: str, old: Sequence[OldLaw]) -> None:
         outcome = await sync_law(law_id, self.tools, old=old, accept={name for number, name in self.accept if number == law_id})
+        self.silent = 0
         self.tally.done += any((outcome.added, outcome.switched, outcome.old_off))
         if outcome.ended:
             self.tally.failed += 1
@@ -113,8 +115,6 @@ class _Run:
             if connection_lost(self.tools.conn):
                 raise
             self._failed(number, e)
-        else:
-            self.silent = 0
 
     def _failed(self, number: str, error: Exception) -> None:
         self.tally.failed += 1
@@ -122,7 +122,10 @@ class _Run:
         if isinstance(error, LawRejected) and code == "SHRUNK":
             what = f"조문이 절반 아래로 줄어 넣지 않음. 맞는 개정이면 --accept {error.what} 으로 다시 돌림"
         log.warning("%s: %s", what, number, extra={"event": "law_sync.failed", "key": number, "code": code})
-        self.silent = self.silent + 1 if getattr(error, "no_answer", False) else 0
+        if getattr(error, "no_answer", False):
+            self.silent += 1
+        elif isinstance(error, (LawSourceError, LawRejected)):  # 답은 왔는데 그 법만 틀림
+            self.silent = 0
         if self.silent == MAX_SILENT:
             raise _SourceDown from None
 
