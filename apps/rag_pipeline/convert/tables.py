@@ -1,6 +1,7 @@
-"""칸 → 표. 합친 칸, 여러 줄 머리, 첫 줄에 적힌 별표 제목."""
+"""칸 → 표. 합친 칸, 여러 줄 머리, 첫 줄에 적힌 별표 제목. 조문이 든 표는 `article_tables.py` 가 문단으로 풂."""
 from dataclasses import replace
 
+from rag_pipeline.convert.article_tables import articles_of, holds_articles
 from rag_pipeline.convert.attached import find_attached
 from rag_pipeline.convert.blocks import Block, Cell, flat
 from rag_pipeline.convert.errors import ConvertError
@@ -13,6 +14,8 @@ def table(cells: list[Cell]) -> list[Block]:
     """칸이 하나뿐인 표는 문단으로 풂. `cells` 는 줄, 열의 차례."""
     if len(cells) <= 1:
         return [block for cell in cells for block in cell.blocks]
+    if holds_articles(cells):
+        return articles_of(cells)
     top = [cell for cell in cells if cell.row == cells[0].row]
     if len(top) == 1 and _names_attached(top[0]):  # 서식의 첫 줄이 `[별지 제1호 서식]`
         return [*top[0].blocks, *table(cells[1:])]

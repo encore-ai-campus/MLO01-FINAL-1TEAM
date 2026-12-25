@@ -1,6 +1,6 @@
 """표: 합친 칸, 여러 줄 머리, 첫 줄의 별표 제목. 파일에서 조각의 본문까지."""
 import pytest
-from convert_files import docx, hp, hrun, htbl, hwpx, tbl, tc
+from convert_files import docx, hp, hrun, htbl, hwpx, p, tbl, tc
 
 from rag_pipeline.convert.blocks import Block, Cell
 from rag_pipeline.convert.errors import Limits
@@ -81,3 +81,65 @@ def test_a_table_inside_a_cell_is_written_once():
     inner = htbl((0, 0, 2, 1, "연차일수 x"), (0, 1, 1, 1, "단시간"), (0, 2, 2, 1, "x 8시간"), (1, 1, 1, 1, "통상"))
     done = run(hwpx(hp(hrun(htbl((0, 0, 1, 1, "산식"), (0, 1, 1, 1, hp(hrun(inner))))))), "hwpx", LIMITS)
     assert done.markdown.splitlines()[0] == "| 산식 | 연차일수 x 단시간 x 8시간 통상 |"
+
+
+# ---- 조문이 든 표
+
+def article(number, title, body=""):
+    return f"제{number}조({title}) {body}".strip()
+
+
+def two(*texts):
+    return tc("".join(p(text) for text in texts))
+
+
+ONE, TWO, THREE = article(1, "목적", "이 규칙은 목적을 정한다."), article(2, "범위", "모든 사원에게 쓴다."), article(3, "정의", "사원이란 다음과 같다.")
+
+
+@pytest.mark.parametrize("rows, wanted", [
+    ((("취업규칙(안)", "(작성시 착안사항)"), ("", ""), ("제1장 총칙", "총칙 관련 설명"), (ONE, "[필수] 목적을 적음"), (TWO, two("ㄴ", "ㄴㄴ")), (THREE, "")),
+     ["취업규칙(안) · (작성시 착안사항)", "## 제1장 총칙", "[작성시 착안사항] 총칙 관련 설명", "### 제1조(목적)", "이 규칙은 목적을 정한다.", "[작성시 착안사항] [필수] 목적을 적음",
+      "### 제2조(범위)", "모든 사원에게 쓴다.", "[작성시 착안사항] ㄴ", "[작성시 착안사항] ㄴㄴ", "### 제3조(정의)", "사원이란 다음과 같다."]),
+    ((("규칙", "설명"), (ONE, "ㄱ"), (two(TWO, THREE), "ㄴ"), (article(4, "차별금지", "라."), "ㄷ")),
+     ["규칙 · 설명", "### 제1조(목적)", "이 규칙은 목적을 정한다.", "[설명] ㄱ", "### 제2조(범위)", "모든 사원에게 쓴다.", "### 제3조(정의)", "사원이란 다음과 같다.",
+      "[설명 (제2조 · 제3조)] ㄴ", "### 제4조(차별금지)", "라.", "[설명] ㄷ"]),
+    ((("규칙", "설명"), (ONE, "ㄱ"), (down(TWO), "ㄴ1"), (down(), "ㄴ2"), (down(), "ㄴ3"), (THREE, "ㄷ")),
+     ["규칙 · 설명", "### 제1조(목적)", "이 규칙은 목적을 정한다.", "[설명] ㄱ", "### 제2조(범위)", "모든 사원에게 쓴다.", "[설명] ㄴ1", "[설명] ㄴ2", "[설명] ㄴ3",
+      "### 제3조(정의)", "사원이란 다음과 같다.", "[설명] ㄷ"]),
+    ((("규칙", "설명"), (ONE, "ㄱ"), ("", "ㄱ 이어짐"), (TWO, "ㄴ"), ("② 둘째 항", "ㄴ 이어짐"), (THREE, "ㄷ")),
+     ["규칙 · 설명", "### 제1조(목적)", "이 규칙은 목적을 정한다.", "[설명] ㄱ", "[설명] ㄱ 이어짐", "### 제2조(범위)", "모든 사원에게 쓴다.", "[설명] ㄴ", "② 둘째 항",
+      "[설명] ㄴ 이어짐", "### 제3조(정의)", "사원이란 다음과 같다.", "[설명] ㄷ"]),
+    ((("규칙", "설명"), (ONE, down("셋에 걸침")), (TWO, down()), (THREE, down())),
+     ["규칙 · 설명", "### 제1조(목적)", "이 규칙은 목적을 정한다.", "[설명] 셋에 걸침", "### 제2조(범위)", "모든 사원에게 쓴다.", "[설명] 셋에 걸침", "### 제3조(정의)",
+      "사원이란 다음과 같다.", "[설명] 셋에 걸침"]),
+    ((("조항", "내용"), (article(1, "목적"), "가를 정한다."), (article(2, "범위"), "제5조에 따른다."), (article(3, "정의"), "다")),
+     ["조항 · 내용", "### 제1조(목적)", "[내용] 가를 정한다.", "### 제2조(범위)", "[내용] 제5조에 따른다.", "### 제3조(정의)", "[내용] 다"]),
+])
+def test_a_table_of_articles_is_split_by_article(rows, wanted):
+    markdown, codes = read(*rows)
+    assert markdown.strip().split("\n\n") == ["앞 문장이다.", *wanted, "끝 문장이다."] and codes == ()
+
+
+CONTENTS = tuple(article(i, "이름", f"[필수] {i}") for i in range(1, 14))
+
+
+@pytest.mark.parametrize("rows", [
+    (("조항", "쪽"), *((article(i, "이름"), f"- {i} -") for i in range(1, 5))),
+    (("규칙", "규칙"), (two(*CONTENTS[:7]), two(*CONTENTS[7:]))),
+    (("현행", "개정안"), *((article(i, "숙박비", "10만원"), article(i, "숙박비", "12만원")) for i in (3, 4, 5))),
+    (("현행", "개정안", "까닭"), (article(3, "숙박비", "10만원"), "(현행과 같음)", "-"), ("&lt;신설&gt;", article(4, "식비", "3만원"), "새로"), (article(4, "일비", "1만원"), "(삭제)", "중복"),
+     (article(5, "운임", "실비"), "(현행과 같음)", "-")),
+    (("현행", "개정안"), *((article(i, "숙박비", "10만원"), "12만원으로 한다") for i in (3, 4, 5))),
+    (("위반 조항", "처분"), (article(5, "복무"), "견책"), (article(9, "비밀"), "감봉"), (article(14, "겸직"), "정직")),
+    (("구분", "근거", "한도"), *((city, "제3조(숙박비)", "12만원") for city in ("서울", "부산", "대구"))),
+    (("규칙", "설명"), (ONE, "ㄱ"), (TWO, "ㄴ"))])
+def test_other_tables_with_article_names_stay_tables(rows):
+    markdown, codes = read(*rows)
+    assert "###" not in markdown and "| --- |" in markdown and codes[0].startswith("HEADING_IN_TABLE:")
+
+
+def test_a_leave_of_fifteen_days_is_found_under_its_article():
+    long = " 그 밖의 사항은 따로 정한다." * 30
+    rows = (("규칙", "설명"), (ONE + long, "ㄱ"), (article(2, "연차유급휴가", "15일의 유급휴가를 준다.") + long, "ㄴ" + long), (THREE + long, "ㄷ"))
+    found = dict(merge_sections(read(*rows)[0]))
+    assert "15일의 유급휴가" in found["제2조(연차유급휴가)"] and "[설명] ㄴ" in found["제2조(연차유급휴가)"] and "15일" not in found["제1조(목적)"]
