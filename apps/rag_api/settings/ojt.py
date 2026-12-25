@@ -7,7 +7,8 @@ from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
+from rag_api.contracts.ojt import (DepartmentOjtQuestions, ManagedOjtQuestionsResponse, OjtQuestionsResponse,
+                                   OjtQuestionsUpdateRequest)
 from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.snapshot import AppSettingsSnapshot, refresh_app_snapshot
 from rag_shared import audit
@@ -16,6 +17,10 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.rate_limits import user_profile
 
 
+_MANAGED_DEPTS_SQL = """
+SELECT dept_code, ojt_questions_json::text AS val FROM department WHERE is_active AND ($1 OR dept_code = $2) ORDER BY dept_code
+"""
+_PUBLIC_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"
 _DEPT_LOCK_SQL = "SELECT ojt_questions_json::text AS val FROM department WHERE dept_code = $1 AND is_active FOR UPDATE"
 _DEPT_UPDATE_SQL = "UPDATE department SET ojt_questions_json = $2::jsonb WHERE dept_code = $1"
 _PUBLIC_LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = 'public_ojt_questions' FOR UPDATE"
@@ -145,6 +150,16 @@ def questions_for(ctx: AuthContext, snapshot: AppSettingsSnapshot | None, trace_
         questions=list(sanitize_questions(snapshot.qa_departments.ojt_questions.get(dept_code))),
         trace_id=trace_id,
     )
+
+
+async def managed_questions(pool, ctx: AuthContext, trace_id: str) -> ManagedOjtQuestionsResponse:
+    """요청자가 고칠 수 있는 추천 질문. 스냅샷은 저장 직후 옛 값일 수 있어 DB 에서 바로 읽음(옛 값을 보고 통째로 덮어쓰지 않게)."""
+    admin = ctx.role == "ADMIN"
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        rows = await conn.fetch(_MANAGED_DEPTS_SQL, admin, ctx.dept_code)
+        public = list(sanitize_questions(await conn.fetchval(_PUBLIC_SQL))) if admin else None
+    departments = [DepartmentOjtQuestions(dept_code=r["dept_code"], questions=list(sanitize_questions(r["val"]))) for r in rows]
+    return ManagedOjtQuestionsResponse(public=public, departments=departments, trace_id=trace_id)
 
 
 async def update_department_questions(

@@ -15,6 +15,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/admin/v1/feedback/golden-candidates/export"),
         ("GET", "/admin/v1/feedback/{feedback_id}"),
         ("PATCH", "/admin/v1/feedback/{feedback_id}"),
+        ("GET", "/admin/v1/ojt/questions"),
         ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"),
         ("PUT", "/admin/v1/ojt/public-questions"),
         ("GET", "/admin/v1/packs"),

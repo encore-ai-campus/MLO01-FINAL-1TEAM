@@ -45,6 +45,9 @@ CODES = {
     ("GET", "/admin/v1/feedback/{feedback_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("PATCH", "/admin/v1/feedback/{feedback_id}"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/ojt/questions"): {200: [], 401: ["UNAUTHENTICATED"],
+                                         403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                         500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {
@@ -220,6 +223,18 @@ def test_ojt_questions_schema_matches_contract():
         put_res = API["paths"][path]["put"]["responses"]
         assert set(put_res) == expected_codes
         assert put_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+
+
+def test_managed_ojt_questions_schema_matches_contract():
+    assert set(API["paths"]["/admin/v1/ojt/questions"]) == {"get"}
+    responses = API["paths"]["/admin/v1/ojt/questions"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    departments = [{"dept_code": "HR", "questions": ["질문"]}]
+    assert not errors(schema, {"public": ["질문"], "departments": departments, "trace_id": "adm-1"}, API)
+    assert not errors(schema, {"public": None, "departments": [], "trace_id": "adm-1"}, API)
+    assert errors(schema, {"departments": departments, "trace_id": "adm-1"}, API)
 
 
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
