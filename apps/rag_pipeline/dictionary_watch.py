@@ -11,9 +11,8 @@ from dataclasses import asdict, dataclass, field
 
 from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
 from rag_pipeline.jobs import Tally, skip_failed
-from rag_pipeline.jobs.sweep import look_again
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
-from rag_pipeline.retag_chunks import DictionaryChanged, changed_chunks, retag_one
+from rag_pipeline.retag_chunks import DictionaryChanged, changed_chunks, look_again, retag_one
 from rag_shared.tokenize import dictionary_match_key
 
 log = logging.getLogger(__name__)

@@ -1,5 +1,6 @@
 """청크의 색인 열을 지금 사전으로 다시 쓰기. 밤 재표시(`jobs/retag`)와 워커의 사전 따라가기(`dictionary_watch`)가 판 하나를 같은 함수로
-고치고, 바뀐 표기가 든 청크 찾기는 팩 설치(`pack_ontology`)와 사전 따라가기가 같이 씀."""
+고치고, 바뀐 표기가 든 청크 찾기는 팩 설치(`pack_ontology`)와 사전 따라가기가 같이 씀. `retag` 밖에서 색인 열을 쓴 쪽은
+`look_again` 으로 다음 `retag` 에 알림."""
 import json
 from itertools import batched
 
@@ -26,6 +27,11 @@ ORDER BY c.law_chunk_id
 """
 DOCUMENT_SQL = "SELECT title, knowledge_pack, allowed_depts, security_level FROM document WHERE doc_id = $1 FOR UPDATE"
 RAW_SQL = "SELECT raw_markdown FROM document_version WHERE version_id = $1 AND version_status IN ('active', 'archived')"
+
+LOOK_AGAIN_SQL = """
+UPDATE pipeline_checkpoint SET metadata_json = jsonb_set(metadata_json, '{fingerprint}', '""')
+WHERE pipeline_name = 'retag' AND metadata_json->>'fingerprint' <> $1
+"""
 
 
 class DictionaryChanged(Exception):
@@ -82,3 +88,10 @@ async def retag_one(conn, dictionary, stage: str, row) -> int:
         if dictionary_fingerprint(await index_concepts(conn)) != dictionary.fingerprint:
             raise DictionaryChanged
         return await RETAG[stage](conn, dictionary, row)
+
+
+async def look_again(conn, fingerprint: str = "") -> None:
+    """`retag` 밖에서 색인 열(`tsv` · `concept_ids`)을 쓴 트랜잭션이 끝에 부름(팩 설치 · 법령 적재). 그 뒤 사전이 적힌 것으로 되돌아오면
+    지문만으로는 그 청크가 다른 사전으로 쓰인 것을 알 수 없어, 다음 `retag` 가 모두 다시 보게 함. 새로 쓴 청크뿐이면 쓴 사전의 지문을
+    줌: 적힌 것과 같으면 훑은 사전으로 쓴 것이라 표시를 남기지 않음. 옛 사전의 청크가 남았을 수 있으면 비움."""
+    await conn.execute(LOOK_AGAIN_SQL, fingerprint)
