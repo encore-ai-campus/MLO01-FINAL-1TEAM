@@ -13,7 +13,6 @@ import argparse
 import hashlib
 import json
 import os
-import struct
 from collections import Counter
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
@@ -26,9 +25,10 @@ from pack_writer import json_line, vector_info, write_manifest
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_knowledge_input import TERMS
+from rag_pipeline.pack_vectors import vector_row
 from rag_shared.chunking import Chunk, chunk_markdown
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
-from rag_shared.embedding import EMBED_DIM, OpenAIEmbeddingClient
+from rag_shared.embedding import OpenAIEmbeddingClient
 
 VECTORS = "chunk_vectors.f16"
 PACKS = {"common": ("base", "benchmark"), "it_service": ("it_service",), "ecommerce": ("ecommerce",)}  # 팩 → 담을 문서 · 용어의 `knowledge_pack`
@@ -50,10 +50,6 @@ def _key(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _pack_vector(values: Iterable[float]) -> bytes:
-    return struct.pack(f"<{EMBED_DIM}e", *values)
-
-
 class Vectors:
     """입력 글의 SHA-256 → 벡터. 저장한 파일은 첫 줄이 모델, 그 뒤 `[해시, 벡터]`."""
 
@@ -65,14 +61,14 @@ class Vectors:
             for line in lines:
                 if line[2:66] in needed:
                     key, vector = json.loads(line)
-                    self.found[key] = _pack_vector(vector)
+                    self.found[key] = vector_row(vector)
 
     def compute(self, texts: Iterable[str], client: OpenAIEmbeddingClient) -> int:
         todo = list({_key(t): t for t in texts if _key(t) not in self.found}.items())
         for start in range(0, len(todo), BATCH):
             part = todo[start:start + BATCH]
             for (key, _), vector in zip(part, client.embed_passages([text for _, text in part]), strict=True):
-                self.found[key] = _pack_vector(vector)
+                self.found[key] = vector_row(vector)
         return len(todo)
 
 
