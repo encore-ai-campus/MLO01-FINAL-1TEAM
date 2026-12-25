@@ -8,6 +8,7 @@ from test_ingest_reservation_recovery import rustfs
 
 from rag_pipeline.storage import (
     S3ArchiveStore,
+    S3LawRawStore,
     S3OriginalStore,
     StorageContentError,
     StorageNotFoundError,
@@ -96,3 +97,10 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
         s3.create_bucket(Bucket=cold)
         with pytest.raises(RuntimeError, match="must have versioning enabled"):
             S3ArchiveStore(s3, cold).check()
+
+
+def test_rustfs_law_raw_is_never_overwritten():
+    with rustfs() as (s3, bucket):
+        store, key = S3LawRawStore(s3, bucket), "law/LAW-API-001872/20261208-285279.json"
+        assert [store.put_once(key, body) for body in (b"one", b"one", b"two")] == [f"s3://{bucket}/{key}"] * 2 + [None]
+        assert s3.get_object(Bucket=bucket, Key=key)["Body"].read() == b"one"
