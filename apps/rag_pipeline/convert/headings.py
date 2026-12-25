@@ -53,7 +53,16 @@ def heading_of(block: Block) -> Heading | None:
     """문단의 제목. 표와, 표에서 푼 옆 칸의 글에는 제목 규칙을 쓰지 않음."""
     if block.quoted or block.rows is not None:
         return None
-    return find_heading(block.text)
+    return find_heading(block.text) or _numbered(block)
+
+
+def _numbered(block: Block) -> Heading | None:
+    """번호 정의가 만든 `제1조` 는 다른 조를 가리키는 문장일 수 없으므로 괄호 제목이 없어도 조문."""
+    if not (found := _BARE_ARTICLE.fullmatch(block.number)):
+        return None
+    rest = block.text.removeprefix(block.number).strip()
+    named = _NAME.fullmatch(rest) and rest[0] not in _OPENING
+    return Heading(f"{_article_no(found)}({rest})") if named else Heading(_article_no(found), rest)
 
 
 def looks_like_heading(line: str) -> bool:
