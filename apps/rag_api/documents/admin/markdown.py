@@ -24,7 +24,6 @@ from rag_shared.policy import denial_reason
 from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 STATUSES = ("pending_review", "rejected")
@@ -66,7 +65,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, reader: Read
         audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, VIA, reason, trace_id), ip)
         raise not_found()
     if target["uploaded_by"] != ctx.user_id:
-        check_can_view_version(reader.policy, ctx, doc, target, split_header(target["head"])[0])
+        check_can_view_version(reader.policy, ctx, doc, target)
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:
         raise not_found()
     if target["version_status"] not in STATUSES:

@@ -325,9 +325,9 @@ def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
     return raw if isinstance(raw, str) and raw in DOC_TYPES else None
 
 
-def check_can_view_version(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any],
-                           meta: Mapping[str, Any]) -> None:
-    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. `meta` 는 그 판의 머리말."""
+def check_can_view_version(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
+    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. 문서 종류는 그 판의 머리말에서."""
+    meta, _ = split_header(target["raw_markdown"] or "")
     decision = evaluate_review(policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"],
                                pending_doc_type=valid_pending_doc_type(meta), uploaded_by=target["uploaded_by"], action="view")
     if not decision.allowed:

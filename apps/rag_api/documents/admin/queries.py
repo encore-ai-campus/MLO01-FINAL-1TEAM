@@ -262,7 +262,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        check_can_view_version(policy, ctx, doc, target, target_meta)
+        check_can_view_version(policy, ctx, doc, target)
 
         base = None
         if doc["current_version_id"] is not None:
