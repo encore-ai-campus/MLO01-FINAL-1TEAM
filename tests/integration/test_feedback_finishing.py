@@ -3,19 +3,18 @@ import asyncio
 import json
 
 from integration_common import apply_increment
-from test_company_view_rules import KEY, PEOPLE, USERS, both_apps, keep_process_dictionary, save  # noqa: F401 (저절로 도는 fixture)
-from view_rules import person
+from test_company_view_rules import KEY, USERS, both_apps, keep_process_dictionary, save  # noqa: F401 (저절로 도는 fixture)
 
 from rag_api.audit import later
 
 FEEDBACK, OPEN = "/admin/v1/feedback", "V-HUB-D"
-WHO = {**PEOPLE, "ceo": person("CEO", "HR", user=USERS[0])}  # 시스템 관리자(인사 소속)와 같은 계정의 역할만 바꿔 물음
 GONE = object()  # 조각 번호도 판도 없는 근거
 # 신고 → (번호로 적은 문서, 번호 없이 판만 적힌 문서)
 REPORTS = {
     "모두 봄": ((OPEN,), ()), "인사 A급": ((OPEN, "V-HR-A"), ()), "빠진 인사 A급": ((OPEN,), ("V-HR-A",)), "빠진 법무 B급": ((OPEN,), ("V-LGL-B",)),
     "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()),
     "내린 C급": ((OPEN, "V-ALL-C"), ()), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
+    "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()),
 }
 ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 없는 근거: 대표이사에게도 가려짐
 
@@ -26,23 +25,19 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
         return set()
     lacked = {"내린 법무 A급"} | ({"참고 사례"} if "C" in hide else set())  # 신고의 근거에서 참고 사례는 전사 관리자만 봄
     if who == "mgr_fin":
-        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름"} | ({"빠진 법무 B급"} if "B" in hide else set())
+        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판"} | ({"빠진 법무 B급"} if "B" in hide else set())
     return lacked
 
 
-async def sign_in(request):
-    name = request.headers.get("x-actor")
-    return WHO[name].model_copy() if name else None
-
-
 async def receive(owner) -> dict[str, str]:
-    versions = dict(await owner.fetch("SELECT doc_id, current_version_id FROM document"))
+    versions = {row["cite"]: row["version_id"] for row in await owner.fetch("SELECT doc_id || '::' || doc_version AS cite, version_id FROM document_version")}
     made = {}
     for name, (numbered, left_out) in REPORTS.items():
-        chunks = [f"{doc}::v2.0::c001" for doc in numbered] + [None] * len(left_out)
+        cited = [None if doc is GONE else doc if "::" in doc else f"{doc}::v2.0" for doc in (*numbered, *left_out)]
+        chunks = [f"{cite}::c001" for cite in cited[:len(numbered)]] + [None] * len(left_out)
         made[name] = str(await owner.fetchval(
             "INSERT INTO answer_feedback (user_id, dept_code, feedback_type, query_text, answer_snapshot, cited_chunk_ids, cited_version_ids)"
-            " VALUES ($1, 'HR', 'error_report', $2, '답변 글', $3, $4) RETURNING feedback_id", USERS[2], name, chunks, [versions.get(doc) for doc in (*numbered, *left_out)]))
+            " VALUES ($1, 'HR', 'error_report', $2, '답변 글', $3, $4) RETURNING feedback_id", USERS[2], name, chunks, [versions.get(cite) for cite in cited]))
     return made
 
 
@@ -58,10 +53,11 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                 "hide_answers_citing_levels": list(hide)}
 
     async def run():
-        async with both_apps(monkeypatch, sign_in) as (owner, client, _):
+        async with both_apps(monkeypatch) as (owner, client, _):
             await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
             await owner.execute("DELETE FROM answer_feedback")
             await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
+            await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE doc_id = 'V-HR-B' AND doc_version = 'v1.0'")
             made = await receive(owner)
             for doc in ("V-ALL-C", "V-LGL-A"):
                 await withdraw(owner, doc)
@@ -83,6 +79,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
                         assert body["answer"] == (None if name in lacked | ALWAYS_HIDDEN | ({"내린 법무 A급"}) else "답변 글"), where
+                        assert name != "참고 사례" or [cite.get("text") is None for cite in body["evidence"]] == [False, who != "ceo"], where
                         assert (await ask("PATCH", name, who, review_status="in_review", resolution_note="확인 중"))[0] == 200, where
                         for final in ("resolved", "dismissed"):
                             status, body = await ask("PATCH", name, who, review_status=final)

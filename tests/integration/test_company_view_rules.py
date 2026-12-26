@@ -16,7 +16,7 @@ from integration_common import apply_increment, keep_process_dictionary  # noqa:
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
-from view_rules import COMPANIES, ONE_PERSON, may_view, person
+from view_rules import COMPANIES, MADE, ONE_PERSON, may_view, person
 
 from rag_api import main as api_main
 from rag_api.audit import later
@@ -24,7 +24,7 @@ from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_shared.current_version import today_kst
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS
 from rag_shared.tokenize import tsv_source
 
 KEY, POLICIES, UPLOAD = "document_view_permissions", "/admin/v1/settings/policies", "/admin/v1/ingestion/uploads"
@@ -35,11 +35,12 @@ DOCS = {
     "V-HR-B": ("HR", "B", ["HR"], "official_policy"), "V-HR-A": ("HR", "A", ["HR"], "official_policy"), "V-LGL-A": ("LGL", "A", ["LGL"], "official_policy"),
     "V-ALL-C": ("HR", "C", ["ALL_EMP"], "official_policy"), "V-ALL-R": ("FIN", "C", ["ALL_EMP"], "benchmark_reference"), "V-HUB-D": ("HR", "D", ["PUBLIC"], "official_policy"),
 }
-USERS = {n: UUID(int=5000 + n) for n in range(10)}
+USERS = {n: UUID(int=5000 + n) for n in range(11)}
 PEOPLE = {
     "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
     "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
     "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "mgr_lgl": person("DEPT_MANAGER", "LGL", user=USERS[7]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
+    "ceo": person("CEO", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
 CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
@@ -61,11 +62,20 @@ def file_of(doc: str, *, owner: str | None = None) -> str:
             f"allowed_depts: [{', '.join(depts)}]\neffective_from: '2026-01-01'\n---\n# {doc}\n\n### 제1조\n{WORDS} {mark(doc)}\n")
 
 
+async def seat(conn, name: str) -> None:
+    """그 사람의 계정. 회사가 만든 역할의 사람은 그 역할을 저장한 시험이 부름."""
+    ctx = PEOPLE[name]
+    await conn.execute("INSERT INTO account_role (role_id) VALUES ($1) ON CONFLICT DO NOTHING", ctx.role.lower())
+    await conn.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
+                       " VALUES ($1, $2, $2, $3, $3, $4, $5, 'active', NOW())", ctx.user_id, f"view-{name}", ctx.dept_code, list(ctx.extra_depts), ctx.role.lower())
+
+
 async def seed(conn) -> None:
     await _seed_base(conn)
+    await conn.execute("INSERT INTO department (dept_code, default_name, layer_group, ad_group_name) VALUES ('EXEC', '경영진', 'common', 'grp_exec') ON CONFLICT DO NOTHING")
     for name, ctx in PEOPLE.items():
-        await conn.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
-                           " VALUES ($1, $2, $2, $3, $3, $4, $5, 'active', NOW())", ctx.user_id, f"view-{name}", ctx.dept_code, list(ctx.extra_depts), ctx.role.lower())
+        if ctx.role not in MADE:
+            await seat(conn, name)
     for doc, (dept, level, depts, kind) in DOCS.items():
         await conn.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level) VALUES ($1, $2, $3, 1, 'base', $4, $5, $6)",
                            doc, f"{doc} 규정", kind, dept, depts, level)
@@ -124,7 +134,8 @@ async def both_apps(monkeypatch, sign_in=_sign_in):
 
 class Asker:
     """한 사람이 모든 길로 물은 것. `texts` 는 받은 응답 전부, `opened` 는 직접 열린 문서."""
-    def __init__(self, owner, client, intake, name: str):
+    def __init__(self, owner, client, intake, name: str, *, manages: bool = False):
+        self.manages = manages  # 회사가 만든 역할에 관리와 신고 검수를 열었는지
         self.owner, self.client, self.intake, self.name, self.head = owner, client, intake, name, {"x-actor": name}
         self.texts: dict[str, str] = {}
         self.opened, self.found, self.uploadable = set(), set(), set()
@@ -154,7 +165,7 @@ class Asker:
                                 files={"file": ("a.md", file_of(doc, owner="OPS").encode())})  # 소관을 바꾸는 판이라 볼 수 있어도 접수되지는 않음
             if up.status_code != 404:
                 self.uploadable.add(doc)
-        if ctx.role in ("ADMIN", "DEPT_MANAGER"):
+        if ctx.role in ("ADMIN", "DEPT_MANAGER", "CEO") or self.manages:
             await self.ask("관리 목록", "GET", "/admin/v1/documents")
             for doc in DOCS:
                 await self.ask(f"관리 상세 {doc}", "GET", f"/admin/v1/documents/{doc}", ok=(200, 404))
@@ -172,9 +183,9 @@ class Asker:
         return [path for path, text in texts.items() if doc in text or mark(doc) in text]
 
 
-async def save(client, key: str, value: dict, version: int = 0) -> None:
-    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
-    assert (r.status_code, r.json().get("sync_details")) == (200, {"app": "synced", "pipe": "synced" if key != "document_permissions" else None}), r.text
+async def save(client, key: str, value: dict, version: int = 0, *, actor: str = "admin") -> None:
+    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": actor}, json={"version": version, "value": value, "reason": "규칙 시험"})
+    assert (r.status_code, r.json().get("sync_details")) == (200, {"app": "synced", "pipe": "synced" if key in PIPE_KEYS else None}), r.text
 
 
 def visible(raw: dict, name: str) -> set[str]:
