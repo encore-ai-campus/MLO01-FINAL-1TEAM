@@ -78,11 +78,13 @@ class FakeEngine:
         self.todays.append(today)
         return self.results[min(len(self.queries), len(self.results)) - 1]
 
-    async def visible_doc_ids(self, doc_ids, ctx, *, today, gate, same_account=False):
+    async def visible_doc_ids(self, doc_ids, ctx, *, today, gate):
         self.visible_calls.append(doc_ids)
         self.visible_gates.append(gate)
         self.todays.append(today)
         return [d for d in doc_ids if (self.visible is None or d in self.visible) and d not in self.gone]
+
+    still_visible_doc_ids = visible_doc_ids
 
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
@@ -1042,10 +1044,10 @@ class ClosingLLM(FakeLLM):
         super().__init__(**kw)
         self.engine, self.closing = engine, gone
 
-    async def parse(self, *args, before_send=None, **kw):
-        await before_send()
+    async def parse(self, *args, scope, **kw):
+        await scope.before_send()
         self.engine.gone |= set(self.closing)
-        return await super().parse(*args, **kw)
+        return await super().parse(*args, scope=dataclasses.replace(scope, before_send=None), **kw)
 
 
 @pytest.mark.parametrize("closed", ["P0", "P1"], ids=["cited", "sent-but-not-cited"])

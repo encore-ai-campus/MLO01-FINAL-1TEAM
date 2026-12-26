@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from rag_api.shared import llm
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 
 
 class Out(BaseModel):
@@ -135,7 +136,7 @@ def test_the_check_before_sending_runs_after_the_slot_and_can_stop_it(client):
             seen.append((c._slot.locked(), len(requests)))
             raise LLMFailed("LLM_UNAVAILABLE", "evidence_closed")
         with pytest.raises(LLMFailed, match="evidence_closed") as failed:
-            await c.parse([{"role": "user", "content": "q"}], Out, before_send=closed)
+            await c.parse([{"role": "user", "content": "q"}], Out, scope=InputScope("qa", "t", "it_service", ("C",), BASE_FIELDS, closed))
         assert failed.value.sent is False and not c._slot.locked()
     c, requests = client(ok)
     asyncio.run(go(c, requests))

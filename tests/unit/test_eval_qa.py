@@ -465,7 +465,7 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         def __init__(self, cfg, **kw):
             pass
 
-        async def parse(self, messages, schema, *, scope=None, transmission=None, before_send=None):
+        async def parse(self, messages, schema, *, scope=None, transmission=None):
             if transmission is not None:
                 transmission.latency_s = 0.05
             return schema.model_validate({"status": "answered", "answer": [{"text": "정산 기한은 5일입니다.", "citations": [ev.chunk_id]}]})

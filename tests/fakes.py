@@ -13,7 +13,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from rag_api.qa.service import QASettings
 from rag_api.settings.departments import QADepartments
-from rag_api.shared.llm import LLMFailed
+from rag_api.shared.llm import LLMFailed, _check_before_sending
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
 
@@ -101,9 +101,8 @@ class FakeLLM:
     async def warm_up(self):  # 앱 시작 때 미리 부르기(rag_api.main)
         self.warmed += 1
 
-    async def parse(self, messages, schema, *, scope=None, before_send=None, **kwargs):
-        if before_send is not None:  # 실제 `LLMClient` 처럼 보내기 바로 앞에서
-            await before_send()
+    async def parse(self, messages, schema, *, scope=None, **kwargs):
+        await _check_before_sending(scope)  # 실제 `LLMClient` 처럼 보내기 바로 앞에서
         is_rewrite = (scope is not None and scope.purpose == "qa_rewrite") or schema.__name__ == "RewriteOutput"
         self.scopes.append(scope)
         self.parse_kwargs.append(kwargs)

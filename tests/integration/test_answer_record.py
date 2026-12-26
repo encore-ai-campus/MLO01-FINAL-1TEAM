@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import uuid
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -439,13 +440,13 @@ def test_a_document_that_closes_while_the_answer_is_written_does_not_go_out(app_
 
     async def run(client, conn):
         class Slow(FakeLLM):
-            async def parse(self, messages, schema, *, scope=None, before_send=None, **kwargs):
-                await before_send()
+            async def parse(self, messages, schema, *, scope=None, **kwargs):
+                await scope.before_send()
                 if during["sql"]:
                     await conn.execute(*during["sql"])
                 if during["fail"]:
                     raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
-                return await super().parse(messages, schema, scope=scope, **kwargs)
+                return await super().parse(messages, schema, scope=replace(scope, before_send=None), **kwargs)
         client._transport.app.state.llm = Slow(lambda ids: {"status": "answered", "answer": [{"text": "합성 답변.", "citations": ids[:1]}]})
         plain = await ask(client)
         audit, kept = await rows(conn, plain["trace_id"])
@@ -524,14 +525,14 @@ PERSON = "UPDATE user_account SET {} WHERE login_id = '" + LOGIN["fin"] + "'"
 def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when):
     """설계 61줄 "요청 중 권한 회수": 계정이 중지되거나 역할 · 주 부서 · 겸직이 바뀌면 근거가 닫힌 것과 똑같이. 문서는 그대로 C급이라 사람만 가림."""
     class Changed(FakeLLM):
-        async def parse(self, *args, before_send=None, **kwargs):
+        async def parse(self, *args, scope, **kwargs):
             if when == "before_sending":
                 await self.conn.execute(PERSON.format(change))
-            await before_send()
+            await scope.before_send()
             await self.conn.execute(PERSON.format(change))
             if when == "llm_failed":
                 raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
-            return await super().parse(*args, **kwargs)
+            return await super().parse(*args, scope=replace(scope, before_send=None), **kwargs)
 
     async def run(client, conn):
         assert (await ask(client))["result"] == "answered"

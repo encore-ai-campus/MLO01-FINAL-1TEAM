@@ -236,7 +236,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 등급 · 열람 부서가 바뀌거나 내려갔을 수 있음.
         요청자의 계정이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값."""
         with trail.timed("recheck"):
-            return set(await engine.visible_doc_ids([*sent_docs, *others], who, today=today, gate=gate, same_account=True))
+            return set(await engine.still_visible_doc_ids([*sent_docs, *others], who, today=today, gate=gate))
 
     async def check_before_sending() -> None:
         if not (await still_visible()).issuperset(sent_docs):
@@ -302,14 +302,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 fields = fields | {"history"}
         else:
             fields = fields | {"history"}
-    scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
+    scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields, check_before_sending)
     trail.llm = "local" if llm_is_local else "remote"
     sent = [c.chunk_id for c in evidence]
     prompt = messages(evidence, req.question, today, depts, conflicts, history=prompt_history)
     try:
         with trail.timed("generate"):
-            out = await generate(lambda more="": llm.parse(extended(prompt, more), LLMAnswer, scope=scope, before_send=check_before_sending),
-                                 sent, llm_cfg.llm_timeout_s, trace_id)
+            out = await generate(lambda more="": llm.parse(extended(prompt, more), LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
         trail.sent = True
     except LLMFailed as e:
         trail.sent = e.sent
