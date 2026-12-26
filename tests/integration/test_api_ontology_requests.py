@@ -120,6 +120,41 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
     asyncio.run(run())
 
 
+async def _rewrite_keys(conn):
+    """증분 07 을 표의 소유자로 다시 돌림."""
+    role = await conn.fetchval("SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.review_task'::regclass")
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL ROLE {role}")
+        await conn.execute((MIGRATIONS / "20261227_07_feature_permissions.sql").read_text(encoding="utf-8"))
+
+
+def test_a_request_rejected_while_the_increment_waits_keeps_its_key():
+    """증분 07 은 대기 중인 요청의 열쇠만 바꿈: 검수가 쥔 줄을 기다리는 사이 반려되면 그대로 두고, 나머지 대기 줄은 바꿈."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            for term in ("반려될말", "남을말"):
+                await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept_request', $1, $2::jsonb)", term,
+                                    json.dumps(_create("CON-WAIT", term, security_level="B", allowed_depts=["HR"]) | {"origin": "dept_manager"}, ensure_ascii=False))
+            other = await asyncpg.connect(db.dsn("postgres"))
+            try:
+                async with owner.transaction():
+                    await owner.execute("UPDATE review_task SET status = 'rejected' WHERE target_id = '반려될말'")
+                    waiting = asyncio.create_task(_rewrite_keys(other))
+                    for _ in range(100):
+                        if waiting.done() or await owner.fetchval(LOCK_WAITS) == 1:
+                            break
+                        await asyncio.sleep(0.05)
+                    assert await owner.fetchval(LOCK_WAITS) == 1 and not waiting.done()
+                await asyncio.wait_for(waiting, 10)
+            finally:
+                await other.close()
+            assert {tuple(row) for row in await owner.fetch("SELECT target_id, status FROM review_task")} == {("반려될말", "rejected"), ("HR 남을말", "pending")}
+
+    asyncio.run(run())
+
+
 def test_departments_ask_for_the_same_grade_b_term_without_seeing_each_other():
     """부서가 다르면 같은 표기를 따로 둘 수 있음(18차 회신 47 · 48줄): 다른 부서의 대기 요청이 막지도 드러나지도 않음. 같은 부서는 하나.
     전에 저장된 대기 줄(열쇠에 부서 없음)은 증분 07 이 새 열쇠로 바꿔, 같은 부서의 같은 요청이 두 줄 열리지 않음."""
@@ -141,12 +176,8 @@ def test_departments_ask_for_the_same_grade_b_term_without_seeing_each_other():
 
                 await owner.execute("DELETE FROM review_task WHERE target_id NOT LIKE 'HR %'")
                 await owner.execute("UPDATE review_task SET target_id = '희망퇴직'")  # 앞 릴리스가 쓴 줄
-                sql = (MIGRATIONS / "20261227_07_feature_permissions.sql").read_text(encoding="utf-8")
-                role = await owner.fetchval("SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.review_task'::regclass")
                 for _ in range(2):
-                    async with owner.transaction():
-                        await owner.execute(f"SET LOCAL ROLE {role}")
-                        await owner.execute(sql)
+                    await _rewrite_keys(owner)
                 assert await owner.fetchval("SELECT string_agg(target_id, ',') FROM review_task") == "HR 희망퇴직"
                 _err(await client.post(REQUESTS, json=grade_b("CON-SAME-HR2", "HR"), headers=hr), 409, "CONFLICT", "REQUEST_PENDING")
                 assert (await client.post(REQUESTS, json=grade_b("CON-SAME-FIN", "FIN"), headers=FIN)).status_code == 201
