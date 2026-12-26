@@ -19,7 +19,7 @@ from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Ev
 from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
+from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
@@ -210,13 +210,15 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     orig_tokens = tokenize_ko(req.question)
     is_multi_hop = strategy == "graph_hybrid"
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
+
+    async def look(text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
+        """한 번 찾고 근거가 부족한지 판정."""
+        found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), ctx, today=today)
+        return found, term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop)
+
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
-        res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, gate=gate, question_text=question_text),
-            ctx, today=today,
-        )
+        res, lacking = await look(search_query, tokenize_ko(search_query), with_laws=True, question_text=question_text)
         laws = res.related_laws
-        lacking = term_stats.insufficient(res, tokenize_ko(search_query), stats, cfg, multi_hop=is_multi_hop)
         if not lacking:
             novel = novel_tokens(req.question, rewrite_history)
             if novel:
@@ -225,31 +227,18 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
                     lacking = True
     elif rewrite_res.source == "rule":
-        res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
-                           gate=gate, law_text=question_text, question_text=question_text),
-            ctx, today=today,
-        )
+        res, lacking = await look(search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
         laws = res.related_laws
-        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
     else:
-        res = await engine.retrieve(
-            RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, gate=gate),
-            ctx, today=today,
-        )
+        res, lacking = await look(req.question, orig_tokens, with_laws=True)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_block=settings.pii_block, trace_id=trace_id)
                 if lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
-            res = await engine.retrieve(
-                RetrievalQuery(f"{prev[0].content} {req.question}", strategy, doc_ids=doc_ids,
-                               gate=gate, question_text=req.question),
-                ctx, today=today,
-            )
-            lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
+            # 코사인은 재검색 결과의 벡터 1위
+            res, lacking = await look(f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)
