@@ -336,6 +336,16 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
 
 
 # 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.
+# 운영 조회 표는 늦거나 비어 있을 수 있어 검색 · 답변 · 문서 처리가 기대지 않음(ERD v2.5 411줄). 이상 기록을 지우는 것도 DB 함수로만
+OPS_TABLES = re.compile(r"\b(doc_lineage_index|ops_debug_incident)\b")
+
+
+def test_apps_do_not_touch_the_operators_tables():
+    found = [f"{path.relative_to(APP.parent)}:{n}" for path in sorted(APP.parent.rglob("*")) if path.suffix in {".py", ".sql", ".html", ".js"}
+             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if OPS_TABLES.search(line)]
+    assert found == []
+
+
 LOG_LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 USER_ID_NAMES = {"user_id", "actor_user_id", "uploaded_by", "decided_by", "resolved_by", "actor", "target_user_id",
                  "updated_by"}
