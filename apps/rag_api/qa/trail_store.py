@@ -52,7 +52,8 @@ class Kept:
 def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
     임시 줄에는 두지 않음."""
-    if asked.mode != "off" and (trail.response or trail.sent and asked.mode == "all"):
+    worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
+    if worth.get(asked.mode):
         write_later(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
 
 

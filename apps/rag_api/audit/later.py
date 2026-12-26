@@ -18,11 +18,10 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 쓰기를 띄웠는지가 다음 요청 시간에 조금
     (+0.04ms) 남음. 호출 한도(429)를 만들 때 같이 볼 것."""
     loop = asyncio.get_running_loop()
+    slots = _slots.setdefault(loop, asyncio.Semaphore(AUDIT_CONCURRENCY))
 
     async def run() -> None:
-        if loop not in _slots:
-            _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
-        async with _slots[loop]:
+        async with slots:
             try:
                 async with pool.acquire() as conn, asyncio.timeout(WRITE_LIMIT_S):
                     await write(conn)
