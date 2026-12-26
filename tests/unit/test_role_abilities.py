@@ -10,7 +10,6 @@ from rag_api.documents.admin.acl import acl_refusal
 from rag_api.settings.policies import PERMISSION_KEYS, may_edit, shown_keys
 from rag_shared.policy.document_view import reader
 from rag_shared.policy.permission import Action, Decision, decide, granted, hidden
-from rag_shared.policy_settings import KEYS
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
@@ -108,17 +107,27 @@ def test_changing_the_owner_of_grade_a_needs_the_access_rule_too():
         assert acl_refusal(granted(who(person("DIVISION_HEAD"), roles, views), rules), doc(ACCESS[0]), {"dept_owner": "FIN"}) == want
 
 
+def edits(role: str, roles: RolesPolicy, key: str) -> bool:
+    ctx = person(role)
+    return may_edit(ctx, roles.abilities(ctx), key)
+
+
+def shown(role: str, roles: RolesPolicy) -> list[str]:
+    ctx = person(role)
+    return shown_keys(ctx, roles.abilities(ctx))
+
+
 @pytest.mark.parametrize("key", ["document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions"])
 def test_who_edits_the_permission_settings(key):
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
-    assert [may_edit(who(person(role), editor), key) for role in ("CEO", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, True, False, False]
-    assert not may_edit(who(person("ADMIN"), without("edit_permissions")), key) and may_edit(who(person("CEO"), without("edit_permissions")), key)
+    assert [edits(role, editor, key) for role in ("CEO", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, True, False, False]
+    assert not edits("ADMIN", without("edit_permissions"), key) and edits("CEO", without("edit_permissions"), key)
 
 
 def test_who_edits_and_sees_the_other_settings():
     """역할은 전사 관리자만. 권한 설정에서 물러난 시스템 관리자도 나머지는 고치고 모두 봄."""
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
-    assert [may_edit(who(person(role), editor), "roles") for role in ("CEO", "ADMIN", "EDITOR")] == [True, False, False]
-    assert [may_edit(who(person(role), editor), "feedback_policy") for role in ("CEO", "ADMIN", "EDITOR")] == [True, True, False]
-    assert shown_keys(who(person("ADMIN"), without("edit_permissions"))) == shown_keys(who(person("CEO"))) == list(KEYS)
-    assert set(shown_keys(who(person("EDITOR"), editor))) <= {*PERMISSION_KEYS, "roles"} and shown_keys(who(person("DEPT_MANAGER"))) == []
+    assert [edits(role, editor, "roles") for role in ("CEO", "ADMIN", "EDITOR")] == [True, False, False]
+    assert [edits(role, editor, "feedback_policy") for role in ("CEO", "ADMIN", "EDITOR")] == [True, True, False]
+    assert shown("ADMIN", without("edit_permissions")) == shown("CEO", editor) and set(shown("EDITOR", editor)) < set(shown("CEO", editor))
+    assert set(shown("EDITOR", editor)) <= {*PERMISSION_KEYS, "roles"} and shown("DEPT_MANAGER", editor) == []

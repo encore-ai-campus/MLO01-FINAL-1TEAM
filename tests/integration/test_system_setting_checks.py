@@ -110,6 +110,11 @@ def _views(*rules: dict, hide=()) -> dict:
     return {"rules": [full | rule for rule in rules], "hide_answers_citing_levels": list(hide)}
 
 
+def _roles(**changes) -> dict:
+    """기본값에서 역할을 더하거나 바꾼 것."""
+    return {"roles": DEFAULTS["roles"].model_dump(mode="json")["roles"] | changes}
+
+
 def _limit_edges() -> Iterator[dict]:
     """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
     for name, field in RequestLimitsPolicy.model_fields.items():
@@ -177,6 +182,10 @@ BASES: dict[str, list] = {
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
+    "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
+                                                                C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
+    "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -272,6 +281,20 @@ RELATED: dict[str, list] = {
             "own_dept", "ALL_EMP", "FIN", ["가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
         *(_views({}, hide=levels) for levels in (["B"], ["C", "B"], ["A"], ["D"], ["B", "B"], ["b"])),
     ],
+    "roles": [
+        *(_roles(**{role: {"name": "새 역할"}}) for role in ROLE_NAMES),
+        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("CEO", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
+            "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
+            ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
+        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
+            [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["approve"], "review_a")),
+        *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
+    ],
+    "account_permissions": [
+        *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": roles}]} for roles in (["*"], ["*", "EMPLOYEE"], [], "*", ["EMPLOYEE", "EMPLOYEE"], ["EMPLOYEE", 1], *([role] for role in ROLE_NAMES))),
+        *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
+        {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
+    ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},
@@ -361,6 +384,7 @@ WHITESPACE: dict[str, list] = {
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "document_view_permissions": [_views({"allowed_depts": ["own_dept", code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "roles": [_roles(HEAD=role) for c in (*STRIPPED, *KEPT) for role in ({"name": c + "본부장"}, {"name": "본부장" + c}, {"name": "본부장", "grade_a": ["own_dept", c + "HR"]}, {"name": "본부장", "grade_a": ["HR" + c]})],
     "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }

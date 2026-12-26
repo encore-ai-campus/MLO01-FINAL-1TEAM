@@ -15,6 +15,7 @@ from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, rejec
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -55,6 +56,7 @@ class PipeSettingsSnapshot:
     request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]
     document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
+    roles: RolesPolicy = DEFAULTS["roles"]
 
 
 async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = None) -> PipeSettingsSnapshot:

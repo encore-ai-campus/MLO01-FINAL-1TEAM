@@ -103,17 +103,17 @@ async def _sign_in(request):
 
 
 @asynccontextmanager
-async def both_apps(monkeypatch):
+async def both_apps(monkeypatch, sign_in=_sign_in):
     """설정을 주기로 다시 읽지 않는(60초) 두 앱: 저장이 곧바로 듣는지."""
     async with isolated_db() as db:
         await seed(db.owner)
         for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60", "SEARCH_MIN_MS": "0"}).items():
             monkeypatch.setenv(k, v)
-        app = api_main.create_app(auth_resolver=_sign_in)
+        app = api_main.create_app(auth_resolver=sign_in)
         async with app.router.lifespan_context(app), http(app) as client:
             for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": "60"}).items():
                 monkeypatch.setenv(k, v)
-            pipe = pipe_main.create_app(auth_resolver=_sign_in)
+            pipe = pipe_main.create_app(auth_resolver=sign_in)
             with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
                 async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe)) as intake:
                     app.state.pipe_sync_client = PipeSyncClient(intake, token=SYNC_TOKEN, timeout_s=5.0)

@@ -19,6 +19,7 @@ from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _
 
 from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
+from rag_api.settings.policies import NOT_OPEN_YET
 from rag_pipeline import main as pipe_main
 from rag_pipeline import settings_snapshot as pipe_snapshot
 from rag_shared.db_contract_v24 import FEATURES
@@ -197,7 +198,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
                                    json={"version": 0, "value": {}, "reason": "변경"})):
             assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
-    assert [i["key"] for i in listed] == list(KEYS)
+    assert [i["key"] for i in listed] == [key for key in KEYS if key not in NOT_OPEN_YET]
     assert all(i["version"] == 0 and i["is_default"] for i in listed)
     assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
 
@@ -207,8 +208,8 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
                        ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
-                       ("admin_features", {"feedback_review": {"roles": {"NEW_HIRE": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"AUDITOR": {"scope": "all"}}}}),  # 만들지 않은 역할
                        ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
@@ -259,7 +260,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["admin_features"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
-        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0}
+        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies

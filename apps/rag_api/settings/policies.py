@@ -14,15 +14,15 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.policies import (PolicyItem, PolicyListResponse, PolicySyncDetails, PolicyUpdateRequest,
                                         PolicyUpdateResponse)
 from rag_api.documents.admin.common import _conflict
+from rag_api.settings import policy_names
+from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.policy import ADMIN
-from rag_shared.policy.document_view import Reader
 from rag_shared.policy.who import has_role
-from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, stored_keys, stored_row
-from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, read_policy, stored_keys, stored_row
 
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
 _INSERT_SQL = """
@@ -37,24 +37,29 @@ SET setting_value = $2::jsonb, version = version + 1, updated_by = $3
 WHERE setting_key = $1
 RETURNING version
 """
-_NAMES_DEPTS = ("document_permissions", "upload_review_permissions", "document_view_permissions")  # 규칙에 부서 코드를 적는 설정
+NOT_OPEN_YET = ("roles", "account_permissions")
 
 
+_ADD_ROLES_SQL = "INSERT INTO account_role (role_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING"  # 이름은 지우지 않음: 계정이 가리킴
 PERMISSION_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 누가 무엇을 할 수 있는지 정하는 설정
 
 
-def may_edit(who: Reader, key: str) -> bool:
-    """이 설정을 고칠 수 있는지. 모르는 이름은 시스템 관리자에게 지나가고 뒤에서 404."""
+def may_edit(ctx: AuthContext, can: Collection[str], key: str) -> bool:
+    """이 설정을 고칠 수 있는지. `can` 은 그 사람의 역할이 하는 일(`RolesPolicy.abilities`). 모르는 이름은 시스템 관리자에게 지나가고 뒤에서 404."""
     if key == "roles":  # A급이 열리는 자리
-        return has_role(who.ctx)
-    return "edit_permissions" in who.can if key in PERMISSION_KEYS else has_role(who.ctx, (ADMIN,))
+        return has_role(ctx)
+    return "edit_permissions" in can if key in PERMISSION_KEYS else has_role(ctx, (ADMIN,))
 
 
-def shown_keys(who: Reader) -> list[str]:
+def shown_keys(ctx: AuthContext, can: Collection[str]) -> list[str]:
     """조회에 보일 설정: 시스템 관리자와 전사 관리자는 모두, 권한 설정만 고치는 역할은 그 설정들과 역할(규칙에 적을 이름)."""
-    if has_role(who.ctx, (ADMIN,)):
-        return list(KEYS)
-    return [key for key in KEYS if key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in who.can else []
+    if has_role(ctx, (ADMIN,)):
+        return [key for key in KEYS if key not in NOT_OPEN_YET]
+    return [key for key in KEYS if key not in NOT_OPEN_YET and key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in can else []
+
+
+def not_editable() -> ApiError:
+    return ApiError(403, "ROLE_REQUIRED", "이 설정을 고칠 권한이 필요합니다.")
 
 
 def _mismatch() -> ApiError:
@@ -87,7 +92,7 @@ def _item(key: str, rows, snapshot) -> PolicyItem:
 def _validated(key: str, value: dict) -> dict:
     if key in MOVED_TO:
         raise _conflict("SETTING_MOVED", f"이 설정은 {MOVED_TO[key]} 로 옮겼습니다. 그 설정을 조회해 고쳐 주세요.", moved_to=MOVED_TO[key])
-    if key not in KEYS:
+    if key not in KEYS or key in NOT_OPEN_YET:
         raise ApiError(404, "NOT_FOUND", "고칠 수 있는 정책 설정 키가 아닙니다.")
     try:
         parsed = parse_setting(key, value)
@@ -96,25 +101,6 @@ def _validated(key: str, value: dict) -> dict:
         field = ".".join(["value", *map(str, first["loc"])])
         raise ApiError(422, "VALIDATION_FAILED", f"{field}: {first['msg']}", {"field": field}) from None
     return parsed.model_dump(mode="json")
-
-
-def _named_depts(value: dict) -> list[tuple[str, str]]:
-    """규칙과 금지에 적은 (부서 코드, 그 칸). `all` · `own_dept` 는 목록이 아니라 글자 하나, 보기 규칙의 목록에는 부서가 아닌 말(`VIEW_WORDS`)도 듦."""
-    rows = [(f"value.{part}.{n}", row) for part in ("rules", "deny") for n, row in enumerate(value.get(part, ()))]
-    fields = [field for at, row in rows for field in ((f"{at}.who.depts", row["who"]["depts"]), (f"{at}.scope", row.get("scope")))]
-    named = [(code, field) for field, codes in fields if isinstance(codes, list) for code in codes if code != "*"]
-    views = [(f"{at}.allowed_depts", row.get("allowed_depts")) for at, row in rows]
-    return named + [(code, field) for field, codes in views if isinstance(codes, list) for code in codes if code not in VIEW_WORDS]
-
-
-async def _check_depts_exist(conn, key: str, value: dict) -> None:
-    """오타가 부서 코드로 저장되면 그 줄이 아무에게도 안 닿음. 폐지된 부서는 받음: 그 부서의 문서가 남아 있음."""
-    named = _named_depts(value) if key in _NAMES_DEPTS else []
-    rows = await conn.fetch("SELECT dept_code FROM department WHERE dept_code = ANY($1::text[])", [code for code, _ in named])
-    known = {r["dept_code"] for r in rows}
-    for code, field in named:
-        if code not in known:
-            raise ApiError(422, "VALIDATION_FAILED", f"{field}: '{code}' 은(는) 없는 부서 코드입니다.", {"field": field})
 
 
 async def _before_first_save(conn, key: str) -> dict:
@@ -146,14 +132,28 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
     return int(row["version"]), int(after_version), json.loads(row["val"])
 
 
+async def _check_names(conn, key: str, after: dict, ctx: AuthContext) -> None:
+    """역할 이름이 든 설정은 줄을 선 뒤에 봄: 저장하는 사람의 지금 역할, 값에 적은 부서와 역할, 빼려는 역할을 쓰는 곳."""
+    if key in policy_names.NAMES_ROLES:
+        await lock_accounts(conn)
+        actor = await current_actor(conn, ctx)
+        roles = await read_policy(conn, "roles")
+        if actor is None or not may_edit(actor, roles.abilities(actor), key):
+            raise not_editable()
+    await policy_names.check_depts(conn, key, after)
+    await policy_names.check_roles(conn, key, after)
+
+
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
                         ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
     after = _validated(key, body.value)
     masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
-            await _check_depts_exist(conn, key, after)
+            await _check_names(conn, key, after, ctx)
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
+            if key == "roles":
+                await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
                 "key": key, "before_version": before_version, "after_version": after_version,
                 "before": before, "after": after, "reason": masked_reason, "trace_id": trace_id,

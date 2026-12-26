@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.policy.document_view import Reader, reader
+from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
@@ -65,9 +66,11 @@ KEYS: dict[str, type[BaseModel]] = {
     "answer_record": AnswerRecordPolicy,
     "document_permissions": DocumentPermissions,
     "document_view_permissions": DocumentViewPermissions,
+    "roles": RolesPolicy,
+    "account_permissions": AccountPermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "admin_features": AdminFeatures(),
@@ -84,6 +87,8 @@ DEFAULTS: dict[str, BaseModel] = {
     "answer_record": DEFAULT_ANSWER_RECORD,
     "document_permissions": DEFAULT_DOCUMENT_PERMISSIONS,
     "document_view_permissions": DEFAULT_DOCUMENT_VIEW_PERMISSIONS,
+    "roles": DEFAULT_ROLES,
+    "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
 }
 
 
@@ -138,7 +143,7 @@ def view_policy(request) -> DocumentViewPermissions:
 
 def role_policy(request) -> RolesPolicy:
     """요청에 고정한 스냅샷의 역할."""
-    return DEFAULT_ROLES
+    return request_policy(request, "roles")
 
 
 def request_reader(request, ctx: AuthContext) -> Reader:
@@ -191,7 +196,7 @@ def _used_version(key: str, rows, policies, current) -> int:
 
 
 # 더 새 판의 앱이 쓰는, 문서를 볼 수 있는 사람을 정하는 설정. 그 설정을 읽게 되면 여기서 뺌
-NOT_READ_YET = ("roles",)
+NOT_READ_YET = ("roles", "account_permissions")
 
 
 async def reject_unread_view_rules(conn) -> None:
