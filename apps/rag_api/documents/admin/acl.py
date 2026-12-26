@@ -3,7 +3,6 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AclRollbackRequest,
@@ -13,9 +12,11 @@ from rag_api.contracts.documents_admin import (
     DiscoverableRequest,
 )
 from rag_api.documents.admin.common import (
+    Access,
     _ACL_KEYS,
     _conflict,
-    _fetch_doc_and_versions,
+    _fetch_managed,
+    _reload,
     _validate_grade_depts,
     build_document,
 )
@@ -23,19 +24,26 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.permission import Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import DEPT_LEVELS
-from rag_shared.workflow_policy import DocumentWorkflowPolicy
+
+
+def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) -> Decision | None:
+    """바뀌는 칸(`after`)마다 필요한 행위가 모두 있어야 함. 막히면 첫 까닭. 존재 공개를 끄는 것은 닫히는 쪽이라 묻지 않음."""
+    needed = ((Action.UPDATE_ACL, "security_level" in after or "allowed_depts" in after), (Action.CHANGE_OWNER, "dept_owner" in after),
+              (Action.SET_DISCOVERABLE, after.get("is_discoverable", False)))
+    decisions = (decide(g, action, doc, after) for action, changes in needed if changes)
+    return next((decision for decision in decisions if not decision.allowed), None)
 
 
 async def _commit_acl_change(
-    conn, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]],
+    pool, conn, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]],
     new_level: str, new_depts: list[str], new_owner: str, new_disc: bool,
-    *, action: str, ctx: AuthContext, cycle: DocumentReviewCycle, day: date,
-    warnings: list[str], masked_reason: str | None, trace_id: str, ip: str | None,
+    *, action: str, who: Access, cycle: DocumentReviewCycle, day: date,
+    warnings: list[str], masked_reason: str | None,
     extra_detail: Mapping[str, Any] | None = None,
-    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentAclResponse:
     doc_id = doc["doc_id"]
     before: dict[str, Any] = {}
@@ -51,37 +59,36 @@ async def _commit_acl_change(
         before["is_discoverable"], after["is_discoverable"] = doc["is_discoverable"], new_disc
 
     if not before:
-        summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
-        return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
+        summary = build_document(doc, versions, day, cycle, who=who)
+        return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=who.trace_id)
 
+    if (refused := acl_refusal(who.manage, doc, after)) is not None:
+        raise who.refuse(pool, doc_id, "acl", refused)
     await conn.execute(
         "UPDATE document SET security_level = $2, allowed_depts = $3, dept_owner = $4, is_discoverable = $5"
         " WHERE doc_id = $1",
         doc_id, new_level, new_depts, new_owner, new_disc,
     )
-    detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": trace_id}
+    detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": who.trace_id}
     if masked_reason is not None:
         detail["reason"] = masked_reason
-    log_id = await audit.record(conn, action, ctx.user_id, None, detail, ip)
-    updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
-    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
-    return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=trace_id)
+    log_id = await audit.record(conn, action, who.ctx.user_id, None, detail, who.ip)
+    updated_doc, updated_versions = await _reload(conn, doc_id)
+    summary = build_document(updated_doc, updated_versions, day, cycle, who=who)
+    return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=who.trace_id)
 
 
 async def update_acl(
     pool,
     doc_id: str,
     body: AclUpdateRequest,
-    ctx: AuthContext,
+    who: Access,
     cycle: DocumentReviewCycle,
-    trace_id: str,
     *,
-    ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy,
     pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
-    """7.1 열람 값 · 소관 부서 변경(ADMIN 전용). 등급이 B가 아니게 되면 is_discoverable=false."""
+    """7.1 열람 값 · 소관 부서 변경. 등급이 B가 아니게 되면 is_discoverable=false."""
     if body.security_level is None and body.allowed_depts is None and body.dept_owner is None:
         raise ApiError(422, "VALIDATION_FAILED", "바꿀 열람 값이나 소관 부서를 하나 이상 보내세요.", {"field": "security_level"})
     if (body.security_level is None) != (body.allowed_depts is None):
@@ -98,7 +105,7 @@ async def update_acl(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "acl", Action.UPDATE_ACL, Action.CHANGE_OWNER)
 
         codes_to_check: list[str] = []
         if body.dept_owner is not None:
@@ -118,10 +125,9 @@ async def update_acl(
         new_disc = can_be_discoverable(new_level) and doc["is_discoverable"]
 
         return await _commit_acl_change(
-            conn, doc, versions, new_level, new_depts, new_owner, new_disc,
-            action="doc_acl_update", ctx=ctx, cycle=cycle, day=day,
-            warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
-            policy=policy,
+            pool, conn, doc, versions, new_level, new_depts, new_owner, new_disc,
+            action="doc_acl_update", who=who, cycle=cycle, day=day,
+            warnings=warnings, masked_reason=masked_reason,
         )
 
 
@@ -129,21 +135,18 @@ async def rollback_acl(
     pool,
     doc_id: str,
     body: AclRollbackRequest,
-    ctx: AuthContext,
+    who: Access,
     cycle: DocumentReviewCycle,
-    trace_id: str,
     *,
-    ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy,
     pii_block: Collection[str],
 ) -> AdminDocumentAclResponse:
-    """7.2 열람 값 · 소관 부서 되돌리기(ADMIN 전용). 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
+    """7.2 열람 값 · 소관 부서 되돌리기. 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
     masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "acl", Action.UPDATE_ACL, Action.CHANGE_OWNER)
         entry = await audit.get_audit_log(conn, body.log_id)
         if entry is None:
             raise ApiError(404, "NOT_FOUND", "감사 기록을 찾을 수 없습니다.")
@@ -186,11 +189,10 @@ async def rollback_acl(
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
 
         return await _commit_acl_change(
-            conn, doc, versions, target_level, target_depts, target_owner, target_disc,
-            action="doc_acl_rollback", ctx=ctx, cycle=cycle, day=day,
-            warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
+            pool, conn, doc, versions, target_level, target_depts, target_owner, target_disc,
+            action="doc_acl_rollback", who=who, cycle=cycle, day=day,
+            warnings=warnings, masked_reason=masked_reason,
             extra_detail={"log_id": str(body.log_id)},
-            policy=policy,
         )
 
 
@@ -198,41 +200,38 @@ async def set_discoverable(
     pool,
     doc_id: str,
     body: DiscoverableRequest,
-    ctx: AuthContext,
+    who: Access,
     cycle: DocumentReviewCycle,
-    trace_id: str,
     *,
-    ip: str | None,
     today: date | None = None,
-    policy: DocumentWorkflowPolicy,
 ) -> AdminDocumentResponse:
     """7.3 존재 공개 표시. B급 검사를 먼저(409 NOT_GRADE_B), 같은 값이면 200 · 감사 0건."""
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.SET_DISCOVERABLE)
         if not can_be_discoverable(doc["security_level"]):
             raise _conflict("NOT_GRADE_B", "B급 문서만 존재 공개 표시를 바꿀 수 있습니다.")
 
         if doc["is_discoverable"] == body.is_discoverable:
-            summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
-            return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)
+            summary = build_document(doc, versions, day, cycle, who=who)
+            return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=who.trace_id)
 
         await conn.execute("UPDATE document SET is_discoverable = $2 WHERE doc_id = $1", doc_id, body.is_discoverable)
         await audit.record(
             conn,
             "doc_acl_update",
-            ctx.user_id,
+            who.ctx.user_id,
             None,
             {
                 "doc_id": doc_id,
                 "before": {"is_discoverable": doc["is_discoverable"]},
                 "after": {"is_discoverable": body.is_discoverable},
-                "trace_id": trace_id,
+                "trace_id": who.trace_id,
             },
-            ip,
+            who.ip,
         )
-        updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
+        updated_doc, updated_versions = await _reload(conn, doc_id)
 
-    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
-    return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)
+    summary = build_document(updated_doc, updated_versions, day, cycle, who=who)
+    return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=who.trace_id)

@@ -4,13 +4,13 @@
 """
 from rag_api.documents.admin.acl import rollback_acl, set_discoverable, update_acl
 from rag_api.documents.admin.common import (
+    Access,
     build_document,
     can_view_rejection,
     check_reason,
     diff_markdown,
-    scope_predicate,
 )
-from rag_api.documents.admin.markdown import Reader, get_version_markdown
+from rag_api.documents.admin.markdown import get_version_markdown
 from rag_api.documents.admin.mutations import (
     abandon_document,
     expire_document,
@@ -24,7 +24,7 @@ from rag_api.documents.admin.restore import approve_version, get_restore_job, re
 from rag_shared import audit
 
 __all__ = [
-    "Reader",
+    "Access",
     "abandon_document",
     "approve_version",
     "audit",
@@ -43,7 +43,6 @@ __all__ = [
     "reject_version",
     "rollback_acl",
     "rollback_version",
-    "scope_predicate",
     "set_discoverable",
     "unpublish_document",
     "update_acl",

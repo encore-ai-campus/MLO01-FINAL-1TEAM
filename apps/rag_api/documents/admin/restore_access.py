@@ -6,7 +6,7 @@ from typing import Any
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import RestoreAccess, RestoreAccessChange
-from rag_api.documents.admin.common import _conflict
+from rag_api.documents.admin.common import _conflict, valid_pending_doc_type
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
 from rag_shared.policy.protection import Gate, blocks
 from rag_shared.version_header import own_header
@@ -37,6 +37,12 @@ async def access_after(conn, kind: str, doc: Mapping[str, Any], target: Mapping[
     if access_change(doc, after) is not None and not await conn.fetchval(CAN_NARROW_SQL):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "열람 범위를 좁히며 되돌리는 데 필요한 DB 함수가 아직 서버 DB 에 없습니다.")
     return after
+
+
+def restored_document(doc: Mapping[str, Any], target: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """그 판을 올린 뒤 문서의 종류와 등급. 머리말의 종류를 읽을 수 없으면 지금 종류(워커와 같음)."""
+    kind = valid_pending_doc_type(own_header(target["head"], doc["doc_id"]))
+    return {"doc_type": kind or doc["doc_type"], "security_level": after["security_level"]}
 
 
 def access_change(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> RestoreAccessChange | None:

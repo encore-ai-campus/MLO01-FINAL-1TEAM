@@ -5,11 +5,15 @@ from fastapi import Depends, Path, Request
 
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, PgText
+from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
+from rag_api.documents.admin import Access
+from rag_shared.audit import client_ip
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.policy import ADMIN
+from rag_shared.policy.permission import Action, Granted, granted, permitted
 from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
@@ -92,19 +96,40 @@ def require_feature(feature: str):
     return dependency
 
 
-async def require_doc_reviewer(
-    request: Request,
-    ctx: Annotated[AuthContext, Depends(require_trusted_active)],
-) -> AuthContext:
-    policy = workflow_policy(request)
-    if not policy.has_any_review_access(ctx):
-        raise ApiError(403, "ROLE_REQUIRED", "문서 검수 권한이 필요합니다.")
-    if ctx.role == "DEPT_MANAGER" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
+def doc_access(request: Request, ctx: AuthContext) -> Access:
+    """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
+    workflow = workflow_policy(request)
+    return Access(ctx, manage=granted(ctx, DEFAULT_DOCUMENT_PERMISSIONS.rules), review=granted(ctx, workflow.review_rules),
+                  workflow=workflow, trace_id=trace_id(request), ip=client_ip(request))
+
+
+def _check_dept(*grants: Granted) -> None:
+    if any(g.needs_dept for g in grants):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
-    return ctx
+
+
+async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Access:
+    """목록 · 상세 · 검수: 관리나 검수 규칙이 하나라도 맞는 사람. 어느 문서인지는 읽을 때 봄."""
+    who = doc_access(request, ctx)
+    if not (who.manage.rules or who.review.rules):
+        raise ApiError(403, "ROLE_REQUIRED", "문서 검수 권한이 필요합니다.")
+    _check_dept(who.manage, who.review)
+    return who
+
+
+def require_action(*actions: Action, message: str = "문서 관리 권한이 필요합니다."):
+    """문서를 바꾸는 요청: 이 가운데 한 행위라도 열려 있는 사람. 그 문서에 되는지는 읽은 뒤에 봄."""
+    async def dependency(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Access:
+        who = doc_access(request, ctx)
+        if not permitted(who.manage, *actions):
+            raise ApiError(403, "ROLE_REQUIRED", message)
+        _check_dept(who.manage)
+        return who
+    return dependency
 
 
 async def require_doc_manager(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    """추천 질문(OJT)의 관리 화면. 문서 관리는 `require_action`."""
     if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
         raise ApiError(403, "ROLE_REQUIRED", "문서 관리 권한이 필요합니다.")
     if ctx.role == "DEPT_MANAGER" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
@@ -125,6 +150,6 @@ async def require_feedback_admin(request: Request,
     return ctx
 
 
-DocReviewer = Annotated[AuthContext, Depends(require_doc_reviewer)]
+DocReader = Annotated[Access, Depends(require_doc_reader)]
 DocManager = Annotated[AuthContext, Depends(require_doc_manager)]
 DocAdmin = Annotated[AuthContext, Depends(require_doc_admin)]

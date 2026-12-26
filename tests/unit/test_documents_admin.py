@@ -23,12 +23,14 @@ from rag_api.contracts.documents_admin import (
     RollbackVersionRequest,
     UnpublishRequest,
 )
-from rag_api.documents.admin import build_document, can_view_rejection, check_reason, diff_markdown
+from rag_api.adapters.rest.deps import DEFAULT_DOCUMENT_PERMISSIONS
+from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason, diff_markdown
 from rag_api.main import create_app
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.policy.permission import granted
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
@@ -87,6 +89,10 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
         active_pack="it_service",
         snapshot_at=datetime(2026, 12, 9, 1, 0, tzinfo=UTC),
     )
+
+
+def _who(ctx, policy=DEFAULT_WORKFLOW_POLICY):
+    return Access(ctx, granted(ctx, DEFAULT_DOCUMENT_PERMISSIONS.rules), granted(ctx, policy.review_rules), policy, "t-unit")
 
 
 # --- 상태 판정 · verify_due_on · flags ------------------------------------------------------------------------
@@ -257,19 +263,19 @@ def test_request_contracts_enforce_nfc_length_strict_types_and_forbid_extra():
 
 
 def test_can_view_rejection_follows_visible_set():
-    admin = _ctx(role="ADMIN", dept="COMMON")
-    mgr = _ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",))
+    admin = _who(_ctx(role="ADMIN", dept="COMMON"))
+    mgr = _who(_ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",)))
     for allowed in (["PUBLIC"], ["ALL_EMP"], ["HR"], ["FIN"]):
-        assert can_view_rejection(admin, allowed) is True
-    assert can_view_rejection(mgr, ["PUBLIC"]) is True
-    assert can_view_rejection(mgr, ["ALL_EMP"]) is True
-    assert can_view_rejection(mgr, ["HR"]) is True
-    assert can_view_rejection(mgr, ["OPS"]) is True
-    assert can_view_rejection(mgr, ["FIN"]) is False
-    emp = _ctx(role="EMPLOYEE", dept="HR")
-    assert can_view_rejection(emp, ["PUBLIC"]) is False
-    assert can_view_rejection(emp, ["ALL_EMP"]) is False
-    assert can_view_rejection(emp, ["HR"]) is False
+        assert can_view_rejection(admin, _doc(dept_owner='HR', security_level='B', allowed_depts=allowed)) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["PUBLIC"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["ALL_EMP"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["HR"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["OPS"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["FIN"])) is False
+    emp = _who(_ctx(role="EMPLOYEE", dept="HR"))
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["PUBLIC"])) is False
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["ALL_EMP"])) is False
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["HR"])) is False
 
 
 def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
@@ -296,12 +302,12 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
     }
     mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
     admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
-    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=mgr_ctx, policy=policy)
+    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(mgr_ctx, policy))
     assert mgr_view.pending is not None
     assert mgr_view.pending.review_reason == "manual_review"
     assert (mgr_view.pending.source_format, mgr_view.pending.warnings) == ("pdf", ["WARN:CONVERT_IMAGE:2:p3-4"])
     assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
-    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=admin_ctx, policy=policy)
+    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(admin_ctx, policy))
     assert admin_view.pending is not None
     assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
 
@@ -437,18 +443,16 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     enqueued = []
 
-    async def fetch(conn, ctx, doc_id, *, lock=False, **_):  # #161 은 정책 · 지정 검수자 인자를 더 넘김
-        assert lock
+    async def fetch(conn, who, doc_id):
         return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head) | {"uploaded_by": None}]
 
     async def enqueue(*args, **kwargs):
         enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
         return UUID(int=9)
 
-    monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
+    monkeypatch.setattr(restore, "_fetch_reviewed", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
-    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None,
-                                  policy=DEFAULT_WORKFLOW_POLICY, pii_block=PII_BLOCK)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _who(_ctx()), pii_block=PII_BLOCK)
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]

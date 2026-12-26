@@ -1,9 +1,10 @@
-"""문서 관리 API 공용 SQL · 소관 범위 · 판/문서 빌더 · 검증 헬퍼(documents_admin.md §2~§7).
+"""문서 관리 API 공용 SQL · 요청자의 권한 · 판/문서 빌더 · 검증 헬퍼(documents_admin.md §2~§7).
 
 문서 · 청크를 읽는 모든 문서 관리 SQL 상수 12종은 이 모듈에만 위치하며,
-READS_DOCS 대상 SQL 은 모두 `{scope}`(ADMIN=TRUE, DEPT_MANAGER=`d.dept_owner = $?`)를 강제합니다.
+READS_DOCS 대상 SQL 은 모두 `{scope}`(회사 규칙으로 보이는 문서, `manageable_docs`)를 강제합니다.
 """
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any, NamedTuple
@@ -17,23 +18,19 @@ from rag_api.contracts.documents_admin import (
     DocumentFlags,
     PendingVersionSummary,
 )
-from rag_api.documents.service import HEAD_CHARS, not_found, version_level
+from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
+from rag_shared.policy.permission import Action, Decision, Granted, decide
+from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, is_outside, passes_outside
-from rag_shared.policy.protection_sql import not_outside_sql
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import (
-    DesignatedReviewerRule,
-    DocumentWorkflowPolicy,
-    REVIEW_REASONS,
-    evaluate_review,
-)
+from rag_shared.workflow_policy import REVIEW_REASONS, DocumentWorkflowPolicy, evaluate_review
 
 _CLASSIFY_REASONS = REVIEW_REASONS
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
@@ -135,86 +132,37 @@ WHERE {scope} AND r.job_id = {job_id} AND r.job_type = 'restore'
 """
 
 
-def _or_sql(clauses: Sequence[Sql]) -> Sql:
-    if not clauses:
-        return Sql("FALSE")
-    combined = clauses[0]
-    for clause in clauses[1:]:
-        combined = combined + Sql(" OR ") + clause
-    return Sql("(") + combined + Sql(")")
+@dataclass(frozen=True)
+class Access:
+    """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
+    ctx: AuthContext
+    manage: Granted  # 문서 관리 규칙
+    review: Granted  # 검수 규칙(역할 · 지정 검수자)
+    workflow: DocumentWorkflowPolicy  # 자기 승인 금지
+    trace_id: str
+    ip: str | None = None
+
+    def hide(self, pool, doc_id: str, via: str, reason: str = "grade_a_denied") -> ApiError:
+        """핵심 보호가 숨기는 문서: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
+        audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
+        return not_found()
+
+    def refuse(self, pool, doc_id: str, via: str, refused: Decision) -> ApiError:
+        """던질 오류. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
+        hidden = self.hide(pool, doc_id, via) if refused.reason == "grade_a_denied" else None
+        return hidden if hidden and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
-def _designated_sql(rules: Sequence[DesignatedReviewerRule], d: str) -> Sql | None:
-    clauses: list[Sql] = []
-    for rule in rules:
-        types = list(rule.doc_types)
-        if "*" in rule.dept_codes:
-            clauses.append(Sql(f"{d}.doc_type = ANY($?::text[])", (types,)))
-        else:
-            clauses.append(
-                Sql(f"({d}.dept_owner = ANY($?::text[]) AND {d}.doc_type = ANY($?::text[]))",
-                    (list(rule.dept_codes), types))
-            )
-    return _or_sql(clauses) if clauses else None
+def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = False) -> Sql:
+    """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
 
-
-def scope_predicate(
-    ctx: AuthContext,
-    d: str = "d",
-    *,
-    policy: DocumentWorkflowPolicy,
-    include_designated: bool = False,
-    require_pending_for_designated: bool = True,
-    exclude_outside_grade_a: bool = True,
-) -> Sql:
-    """관리·검수 범위 조각(`{scope}`):
-    - ADMIN: TRUE
-    - DEPT_MANAGER: 본인 소관 부서(겸직 제외); `include_designated=True`일 때만 지정 검수자 규칙(비소속 A급·pending_review 조건 포함) 합산
-    - 지정 검수자 단독 계정: `include_designated=True`일 때만 매칭 (dept_owner, doc_type) (+ 비소속 A급 SQL 제외 + pending_review 존재 강제)."""
-    if ctx.role == "ADMIN":
-        return Sql("TRUE")
-    designated = policy.designated_rules_for(ctx.user_id) if include_designated else ()
-    if ctx.role == "DEPT_MANAGER":
-        branches: list[Sql] = []
-        if ctx.dept_code:
-            branches.append(Sql(f"{d}.dept_owner = $?", (ctx.dept_code,)))
-        if include_designated and designated:
-            d_sql = _designated_sql(designated, d)
-            if d_sql is not None:
-                if exclude_outside_grade_a:
-                    d_sql = Sql("(") + d_sql + Sql(" AND ") + not_outside_sql(ctx, d) + Sql(")")
-                if require_pending_for_designated:
-                    d_sql = Sql("(") + d_sql + Sql(
-                        f" AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = {d}.doc_id AND pv.version_status = 'pending_review')"
-                    ) + Sql(")")
-                branches.append(d_sql)
-        return _or_sql(branches)
-
-    if not include_designated:
-        return Sql("FALSE")
-
-    branches = []
-    role_rule = policy.review.roles.get(ctx.role) if ctx.role is not None else None
-    if role_rule is not None and (role_rule.can_approve or role_rule.can_reject):
-        types = list(role_rule.doc_types)
-        if role_rule.scope == "all":
-            branches.append(Sql(f"{d}.doc_type = ANY($?::text[])", (types,)))
-        elif ctx.dept_code:
-            branches.append(Sql(f"({d}.dept_owner = $? AND {d}.doc_type = ANY($?::text[]))", (ctx.dept_code, types)))
-    if designated:
-        d_sql = _designated_sql(designated, d)
-        if d_sql is not None:
-            branches.append(d_sql)
-    if not branches:
-        return Sql("FALSE")
-    pred = _or_sql(branches)
-    if exclude_outside_grade_a:
-        pred = pred + Sql(" AND ") + not_outside_sql(ctx, d)
-    if require_pending_for_designated:
-        pred = pred + Sql(
-            f" AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = {d}.doc_id AND pv.version_status = 'pending_review')"
-        )
-    return Sql("(") + pred + Sql(")")
+    `protect` 는 소속 밖 A급을 SQL 에서 뺌(목록). 문서 하나를 부르는 자리는 읽은 뒤에 막고 감사를 남김."""
+    found = visible_clauses(who.manage, protect=protect)
+    if review:
+        waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
+        found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
+                  for clause in visible_clauses(who.review, protect=protect) if clause not in found]
+    return any_of(found)
 
 
 def _to_kst(dt: datetime | None) -> datetime | None:
@@ -268,14 +216,12 @@ def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
     return ReviewAccess(reason is not None and not passes_outside(Gate.REVIEW, ctx), reason)
 
 
-def can_view_rejection(ctx: AuthContext, allowed_depts: Sequence[str]) -> bool:
-    """반려 이력 공개 범위(22차 3-1 · P1-1): ADMIN 은 전 문서, DEPT_MANAGER 는 열람 집합 교집합, 그 외 비공개."""
-    if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
+def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
+    """반려 이력 공개 범위(22차 3-1 · P1-1): 규칙이 허용하고, 그 문서를 볼 수 있을 때."""
+    if not decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed:
         return False
-    depts = visible_set(ctx)
-    if depts is None:
-        return True
-    return bool(set(depts) & set(allowed_depts))
+    depts = visible_set(who.ctx)
+    return depts is None or bool(set(depts) & set(doc["allowed_depts"]))
 
 
 def _is_current_version(doc_row: Mapping[str, Any], ver: Mapping[str, Any], today: date) -> bool:
@@ -314,11 +260,11 @@ def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
     return raw if isinstance(raw, str) and raw in DOC_TYPES else None
 
 
-def check_can_view_version(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
+def check_can_view_version(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
     """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. 문서 종류는 그 판의 머리말에서."""
     meta, _ = split_header(target["raw_markdown"] or "")
-    decision = evaluate_review(policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"],
-                               pending_doc_type=valid_pending_doc_type(meta), uploaded_by=target["uploaded_by"], action="view")
+    decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=valid_pending_doc_type(meta),
+                               uploaded_by=target["uploaded_by"], action="view")
     if not decision.allowed:
         raise ApiError(403, decision.error_code, decision.message)
 
@@ -333,10 +279,9 @@ def build_document(
     today: date,
     cycle: DocumentReviewCycle,
     *,
-    ctx: AuthContext | None = None,
-    policy: DocumentWorkflowPolicy | None = None,
+    who: Access | None = None,
 ) -> AdminDocument:
-    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. 검수 버튼(`ctx`)을 그릴 때는 요청의 `policy` 를 같이 넘김."""
+    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. `who` 가 있으면 그 사람이 할 수 있는 일을 채움."""
     current_row = _find_current(doc_row, versions, today)
     pending_row = _find_pending(versions)
 
@@ -359,30 +304,16 @@ def build_document(
             rec_owner = doc_row["dept_owner"]
         can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
         can_reject = True
-        if ctx is not None:
+        if who is not None:
             p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(ctx, doc_row, pending_row).blocked
+            reviewable = not _review_access(who.ctx, doc_row, pending_row).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(
-                policy,
-                ctx,
-                doc_dept_owner=doc_row["dept_owner"],
-                doc_type=doc_row["doc_type"],
-                pending_doc_type=p_doc_type,
-                uploaded_by=uploaded_by,
-                action="approve",
-            ).allowed
+                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="approve").allowed
             can_reject = reviewable and evaluate_review(
-                policy,
-                ctx,
-                doc_dept_owner=doc_row["dept_owner"],
-                doc_type=doc_row["doc_type"],
-                pending_doc_type=p_doc_type,
-                uploaded_by=uploaded_by,
-                action="reject",
-            ).allowed
+                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="reject").allowed
         pending = PendingVersionSummary(
             version_id=pending_row["version_id"],
             doc_version=pending_row["doc_version"],
@@ -492,24 +423,8 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
 
 
-async def _fetch_doc_and_versions(
-    conn,
-    ctx: AuthContext,
-    doc_id: str,
-    *,
-    lock: bool = False,
-    policy: DocumentWorkflowPolicy,
-    include_designated: bool = False,
-    require_pending_for_designated: bool = True,
-    exclude_outside_grade_a: bool = True,
-):
-    scope = scope_predicate(
-        ctx,
-        policy=policy,
-        include_designated=include_designated,
-        require_pending_for_designated=require_pending_for_designated,
-        exclude_outside_grade_a=exclude_outside_grade_a,
-    )
+async def _fetch_doc_and_versions(conn, doc_id: str, scope: Sql, *, lock: bool = False):
+    """`scope` 안의 문서와 모든 판. 없으면 404."""
     sql, args = render(LOCK_DOC_SQL if lock else GET_DOC_SQL, scope=scope, doc_id=doc_id)
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
@@ -517,6 +432,25 @@ async def _fetch_doc_and_versions(
     v_sql, v_args = render(DOC_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
     versions = await conn.fetch(v_sql, *v_args)
     return doc, versions
+
+
+async def _fetch_reviewed(conn, who: Access, doc_id: str):
+    """승인 · 반려할 문서를 잠그고 읽음. A급과 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
+    return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True), lock=True)
+
+
+async def _fetch_managed(pool, conn, who: Access, doc_id: str, via: str, *actions: Action):
+    """`actions` 가운데 하나라도 할 수 있는 문서를 잠그고 읽음. 바뀔 값은 아직 몰라 지금 문서로 묻고, 바꾸기 직전에 다시 물음."""
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False), lock=True)
+    decisions = [decide(who.manage, action, doc, doc) for action in actions]
+    if not any(decision.allowed for decision in decisions):
+        raise who.refuse(pool, doc_id, via, decisions[0])
+    return doc, versions
+
+
+async def _reload(conn, doc_id: str):
+    """바꾼 뒤의 문서. 권한은 이미 봤고, 바꾼 값 때문에 규칙 밖이 됐을 수 있어 다시 걸지 않음."""
+    return await _fetch_doc_and_versions(conn, doc_id, Sql("TRUE"))
 
 
 async def _has_pending_quarterly_task(conn, doc_id: str) -> bool:

@@ -2,24 +2,22 @@
 
 값은 DB `system_setting('document_workflow_policy')`(판은 그 행의 `version` 열 하나), 행이 없으면 `DEFAULT_WORKFLOW_POLICY`.
 """
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
+from pydantic import StrictBool, model_validator
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
+from rag_shared.policy.permission import ALL_ROLES, Action, DocType, PolicyModel, RoleName, Rule, SecurityLevel, Who, covers, granted
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 from rag_shared.upload_formats import MARKDOWN
 
-ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 UPLOAD_MODES = ("new", "new_version")
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
 
-RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
-DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
-SecurityLevel = Literal["A", "B", "C", "D"]
 UploadMode = Literal["new", "new_version"]
 ReviewScope = Literal["all", "own_dept"]
 ReviewAction = Literal["view", "approve", "reject"]
@@ -28,10 +26,6 @@ ReviewAction = Literal["view", "approve", "reject"]
 def _check_unique(values: tuple[str, ...], field: str) -> None:
     if len(set(values)) != len(values):
         raise ValueError(f"{field} must not contain duplicate values")
-
-
-class PolicyModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class RoleUploadRule(PolicyModel):
@@ -141,9 +135,28 @@ class ReviewPolicy(PolicyModel):
         return self
 
 
+class ReviewRule(Rule):
+    actions: tuple[Literal["browse", "approve", "reject"], ...]
+    scope: Literal["all", "own_dept"] | tuple[str, ...]  # 이 설정은 부서 이름을 가리지 않고 받아 왔음
+
+
+def _review_actions(rule: RoleReviewRule | DesignatedReviewerRule) -> tuple[str, ...]:
+    return ("browse", *(name for name, on in (("approve", rule.can_approve), ("reject", rule.can_reject)) if on))
+
+
 class DocumentWorkflowPolicy(PolicyModel):
     upload: UploadPolicy
     review: ReviewPolicy
+
+    @cached_property
+    def review_rules(self) -> tuple[ReviewRule, ...]:
+        """검수 설정을 권한 규칙의 모양으로. 역할의 줄과 사람의 줄을 같은 함수로 견주려고."""
+        roles = (ReviewRule(who=Who(roles=(role,)), actions=_review_actions(rule), scope=rule.scope, doc_types=rule.doc_types)
+                 for role, rule in self.review.roles.items())
+        people = (ReviewRule(who=Who(roles=ALL_ROLES, users=(str(rule.user_id),)), actions=_review_actions(rule),
+                             scope="all" if rule.dept_codes == ("*",) else rule.dept_codes, doc_types=rule.doc_types)
+                  for rule in self.review.designated_reviewers)
+        return (*roles, *people)
 
     def designated_rules_for(self, user_id: UUID | None) -> tuple[DesignatedReviewerRule, ...]:
         if user_id is None:
@@ -289,53 +302,28 @@ def evaluate_upload(
     return UploadDecision(True, requires_review=requires_review)
 
 
-def _action_ok(can_approve: bool, can_reject: bool, action: ReviewAction) -> bool:
-    if action == "approve":
-        return can_approve
-    if action == "reject":
-        return can_reject
-    return can_approve or can_reject
-
-
 def evaluate_review(
     policy: DocumentWorkflowPolicy,
     ctx: AuthContext,
+    doc: Mapping[str, Any],
     *,
-    doc_dept_owner: str,
-    doc_type: str,
     pending_doc_type: str | None = None,
     uploaded_by: UUID | None,
     action: ReviewAction,
 ) -> ReviewDecision:
+    """`doc` 은 문서의 지금 소관 · 종류 · 등급. `view`(변경점)는 승인이나 반려 가운데 하나라도 할 수 있으면 됨."""
     if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role is None:
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
                               message="문서 검수 권한이 없습니다.", audit_reason="role_required")
 
-    role_rule = policy.review.roles.get(ctx.role)
-    designated_rules = policy.designated_rules_for(ctx.user_id)
-
-    def _matches(target_doc_type: str) -> bool:
-        if role_rule is not None and _action_ok(role_rule.can_approve, role_rule.can_reject, action):
-            scope_ok = role_rule.scope == "all" or (
-                role_rule.scope == "own_dept" and bool(ctx.dept_code) and doc_dept_owner == ctx.dept_code
-            )
-            if scope_ok and target_doc_type in role_rule.doc_types:
-                return True
-        for rule in designated_rules:
-            if not _action_ok(rule.can_approve, rule.can_reject, action):
-                continue
-            dept_ok = "*" in rule.dept_codes or doc_dept_owner in rule.dept_codes
-            if dept_ok and target_doc_type in rule.doc_types:
-                return True
-        return False
-
-    if not _matches(doc_type):
+    wanted = {Action.APPROVE, Action.REJECT} if action == "view" else {action}
+    rules = [rule for rule in granted(ctx, policy.review_rules).rules if wanted & set(rule.actions)]
+    if not any(covers(rule, ctx, doc) for rule in rules):
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
                               message="이 문서의 검수 권한이 없습니다.", audit_reason="role_required")
-    if action in ("view", "approve", "reject") and pending_doc_type is not None and pending_doc_type != doc_type:
-        if not _matches(pending_doc_type):
-            return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                                  message="개정 판의 문서 유형에 대한 검수 권한이 없습니다.", audit_reason="role_required")
+    if pending_doc_type is not None and not any(covers(rule, ctx, {**doc, "doc_type": pending_doc_type}) for rule in rules):
+        return ReviewDecision(False, error_code="ROLE_REQUIRED",
+                              message="개정 판의 문서 유형에 대한 검수 권한이 없습니다.", audit_reason="role_required")
 
     # 역할 기반 자기 승인/반려 차단은 지정 검수자 규칙보다 항상 우선 적용(중복 권한 우회 방지).
     is_self = uploaded_by is not None and ctx.user_id is not None and uploaded_by == ctx.user_id

@@ -168,6 +168,16 @@ def plain(value):
     return re.sub(r"\b20\d\d-\d\d-\d\d\b", lambda m: m[0] if m[0] in ("2026-01-01", "2099-12-31") else "<today>" if m[0] == today_kst().isoformat() else "<day>", text)
 
 
+def compared(calls: list) -> list:
+    """바꾼 뒤 문서를 다시 읽는 둘(문서 · 모든 판)은 글을 견주지 않음: 권한은 이미 봤으므로 이제 문서 번호로만 읽음. 읽은 것은 응답이 견줌."""
+    out, wrote = [], False
+    for sql, args in calls:
+        wrote = wrote or sql.startswith(("UPDATE", "INSERT"))
+        again = wrote and next((name for start, name in (("SELECT (to_jsonb(d)", "문서"), ("SELECT v.version_id", "모든 판")) if sql.startswith(start)), None)
+        out.append([f"<다시 읽기: {again}>", []] if again else [sql, args])
+    return out
+
+
 def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -180,7 +190,7 @@ async def ask(app, recorder, actor, method, path, kw) -> dict:
         async with http(app) as client:
             res = await client.request(method, DOCS + path, headers={"X-Actor": actor}, **kw)
         await later.drain()
-        calls = plain(recorder.calls)
+        calls = compared(plain(recorder.calls))
         logs = await recorder.conn.fetch("SELECT action, actor_user_id::text AS actor, detail_json::text AS detail FROM auth_audit_log WHERE created_at = now() ORDER BY action, detail_json::text")
         body = plain(res.json()) if res.headers.get("content-type", "").startswith("application/json") else plain(res.text)
         return {"status": res.status_code, "body": body, "sql": calls, "audit": [[r["action"], r["actor"], plain(json.loads(r["detail"]))] for r in logs]}
@@ -205,6 +215,8 @@ async def snapshot() -> dict[str, dict]:
                 for actor in people:
                     for name, method, path, kw in requests():
                         out[f"{actor} · {name}"] = await ask(app, recorder, actor, method, path, kw)
+                        if picked:  # 지정 검수자의 조건은 글이 달라짐(고르는 문서는 같음). 응답과 감사만 견줌
+                            out[f"{actor} · {name}"]["sql"] = []
         finally:
             await conn.close()
     return out

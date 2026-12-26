@@ -290,40 +290,47 @@ def _review_roles(change) -> dict:
     return raw
 
 
-def test_review_scope_the_document_admin_cannot_apply_yet_is_refused_before_saving(monkeypatch):
-    """`ADMIN` · `DEPT_MANAGER` 검수 범위를 바꾸거나 빼면 422 이고 값 · 판 · 감사 그대로(회사별 규칙 조립 2단계 전 임시 제한)."""
+async def _seed_waiting(owner, doc_id: str, dept_owner: str) -> None:
+    """검수 대기 판 하나뿐인 C급 사규."""
+    head = f"---\ndoc_id: {doc_id}\ndept_owner: {dept_owner}\nallowed_depts: [ALL_EMP]\nsecurity_level: C\n---\n# 본문\n"
+    await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts)"
+                        " VALUES ($1, $1, 'official_policy', 1, 'it_service', $2, 'C', '{ALL_EMP}')", doc_id, dept_owner)
+    await owner.execute("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from)"
+                        " VALUES ($1, 'v1.0', $2, repeat('a', 64), 'pending_review', '2026-01-01')", doc_id, head)
+
+
+def test_review_rules_the_company_saves_decide_which_documents_open(monkeypatch):
+    """기본 검수 역할의 범위를 바꾸거나 빼도 저장되고, 앱을 다시 시작하지 않아도 다음 요청부터 그대로 보인다."""
     async def run():
         async with isolated_db() as db:
             await _seed_base(db.owner)
+            for doc_id, dept_owner in (("W-FIN", "FIN"), ("W-HR", "HR")):
+                await _seed_waiting(db.owner, doc_id, dept_owner)
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())
             async with app.router.lifespan_context(app), http(app) as client:
-                async def put(version: int, value: dict):
-                    return await client.put(f"{POLICIES_URL}/document_workflow_policy", headers={"x-actor": "admin"},
-                                            json={"version": version, "value": value, "reason": "검수 범위 변경"})
-                r = await put(0, DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"))
-                assert (r.status_code, r.json()["version"]) == (200, 1), r.text
-                for change, field in ((lambda roles: roles["DEPT_MANAGER"].update(scope="all"), "DEPT_MANAGER.scope"),
-                                      (lambda roles: roles.pop("DEPT_MANAGER"), "DEPT_MANAGER"),
-                                      (lambda roles: roles["ADMIN"].update(scope="own_dept"), "ADMIN.scope"),
-                                      (lambda roles: roles.pop("ADMIN"), "ADMIN")):
-                    r = await put(1, _review_roles(change))
-                    assert r.status_code == 422, (field, r.status_code, r.json().get("version"))
-                    error = r.json()["error"]
-                    assert (error["code"], error["field"]) == ("VALIDATION_FAILED", f"value.review.roles.{field}"), r.text
-                    assert error["message"] == (f"value.review.roles.{field}: 이 역할은 검수에서 빼거나 범위를 바꿀 수 없습니다"
-                                                "(문서 관리 화면에 아직 적용되지 않음). "
-                                                "문서 종류와 승인 · 반려 여부는 바꿀 수 있습니다."), r.text
-                assert await db.owner.fetchval(
-                    "SELECT version FROM system_setting WHERE setting_key = 'document_workflow_policy'") == 1
-                assert len(await _policy_audits(db.owner)) == 1
-                assert app.state.settings_snapshot.document_workflow_policy == DEFAULT_WORKFLOW_POLICY
-                employee = {"scope": "own_dept", "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}
-                r = await put(1, _review_roles(lambda roles: roles.update(EMPLOYEE=employee)))
-                assert (r.status_code, r.json()["version"]) == (200, 2), r.text
-                assert app.state.settings_snapshot.document_workflow_policy.review.roles["EMPLOYEE"].scope == "own_dept"
-                assert len(await _policy_audits(db.owner)) == 2
+                async def seen(actor: str):
+                    """(검수 대기 목록, 인사팀 문서 상세의 상태 코드)"""
+                    r = await client.get("/admin/v1/documents", headers={"x-actor": actor}, params={"view": "review"})
+                    detail = await client.get("/admin/v1/documents/W-HR", headers={"x-actor": actor})
+                    return [d["doc_id"] for d in r.json()["documents"]] if r.status_code == 200 else r.status_code, detail.status_code
+
+                both = ["W-FIN", "W-HR"]
+                assert [await seen(a) for a in ("admin", "dept_manager_fin", "employee_fin")] == [(both, 200), (["W-FIN"], 404), (403, 403)]
+                employee = {"scope": "own_dept", "doc_types": ["official_policy"], "can_approve": True, "can_reject": False}
+                for version, (change, actor, want) in enumerate((
+                        (lambda roles: roles["DEPT_MANAGER"].update(scope="all"), "dept_manager_fin", (both, 200)),
+                        (lambda roles: roles["DEPT_MANAGER"].update(doc_types=["ojt_guide"]), "dept_manager_fin", ([], 404)),
+                        (lambda roles: roles.pop("DEPT_MANAGER"), "dept_manager_fin", ([], 404)),
+                        (lambda roles: roles["ADMIN"].update(scope="own_dept"), "admin", (["W-FIN"], 200)),
+                        (lambda roles: roles.pop("ADMIN"), "admin", ([], 200)),
+                        (lambda roles: roles.update(EMPLOYEE=employee), "employee_fin", (["W-FIN"], 404)))):
+                    r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers={"x-actor": "admin"},
+                                         json={"version": version, "value": _review_roles(change), "reason": "검수 범위 변경"})
+                    assert (r.status_code, r.json().get("version")) == (200, version + 1), r.text
+                    assert await seen(actor) == want, version
+                assert len(await _policy_audits(db.owner)) == 6
 
     asyncio.run(run())
 

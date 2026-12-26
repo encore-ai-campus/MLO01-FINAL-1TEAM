@@ -46,6 +46,10 @@ def _ctx(role="ADMIN", dept="ENG", *, user_id=ADMIN_ID, status="ACTIVE", princip
     )
 
 
+def _doc(dept_owner: str, doc_type: str) -> dict:
+    return {"dept_owner": dept_owner, "doc_type": doc_type, "security_level": "C"}
+
+
 def _raw_default() -> dict:
     return DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
 
@@ -250,33 +254,33 @@ def test_evaluate_review_self_block_precedence_and_double_doc_type():
 
     # P3-2: DEPT_MANAGER also listed as designated reviewer still cannot self-approve!
     self_approve = evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=MGR_ID, action="approve"
+        policy, mgr, _doc("HR", "official_policy"), uploaded_by=MGR_ID, action="approve"
     )
     assert not self_approve.allowed and self_approve.audit_reason == "self_approval_blocked"
     # Default block_self_reject_roles=[] permits self-reject (withdrawal)
     assert evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=MGR_ID, action="reject"
+        policy, mgr, _doc("HR", "official_policy"), uploaded_by=MGR_ID, action="reject"
     ).allowed
     # Other uploader or uploaded_by=None allowed
     assert evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=None, action="approve"
+        policy, mgr, _doc("HR", "official_policy"), uploaded_by=None, action="approve"
     ).allowed
     assert evaluate_review(
-        policy, admin, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=ADMIN_ID, action="approve"
+        policy, admin, _doc("HR", "official_policy"), uploaded_by=ADMIN_ID, action="approve"
     ).allowed
 
     # P1-2 & P2-1: double doc_type check blocks pending_doc_type escalation/downgrade on view/approve/reject
     assert evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
+        policy, emp, _doc("ENG", "ojt_guide"), pending_doc_type="ojt_guide",
         uploaded_by=OTHER_ID, action="view",
     ).allowed
     assert evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
+        policy, emp, _doc("ENG", "ojt_guide"), pending_doc_type="ojt_guide",
         uploaded_by=OTHER_ID, action="approve",
     ).allowed
     for action in ("view", "approve", "reject"):
         dec = evaluate_review(
-            policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="official_policy",
+            policy, emp, _doc("ENG", "ojt_guide"), pending_doc_type="official_policy",
             uploaded_by=OTHER_ID, action=action,
         )
         assert not dec.allowed and dec.error_code == "ROLE_REQUIRED", action

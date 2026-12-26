@@ -1,0 +1,110 @@
+"""권한 규칙(`rag_shared.policy.permission`): 판정의 차례, 바뀔 값, 핵심 보호, 받지 않는 값."""
+from uuid import UUID
+
+import pytest
+from pydantic import ValidationError
+from test_protection import person
+
+from rag_shared.policy.permission import CHANGES, GATES, RESTORES, Action, Decision, Granted, decide, granted, permitted
+from rag_shared.policy.permission_sql import any_of, visible_clauses
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
+from rag_shared.sql import Sql
+
+OPEN = {"doc_type": "official_policy", "security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "FIN"}
+A_FIN = OPEN | {"security_level": "A", "allowed_depts": ["FIN"]}
+A_HR = A_FIN | {"allowed_depts": ["HR"]}  # 재무팀 소관인데 인사팀만 읽음
+HIDDEN, SEALED, NO_RULE = Decision(False, "grade_a_denied", hidden=True), Decision(False, "grade_a_denied"), Decision(False, "role_required")
+MANAGE = [action for action in Action if action not in (Action.APPROVE, Action.REJECT)]
+
+
+def rules(*items: dict):
+    return DocumentPermissions.model_validate({"rules": [{"scope": "all", **item} for item in items]}).rules
+
+
+def given(ctx, *actions: str, **more) -> Granted:
+    return granted(ctx, rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
+
+
+def test_every_action_has_a_gate():
+    assert set(GATES) == set(Action) and RESTORES < CHANGES
+
+
+def test_core_protection_is_asked_before_the_rules():
+    """규칙이 없어도 숨길 문서는 숨김으로 답해야 403 으로 있다는 것이 드러나지 않음."""
+    employee = person("EMPLOYEE", "FIN")
+    for action in MANAGE:
+        assert decide(given(employee, "browse"), action, A_HR, A_HR) == HIDDEN
+    assert decide(given(employee, "browse"), Action.UNPUBLISH, OPEN) == NO_RULE
+    assert decide(given(employee, "unpublish"), Action.UNPUBLISH, OPEN) == Decision(True)
+
+
+@pytest.mark.parametrize("action", sorted(CHANGES))
+def test_a_changing_action_must_say_what_it_writes(action):
+    with pytest.raises(ValueError, match="needs the values it will write"):
+        decide(granted(person("ADMIN", "FIN"), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
+
+
+@pytest.mark.parametrize("action", [Action.UPDATE_ACL, Action.CHANGE_OWNER])
+def test_only_an_admin_changes_who_reads_a_grade_a_document(action):
+    manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
+    for now, then in ((A_FIN, OPEN), (OPEN, A_FIN), (A_FIN, A_FIN)):
+        assert decide(manager, action, now, then) == SEALED and decide(admin, action, now, then) == Decision(True)
+    assert decide(manager, action, OPEN, OPEN) == Decision(True)
+
+
+@pytest.mark.parametrize("action", sorted(RESTORES))
+def test_only_an_admin_turns_a_document_into_grade_a_by_restoring(action):
+    manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
+    assert decide(manager, action, OPEN, A_FIN) == SEALED and decide(admin, action, OPEN, A_FIN) == Decision(True)
+    assert decide(manager, action, A_FIN, A_FIN) == Decision(True)  # 이미 A급인 자기 부서 문서는 회사가 열었으면 됨
+    assert decide(admin, action, A_HR, A_HR) == HIDDEN
+
+
+def test_both_the_current_and_the_changed_document_must_fit_the_rules():
+    g = given(person("ADMIN", "FIN"), "rollback", "update_acl", doc_types=["official_policy"], security_levels=["C", "D"])
+    assert decide(g, Action.ROLLBACK, OPEN, OPEN).allowed
+    assert decide(g, Action.ROLLBACK, OPEN, {"doc_type": "ojt_guide", "security_level": "C"}) == NO_RULE
+    assert decide(g, Action.UPDATE_ACL, OPEN, {"security_level": "B"}) == NO_RULE
+    assert decide(g, Action.UPDATE_ACL, OPEN | {"security_level": "B"}, OPEN) == NO_RULE
+
+
+def test_who_matches_on_role_primary_department_and_account_together():
+    rule = {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [str(UUID(int=1))]}, "actions": ["extend"]}
+    assert permitted(granted(person("EMPLOYEE", "HR"), rules(rule)), Action.EXTEND)
+    others = [person("NEW_HIRE", "HR"), person("EMPLOYEE", "FIN", ["HR"]), person("EMPLOYEE", None), person("EMPLOYEE", "HR", status="REJECTED")]
+    assert not any(granted(ctx, rules(rule)).rules for ctx in others)
+    other_account = rules(rule | {"who": rule["who"] | {"users": [str(UUID(int=2))]}})
+    assert not granted(person("EMPLOYEE", "HR"), other_account).rules
+
+
+@pytest.mark.parametrize("dept", [None, "", " "])
+def test_own_department_needs_a_department(dept):
+    g = granted(person("DEPT_MANAGER", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    assert g.needs_dept and not decide(g, Action.BROWSE, OPEN).allowed
+    assert dept or any_of(visible_clauses(g)) == Sql("FALSE")
+    assert not granted(person("ADMIN", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
+
+
+def test_whatever_can_be_done_can_be_seen():
+    assert rules({"who": {"roles": ["EMPLOYEE"]}, "actions": ["extend"]})[0].actions == ("browse", "extend")
+
+
+GOOD = {"who": {"roles": ["EMPLOYEE"]}, "actions": ["extend"], "scope": "all"}
+
+
+@pytest.mark.parametrize("change", [
+    {"who": {"roles": []}}, {"who": {"roles": ["CEO"]}}, {"who": {}}, {"who": {"roles": ["ADMIN", "ADMIN"]}},
+    {"who": {"roles": ["ADMIN"], "depts": []}}, {"who": {"roles": ["ADMIN"], "depts": ["*", "HR"]}}, {"who": {"roles": ["ADMIN"], "depts": ["own_dept"]}},
+    {"who": {"roles": ["ADMIN"], "users": []}}, {"who": {"roles": ["ADMIN"], "users": ["A" * 8 + "-0000-0000-0000-000000000000"]}},
+    {"actions": []}, {"actions": ["approve"]}, {"actions": ["extend", "extend"]},
+    {"scope": []}, {"scope": ["*"]}, {"scope": ["all"]}, {"scope": ["own_dept", "FIN"]}, {"scope": ["FIN", "FIN"]}, {"scope": [" FIN"]}, {"scope": 1},
+    {"doc_types": []}, {"security_levels": []}, {"security_levels": ["E"]}, {"note": "모르는 칸"},
+])
+def test_values_that_could_open_or_close_by_mistake_are_refused(change):
+    with pytest.raises(ValidationError):
+        DocumentPermissions.model_validate({"rules": [GOOD | change]})
+
+
+def test_an_empty_rule_list_is_refused():
+    with pytest.raises(ValidationError):
+        DocumentPermissions.model_validate({"rules": []})
