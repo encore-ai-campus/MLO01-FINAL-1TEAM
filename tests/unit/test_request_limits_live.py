@@ -29,6 +29,7 @@ def app():
     app.dependency_overrides[get_auth_context] = lambda: AuthContext(
         principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN", active_pack="it_service",
         snapshot_at=datetime.now(UTC))
+    app.state.split_version = None
     app.dependency_overrides[require_requester] = app.dependency_overrides[get_auth_context]  # 사전 변경 요청은 다른 역할의 기능
     return app
 
