@@ -30,10 +30,11 @@ def env(monkeypatch):
 
 @pytest.mark.parametrize("values, ok", [
     ({}, True),
-    ({"PIPE_S3_READ_TIMEOUT_S": "105"}, True),   # 5 × (2 × 5 + 1 + 105) + 15 = 595초
-    ({"PIPE_S3_READ_TIMEOUT_S": "106"}, False),  # 600초
+    ({"PIPE_S3_READ_TIMEOUT_S": "100"}, True),   # 5 × (3 × 5 + 1 + 100) + 15 = 595초
+    ({"PIPE_S3_READ_TIMEOUT_S": "101"}, False),  # 600초
     ({"PIPE_S3_CONNECT_TIMEOUT_S": "60"}, False),
-    ({"PIPE_S3_READ_TIMEOUT_S": "106", "RECONCILE_STALE_MINUTES": "11"}, True),
+    ({"PIPE_S3_READ_TIMEOUT_S": "101", "RECONCILE_STALE_MINUTES": "11"}, True),
+    ({"RECONCILE_STALE_MINUTES": "3"}, True),   # 기본값의 가장 긴 시간은 170초
     ({"RECONCILE_STALE_MINUTES": "2"}, False),
 ])
 def test_one_put_must_end_before_the_reconcile_gives_it_up(env, values, ok):

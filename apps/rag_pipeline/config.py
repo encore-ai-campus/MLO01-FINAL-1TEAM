@@ -123,8 +123,9 @@ class Config:
         ):
             if isinstance(value, bool) or not 0 < value < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
                 raise ValueError(f"{name}: 0 보다 큰 유한한 값이어야 합니다 ({value})")
-        # 저장 한 번의 가장 긴 시간 = 시도 5번 × (연결 + 보내기(제한은 연결과 같음) + 100-continue 기다림 1초 + 응답) + 시도 사이 1 + 2 + 4 + 8초
-        longest_put_s = S3_ATTEMPTS * (2 * self.s3_connect_timeout_s + 1 + self.s3_read_timeout_s) + 15
+        # 저장 한 번의 가장 긴 시간 = 시도 5번 × (연결 + TLS 악수 + 보내기(둘의 제한은 연결과 같음) + 100-continue 기다림 1초 + 응답)
+        # + 시도 사이 1 + 2 + 4 + 8초. 기본값이면 170초
+        longest_put_s = S3_ATTEMPTS * (3 * self.s3_connect_timeout_s + 1 + self.s3_read_timeout_s) + 15
         if longest_put_s >= self.reconcile_stale_minutes * 60:  # 돌고 있는 저장을 대조가 포기함
             raise ValueError(f"PIPE_S3_READ_TIMEOUT_S · PIPE_S3_CONNECT_TIMEOUT_S: 저장 한 번이 길어야 {longest_put_s:g}초라"
                              f" RECONCILE_STALE_MINUTES({self.reconcile_stale_minutes}분)보다 짧아야 합니다")
