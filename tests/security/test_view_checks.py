@@ -55,6 +55,7 @@ ALLOWED = {
     ("rag_shared/source_check.py", "d not in departments"): REAL,
     ("rag_shared/db_contract_v24.py", "array_position(accepted_allowed_depts"): GUARD,
     ("rag_shared/policy_settings/__init__.py", "import reader"): "요청에 고정한 설정으로 범위를 만드는 `request_reader`. 여기뿐이어야 함",
+    ("rag_shared/policy_settings/roles.py", ".grade_a"): "저장할 역할의 A급 칸이 받을 수 있는 값인지, 다른 부서 A급이 열리는 역할인지. 사람의 범위는 만들지 않음",
     ("rag_shared/concept_access.py", "import Viewer"): TYPE,
     ("rag_api/knowledge_engine/acl.py", "import Viewer"): TYPE,
     ("rag_api/feedback/review.py", "import Viewer"): TYPE,
