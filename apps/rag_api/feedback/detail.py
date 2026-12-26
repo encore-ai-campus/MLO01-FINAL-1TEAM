@@ -61,7 +61,7 @@ class Caller:
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
     hide_levels: tuple[str, ...]
-    split: Callable[[str, str, str], dict[str, Chunk]] | None = None  # (판 원문, 문서, 판) → 게시 때와 같은 규칙의 조각
+    split: Callable[[Mapping], dict[str, Chunk]] | None = None  # 판(`BODIES_SQL` 행) → 게시 때와 같은 규칙의 조각
 
     @property
     def ctx(self) -> AuthContext:
@@ -102,10 +102,10 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     return Loaded(dict(row), cited, bodies, at)
 
 
-def _cut_again(gone: list[dict], split: Callable[[str, str, str], dict[str, Chunk]]) -> dict[str, dict]:
+def _cut_again(gone: list[dict], split: Callable[[Mapping], dict[str, Chunk]]) -> dict[str, dict]:
     """정리된 조각을 판 원문에서 다시 쪼개 번호로 찾음. 볼 수 있다고 이미 판정한 인용만 받음."""
-    versions = {(body["doc_id"], body["doc_version"]): body["raw_markdown"] for body in gone}
-    chunks = {chunk_id: chunk for (doc_id, tag), raw in versions.items() for chunk_id, chunk in split(raw, doc_id, tag).items()}
+    versions = {(body["doc_id"], body["doc_version"]): body for body in gone}
+    chunks = {chunk_id: chunk for version in versions.values() for chunk_id, chunk in split(version).items()}
     return {body["chunk_id"]: {**body, "section_path": found.section_path, "content": found.content}
             for body in gone if (found := chunks.get(body["chunk_id"]))}
 

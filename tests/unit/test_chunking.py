@@ -617,6 +617,9 @@ def test_the_stored_text_of_a_version_splits_into_the_published_chunks():
     meta = {"doc_id": "D", "title": "정산: 기준", "chapter_id": "ch03", "chapter_name": "재무", "doc_type": "official_policy", "allowed_depts": ["FIN"]}
     body = "# 정산\n\n" + "\n".join(f"### 제{i}조\n" + f"{i} 조의 글입니다. " * 60 + "\n" for i in range(1, 6))
     published = chunk_markdown({**meta, "doc_version": "v1.2"}, body, TOK)
-    assert version_chunks(render_header(meta) + body, "D", "v1.2", TOK) == {c.chunk_id: c for c in published} and len(published) > 3
-    assert version_chunks("---\n: [\n---\n" + body, "D", "v1.2", TOK).keys() == {c.chunk_id for c in published}  # 깨진 머리말
-    assert version_chunks("", "D", "v1.2", TOK) == {}
+
+    def again(raw):
+        return version_chunks({"raw_markdown": raw, "doc_id": "D", "doc_version": "v1.2"}, TOK)
+    assert again(render_header(meta) + body) == {c.chunk_id: c for c in published} and len(published) > 3
+    assert again("---\n: [\n---\n" + body).keys() == {c.chunk_id for c in published}  # 깨진 머리말
+    assert again("") == {}

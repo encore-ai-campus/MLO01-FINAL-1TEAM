@@ -20,7 +20,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.policy import ACCESS_KEYS, restored_access
-from rag_shared.review_tasks import close_task, refresh_flags
+from rag_shared.review_tasks import Decision, DocTask, close_task, refresh_flags
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
 from rag_shared.version_header import own_header
 
@@ -102,7 +102,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
     await point_to_version(conn, vid, head, target["sync_quarter"])
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
-    await close_task(conn, "doc_classify", job.doc_id, "approved", version_id=vid, by=request.requested_by)
+    await close_task(conn, DocTask("doc_classify", job.doc_id, vid), Decision("approved", request.requested_by))
     await refresh_flags(conn, job.doc_id)
     await worker._finish(conn, job, "done", None, vid)
 

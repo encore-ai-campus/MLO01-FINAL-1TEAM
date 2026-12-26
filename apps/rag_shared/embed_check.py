@@ -26,16 +26,18 @@ class Reference:
     texts: tuple[str, ...]
     vectors: tuple[tuple[float, ...], ...]
 
+    def usable(self) -> bool:
+        return bool(self.texts) and all(any(v) and all(map(math.isfinite, v)) for v in self.vectors)
+
 
 def load_reference(path: str | Path = "") -> Reference:
     """빈 경로면 패키지 안 파일. 없거나 틀린 파일은 ValueError(글에 경로 · 내용을 넣지 않음)."""
-    items = None
     try:
         items = json.loads(Path(path or DEFAULT_PATH).read_text(encoding="utf-8"))["items"]
         found = Reference(tuple(str(i["text"]) for i in items), tuple(tuple(map(float, i["vector"])) for i in items))
     except (OSError, ValueError, KeyError, TypeError):
         found = None
-    if found is None or not found.texts or not all(any(v) and all(map(math.isfinite, v)) for v in found.vectors):
+    if found is None or not found.usable():
         raise ValueError("EMBED_REFERENCE_PATH: 임베딩 기준 파일을 읽을 수 없거나 모양이 틀립니다")
     return found
 

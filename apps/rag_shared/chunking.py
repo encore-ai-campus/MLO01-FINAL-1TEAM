@@ -253,13 +253,14 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
     return chunks
 
 
-def version_chunks(raw_markdown: str, doc_id: str, doc_version: str, tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> dict[str, Chunk]:
-    """저장한 판 원문을 게시 때와 같은 규칙으로 다시 쪼갠 것(조각 ID → 조각). 쪼갤 수 없으면 빈 값.
+def version_chunks(version: Mapping[str, Any], tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> dict[str, Chunk]:
+    """저장한 판(`raw_markdown` · `doc_id` · `doc_version`)을 게시 때와 같은 규칙으로 다시 쪼갠 것(조각 ID → 조각). 쪼갤 수 없으면 빈 값.
     shortcut: 그 판을 게시한 뒤 쪼개기 규칙이나 상한이 바뀌었으면 같은 번호의 글이 다를 수 있음, 규칙을 바꿀 때 판마다 규칙의 판을 적음"""
-    head = header_or_empty(raw_markdown)
-    meta = {**head, "title": head.get("title") or "", "doc_id": doc_id, "doc_version": doc_version}
+    raw = version["raw_markdown"]
+    head = header_or_empty(raw)
+    meta = {**head, "title": head.get("title") or "", "doc_id": version["doc_id"], "doc_version": version["doc_version"]}
     try:
-        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw_markdown), tok, max_tokens)}
+        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw), tok, max_tokens)}
     except (TooManyChunks, ChunkTokenLimitExceeded):
         return {}
 

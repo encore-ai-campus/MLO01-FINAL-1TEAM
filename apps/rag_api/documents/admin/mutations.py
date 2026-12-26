@@ -30,7 +30,7 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_tasks import close_task, refresh_flags
+from rag_shared.review_tasks import Decision, DocTask, close_task, refresh_flags
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import evaluate_review
 
@@ -73,7 +73,7 @@ async def reject_version(
             version_id,
             doc_id,
         )
-        await close_task(conn, "doc_classify", doc_id, "rejected", version_id=version_id, by=who.ctx.user_id, note=masked_reason)
+        await close_task(conn, DocTask("doc_classify", doc_id, version_id), Decision("rejected", who.ctx.user_id, masked_reason))
         await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
@@ -161,7 +161,7 @@ async def unpublish_document(
             doc_id,
         )
         await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
-        await close_task(conn, "quarterly_overdue", doc_id, "rejected", by=who.ctx.user_id, note=masked_reason)
+        await close_task(conn, DocTask("quarterly_overdue", doc_id), Decision("rejected", who.ctx.user_id, masked_reason))
         await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
@@ -306,7 +306,7 @@ async def verify_document(
         if cur is None:
             raise _conflict("NO_CURRENT", "확인할 현행 판이 없습니다.")
 
-        await close_task(conn, "quarterly_overdue", doc_id, "approved", by=who.ctx.user_id)
+        await close_task(conn, DocTask("quarterly_overdue", doc_id), Decision("approved", who.ctx.user_id))
         await refresh_flags(conn, doc_id)
         new_verified_at = await conn.fetchval(
             "UPDATE document SET last_verified_at = NOW() WHERE doc_id = $1 RETURNING last_verified_at", doc_id)

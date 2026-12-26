@@ -11,7 +11,7 @@ from rag_pipeline.jobs import for_each, job_setting
 from rag_shared.current_version import KST, current_predicate, today_kst
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_overdue, reviewed_before
-from rag_shared.review_tasks import close_task, open_task, refresh_flags
+from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import HEAD_CHARS
 
@@ -57,10 +57,11 @@ async def _apply(conn, basis: Basis, doc_id: str) -> bool:
         due = (await _mismatched(conn, basis, Sql("d.doc_id = $?", (doc_id,)))).get(doc_id)
         if due is None:
             return False
+        task = DocTask("quarterly_overdue", doc_id)
         if due:
-            await open_task(conn, "quarterly_overdue", doc_id, dept_owner)
+            await open_task(conn, task, dept_owner)
         else:
-            await close_task(conn, "quarterly_overdue", doc_id, "revoked")
+            await close_task(conn, task)
         await refresh_flags(conn, doc_id)
         return True
 

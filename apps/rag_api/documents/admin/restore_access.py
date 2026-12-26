@@ -54,7 +54,9 @@ def _changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
 def access_change(who: Access, doc: Mapping[str, Any], before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> RestoreAccessChange | None:
     """화면에 알릴 앞뒤 열람 값. 그대로이거나 열람 값을 다루지 않는 작업(승인 · 옛 요청)이면 None.
     이전 열람 값은 이 문서의 열람 값을 바꿀 수 있는 사람에게만 보임(22차 3-1). 아니면 None."""
-    if not after or not _changed(before, after) or not decide(who.manage, Action.UPDATE_ACL, doc, doc).allowed:
+    if not after or not _changed(before, after):
+        return None
+    if not decide(who.manage, Action.UPDATE_ACL, doc, doc).allowed:
         return None
     old, new = (RestoreAccess(**{key: value[key] for key in ACCESS_KEYS}) for value in (before, after))
     return RestoreAccessChange(before=old, after=new)

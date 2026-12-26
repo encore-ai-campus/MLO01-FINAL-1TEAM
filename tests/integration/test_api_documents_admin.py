@@ -28,7 +28,7 @@ from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import parse_setting
-from rag_shared.review_tasks import open_task, refresh_flags
+from rag_shared.review_tasks import DocTask, open_task, refresh_flags
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import header_or_empty
 
@@ -107,7 +107,7 @@ async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입�
     )
     if status == "pending_review":  # 워커가 검수로 넘길 때처럼 할 일을 함께 엶
         dept = await owner.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", doc_id)
-        await open_task(owner, "doc_classify", doc_id, dept, version_id=vid, reason=header_or_empty(head).get("review_reason"))
+        await open_task(owner, DocTask("doc_classify", doc_id, vid), dept, header_or_empty(head).get("review_reason"))
     if current:
         await owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
     if chunk_table in ("chunk", "chunk_history"):
