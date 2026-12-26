@@ -8,9 +8,10 @@ from uuid import UUID
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
-from rag_shared.policy.permission import ANY, PUBLISHES, UPLOADS, Action, Granted, decide, granted, only_dept_missing
+from rag_shared.policy.permission import ANY, PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
+REVIEWS = (Action.APPROVE, Action.REJECT)
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
 _OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 없습니다.", Action.REJECT: "본인이 올린 문서는 직접 반려할 수 없습니다."}
 
@@ -62,7 +63,7 @@ def _after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[st
 
 def can_open_review(g: Granted, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
     """변경점을 볼 수 있는지: 승인이나 반려 가운데 하나라도 할 수 있음. 자기가 올린 것인지는 안 봄."""
-    return any(decide(g, action, doc, _after(doc, pending)).allowed for action in (Action.APPROVE, Action.REJECT))
+    return any(decide(g, action, doc, _after(doc, pending)).allowed for action in REVIEWS)
 
 
 def evaluate_review(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
@@ -78,9 +79,21 @@ def _merged(lists: Iterable[Iterable[str]]) -> list[str]:
     return list(dict.fromkeys(value for values in lists for value in values))
 
 
+def _dept_owners(rule: Rule, ctx: AuthContext) -> list[str]:
+    """이 사람에게 이 규칙이 닿는 소관 부서. 모든 부서는 `*`. 비면 어느 문서에도 안 닿음(자기 부서까지인데 주 부서가 빔)."""
+    if rule.scope == "all":
+        return list(ANY)
+    if rule.scope == "own_dept":
+        return [own_dept(ctx)] if own_dept(ctx) is not None else []
+    return list(rule.scope)
+
+
 def capabilities_for(policy: UploadReviewPermissions, ctx: AuthContext) -> dict[str, Any]:
-    """화면에 알려 줄 값. 규칙이 여럿이면 합친 것이라 넉넉하고, 되는지는 접수가 봄."""
-    uploads = [rule for rule in granted(ctx, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions)]
+    """화면에 알려 줄 값. `upload_rules` 로 내는 답은 접수의 답과 같고, 나머지 올리기 칸은 규칙들을 합친 것이라 규칙이 여럿이면 넉넉함.
+
+    `upload_rules` 읽는 법: 올리기와, 종류가 바뀌면 `change_doc_type` 을 문서의 지금 값과 새 값에 각각 견줌(새 문서는 새 값만).
+    저마다 어느 줄에든 맞으면 됨. 검수 없이 게시되는지는 `publish_*` 로 같은 법으로."""
+    uploads = [rule for rule in granted(ctx, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions) and _dept_owners(rule, ctx)]
     direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions)]
     reviews = granted(ctx, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
     return {
@@ -94,4 +107,6 @@ def capabilities_for(policy: UploadReviewPermissions, ctx: AuthContext) -> dict[
         "can_review": bool(reviews),
         "is_designated_reviewer": any(rule.who.users != ANY for rule in reviews),
         "can_self_approve": bool(reviews) and not policy.denied_on_own(ctx, Action.APPROVE),
+        "upload_rules": [{"actions": [action for action in rule.actions if action not in REVIEWS], "dept_owners": _dept_owners(rule, ctx),
+                          "doc_types": list(rule.doc_types), "security_levels": list(rule.security_levels)} for rule in uploads],
     }

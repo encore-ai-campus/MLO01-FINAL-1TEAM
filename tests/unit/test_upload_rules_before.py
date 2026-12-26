@@ -159,7 +159,9 @@ async def context(actor: AuthContext, policy) -> dict:
     app.dependency_overrides[get_auth_context] = auth
     app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        return (await client.get("/api/v1/ui/context")).json()["workflow_capabilities"]
+        seen = (await client.get("/api/v1/ui/context")).json()["workflow_capabilities"]
+    seen.pop("upload_rules")  # 모은 뒤에 생긴 칸. `test_upload_rules_for_screen` 이 봄
+    return seen
 
 
 def test_uploads_are_answered_as_before():

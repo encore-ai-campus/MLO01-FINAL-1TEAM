@@ -136,17 +136,25 @@ def test_reviews_under_an_old_setting(default):
     assert set(why) == (set() if default else {"승인은 지금 종류만, 반려는 대기 종류만: 변경점도 닫힘"}), why
 
 
+def a_blank_dept(before: DocumentWorkflowPolicy, ctx) -> bool:
+    return ctx.dept_code is None and ctx.role != "ADMIN" and before.upload.non_admin_own_dept_only
+
+
 def why_screen_differs(before: DocumentWorkflowPolicy, ctx, seen: dict, key: str) -> str:
     named = old.designated_rules_for(before, ctx.user_id)
     if key in ("can_review", "can_self_approve") and ctx.role not in before.review.roles and named and all(set(rule.dept_codes) <= {"all", "own_dept"} for rule in named):
         return "부서가 아닌 말만 적힌 지정 검수자: 빈 검수 화면 대신 403"
+    if a_blank_dept(before, ctx) and key in ("can_upload", "allowed_doc_types", "allowed_security_levels", "allowed_modes", "auto_publish_doc_types", "always_requires_review"):
+        return "주 부서가 비어 자기 부서까지인 규칙이 안 닿음"
     unheard = empty(before, ctx.role) or (key == "own_dept_only" and not seen["can_upload"]) or (key == "auto_publish_doc_types" and seen["always_requires_review"])
     return "듣지 않던 값이 화면에서 사라짐" if unheard or key == "is_designated_reviewer" else f"모름 {key}"
 
 
 def test_the_screen_under_an_old_setting():
-    for ctx in PEOPLE:  # 기본 설정은 차례까지 같음
-        assert capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx) == old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx)
+    for ctx in PEOPLE:  # 기본 설정은 차례까지 같음. 주 부서가 비어 자기 부서까지인 규칙이 안 닿는 사람만 올릴 수 없음으로
+        a, b = old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx), capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx)
+        assert b.pop("upload_rules") or not b["can_upload"]
+        assert a == b or (ctx.dept_code is None and ctx.role != "ADMIN" and a["can_upload"] and not b["can_upload"])
     rnd, why = random.Random(3), Counter()
     for before in (old_setting(rnd) for _ in range(200)):
         now = from_workflow_policy(before)
@@ -154,4 +162,4 @@ def test_the_screen_under_an_old_setting():
             a, b = old.capabilities_for(before, ctx), capabilities_for(now, ctx)
             why.update(why_screen_differs(before, ctx, a, key) for key in a
                        if (set(a[key]) != set(b[key]) if isinstance(a[key], list) else a[key] != b[key]))
-    assert set(why) == {"부서가 아닌 말만 적힌 지정 검수자: 빈 검수 화면 대신 403", "듣지 않던 값이 화면에서 사라짐"}, why
+    assert set(why) == {"부서가 아닌 말만 적힌 지정 검수자: 빈 검수 화면 대신 403", "듣지 않던 값이 화면에서 사라짐", "주 부서가 비어 자기 부서까지인 규칙이 안 닿음"}, why
