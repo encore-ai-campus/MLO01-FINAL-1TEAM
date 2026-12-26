@@ -104,6 +104,9 @@ CODES = {
                                             409: ["CONFLICT", "TERM_CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
     ("POST", CONCEPTS + "/{concept_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
                                                   409: ["CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/accounts"): {200: [], **ADMIN_COMMON},
+    ("PUT", "/admin/v1/accounts/{user_id}/role"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                                   409: ["CONFLICT", "OWN_ROLE", "LAST_HOLDER", "HAS_EXTRA_DEPTS"], 413: [], **ADMIN_COMMON},
     ("GET", CANDIDATES): {200: [], **ADMIN_COMMON},
     ("GET", CANDIDATES + "/{task_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("POST", CANDIDATES + "/{task_id}/approve"): {

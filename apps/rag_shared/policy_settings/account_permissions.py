@@ -3,12 +3,14 @@
 - `*` 는 다른 부서 A급이 열리는 역할을 뺀 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그런 역할은 이름으로 적어도 듣지 않고, 전사 관리자만 주고 거둔다.
 - 규칙이 0줄이면 전사 관리자만 바꾼다. 전사 관리자가 한 명도 없을 때 시스템 관리자가 한 명을 정하는 길은 이 설정과 상관없이 열린다.
 """
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.who import ANY, PolicyModel, RoleName, Who, has_role, listed, who_is
+from rag_shared.policy import ADMIN
+from rag_shared.policy.who import ANY, CEO, PolicyModel, RoleName, Who, has_role, listed, who_is
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
@@ -27,6 +29,38 @@ class AccountPermissions(PolicyModel):
         shared = {key for key in roles.roles if not roles.opens_other_depts(key)}
         lines = [rule.roles for rule in self.rules if who_is(rule.who, ctx)]
         return frozenset(shared if ANY in lines else shared & {role for line in lines for role in line})
+
+
+SOLE_HOLDERS = (CEO, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못함: 고칠 사람이 아무도 남지 않음
+
+
+@dataclass(frozen=True)
+class Reach:
+    """한 사람이 바꿀 수 있는 역할."""
+    shared: frozenset[str]  # 앞의 역할도 뒤의 역할도 될 수 있음
+    first: frozenset[str] = frozenset()  # 첫 전사 관리자로 올릴 수 있는 앞의 역할. 전사 관리자가 있으면 비어 있음
+
+    @property
+    def take(self) -> frozenset[str]:
+        return self.shared | self.first
+
+    @property
+    def give(self) -> frozenset[str]:
+        return self.shared | {CEO} if self.first else self.shared
+
+    def allows(self, before: str, after: str) -> bool:
+        """앞뒤가 모두 허락된 것이어야 함: 앞을 안 보면 시스템 관리자가 전사 관리자를 사원으로 내리고 새로 정할 수 있음."""
+        return {before, after} <= self.shared or (after == CEO and before in self.first)
+
+
+NOBODY = Reach(frozenset())
+
+
+def reach(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *, chiefs: int) -> Reach:
+    """`chiefs` 는 승인된 전사 관리자의 수. 0명일 때만 시스템 관리자가 한 명을 정함(12-26 사용자): 처음 설치 때 필요하고, 규칙이 0줄이어도 열림."""
+    shared = rules.changeable(ctx, roles)
+    alone = chiefs == 0 and has_role(ctx, (ADMIN,))
+    return Reach(shared, frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
 
 
 # 회사가 안 바꿨을 때: 시스템 관리자(25차 36줄)와 인사팀장. 인사팀장이 부서 관리자까지 임명하는 것은 12-27 사용자 결정(22차 153줄은 사원 · 신입까지)

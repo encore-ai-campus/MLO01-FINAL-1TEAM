@@ -20,6 +20,8 @@ ALLOWED = {
     ("rag_shared/policy/who.py", "ctx.role == CEO"): "전사 관리자이거나 이 역할들 가운데 하나인지 묻는 함수. 다른 자리는 모두 이것에 물음",
     ("rag_shared/policy/who.py", "ctx.role in roles"): "위와 같은 함수",
     ("rag_shared/policy/who.py", "role == CEO"): VALUES,
+    ("rag_shared/policy_settings/account_permissions.py", "after == CEO"): "첫 전사 관리자를 정하는 길. 주려는 역할을 봄",
+    ("rag_api/account_roles/service.py", "after == ADMIN"): "겸직이 있는 사람은 시스템 관리자가 되지 못함. 주려는 역할을 봄",
     ("rag_shared/policy_settings/roles.py", "key == CEO"): VALUES + ". 다른 부서 A급이 열리는 역할인지는 주고 거둘 역할을 봄",
     ("rag_shared/policy_settings/roles.py", "key != ADMIN"): VALUES,
     ("rag_shared/policy_settings/roles.py", "key in FIRST_ROLES"): VALUES,
