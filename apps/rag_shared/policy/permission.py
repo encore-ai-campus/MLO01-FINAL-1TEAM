@@ -119,7 +119,9 @@ class Granted:
     @property
     def needs_dept(self) -> bool:
         """맞는 규칙이 모두 자기 부서까지인데 주 부서를 모름. 다른 규칙이 하나라도 있으면 그 규칙으로 일함."""
-        return bool(self.rules) and not self.beyond_own_dept and own_dept(self.ctx) is None
+        if own_dept(self.ctx) is not None:
+            return False
+        return bool(self.rules) and not self.beyond_own_dept
 
 
 class Decision(NamedTuple):
@@ -166,11 +168,13 @@ class _Seen(NamedTuple):
     opened: frozenset[str]  # 규칙이 이 문서에 여는 행위
     outside: bool  # 소속 밖 A급
     needs_admin: bool
+    dept_owner: str
 
 
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
-    return _Seen(opened, is_outside(g.ctx, doc["security_level"], doc["allowed_depts"]), needs_admin(g.ctx, doc["security_level"]))
+    level = doc["security_level"]
+    return _Seen(opened, is_outside(g.ctx, level, doc["allowed_depts"]), needs_admin(g.ctx, level), doc["dept_owner"])
 
 
 def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
@@ -180,8 +184,8 @@ def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
     return action in CHANGES and any((now.needs_admin, after.needs_admin))
 
 
-def _judge(g: Granted, action: Action, dept_owner: str, now: _Seen, after: _Seen) -> Decision:
-    if now.outside and not passes_outside(GATES[action], g.ctx, dept_owner):
+def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
+    if now.outside and not passes_outside(GATES[action], g.ctx, now.dept_owner):
         return HIDDEN
     if _reserved_for_admin(action, now, after):
         return Decision(False, "grade_a_denied")
@@ -191,7 +195,7 @@ def _judge(g: Granted, action: Action, dept_owner: str, now: _Seen, after: _Seen
 def allowed_actions(g: Granted, doc: Mapping[str, Any], actions: Iterable[Action]) -> list[Action]:
     """`actions` 가운데 지금 문서에 할 수 있는 것(`decide(g, action, doc, doc)` 과 같음)."""
     seen = _look(g, doc)
-    return [action for action in actions if _judge(g, action, doc["dept_owner"], seen, seen).allowed]
+    return [action for action in actions if _judge(g, action, seen, seen).allowed]
 
 
 def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any] | None = None) -> Decision:
@@ -207,4 +211,4 @@ def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str
     if then is not doc and (unknown := set(then) - set(JUDGED_AFTER)):
         raise ValueError(f"changed values are not judged: {sorted(unknown)}")
     now = _look(g, doc)
-    return _judge(g, action, doc["dept_owner"], now, now if then is doc else _look(g, {**doc, **then}))
+    return _judge(g, action, now, now if then is doc else _look(g, {**doc, **then}))
