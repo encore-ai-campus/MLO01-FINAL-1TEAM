@@ -148,7 +148,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    gate = Gate.DERIVE if req.from_ojt else Gate.READ
+    # 추천 질문은 A급을 빼고 답함(22차 회신 4-1). 화면이 알리지 않아도 이 사람에게 보이는 추천 질문이면 같음
+    gate = Gate.DERIVE if req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, req.question) else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
         visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, gate=gate)

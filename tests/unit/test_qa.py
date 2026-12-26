@@ -1011,3 +1011,19 @@ def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
     assert engine.queries[0].doc_ids == engine.queries[1].doc_ids == ("A", "B")
     assert engine.queries[0].include_benchmark is False and engine.queries[1].include_benchmark is False
     assert engine.queries[0].gate is Gate.DERIVE and engine.queries[1].gate is Gate.DERIVE
+
+
+FIN_OJT = QA_DEPTS.ojt_questions["FIN"][0]
+
+
+@pytest.mark.parametrize("question, ctx, gate", [
+    (FIN_OJT, FIN, Gate.DERIVE),
+    ("  법인카드는   언제까지\n정산하나요? ", FIN, Gate.DERIVE),       # 앞뒤 공백과 이어진 공백만 무시
+    (FIN_OJT.rstrip("?"), FIN, Gate.READ),                         # 글자가 다르면 다른 질문
+    (FIN_OJT, user(dept="HR", role="DEPT_MANAGER"), Gate.READ),    # 다른 부서의 추천 질문은 이 사람에게 보이지 않음
+    (FIN_OJT, user(dept=None), Gate.READ)])
+def test_a_suggested_question_leaves_grade_a_out_even_when_the_screen_does_not_say_so(enough, question, ctx, gate):
+    """22차 회신 4-1: 추천 질문은 "본인 권한 내 B·C·D급 문서만 허용(A급 제외)". 화면이 `from_ojt` 를 보내지 않아도."""
+    engine = FakeEngine(result([chunk("A")]), visible={"A"})
+    ask(engine, ctx=ctx, llm=FakeLLM(), question=question, doc_ids=["A"], from_ojt=False)
+    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate], [gate], [gate])

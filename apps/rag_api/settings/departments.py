@@ -9,6 +9,10 @@ class QADepartments(NamedTuple):
     name_parts: dict[str, tuple[str, ...]]  # 부서 코드 → 이름 조각(질의가 지목한 부서 찾기, qa 계획 3.2)
     ojt_questions: dict[str, list[str]]     # 부서 코드 → OJT 추천 질문(근거 부족 응답)
 
+    def suggests(self, dept_code: str | None, question: str) -> bool:
+        """그 부서 직원에게 보이는 추천 질문인지. 앞뒤 공백과 이어진 공백만 무시하고 글자 그대로 견줌."""
+        return any(shown.split() == question.split() for shown in self.ojt_questions.get(dept_code or "", []))
+
 
 def sanitize_questions(raw: object) -> tuple[str, ...]:
     """JSONB 질문 목록 읽기 방어 정제(OJT 보기 · QA suggested_questions · 공개 OJT 공용).
