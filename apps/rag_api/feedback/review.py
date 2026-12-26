@@ -1,4 +1,5 @@
 """신고 검수 큐와 그 페이지에 표시할 인용 메타데이터를 읽음. 인용 판정(`judge`)은 상세 · 처리 · 후보 내보내기도 같이 씀."""
+from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,12 +14,12 @@ from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, can_view_version, readable_depts, version_level
-from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy.protection import Gate, denial_reason, department_only
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
-# 이관된 두 배열은 서로 독립적으로 정렬될 수 있고 청크 본문은 이미 정리됐을 수 있음.
+# 검수 범위의 소관 판정: 신고가 번호로 적은 인용의 문서. 옮겨 온 두 배열은 순서와 길이가 따로일 수 있어 자리가 아니라 (문서, 판 이름)으로 맞춤
 LINEAGE_SQL = """
 unnest(f.cited_chunk_ids) AS ids(chunk_id)
 CROSS JOIN LATERAL regexp_match(ids.chunk_id, $?) AS matched(parts)
@@ -30,7 +31,7 @@ LINEAGE = Sql(LINEAGE_SQL, (f"^{CHUNK_ID.pattern}$",))
 
 PAGE_SQL = """
 SELECT f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
-       f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note, f.is_golden_candidate, f.golden_candidate_at,
+       f.cited_chunk_ids, f.cited_version_ids, f.resolved_by, f.resolved_at, f.resolution_note, f.is_golden_candidate, f.golden_candidate_at,
        u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
 WHERE {where}
@@ -38,16 +39,17 @@ ORDER BY {ordering}
 LIMIT {fetch_size}
 """
 
-# 행이 나오지 않는 인용(모양 · 판 불일치, 활성 팩 · 현행 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`)
+# 신고가 적은 판마다 한 행. 나오지 않는 판(활성 팩 · 현행 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`)
 CITATIONS_SQL = """
-SELECT f.feedback_id, f.created_at, ids.chunk_id, d.doc_id, d.title, d.dept_owner, d.security_level,
+SELECT f.feedback_id, f.created_at, d.doc_id, d.title, d.dept_owner, d.security_level,
        lv.version_id AS cited_version_id, lv.doc_version,
        lv.version_id = v.version_id AS is_current, ({visible}) AS document_allowed,
        CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head_chars}) END AS head
 FROM answer_feedback f
 JOIN unnest({feedback_ids}::uuid[], {created_ats}::timestamptz[]) AS page(feedback_id, created_at)
   ON f.feedback_id = page.feedback_id AND f.created_at = page.created_at
-CROSS JOIN {lineage}
+JOIN document_version lv ON lv.version_id = ANY(f.cited_version_ids)
+JOIN document d ON d.doc_id = lv.doc_id
 JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
 WHERE {current} AND d.knowledge_pack = ANY({packs}::text[])
   AND lv.version_status IN ('active', 'archived')
@@ -146,22 +148,43 @@ def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
 
 
 async def judge_citations(conn, who: Reader, rows, at: datetime) -> dict:
-    """신고 행들의 인용을 판정: (created_at, feedback_id, chunk_id) → (인용 행, Judgment). 계보를 확인 못 한 인용은 빠짐."""
+    """신고 행들이 적은 판을 이 사람의 권한으로 판정: (created_at, feedback_id) → {판 번호: (판 행, Judgment)}. 계보를 확인 못 한 판은 빠짐."""
     if not any(row["cited_chunk_ids"] for row in rows):
         return {}
     packs = active_packs(who.ctx, False)
-    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(who, packs, gate=Gate.READ),
+    sql, args = render(CITATIONS_SQL, packs=packs, visible=visible_predicate(who, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
-    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, who.view))
-            for row in await conn.fetch(sql, *args)}
+    judged = defaultdict(dict)
+    for row in await conn.fetch(sql, *args):
+        judged[row["created_at"], row["feedback_id"]][row["cited_version_id"]] = (row, judge(row, who.view))
+    return judged
+
+
+def _left_out(chunk_ids: list, numbered: list, versions: list) -> list:
+    """칸마다, 번호 없이 판만 적힌 근거(답변에 보였는데 신고에서 빠진 것, `service.submit`)의 판. 아니거나 모르면 None.
+    옮겨 온 행의 두 배열은 순서와 길이가 따로라 자리로 짝지을 수 없음: 번호를 아는 칸이 모두 제 판과 나란하고 그 판이 다른 칸에 없을 때만 믿음."""
+    if len(chunk_ids) != len(versions) or any(mine not in (None, version) for mine, version in zip(numbered, versions, strict=True)):
+        return [None] * len(chunk_ids)
+    return [version if chunk_id is None and versions.count(version) == 1 else None for chunk_id, version in zip(chunk_ids, versions, strict=True)]
 
 
 def cited_of(row, judged: dict) -> list[tuple[str | None, object, Judgment]]:
-    """신고 한 건의 인용을 저장 순서대로 (chunk_id, 인용 행 또는 None, Judgment). 배열의 NULL 원소도 확인하지 못한 인용(`UNVERIFIED`)으로
-    남김(답변 가림 · 후보 거절 · 내보내기 제외가 보도록). 번호 글이 없는 항목은 응답을 만드는 자리에서만 뺌."""
-    return [(chunk_id, *judged.get((row["created_at"], row["feedback_id"], chunk_id), (None, UNVERIFIED)))
-            for chunk_id in row["cited_chunk_ids"]]
+    """신고 한 건의 인용을 저장 순서대로 (chunk_id, 판 행 또는 None, Judgment). 번호 없는 근거도 판을 알면 같은 판정으로, 모르면 확인하지 못한 인용
+    (`UNVERIFIED`)으로 남김(답변 가림 · 감사 · 후보 거절이 보도록). 번호 글이 없는 항목은 응답을 만드는 자리에서만 뺌."""
+    found = judged.get((row["created_at"], row["feedback_id"]), {})
+    by_name = {(version["doc_id"], version["doc_version"]): version_id for version_id, (version, _) in found.items()}
+    chunk_ids = row["cited_chunk_ids"]
+    numbered = [(match := CHUNK_ID.fullmatch(chunk_id or "")) and by_name.get(match.groups()) for chunk_id in chunk_ids]
+    left_out = _left_out(chunk_ids, numbered, row["cited_version_ids"])
+    return [(chunk_id, *found.get(mine or unnumbered, (None, UNVERIFIED))) for chunk_id, mine, unnumbered in zip(chunk_ids, numbered, left_out, strict=True)]
+
+
+def golden_evidence(cited: list) -> list:
+    """Golden QA 후보를 정할 때 볼 인용. 빠진 근거는 기대 근거가 아님: 전 직원이 읽는 문서(C · D급)면 세지 않고, 부서 문서(A · B급)거나
+    확인하지 못한 것이면 볼 수 있는 사람에게도 근거를 확인할 수 없는 신고(22차 65줄)."""
+    return [cite if cite[0] is not None else (None, None, UNVERIFIED) for cite in cited
+            if cite[0] is not None or not cite[2].levels or any(map(department_only, cite[2].levels))]
 
 
 def _kst(value: datetime | None) -> datetime | None:

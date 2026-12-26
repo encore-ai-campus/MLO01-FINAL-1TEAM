@@ -33,7 +33,7 @@ from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
 from rag_shared.policy.permission import Action, granted, permitted
-from rag_shared.policy_settings import request_policy, request_reader, view_policy
+from rag_shared.policy_settings import request_policy, request_reader
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
@@ -123,7 +123,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode, view_policy(request).hide_answers_citing_levels)
+    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
     return await feedback.submit(request.app.state.pool, body, request_reader(request, ctx), tid, settings=settings)
 
 

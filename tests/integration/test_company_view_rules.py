@@ -8,7 +8,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -305,4 +305,70 @@ def test_choosing_a_grade_a_document_is_recorded_for_everyone_who_may_not_see_it
             rows = await owner.fetch("SELECT actor_user_id AS who, detail_json ->> 'doc_id' AS doc, detail_json ->> 'via' AS via, detail_json ->> 'reason' AS why"
                                      " FROM auth_audit_log WHERE action = 'acl_denied' ORDER BY created_at")
             assert [tuple(r) for r in rows] == [(PEOPLE[name].user_id, "V-LGL-A", "qa_doc_ids", "grade_a_denied") for name in ("admin", "emp_fin")]
+    asyncio.run(run())
+
+
+LEVELS = {"A": "V-HR-A", "B": "V-LGL-B", "C": "V-ALL-C"}
+OPEN = "V-HUB-D"  # 두 검수자가 모두 보고, 재무팀 소관이라 재무팀장의 검수 범위에도 드는 인용
+
+
+def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
+    """답변이 보인 근거를 적은 신고와 뺀 신고의 답이 같음: 등급 × 가릴 등급 × 검수자(인사 소속 시스템 관리자는 셋 다 보고, 재무팀장은 못 봄). 설정을 바꾸기 전에 받은 신고도
+    그때의 설정으로 봄. 빠진 근거의 번호 · 제목 · 판은 응답에 없음."""
+    def rules(hide):
+        return {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "allowed_depts": ["own_dept"]}],
+                "hide_answers_citing_levels": hide}
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
+            versions = dict(await owner.fetch("SELECT doc_id, current_version_id::text FROM document"))
+            made = {}
+
+            async def receive(when: str, who: str) -> None:
+                for level, doc in LEVELS.items():
+                    trace_id = f"qa-{uuid4().hex}"
+                    docs = [{"doc_id": d, "version_id": versions[d], "security_level": DOCS[d][1], "shown": True, "sent": True} for d in (OPEN, doc)]
+                    await owner.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ('qa_answer', $1, $2::jsonb)", PEOPLE[who].user_id,
+                                        json.dumps({"trace_id": trace_id, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": docs}))
+                    for cited in ((OPEN, doc), (OPEN,)):
+                        r = await client.post("/api/v1/feedback", headers={"x-actor": who}, json={
+                            "feedback_type": "error_report", "question": WORDS, "answer": "답변 글", "answer_trace_id": trace_id, "cited_chunk_ids": [f"{d}::v2.0::c001" for d in cited]})
+                        assert r.status_code == 201, r.text
+                        made[when, level, len(cited) == 2] = r.json()["feedback_id"]
+
+            async def denials() -> list:
+                await later.drain()
+                rows = await owner.fetch("SELECT detail_json ->> 'doc_id' AS doc, detail_json ->> 'reason' AS why, detail_json ->> 'doc_version' AS tag FROM auth_audit_log"
+                                         " WHERE action = 'acl_denied' AND detail_json ->> 'via' = 'feedback' ORDER BY created_at, log_id")
+                return [tuple(r) for r in rows]
+
+            await receive("앞", "new_hr")
+            for version, hide in enumerate(([], ["B"], ["C"], ["B", "C"], [])):
+                await save(client, KEY, rules(hide), version)
+                if hide == ["C"]:
+                    await receive("C급을 가릴 때", "emp_lgl")
+                for reviewer in ("admin", "mgr_fin"):
+                    listed = {f["feedback_id"]: json.dumps(f, ensure_ascii=False) for f in (await client.get("/admin/v1/feedback", headers={"x-actor": reviewer})).json()["feedback"]}
+                    for (when, level, cited), feedback_id in made.items():
+                        doc, where = LEVELS[level], (hide, reviewer, when, level, cited)
+                        already = len(await denials())
+                        r = await client.get(f"/admin/v1/feedback/{feedback_id}", headers={"x-actor": reviewer})
+                        assert r.status_code == 200, where
+                        hidden = reviewer == "mgr_fin" and (level == "A" or level in hide)
+                        assert r.json()["answer"] == (None if hidden else "답변 글"), where
+                        assert (await denials())[already:] == ([] if reviewer == "admin" else [(doc, "grade_a_denied" if level == "A" else "dept_forbidden", None)]), where
+                        if not cited:
+                            for text in (r.text, listed[feedback_id]):
+                                assert not [leak for leak in (doc, versions[doc], mark(doc)) if leak in text], where
+                                assert OPEN in text
+
+            # Golden QA: 볼 수 있는 시스템 관리자에게도 A · B급이 빠진 신고는 후보가 아님. C급이 빠진 신고는 되고, 기대 근거에 빠진 문서가 없음
+            for level, status in {"A": 409, "B": 409, "C": 200}.items():
+                r = await client.patch(f"/admin/v1/feedback/{made['앞', level, False]}", headers={"x-actor": "admin"}, json={"is_golden_candidate": True})
+                assert r.status_code == status and LEVELS[level] not in r.text, r.text
+            await owner.execute("UPDATE answer_feedback SET is_golden_candidate = TRUE, golden_candidate_at = NOW() WHERE feedback_id = ANY($1::text[]::uuid[])",
+                                [made["앞", level, False] for level in "AB"])
+            cases = (await client.get("/admin/v1/feedback/golden-candidates/export", headers={"x-actor": "admin"})).json()["cases"]
+            assert [(case["source_feedback_id"], case["expected_doc_ids"]) for case in cases] == [(made["앞", "C", False], [OPEN])]
     asyncio.run(run())

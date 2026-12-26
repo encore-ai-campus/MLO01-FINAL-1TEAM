@@ -21,7 +21,7 @@ from rag_shared.policy.protection import withheld
 from rag_shared.sql import Sql, render
 
 EXPORT_SQL = """
-SELECT f.feedback_id, f.created_at, f.feedback_type, f.dept_code, f.knowledge_pack, f.query_text, f.cited_chunk_ids
+SELECT f.feedback_id, f.created_at, f.feedback_type, f.dept_code, f.knowledge_pack, f.query_text, f.cited_chunk_ids, f.cited_version_ids
 FROM answer_feedback f
 WHERE {where} AND f.is_golden_candidate
 ORDER BY f.golden_candidate_at, f.created_at, f.feedback_id
@@ -72,7 +72,7 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
         judged = await review.judge_citations(conn, caller.who, rows, at)
     cases = []
     for row in rows:
-        cited = review.cited_of(row, judged)
+        cited = review.golden_evidence(review.cited_of(row, judged))
         if exportable(cited, caller.policy.golden_export_levels):
             cases.append(golden_case(row, cited))
     return cases

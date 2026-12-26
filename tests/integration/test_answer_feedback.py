@@ -305,37 +305,27 @@ async def answer_with(conn, trace_id: str, docs: dict[str, tuple[str, bool]], wh
     return trace_id
 
 
-@pytest.mark.parametrize("docs, left_out", [
-    ({"T-FIN": ("B", True)}, True), ({"T-FIN": ("C", True)}, True),   # 답한 때나 지금 가운데 하나라도 부서 문서(T-FIN 은 지금 B급)
-    ({"T-ALL": ("A", True)}, True), ({"GONE": ("A", True)}, True),    # 답한 때 A급. 그 뒤 C급이 됐거나 지워짐
-    ({"T-ALL": ("C", True), "T-PUB": ("D", True)}, False),             # 전 직원이 읽는 문서만 빠짐: 보통의 발췌 답변
-    ({"T-FIN": ("B", False)}, False),                                   # 화면에 보이지 않은 근거
-    ({"T-HR": ("B", True), "T-ALL": ("C", True)}, False),              # 인용한 문서
+@pytest.mark.parametrize("docs", [
+    {"T-FIN": ("B", True)}, {"T-ALL": ("A", True)}, {"GONE": ("A", True)}, {"T-ALL": ("C", True), "T-PUB": ("D", True)},
+    {"T-FIN": ("B", False)},                          # 화면에 보이지 않은 근거
+    {"T-HR": ("B", True), "T-ALL": ("C", True)},
 ])
-def test_a_department_source_left_out_of_the_report_is_kept_as_unknown(app_account, docs, left_out):
+def test_a_source_left_out_of_the_report_is_kept_by_its_version(app_account, docs):
+    """등급과 회사 설정을 보지 않고 판만 적음. 누구에게 답변을 가릴지는 읽을 때 정함."""
     async def run(client, conn):
+        await set_policy(client, conn, "document_view_permissions", hide_answers_citing_levels=["B", "C"])
         trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", docs)
-        cited = "T-HR::v1.0::c001" if "T-HR" in docs else "T-PUB::v1.0::c001"  # 지금 못 읽어도 답변이 보인 판이면 번호로 남음
-        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=[cited]))
-        assert ids == [cited, *([None] if left_out else [])] and versions[0] is not None
+        shown = [uuid.UUID(d["version_id"]) for d in json.loads(await conn.fetchval(
+            "SELECT detail_json->>'docs' FROM auth_audit_log WHERE detail_json->>'trace_id' = $1", trace_id)) if d["shown"]]
+        doc = "T-HR" if "T-HR" in docs else "T-PUB"  # 지금 못 읽어도 답변이 보인 판이면 번호로 남음
+        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=[f"{doc}::v1.0::c001"]))
+        cited = await conn.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", doc)
+        left_out = [version for version in shown if version != cited]
+        assert (ids, versions) == ([f"{doc}::v1.0::c001", *[None] * len(left_out)], [cited, *left_out])
         ids, versions = await stored(conn, await report(client, trace_id, who="eng", cited_chunk_ids=["T-HR::v1.0::c001"]))
-        assert ids == versions == [None]  # 남이 받은 답변은 근거가 되지 않음
-        ids, _ = await stored(conn, await report(client, None, cited_chunk_ids=[]))
-        assert ids == []  # 이어지지 않은 신고는 서버가 확인할 것이 없음
-        ids, _ = await stored(conn, await report(client, trace_id, who="hr", cited_chunk_ids=[]))
-        assert ids == []  # 남의 답변
-    app_account(run)
-
-
-@pytest.mark.parametrize("hide, left_out", [([], False), (["B"], False), (["C"], True)])
-def test_a_company_that_hides_grade_c_answers_also_counts_a_grade_c_source_left_out(app_account, hide, left_out):
-    async def run(client, conn):
-        await set_policy(client, conn, "document_view_permissions", hide_answers_citing_levels=hide)
-        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", {"T-ALL": ("C", True), "T-PUB": ("D", True)})
-        ids, _ = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-PUB::v1.0::c001"]))
-        assert ids == ["T-PUB::v1.0::c001", *([None] if left_out else [])]
-        ids, _ = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-ALL::v1.0::c001"]))
-        assert ids == ["T-ALL::v1.0::c001"]  # 공개 문서는 누구나 보아 세지 않음
+        assert ids == versions == [None]  # 남이 받은 답변은 근거가 되지 않음. 못 읽는 것은 있든 없든 판도 적지 않음
+        for number, who in ((None, "fin"), (trace_id, "hr")):  # 이어지지 않은 신고는 서버가 확인할 것이 없음, 남의 답변
+            assert await stored(conn, await report(client, number, who=who, cited_chunk_ids=[])) == ([], [])
     app_account(run)
 
 
@@ -349,5 +339,6 @@ def test_when_linking_fails_the_sources_are_unknown(app_account, monkeypatch):
             with monkeypatch.context() as broken:
                 broken.setattr(trail_store, name, fails)
                 feedback_id = await report(client, trace_id, cited_chunk_ids=["T-ALL::v1.0::c001"])
-            assert (await stored(conn, feedback_id))[0] == ["T-ALL::v1.0::c001", None] and await linked(conn, feedback_id) is None
+            ids, versions = await stored(conn, feedback_id)
+            assert ids == ["T-ALL::v1.0::c001", None] and versions[1] is None and await linked(conn, feedback_id) is None
     app_account(run)

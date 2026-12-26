@@ -2,7 +2,7 @@
 import pytest
 
 from readers import sees
-from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, judge
+from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, golden_evidence, judge
 
 ROW = {"chunk_id": "D-1::v1.0::c001", "doc_id": "D-1", "title": "제목", "dept_owner": "FIN"}
 
@@ -70,8 +70,46 @@ def test_the_company_picks_which_unseen_grades_hide_the_answer(judgment, by_leve
     assert {levels: judgment.hides_answer(levels) for levels in by_levels} == by_levels
 
 
-def test_null_citation_element_stays_unverified():
-    """배열의 NULL 원소는 버리지 않고 확인하지 못한 인용(답변 가림 · 후보 거절 · 내보내기 제외가 봄)."""
-    stored = {"created_at": 1, "feedback_id": 2, "cited_chunk_ids": [ROW["chunk_id"], None]}
-    visible = Judgment("visible", ("C", "C"))
-    assert cited_of(stored, {(1, 2, ROW["chunk_id"]): (ROW, visible)}) == [(ROW["chunk_id"], ROW, visible), (None, None, UNVERIFIED)]
+V1, V2, V3 = "v1", "v2", "v3"  # 판 번호
+C, B = Judgment("visible", ("C", "C")), Judgment("visible", ("B", "B"))
+FIRST, SECOND = {**ROW, "doc_version": "v1.0"}, {"doc_id": "D-2", "doc_version": "v1.0", "title": "둘째", "dept_owner": "HR"}
+ONE, TWO = "D-1::v1.0::c001", "D-2::v1.0::c001"
+
+
+def cites(chunk_ids, versions) -> list:
+    stored = {"created_at": 1, "feedback_id": 2, "cited_chunk_ids": chunk_ids, "cited_version_ids": versions}
+    return cited_of(stored, {(1, 2): {V1: (FIRST, C), V2: (SECOND, B)}})
+
+
+def test_a_source_left_out_of_the_report_is_judged_by_its_version():
+    """번호 없이 판만 적힌 근거(답변에 보였는데 신고에서 빠진 것)도 같은 판정. 판도 모르거나(잇기 실패) 계보를 확인 못 하면 확인하지 못한 인용."""
+    assert cites([ONE, None], [V1, V2]) == [(ONE, FIRST, C), (None, SECOND, B)]
+    assert cites([None], [V2]) == [(None, SECOND, B)]
+    assert cites([ONE, None], [V1, None]) == cites([ONE, None], [V1, V3]) == [(ONE, FIRST, C), (None, None, UNVERIFIED)]
+    assert cites([ONE, None, None], [V1, None, V2])[1:] == [(None, None, UNVERIFIED), (None, SECOND, B)]  # 못 읽어 지운 번호와 빠진 근거
+
+
+@pytest.mark.parametrize("chunk_ids, versions", [
+    ([ONE, None], [V1]), ([None, ONE], [V1]), ([None], []), ([ONE, None], [V1, V2, V2]),  # 길이가 다름
+    ([None, ONE], [V1, V2]), ([ONE, None], [V2, V1]), ([ONE, TWO, None], [V2, V1, V2]),    # 순서가 다름: 번호 있는 칸의 판이 나란하지 않음
+    ([ONE, None], [V1, V1]), ([None, None], [V2, V2]),                                      # 다른 칸의 판이 겹쳐 적힘
+])
+def test_moved_rows_whose_arrays_do_not_line_up_close_the_answer(chunk_ids, versions):
+    """옮겨 온 행의 두 배열은 순서와 길이가 따로임. 번호 없는 칸에 엉뚱한 판(볼 수 있는 문서)이 짝지어져 답변이 열리지 않음. 번호 있는 인용은 자리와 상관없이 제 판으로 봄."""
+    cited = cites(chunk_ids, versions)
+    assert [c for c in cited if c[0] is None] == [(None, None, UNVERIFIED)] * chunk_ids.count(None)
+    assert any(judgment.hides_answer(()) for *_, judgment in cited)
+    assert [row for chunk_id, row, _ in cited if chunk_id is not None] == [
+        {ONE: (V1, FIRST), TWO: (V2, SECOND)}[c][1] if {ONE: V1, TWO: V2}[c] in versions else None for c in chunk_ids if c]
+
+
+@pytest.mark.parametrize("left_out, seen", [
+    (Judgment("visible", ("C", "D")), []), (Judgment("denied", ("C", "C"), "dept_forbidden"), []),
+    (Judgment("visible", ("B", "B")), [UNVERIFIED]), (Judgment("denied", ("C", "B"), "dept_forbidden"), [UNVERIFIED]), (Judgment("visible", ("A", "A")), [UNVERIFIED]),
+    (Judgment("denied", reason="header_unreadable"), [UNVERIFIED]), (UNVERIFIED, [UNVERIFIED]),
+])
+def test_golden_evidence_holds_back_a_report_that_left_out_a_department_source(left_out, seen):
+    """빠진 근거가 부서 문서면 볼 수 있는 사람에게도 근거를 확인할 수 없는 신고(22차 65줄). 전 직원이 읽는 문서면 세지 않음. 번호 있는 인용은 그대로."""
+    cited = [(ONE, FIRST, B)]
+    assert golden_evidence([*cited, (None, SECOND, left_out)]) == cited + [(None, None, judgment) for judgment in seen]
+    assert golden_evidence([(None, SECOND, left_out)]) == [(None, None, judgment) for judgment in seen]
