@@ -25,7 +25,7 @@ from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.sql import Sql, render
 
 FIN, HR_EMP, ADMIN = _ctx(UUID(int=2097), "EMPLOYEE", "FIN"), _ctx(UUID(int=2097), "EMPLOYEE", "HR"), _ctx(UUID(int=2097), "ADMIN", "COMMON")
-SECRET = ["인사말", "인사문서말", "올라간말", "R-A-IN", "R-A-OUT", "R-UPGRADED", "새말둘", "새말넷", "고친 뜻"]  # 재무 사원이 못 보는 용어 · 문서 · 후보의 글
+SECRET = ["인사말", "인사문서말", "올라간말", "R-A-IN", "R-A-OUT", "F-UPGRADED", "새말둘", "새말넷", "고친 뜻"]  # 재무 사원이 못 보는 용어 · 문서 · 후보의 글
 
 
 def edit(pool, ctx) -> ontology_admin.Edit:
