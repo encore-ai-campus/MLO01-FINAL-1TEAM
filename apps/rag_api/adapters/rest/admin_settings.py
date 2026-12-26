@@ -186,14 +186,14 @@ async def put_public_ojt_questions(
                 **error_responses({
                     401: None,
                     403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                         "ACCOUNT_INACTIVE: 중지된 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요",
+                         "ACCOUNT_INACTIVE: 중지된 계정 · ROLE_REQUIRED: 이 기능의 권한 필요",
                     500: None, 503: None,
                 }),
             })
 async def get_packs(request: Request, response: Response,
                     ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
     if not has_role(ctx, (ADMIN,)):
-        raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
+        raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
     result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

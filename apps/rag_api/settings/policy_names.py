@@ -9,9 +9,9 @@ from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 from rag_shared.policy_settings.roles import GRADE_A_WORDS, RolesPolicy
 
-_WHO_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 규칙에 "누가"를 적는 설정
-_NAMES_DEPTS = (*_WHO_KEYS, "roles")
-_WRITES_ROLES = (*_WHO_KEYS, "admin_features", "ontology_policy")  # 역할 이름을 가리키는 설정
+PERMISSION_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 규칙에 "누가"를 적는 설정(권한 설정 넷)
+_NAMES_DEPTS = (*PERMISSION_KEYS, "roles")
+_WRITES_ROLES = (*PERMISSION_KEYS, "admin_features", "ontology_policy")  # 역할 이름을 가리키는 설정
 NAMES_ROLES = (*_WRITES_ROLES, "roles")
 _IN_USE_SQL = """
 SELECT upper(role) AS role, count(*) AS accounts FROM user_account

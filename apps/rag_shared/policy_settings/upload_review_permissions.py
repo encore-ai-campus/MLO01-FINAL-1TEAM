@@ -54,7 +54,7 @@ class UploadReviewPermissions(PolicyModel):
 
 _KINDS = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"]  # 화면이 고르는 차례
 _LEVELS = ["A", "B", "C", "D"]
-# 회사가 안 바꿨을 때: 전사 관리자는 검수 없이 게시, 부서 관리자는 자기 부서, 직원 · 신입은 자기 부서의 사규 아닌 B · C급을 검수로
+# 회사가 안 바꿨을 때: 시스템 관리자는 검수 없이 게시, 부서 관리자는 자기 부서, 직원 · 신입은 자기 부서의 사규 아닌 B · C급을 검수로
 DEFAULT_UPLOAD_REVIEW_PERMISSIONS = UploadReviewPermissions.model_validate({
     "rules": [
         {"who": {"roles": ["ADMIN"]}, "scope": "all", "doc_types": _KINDS, "security_levels": _LEVELS,
