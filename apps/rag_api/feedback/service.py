@@ -10,9 +10,8 @@ from rag_api.qa.trail_store import Link, link, move_later
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, can_view_version
+from rag_shared.policy.document_view import Reader, can_open_version
 from rag_shared.policy.protection import Gate
-from rag_shared.version_header import header_or_empty
 
 # 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
 READABLE_SQL = """
@@ -42,8 +41,7 @@ async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
     docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
     sql, args = render(READABLE_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ),
                        head=HEAD_CHARS, ids=ids, docs=docs, versions=versions)
-    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args)
-            if row["is_current"] or can_view_version(who.view, header_or_empty(row["head"]), row["security_level"])}
+    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args) if can_open_version(who.view, row)}
 
 
 def _left_out(link: Link, cited: Collection[UUID | None]) -> list[tuple[None, UUID | None]]:

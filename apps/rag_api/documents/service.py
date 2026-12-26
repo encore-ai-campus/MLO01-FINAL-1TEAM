@@ -18,7 +18,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, can_view_version, version_level
+from rag_shared.policy.document_view import Reader, can_open_version, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_due_on
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -153,7 +153,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     if not rows:
         await _deny(pool, who, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
 
-    openable = [r for r in rows if r["is_current"] or can_view_version(who.view, header_or_empty(r["head"]), r["security_level"])]  # 문서 문 + 이전 버전 머리말
+    openable = [r for r in rows if can_open_version(who.view, r)]
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
