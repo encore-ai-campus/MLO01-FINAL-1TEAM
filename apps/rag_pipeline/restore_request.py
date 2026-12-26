@@ -30,6 +30,7 @@ class RestoreRequest:
     end: date | None
     dept_owner: str | None = None
     requested_by: UUID | None = None
+    version_id: UUID | None = None  # 올릴 판
     after: dict[str, Any] = field(default_factory=dict)  # 요청 때 알린 바뀔 열람 값
 
     @classmethod
@@ -57,7 +58,7 @@ class RestoreRequest:
             requested_by = UUID(requested_by_raw) if requested_by_raw is not None else None
             return cls(kind, UUID(current) if current is not None else None, level, depts, discoverable,
                        _date(item["current_effective_to"]), _date(item["effective_to"]) if kind == "reactivate" else None,
-                       dept_owner=dept_owner, requested_by=requested_by,
+                       dept_owner=dept_owner, requested_by=requested_by, version_id=target,
                        after={key: item[key] for key in ACCESS_KEYS})
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise ValueError("Invalid restore payload") from exc

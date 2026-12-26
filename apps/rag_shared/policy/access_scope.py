@@ -57,7 +57,9 @@ def keeps_access(kind: str, doc: Mapping[str, Any], version_id: UUID, head: Mapp
     """마지막으로 게시돼 있던 판을 되살리는지: 문서의 지금 열람 값은 그 판을 게시해 둔 채 정한 값이라 머리말의 등급 · 부서를 보지 않음.
 
     내려 둔 동안 열람 값을 넓히거나 부서를 옮기면 DB 트리거가 칸을 비워 다른 옛 판과 같아짐. 머리말이 통째로 없거나 깨진 판은 되살리지 않음."""
-    return kind == "reactivate" and bool(head) and doc.get("last_published_version_id") == version_id
+    if not head:
+        return False
+    return kind == "reactivate" and doc.get("last_published_version_id") == version_id
 
 
 def restored_access(kind: str, doc: Mapping[str, Any], version_id: UUID, head: Mapping[str, Any]) -> dict[str, Any] | None:

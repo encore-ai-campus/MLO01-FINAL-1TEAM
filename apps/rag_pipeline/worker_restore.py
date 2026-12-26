@@ -76,11 +76,11 @@ def approve_header(raw_markdown: str | None, doc_id: str) -> dict:
     return head
 
 
-async def narrow_access(conn, request: RestoreRequest, doc, vid, head: dict):
+async def narrow_access(conn, request: RestoreRequest, doc, head: dict):
     """이 판을 올린 뒤의 열람 값으로 바꾼 문서(그대로이거나 더 좁음). 청크 · 엣지를 만들기 전에, 문서를 잠근 트랜잭션에서.
 
     요청 때 알린 값과 다르면 하지 않음. 이 계정은 열람 값을 못 쓰므로 좁히기만 하는 DB 함수로 바꿈(증분 20261226_03, 부르는 곳은 여기뿐)."""
-    after = restored_access(request.kind, doc, vid, head)
+    after = restored_access(request.kind, doc, request.version_id, head)
     if after is None or after != request.after:
         raise _job_error("SKIP:STATE_CHANGED")
     if any(doc[key] != after[key] for key in ACCESS_KEYS):
@@ -172,7 +172,7 @@ async def run_restore(worker, conn, job) -> None:
             if in_history and in_chunk:
                 raise _job_error("SKIP:STATE_CHANGED")
             head = restore_header(target["raw_markdown"], job.doc_id)
-            doc = await narrow_access(conn, request, doc, vid, head)
+            doc = await narrow_access(conn, request, doc, head)
             if in_history:
                 await promote_version_chunks(conn, job.doc_id, vid, head, doc)
             else:
@@ -226,7 +226,7 @@ async def run_restore(worker, conn, job) -> None:
         )
         if in_chunk:
             raise _job_error("SKIP:STATE_CHANGED")
-        doc = await narrow_access(conn, request, doc, vid, head)
+        doc = await narrow_access(conn, request, doc, head)
         in_history = await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
         )

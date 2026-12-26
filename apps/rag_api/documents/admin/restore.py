@@ -64,9 +64,9 @@ def _restore_accepted(job_id: UUID, warnings: list[str], trace_id: str, change: 
     )
 
 
-def _grade_a_denied(pool, ctx: AuthContext, doc_id: str, via: str, trace_id: str, ip: str | None) -> ApiError:
-    """소속 밖 A급: `acl_denied` 를 남기고 던질 404."""
-    audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, "grade_a_denied", trace_id), ip)
+def _denied(pool, ctx: AuthContext, detail: dict[str, Any], ip: str | None) -> ApiError:
+    """`acl_denied` 를 남기고 던질 404."""
+    audit_later(pool, detail["trace_id"], ctx.user_id, detail, ip)
     return not_found()
 
 
@@ -144,8 +144,7 @@ async def approve_version(
 
         access = _review_access(ctx, doc, target)
         if access.blocked:
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
-            raise not_found()
+            raise _denied(pool, ctx, denial_detail(ctx, doc_id, "review", access.reason, trace_id), ip)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
@@ -191,7 +190,7 @@ async def rollback_version(
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         if blocks(Gate.HANDLE, ctx, doc):
-            raise _grade_a_denied(pool, ctx, doc_id, "rollback", trace_id, ip)
+            raise _denied(pool, ctx, denial_detail(ctx, doc_id, "rollback", "grade_a_denied", trace_id), ip)
 
         cur = _find_current(doc, versions, day)
         if cur is None or cur["version_id"] != body.current_version_id:
@@ -207,7 +206,7 @@ async def rollback_version(
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
         if version_blocks(ctx, "rollback", doc, previous):
-            raise _grade_a_denied(pool, ctx, doc_id, "rollback", trace_id, ip)
+            raise _denied(pool, ctx, denial_detail(ctx, doc_id, "rollback", "grade_a_denied", trace_id), ip)
         after = await access_after(conn, "rollback", doc, previous)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, ctx, masked_reason, trace_id, ip, extra={"after": after})
 
@@ -235,7 +234,7 @@ async def reactivate_version(
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
         if blocks(Gate.HANDLE, ctx, doc):
-            raise _grade_a_denied(pool, ctx, doc_id, "reactivate", trace_id, ip)
+            raise _denied(pool, ctx, denial_detail(ctx, doc_id, "reactivate", "grade_a_denied", trace_id), ip)
 
         target = next((v for v in versions if v["version_id"] == body.version_id), None)
         if target is None:
@@ -249,7 +248,7 @@ async def reactivate_version(
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
         if version_blocks(ctx, "reactivate", doc, target):
-            raise _grade_a_denied(pool, ctx, doc_id, "reactivate", trace_id, ip)
+            raise _denied(pool, ctx, denial_detail(ctx, doc_id, "reactivate", "grade_a_denied", trace_id), ip)
         after = await access_after(conn, "reactivate", doc, target)
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(
@@ -289,7 +288,7 @@ async def get_restore_job(
         row = active if active is not None else finished
         is_own_dept_manager = ctx.role == "DEPT_MANAGER" and row["dept_owner"] == ctx.dept_code
         if blocks(Gate.RECORD, ctx, row):
-            raise _grade_a_denied(pool, ctx, row["doc_id"], "review", trace_id, ip)
+            raise _denied(pool, ctx, denial_detail(ctx, row["doc_id"], "review", "grade_a_denied", trace_id), ip)
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 
     job_kind = req_audit["kind"] if req_audit is not None else None
