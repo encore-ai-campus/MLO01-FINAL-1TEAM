@@ -48,7 +48,7 @@ def top_coverage(result, tokens: list[str], stats: TermStats, top_n: int) -> flo
     return top_coverage_chunks(result.chunks[:top_n], tokens, stats)
 
 
-def insufficient(result, tokens: list[str], stats: TermStats, cfg, *, multi_hop: bool = False) -> bool:
+def insufficient(result, tokens: list[str], stats: TermStats, cfg, *, multi_hop: bool = False, note: dict | None = None) -> bool:
     """근거 부족(R3, A46, qa 계획 3.3 · Track ① P1-A). qa 와 평가 스크립트가 같이 씀.
     - legacy: 상위 insufficient_coverage_chunks(10) 청크 개별 덮음 최댓값 < 0.40 또는 벡터 1위 코사인 < 0.21.
     - evidence_set: LLM 투입 상위 qa_evidence_chunks(5) 청크 기준.
@@ -56,35 +56,40 @@ def insufficient(result, tokens: list[str], stats: TermStats, cfg, *, multi_hop:
       Multi-hop(multi_hop=True, graph_hybrid)에 한해 single_max >= r3_evidence_single_min AND
       union_cov >= r3_evidence_union_min 이면 합집합 구제 통과.
     임베딩 장애면 코사인이 없어 덮음만, 질의 토큰이 없으면 덮음이 없어 코사인만 봄(P0-4).
-    `tokens` 는 원래 질문의 tokenize_ko(확장 토큰 아님)."""
+    `tokens` 는 원래 질문의 tokenize_ko(확장 토큰 아님).
+    `note` 를 주면 본 조각의 값과 기준을 적음(답변 기록). 판정은 같고, 보지 않고 끝난 조각은 적지 않음."""
+    seen = {} if note is None else note
+    values, mins = seen.setdefault("values", {}), seen.setdefault("mins", {})
+
+    def under(piece: str, value: float | None, least: float) -> bool:
+        """값이 있고 기준보다 작은지. 본 값을 적음."""
+        values[piece], mins[piece] = value, least
+        return value is not None and value < least
+
     mode = getattr(cfg, "r3_mode", "legacy")
     if mode != "evidence_set":
+        values["chunks"] = cfg.insufficient_coverage_chunks
         if not result.chunks:
             return True
-        coverage = top_coverage(result, tokens, stats, cfg.insufficient_coverage_chunks)
-        cosine = result.vector_top1_cosine
-        return (coverage is not None and coverage < cfg.insufficient_coverage_min) or \
-            (cosine is not None and cosine < cfg.insufficient_cosine_min)
+        thin = under("coverage", top_coverage(result, tokens, stats, cfg.insufficient_coverage_chunks), cfg.insufficient_coverage_min)
+        far = under("cosine", result.vector_top1_cosine, cfg.insufficient_cosine_min)
+        return thin or far
 
+    values["chunks"] = cfg.qa_evidence_chunks
     selected = result.chunks[: cfg.qa_evidence_chunks]
-    if not selected:
-        return True
-    cosine = result.vector_top1_cosine
-    if cosine is not None and cosine < cfg.insufficient_cosine_min:
+    if not selected or under("cosine", result.vector_top1_cosine, cfg.insufficient_cosine_min):
         return True
     if not tokens:
         return False
     single_max = top_coverage_chunks(selected, tokens, stats)
-    if single_max is None:
-        return True
-    if single_max >= cfg.insufficient_coverage_min:
-        return False
+    thin = under("coverage", single_max, cfg.insufficient_coverage_min)
+    if single_max is None or not thin:
+        return single_max is None
     if not multi_hop:
         return True
     union_cov = evidence_union_coverage(selected, tokens, stats)
-    if union_cov is None:
-        return True
-    return not (single_max >= cfg.r3_evidence_single_min and union_cov >= cfg.r3_evidence_union_min)
+    too_little = under("union", union_cov, cfg.r3_evidence_union_min)
+    return under("single", single_max, cfg.r3_evidence_single_min) or union_cov is None or too_little
 
 
 _current: TermStats | None = None

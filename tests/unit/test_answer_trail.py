@@ -1,0 +1,225 @@
+"""답변 기록의 두 줄: 갈래마다 무엇이 담기는지, 글과 사용자가 없는지, DB 가 못 받는 값은 그 값만 비우는지(계획 4절)."""
+import asyncio
+import dataclasses
+import json
+import shutil
+import uuid
+
+import httpx
+import pytest
+import test_qa as t
+from fakes import FakeLLM
+from test_llm import empty_body, mock_llm
+from test_qa import dictionary, stats  # noqa: F401  (autouse 고정물)
+
+from rag_api.contracts.qa import QARequest
+from rag_api.knowledge_engine import term_stats
+from rag_api.qa import service, versions
+from rag_api.qa.prompt import LLMAnswer
+from rag_api.qa.trail import AnswerTrail, number
+from rag_api.shared.config import Config
+from rag_api.shared.llm import LLMClient, LLMFailed
+
+QUESTION = "출장비 정산"
+SECRET_ANSWER = "비밀스러운 답변 문장"
+VERSIONS = {"code": "c0de", "prompt": "abc", "embedding": "m", "data": None, "policy": {"qa_history": 2}}
+
+
+def graded(doc, n, level, lexemes=("출장비", "출장", "정산")):
+    chunk = t.chunk(doc, n, lexemes=lexemes)
+    chunk.bm25, chunk.keyword_rank, chunk.cosine, chunk.vector_rank, chunk.rrf = 3.14159, n, 0.612345, n, 0.0163934
+    chunk.doc = dataclasses.replace(chunk.doc, security_level=level)
+    return chunk
+
+
+FOUND = [graded("IT-A", 1, "A"), graded("IT-B", 2, "B"), graded("IT-C", 3, "C"), graded("IT-A", 4, "A")]
+
+
+def record(engine, llm, **body):
+    """질문 하나를 돌려 (응답, 앞 줄, 뒤 줄). 두 줄은 JSON 으로 나갔다 온 것."""
+    trail = AnswerTrail()
+    llm = llm and llm(engine.cfg)
+    response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), t.FIN, "qa-" + "0" * 32,
+                                          t.TODAY, pool=t.AuditPool(), ip="10.0.0.1", trail=trail))
+    trail.finish(response)
+    event, run = trail.event(), trail.run(VERSIONS)
+    text = json.dumps([event, run], ensure_ascii=False, allow_nan=False)
+    assert not [w for w in (QUESTION, SECRET_ANSWER, "제목", "본문") if w in text]  # 질문 · 답변 · 제목 · 본문
+    assert not [w for w in ("user", "actor", str(t.FIN.user_id), "10.0.0.1") if w in json.dumps(run)]
+    return response, *json.loads(text)
+
+
+def says(*cited):
+    """근거 가운데 몇 번째를 인용할지 정한 LLM."""
+    return lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": [ids[i]]} for i in cited]}, cfg=cfg)
+
+
+def flags(event):
+    return {doc["doc_id"]: (doc["security_level"], doc["shown"], doc["sent"]) for doc in event["docs"]}
+
+
+def test_answered_shows_only_cited_documents_and_sent_all_of_them():
+    response, event, run = record(t.FakeEngine(t.result(FOUND)), says(1))
+    assert {k: event[k] for k in ("trace_id", "result", "llm")} == {"trace_id": response.trace_id, "result": "answered", "llm": "external"}
+    assert event["answered_at"].endswith("+09:00") and set(event) == {"trace_id", "answered_at", "result", "llm", "docs"}
+    assert flags(event) == {"IT-A": ("A", False, True), "IT-B": ("B", True, True), "IT-C": ("C", False, True)}  # 문서마다 한 번
+    assert uuid.UUID(event["docs"][0]["version_id"]) == FOUND[0].doc.version_id
+    assert run["evidence"] == [c.chunk_id for c in FOUND] and run["sentences"] == {"written": 1, "kept": 1} and run["llm_error"] is None
+    (attempt,) = run["attempts"]
+    assert (attempt["attempt_no"], attempt["query"], attempt["strategy"]) == (0, "question", "hybrid")
+    assert attempt["judged"] == {"lacking": False, "values": {"chunks": 10, "coverage": 1.0, "cosine": 0.9}, "mins": {"coverage": 0.4, "cosine": 0.21}}
+    assert attempt["candidates"][0] == {"chunk_id": "IT-A::v1.0::c001", "grade": "A", "bm25": 3.1416, "keyword_rank": 1, "cosine": 0.6123,
+                                        "vector_rank": 1, "rrf": 0.016393}
+    assert {"retrieve", "generate", "total"} <= set(run["ms"]) and run["versions"] == {"dictionary": "v1.0", **VERSIONS}
+
+
+@pytest.mark.parametrize("llm, sent, error, sentences", [
+    (lambda cfg: FakeLLM(lambda ids: {"status": "insufficient", "answer": []}, cfg=cfg), True, None, {"written": 0, "kept": 0}),
+    (lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": ["없는::v1::c001"]}]}, cfg=cfg), True, None,
+     {"written": 1, "kept": 0}),
+])
+def test_the_llm_could_not_answer_so_nothing_was_shown(llm, sent, error, sentences):
+    _, event, run = record(t.FakeEngine(t.result(FOUND)), llm)
+    assert event["result"] == "insufficient" and {f[1:] for f in flags(event).values()} == {(False, sent)}
+    assert (run["llm_error"], run["sentences"]) == (error, sentences) and run["attempts"][0]["judged"]["lacking"] is False
+
+
+def test_insufficient_before_the_llm_has_no_documents():
+    _, event, run = record(t.FakeEngine(t.result(FOUND, cosine=0.1)), says(0))
+    assert (event["result"], event["llm"], event["docs"]) == ("insufficient", "none", [])
+    assert run["evidence"] == [] and run["sentences"] is None and "generate" not in run["ms"]
+    assert run["attempts"][0]["judged"]["lacking"] is True and len(run["attempts"][0]["candidates"]) == 4  # 고르지 않은 후보도 남음
+
+
+def test_fallback_shows_the_excerpts():
+    _, event, run = record(t.FakeEngine(t.result(FOUND, is_fallback=True)), None)
+    assert (event["result"], event["llm"], run["llm_error"]) == ("fallback", "none", "LLM_UNAVAILABLE")
+    assert {f[1:] for f in flags(event).values()} == {(True, False)}
+    attempt = run["attempts"][0]
+    assert (attempt["is_fallback"], attempt["reason_codes"]) == (True, ["EMBEDDING_UNAVAILABLE"]) and attempt["judged"]["values"]["cosine"] is None
+
+
+def test_second_search_is_a_second_attempt():
+    _, event, run = record(t.FakeEngine(t.result([graded("IT-Z", 1, "D", ())]), t.result(FOUND)), says(0), previous_query="국내 출장")
+    assert [(a["attempt_no"], a["query"], a["judged"]["lacking"], len(a["candidates"])) for a in run["attempts"]] == [
+        (0, "question", True, 1), (1, "with_previous", False, 4)]
+    assert "IT-Z" not in flags(event)
+
+
+@pytest.mark.parametrize("reply, kind, source", [({"standalone_query": "출장비 정산 숙박비", "is_followup": True}, "rewritten", "llm"),
+                                                 ({"standalone_query": "", "is_followup": False}, "question", "llm"),
+                                                 ({"standalone_query": "", "is_followup": True}, "rewritten", "rule")])
+def test_rewritten_question_is_named_but_not_written(reply, kind, source):
+    found = [dataclasses.replace(c, lexemes=[*c.lexemes, "숙박비", "숙박", "국내"]) for c in FOUND]
+    _, _, run = record(t.FakeEngine(t.result(found)), lambda cfg: FakeLLM(rewrite_reply=reply, cfg=cfg),
+                       question="그럼 출장비 정산은?", history=[{"role": "user", "content": "국내 출장 숙박비"}])
+    assert (run["rewrite"], run["attempts"][0]["query"]) == (source, kind) and "rewrite" in run["ms"] and "숙박" not in json.dumps(run, ensure_ascii=False)
+
+
+def test_new_words_of_a_follow_up_are_one_more_judged_value():
+    _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: FakeLLM(rewrite_reply={"standalone_query": QUESTION, "is_followup": True}, cfg=cfg),
+                           question="그럼 주차비는?", history=[{"role": "user", "content": QUESTION}])
+    judged = run["attempts"][0]["judged"]
+    assert judged["values"]["novel"] == 0.0 and judged["mins"]["novel"] == 0.25 and judged["lacking"] is True and event["result"] == "insufficient"
+
+
+def test_a_question_answered_without_searching_has_no_attempts():
+    _, event, run = record(t.FakeEngine(t.result(FOUND), visible=set()), says(0), doc_ids=["IT-A"])
+    assert (event["result"], event["docs"], run["attempts"], run["versions"]["dictionary"]) == ("insufficient", [], [], None)
+
+
+def test_values_the_database_cannot_hold_are_left_empty_one_by_one():
+    odd = graded("IT-A", 1, None)
+    odd.bm25, odd.cosine, odd.rrf = float("nan"), float("inf"), float("-inf")
+    odd.chunk_id = "예전 모양의 조각 번호"
+    _, event, run = record(t.FakeEngine(t.result([odd], cosine=float("nan"))), says(0))
+    assert run["attempts"][0]["candidates"] == [{"chunk_id": odd.chunk_id, "grade": None, "keyword_rank": 1, "vector_rank": 1}]
+    assert run["attempts"][0]["judged"]["values"]["cosine"] is None and event["docs"][0]["security_level"] is None
+    assert [number(v) for v in (None, 0, 1.23456, float("nan"))] == [None, 0, 1.2346, None]
+    assert versions.app_versions(Config(database_url="x", embed_model="m" * 500))["embedding"] == "m" * 200
+
+
+@pytest.mark.parametrize("mode, hop, chunks, cosine, values, mins", [
+    ("legacy", False, [], 0.5, {"chunks": 10}, {}),
+    ("evidence_set", False, [("a",)], 0.1, {"chunks": 5, "cosine": 0.1}, {"cosine": 0.21}),  # 여기서 끝나 덮음은 보지 않음
+    ("evidence_set", True, [("a",), ("b",)], 0.5, {"chunks": 5, "cosine": 0.5, "coverage": 0.25, "union": 0.5, "single": 0.25},
+     {"cosine": 0.21, "coverage": 0.4, "union": 0.5, "single": 0.25}),
+])
+def test_judgment_writes_only_the_values_it_looked_at(mode, hop, chunks, cosine, values, mins):
+    note, cfg = {}, Config(database_url="x", r3_mode=mode)
+    found = t.result([t.chunk(f"D{i}", lexemes=lex) for i, lex in enumerate(chunks)], cosine)
+    term_stats.insufficient(found, list("abcd"), term_stats.current(), cfg, multi_hop=hop, note=note)
+    assert note == {"values": values, "mins": mins}
+
+
+# --- 근거가 밖으로 나갔는지: 진짜 LLM 클라이언트의 실패마다 --------------------------------------------------------------
+
+def failure(call) -> LLMFailed:
+    with pytest.raises(LLMFailed) as caught:
+        asyncio.run(call())
+    return caught.value
+
+
+def test_failures_after_sending_are_marked_sent():
+    async def slow(request):
+        await request.extensions["trace"]("http11.send_request_headers.complete", {})
+        await asyncio.sleep(5)
+
+    async def refuse(request):
+        raise httpx.ConnectError("거절", request=request)
+
+    async def broken(request):
+        return httpx.Response(500, json={})
+
+    def ask(handler, **cfg):
+        llm, _ = mock_llm(None, handler, **cfg)
+        return failure(lambda: llm.parse([{"role": "user", "content": "x"}], LLMAnswer))
+    assert ask(broken).sent is True
+    assert ask(empty_body).sent is True
+    late = ask(slow, llm_timeout_s=0.05, qa_rewrite_timeout_s=0.05)
+    assert (late.code, late.sent) == ("LLM_TIMEOUT", True)
+    assert ask(refuse).sent is False
+
+
+def test_failures_before_sending_are_not():
+    blocked = LLMClient(Config(database_url="x", llm_base_url="https://llm.example.invalid/v1", llm_model="m"))
+    assert failure(lambda: blocked.parse([{"role": "user", "content": "x"}], LLMAnswer)).sent is False
+
+    async def busy():
+        llm = LLMClient(Config(database_url="x", llm_base_url="http://127.0.0.1:1/v1", llm_model="m", llm_slot_wait_s=0.01))
+        await llm._slot.acquire()
+        await llm.parse([{"role": "user", "content": "x"}], LLMAnswer)
+    assert failure(busy).sent is False
+
+
+def test_a_failure_after_sending_reaches_the_record():
+    class Late(FakeLLM):
+        async def parse(self, *args, **kwargs):
+            raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
+    _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: Late(cfg=cfg))
+    assert {f[1:] for f in flags(event).values()} == {(True, True)} and run["llm_error"] == "LLM_TIMEOUT"
+
+
+# --- 코드 판 --------------------------------------------------------------------------------------------------------
+
+def test_code_version_depends_on_the_content_only(tmp_path):
+    def install(where, order):
+        for package, file, text in order:
+            path = tmp_path / where / package / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return tmp_path / where
+    files = [("rag_api", "main.py", "a"), ("rag_api", "rules/rules.yaml", "b: 1"), ("rag_shared", "x.py", "c")]
+    one, two = install("one", files), install("elsewhere/two", files[::-1])
+    install("elsewhere/two", [("rag_api", "__pycache__/main.cpython-314.pyc", "z"), ("rag_api", ".DS_Store", "z"), ("rag_pipeline", "y.py", "z")])
+    same = versions.source_digest(apps=one)
+    assert versions.source_digest(apps=two) == same
+    rules = tmp_path / "company.yaml"
+    shutil.copy(versions.DEFAULT_PATH, rules)
+    assert versions.source_digest(str(rules), one) == same  # 내용이 같은 규칙 파일이면 자리가 달라도 같음
+    rules.write_text("other: 1", encoding="utf-8")
+    assert versions.source_digest(str(rules), one) != same
+    for package, file, text in files:  # 어느 파일이든 한 글자만 바뀌어도 달라짐
+        assert versions.source_digest(apps=install(f"changed-{file.replace('/', '-')}", [*files, (package, file, text + " ")])) != same
+    moved = install("moved", [("rag_api", "main.py", "a"), ("rag_api", "rules/rules.yaml", "b: 1"), ("rag_shared", "y.py", "c")])
+    assert versions.source_digest(apps=moved) != same

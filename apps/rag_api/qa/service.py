@@ -23,6 +23,7 @@ from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, Retr
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
+from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
@@ -101,12 +102,13 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
+                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None,
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
-    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름."""
+    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
+    trail = trail or AnswerTrail()
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -183,13 +185,12 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         if (not llm_is_local or embed_is_remote) else clean_history
     )
     if should_rewrite(req.question, rewrite_history, settings.history):
-        rewrite_res = await rewrite_query(
-            req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=settings.max_question_chars,
-        )
+        with trail.timed("rewrite"):
+            rewrite_res = await rewrite_query(req.question, rewrite_history, llm, cfg, pack=ctx.active_pack, trace_id=trace_id,
+                                              max_chars=settings.max_question_chars)
     else:
         rewrite_res = RewriteResult(req.question, "none", False)
-    search_query = rewrite_res.query
+    search_query, trail.rewrite = rewrite_res.query, rewrite_res.source
     if search_query != req.question:
         rewritten_analysis = analyze(search_query, rules, settings.qa_departments.name_parts)
         analysis = Analysis(
@@ -211,13 +212,17 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     is_multi_hop = strategy == "graph_hybrid"
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
 
-    async def look(text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
+    async def look(kind: str, text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
         """한 번 찾고 근거가 부족한지 판정."""
-        found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), ctx, today=today)
-        return found, term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop)
+        with trail.timed("retrieve"):
+            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), ctx, today=today)
+        judged: dict = {}
+        short = term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop, note=judged)
+        trail.attempts.append(Attempt(kind, strategy, found, judged, short))
+        return found, short
 
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
-        res, lacking = await look(search_query, tokenize_ko(search_query), with_laws=True, question_text=question_text)
+        res, lacking = await look("rewritten", search_query, tokenize_ko(search_query), with_laws=True, question_text=question_text)
         laws = res.related_laws
         if not lacking:
             novel = novel_tokens(req.question, rewrite_history)
@@ -226,24 +231,24 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 novel_cov = term_stats.evidence_union_coverage(selected, novel, stats)
                 if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
                     lacking = True
+                trail.judge_again("novel", novel_cov, cfg.r3_evidence_single_min, lacking)
     elif rewrite_res.source == "rule":
-        res, lacking = await look(search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
+        res, lacking = await look("rewritten", search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
         laws = res.related_laws
     else:
-        res, lacking = await look(req.question, orig_tokens, with_laws=True)
+        res, lacking = await look("question", req.question, orig_tokens, with_laws=True)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_block=settings.pii_block, trace_id=trace_id)
                 if lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
-            # 코사인은 재검색 결과의 벡터 1위
-            res, lacking = await look(f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)
+            res, lacking = await look("with_previous", f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)  # 코사인도 새 결과의 것
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)
 
-    evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
+    evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
     if on_evidence_selected is not None:
         on_evidence_selected([c.chunk_id for c in evidence])
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
@@ -251,6 +256,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     async def fallback(code: str) -> FallbackExcerpts:
         """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드."""
+        trail.llm_error = code
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in evidence],
@@ -304,14 +310,19 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         else:
             fields = fields | {"history"}
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
+    trail.llm = "local" if llm_is_local else "external"
     try:
-        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
+        with trail.timed("generate"):
+            out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
+        trail.sent = True
     except LLMFailed as e:
+        trail.sent = e.sent
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
+    trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
         return await insufficient(status)
 

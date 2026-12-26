@@ -1,0 +1,112 @@
+"""답변 하나가 어떻게 만들어졌는지 모으는 그릇(요청마다 하나). 흐름 코드는 값을 넣기만 하고 읽지 않음: 여기 있는 값으로 답이 달라지지 않음.
+
+응답을 돌려준 뒤 `event()` · `run()` 이 두 줄을 만듦: 앞은 사람이 본 일(`auth_audit_log` 의 `qa_answer`), 뒤는 계산한 과정(`answer_run`).
+질문 · 답변 · 다시 쓴 질문의 글과 제목은 어느 쪽에도 넣지 않고, 뒤에는 사용자도 없음. 모양은 DB 가 다시 봄(증분 20261226_04).
+"""
+import math
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidence
+from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
+from rag_shared.current_version import KST
+
+RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
+NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
+
+
+def number(value: float | None, digits: int = 4) -> float | None:
+    """DB 의 JSON 은 NaN · 무한을 받지 않음. 그 값 하나만 비움(줄이 통째로 빠지지 않게)."""
+    return round(value, digits) if value is not None and math.isfinite(value) else None
+
+
+def name(value: str | None) -> str | None:
+    return value and value[:NAME_MAX]
+
+
+@dataclass
+class Attempt:
+    """한 번 찾은 것과 그 판정. `judged` 는 판정 함수가 채운 {"values": 조각 → 값, "mins": 조각 → 기준}."""
+    query: str  # question(질문 그대로) · rewritten(다시 쓴 질문) · with_previous(앞 질문을 보탬)
+    strategy: str
+    found: RetrievalResult
+    judged: dict
+    lacking: bool
+
+    def row(self, number_of: int) -> dict:
+        trace, status = self.found.trace, self.found.status
+        return {
+            "attempt_no": number_of, "query": self.query, "strategy": self.strategy,
+            "is_fallback": status.is_fallback, "reason_codes": list(status.reason_codes),
+            "hits": {"keyword": trace.keyword_hits, "vector": trace.vector_hits, "graph": trace.graph_hits},
+            "ms": dict(trace.ms),
+            "judged": {"lacking": self.lacking, **{part: {k: number(v) for k, v in self.judged.get(part, {}).items()} for part in ("values", "mins")}},
+            "candidates": [candidate(chunk) for chunk in self.found.chunks],
+        }
+
+
+def candidate(chunk: RetrievedChunk) -> dict:
+    scores = {"bm25": number(chunk.bm25), "keyword_rank": chunk.keyword_rank, "cosine": number(chunk.cosine),
+              "vector_rank": chunk.vector_rank, "graph_rank": chunk.graph_rank, "rrf": number(chunk.rrf, 6)}
+    return {"chunk_id": chunk.chunk_id, "grade": chunk.doc.security_level, **{k: v for k, v in scores.items() if v is not None}}
+
+
+@dataclass
+class AnswerTrail:
+    attempts: list[Attempt] = field(default_factory=list)
+    evidence: list[RetrievedChunk] = field(default_factory=list)
+    rewrite: str = "none"
+    llm: str = "none"  # 답변 LLM 을 불렀으면 local · external
+    sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)
+    llm_error: str | None = None
+    sentences: dict[str, int] | None = None  # LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수
+    ms: dict[str, int] = field(default_factory=dict)
+    started: float = field(default_factory=time.monotonic)
+    response: Answered | InsufficientEvidence | FallbackExcerpts | None = None
+    answered_at: datetime | None = None
+
+    @contextmanager
+    def timed(self, step: str):
+        """같은 이름이면 더함(두 번 찾은 시간)."""
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.ms[step] = self.ms.get(step, 0) + _elapsed(started)
+
+    def judge_again(self, piece: str, value: float | None, least: float, lacking: bool) -> None:
+        """마지막 찾기에 판정 조각 하나를 더 봄."""
+        last = self.attempts[-1]
+        last.judged.setdefault("values", {})[piece] = value
+        last.judged.setdefault("mins", {})[piece] = least
+        last.lacking = lacking
+
+    def finish(self, response: Answered | InsufficientEvidence | FallbackExcerpts) -> None:
+        self.response, self.answered_at = response, datetime.now(KST)
+        self.ms["total"] = _elapsed(self.started)
+
+    def event(self) -> dict:
+        shown = {item.doc_id for item in getattr(self.response, "evidence", None) or getattr(self.response, "excerpts", None) or ()}
+        docs = {chunk.doc.doc_id: chunk.doc for chunk in self.evidence}
+        return {
+            "trace_id": self.response.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
+            "result": RESULTS[self.response.result], "llm": self.llm,
+            "docs": [{"doc_id": doc.doc_id, "version_id": str(doc.version_id), "security_level": doc.security_level,
+                      "shown": doc.doc_id in shown, "sent": self.sent} for doc in docs.values()],
+        }
+
+    def run(self, versions: dict) -> dict:
+        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · 자료 · 정책). 사전 판은 찾을 때 쓴 것."""
+        dictionary = self.attempts[-1].found.trace.dict_version if self.attempts else None
+        return {
+            "attempts": [attempt.row(i) for i, attempt in enumerate(self.attempts)],
+            "evidence": [chunk.chunk_id for chunk in self.evidence],
+            "rewrite": self.rewrite, "sentences": self.sentences, "llm_error": self.llm_error, "ms": self.ms,
+            "versions": {"dictionary": name(dictionary), **versions},
+        }
+
+
+def _elapsed(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)

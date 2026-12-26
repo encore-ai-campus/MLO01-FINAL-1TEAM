@@ -118,7 +118,7 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
     monkeypatch.setattr(
         qa_service.term_stats,
         "insufficient",
-        lambda res, tokens, stats, cfg, *, multi_hop=False: seen.append(multi_hop) or True,
+        lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or True,
     )
     eng = FakeEngine(result([chunk("A")]))
     asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), FIN, "t1", D1, pool=None, ip=None))
