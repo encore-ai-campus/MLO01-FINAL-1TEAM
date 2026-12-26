@@ -10,8 +10,7 @@ from collections.abc import Callable, Collection, Iterable
 # --- 정제 ---
 
 _HALFWIDTH = str.maketrans({**{chr(0xFF10 + i): str(i) for i in range(10)}, "－": "-", "（": "(", "）": ")"})
-_COMMENT = re.compile(r"<!--.*?-->", re.S)
-_TRAILING = re.compile(r"[ \t]+$", re.M)
+_TRAILING = re.compile(r"(?<![ \t])[ \t]+$", re.M)  # 이어진 공백의 처음에서만 찾음: 가운데마다 다시 찾으면 길이의 제곱만큼 걸림
 _BLANK_RUN = re.compile(r"\n{4,}")  # 빈 줄 3개 이상
 
 
@@ -32,9 +31,18 @@ def _rewrite(text: str, spans: Iterable[tuple[int, int]], label: str, offsets: l
     return "".join(parts) + text[prev:]
 
 
+def _comments(text: str) -> Iterable[tuple[int, int]]:
+    """HTML 주석의 위치. 닫는 표시가 더 없으면 멈춤(여는 표시마다 끝까지 찾지 않게 정규식을 쓰지 않음)."""
+    at = 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        at = end + 3
+        yield start, at
+
+
 def _cleanse(text: str, offsets: list[int] | None = None) -> str:
     text = text.translate(_HALFWIDTH)  # 길이는 그대로
-    for pattern, keep in ((_COMMENT, 0), (_TRAILING, 0), (_BLANK_RUN, 3)):
+    text = _rewrite(text, _comments(text), "", offsets)
+    for pattern, keep in ((_TRAILING, 0), (_BLANK_RUN, 3)):
         text = _rewrite(text, ((m.start() + keep, m.end()) for m in pattern.finditer(text)), "", offsets)
     return text
 
@@ -88,7 +96,8 @@ _SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고
 _TITLED_NAME = re.compile(rf"(?:{_TITLES})(?=\s+([{_SURNAMES}][가-힣]{{1,2}})(?:[의은는이가을를께도와과]|에게|께서)?(?![가-힣]))")
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `_NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 _AFTER_TITLE = _NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
-_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*원")
+# 숫자는 금액이 아니어도 이어진 것을 한 번에 지나감(되짚거나 가운데에서 다시 찾지 않음). `원` 까지 맞은 것만 금액
+_AMOUNT = re.compile(r"\d[\d,]*+(?:(?:\.\d++)?\s*+(?:(?:억|천만|백만|만|천)\s*+)?(원))?")
 _SENTENCE_END = re.compile(r"(?<=[.!?])(\s+)")
 
 
@@ -136,7 +145,7 @@ def _unit_salary_spans(units: list[str], offset: int) -> Iterable[tuple[int, int
     """한 줄을 나눈 조각(짝수 자리가 문장, 홀수 자리가 문장 사이 공백) 중 급여 문장의 금액 위치."""
     for i, unit in enumerate(units):
         if i % 2 == 0 and _is_salary_sentence(unit):
-            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit))
+            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit) if m[1])
         offset += len(unit)
 
 
@@ -216,8 +225,10 @@ def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
         # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
         if "<!--" in text:
-            comments_open = _COMMENT.sub(lambda m: "    " + m[0][4:-3] + "   ", text.translate(_HALFWIDTH))
-            _, inner = _mask(comments_open.replace("<!--", "    "), wanted, offsets, edits)
+            opened = list(text.translate(_HALFWIDTH))
+            for start, end in _comments("".join(opened)):
+                opened[start:start + 4], opened[end - 3:end] = "    ", "   "
+            _, inner = _mask("".join(opened).replace("<!--", "    "), wanted, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:
