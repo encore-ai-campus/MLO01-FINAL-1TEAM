@@ -2,6 +2,7 @@
 
 글자가 아니라 코드 구조를 읽는다: 역할 이름(소문자 포함)이나 그것을 담은 이름(`ADMIN` · `ALL_ROLES`, 다른 이름으로 가져온 것과 이 파일에서 만든 것도)을 견주거나, 그것으로 고르는 식을 찾는다.
 설정 값의 역할 목록에 `ctx.role` 이 드는지 보는 것은 이름을 모르므로 세지 않는다.
+못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할.
 """
 import ast
 from pathlib import Path
@@ -47,14 +48,22 @@ def _names_a_role(node: ast.AST, names: set[str]) -> bool:
                or (isinstance(n, ast.Name) and n.id in names) or (isinstance(n, ast.Attribute) and n.attr in KNOWN) for n in ast.walk(node))
 
 
+def _is_role_value(node: ast.AST | None, names: set[str]) -> bool:
+    """역할 이름이나 그 묶음(`frozenset({…})` 처럼 감싼 것도). 역할로 셈한 값은 아님."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("frozenset", "set", "tuple"):
+        return any(_is_role_value(arg, names) for arg in node.args)
+    return isinstance(node, (ast.Constant, ast.Name, ast.Attribute, ast.Tuple, ast.List, ast.Set, ast.Dict)) and _names_a_role(node, names)
+
+
 def role_checks(source: str) -> set[str]:
     tree = ast.parse(source)
     names = set(KNOWN)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names |= {alias.asname for alias in node.names if alias.asname and alias.name in KNOWN}
-        elif isinstance(node, ast.Assign) and isinstance(node.value, (ast.Constant, ast.Name, ast.Attribute, ast.Tuple, ast.List, ast.Set, ast.Dict)) and _names_a_role(node.value, names):
-            names |= {target.id for target in node.targets if isinstance(target, ast.Name)}
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_role_value(node.value, names):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names |= {target.id for target in targets if isinstance(target, ast.Name)}
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Compare) and any(_names_a_role(side, names) for side in (node.left, *node.comparators)):
@@ -96,6 +105,8 @@ def test_only_places_that_audit_afterwards_read_without_the_protection():
 @pytest.mark.parametrize("source", [
     "if ctx.role == 'ADMIN': pass", "ok = role in ('EMPLOYEE', 'NEW_HIRE')", "ok = ctx.role.lower() == 'admin'", "from rag_shared.policy import ADMIN as BOSS\nok = ctx.role != BOSS",
     "TEAM = ('ADMIN', 'DEPT_MANAGER')\nok = ctx.role in TEAM", "ok = {'ADMIN': 'all'}[ctx.role]", "ok = {'ADMIN': 'all'}.get(ctx.role)", "ok = policy.ADMIN == ctx.role",
+    "TEAM = frozenset({'ADMIN', 'DEPT_MANAGER'})\nok = ctx.role in TEAM", "TEAM: tuple[str, ...] = ('ADMIN',)\nok = ctx.role in TEAM",
+    "TEAM: frozenset[str] = frozenset(('ADMIN',))\nok = ctx.role in TEAM", "TEAM = tuple(set(['EMPLOYEE']))\nok = ctx.role not in TEAM",
     "match ctx.role:\n    case 'ADMIN': pass"])
 def test_the_search_catches_other_ways_to_write_it(source):
     assert role_checks(source)
