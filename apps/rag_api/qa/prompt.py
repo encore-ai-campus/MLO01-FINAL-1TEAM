@@ -151,24 +151,26 @@ def extended(prompt: list[dict], more: str) -> list[dict]:
     return [*prompt[:-1], prompt[-1] | {"content": prompt[-1]["content"] + more}]
 
 
-def _positions(sent: list[str]) -> dict[str, int]:
-    """인용으로 쓸 수 있는 이름(짧은 핸들 `E1`..`En` 과 원본 `chunk_id`) → 넘긴 근거 안의 위치."""
-    return {f"E{i + 1}": i for i in range(len(sent))} | {cid: i for i, cid in enumerate(sent)}
+def cited_positions(citations: list[str], sent: list[str]) -> list[int] | None:
+    """한 문장의 인용이 가리킨 근거의 위치(겹치면 한 번). 넘기지 않은 것이 하나라도 있으면 None.
+    짧은 핸들(`E1`..`En`)과 원본 `chunk_id`(`sent`)를 받고, 앞뒤 공백 · 대괄호, 대소문자, 쉼표로 이은 여럿은 같은 것으로 읽음."""
+    pos = {f"e{i + 1}": i for i in range(len(sent))} | {cid.casefold(): i for i, cid in enumerate(sent)}
+    found: dict[int, None] = {}
+    for cited in map(str.casefold, citations):
+        pieces = (piece.strip().strip("[]").strip() for piece in cited.split(","))
+        names = [cited] if cited in pos else [name for name in pieces if name]
+        if not names or any(name not in pos for name in names):
+            return None
+        found |= dict.fromkeys(pos[name] for name in names)
+    return list(found)
 
 
 def stray(out: LLMAnswer, sent: list[str]) -> int:
     """넘긴 근거 밖을 하나라도 인용한 문장 수. 답할 수 없다고 했으면 문장을 쓰지 않으므로 0."""
-    pos = _positions(sent)
-    return sum(any(c not in pos for c in s.citations) for s in out.answer) if out.status == "answered" else 0
+    return sum(cited_positions(s.citations, sent) is None for s in out.answer) if out.status == "answered" else 0
 
 
 def validate(sentences: list[LLMSentence], sent: list[str]) -> list[tuple[str, list[int]]]:
-    """인용 검증(03B 1절, QA 기준서 1.2절): 짧은 핸들(`E1`..`En`)과 원본 `chunk_id`(`sent`)를 모두 근거 위치로 매핑·중복 제거하고,
-    넘긴 근거 밖 인용이 하나라도 있거나 인용이 없는 문장은 뺌. (문장, 넘긴 근거 안의 위치) 목록."""
-    pos = _positions(sent)
-    out = []
-    for s in sentences:
-        text = s.text.strip()
-        if text and s.citations and all(c in pos for c in s.citations):
-            out.append((text, list(dict.fromkeys(pos[c] for c in s.citations))))
-    return out
+    """인용 검증(03B 1절, QA 기준서 1.2절): 넘긴 근거 밖 인용이 하나라도 있거나 인용이 없는 문장은 뺌. (문장, 넘긴 근거 안의 위치) 목록."""
+    checked = ((s.text.strip(), cited_positions(s.citations, sent)) for s in sentences)
+    return [(text, positions) for text, positions in checked if text and positions]

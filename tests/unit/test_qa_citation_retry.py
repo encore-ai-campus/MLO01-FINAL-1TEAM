@@ -8,7 +8,7 @@ from test_llm import hang, mock_llm
 from test_qa import RULES, FakeEngine, ask, chunk, dictionary, result, sentences, stats  # noqa: F401  (autouse 고정물)
 
 from rag_api.qa import generate
-from rag_api.qa.prompt import LLMAnswer
+from rag_api.qa.prompt import LLMAnswer, cited_positions
 from rag_api.shared.llm import LLMFailed
 
 GOOD = sentences(("정산은 30일.", [1]), ("100만 원이 넘으면 본부장 승인.", [2]))
@@ -127,3 +127,29 @@ def test_the_time_limit_gives_the_slot_back(monkeypatch):
             return LLMAnswer(**WRONG(["A"])) if self.calls == 1 else await real.parse([{"role": "user", "content": "q"}], LLMAnswer)
     failed, _ = run(FirstWrong(), 0.1)
     assert failed.code == "LLM_TIMEOUT" and not real._slot.locked()
+
+
+ONE, TWO = "A::v1.0::c001", "B::v1.0::c002"
+
+
+@pytest.mark.parametrize("cited, means", [
+    (["[E1]"], [ONE]), ([" E1 "], [ONE]), (["[ e2 ]"], [TWO]), (["e1"], [ONE]), (["E1, E2"], [ONE, TWO]), (["[E2],[E1]"], [TWO, ONE]),
+    (["[E1, E2]", "E1"], [ONE, TWO]), (["E1,"], [ONE]), ([f"[{ONE}]"], [ONE]), ([ONE.lower(), "E2"], [ONE, TWO])])
+def test_a_citation_that_can_be_recognized_is_not_a_wrong_one(caplog, cited, means):
+    """QA 기준서 1.2절이 다시 만들라고 한 것은 "존재하지 않거나 비권한 `chunk_id`". 넘긴 근거를 알아볼 수 있게 가리켰으면 맞는 인용."""
+    llm = Plays(lambda ids: {"status": "answered", "answer": [{"text": "답.", "citations": cited}]})
+    r = ask(engine(), llm=llm)
+    assert r.result == "answered" and r.answer[0].citations == means  # 응답에는 늘 원래 chunk_id
+    assert len(llm.calls) == 1 and logged(caplog, "qa.citation_invalid") == []
+
+
+@pytest.mark.parametrize("cited", ["E3", "[E3]", "E1, E3", "E0", "E11", "E 1", "1", "", " ", "[]", ",", "A", "A::v1.0", "A::v2.0::c001", "LAW-API-001",
+                                   "C::v1.0::c003"])
+def test_a_citation_of_evidence_not_sent_is_still_wrong(cited):
+    wrong = lambda ids: {"status": "answered", "answer": [{"text": "답.", "citations": ["E1"]}, {"text": "또.", "citations": [cited]}]}  # noqa: E731
+    llm = Plays(wrong, wrong)
+    assert ask(engine(), llm=llm).result == "fallback_excerpts" and len(llm.calls) == 2
+
+
+def test_a_chunk_id_with_a_comma_or_brackets_is_read_as_it_is():
+    assert cited_positions(["[예전] 가, 나::v1::c001"], ["[예전] 가, 나::v1::c001"]) == [0]
