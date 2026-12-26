@@ -132,8 +132,11 @@ def test_filters_conditions_and_unknown_values():
     assert q.conditions() == {"from": "2026-12-01", "to": "2026-12-02", "action": "doc_view,acl_denied",
                               "reason": "role_required", "actor_user_id": str(ADMIN), "doc_id": "IT-1"}
     assert q.filters()["actor_user_id"] == ADMIN
+    traced = query(trace_id="qa-" + "0" * 32)
+    assert traced.filters() == {"trace_id": "qa-" + "0" * 32}
+    assert traced.conditions() == {"from": "2026-12-01", "to": "2026-12-02", "searched_trace_id": "qa-" + "0" * 32}  # 조회 요청의 번호와 섞이지 않음
     assert query(action="policy_update,ojt_update").filters()["action"] == ["policy_update", "ojt_update"]  # D8
-    for bad in ({"action": "doc_view,nope"}, {"reason": "other"}, {"from": "2026-12-1"}, {"limit": 0},
+    for bad in ({"action": "doc_view,nope"}, {"reason": "other"}, {"from": "2026-12-1"}, {"limit": 0}, {"trace_id": "qa-1"},
                 {"actor_user_id": "x"}):
         with pytest.raises(ValueError):
             query(**bad)
@@ -206,12 +209,12 @@ def test_new_kst_quarter_morning_accepts_today_only_when_partition_attached(cloc
 def test_logs_sql_binds_every_value():
     after = (datetime(2026, 12, 1, tzinfo=UTC), UUID(int=5))
     q = audit.LogQuery(*Q4, {"action": ["doc_view"], "reason": ["not_found"], "actor_user_id": ADMIN,
-                             "target_user_id": UUID(int=3), "doc_id": "IT-1"}, OWN, 101, after)
+                             "target_user_id": UUID(int=3), "doc_id": "IT-1", "trace_id": "T-1"}, OWN, 101, after)
     sql, args = audit._logs_sql(q)
     assert "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($5::text[])" in sql
-    assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($9, $10)" in sql and sql.rstrip().endswith("LIMIT $11")
-    assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", *after, 101]
-    assert "IT-1" not in sql
+    assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($11, $12)" in sql and sql.rstrip().endswith("LIMIT $13")
+    assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", "IT-1", "T-1", *after, 101]
+    assert "IT-1" not in sql and "T-1" not in sql
 
 
 def test_list_audits_first_excludes_own_row_and_pages():

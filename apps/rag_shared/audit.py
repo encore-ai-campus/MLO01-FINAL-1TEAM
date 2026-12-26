@@ -181,7 +181,11 @@ _LOG_FILTERS = {
     "reason": "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($?::text[])",
     "actor_user_id": "a.actor_user_id = $?",
     "target_user_id": "a.target_user_id = $?",
-    "doc_id": "a.detail_json->>'doc_id' = $?",
+    # 답변은 근거 문서가 목록: 화면에 보이지 않고 LLM 에만 보낸 것도 나오고, 상세의 `shown` · `sent` 로 가림
+    # shortcut: 문서 목록에 색인이 없어 기간 안의 줄을 모두 읽음(50만 줄 90일 0.15초), 감사가 훨씬 많아지면 qa_answer 만의 GIN 색인
+    "doc_id": "(a.detail_json->>'doc_id' = $? OR (a.action = 'qa_answer'"
+              " AND a.detail_json->'docs' @> jsonb_build_array(jsonb_build_object('doc_id', $?::text))))",
+    "trace_id": "a.detail_json->>'trace_id' = $?",
 }
 
 
@@ -199,7 +203,8 @@ class LogQuery:
 def _logs_sql(query: LogQuery) -> tuple[str, list]:
     where = Sql("a.created_at >= $? AND a.created_at < $? AND a.log_id <> $?", (query.start, query.end, query.exclude))
     for name, value in query.filters.items():
-        where += Sql(" AND " + _LOG_FILTERS[name], (value,))
+        condition = _LOG_FILTERS[name]
+        where += Sql(" AND " + condition, (value,) * condition.count("$?"))
     if query.after is not None:
         where += Sql(" AND (a.created_at, a.log_id) < ($?, $?)", query.after)
     return render(LOGS_SQL, where=where, size=query.size)
