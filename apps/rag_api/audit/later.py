@@ -21,12 +21,11 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
     slots = _slots.setdefault(loop, asyncio.Semaphore(AUDIT_CONCURRENCY))
 
     async def run() -> None:
-        async with slots:
-            try:
-                async with pool.acquire() as conn, asyncio.timeout(WRITE_LIMIT_S):
-                    await write(conn)
-            except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
-                write_failed(action, trace_id, e)
+        try:
+            async with slots, pool.acquire() as conn, asyncio.timeout(WRITE_LIMIT_S):
+                await write(conn)
+        except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
+            write_failed(action, trace_id, e)
     task = loop.create_task(run())
     _pending.add(task)
     task.add_done_callback(_pending.discard)
