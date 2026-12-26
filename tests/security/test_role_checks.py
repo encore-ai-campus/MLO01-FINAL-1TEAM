@@ -43,6 +43,10 @@ ALLOWED = {
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
+FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "public.py")),
+                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py")),
+                APPS / "rag_api/audit/view.py", APPS / "rag_shared/policy/features.py"]
+SHAPE_OR_NAME = {"deps.py": {"ctx.role"}, "public.py": {"ctx.role"}}  # 인증 결과의 모양 확인(`require_trusted_active`), 화면에 보일 역할의 이름(`name_of`)
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),
                  *(APPS / "rag_api/adapters/rest" / name for name in ("admin_documents.py", "version_markdown.py"))]
 
@@ -127,11 +131,15 @@ def test_role_names_are_compared_only_where_a_reason_is_written():
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 
 
-@pytest.mark.parametrize("path", DOCUMENT_FLOW, ids=lambda p: p.name)
-def test_document_management_never_looks_at_the_role(path):
-    """역할을 변수에 담아 넘기는 것까지: 문서 관리의 흐름 코드는 요청자의 역할을 읽지 않음."""
+def _looks_at_the_role(tree: ast.AST) -> list[str]:
+    return [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "role"]
+
+
+@pytest.mark.parametrize("path", DOCUMENT_FLOW + FEATURE_FLOW, ids=lambda p: p.name)
+def test_management_never_looks_at_the_role(path):
+    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문)의 흐름 코드는 요청자의 역할을 읽지 않음."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    assert not [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "role"]
+    assert set(_looks_at_the_role(tree)) <= SHAPE_OR_NAME.get(path.name, set())
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.lower() in ROLES]
 
 
