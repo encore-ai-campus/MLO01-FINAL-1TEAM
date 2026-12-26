@@ -71,41 +71,49 @@ AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_fail
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
-# DB 에서 읽은 수: `db_counts` 의 이름 → (지표, 라벨)
-DB_COUNTS = {
+# DB 에서 읽은 수: 이름 → (지표, 라벨)
+_DB_COUNTS = {
     "queue": ("rag_ingest_queue_items", "status"),
     "oldest_pending_s": ("rag_ingest_queue_oldest_pending_seconds", None),
     "stuck": ("rag_ingest_processing_stuck_items", None),
     "checkpoint_age_s": ("rag_pipeline_checkpoint_age_seconds", "pipeline"),
     "pending_review": ("rag_documents_pending_review_items", None),
-    "unverified": ("rag_documents_unverified_items", None),
     "inconsistent": ("rag_documents_consistency_errors", None),
 }
 
 
-class _DbCounts:
-    """마지막으로 읽은 DB 의 수. 못 읽었거나 읽은 지 오래면 아무것도 내지 않음: 옛 값을 새것처럼 보이지 않게(값이 없는 것은 `absent()` 로 알림)."""
+class _Reading:
+    """한 번에 읽은 DB 의 수. 못 읽었거나 읽은 지 오래면 아무것도 내지 않음: 옛 값을 새것처럼 보이지 않게(값이 없는 것은 `absent()` 로 알림)."""
 
-    def __init__(self) -> None:
-        self.read: tuple[Mapping, float] = ({}, 0.0)  # 값, 언제까지 새것인지
+    def __init__(self, names: Mapping[str, tuple[str, str | None]]) -> None:
+        self.names = names
+        self.forget()
+
+    def put(self, values: Mapping, fresh_s: float) -> None:
+        """방금 읽은 값(`names` 의 이름마다). 다음에 읽지 못해도 `fresh_s` 뒤에는 내지 않음."""
+        self.read = (values, time.monotonic() + fresh_s)
+
+    def forget(self) -> None:
+        self.read: tuple[Mapping, float] = ({}, 0.0)
 
     def collect(self) -> Iterator[GaugeMetricFamily]:
         values, fresh_until = self.read
         if not values or time.monotonic() > fresh_until:
             return
-        for key, (name, label) in DB_COUNTS.items():
+        for key, (name, label) in self.names.items():
             family = GaugeMetricFamily(name, name, labels=[label] if label else [])
             for value, number in values[key].items() if label else (("", values[key]),):
                 family.add_metric([value] if label else [], number)
             yield family
 
 
-_db_counts = _DbCounts()
+db_counts = _Reading(_DB_COUNTS)
+unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, FEEDBACK_LINK_FAILURES)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, _db_counts, *_AUDIT)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -275,12 +283,3 @@ def embed_slot_waited(seconds: float) -> None:
 
 def reconcile_found(kind: str, count: int = 1) -> None:
     _add(RECONCILE_FOUND, kind, count)
-
-
-def db_counts(values: Mapping, fresh_s: float) -> None:
-    """방금 읽은 DB 의 수(`DB_COUNTS` 의 이름마다). 다음에 읽지 못해도 `fresh_s` 뒤에는 내지 않음."""
-    _db_counts.read = (values, time.monotonic() + fresh_s)
-
-
-def db_counts_unknown() -> None:
-    _db_counts.read = ({}, 0.0)

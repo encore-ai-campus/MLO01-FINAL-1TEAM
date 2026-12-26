@@ -1,10 +1,12 @@
-"""워커의 지표: 자기 포트로 `/metrics` 를 열고, DB 의 수(큐 · 검수 · 체크포인트 · 정합)를 대조와 같은 주기로 한 번에 읽음(architecture.md 7.5).
+"""워커의 지표: 자기 포트로 `/metrics` 를 열고, DB 의 수(큐 · 검수 · 체크포인트 · 정합)는 대조와 같은 주기로, 낡은 문서는 매시간 읽음(architecture.md 7.5).
 
 모으는 쪽이 읽을 때마다 DB 를 보지 않음. 워커 프로세스가 여럿이면 저마다 같은 수를 내므로 더하지 않고 `max` 로 봄.
 """
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, time
+from time import monotonic
 
 from rag_pipeline.chunk_history import NONCURRENT_DOCS_SQL
 from rag_pipeline.config import Config
@@ -16,6 +18,7 @@ from rag_shared.sql import render
 from rag_shared.version_header import HEAD_CHARS
 
 log = logging.getLogger(__name__)
+UNVERIFIED_PERIOD_S = 3600.0  # 매시간(documents.md 5절). 날짜로만 정해져 하루에 한 번만 바뀌는데 문서마다 머리말을 읽어 비쌈
 QUEUE_STATUSES = ("reserved", "pending", "processing")  # pipeline_job.job_status 의 CHECK. 끝난 것(failed 등)은 `pipeline_documents_total`
 QUEUE_SQL = "SELECT job_status, count(*) FROM pipeline_job GROUP BY job_status"
 # 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
@@ -47,37 +50,46 @@ WHERE greatest(d.last_verified_at, v.created_at) < {before}
 """
 
 
-async def _unverified(conn) -> int:
-    """`unverified` 배지가 붙는 현행 문서의 수(배지와 같은 계산)."""
-    cycle, today = await read_policy(conn, "document_review_cycle"), today_kst()
-    before = datetime.combine(reviewed_before(cycle, add_months(today.replace(day=1), 1)), time(), KST)
-    sql, args = render(MAYBE_UNVERIFIED_SQL, head=HEAD_CHARS, current=current_predicate(today), before=before)
-    rows = await conn.fetch(sql, *args)
-    return await asyncio.to_thread(lambda: sum(review_due_on(row, cycle) < today for row in rows))  # 머리말 수천 개를 읽는 동안 작업을 막지 않게
+async def read_unverified(pool) -> dict:
+    """`unverified` 배지가 붙는 현행 문서의 수(배지와 같은 계산). 머리말 수천 개를 읽는 동안 연결을 쥐거나 작업을 막지 않음."""
+    today = today_kst()
+    async with pool.acquire() as conn:
+        cycle = await read_policy(conn, "document_review_cycle")
+        before = datetime.combine(reviewed_before(cycle, add_months(today.replace(day=1), 1)), time(), KST)
+        sql, args = render(MAYBE_UNVERIFIED_SQL, head=HEAD_CHARS, current=current_predicate(today), before=before)
+        rows = await conn.fetch(sql, *args)
+    return {"unverified": await asyncio.to_thread(lambda: sum(review_due_on(row, cycle) < today for row in rows))}
 
 
-async def read_counts(conn, *, stale_minutes: int, period_s: float) -> dict:
-    return {"queue": dict.fromkeys(QUEUE_STATUSES, 0) | dict(await conn.fetch(QUEUE_SQL)),
-            "checkpoint_age_s": dict(await conn.fetch(CHECKPOINTS_SQL)),
-            **await conn.fetchrow(COUNTS_SQL, stale_minutes),
-            "inconsistent": await conn.fetchval(INCONSISTENT_SQL, period_s),
-            "unverified": await _unverified(conn)}
+async def read_counts(pool, *, stale_minutes: int, period_s: float) -> dict:
+    async with pool.acquire() as conn:
+        return {"queue": dict.fromkeys(QUEUE_STATUSES, 0) | dict(await conn.fetch(QUEUE_SQL)),
+                "checkpoint_age_s": dict(await conn.fetch(CHECKPOINTS_SQL)),
+                **await conn.fetchrow(COUNTS_SQL, stale_minutes),
+                "inconsistent": await conn.fetchval(INCONSISTENT_SQL, period_s)}
 
 
-async def _refresh(pool, *, period_s: float, stale_minutes: int) -> None:
-    async with asyncio.timeout(period_s), pool.acquire() as conn:
-        counts = await read_counts(conn, stale_minutes=stale_minutes, period_s=period_s)
-    metrics.db_counts(counts, 2 * period_s)
+async def _refresh(reading, read: Awaitable[dict], *, limit_s: float, fresh_s: float) -> bool:
+    """못 읽으면 앞의 수를 내지 않고 False."""
+    try:
+        async with asyncio.timeout(limit_s):
+            reading.put(await read, fresh_s)
+        return True
+    except Exception as exc:
+        reading.forget()
+        log.warning("지표로 낼 DB 의 수를 읽지 못함", extra={"event": "metrics.unavailable", "code": type(exc).__name__})
+        return False
 
 
 async def watch_counts(pool, *, period_s: float, stale_minutes: int) -> None:
-    """못 읽으면 앞의 수를 내지 않음. 읽는 일이 멈춰도 두 주기 뒤에는 내지 않음."""
+    """읽는 일이 멈춰도 두 주기 뒤에는 내지 않음. 낡은 문서는 `UNVERIFIED_PERIOD_S` 마다, 못 읽었으면 다음 주기에 다시.
+    한 루프가 차례로 읽어 연결을 하나만 씀."""
+    unverified_at = 0.0
     while True:
-        try:
-            await _refresh(pool, period_s=period_s, stale_minutes=stale_minutes)
-        except Exception as exc:
-            metrics.db_counts_unknown()
-            log.warning("지표로 낼 DB 의 수를 읽지 못함", extra={"event": "metrics.unavailable", "code": type(exc).__name__})
+        await _refresh(metrics.db_counts, read_counts(pool, stale_minutes=stale_minutes, period_s=period_s), limit_s=period_s, fresh_s=2 * period_s)
+        if monotonic() >= unverified_at and await _refresh(metrics.unverified, read_unverified(pool), limit_s=period_s,
+                                                           fresh_s=2 * max(UNVERIFIED_PERIOD_S, period_s)):
+            unverified_at = monotonic() + UNVERIFIED_PERIOD_S
         await asyncio.sleep(period_s)
 
 
