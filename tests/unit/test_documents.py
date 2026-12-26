@@ -12,6 +12,7 @@ import pytest
 from asgi_client import request
 from fastapi import Request
 
+from readers import default_reader
 from rag_api.audit import later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
@@ -104,7 +105,7 @@ def body_for(*versions, text="본문"):
 def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, **kw):
     async def go():
         try:
-            return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
+            return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, default_reader(c), "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
             await later.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
@@ -480,7 +481,7 @@ def test_department_label_of_active_pack_wins_in_403():
 
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
-        await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", None, "doc-test", None, TODAY)
+        await service._deny(Pool(denied=denied()), default_reader(FIN), departments, RULES, "HR-1", None, "doc-test", None, TODAY)
     await later.drain()
     return e.value
 
@@ -604,9 +605,9 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         pool = SlowAuditPool(denied=denied(True), versions=[] if kind == "doc" else [version("v2.0", True), version("v1.0", allowed="HR")])
         pool.release = asyncio.Event()
         if kind == "doc":  # 있는데 못 보는 문서(403)
-            coro = service.view(Engine(), pool, DISPLAY, RULES, "HR-1", None, None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "HR-1", None, None, default_reader(c), "doc-test", ip="10.0.0.1", today=TODAY)
         else:              # 이전 판이 머리말에 막힘(404)
-            coro = service.view(Engine(), pool, DISPLAY, RULES, "D", "v1.0", None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "D", "v1.0", None, default_reader(c), "doc-test", ip="10.0.0.1", today=TODAY)
         with pytest.raises(ApiError) as e:
             await asyncio.wait_for(coro, 1)  # 감사가 끝나지 않아도 응답이 옴
         assert pool.audit == []
@@ -627,7 +628,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         pool = (SlowAuditPool(admin_target={"is_current": True}) if denied else
                 SlowAuditPool([cur], body_for(cur)))
         pool.release = asyncio.Event()
-        call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, ADMIN, "doc-test", ip=None, today=TODAY)
+        call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, default_reader(ADMIN), "doc-test", ip=None, today=TODAY)
         if denied:
             with pytest.raises(ApiError) as error:
                 await asyncio.wait_for(call, 1)
@@ -648,7 +649,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
         pool.release = asyncio.Event()
         for i in range(later.AUDIT_CONCURRENCY + 5):
             with pytest.raises(ApiError):  # 감사를 기다리게 되돌린 변형에서 멈추지 않고 실패하게 시간 상한
-                await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
+                await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, default_reader(FIN), f"doc-{i}", ip=None,
                                                     today=TODAY), 1)
         for _ in range(5):
             await asyncio.sleep(0)
@@ -662,7 +663,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
 def test_audit_task_references_are_released_when_done():
     async def go():
         with pytest.raises(ApiError):
-            await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
+            await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, default_reader(FIN), "doc-t", ip=None, today=TODAY)
         await later.drain()
         await asyncio.sleep(0)
         return len(later._pending)

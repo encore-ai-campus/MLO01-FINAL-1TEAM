@@ -30,6 +30,7 @@ from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
 from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page, request_scope
 from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import Reader
 from rag_shared.sql import Sql
 
 ORIGIN = "dept_manager"
@@ -50,7 +51,7 @@ def _check_own_acl(level: str, depts: list[str] | None, dept: str) -> None:
 
 
 async def _own_concept(conn, edit: Edit, concept_id: str) -> dict:
-    rows = await _concepts(conn, edit.ctx, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
+    rows = await _concepts(conn, edit.who, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
     if not rows:
         raise ApiError(404, "NOT_FOUND", "요청할 수 있는 개념이 아닙니다.")
     return rows[0]
@@ -90,22 +91,22 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                           json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-        row = await _task(conn, edit.ctx, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+        row = await _task(conn, edit.who, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
     return CandidateResponse(**_shown(row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
-async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
+async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineResponse:
     """내 요청(최근 순 열쇠 커서). 사전 후보 목록과 같은 조회라 소속 밖 A급 출처의 요청은 `LIMIT` 앞에서 빠짐."""
-    filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(ctx.user_id)))
+    filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(who.ctx.user_id)))
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
+        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
-async def concepts(pool, ctx, trace_id: str) -> RequestableConceptList:
+async def concepts(pool, who: Reader, trace_id: str) -> RequestableConceptList:
     async with pool.acquire() as conn:
-        rows = await _concepts(conn, ctx, _own_sql(ctx.dept_code))
+        rows = await _concepts(conn, who, _own_sql(who.ctx.dept_code))
     return RequestableConceptList(concepts=[RequestableConcept(**r) for r in rows], trace_id=trace_id)

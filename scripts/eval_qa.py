@@ -43,6 +43,7 @@ from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
+from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
@@ -460,7 +461,7 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
@@ -468,7 +469,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
                                   review_cycle=DEFAULTS["document_review_cycle"])
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                    ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
+                                    who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
                                     trail=trail)
     return response, [chunk.chunk_id for chunk in trail.evidence]
 
@@ -616,8 +617,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         retrieved = []
         real_retrieve = engine.retrieve
 
-        async def spy(q, ctx, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
-            res = await real_retrieve(q, ctx, today=today)
+        async def spy(q, who, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
+            res = await real_retrieve(q, who, today=today)
             retrieved.append(res)
             return res
         engine.retrieve = spy
@@ -639,7 +640,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx)
+                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx))
                 last_retrieved = retrieved[-1] if retrieved else None
                 if key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"

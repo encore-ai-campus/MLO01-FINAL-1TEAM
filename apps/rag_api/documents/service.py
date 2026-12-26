@@ -18,7 +18,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.policy.document_view import can_view_version, not_view_sql, version_level, viewer
+from rag_shared.policy.document_view import Reader, can_view_version, not_view_sql, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_due_on
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -126,14 +126,15 @@ def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, 
     audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
 
 
-async def _deny(pool, ctx: AuthContext, departments: Mapping[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
+async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
+    ctx = who.ctx
     packs = active_packs(ctx, True)
-    denied = denied_predicate(ctx, packs, today)  # ACTIVE ADMIN 은 None
+    denied = denied_predicate(who, packs, today)  # ACTIVE ADMIN 은 None
     if denied is None:
-        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, hidden=not_view_sql(viewer(ctx)),
+        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, hidden=not_view_sql(who.view),
                            doc_version=doc_version)
         target = await pool.fetchrow(sql, *args)
         if target is not None:
@@ -156,7 +157,7 @@ async def _deny(pool, ctx: AuthContext, departments: Mapping[str, str], rules: R
 
 
 async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: Rules, doc_id: str, doc_version: str | None,
-               chunk_id: str | None, ctx: AuthContext, trace_id: str, *, ip: str | None, today: date | None = None
+               chunk_id: str | None, who: Reader, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
         chunk_doc, chunk_tag = parse_chunk_id(chunk_id)
@@ -167,21 +168,20 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
         doc_version = chunk_tag
 
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
-    where = acl_predicate(ctx, active_packs(ctx, True), today, gate=Gate.READ)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
+    where = acl_predicate(who, active_packs(who.ctx, True), today, gate=Gate.READ)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, ctx, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
+        await _deny(pool, who, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
 
-    v = viewer(ctx)
-    openable = [r for r in rows if r["is_current"] or can_view_version(v, header_or_empty(r["head"]), r["security_level"])]  # 문서 문 + 이전 버전 머리말
+    openable = [r for r in rows if r["is_current"] or can_view_version(who.view, header_or_empty(r["head"]), r["security_level"])]  # 문서 문 + 이전 버전 머리말
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
     if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
         meta = header_or_empty(wanted["head"])
         reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
-        _audit_denial(pool, ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
+        _audit_denial(pool, who.ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
         raise not_found()
 
     sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
@@ -204,7 +204,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], ctx, today=today, gate=Gate.READ)
+        graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
     owner: str = wanted["dept_owner"]
@@ -218,7 +218,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
     level = wanted["security_level"] if is_current else version_level(header_or_empty(wanted["head"]), wanted["security_level"])
-    audit_later(pool, trace_id, ctx.user_id, {
+    audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
         "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,
     }, ip, action="doc_view")

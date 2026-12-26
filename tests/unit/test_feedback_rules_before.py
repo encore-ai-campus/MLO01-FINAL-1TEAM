@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.feedback import detail, export, process, review
 from rag_shared.errors import ApiError
@@ -47,7 +48,7 @@ def test_default_transition_table_matches_before(case):
     current, wanted = case["input"]
     ctx = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN",
                       active_pack="it_service", snapshot_at=AT)
-    caller = detail.Caller(ctx, {}, "t", None, "all", POLICY, DEFAULTS["input_pii_policy"].block_types)
+    caller = detail.Caller(default_reader(ctx), {}, "t", None, "all", POLICY, DEFAULTS["input_pii_policy"].block_types)
     row = {"review_status": current, "feedback_type": "wrong_answer", "resolution_note": None}
     try:
         got = sorted(process.process_changes(row, {"review_status": wanted}, AT, caller))

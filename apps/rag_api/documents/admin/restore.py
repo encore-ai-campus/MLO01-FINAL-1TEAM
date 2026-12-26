@@ -129,7 +129,7 @@ async def approve_version(
             raise not_found()
 
         target_meta = split_header(target["head"])[0]
-        access = _review_access(who.ctx, doc, target, target_meta)
+        access = _review_access(who.who, doc, target, target_meta)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
@@ -177,7 +177,7 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        if refused := version_refusal(who.ctx, "rollback", doc, previous):
+        if refused := version_refusal(who.who, "rollback", doc, previous):
             raise who.refuse(pool, doc_id, Action.ROLLBACK, refused)
         after = await access_after(conn, "rollback", doc, previous)
         if not (decision := decide(who.manage, Action.ROLLBACK, doc, restored_document(doc, previous, after))).allowed:
@@ -216,7 +216,7 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
-        if refused := version_refusal(who.ctx, "reactivate", doc, target):
+        if refused := version_refusal(who.who, "reactivate", doc, target):
             raise who.refuse(pool, doc_id, Action.REACTIVATE, refused)
         after = await access_after(conn, "reactivate", doc, target)
         if not (decision := decide(who.manage, Action.REACTIVATE, doc, restored_document(doc, target, after))).allowed:
@@ -247,7 +247,7 @@ async def get_restore_job(
             if finished is None:
                 raise not_found()
         row = active if active is not None else finished
-        if blocks(Gate.RECORD, who.ctx, row):
+        if blocks(Gate.RECORD, who.who, row):
             raise who.hide(pool, row["doc_id"], VIA_REVIEW, denial_reason(row["security_level"]))
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 

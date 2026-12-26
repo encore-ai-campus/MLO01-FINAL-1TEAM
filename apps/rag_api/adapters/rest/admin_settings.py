@@ -37,7 +37,7 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 router = APIRouter()
@@ -63,7 +63,7 @@ async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
     scope = feedback_review_scope(request, ctx.role)  # 의존성과 같은 요청 고정 스냅샷
-    result = await review.list_feedback(request.app.state.pool, filters, ctx, trace_id(request), scope)
+    result = await review.list_feedback(request.app.state.pool, filters, request_reader(request, ctx), trace_id(request), scope)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -72,7 +72,7 @@ async def _review_caller(request: Request, response: Response,
                          ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
     """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return detail.Caller(ctx, dict(request_departments(request) or {}), trace_id(request), client_ip(request),
+    return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"),
                          pii_block(request))  # 의존성과 같은 요청 고정 스냅샷
 
@@ -88,7 +88,7 @@ ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
                                    ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
-    caller = detail.Caller(ctx, {}, trace_id(request), client_ip(request), "all",
+    caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
                            request_policy(request, "feedback_policy"), pii_block(request))
     cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":

@@ -16,6 +16,7 @@ from integration_accounts import ACCOUNTS, LOGIN
 from integration_common import fake_vec
 from requester import headers, install
 
+from readers import default_reader
 from rag_api.audit.later import drain
 from rag_shared.auth_context import AuthContext
 from rag_shared.tokenize import tsv_source
@@ -149,7 +150,7 @@ async def upload_of_a_new_version(me):
     doc = await me.conn.fetchrow("SELECT dept_owner, allowed_depts, security_level FROM document WHERE doc_id = $1", me.a)
     ctx = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role=me.role.upper(), dept_code=me_row["dept_code"], extra_depts=list(me_row["extra_depts"]),
                       active_pack="it_service", snapshot_at=datetime.now(UTC))
-    return _can_see(ctx, DocInfo(doc["dept_owner"], tuple(doc["allowed_depts"]), doc["security_level"]))
+    return _can_see(default_reader(ctx), DocInfo(doc["dept_owner"], tuple(doc["allowed_depts"]), doc["security_level"]))
 
 
 async def text_of_ones_own_rejected_version(me):

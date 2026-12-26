@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
@@ -27,6 +26,7 @@ from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
@@ -101,13 +101,13 @@ class QASettings:
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
-                 ctx: AuthContext, trace_id: str, today: date | None = None, *,
+                 who: Reader, trace_id: str, today: date | None = None, *,
                  pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
     감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
-    trail = trail or AnswerTrail()
+    ctx, trail = who.ctx, trail or AnswerTrail()
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -128,10 +128,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
         볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정).
         멀티턴 재작성 시 원 질문 + 재작성 질문 합집합 보강(P1-1)."""
-        hints = list(await engine.discoverable_hints(req.question, ctx, today=today))
+        hints = list(await engine.discoverable_hints(req.question, who, today=today))
         if search_query != req.question:
             seen_ids = {h.doc_id for h in hints}
-            for h in await engine.discoverable_hints(search_query, ctx, today=today):
+            for h in await engine.discoverable_hints(search_query, who, today=today):
                 if h.doc_id not in seen_ids:
                     seen_ids.add(h.doc_id)
                     hints.append(h)
@@ -150,13 +150,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     gate = Gate.DERIVE if req.from_ojt else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
-        visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, gate=gate)
+        visible = await engine.visible_doc_ids(req.doc_ids, who, today=today, gate=gate)
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
         # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
         # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
-        hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
+        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied and pool is not None else {}
         for doc_id, level in hidden.items():
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
@@ -214,7 +214,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     async def look(kind: str, text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
-            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), ctx, today=today)
+            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
         judged: dict = {}
         short = term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop, note=judged)
         trail.attempts.append(Attempt(kind, strategy, found, judged, short))
@@ -248,7 +248,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         return await insufficient(status)
 
     evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
-    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
+    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], who, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
     async def fallback(code: str) -> FallbackExcerpts:
@@ -268,7 +268,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
     titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), ctx, today=today, gate=gate)}
+             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음

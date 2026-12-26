@@ -4,6 +4,7 @@ from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import ValidationError
 from test_protection import person
 
+from readers import default_reader
 from rag_shared.policy.permission import Action, Decision, decide, granted, only_dept_missing
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, NEEDS, UploadReviewPermissions, from_workflow_policy
@@ -65,7 +66,7 @@ def test_only_reviewing_rules_open_the_review_screen():
 
 def test_a_new_document_has_nothing_to_hide_but_a_new_version_does():
     """다른 부서만 읽을 A급을 새로 올리는 것은 되고, 있는 소속 밖 A급의 새 판은 규칙과 상관없이 숨김."""
-    admin = granted(person("ADMIN", "FIN"), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    admin = granted(default_reader(person("ADMIN", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     doc = {"dept_owner": "HR", "doc_type": "official_policy", "security_level": "A", "allowed_depts": ["HR"]}
     then = {"doc_type": "official_policy", "security_level": "A"}
     for action in (Action.UPLOAD_NEW, Action.PUBLISH_NEW):
@@ -77,14 +78,14 @@ def test_a_new_document_has_nothing_to_hide_but_a_new_version_does():
 
 def test_a_manager_still_uploads_grade_a_of_the_own_department():
     """값을 넘겨야 하는 행위라고 해서 A급이 전사 관리자만의 일이 되지 않음."""
-    manager = granted(person("DEPT_MANAGER", "FIN"), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    manager = granted(default_reader(person("DEPT_MANAGER", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     doc = {"dept_owner": "FIN", "doc_type": "official_policy", "security_level": "A", "allowed_depts": ["FIN"]}
     for action in (Action.UPLOAD_VERSION, Action.APPROVE):
         assert decide(manager, action, doc, {"doc_type": "ojt_guide", "security_level": "A"}).allowed
 
 
 def test_the_department_is_the_reason_only_when_everything_else_fits():
-    g = granted(person("EMPLOYEE", "FIN"), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    g = granted(default_reader(person("EMPLOYEE", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     hr = {"dept_owner": "HR", "doc_type": "ojt_guide", "security_level": "C", "allowed_depts": ["ALL_EMP"]}
     assert only_dept_missing(g, Action.UPLOAD_VERSION, hr, {"doc_type": "ojt_guide"})
     assert not only_dept_missing(g, Action.UPLOAD_VERSION, hr, {"doc_type": "official_policy"})

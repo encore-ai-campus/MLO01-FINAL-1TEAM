@@ -8,6 +8,7 @@ import yaml
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from pydantic import ValidationError
 
+from readers import default_reader
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
@@ -153,7 +154,7 @@ NO_RULE, OTHER_DEPT = UploadAnswer("role_required"), UploadAnswer("dept_forbidde
 
 
 def _upload(policy, ctx, new, now=None, always_review=False) -> UploadAnswer:
-    return evaluate_upload(policy, granted(ctx, policy.rules), new, now, always_review)
+    return evaluate_upload(policy, granted(default_reader(ctx), policy.rules), new, now, always_review)
 
 
 def test_a_review_format_goes_to_review_whoever_uploads_it():
@@ -218,13 +219,13 @@ def test_reviews_ask_both_versions_and_bans_win():
     policy = read_old(raw)
 
     def ask(ctx, action, doc, kind=None, level="C", by=OTHER_ID):
-        return evaluate_review(policy, granted(ctx, policy.review_rules), action, doc, PendingVersion(kind or doc["doc_type"], level, by))
+        return evaluate_review(policy, granted(default_reader(ctx), policy.review_rules), action, doc, PendingVersion(kind or doc["doc_type"], level, by))
     mgr, emp, admin = _ctx("DEPT_MANAGER", "HR", user_id=MGR_ID), _ctx("EMPLOYEE", user_id=EMP_ID), _ctx("ADMIN", "COMMON")
     sop = _doc("HR", "official_policy")
     assert ask(mgr, Action.APPROVE, sop, by=MGR_ID) == "본인이 올린 문서는 직접 승인할 수 없습니다."  # 이름으로 지정돼 있어도
     assert ask(mgr, Action.REJECT, sop, by=MGR_ID) is None and ask(mgr, Action.APPROVE, sop, by=None) is None
     assert ask(admin, Action.APPROVE, sop, by=ADMIN_ID) is None
-    reviewer = granted(emp, policy.review_rules)
+    reviewer = granted(default_reader(emp), policy.review_rules)
     assert can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "C", EMP_ID))  # 자기가 올린 것도 봄
     assert not can_open_review(reviewer, _doc(), PendingVersion("official_policy", "C", OTHER_ID))
     for action in (Action.APPROVE, Action.REJECT):
@@ -234,7 +235,7 @@ def test_reviews_ask_both_versions_and_bans_win():
 def test_a_reviewer_of_low_grades_does_not_open_a_pending_version_of_a_higher_one():
     policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_validate({"rules": [
         {"who": {"roles": ["EMPLOYEE"]}, "scope": "all", "security_levels": ["C", "D"], "actions": ["approve", "reject"]}], "deny": [], "block_overwrite_pending_review": True})
-    reviewer = granted(_ctx("EMPLOYEE"), policy.review_rules)
+    reviewer = granted(default_reader(_ctx("EMPLOYEE")), policy.review_rules)
     assert can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "C", None)) and not can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "B", None))
     assert evaluate_review(policy, reviewer, Action.APPROVE, _doc(), PendingVersion("ojt_guide", "B", None)) is not None
 
@@ -244,5 +245,5 @@ def test_the_screen_is_told_what_the_rules_open():
     raw["upload"]["roles"]["DEPT_MANAGER"] |= {"auto_publish_doc_types": ["ojt_guide"], "auto_publish_security_levels": ["C"]}  # 방식을 안 적어 듣지 않음
     policy = read_old(raw)
     keys = ("can_upload", "always_requires_review", "can_review", "can_self_approve", "own_dept_only")
-    seen = [[capabilities_for(policy, ctx)[key] for key in keys] for ctx in (_ctx("DEPT_MANAGER", "HR"), _ctx("ADMIN", "COMMON"), _ctx(principal="anonymous"))]
+    seen = [[capabilities_for(policy, default_reader(ctx))[key] for key in keys] for ctx in (_ctx("DEPT_MANAGER", "HR"), _ctx("ADMIN", "COMMON"), _ctx(principal="anonymous"))]
     assert seen == [[True, True, True, False, True], [True, False, True, True, False], [False, True, False, False, True]]

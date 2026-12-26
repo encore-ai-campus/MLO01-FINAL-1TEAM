@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, NamedTuple
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import can_view, passes_unseen, viewer
+from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, needs_admin
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
@@ -125,8 +125,12 @@ def own_dept(ctx: AuthContext) -> str | None:
 @dataclass(frozen=True)
 class Granted:
     """한 사람에게 맞는 규칙만 추린 것."""
-    ctx: AuthContext
+    who: Reader
     rules: tuple[Rule, ...]
+
+    @property
+    def ctx(self) -> AuthContext:
+        return self.who.ctx
 
     @property
     def beyond_own_dept(self) -> bool:
@@ -157,9 +161,10 @@ def who_is(who: Who, ctx: AuthContext) -> bool:
     return all(allowed == ANY or value in allowed for allowed, value in asked)
 
 
-def granted(ctx: AuthContext, rules: Iterable[Rule]) -> Granted:
+def granted(who: Reader, rules: Iterable[Rule]) -> Granted:
+    ctx = who.ctx
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return Granted(ctx, tuple(rule for rule in rules if active and who_is(rule.who, ctx)))
+    return Granted(who, tuple(rule for rule in rules if active and who_is(rule.who, ctx)))
 
 
 def permitted(g: Granted, *actions: Action) -> bool:
@@ -201,7 +206,7 @@ class _Seen(NamedTuple):
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
     level = doc["security_level"]
-    return _Seen(opened, level, not can_view(viewer(g.ctx), doc), needs_admin(g.ctx, level))
+    return _Seen(opened, level, not can_view(g.who.view, doc), needs_admin(g.ctx, level))
 
 
 def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:

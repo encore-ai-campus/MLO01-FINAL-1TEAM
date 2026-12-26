@@ -4,6 +4,7 @@ from uuid import UUID
 
 import pytest
 
+from readers import default_reader
 from rag_api.documents.admin.access import _review_access
 from rag_api.documents.service import HEAD_CHARS
 from rag_shared.auth_context import AuthContext
@@ -49,7 +50,7 @@ UNREADABLE = {
 ])
 @pytest.mark.parametrize("role", ["ADMIN", "DEPT_MANAGER"])
 def test_review_access_table(doc, head, reason, role):
-    access = _review_access(_ctx(role, "FIN"), doc, {"head": head[:HEAD_CHARS]})
+    access = _review_access(default_reader(_ctx(role, "FIN")), doc, {"head": head[:HEAD_CHARS]})
     # ADMIN 은 통과(이유가 있으면 변경점 doc_view), 그 밖은 이유가 있으면 막힘
     assert access == (reason is not None and role != "ADMIN", reason)
 
@@ -61,9 +62,9 @@ def test_review_access_table(doc, head, reason, role):
 ])
 def test_a_manager_reviews_only_what_the_own_department_may_read(doc, head):
     """19차 39줄 "본인이 `allowed_depts` 에 포함된 경우만". 시스템 관리자는 다른 부서 B급도 봄."""
-    assert _review_access(_ctx("DEPT_MANAGER", "FIN"), doc, {"head": head}) == (True, "dept_forbidden")
-    assert _review_access(_ctx("ADMIN", "FIN"), doc, {"head": head}) == (False, None)
+    assert _review_access(default_reader(_ctx("DEPT_MANAGER", "FIN")), doc, {"head": head}) == (True, "dept_forbidden")
+    assert _review_access(default_reader(_ctx("ADMIN", "FIN")), doc, {"head": head}) == (False, None)
 
 
 def test_review_access_counts_extra_depts():
-    assert _review_access(_ctx("DEPT_MANAGER", "HR", extra=("FIN",)), C_DOC, {"head": A_FIN_HEAD}) == (False, None)
+    assert _review_access(default_reader(_ctx("DEPT_MANAGER", "HR", extra=("FIN",))), C_DOC, {"head": A_FIN_HEAD}) == (False, None)

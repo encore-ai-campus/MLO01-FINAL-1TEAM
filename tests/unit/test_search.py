@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
@@ -76,7 +77,7 @@ def dictionary():
 
 def search(engine, ctx=ANON, today: date | None = TODAY, rules=values.load(), **req):
     return asyncio.run(service.search_documents(engine, DISPLAY, rules, SearchRequest(**{"query": "정산 기준", **req}),
-                                                ctx, "srch-test", today))
+                                                default_reader(ctx), "srch-test", today))
 
 
 def test_one_today_goes_to_the_engine_calls_and_the_badges():

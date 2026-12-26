@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 import httpx
 import pytest
 
+from readers import default_reader
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
@@ -133,7 +134,7 @@ class AuditPool:
 def ask(engine, ctx=FIN, llm=None, pool=None, **req):
     async def go():
         try:
-            return await service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), ctx,
+            return await service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), default_reader(ctx),
                                         "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1")
         finally:
             await drain()  # 거부 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
@@ -355,7 +356,7 @@ def test_doc_ids_answer_does_not_wait_for_the_denial_audit():
         pool, engine = SlowPool(), FakeEngine(result([]), visible={"A"}, hidden={"B"})
         pool.release = asyncio.Event()
         r = await asyncio.wait_for(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]),
-                                                  FIN, "qa-test", TODAY, pool=pool, ip="10.0.0.1"), 1)
+                                                  default_reader(FIN), "qa-test", TODAY, pool=pool, ip="10.0.0.1"), 1)
         assert pool.rows == []
         await asyncio.sleep(0)
         assert pool.started == 1  # 쓰기는 이미 시작됨
@@ -900,7 +901,7 @@ def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatc
 def test_no_pool_means_no_audit_and_no_hidden_lookup():
     """평가 스크립트처럼 pool 을 넘기지 않으면(None) 감사를 남기지 않고 숨은 문서 조회도 하지 않음(검토 K2). 답변은 그대로."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    r = asyncio.run(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]), FIN, "qa-test",
+    r = asyncio.run(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]), default_reader(FIN), "qa-test",
                                 pool=None, ip=None))
     assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",) and engine.hidden_calls == []
 
@@ -996,11 +997,11 @@ def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
     seen_scopes = []
 
     class RecordingEngine(FakeEngine):
-        async def retrieve(self, q, ctx, *, today):
+        async def retrieve(self, q, who, *, today):
             seen_scopes.append(
-                authorization_scope(ctx, active_packs(ctx, q.include_benchmark), today, gate=q.gate)
+                authorization_scope(who, active_packs(who.ctx, q.include_benchmark), today, gate=q.gate)
             )
-            return await super().retrieve(q, ctx, today=today)
+            return await super().retrieve(q, who, today=today)
 
     engine = RecordingEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A", "B"})
     res = ask(engine, ctx=FIN, doc_ids=["A", "B"], previous_query="법인카드 사용", from_ojt=True)

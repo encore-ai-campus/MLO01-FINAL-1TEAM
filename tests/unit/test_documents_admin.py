@@ -10,6 +10,7 @@ import pytest
 from openapi_check import check
 from pydantic import ValidationError
 
+from readers import default_reader
 from rag_shared.cleanse import PII_BLOCK
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
@@ -91,7 +92,7 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
 
 
 def _who(ctx, policy=DEFAULTS["upload_review_permissions"]):
-    return Access(ctx, granted(ctx, DEFAULTS["document_permissions"].rules), granted(ctx, policy.review_rules), policy, "t-unit")
+    return Access(default_reader(ctx), granted(default_reader(ctx), DEFAULTS["document_permissions"].rules), granted(default_reader(ctx), policy.review_rules), policy, "t-unit")
 
 
 # --- 상태 판정 · verify_due_on · flags ------------------------------------------------------------------------
@@ -268,7 +269,7 @@ def test_allowed_actions_are_what_the_judge_says_for_this_document():
 
     def actions(role, dept, *, versions=(), rules=None, **doc):
         ctx = _ctx(role=role, dept=dept)
-        who = _who(ctx) if rules is None else replace(_who(ctx), manage=granted(ctx, parse_setting("document_permissions", {"rules": rules}).rules))
+        who = _who(ctx) if rules is None else replace(_who(ctx), manage=granted(default_reader(ctx), parse_setting("document_permissions", {"rules": rules}).rules))
         return build_document(_doc(**doc), versions, TODAY, CYCLE, who=who).allowed_actions
 
     assert actions("ADMIN", "COMMON") == [*states, shows, "rollback", "reactivate", "update_acl", "change_owner"]

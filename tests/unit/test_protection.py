@@ -4,6 +4,7 @@ from uuid import UUID
 
 import pytest
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import acl_predicate, authorization_scope, visible_predicate
 from rag_api.knowledge_engine.types import RetrievalQuery
@@ -23,15 +24,15 @@ def person(role: str, dept: str | None, extra=(), status="ACTIVE") -> AuthContex
 def test_who_passes_each_gate_without_seeing_the_document(role, blocked):
     """소관 부서 관리자도 열람 부서에 없으면 막힘(19차 39줄). 새 문서에는 숨길 것이 없음."""
     hidden = A_HR | {"allowed_depts": ["LGL"]}  # 모두 인사팀, 문서도 인사팀 소관
-    assert {gate for gate in GATES if blocks(gate, person(role, "HR"), hidden)} == blocked
-    assert {gate for gate in GATES if blocks(gate, person(role, "HR"), hidden | {"security_level": "B"})} == (blocked if role != "ADMIN" else set())
-    assert not any(blocks(gate, person(role, "HR"), {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) for gate in GATES)
+    assert {gate for gate in GATES if blocks(gate, default_reader(person(role, "HR")), hidden)} == blocked
+    assert {gate for gate in GATES if blocks(gate, default_reader(person(role, "HR")), hidden | {"security_level": "B"})} == (blocked if role != "ADMIN" else set())
+    assert not any(blocks(gate, default_reader(person(role, "HR")), {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) for gate in GATES)
 
 
 @pytest.mark.parametrize("dept", [None, ""])
 def test_a_manager_without_a_department_sees_nothing_of_a_department(dept):
     for depts in (["HR"], [""]):
-        assert blocks(Gate.RECORD, person("DEPT_MANAGER", dept), A_HR | {"allowed_depts": depts})
+        assert blocks(Gate.RECORD, default_reader(person("DEPT_MANAGER", dept)), A_HR | {"allowed_depts": depts})
 
 
 @pytest.mark.parametrize("gate", [Gate.READ, Gate.DERIVE])
@@ -41,21 +42,21 @@ def test_a_gate_without_passers_is_an_error_not_a_pass(gate):
     for dept in ("HR", "FIN"):  # 소속 안팎, 등급과 상관없이
         for level in ("A", "B"):
             with pytest.raises(KeyError):
-                blocks(gate, person("EMPLOYEE", dept), A_HR | {"security_level": level})
+                blocks(gate, default_reader(person("EMPLOYEE", dept)), A_HR | {"security_level": level})
 
 
 @pytest.mark.parametrize("gate", [Gate.HANDLE, Gate.REVIEW, Gate.RECORD])
 @pytest.mark.parametrize("role", ["EMPLOYEE", "ADMIN"])
 def test_a_search_condition_exists_only_for_reading_and_deriving(role, gate):
     who, day = person(role, "LGL"), date(2026, 12, 26)
-    for make in (lambda: visible_predicate(who, ["base"], gate=gate), lambda: authorization_scope(who, ["base"], day, gate=gate)):
+    for make in (lambda: visible_predicate(default_reader(who), ["base"], gate=gate), lambda: authorization_scope(default_reader(who), ["base"], day, gate=gate)):
         with pytest.raises(ValueError):
             make()
 
 
 def test_leaving_the_gate_out_is_an_error_not_reading():
     who, day = person("ADMIN", "HR"), date(2026, 12, 26)
-    for call in (lambda: RetrievalQuery("질문"), lambda: visible_predicate(who, ["base"]), lambda: acl_predicate(who, ["base"], day)):
+    for call in (lambda: RetrievalQuery("질문"), lambda: visible_predicate(default_reader(who), ["base"]), lambda: acl_predicate(default_reader(who), ["base"], day)):
         with pytest.raises(TypeError, match="gate"):
             call()
 

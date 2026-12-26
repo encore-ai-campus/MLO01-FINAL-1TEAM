@@ -15,6 +15,7 @@ from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
@@ -50,13 +51,17 @@ WHERE {where}
 @dataclass(frozen=True)
 class Caller:
     """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류."""
-    ctx: AuthContext
+    who: Reader
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
     scope: str | None
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
+
+    @property
+    def ctx(self) -> AuthContext:
+        return self.who.ctx
 
 
 @dataclass
@@ -75,11 +80,11 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     row = await conn.fetchrow(sql, *args)
     if row is None:
         raise ApiError(404, "NOT_FOUND", "신고를 찾을 수 없습니다.")
-    cited = review.cited_of(row, await review.judge_citations(conn, ctx, [row], at))
+    cited = review.cited_of(row, await review.judge_citations(conn, caller.who, [row], at))
     visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
     bodies = {}
     if visible:
-        where = acl_predicate(ctx, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)
+        where = acl_predicate(caller.who, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}

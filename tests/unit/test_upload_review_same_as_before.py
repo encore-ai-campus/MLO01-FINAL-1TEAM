@@ -13,11 +13,12 @@ import pytest
 from company_rules import KINDS, some
 from test_protection import person
 
+from readers import default_reader
 from rag_pipeline import ingestion
 from rag_pipeline.document_lookup import DocInfo
 from rag_shared.errors import ApiError
 from rag_shared.policy.permission import UPLOADS, Action, granted, permitted
-from rag_shared.policy.document_view import blocks, can_view, viewer
+from rag_shared.policy.document_view import blocks, can_view
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
@@ -74,7 +75,7 @@ def a_case(rnd) -> tuple:
 def upload_answers(before: DocumentWorkflowPolicy, now: UploadReviewPermissions, case: tuple) -> tuple[tuple, tuple]:
     ctx, mode, meta, existing, form = case
     return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, form, ("pdf",))),
-            answered(permitted(granted(ctx, now.rules), UPLOADS[mode]), lambda: ingestion._check_access(ctx, mode, meta, existing, now, form == "pdf")))
+            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now, form == "pdf")))
 
 
 def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
@@ -114,8 +115,8 @@ def test_the_refusal_without_the_visibility_check_before_it():
             ctx, doc, kind = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice(KINDS)
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
-            b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
-            hidden = not can_view(viewer(ctx), doc.security_level, doc.allowed_depts)
+            b = evaluate_upload(now, granted(default_reader(ctx), now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
+            hidden = not can_view(default_reader(ctx).view, asdict(doc))
             assert b.hidden == hidden
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
@@ -125,10 +126,10 @@ def test_the_refusal_without_the_visibility_check_before_it():
 def review_differs(before, now, rnd) -> list[str]:
     """한 사람과 한 문서에서 승인 · 반려 · 변경점의 답이 다른 까닭."""
     ctx, found, by, waiting = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice([U1, U2, None]), rnd.choice([None, *KINDS])
-    if blocks(Gate.REVIEW, ctx, asdict(found)):
+    if blocks(Gate.REVIEW, default_reader(ctx), asdict(found)):
         return []  # 이 판정 앞에서 404
     doc = {"dept_owner": found.dept_owner, "doc_type": found.doc_type, "security_level": found.security_level, "allowed_depts": found.allowed_depts}
-    g, pending = granted(ctx, now.review_rules), PendingVersion(waiting or found.doc_type, rnd.choice("ABCD"), by)
+    g, pending = granted(default_reader(ctx), now.review_rules), PendingVersion(waiting or found.doc_type, rnd.choice("ABCD"), by)
     ask = {"pending_doc_type": waiting, "uploaded_by": by}
     out = []
     for action in (Action.APPROVE, Action.REJECT):
@@ -167,14 +168,14 @@ def why_screen_differs(before: DocumentWorkflowPolicy, ctx, seen: dict, key: str
 
 def test_the_screen_under_an_old_setting():
     for ctx in PEOPLE:  # 기본 설정은 차례까지 같음. 주 부서가 비어 자기 부서까지인 규칙이 안 닿는 사람만 올릴 수 없음으로
-        a, b = old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx), capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx)
+        a, b = old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx), capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(ctx))
         assert b.pop("upload_rules") or not b["can_upload"]
         assert a == b or (ctx.dept_code is None and ctx.role != "ADMIN" and a["can_upload"] and not b["can_upload"])
     rnd, why = random.Random(3), Counter()
     for before in (old_setting(rnd) for _ in range(200)):
         now = from_workflow_policy(before)
         for ctx in PEOPLE:
-            a, b = old.capabilities_for(before, ctx), capabilities_for(now, ctx)
+            a, b = old.capabilities_for(before, ctx), capabilities_for(now, default_reader(ctx))
             why.update(why_screen_differs(before, ctx, a, key) for key in a
                        if (set(a[key]) != set(b[key]) if isinstance(a[key], list) else a[key] != b[key]))
     assert set(why) == {"부서가 아닌 말만 적힌 지정 검수자: 빈 검수 화면 대신 403", "듣지 않던 값이 화면에서 사라짐", "주 부서가 비어 자기 부서까지인 규칙이 안 닿음"}, why

@@ -34,10 +34,10 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
-from rag_shared.policy.document_view import can_view, viewer
+from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.protection import denial_reason
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
@@ -134,9 +134,9 @@ class _UploadDenied(ApiError):
         self.reason = reason
 
 
-def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
+def _can_see(who: Reader, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지."""
-    return existing is not None and can_view(viewer(ctx), asdict(existing))
+    return existing is not None and can_view(who.view, asdict(existing))
 
 
 def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:
@@ -153,7 +153,7 @@ def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> Non
 
 
 def _check_access(
-    ctx: AuthContext,
+    who: Reader,
     mode: str,
     meta: dict[str, Any],
     existing: DocInfo | None,
@@ -165,12 +165,12 @@ def _check_access(
     문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
-    if mode == "new_version" and not _can_see(ctx, existing):
+    if mode == "new_version" and not _can_see(who, existing):
         reason = denial_reason(existing.security_level) if existing else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
-    answer = evaluate_upload(policy, granted(ctx, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
+    answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
     if mode == "new" and existing and answer.refused != "role_required":
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if answer.refused:
@@ -182,12 +182,12 @@ def _check_access(
     return answer.requires_review, {"security_level": level, "allowed_depts": list(meta["allowed_depts"])}
 
 
-def _granted(request: Request, ctx: AuthContext) -> Granted:
-    return granted(ctx, upload_review_policy(request).rules)
+def _granted(request: Request, who: Reader) -> Granted:
+    return granted(who, upload_review_policy(request).rules)
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
-    if not permitted(_granted(request, ctx), *UPLOADS.values()):
+    if not permitted(_granted(request, request_reader(request, ctx)), *UPLOADS.values()):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     return ctx
 
@@ -219,9 +219,9 @@ def form_values(form: FormData) -> dict[str, Any]:
     return values
 
 
-async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
+async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInfo | None:
     """머리말 없는 개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
-    if not permitted(_granted(request, ctx), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
+    if not permitted(_granted(request, who), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
         return None
     return await request.app.state.lookup_doc(doc_id)
 
@@ -287,10 +287,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    existing = await _revision_target(request, ctx, target) if revising else None
+    who = request_reader(request, ctx)
+    existing = await _revision_target(request, who, target) if revising else None
     fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
     # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
-    if revising and _can_see(ctx, existing):
+    if revising and _can_see(who, existing):
         fallback = await request.app.state.lookup_previous(target)
     values = form_values(form)
     text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
@@ -313,7 +314,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new_version" and meta["doc_id"] != target:
         raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
-    if not permitted(_granted(request, ctx), UPLOADS[mode]):
+    if not permitted(_granted(request, who), UPLOADS[mode]):
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
@@ -323,7 +324,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(
-            ctx, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
+            who, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

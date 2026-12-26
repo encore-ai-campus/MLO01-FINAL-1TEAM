@@ -13,7 +13,7 @@ from rag_shared.auth_context import pinned_active_pack
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import ADMIN
 from rag_shared.policy.permission import Action, Granted, granted, permitted
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
@@ -99,7 +99,8 @@ def require_feature(feature: str):
 def doc_access(request: Request, ctx: AuthContext) -> Access:
     """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
     policy = upload_review_policy(request)
-    return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, policy.review_rules),
+    who = request_reader(request, ctx)
+    return Access(who, manage=granted(who, request_policy(request, "document_permissions").rules), review=granted(who, policy.review_rules),
                   review_policy=policy, trace_id=trace_id(request), ip=client_ip(request))
 
 
@@ -113,7 +114,7 @@ async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depen
     who = doc_access(request, ctx)
     if not (who.manage.rules or who.review.rules):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    _check_dept(Granted(ctx, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
+    _check_dept(Granted(who.who, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
     return who
 
 

@@ -11,7 +11,8 @@ from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
-from rag_shared.auth_context import pin_settings_snapshot
+from rag_shared.auth_context import AuthContext, pin_settings_snapshot
+from rag_shared.policy.document_view import Reader, reader
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
@@ -123,6 +124,11 @@ def request_policy(request, key: str) -> BaseModel:
     스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐이라 기본값(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음)."""
     snap = pin_settings_snapshot(request)
     return getattr(snap, key) if snap is not None else DEFAULTS[key]
+
+
+def request_reader(request, ctx: AuthContext) -> Reader:
+    """이 요청의 요청자와 그 사람이 볼 수 있는 범위(APP · PIPE 공용)."""
+    return reader(ctx)
 
 
 async def read_policy(conn, key: str) -> BaseModel:

@@ -32,7 +32,7 @@ from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import view_sql, viewer
+from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
@@ -77,7 +77,7 @@ class Edit:
     """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`,
     `limits` 는 `request_limits`."""
     pool: object
-    ctx: AuthContext
+    who: Reader
     trace_id: str
     ip: str | None
     policy: OntologyPolicy
@@ -85,21 +85,25 @@ class Edit:
     limits: RequestLimitsPolicy
     audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
 
+    @property
+    def ctx(self) -> AuthContext:
+        return self.who.ctx
 
-async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(viewer(ctx).any_dept(), "d"), filters=filters,
+
+async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view.any_dept(), "d"), filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
 
-async def _concept(conn, ctx: AuthContext, concept_id: str, *, lock: bool = False) -> dict:
-    rows = await _concepts(conn, ctx, Sql(" AND c.concept_id = $?", (concept_id,)), lock=lock)
+async def _concept(conn, who: Reader, concept_id: str, *, lock: bool = False) -> dict:
+    rows = await _concepts(conn, who, Sql(" AND c.concept_id = $?", (concept_id,)), lock=lock)
     if not rows:
         raise ApiError(404, "NOT_FOUND", "개념을 찾을 수 없습니다.")
     return rows[0]
 
 
-async def list_concepts(pool, query: ConceptListQuery, ctx: AuthContext, trace_id: str) -> ConceptListResponse:
+async def list_concepts(pool, query: ConceptListQuery, who: Reader, trace_id: str) -> ConceptListResponse:
     filters = Sql("")
     if query.status is not None:
         filters += Sql(" AND c.status = $?", (query.status,))
@@ -110,7 +114,7 @@ async def list_concepts(pool, query: ConceptListQuery, ctx: AuthContext, trace_i
         filters += Sql(" AND (c.canonical_term ILIKE $? OR EXISTS (SELECT 1 FROM unnest(c.synonyms) s WHERE s ILIKE $?))",
                        (pattern, pattern))
     async with pool.acquire() as conn:
-        rows = await _concepts(conn, ctx, filters)
+        rows = await _concepts(conn, who, filters)
     return ConceptListResponse(concepts=[Concept(**r) for r in rows], trace_id=trace_id)
 
 
@@ -144,16 +148,16 @@ async def _check_depts(conn, row: dict, sent: set[str]) -> None:
         raise invalid("allowed_depts", "있는 부서 코드만 넣을 수 있습니다.")
 
 
-async def _related(conn, ctx: AuthContext, requested: list[str], kept: list[str]) -> list[str]:
+async def _related(conn, who: Reader, requested: list[str], kept: list[str]) -> list[str]:
     """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
-    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(viewer(ctx).any_dept(), "d"))
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(who.view.any_dept(), "d"))
     visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
     if any(doc_id not in visible for doc_id in requested):
         raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")
     return [*kept, *requested]
 
 
-async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
+async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
     """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌)."""
     names = set(sent)
     row = {**current, "related_doc_ids": current["stored_related_doc_ids"], **sent}
@@ -164,7 +168,7 @@ async def _resolve(conn, ctx: AuthContext, current: dict, sent: dict) -> dict:
     await _check_depts(conn, row, names)
     if "related_doc_ids" in names:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
-        row["related_doc_ids"] = await _related(conn, ctx, row["related_doc_ids"], hidden)
+        row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
     if names & TERM_FIELDS:
         if found := await find_overlap(conn, row):
             raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, concept_id=found.concept_id)
@@ -189,7 +193,7 @@ async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
     await lock_dictionary(conn, shared=False)
     if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
         raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
-    row = await _resolve(conn, edit.ctx, NEW_CONCEPT, sent)
+    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)
     stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
     stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
     stored |= {name: sent[name] for name in SOURCE_FIELDS if name in sent}
@@ -199,7 +203,7 @@ async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
     await conn.execute(f"INSERT INTO ontology_concept ({columns}) VALUES ({', '.join(f'${i}' for i in range(1, len(stored) + 1))})",
                        *stored.values())
     await _record(conn, edit, {"concept_id": stored["concept_id"], "op": "create", "before": None, "after": stored})
-    return await _concept(conn, edit.ctx, stored["concept_id"])
+    return await _concept(conn, edit.who, stored["concept_id"])
 
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
@@ -220,7 +224,7 @@ async def locked_live(conn, edit: Edit, concept_id: str) -> dict:
     봄(팩 설치 · 후보 추가의 출처 잠금과 같은 순서). 같은 트랜잭션에서 다시 불러도 됨(잠금이 겹침)."""
     await lock_dictionary(conn, shared=False)
     await conn.execute(SOURCE_LOCK_SQL, concept_id)
-    current = await _concept(conn, edit.ctx, concept_id, lock=True)
+    current = await _concept(conn, edit.who, concept_id, lock=True)
     if current["status"] == "revoked":
         raise _conflict("CONCEPT_REVOKED", "회수한 개념입니다.")
     return current
@@ -237,12 +241,12 @@ async def apply_update(conn, edit: Edit, concept_id: str, sent: dict) -> dict:
     if current["source_doc_id"] is not None and (acl_sent := [f for f in ACL_FIELDS if f in sent]):
         raise invalid(acl_sent[0], "출처 문서가 있는 개념의 열람 값은 출처 문서를 따릅니다.")
     stored = stored_values(current)
-    row = await _resolve(conn, edit.ctx, current, sent)
+    row = await _resolve(conn, edit.who, current, sent)
     changes = await update_changed(conn, _row_update(concept_id, edit.trace_id), stored, {n: row[n] for n in EDITABLE})
     if changes:
         before = {name: stored[name] for name in changes}
         await _record(conn, edit, {"concept_id": concept_id, "op": "update", "before": before, "after": changes})
-    return await _concept(conn, edit.ctx, concept_id)
+    return await _concept(conn, edit.who, concept_id)
 
 
 async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest) -> ConceptResponse:
@@ -262,7 +266,7 @@ async def apply_revoke(conn, edit: Edit, concept_id: str, reason: str | None) ->
     await update_changed(conn, _row_update(concept_id, edit.trace_id), current, {"status": "revoked"})
     await _record(conn, edit, {"concept_id": concept_id, "op": "revoke", "before": {"status": current["status"]},
                                "after": {"status": "revoked"}, "reason": reason})
-    return await _concept(conn, edit.ctx, concept_id)
+    return await _concept(conn, edit.who, concept_id)
 
 
 async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest) -> ConceptResponse:

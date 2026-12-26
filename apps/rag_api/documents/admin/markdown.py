@@ -30,7 +30,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
         target = await conn.fetchrow(sql, *args)
     if doc is None or target is None:
         raise not_found()
-    if reason := _review_access(ctx, doc, target).reason:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
+    if reason := _review_access(who.who, doc, target).reason:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
         raise who.hide(pool, doc_id, VIA, reason)
     if target["uploaded_by"] != ctx.user_id:
         check_can_view_version(who, doc, target)

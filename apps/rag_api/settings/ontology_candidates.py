@@ -41,7 +41,7 @@ from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import Edit, _pii
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import view_sql, viewer
+from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
@@ -133,16 +133,16 @@ def _shown(task: dict) -> dict:
     return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
 
 
-async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:
+async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
-    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(viewer(ctx).any_dept(), "d"),
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view.any_dept(), "d"),
                        filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
-async def _task(conn, ctx, task_id: UUID, *, lock: bool = False) -> dict:
-    rows = await _candidates(conn, ctx, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
+async def _task(conn, who, task_id: UUID, *, lock: bool = False) -> dict:
+    rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
     if not rows:
         raise ApiError(404, "NOT_FOUND", "사전 후보를 찾을 수 없습니다.")
     return rows[0]
@@ -156,19 +156,19 @@ def next_page(query, rows: list[dict]) -> tuple[list[dict], str | None]:
     return page, page_cursor(query.page(), page[-1]["created_at"], page[-1]["task_id"])
 
 
-async def list_candidates(pool, query: CandidateListQuery, ctx, trace_id: str) -> CandidateListResponse:
+async def list_candidates(pool, query: CandidateListQuery, who: Reader, trace_id: str) -> CandidateListResponse:
     filters = Sql("AND t.status = $?", (query.status,))
     if key := page_key(query.cursor, query.page()):  # 순서(created_at, task_id) 열쇠라 넘기는 사이 결정해도 건너뛰지 않음
         filters += Sql(" AND (t.created_at, t.task_id) > ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
+        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
-async def get_candidate(pool, task_id: UUID, ctx, trace_id: str) -> CandidateResponse:
+async def get_candidate(pool, task_id: UUID, who: Reader, trace_id: str) -> CandidateResponse:
     async with pool.acquire() as conn:
-        row = await _task(conn, ctx, task_id)
+        row = await _task(conn, who, task_id)
     return CandidateResponse(**_shown(row), trace_id=trace_id)
 
 
@@ -181,7 +181,7 @@ def _parsed(model: type[BaseModel], data, **context):
 
 
 async def _locked_pending(conn, edit: Edit, task_id: UUID) -> dict:
-    task = await _task(conn, edit.ctx, task_id, lock=True)
+    task = await _task(conn, edit.who, task_id, lock=True)
     if task["status"] != "pending":
         raise _conflict("CANDIDATE_DECIDED", "이미 결정한 후보입니다.", status=task["status"])
     return task
@@ -251,7 +251,7 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
         concept, more = await APPLY[payload.op](conn, tagged, task, payload)
         await conn.execute(DECIDE_SQL, task_id, "approved", edit.ctx.user_id, note)
-        decided = _shown(await _task(conn, edit.ctx, task_id))
+        decided = _shown(await _task(conn, edit.who, task_id))
     return CandidateApproveResponse(**decided, concept=Concept(**concept), warnings=[*dict.fromkeys(warnings + more)],
                                     trace_id=edit.trace_id)
 
@@ -261,5 +261,5 @@ async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectReque
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)
-        decided = _shown(await _task(conn, edit.ctx, task_id))
+        decided = _shown(await _task(conn, edit.who, task_id))
     return CandidateResponse(**decided, warnings=warnings, trace_id=edit.trace_id)

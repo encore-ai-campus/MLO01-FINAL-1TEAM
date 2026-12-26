@@ -3,12 +3,11 @@
 from collections.abc import Mapping
 from typing import Any
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import RestoreAccess, RestoreAccessChange
 from rag_api.documents.admin.common import _conflict
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
-from rag_shared.policy.document_view import blocks, version_doc_type
+from rag_shared.policy.document_view import Reader, blocks, version_doc_type
 from rag_shared.policy.permission import Decision, hidden
 from rag_shared.policy.protection import Gate
 from rag_shared.version_header import own_header
@@ -18,11 +17,11 @@ CAN_NARROW_SQL = ("SELECT coalesce(has_function_privilege('rag_pipeline',"
                   " to_regprocedure('public.fn_narrow_document_access(character varying,text,text[])'), 'EXECUTE'), false)")
 
 
-def version_refusal(ctx: AuthContext, kind: str, doc: Mapping[str, Any], target: Mapping[str, Any]) -> Decision | None:
+def version_refusal(who: Reader, kind: str, doc: Mapping[str, Any], target: Mapping[str, Any]) -> Decision | None:
     """그 판을 볼 수 없으면 볼 수 없는 문서와 같은 답. 지금 값을 그대로 두는 판은 문서의 값만 봄."""
     head = own_header(target["head"], doc["doc_id"])
     scope = None if keeps_access(kind, doc, target["version_id"], head) else version_scope(head)
-    if scope is None or not blocks(Gate.HANDLE, ctx, {"security_level": scope[0], "allowed_depts": scope[1], "doc_type": version_doc_type(head)}):
+    if scope is None or not blocks(Gate.HANDLE, who, {"security_level": scope[0], "allowed_depts": scope[1], "doc_type": version_doc_type(head)}):
         return None
     return hidden(scope[0])
 

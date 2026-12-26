@@ -23,6 +23,7 @@ import httpx
 import pytest
 from integration_common import FakeEmbedder, fake_vec
 
+from readers import default_reader
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
@@ -402,7 +403,7 @@ def run_ports(ports_env, adapter_factory):
 def _flt(who: str, *, include_benchmark: bool = False, today: date = TODAY,
          dept_filter=(), doc_types=(), doc_ids=()):
     ctx = ACTORS[who]
-    return access_filter(ctx, active_packs(ctx, include_benchmark), today,
+    return access_filter(default_reader(ctx), active_packs(ctx, include_benchmark), today,
                          dept_filter=dept_filter, doc_types=doc_types, doc_ids=doc_ids, gate=Gate.READ)
 
 
@@ -664,7 +665,7 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
     async def go(bundle, _pool):
         eng = KnowledgeEngine(PoisonedKeyword(), PoisonedVector(), bundle.laws, PoisonedGraph(),
                               bundle.store, FakeEmbedder(), _cfg())
-        res = await eng.retrieve(RetrievalQuery("계약검증", strategy="graph_hybrid", gate=Gate.READ), ACTORS["anon"], today=TODAY)
+        res = await eng.retrieve(RetrievalQuery("계약검증", strategy="graph_hybrid", gate=Gate.READ), default_reader(ACTORS["anon"]), today=TODAY)
         assert [c.chunk_id for c in res.chunks] == ["SP-PUB::v1.0::c001"]
         ch = res.chunks[0]
         assert ch.keyword_rank == 1 and ch.graph_rank == 1
@@ -673,7 +674,7 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
         assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.graph_hits) == (1, 1, 1)
 
         # procedure_graph 에서도 철회·비활성·출처 권한 밖·근거 판 불일치·출처 종료·assertion_id=None 모두 차단됨
-        items = await eng.procedure_graph(["SP-PUB"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        items = await eng.procedure_graph(["SP-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert len(items) == 1
         next_steps = items[0].meta["next_steps"]
         assert [(s["doc_id"], s.get("required_form_id")) for s in next_steps] == [("SP-HISTORY", "SP-PUB")]
@@ -685,9 +686,9 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
 def test_contract_12_archive_search(run_ports):
     async def go(bundle, _pool):
         req = ArchiveSearchRequest(query="아카이브계약", limit=20)
-        hr_res = await bundle.archive.search(req, ACTORS["hr"], "arch-hr", today=TODAY)
-        fin_res = await bundle.archive.search(req, ACTORS["fin"], "arch-fin", today=TODAY)
-        admin_hr_res = await bundle.archive.search(req, ACTORS["admin_hr"], "arch-adm", today=TODAY)
+        hr_res = await bundle.archive.search(req, default_reader(ACTORS["hr"]), "arch-hr", today=TODAY)
+        fin_res = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-fin", today=TODAY)
+        admin_hr_res = await bundle.archive.search(req, default_reader(ACTORS["admin_hr"]), "arch-adm", today=TODAY)
 
         hr_pairs = {(h.doc_id, h.doc_version) for h in hr_res.results}
         fin_pairs = {(h.doc_id, h.doc_version) for h in fin_res.results}
@@ -705,14 +706,14 @@ def test_contract_12_archive_search(run_ports):
 
         # as_of_date: 2024-06-01 은 v1.0(2024) 만, 2025-06-01 은 v2.0(2025~) 만
         y2024 = await bundle.archive.search(ArchiveSearchRequest(query="아카이브계약", as_of_date="2024-06-01", limit=20),
-                                            ACTORS["fin"], "arch-2024", today=TODAY)
+                                            default_reader(ACTORS["fin"]), "arch-2024", today=TODAY)
         y2025 = await bundle.archive.search(ArchiveSearchRequest(query="아카이브계약", as_of_date="2025-06-01", limit=20),
-                                            ACTORS["fin"], "arch-2025", today=TODAY)
+                                            default_reader(ACTORS["fin"]), "arch-2025", today=TODAY)
         assert {(h.doc_id, h.doc_version) for h in y2024.results} == {("SP-ARC-OK", "v1.0"), ("SP-ARC-CHUNKLESS", "v1.0")}
         assert {(h.doc_id, h.doc_version) for h in y2025.results} == {("SP-ARC-EXPIRE-DAY", "v2.0")}
 
         # today 경계: 다음 날(TOMORROW)에는 종료일(TODAY) 지난 SP-ARC-EXPIRE-DAY 가 빠짐
-        after = await bundle.archive.search(req, ACTORS["fin"], "arch-after", today=TOMORROW)
+        after = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-after", today=TOMORROW)
         assert "SP-ARC-EXPIRE-DAY" not in {h.doc_id for h in after.results}
 
     run_ports(go)
@@ -729,10 +730,10 @@ def test_contract_13_law_index_unavailable_isolation(run_ports):
 
     async def go(bundle, _pool):
         q = RetrievalQuery("계약검증", with_laws=True, gate=Gate.READ)
-        normal = await bundle.engine.retrieve(q, ACTORS["hr"], today=TODAY)
+        normal = await bundle.engine.retrieve(q, default_reader(ACTORS["hr"]), today=TODAY)
         degraded_eng = KnowledgeEngine(bundle.keyword, bundle.vector, FailingLaws(), bundle.graph,
                                        bundle.store, FakeEmbedder(), _cfg())
-        degraded = await degraded_eng.retrieve(q, ACTORS["hr"], today=TODAY)
+        degraded = await degraded_eng.retrieve(q, default_reader(ACTORS["hr"]), today=TODAY)
         assert [c.chunk_id for c in degraded.chunks] == [c.chunk_id for c in normal.chunks] and degraded.chunks
         assert degraded.related_laws == []
         assert degraded.status == Status()
@@ -779,10 +780,10 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
         # 2. 엔진 경로: 위조된 object_key · cond 를 PG 권위 필드로 대체하고 무효 간선은 모두 제거
         eng = KnowledgeEngine(bundle.keyword, bundle.vector, bundle.laws, ForgingGraph(),
                               bundle.store, FakeEmbedder(), _cfg())
-        pub_items = await eng.procedure_graph(["SP-PUB"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        pub_items = await eng.procedure_graph(["SP-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert [s["doc_id"] for s in pub_items[0].meta["next_steps"]] == ["SP-HISTORY"]
 
-        conf_items = await eng.procedure_graph(["C15-A"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        conf_items = await eng.procedure_graph(["C15-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert [(c["target_doc_id"], c["priority_rule"]) for c in conf_items[0].meta["conflicts"]] == [
             ("C15-CONF1", "세칙 우선")
         ]
@@ -793,7 +794,7 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
 # 15. 계약 3: 관계별 탐색 분리(PRECEDES 다중 홉 · REQUIRES_FORM 1-hop out 전용 · CONFLICTS_WITH 1-hop 직접 조회)
 def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
     async def go(bundle, _pool):
-        items = await bundle.engine.procedure_graph(["C15-A"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        items = await bundle.engine.procedure_graph(["C15-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert len(items) == 1
         meta = items[0].meta
         # PRECEDES 만 다중 홉(C15-B → C15-C), 서식(C15-F1)과 서식 뒤 단계(C15-AFTER-FORM)는 절차에 섞이지 않음
@@ -811,24 +812,24 @@ def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
 def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
     async def go(bundle, pool):
         # 1. 순환 안전: C16-CYC1 <-> C16-CYC2 무한 루프 없이 1단계씩 종료
-        cyc = await bundle.engine.procedure_graph(["C16-CYC1"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        cyc = await bundle.engine.procedure_graph(["C16-CYC1"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert [s["doc_id"] for s in cyc[0].meta["next_steps"]] == ["C16-CYC2"]
         assert [s["doc_id"] for s in cyc[0].meta["prev_steps"]] == ["C16-CYC2"]
 
         # 2. max_hops=1: C16-H0 → C16-H1 까지만(C16-H2 차단)
         hop1_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_hops=1)).engine
-        hop1 = await hop1_eng.procedure_graph(["C16-H0"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        hop1 = await hop1_eng.procedure_graph(["C16-H0"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert [s["doc_id"] for s in hop1[0].meta["next_steps"]] == ["C16-H1"]
 
         # 3. max_visited_vertices=2: 단일 씨앗 C16-S1 은 이웃 1건만 허용(seen={C16-S1, C16-S1-N1})
         vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2)).engine
-        vis = await vis_eng.procedure_graph(["C16-S1"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        vis = await vis_eng.procedure_graph(["C16-S1"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert len(vis[0].meta["next_steps"]) == 1
 
         # 4. 다중 씨앗 배치 공정 예산 + P3-1 conflictsWith 우선 확보:
         #    S1 이 precedes 팬아웃 6개여도 max_edges=4 에서 S1 충돌 경고(C16-S1-CONF)가 유실되지 않고 뒤 씨앗 S2 1-hop 도 유지
         fair_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_edges=4, graph_frontier_limit=2)).engine
-        fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in fair}
         by_conf = {item.source_doc_id: [c["target_doc_id"] for c in item.meta["conflicts"]] for item in fair}
         assert by_conf.get("C16-S1") == ["C16-S1-CONF"]
@@ -837,7 +838,7 @@ def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
 
         # 5. P2-2 다중 씨앗 1-hop visited_cap 엄수: 2씨앗 × max_visited_vertices=2 → 방문 상한 4(씨앗 2 + 이웃 2)
         multi_vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2, graph_max_edges=50)).engine
-        multi_vis = await multi_vis_eng.procedure_graph(["C16-S1", "C16-S2"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        multi_vis = await multi_vis_eng.procedure_graph(["C16-S1", "C16-S2"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         mv_by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in multi_vis}
         assert len(mv_by_src.get("C16-S1", [])) == 1
         assert mv_by_src.get("C16-S2", []) == ["C16-S2-N1"]
@@ -852,21 +853,21 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
     async def go(bundle, pool):
         # 끄면: anon 이 비권한 C17-HR 을 경유해 C17-TARGET 도달(번호는 빈 데 없이)
         off_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_path_acl_enabled=False, graph_seed_docs=1)).engine
-        off_items = await off_eng.procedure_graph(["C17-PUB"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        off_items = await off_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         off_next = [(s["doc_id"], s["is_active"]) for s in off_items[0].meta["next_steps"]]
         assert ("C17-TARGET", True) in off_next
         assert ("C17-RETIRED", False) in off_next
 
         # 기본(경로 ACL): anon 은 비권한 C17-HR 경유 차단(C17-TARGET 미도달) + 폐기 리프 C17-RETIRED 는 표시하되 C17-AFTER-RET 비확장
         on_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_seed_docs=1)).engine
-        on_items = await on_eng.procedure_graph(["C17-PUB"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        on_items = await on_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         on_next = [(s["doc_id"], s["is_active"]) for s in on_items[0].meta["next_steps"]]
         assert on_next == [("C17-RETIRED", False)]
 
         # P1-1 다중 씨앗 회귀: [C17-PUB, C17-TARGET, C17-AFTER-RET] 동시 조회 시 out/in 1-hop 간선이
         # build_graph_meta 에서 비권한(C17-HR) · 폐기(C17-RETIRED) 중간 정점을 가로질러 재연결되지 않음
         multi_items = await on_eng.procedure_graph(
-            ["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], ACTORS["anon"], today=TODAY, gate=Gate.READ
+            ["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ
         )
         multi_by_src = {item.source_doc_id: item.meta for item in multi_items}
         assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-PUB"]["next_steps"]] == [
@@ -879,13 +880,13 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
 
         # P1-1 단일 씨앗 양방향 회귀: A -> X(비권한), B(가시) -> A, X -> B 구조에서
         # in 2-hop 으로 수집된 X -> B 간선이 A.next_steps(A -> X -> B) 로 재연결되지 않음
-        bi_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["anon"], today=TODAY, gate=Gate.READ)
+        bi_items = await on_eng.procedure_graph(["C17-BI-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         assert len(bi_items) == 1
         assert bi_items[0].meta["next_steps"] == []
         assert [(s["doc_id"], s["is_active"]) for s in bi_items[0].meta["prev_steps"]] == [("C17-BI-B", True)]
 
         # 권한 있는 HR 직원은 C17-BI-HR 을 합법 경유해 C17-BI-B 까지 양방향 도달
-        bi_hr_items = await on_eng.procedure_graph(["C17-BI-A"], ACTORS["hr"], today=TODAY, gate=Gate.READ)
+        bi_hr_items = await on_eng.procedure_graph(["C17-BI-A"], default_reader(ACTORS["hr"]), today=TODAY, gate=Gate.READ)
         assert [(s["doc_id"], s["is_active"]) for s in bi_hr_items[0].meta["next_steps"]] == [
             ("C17-BI-HR", True), ("C17-BI-B", True)
         ]
@@ -900,7 +901,7 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
                     ("C17-AFTER-RET", "경로폐기 뒤문서", "경로폐기 뒤문서"),
                 ):
                     temp_ids.append(await _insert_chunk(conn, doc_id, "v1.0", v[doc_id]["v1.0"], 1, title, "제1조", body))
-                on_res = await on_eng.retrieve(RetrievalQuery("경로표지공개", strategy="graph_hybrid", gate=Gate.READ), ACTORS["anon"], today=TODAY)
+                on_res = await on_eng.retrieve(RetrievalQuery("경로표지공개", strategy="graph_hybrid", gate=Gate.READ), default_reader(ACTORS["anon"]), today=TODAY)
                 graph_docs = [c.doc.doc_id for c in on_res.chunks if c.graph_rank is not None]
                 assert "C17-PUB" in graph_docs
                 assert "C17-TARGET" not in graph_docs and "C17-AFTER-RET" not in graph_docs
@@ -909,7 +910,7 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
                     await conn.execute("DELETE FROM chunk WHERE chunk_id = ANY($1::text[])", temp_ids)
 
         # 권한 있는 HR 직원은 C17-HR 을 합법 경유해 C17-TARGET 도달(폐기 C17-RETIRED 이후 C17-AFTER-RET 는 여전히 차단)
-        hr_items = await on_eng.procedure_graph(["C17-PUB"], ACTORS["hr"], today=TODAY, gate=Gate.READ)
+        hr_items = await on_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["hr"]), today=TODAY, gate=Gate.READ)
         hr_next = [(s["doc_id"], s["is_active"]) for s in hr_items[0].meta["next_steps"]]
         assert ("C17-HR", True) in hr_next and ("C17-TARGET", True) in hr_next
         assert ("C17-RETIRED", False) in hr_next and all(d != "C17-AFTER-RET" for d, _ in hr_next)
@@ -937,7 +938,7 @@ def test_contract_18_search_failure_vs_r3_six_states_and_503(run_ports, caplog):
         # 1. 벡터 장애 → 키워드 폴백(is_fallback=True, EMBEDDING_UNAVAILABLE)
         vec_down = KnowledgeEngine(bundle.keyword, FailingVector(), bundle.laws, bundle.graph,
                                    bundle.store, FakeEmbedder(), _cfg())
-        r_vec = await vec_down.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), ACTORS["hr"], today=TODAY)
+        r_vec = await vec_down.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), default_reader(ACTORS["hr"]), today=TODAY)
         assert r_vec.chunks and r_vec.status == Status(True, ("EMBEDDING_UNAVAILABLE",))
         assert r_vec.vector_top1_cosine is None
 
@@ -947,7 +948,7 @@ def test_contract_18_search_failure_vs_r3_six_states_and_503(run_ports, caplog):
                                   bundle.store, FakeEmbedder(), _cfg())
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="rag_api.knowledge_engine.engine"):
-            r_kw = await kw_down.retrieve(RetrievalQuery("계약검증", strategy="graph_hybrid", gate=Gate.READ), ACTORS["hr"], today=TODAY)
+            r_kw = await kw_down.retrieve(RetrievalQuery("계약검증", strategy="graph_hybrid", gate=Gate.READ), default_reader(ACTORS["hr"]), today=TODAY)
         assert r_kw.chunks and r_kw.status == Status(True, ())
         assert r_kw.trace.keyword_hits == 0 and r_kw.trace.graph_hits == 0 and r_kw.trace.vector_hits > 0
         assert any(getattr(r, "event", None) == "search.keyword_fallback" for r in caplog.records)
@@ -956,7 +957,7 @@ def test_contract_18_search_failure_vs_r3_six_states_and_503(run_ports, caplog):
         both_down = KnowledgeEngine(FailingKeyword(), FailingVector(), bundle.laws, bundle.graph,
                                     bundle.store, FakeEmbedder(), _cfg())
         with pytest.raises(IndexUnavailable):
-            await both_down.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), ACTORS["hr"], today=TODAY)
+            await both_down.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), default_reader(ACTORS["hr"]), today=TODAY)
 
         from rag_api.knowledge_engine import term_stats
 
@@ -1155,7 +1156,7 @@ def test_keyword_sql_reads_the_index_in_order_and_answers_the_same(run_ports, po
             await conn.execute(FILLER, str(fake_vec("채움")))
             await conn.execute("UPDATE document d SET current_version_id = v.version_id FROM document_version v WHERE v.doc_id = d.doc_id AND d.doc_id LIKE 'KW-%'")
             await conn.execute("ANALYZE document, document_version, chunk")
-            flt = access_filter(ACTORS["fin"], active_packs(ACTORS["fin"], False), TODAY, gate=Gate.READ)
+            flt = access_filter(default_reader(ACTORS["fin"]), active_packs(ACTORS["fin"], False), TODAY, gate=Gate.READ)
             sql, args = render(KEYWORD_SQL, where=predicate(flt), q="색인순서", k=20)
             every, all_args = render(KEYWORD_SQL, where=predicate(flt), q="색인순서", k=10000)
             assert _reads_in_bm25_order(json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))[0]["Plan"])
@@ -1195,7 +1196,7 @@ def test_waiting_out_the_minimum_time_holds_no_connection(ports_env):
     async def go():
         async with asyncpg.create_pool(ports_env["dsn"], min_size=1, max_size=1) as pool:
             eng = build_pg_search(pool, FakeEmbedder(), _cfg(search_min_ms=60_000)).engine
-            waiting = [asyncio.ensure_future(eng.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), ACTORS["fin"], today=TODAY)) for _ in range(8)]
+            waiting = [asyncio.ensure_future(eng.retrieve(RetrievalQuery("계약검증", gate=Gate.READ), default_reader(ACTORS["fin"]), today=TODAY)) for _ in range(8)]
             await asyncio.sleep(1)  # 찾기는 끝나고 기다리는 중
             assert not any(t.done() for t in waiting) and await pool.fetchval("SELECT 1", timeout=5) == 1
             for t in waiting:

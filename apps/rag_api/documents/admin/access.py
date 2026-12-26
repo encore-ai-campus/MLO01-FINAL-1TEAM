@@ -8,7 +8,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
-from rag_shared.policy.document_view import Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_doc_type, version_level, viewer
+from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_doc_type, version_level
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import GRADE_A, Gate, denial_reason
@@ -26,16 +26,20 @@ VIA_REVIEW = "review"  # 행위가 아닌 길: 상세 · 변경점 · 승인 · 
 @dataclass(frozen=True)
 class Access:
     """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
-    ctx: AuthContext
+    who: Reader
     manage: Granted  # 문서 관리 규칙
     review: Granted  # 승인 · 반려가 든 규칙만
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
 
+    @property
+    def ctx(self) -> AuthContext:
+        return self.who.ctx
+
     def reviews(self, doc: Mapping[str, Any]) -> bool:
         """검수 규칙이 이 문서에 닿고, 볼 수 있는 문서임(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
-        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.ctx, doc)
+        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.who, doc)
 
     def hide(self, pool, doc_id: str, via: str, reason: str | None) -> ApiError:
         """볼 수 없는 문서나 판: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
@@ -72,13 +76,13 @@ class ReviewAccess(NamedTuple):
     reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
 
 
-def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
+def _review_access(who: Reader, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
     """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄(19차 39줄).
     어느 한쪽이든 볼 수 없거나 머리말을 못 읽으면(닫힘 쪽) `Gate.REVIEW` 를 지나가는 사람만 통과. `meta` 는 부르는 쪽이 이미 읽은 `target["head"]` 의 머리말."""
     if meta is None:
         meta = split_header(target["head"])[0]
-    reason = _unseen_reason(viewer(ctx), doc, meta)
-    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, ctx), reason)
+    reason = _unseen_reason(who.view, doc, meta)
+    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, who.ctx), reason)
 
 
 def _unseen_reason(v: Viewer, doc: Mapping[str, Any], meta: Mapping[str, Any]) -> str | None:

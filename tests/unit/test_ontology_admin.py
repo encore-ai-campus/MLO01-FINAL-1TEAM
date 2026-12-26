@@ -18,6 +18,7 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
+from readers import default_reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
@@ -103,7 +104,7 @@ def test_bad_grade_pairs_are_422_on_allowed_depts(level, depts, sent):
 
 
 def test_the_dictionary_asks_only_about_grade_a_outside_the_department():
-    sql = ontology_admin.view_sql(ontology_admin.viewer(ADMIN).any_dept(), "d")
+    sql = ontology_admin.view_sql(default_reader(ADMIN).view.any_dept(), "d")
     assert sql.args == (["HR"],) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
     # 팩 · 문서 종류로 거르지 않음(다른 팩의 B · C 관련 문서는 보임, 계획 C절 숨김 판정)
     for text in (ontology_admin.ADMIN_CONCEPTS_SQL, ontology_admin.RELATED_DOCS_SQL, sql.text):
@@ -131,7 +132,7 @@ CURRENT = {"concept_id": "CON-T-1", "canonical_term": "지출결의서", "synony
 
 
 def resolve(conn, sent, current=CURRENT):
-    return asyncio.run(ontology_admin._resolve(conn, ADMIN, current, sent))
+    return asyncio.run(ontology_admin._resolve(conn, default_reader(ADMIN), current, sent))
 
 
 def test_hidden_related_ids_are_kept_in_front_and_unseen_ids_are_422():

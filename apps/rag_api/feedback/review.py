@@ -11,7 +11,7 @@ from rag_api.documents.service import CHUNK_ID, HEAD_CHARS
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
-from rag_shared.policy.document_view import Viewer, can_view_version, readable_depts, version_level, viewer
+from rag_shared.policy.document_view import Reader, Viewer, can_view_version, readable_depts, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
@@ -142,16 +142,15 @@ def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
     return ReviewCitation(chunk_id=chunk_id, dept_owner=row["dept_owner"] if judgment.shows_dept else None)
 
 
-async def judge_citations(conn, ctx: AuthContext, rows, at: datetime) -> dict:
+async def judge_citations(conn, who: Reader, rows, at: datetime) -> dict:
     """신고 행들의 인용을 판정: (created_at, feedback_id, chunk_id) → (인용 행, Judgment). 계보를 확인 못 한 인용은 빠짐."""
     if not any(row["cited_chunk_ids"] for row in rows):
         return {}
-    packs = active_packs(ctx, False)
-    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs, gate=Gate.READ),
+    packs = active_packs(who.ctx, False)
+    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(who, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
-    v = viewer(ctx)
-    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, v))
+    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, who.view))
             for row in await conn.fetch(sql, *args)}
 
 
@@ -180,13 +179,13 @@ def item_fields(row, cited: list) -> dict:
     )
 
 
-async def list_feedback(pool, filters: ReviewListQuery, ctx: AuthContext, trace_id: str, scope: str | None) -> ReviewListResponse:
+async def list_feedback(pool, filters: ReviewListQuery, who: Reader, trace_id: str, scope: str | None) -> ReviewListResponse:
     at = now()
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = _page_query(filters, await review_scope(conn, ctx, scope))
+        sql, args = _page_query(filters, await review_scope(conn, who.ctx, scope))
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
-        judged = await judge_citations(conn, ctx, page, at)
+        judged = await judge_citations(conn, who, page, at)
 
     feedback = [ReviewListItem(**item_fields(row, cited_of(row, judged))) for row in page]
     next_cursor = review_cursor(filters.sort, page[-1]["created_at"], page[-1]["feedback_id"]) if len(rows) > len(page) else None

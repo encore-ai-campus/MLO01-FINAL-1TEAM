@@ -9,6 +9,7 @@ from requester import headers
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 
+from readers import default_reader
 from rag_shared.current_version import KST
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
@@ -136,7 +137,7 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
 
     async def run(pool):
         e = build_pg_search(pool, FakeEmbedder(), cfg()).engine
-        lookup = lambda: e.unverified_doc_ids(ids, hr, today=today, cycle=cycle)  # noqa: E731
+        lookup = lambda: e.unverified_doc_ids(ids, default_reader(hr), today=today, cycle=cycle)  # noqa: E731
         async with pool.acquire() as conn:
             assert await lookup() == set()  # 낡지 않은 상태
             async with aged(conn, "T-ALL", verified=old, published=old), aged(conn, "T-FIN", verified=old, published=old), \
@@ -144,6 +145,6 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
                 assert await lookup() == {"T-ALL"}
                 async with ends(conn, "T-ALL", today - timedelta(days=1)):  # 종료된 현행 판은 현행이 아님
                     assert await lookup() == set()
-                assert await e.unverified_doc_ids(ids, user("ACTIVE", "FIN"), today=today, cycle=cycle) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
-                assert await e.unverified_doc_ids([], hr, today=today, cycle=cycle) == set()
+                assert await e.unverified_doc_ids(ids, default_reader(user("ACTIVE", "FIN")), today=today, cycle=cycle) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
+                assert await e.unverified_doc_ids([], default_reader(hr), today=today, cycle=cycle) == set()
     with_pool(run)

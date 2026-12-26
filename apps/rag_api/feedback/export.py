@@ -69,7 +69,7 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
         await audit.record_new_action(conn, "golden_export", ctx.user_id, detail, caller.ip)
         sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, "all"), *period))
         rows = await conn.fetch(sql, *args)
-        judged = await review.judge_citations(conn, ctx, rows, at)
+        judged = await review.judge_citations(conn, caller.who, rows, at)
     cases = []
     for row in rows:
         cited = review.cited_of(row, judged)

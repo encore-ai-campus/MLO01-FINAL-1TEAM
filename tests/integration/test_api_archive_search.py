@@ -13,6 +13,7 @@ import asyncpg
 import pytest
 from fastapi import Request
 
+from readers import default_reader
 from rag_api import main
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.audit.later import drain
@@ -354,7 +355,7 @@ def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_doc
         pool = await asyncpg.create_pool(test_dsn, min_size=1, max_size=1)  # 모든 검색이 같은 연결 · 같은 준비 문장
         try:
             for _ in range(7):  # 청크 경로(지난 판 청크 하나)가 limit 을 못 채워 원문 경로도 돎
-                found = (await archive.search(pool, ArchiveSearchRequest(query="녹차단서", limit=5), ctx, "t", 120)).results
+                found = (await archive.search(pool, ArchiveSearchRequest(query="녹차단서", limit=5), default_reader(ctx), "t", 120)).results
                 assert [(hit.doc_id, hit.doc_version) for hit in found] == [("AX-CN-OPEN", "v1.0")]
             async with pool.acquire() as conn:
                 return await conn.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE"
@@ -377,7 +378,7 @@ async def capture_plan(conn, query, output):
     await conn.execute("ANALYZE document_version")
     ctx = AuthContext(principal_type="user", user_id=UUID(int=11), status="ACTIVE", role="EMPLOYEE",
                       active_pack="it_service", snapshot_at=datetime.now(UTC))
-    sql, args = archive.candidate_query(ArchiveSearchRequest(query=query), ctx, today_kst())
+    sql, args = archive.candidate_query(ArchiveSearchRequest(query=query), default_reader(ctx), today_kst())
     async with conn.transaction():
         await conn.execute("SET LOCAL enable_seqscan = on; SET LOCAL enable_sort = on")
         plan = json.loads(await conn.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args))

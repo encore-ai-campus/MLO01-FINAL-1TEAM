@@ -12,7 +12,6 @@ from uuid import UUID
 
 import asyncpg
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
@@ -24,6 +23,7 @@ from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.laws import NUMBERED_SQL
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.version_header import HEAD_CHARS
@@ -383,11 +383,11 @@ class PgArchiveSearch:
         self.pool = pool
         self.snippet_chars = snippet_chars
 
-    async def search(self, body: ArchiveSearchRequest, ctx: AuthContext, trace_id: str,
+    async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
                      *, today: date | None = None) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
-        return await archive.search(self.pool, body, ctx, trace_id, self.snippet_chars, today=today)
+        return await archive.search(self.pool, body, who, trace_id, self.snippet_chars, today=today)
 
 
 class DocumentStore:
@@ -432,7 +432,7 @@ class DocumentStore:
         rows = await _fetch(self.pool, GRAPH_DOCS_SQL, where=predicate(flt), doc_ids=ids)
         return {r["doc_id"]: r["title"] for r in rows}
 
-    async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
+    async def graph_targets(self, who: Reader, packs: list[str], target_ids: Sequence[str], today: date, *,
                             gate: Gate
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
@@ -440,7 +440,7 @@ class DocumentStore:
         if not ids:
             return {}, {}, {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
-                            where=visible_predicate(ctx, packs, gate=gate), target_ids=ids)
+                            where=visible_predicate(who, packs, gate=gate), target_ids=ids)
         return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
                 {r["doc_id"]: r["title"] for r in rows})
 
@@ -448,28 +448,28 @@ class DocumentStore:
         """조건에 드는 현행 문서 ID → 등급(거부 감사의 reason 등에 씀)."""
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=predicate(flt))}
 
-    async def hidden_docs(self, ctx: AuthContext, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
+    async def hidden_docs(self, who: Reader, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE·비ADMIN 만)."""
-        hidden = hidden_predicate(ctx, packs, today)
+        hidden = hidden_predicate(who, packs, today)
         ids = list(dict.fromkeys(doc_ids))
         if hidden is None or not ids:
             return {}
         where = hidden + Sql(" AND d.doc_id = ANY($?::text[])", (ids,))
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=where)}
 
-    async def discoverable(self, ctx: AuthContext, packs: list[str], today: date) -> list[dict]:
+    async def discoverable(self, who: Reader, packs: list[str], today: date) -> list[dict]:
         """존재 공개 안내 후보(user·ACTIVE·비ADMIN 만)."""
-        hidden = hidden_predicate(ctx, packs, today)
+        hidden = hidden_predicate(who, packs, today)
         if hidden is None:
             return []
         return [dict(r) for r in await _fetch(self.pool, DISCOVERABLE_SQL, hidden=hidden)]
 
-    async def review_rows(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
+    async def review_rows(self, who: Reader, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
         """고른 문서 중 볼 수 있는 현행 문서의 점검 기준(`review_due_on` 이 받는 행)."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
+        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(who, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
 
 
 @dataclass(frozen=True)

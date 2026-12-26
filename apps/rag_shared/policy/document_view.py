@@ -38,6 +38,17 @@ def viewer(ctx: AuthContext) -> Viewer:
     return Viewer(tuple(dict.fromkeys(("PUBLIC", "ALL_EMP", *own))), own if ctx.role in GRADE_A_READERS else ())
 
 
+@dataclass(frozen=True)
+class Reader:
+    """요청자와 그 사람이 볼 수 있는 문서의 범위. 요청마다 한 번 만들어 넘김."""
+    ctx: AuthContext
+    view: Viewer
+
+
+def reader(ctx: AuthContext) -> Reader:
+    return Reader(ctx, viewer(ctx))
+
+
 def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
     """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`."""
     if v.depts is not None and set(v.depts).isdisjoint(doc["allowed_depts"]):
@@ -93,6 +104,6 @@ def passes_unseen(gate: Gate, ctx: AuthContext) -> bool:
     return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: admin, Gate.RECORD: admin}[gate]
 
 
-def blocks(gate: Gate, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
+def blocks(gate: Gate, who: Reader, doc: Mapping[str, Any]) -> bool:
     """이 갈래에서 문서가 이 사람에게 막히는지."""
-    return not passes_unseen(gate, ctx) and not can_view(viewer(ctx), doc)
+    return not passes_unseen(gate, who.ctx) and not can_view(who.view, doc)

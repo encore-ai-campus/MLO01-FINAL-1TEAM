@@ -9,13 +9,14 @@ from test_api_documents_admin import ADMIN_UID, DOCS, _ctx, _insert_doc, _insert
 from test_api_documents_restore import _apply_pr6_increments, _full_header
 from test_api_rate_limits import http, isolated_db, role_pool
 
+from readers import default_reader
 from rag_api.auth.context import get_auth_context
 from rag_api.audit import later
 from rag_api.knowledge_engine.acl import access_filter
 from rag_api.knowledge_engine.pg_backend import DocumentStore, PgGraphStore
 from rag_pipeline.age_maintenance import _active_assertions
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import can_view, not_view_sql, view_sql, viewer
+from rag_shared.policy.document_view import can_view, not_view_sql, view_sql
 from rag_shared.policy.protection import Gate, can_be_discoverable, withheld
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import render
@@ -46,7 +47,7 @@ def test_sql_picks_the_documents_the_python_decision_lets_through():
             await _seed(db.owner)
             for role, (dept, extra) in itertools.product(("ADMIN", "DEPT_MANAGER", "EMPLOYEE"), (("HR", []), ("FIN", ["OPS"]), ("FIN", []), (None, []))):
                 ctx = _person(role, dept, extra)
-                for v in (viewer(ctx), viewer(ctx).any_dept()):
+                for v in (default_reader(ctx).view, default_reader(ctx).view.any_dept()):
                     inside = {doc_id for doc_id, (level, depts) in ACCESS.items() if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
                     assert await _picked(db.owner, view_sql(v)) == inside
                     assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
@@ -94,7 +95,7 @@ def test_edges_from_a_grade_a_document_are_left_out_even_when_the_database_kept_
             edge = await db.owner.fetchval(
                 "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, source_doc_id, security_level, allowed_depts,"
                 " status) VALUES ('precedes', 'PRT-B', 'PRT-B', 'PRT-C', 'PRT-C', 'PRT-B', 'B', '{HR}', 'approved') RETURNING assertion_id")
-            today, flt = date(2026, 12, 26), access_filter(_person("EMPLOYEE", "HR", []), ["base", "it_service"], date(2026, 12, 26), gate=Gate.READ)
+            today, flt = date(2026, 12, 26), access_filter(default_reader(_person("EMPLOYEE", "HR", [])), ["base", "it_service"], date(2026, 12, 26), gate=Gate.READ)
             graph, store = PgGraphStore(pool), DocumentStore(pool)
 
             async def seen():

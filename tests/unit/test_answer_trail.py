@@ -12,6 +12,7 @@ from fakes import FakeLLM
 from test_llm import empty_body, mock_llm
 from test_qa import dictionary, stats  # noqa: F401  (autouse 고정물)
 
+from readers import default_reader
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service, versions
@@ -39,7 +40,7 @@ def record(engine, llm, **body):
     """질문 하나를 돌려 (응답, 앞 줄, 뒤 줄). 두 줄은 JSON 으로 나갔다 온 것."""
     trail = AnswerTrail()
     llm = llm and llm(engine.cfg)
-    response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), t.FIN, "qa-" + "0" * 32,
+    response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), default_reader(t.FIN), "qa-" + "0" * 32,
                                           t.TODAY, pool=t.AuditPool(), ip="10.0.0.1", trail=trail))
     trail.finish(response.trace_id, response)
     event, run = trail.event(), trail.run(VERSIONS)

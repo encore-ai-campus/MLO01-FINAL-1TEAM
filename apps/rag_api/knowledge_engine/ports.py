@@ -12,10 +12,10 @@ from uuid import UUID
 RelationType = Literal["precedes", "requiresForm", "conflictsWith"]
 Direction = Literal["out", "in"]
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.term_stats import TermStats
+from rag_shared.policy.document_view import Reader
 
 
 class IndexUnavailable(Exception):
@@ -92,7 +92,7 @@ class GraphStore(Protocol):
 
 
 class ArchiveSearch(Protocol):
-    async def search(self, body: ArchiveSearchRequest, ctx: AuthContext, trace_id: str,
+    async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
                      *, today: date | None = None) -> ArchiveSearchResponse: ...
 
 

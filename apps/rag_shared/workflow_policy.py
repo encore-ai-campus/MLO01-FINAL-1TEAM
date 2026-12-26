@@ -8,6 +8,7 @@ from uuid import UUID
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import ANY, PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
@@ -93,14 +94,15 @@ def _dept_owners(rule: Rule, ctx: AuthContext) -> list[str]:
     return list(rule.scope)
 
 
-def capabilities_for(policy: UploadReviewPermissions, ctx: AuthContext) -> dict[str, Any]:
+def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, Any]:
     """화면에 알려 줄 값. `upload_rules` 로 내는 답은 접수의 답과 같고, 나머지 올리기 칸은 규칙들을 합친 것이라 규칙이 여럿이면 넉넉함.
 
     `upload_rules` 읽는 법: 올리기와, 종류가 바뀌면 `change_doc_type` 을 문서의 지금 값과 새 값에 각각 견줌(새 문서는 새 값만).
     저마다 어느 줄에든 맞으면 됨. 검수 없이 게시되는지는 `publish_*` 로 같은 법으로."""
-    uploads = [rule for rule in granted(ctx, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions) and _dept_owners(rule, ctx)]
+    ctx = who.ctx
+    uploads = [rule for rule in granted(who, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions) and _dept_owners(rule, ctx)]
     direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions)]
-    reviews = granted(ctx, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
+    reviews = granted(who, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
     return {
         "can_upload": bool(uploads),
         "allowed_doc_types": _merged(rule.doc_types for rule in uploads),

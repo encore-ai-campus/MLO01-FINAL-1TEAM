@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from fakes import FakeLLM
+from readers import default_reader
 from rag_api.contracts.qa import ConversationTurn, QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
@@ -59,7 +60,7 @@ def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_p
         try:
             return await service.answer(
                 engine, llm, RULES, dataclasses.replace(SETTINGS, pii_block=pii_block, history=history_policy),
-                QARequest(**req), ctx, "qa-mt-test", TODAY,
+                QARequest(**req), default_reader(ctx), "qa-mt-test", TODAY,
                 pool=pool or AuditPool(), ip="127.0.0.1",
             )
         finally:
@@ -592,7 +593,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
     ports = FakePorts()
     asyncio.run(ports.engine().retrieve(
         RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?", gate=Gate.READ),
-        HR, today=D1,
+        default_reader(HR), today=D1,
     ))
     assert ports.calls["law_keyword"] == (D1, "금액 한도", 15)
     assert ports.calls["keyword"][1][0] == "법인 카드 정산 기한 금액 한도"

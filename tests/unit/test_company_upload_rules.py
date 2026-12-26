@@ -7,6 +7,7 @@ from company_rules import COMPANIES, new_setting, read_by_hand
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_upload_rules_before import DEPTS_OF, DOCUMENTS, KINDS, PEOPLE, make_pipe, person, text, upload
 
+from readers import default_reader
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.workflow_policy import capabilities_for
 
@@ -52,7 +53,7 @@ def test_the_intake_answers_what_the_screen_was_told(name):
     policy, seen = UploadReviewPermissions.model_validate(COMPANIES[name]), set()
 
     async def ask(actor):
-        app, rows = make_pipe(actor, policy), capabilities_for(policy, actor)["upload_rules"]
+        app, rows = make_pipe(actor, policy), capabilities_for(policy, default_reader(actor))["upload_rules"]
         for owner, kind, level in ((o, k, x) for o in ("FIN", "HR") for k in KINDS for x in "ABCD"):
             got = await new_document(app, owner, kind, level)
             opened, direct = (read_by_hand(rows, action, owner, kind, level) for action in ("upload_new", "publish_new"))

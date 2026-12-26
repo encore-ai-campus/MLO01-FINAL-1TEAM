@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 from test_protection import person
 
+from readers import default_reader
 from rag_shared.policy.permission import ALL_ROLES, CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
@@ -29,7 +30,7 @@ def rules(*items: dict):
 
 
 def given(ctx, *actions: str, **more) -> Granted:
-    return granted(ctx, rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
+    return granted(default_reader(ctx), rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
 
 
 def test_every_action_has_a_gate():
@@ -48,7 +49,7 @@ def test_core_protection_is_asked_before_the_rules():
 @pytest.mark.parametrize("action", sorted(CHANGES | JUDGED_WITH_VERSION))
 def test_a_changing_action_must_say_what_it_writes(action):
     with pytest.raises(ValueError, match="needs the values it will write"):
-        decide(granted(person("ADMIN", "FIN"), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
+        decide(granted(default_reader(person("ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
 
 
 @pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "allowed_depts": ["HR"]}, dict(OPEN)])
@@ -93,7 +94,7 @@ def test_the_list_for_the_screen_is_what_decide_says_for_each_action():
         some = rules(*({"who": {"roles": rnd.sample(ALL_ROLES, rnd.randint(1, 4)), "depts": rnd.choice([["*"], ["HR"]])}, "actions": rnd.sample([str(a) for a in MANAGE], rnd.randint(1, 6)),
                         "scope": rnd.choice(["all", "own_dept", ["FIN"]]), "doc_types": rnd.sample(kinds, rnd.randint(1, 2)), "security_levels": rnd.sample("ABCD", rnd.randint(1, 4))}
                        for _ in range(rnd.randint(1, 4))))
-        g, doc = granted(rnd.choice(people), some), rnd.choice(docs)
+        g, doc = granted(default_reader(rnd.choice(people)), some), rnd.choice(docs)
         found = allowed_actions(g, doc, MANAGE)
         assert found == [action for action in MANAGE if decide(g, action, doc, doc).allowed], (some, g.ctx, doc)
         opened += len(found)
@@ -102,30 +103,30 @@ def test_the_list_for_the_screen_is_what_decide_says_for_each_action():
 
 def test_who_matches_on_role_primary_department_and_account_together():
     rule = {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [str(UUID(int=1))]}, "actions": ["extend"]}
-    assert permitted(granted(person("EMPLOYEE", "HR"), rules(rule)), Action.EXTEND)
+    assert permitted(granted(default_reader(person("EMPLOYEE", "HR")), rules(rule)), Action.EXTEND)
     others = [person("NEW_HIRE", "HR"), person("EMPLOYEE", "FIN", ["HR"]), person("EMPLOYEE", None), person("EMPLOYEE", "HR", status="REJECTED")]
-    assert not any(granted(ctx, rules(rule)).rules for ctx in others)
+    assert not any(granted(default_reader(ctx), rules(rule)).rules for ctx in others)
     other_account = rules(rule | {"who": rule["who"] | {"users": [str(UUID(int=2))]}})
-    assert not granted(person("EMPLOYEE", "HR"), other_account).rules
+    assert not granted(default_reader(person("EMPLOYEE", "HR")), other_account).rules
 
 
 @pytest.mark.parametrize("dept", [None, "", " "])
 def test_own_department_needs_a_department(dept):
-    g = granted(person("DEPT_MANAGER", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    g = granted(default_reader(person("DEPT_MANAGER", dept)), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     assert g.needs_dept and any_of(visible_clauses(g)) == Sql("FALSE")
     for owner in ("FIN", dept):  # 소관이 빈 문서와도 맞지 않음
         assert not decide(g, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed
-    assert not granted(person("ADMIN", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
+    assert not granted(default_reader(person("ADMIN", dept)), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
 
 
 @pytest.mark.parametrize("dept", [None, "", " "])
 def test_a_rule_that_does_not_need_the_department_still_works_without_it(dept):
     ctx = person("ADMIN", dept)
-    both = granted(ctx, rules({"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ["extend"]},
+    both = granted(default_reader(ctx), rules({"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ["extend"]},
                               {"who": {"roles": ["ADMIN"]}, "scope": ["LGL"], "actions": ["verify"]}))
     assert not both.needs_dept and [decide(both, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed for owner in ("FIN", "LGL", dept)] == [False, True, False]
     assert any_of(visible_clauses(both)) == Sql("(d.dept_owner = ANY($?::text[]))", (["LGL"],))
-    assert not granted(ctx, ()).needs_dept
+    assert not granted(default_reader(ctx), ()).needs_dept
 
 
 def test_whatever_can_be_done_can_be_seen():

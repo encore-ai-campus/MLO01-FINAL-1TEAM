@@ -59,7 +59,7 @@ async def reject_version(
             raise not_found()
 
         target_meta = split_header(target["head"])[0]
-        access = _review_access(who.ctx, doc, target, target_meta)
+        access = _review_access(who.who, doc, target, target_meta)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 

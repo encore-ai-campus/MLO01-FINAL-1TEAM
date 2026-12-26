@@ -11,6 +11,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import engine, pg_backend
 from rag_api.knowledge_engine.acl import access_filter, predicate
@@ -248,7 +249,7 @@ class Embedder:
 
 
 def run(eng, q, ctx=HR):
-    return asyncio.run(eng.retrieve(q, ctx, today=D1))
+    return asyncio.run(eng.retrieve(q, default_reader(ctx), today=D1))
 
 
 def test_fuse_rrf_merge_without_weight():
@@ -338,7 +339,7 @@ def test_discoverable_hints_widen_with_every_matched_concept():
     """존재 공개 안내의 제목 매칭은 개념 수 상한 없이: 6번째 개념의 연봉 → 급여로 "급여 지급 규정"이 걸림."""
     use_dictionary(SEVEN, "v1.0:7")
     p = FakePorts(discoverable=TITLES)
-    hints = asyncio.run(p.engine().discoverable_hints("공통약어 연봉", HR, today=D1))
+    hints = asyncio.run(p.engine().discoverable_hints("공통약어 연봉", default_reader(HR), today=D1))
     assert [h.doc_id for h in hints] == ["D1"]
 
 
@@ -377,7 +378,7 @@ def test_discoverable_hints_widen_only_with_usable_concepts():
     """존재 공개 안내의 제목 매칭도 같은 함수로 거름: FIN 직원은 B급(HR) 동의어로 넓히지 않음."""
     use_dictionary(LEVELS, "v1.0:lv")
     p = FakePorts(discoverable=[{"doc_id": "T", "title": "나급인사 기준", "dept_name": "인사·노무", "dept_owner": "HR"}])
-    hints = lambda ctx: asyncio.run(p.engine().discoverable_hints("나급약어", ctx, today=D1))
+    hints = lambda ctx: asyncio.run(p.engine().discoverable_hints("나급약어", default_reader(ctx), today=D1))
     assert [h.doc_id for h in hints(WHO["hr"])] == ["T"] and hints(WHO["fin"]) == []
 
 
@@ -461,7 +462,7 @@ def test_title_tokens_retokenized_when_fingerprint_changes():
     """같은 판(v1.0)에서 행만 늘어도(지문 v1.0:3 → v1.0:4) 존재 공개 안내가 제목을 다시 잘라 맞춤(R2-03)."""
     title = "부서 간 자료 요청 협조전 작성 지침"
     p = FakePorts(discoverable=[{"doc_id": "K", "title": title, "dept_name": "인프라", "dept_owner": "INF"}])
-    hints = lambda: [h.doc_id for h in asyncio.run(p.engine().discoverable_hints("협조전", HR, today=D1))]
+    hints = lambda: [h.doc_id for h in asyncio.run(p.engine().discoverable_hints("협조전", default_reader(HR), today=D1))]
     assert hints() == ["K"]  # 질의·제목 모두 협조·전
     use_dictionary(CONCEPTS + (Concept("CON-XX-904", "협조전", ("업무협조전",), (), "설명", "base", "COMMON"),), "v1.0:4")
     assert hints() == ["K"]  # 질의가 협조전 한 토큰. 제목도 다시 잘라야 맞음
@@ -493,7 +494,7 @@ class FakePool:
 
 def test_vector_channel_resorts_by_distance():
     pool = FakePool([{"chunk_id": c, "doc_id": "D1", "distance": d} for c, d in [("B", 0.3), ("A", 0.1), ("C", 0.2)]])
-    flt = access_filter(HR, ["base", "it_service"], D1, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], D1, gate=Gate.READ)
     hits = asyncio.run(PgVectorIndex(pool).search(flt, [1.0] + [0.0] * 1023, 3))
     assert [h.chunk_id for h in hits] == ["A", "C", "B"]  # relaxed_order 로 어긋난 순서를 앱에서 바로잡음
     assert pool.executed == ["SET LOCAL hnsw.iterative_scan = 'relaxed_order'"]
@@ -501,7 +502,7 @@ def test_vector_channel_resorts_by_distance():
 
 def test_channels_break_score_ties_by_chunk_id():
     """점수가 같으면 DB 가 준 물리 순서와 상관없이 chunk_id 순(다시 적재해도 같은 순위)."""
-    flt = access_filter(HR, ["base", "it_service"], D1, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], D1, gate=Gate.READ)
     kw = FakePool([{"chunk_id": c, "doc_id": "D1", "bm25": s} for c, s in [("C", 2.0), ("B", 2.0), ("D", 3.0), ("A", 1.0)]])
     assert [h.chunk_id for h in asyncio.run(PgKeywordIndex(kw).search(flt, "지결", 4))] == ["D", "B", "C", "A"]
     vec = FakePool([{"chunk_id": c, "doc_id": "D1", "distance": d} for c, d in [("C", 0.2), ("B", 0.2), ("A", 0.3)]])
@@ -560,7 +561,7 @@ def test_a_graph_with_nothing_left_is_no_graph():
     out = filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {"C": True}, {"C": "HR"}, {"C": "c"})
     assert (out["workflow_name"], out["current_step"], out["prev_steps"], len(out["conflicts"])) == ("", 1, [], 1)
     p = FakePorts(edges=[edge("precedes", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1)], graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1}, graph_targets=({}, {}, {}))
-    assert asyncio.run(p.engine().procedure_graph(["SRC"], HR, today=D1, gate=Gate.READ)) == []
+    assert asyncio.run(p.engine().procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ)) == []
 
 
 def test_build_graph_meta_follows_the_refine_script_rules():
@@ -599,20 +600,20 @@ def test_procedure_graph_reads_targets_once_and_verifies_edge_sources():
     ]
     p = FakePorts(edges=edges, graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1},
                   graph_targets=(VISIBLE, OWNERS, GRAPH_TITLES))
-    items = asyncio.run(p.engine().procedure_graph(["SRC", "NOPE"], HR, today=D1, gate=Gate.READ))
+    items = asyncio.run(p.engine().procedure_graph(["SRC", "NOPE"], default_reader(HR), today=D1, gate=Gate.READ))
     expected_meta = {**GRAPH_META, "workflow_name": "W 연계 절차"}
     assert items == [GraphItem("SRC", filter_graph("SRC", expected_meta, VISIBLE, OWNERS, GRAPH_TITLES))]
     doc_flt, doc_ids = p.calls["graph_docs"]
     assert doc_ids == ["SRC", "NOPE"] and "current_version_id" in predicate(doc_flt).text  # 요청 문서는 현행·열람 조건
     assert p.calls["verify_assertions"][0] == doc_flt  # 명제 원본 assertion_id 를 PG 원본에서 재확인
     t_ctx, t_packs, target_ids, target_today = p.calls["graph_targets"]
-    assert (t_ctx, t_packs, target_today) == (HR, ["base", "it_service"], D1)
+    assert (t_ctx, t_packs, target_today) == (default_reader(HR), ["base", "it_service"], D1)
     assert target_ids == ["A", "B", "F", "HIDDEN", "OLD"]  # 단계·서식·충돌 상대를 한 번에(걸러진 명제 대상은 없음)
 
 
 def test_graph_meta_skips_verify_assertions_when_no_edges_returned():
     p = FakePorts(edges=[], graph_docs={"SRC": "W"})
-    assert asyncio.run(p.engine().procedure_graph(["SRC"], HR, today=D1, gate=Gate.READ)) == []
+    assert asyncio.run(p.engine().procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ)) == []
     assert "step_edges" in p.calls and "verify_assertions" not in p.calls
 
 
@@ -629,22 +630,22 @@ TITLES = [{"doc_id": "D1", "title": "급여 지급 규정", "dept_name": "인사
 ])
 def test_discoverable_hints_only_for_active_non_admin(who):
     p = FakePorts(discoverable=TITLES)
-    assert asyncio.run(p.engine().discoverable_hints("지출결의서 규정", who, today=D1)) == []
+    assert asyncio.run(p.engine().discoverable_hints("지출결의서 규정", default_reader(who), today=D1)) == []
     assert "discoverable" not in p.calls
 
 
 def test_discoverable_hints_title_overlap_order_and_limit():
     p = FakePorts(discoverable=TITLES)
-    hints = asyncio.run(p.engine(config=cfg(discover_hint_limit=2)).discoverable_hints("지출결의서 작성 규정", HR, today=D1))
+    hints = asyncio.run(p.engine(config=cfg(discover_hint_limit=2)).discoverable_hints("지출결의서 작성 규정", default_reader(HR), today=D1))
     assert hints == [DiscoverHint("D2", "지출결의서 작성 규정", "재무·회계·세무", "FIN"), DiscoverHint("D1", "급여 지급 규정", "인사·노무", "HR")]
-    assert p.calls["discoverable"] == (HR, ["base", "it_service"], D1)
+    assert p.calls["discoverable"] == (default_reader(HR), ["base", "it_service"], D1)
 
 
 def test_discoverable_hints_widen_with_synonyms_even_when_expansion_off():
     p = FakePorts(discoverable=TITLES)
     hints = lambda on, cap=20: asyncio.run(p.engine(config=cfg(ontology_expansion_enabled=on,
                                                                ontology_expansion_max_tokens=cap))
-                                           .discoverable_hints("지결 기한", HR, today=D1))
+                                           .discoverable_hints("지결 기한", default_reader(HR), today=D1))
     assert [h.doc_id for h in hints(False)] == [h.doc_id for h in hints(True)] == ["D2"]  # 지결 → 지출결의서(스위치와 무관)
     assert hints(False, cap=0) == []  # 넓히는 토큰 수 상한은 ONTOLOGY_EXPANSION_MAX_TOKENS
 
@@ -695,14 +696,14 @@ def test_graph_channel_adds_seeds_then_neighbors_as_third_list():
 def test_every_engine_entry_passes_today_to_the_current_condition():
     p = FakePorts([row("A", bm25=1.0)], [row("B", distance=0.2)], rep_rows=[], graph_docs={}, discoverable=[])
     eng = p.engine()
-    asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, today=D1))
+    asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
     assert p.calls["keyword"][0].today == D1 and p.calls["vector"][0].today == D1 and p.calls["hydrate_chunks"][0].today == D1
     assert predicate(p.calls["keyword"][0]).args[0] == D1  # 현행 조건이 맨 앞
-    asyncio.run(eng.visible_doc_ids(["A"], HR, today=D2, gate=Gate.READ))
-    asyncio.run(eng.hidden_doc_ids(["A"], HR, today=D2))
-    asyncio.run(eng.unverified_doc_ids(["A"], HR, today=D2, cycle=DEFAULTS["document_review_cycle"]))
-    asyncio.run(eng.discoverable_hints("지결 협조전", HR, today=D2))
-    asyncio.run(eng.procedure_graph(["A"], HR, today=D2, gate=Gate.READ))
+    asyncio.run(eng.visible_doc_ids(["A"], default_reader(HR), today=D2, gate=Gate.READ))
+    asyncio.run(eng.hidden_doc_ids(["A"], default_reader(HR), today=D2))
+    asyncio.run(eng.unverified_doc_ids(["A"], default_reader(HR), today=D2, cycle=DEFAULTS["document_review_cycle"]))
+    asyncio.run(eng.discoverable_hints("지결 협조전", default_reader(HR), today=D2))
+    asyncio.run(eng.procedure_graph(["A"], default_reader(HR), today=D2, gate=Gate.READ))
     assert p.calls["visible_docs"][0].today == D2
     assert p.calls["hidden_docs"][2] == D2
     assert p.calls["review_rows"][3] == D2
@@ -712,18 +713,18 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
 
 def test_the_engine_decides_which_documents_are_stale():
     """저장소는 점검 기준 행만 줌. 기준 01-05 · 01-06 + 6개월, 그날까지는 낡지 않음."""
-    stale = FakePorts().engine().unverified_doc_ids(["A", "B"], HR, today=date(2026, 7, 6), cycle=DEFAULTS["document_review_cycle"])
+    stale = FakePorts().engine().unverified_doc_ids(["A", "B"], default_reader(HR), today=date(2026, 7, 6), cycle=DEFAULTS["document_review_cycle"])
     assert asyncio.run(stale) == {"A"}
 
 
 @pytest.mark.parametrize("call", [
-    lambda e: e.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR),
-    lambda e: e.visible_doc_ids(["A"], HR, gate=Gate.READ),
-    lambda e: e.hidden_doc_ids(["A"], HR),
-    lambda e: e.discoverable_hints("지결", HR),
-    lambda e: e.procedure_graph(["A"], HR, gate=Gate.READ),
-    lambda e: e.unverified_doc_ids(["A"], HR, cycle=DEFAULTS["document_review_cycle"]),
-    lambda e: e.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, D1),  # 키워드로만 받음(자리 인자로는 못 넘김)
+    lambda e: e.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR)),
+    lambda e: e.visible_doc_ids(["A"], default_reader(HR), gate=Gate.READ),
+    lambda e: e.hidden_doc_ids(["A"], default_reader(HR)),
+    lambda e: e.discoverable_hints("지결", default_reader(HR)),
+    lambda e: e.procedure_graph(["A"], default_reader(HR), gate=Gate.READ),
+    lambda e: e.unverified_doc_ids(["A"], default_reader(HR), cycle=DEFAULTS["document_review_cycle"]),
+    lambda e: e.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), D1),  # 키워드로만 받음(자리 인자로는 못 넘김)
 ])
 def test_engine_entries_require_today_as_a_keyword(call):
     """오늘(경계 계약 4.1)은 부르는 쪽이 요청마다 한 번 계산해 넘김: 기본값이 없어 빠뜨리면 TypeError(조용히 다른 날짜로 가지 않음)."""
@@ -849,7 +850,7 @@ def test_laws_only_when_asked_and_same_for_every_requester():
     seen = []
     for ctx in (anon, HR):
         res = asyncio.run(p.engine(config=cfg(ontology_expansion_enabled=True)).retrieve(
-            RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), ctx, today=D1))
+            RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(ctx), today=D1))
         seen.append((p.calls["law_keyword"], p.calls["law_vector"], res.related_laws))
     assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
 
@@ -908,7 +909,7 @@ def test_a_failing_channel_cancels_the_others_and_raises_its_own_error(failing):
 
     async def go():
         with pytest.raises(type(err)):
-            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), HR, today=D1)
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(HR), today=D1)
         await asyncio.sleep(0.4)  # 남은 작업이 돌았다면 그동안 사건이 남음
     asyncio.run(go())
     started = {label for e, label in p.events if e == "start"}
@@ -948,7 +949,7 @@ def test_a_failing_channel_also_stops_the_embedding_wait(caplog):
 
     async def go():
         with pytest.raises(asyncpg.exceptions.UndefinedTableError):
-            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), HR, today=D1)
+            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(HR), today=D1)
         await asyncio.sleep(0.3)  # 임베딩 스레드가 끝나 실패할 때까지
     asyncio.run(go())
     assert not [r for r in caplog.records if r.getMessage().startswith("임베딩 실패")]
@@ -995,7 +996,7 @@ def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor():
 
 def test_pg_law_vector_widens_hnsw_only_for_laws():
     """법령 벡터 PG 어댑터만 SET LOCAL hnsw.ef_search = 200(계획 3.1·4G). 부를 때마다 값으로 계획을 짜는 것은 키워드 둘과 법령 벡터."""
-    flt = access_filter(HR, ["base", "it_service"], D1, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], D1, gate=Gate.READ)
     vec = [1.0] + [0.0] * 1023
     law_vec_pool = FakePool([])
     asyncio.run(PgLawIndex(law_vec_pool).vector(D1, vec, 15))
@@ -1028,20 +1029,20 @@ def test_derive_gate_propagates_across_retrieve_visible_docs_and_procedure_graph
         visible_docs={"SRC": "B"},
     )
     eng = p.engine()
-    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", gate=Gate.DERIVE), HR, today=D1))
+    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", gate=Gate.DERIVE), default_reader(HR), today=D1))
     for key in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
         assert p.calls[key][0].scope.derive, key
 
-    asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, gate=Gate.DERIVE))
+    asyncio.run(eng.visible_doc_ids(["SRC"], default_reader(HR), today=D1, gate=Gate.DERIVE))
     assert p.calls["visible_docs"][0].scope.derive
 
-    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, gate=Gate.DERIVE))
+    asyncio.run(eng.procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.DERIVE))
     assert p.calls["graph_docs"][0].scope.derive
     assert p.calls["step_edges"][0].scope.derive
     assert p.calls["verify_assertions"][0].scope.derive
     assert p.calls["graph_targets_gate"] is Gate.DERIVE
 
-    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, gate=Gate.READ))
+    asyncio.run(eng.procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ))
     assert p.calls["graph_docs"][0].scope.derive is False
     assert p.calls["graph_targets_gate"] is Gate.READ
 
@@ -1058,7 +1059,7 @@ def test_engine_caches_embedder_signature_at_init(monkeypatch):
         raise AssertionError("inspect.signature must not be called per request")
 
     monkeypatch.setattr(eng_mod.inspect, "signature", fail_signature)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
     assert [c.chunk_id for c in res.chunks] == ["A", "B"]
 
 
@@ -1092,7 +1093,7 @@ def timed(clock, takes_ms, least_ms, *, fail=None):
     clock.waited.clear()
     started = clock.now
     try:
-        asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, today=D1))
+        asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
     except IndexUnavailable:
         pass
     return round((clock.now - started) * 1000, 3), list(clock.waited)
@@ -1113,7 +1114,7 @@ def test_a_failed_search_does_not_wait(monkeypatch):
 def test_a_cancelled_search_stops_waiting_at_once():
     async def go():
         ports = FakePorts()
-        task = asyncio.ensure_future(ports.engine(config=cfg(search_min_ms=60_000)).retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, today=D1))
+        task = asyncio.ensure_future(ports.engine(config=cfg(search_min_ms=60_000)).retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
         await asyncio.sleep(0.05)
         assert not task.done()
         task.cancel()

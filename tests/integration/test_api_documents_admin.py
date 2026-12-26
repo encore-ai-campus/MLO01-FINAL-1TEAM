@@ -14,6 +14,7 @@ from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, fake_vec
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 
+from readers import default_reader
 from rag_api.audit import later
 from rag_api import main as api_main
 from rag_api.documents import admin as doc_admin
@@ -536,7 +537,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
 
                     # 5.1 급히 내리기 → 내리기 전에는 검색됨, 내린 직후 즉시 검색 0건 + pending 유지 + 내리기 대조가 chunk_history 로 이동
                     kw = PgKeywordIndex(app_pool)
-                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today, gate=Gate.READ)
+                    flt = access_filter(default_reader(_ctx(FIN, "DEPT_MANAGER", "FIN")), ["base", "it_service"], today, gate=Gate.READ)
                     tok_q = tsv_source("", "", "고유표지단어알파")
                     before_hits = await kw.search(flt, tok_q, 10)
                     assert [h.doc_id for h in before_hits] == ["ACT-UNP-001"]

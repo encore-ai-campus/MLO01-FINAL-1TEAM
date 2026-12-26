@@ -5,13 +5,12 @@ from datetime import date
 from html import escape
 from uuid import uuid4
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status
 from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.documents.service import HEAD_CHARS
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Viewer, can_view_version, version_level, viewer
+from rag_shared.policy.document_view import Reader, Viewer, can_view_version, version_level
 from rag_shared.policy.protection import Gate, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
@@ -198,8 +197,8 @@ ORDER BY inputs.n
 """
 
 
-def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> Sql:
-    where = acl_predicate(ctx, active_packs(ctx, False), today, gate=Gate.DERIVE)
+def archive_where(req: ArchiveSearchRequest, who: Reader, today: date) -> Sql:
+    where = acl_predicate(who, active_packs(who.ctx, False), today, gate=Gate.DERIVE)
     if req.doc_id is not None:
         where += Sql(" AND d.doc_id = $?", (req.doc_id,))
     if req.as_of_date is not None:
@@ -208,9 +207,9 @@ def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> S
     return where
 
 
-def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date, chunkless: bool = False):
+def candidate_query(req: ArchiveSearchRequest, who: Reader, today: date, chunkless: bool = False):
     return render(CHUNKLESS_CANDIDATE_SQL if chunkless else CANDIDATE_SQL,
-                  where=archive_where(req, ctx, today), head_chars=HEAD_CHARS, query=req.query)
+                  where=archive_where(req, who, today), head_chars=HEAD_CHARS, query=req.query)
 
 
 def body_start(row, v: Viewer) -> tuple[int, dict] | None:
@@ -282,9 +281,9 @@ def chunk_snippet(content: str, tokens: list[str], snippet_chars: int) -> str:
             + ("…" if right < len(content) else ""))
 
 
-async def chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars) -> list[ArchiveHit]:
+async def chunk_hits(conn, req, who, today, tokens, lexemes, snippet_chars) -> list[ArchiveHit]:
     """Versions with chunks, best first; header and title checks run in that order only until `limit` versions pass."""
-    where = archive_where(req, ctx, today)
+    where = archive_where(req, who, today)
     sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
     cursor = await conn.cursor(sql, *args)
     hits, batch, title_tokens = [], req.limit, {}
@@ -294,7 +293,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars) -
         allowed = []
         for row in rows:
             row = {**row, "head": heads[row["version_id"]]}
-            if (header := body_start(row, v)) is None:
+            if (header := body_start(row, who.view)) is None:
                 continue
             meta = header[1]
             # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
@@ -313,12 +312,12 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars) -
     return hits
 
 
-async def text_hits(conn, req, ctx, today, v, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
+async def text_hits(conn, req, who, today, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
     """Versions searched in their text: those without chunks, or every version when the query has no tokens."""
-    sql, args = candidate_query(req, ctx, today, chunkless)
+    sql, args = candidate_query(req, who, today, chunkless)
     allowed = {}
     for row in await conn.fetch(sql, *args):
-        if (header := body_start(row, v)) is not None:
+        if (header := body_start(row, who.view)) is not None:
             allowed[row["version_id"]] = (row, header[0])
     if not allowed:
         return []
@@ -329,10 +328,9 @@ async def text_hits(conn, req, ctx, today, v, snippet_chars, limit, chunkless) -
     return [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy)) for row in ranked]
 
 
-async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: str, snippet_chars: int,
+async def search(pool, req: ArchiveSearchRequest, who: Reader, trace_id: str, snippet_chars: int,
                  *, today: date | None = None) -> ArchiveSearchResponse:
     today = today or today_kst()
-    v = viewer(ctx)
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -341,7 +339,7 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
         await conn.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
         if lexemes:
-            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars)
+            results = await chunk_hits(conn, req, who, today, tokens, lexemes, snippet_chars)
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
-            results += await text_hits(conn, req, ctx, today, v, snippet_chars, req.limit - len(results), bool(lexemes))
+            results += await text_hits(conn, req, who, today, snippet_chars, req.limit - len(results), bool(lexemes))
     return ArchiveSearchResponse(results=results, status=Status(), trace_id=trace_id)
