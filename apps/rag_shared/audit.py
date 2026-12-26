@@ -217,8 +217,13 @@ async def try_record(pool, trace_id: str, action: str, actor: UUID | None, targe
         async with pool.acquire() as conn:
             await record(conn, action, actor, target, detail, ip)
     except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
-        log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(e).__name__,
-                  extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(e).__name__})
+        write_failed(action, trace_id, e)
+
+
+def write_failed(action: str, trace_id: str, error: Exception) -> None:
+    """이벤트 로그에 쓰지 못한 것을 운영 로그로 알림(한 건만 나도 알림 대상). 사용자와 원인 글은 넣지 않음."""
+    log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(error).__name__,
+              extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
 def client_ip(request: Request) -> str | None:

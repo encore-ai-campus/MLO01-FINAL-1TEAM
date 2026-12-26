@@ -1,0 +1,294 @@
+"""답변 기록(계획 4절)을 실제 `rag_app` 권한의 앱으로: 답변 하나에 두 줄, 설정마다 남는 줄, 못 썼을 때 답변은 그대로."""
+import asyncio
+import json
+import logging
+import re
+import uuid
+from urllib.parse import urlsplit
+
+import asyncpg
+import pytest
+from fakes import FakeLLM
+from integration_accounts import LOGIN
+from integration_common import MIGRATIONS
+from requester import headers
+from test_api_search import _requester  # noqa: F401  (autouse 고정물)
+
+from rag_api.audit.later import drain
+from rag_api.knowledge_engine import engine as engine_module
+from rag_api.shared.llm import LLMFailed
+from rag_shared.policy_settings import DEFAULTS
+
+QUESTION = "출장비 정산 기준을 알려 주세요"
+TABLES = {"audit": "SELECT count(*) FROM auth_audit_log WHERE action = 'qa_answer'", "run": "SELECT count(*) FROM answer_run",
+          "pending": "SELECT count(*) FROM answer_pending"}
+
+
+@pytest.fixture
+def app_account(api, test_dsn, monkeypatch):
+    """`api` 와 같되 앱이 실제 서비스 계정(`rag_app`)으로 붙고, 시작할 때 기록과 설정이 비어 있음."""
+    parsed = urlsplit(test_dsn)
+    monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@{parsed.hostname}:{parsed.port}").geturl())
+    monkeypatch.setenv("SETTINGS_REFRESH_S", "0.05")
+
+    async def clear():
+        conn = await asyncpg.connect(test_dsn)
+        await conn.execute("GRANT SELECT (login_id) ON user_account TO rag_app")  # 시험의 요청자 찾기(requester.py)만 씀
+        await conn.execute("DELETE FROM auth_audit_log WHERE action = 'qa_answer'; TRUNCATE answer_run, answer_pending, answer_feedback;"
+                           " DELETE FROM system_setting WHERE setting_key = 'answer_record'")
+        await conn.close()
+    asyncio.run(clear())
+    yield api
+    asyncio.run(clear())
+
+
+async def ask(client, who="fin", **body):
+    response = await client.post("/api/v1/qa/answers", json={"question": QUESTION, **body}, headers=headers(LOGIN[who]))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def set_mode(client, conn, mode, **values):
+    """저장하고 앱이 그 판을 쓸 때까지."""
+    value = DEFAULTS["answer_record"].model_dump(mode="json") | {"mode": mode} | values
+    version = await conn.fetchval(
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('answer_record', $1::jsonb) ON CONFLICT (setting_key)"
+        " DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1 RETURNING version", json.dumps(value))
+    async with asyncio.timeout(5):
+        while client._transport.app.state.settings_snapshot.policy_versions["answer_record"] != version:
+            await asyncio.sleep(0.02)
+
+
+async def counts(conn) -> dict[str, int]:
+    await drain()
+    return {name: await conn.fetchval(sql) for name, sql in TABLES.items()}
+
+
+async def rows(conn, trace_id):
+    await drain()
+    audit = await conn.fetchrow("SELECT actor_user_id, target_user_id, ip_address, created_at, detail_json::text AS d FROM auth_audit_log"
+                                " WHERE action = 'qa_answer' AND detail_json->>'trace_id' = $1", trace_id)
+    run = await conn.fetchrow("SELECT answered_at, run::text AS r FROM answer_run WHERE trace_id = $1", trace_id)
+    return audit, run
+
+
+def test_one_answer_leaves_one_audit_line_and_one_run_without_text(app_account, caplog):
+    async def run(client, conn):
+        body = await ask(client)
+        audit, kept = await rows(conn, body["trace_id"])
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        assert (audit["actor_user_id"], audit["target_user_id"], audit["ip_address"]) == (uid, None, "127.0.0.1")
+        event, computed = json.loads(audit["d"]), json.loads(kept["r"])
+        assert event["result"] == "answered" and abs((audit["created_at"] - kept["answered_at"]).total_seconds()) < 2
+        assert {d["doc_id"] for d in event["docs"] if d["shown"]} == {e["doc_id"] for e in body["evidence"]}
+        levels = dict(await conn.fetch("SELECT doc_id, security_level FROM document"))
+        versions = dict(await conn.fetch("SELECT doc_id, current_version_id::text FROM document"))
+        assert all((d["security_level"], d["version_id"]) == (levels[d["doc_id"]], versions[d["doc_id"]]) for d in event["docs"])
+        (attempt,) = computed["attempts"]
+        assert attempt["hits"]["keyword"] and attempt["hits"]["vector"] and {"total", "embed", "keyword", "vector", "hydrate"} <= set(attempt["ms"])
+        assert [c["chunk_id"] for c in attempt["candidates"]][: len(computed["evidence"])] and set(computed["evidence"]) <= {
+            c["chunk_id"] for c in attempt["candidates"]}
+        assert all(c["grade"] == levels[c["chunk_id"].split("::")[0]] for c in attempt["candidates"])
+        made = computed["versions"]
+        assert set(made) == {"dictionary", "code", "prompt", "embedding", "data", "policy"}
+        assert re.fullmatch("[0-9a-f]{16}", made["code"]) and made["data"].endswith("+09:00") and made["policy"]["active_packs"] >= 1
+        everything = audit["d"] + kept["r"] + caplog.text
+        texts = [QUESTION, *(s["text"] for s in body["answer"]), *(e["text"] for e in body["evidence"]), *(e["title"] for e in body["evidence"])]
+        assert not [t for t in texts if len(t) > 3 and t in everything]
+        assert not [v for v in (str(uid), LOGIN["fin"], "user") if v in kept["r"]] and str(uid) not in caplog.text
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {
+        "status": "answered", "answer": [{"text": "합성 답변 문장입니다.", "citations": ids[:1]}]}, cfg=cfg))
+
+
+def test_the_path_from_a_strange_answer_can_be_followed_in_the_record(app_account):
+    """설계서 3.3 의 갈림길: 대체됐나 → 후보에 있나 → 근거에 들었나 → 부족으로 끝났나 → 문장이 빠졌나."""
+    async def run(client, conn):
+        answered = json.loads((await rows(conn, (await ask(client))["trace_id"]))[1]["r"])
+        assert not answered["attempts"][0]["is_fallback"] and answered["llm_error"] is None  # 장애 아님
+        ranked = [c["chunk_id"] for c in answered["attempts"][0]["candidates"]]
+        assert len(ranked) > len(answered["evidence"]) and set(answered["evidence"]) == set(ranked[: len(answered["evidence"])])  # 고르지 않은 후보의 순위도 보임
+        assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 틀린 문장이 빠짐
+        lost = json.loads((await rows(conn, (await ask(client, question="회사 근처 점심 맛집 추천해 줘"))["trace_id"]))[1]["r"])
+        judged = lost["attempts"][-1]["judged"]
+        assert judged["lacking"] and any(judged["values"][k] is not None and judged["values"][k] < judged["mins"][k] for k in judged["mins"])
+        assert lost["evidence"] == [] and lost["sentences"] is None
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {"status": "answered", "answer": [
+        {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": ["T-HR::v1::c001"]}]}, cfg=cfg))
+
+
+@pytest.mark.parametrize("mode, left", [("all", {"audit": 2, "run": 2, "pending": 0}), ("feedback_only", {"audit": 0, "run": 0, "pending": 2}),
+                                        ("off", {"audit": 0, "run": 0, "pending": 0})])
+def test_each_mode_leaves_its_own_rows(app_account, mode, left):
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+        await ask(client)
+        await ask(client, question="회사 근처 점심 맛집 추천해 줘")
+        assert await counts(conn) == left
+    app_account(run)
+
+
+def test_an_answer_follows_the_setting_its_request_started_with(app_account):
+    started, go_on = None, None
+
+    class Waits(FakeLLM):
+        async def parse(self, *args, **kwargs):
+            started.set()
+            await go_on.wait()
+            return await super().parse(*args, **kwargs)
+
+    async def run(client, conn):
+        nonlocal started, go_on
+        started, go_on = asyncio.Event(), asyncio.Event()
+        await set_mode(client, conn, "feedback_only")
+        answering = asyncio.create_task(ask(client))
+        await asyncio.wait_for(started.wait(), 5)
+        await set_mode(client, conn, "off")
+        go_on.set()
+        await answering
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}
+        await ask(client)  # 다음 답변부터 바뀐 값
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}
+    app_account(run, llm=lambda cfg, *, approve=None: Waits(cfg=cfg))
+
+
+BREAK = {  # 못 쓰는 까닭 → 망가뜨리는 SQL, 되돌리는 SQL
+    "guard_before_the_increment": ("DROP TRIGGER trg_v21_guard_audit_action ON auth_audit_log; CREATE FUNCTION old_guard() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN"
+                                   " IF NEW.action = 'qa_answer' THEN RAISE EXCEPTION 'x' USING ERRCODE = '42501'; END IF; RETURN NEW; END $f$;"
+                                   " CREATE TRIGGER old_guard BEFORE INSERT ON auth_audit_log FOR EACH ROW EXECUTE FUNCTION old_guard()",
+                                   "DROP TRIGGER old_guard ON auth_audit_log; DROP FUNCTION old_guard(); CREATE TRIGGER trg_v21_guard_audit_action BEFORE INSERT ON"
+                                   " auth_audit_log FOR EACH ROW EXECUTE FUNCTION v21_guard_audit_action()"),
+    "no_table": ("ALTER TABLE answer_run RENAME TO answer_run_gone", "ALTER TABLE answer_run_gone RENAME TO answer_run"),
+    "no_right": ("REVOKE INSERT ON answer_run FROM rag_app", "GRANT INSERT ON answer_run TO rag_app"),
+}
+
+
+@pytest.mark.parametrize("why", BREAK)
+def test_a_failed_write_changes_nothing_in_the_answer_and_is_reported(app_account, caplog, why):
+    async def run(client, conn):
+        before = await ask(client)
+        await drain()
+        await conn.execute(BREAK[why][0])
+        try:
+            caplog.clear()
+            after = await ask(client)
+            await drain()
+        finally:
+            await conn.execute(BREAK[why][1])
+        assert {**after, "trace_id": ""} == {**before, "trace_id": ""}
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}  # 앞의 답변 것뿐. 한 줄만 남는 일도 없음
+        (failed,) = [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+        assert failed.trace_id == after["trace_id"] and failed.levelno == logging.ERROR and "qa_answer" in failed.getMessage()
+    app_account(run)
+
+
+def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog, monkeypatch):
+    monkeypatch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"score": float("nan")})
+
+    async def run(client, conn):
+        await ask(client)
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0}
+        assert [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"] == ["ValueError"]
+    app_account(run)
+
+
+ODD = {"NaN 점수": {"bm25": float("nan"), "cosine": float("inf"), "rrf": float("-inf")}, "큰 점수": {"bm25": 1e300, "cosine": -1e300, "rrf": 5e-324},
+       "모르는 등급": {"level": None}, "예전 조각 번호": {"chunk_id": "예전 모양 " + "가" * 122}, "후보 없음": None}
+
+
+@pytest.mark.parametrize("what", ODD)
+def test_whatever_the_search_returns_is_recorded(app_account, caplog, monkeypatch, what):
+    import dataclasses
+    real = engine_module.KnowledgeEngine.retrieve
+
+    async def retrieve(self, q, ctx, *, today):
+        found = await real(self, q, ctx, today=today)
+        if ODD[what] is None:
+            return dataclasses.replace(found, chunks=[], vector_top1_cosine=float("nan"))
+        for chunk in found.chunks:
+            for name, value in ODD[what].items():
+                if name == "level":
+                    chunk.doc = dataclasses.replace(chunk.doc, security_level=value)
+                else:
+                    setattr(chunk, name, value)
+        return found
+    monkeypatch.setattr(engine_module.KnowledgeEngine, "retrieve", retrieve)
+    monkeypatch.setenv("EMBED_MODEL", "회사가 고친 모델 " + "x" * 500)
+
+    async def run(client, conn):
+        body = await ask(client)
+        audit, kept = await rows(conn, body["trace_id"])
+        assert audit is not None and kept is not None, [r.getMessage() for r in caplog.records]
+        assert len(json.loads(kept["r"])["versions"]["embedding"]) == 200
+    app_account(run)
+
+
+def test_every_kind_of_end_is_accepted_by_the_database(app_account, caplog):
+    """대체 · 근거 부족(LLM 전 · 뒤) · 찾기 전에 끝남 · 이어 묻기 · 임베딩 장애: 모두 두 줄."""
+    replies = iter([LLMFailed("LLM_TIMEOUT", "x", sent=True), {"status": "insufficient", "answer": []}, None, None, None])
+
+    class Plays(FakeLLM):
+        async def parse(self, messages, schema, *, scope=None, **kwargs):
+            reply = next(replies)
+            if isinstance(reply, LLMFailed):
+                raise reply
+            self.reply = reply and (lambda ids: reply)
+            return await super().parse(messages, schema, scope=scope, **kwargs)
+
+    async def run(client, conn):
+        results = [(await ask(client))["trace_id"], (await ask(client))["trace_id"],
+                   (await ask(client, doc_ids=["없는-문서"]))["trace_id"], (await ask(client, question="제가 신청한 출장비 정산 처리 상태가 어떻게 되나요"))["trace_id"],
+                   (await ask(client, question="출장비 정산 절차를 단계별로 알려 주세요"))["trace_id"],
+                   (await ask(client, question="그럼 숙박비는?", previous_query=QUESTION))["trace_id"]]
+        seen = []
+        for trace_id in results:
+            audit, kept = await rows(conn, trace_id)
+            seen.append((json.loads(audit["d"])["result"], len(json.loads(kept["r"])["attempts"])))
+        assert seen[:4] == [("fallback", 1), ("insufficient", 1), ("insufficient", 0), ("insufficient", 0)] and seen[5][1] == 2
+        assert not [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+    app_account(run, llm=lambda cfg, *, approve=None: Plays(cfg=cfg))
+
+
+@pytest.mark.parametrize("role", ["rag_app", "rag_pipeline", "rag_batch"])
+def test_no_service_account_reads_or_changes_the_records(app_account, test_dsn, role):
+    async def run(client, conn):
+        await ask(client)
+        await drain()
+        parsed = urlsplit(test_dsn)
+        account = await asyncpg.connect(parsed._replace(netloc=f"{role}@{parsed.hostname}:{parsed.port}").geturl())
+        try:
+            for table in ("answer_run", "answer_pending"):
+                for sql in (f"SELECT trace_id FROM {table}", f"UPDATE {table} SET answered_at = now()", f"DELETE FROM {table}", f"TRUNCATE {table}"):
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await account.execute(sql)
+        finally:
+            await account.close()
+    app_account(run)
+
+
+def test_undo_file_then_the_api_still_answers_with_recording_off(app_account, test_dsn):
+    """8.1 의 빼는 순서: 끄고 → 빼는 SQL → 앱은 그대로 답함. 다시 넣으면 다시 남음."""
+    rollback = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-record.rollback.sql").read_text(encoding="utf-8")
+    forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
+
+    async def run(client, conn):
+        await ask(client)
+        await set_mode(client, conn, "off")
+        await drain()
+        await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {rollback} COMMIT")
+        try:
+            assert (await ask(client))["result"] == "answered"
+            await drain()
+            assert await conn.fetchval(TABLES["audit"]) == 1  # 쌓인 감사는 남음
+        finally:
+            await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+        await set_mode(client, conn, "all")
+        await ask(client)
+        assert await counts(conn) == {"audit": 2, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_trace_ids_of_real_requests_fit_the_column():
+    """경로마다의 접두사(`contracts/common.py`)가 DB CHECK 의 모양 안인지."""
+    from rag_api.contracts.common import _PREFIXES
+    assert all(re.fullmatch("[a-z]{1,8}-[0-9a-f]{32}", f"{prefix}-{uuid.uuid4().hex}") for prefix in (*(p for _, p in _PREFIXES), "req"))

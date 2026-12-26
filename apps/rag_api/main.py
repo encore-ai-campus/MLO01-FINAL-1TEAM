@@ -24,6 +24,7 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
+from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
@@ -179,6 +180,7 @@ async def lifespan(app: FastAPI):
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
+        app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
         injected_pipe_sync = getattr(app.state, "_injected_pipe_sync_client", None)

@@ -39,6 +39,8 @@ EXEMPT = {
     "LINEAGE_SQL": None,
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
     "AVAILABLE_PACKS_SQL": None,
+    # 답변 기록의 자료 판: 문서가 마지막으로 바뀐 시각 하나만 읽음. 응답에 내지 않음
+    "DATA_VERSION_SQL": None,
     # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
     "ADMIN_CONCEPTS_SQL": "{visible}",
     "RELATED_DOCS_SQL": "{visible}",
@@ -49,7 +51,7 @@ EXEMPT = {
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_DOC_SQL": "{derivable}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 
