@@ -1,7 +1,7 @@
 """규칙 조립 3단계: 신고 · 사전 · 후보 · 감사 · 업무 팩 · 추천 질문의 권한을 설정 하나로 옮긴 뒤에도, 회사가 아무것도 저장하지 않았으면 응답 · SQL 글과 인자 · 감사가
 옮기기 전(`2f3fc1a9`)과 같은지. 뜨는 법과 고정 파일의 꼴은 `test_document_rules_before`(전체를 떠 견주려면 `DUMP_RULES=<파일>`, 고정 파일은 옮기기 전 코드에서 `WRITE_RULES=1`).
 그 뒤 바뀐 줄만 다시 떴다: 신고의 상세와 처리가 글을 보여 준 판마다 `doc_view` 를 남김(116줄), 신고의 범위와 추천 질문의 SQL 글이 부서 묶음을 받음(`= ANY`, 144줄), 신고와 추천 질문의 `403` 안내 글이
-다른 관리 화면과 같아짐(150줄).
+다른 관리 화면과 같아짐(150줄), 사전 · 후보 · 변경 요청의 SQL 글이 보는 범위를 한 가지로 묻고 번호 겹침을 값 뒤에 봄(185줄, 응답과 감사는 같음).
 """
 import asyncio
 import json
@@ -43,7 +43,7 @@ SCOPE = {"status": "approved", "security_level": "B", "allowed_depts": ["HR"], "
 
 def _new(n: int, term: str, level: str = "C", depts=None, related=("R-B",), **more) -> dict:
     values = {"concept_id": f"N-{n}", "canonical_term": term, "description": f"{term} 뜻", "security_level": level, "related_doc_ids": list(related)} | ({"allowed_depts": depts} if depts else {})
-    return {"op": "create", "origin": "llm", "values": values} | more
+    return {"op": "create", "origin": "llm", "values": values, "scope": SCOPE | {"status": None, "security_level": level, "allowed_depts": depts or ["ALL_EMP"]}} | more
 
 
 # 이름 → (작업 종류, 대상, 내용)

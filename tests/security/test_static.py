@@ -51,10 +51,10 @@ EXEMPT = {
     # 메모리에 올리는 용어 사전: 출처 문서의 종류만 읽음. 누가 그 용어를 보는지는 요청마다 `concept_access` 가 거름
     "FINGERPRINT_SQL": None,
     "CONCEPTS_SQL": None,
-    # 사전 후보 검수(용어 사전과 같은 권한): 출처 문서는 ID · 등급 · 허용 부서 · 종류만 읽어 볼 수 없는 출처의 후보를 숨기거나(계획 2.1),
+    # 사전 후보 검수(용어 사전과 같은 권한). `SOURCE_SEEN_SQL` 은 출처 문서가 있는지만 묻고 `CANDIDATES_SQL` 의 `{visible}` 과 늘 함께 걸림: 출처 문서는 ID · 등급 · 허용 부서 · 종류만 읽어 볼 수 없는 출처의 후보를 숨기거나(계획 2.1),
     # 승인 때 출처의 지금 등급 · 부서를 읽되 A급({derivable} 이 뺌) · 현행 판 없음은 행이 없게 함
     "CANDIDATES_SQL": "{visible}",
-    "SOURCE_SEEN_SQL": "{visible}",
+    "SOURCE_SEEN_SQL": None,
     "SOURCE_DOC_SQL": "{derivable}",
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외

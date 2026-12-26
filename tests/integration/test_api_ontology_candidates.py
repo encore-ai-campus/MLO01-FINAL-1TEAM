@@ -36,11 +36,12 @@ async def _task(owner, task_type, target_id, payload, *, target_type="concept", 
 
 def _new(concept_id, term, source=None, origin="llm"):
     values = {"concept_id": concept_id, "canonical_term": term, "description": "후보 설명", "security_level": "C"}
-    return {"op": "create", "origin": origin, "values": values} | ({"source_doc_id": source} if source else {})
+    scope = {"scope": _scope("C", ["ALL_EMP"]) | {"status": None, "source_doc_id": source}} if origin == "llm" else {}
+    return {"op": "create", "origin": origin, "values": values} | ({"source_doc_id": source} if source else {}) | scope
 
 
 def _scope(level, depts):
-    """출처 없는 승인 개념의 요청 때 열람 범위(update · revoke 후보의 `scope` 저장값 꼴)."""
+    """출처 없는 승인 개념의 요청 때 열람 범위(후보의 `scope` 저장값 꼴)."""
     return {"status": "approved", "security_level": level, "allowed_depts": depts, "source_doc_id": None,
             "source_security_level": None, "source_allowed_depts": None}
 
@@ -323,7 +324,7 @@ def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
                        for name, (stored, _) in bad.items()}
             normal = {
                 "create": ("ontology_candidate", candidate_key("정상추가"), {
-                    "op": "create", "origin": "llm", "source_doc_id": "ONT-C-001", "values": {
+                    "op": "create", "origin": "llm", "source_doc_id": "ONT-C-001", "scope": base["scope"], "values": {
                         "concept_id": "CON-SHAPE-OK", "canonical_term": "정상추가", "synonyms": ["정상"], "description": "설명",
                         "term_type": "jargon", "dept_owner": "COMMON", "related_doc_ids": ["ONT-C-001"], "knowledge_pack": "base",
                         "security_level": "C", "allowed_depts": ["ALL_EMP"]}}),
@@ -343,7 +344,7 @@ def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
                 for name, t in bad_ids.items():
                     detail = await client.get(f"{TASKS}/{t}")
                     assert detail.status_code == 200 and "ONT-A-HR" not in detail.text, detail.text
-                    assert detail.json()["payload"] == shown[t] == bad[name][1], name
+                    assert detail.json()["payload"] == shown[t] == {k: v for k, v in bad[name][1].items() if k != "scope"}, name
                     if name != "top":  # 맨 위 키는 CandidatePayload 가 무시해 승인 가능(정의 밖 키, 응답에서만 뺌)
                         _err(await client.post(f"{TASKS}/{t}/approve"), 409, "CONFLICT", "CANDIDATE_INVALID")
                     rej = await client.post(f"{TASKS}/{t}/reject", json={"reason": "형식 오류"})

@@ -1,5 +1,6 @@
 """사전 화면을 관리 목록을 지나가지 않는 사람에게 열었을 때: 볼 수 없는 문서와 용어가 번호 · 글 · 수 어디에도 나오지 않는지(서비스 기획서 v2.0 47줄). 실제 `rag_app`."""
 import asyncio
+import json
 import random
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -136,12 +137,17 @@ def test_candidates_the_editor_may_not_see_are_absent_from_the_page_and_the_coun
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["{\"values\": {\"security_level\": \"B\"}}", "{\"values\": {}}", "{\"values\": null}", "{\"source_doc_id\": \"R-GONE\"}"], ids=["부서 없음", "등급 없음", "값 없음", "없어진 출처"])
+BY_HAND = {"origin": "dept_manager", "scope": None}  # 사람의 새 용어는 적어 낸 값이 그때 값
+UNKNOWN = {"요청 때 범위 없음": {"scope": None}, "빈 범위": {"scope": {}}, "등급만": {"scope": {"security_level": "B"}}, "부서만": {"scope": {"allowed_depts": ["ALL_EMP"]}}, "없어진 출처": {"source_doc_id": "R-GONE"},
+           "사람 · 부서 없음": BY_HAND | {"values": {"security_level": "B"}}, "사람 · 등급 없음": BY_HAND | {"values": {}}, "사람 · 값 없음": BY_HAND | {"values": None}}
+
+
+@pytest.mark.parametrize("change", UNKNOWN.values(), ids=UNKNOWN)
 def test_a_candidate_whose_range_is_unknown_is_closed_to_the_editor_only(change):
     async def run():
         async with dictionary() as (owner, pool):
             task = CANDIDATE_IDS["출처 없음"]
-            await owner.execute("UPDATE review_task SET payload_json = payload_json || $2::jsonb WHERE task_id = $1", task, change)
+            await owner.execute("UPDATE review_task SET payload_json = payload_json || $2::jsonb WHERE task_id = $1", task, json.dumps(change))
             assert await refused(ontology_candidates.get_candidate(pool, task, default_reader(FIN), "t")) == (404, None)
             assert (await ontology_candidates.get_candidate(pool, task, default_reader(ADMIN), "t")).task_id == task
     asyncio.run(run())

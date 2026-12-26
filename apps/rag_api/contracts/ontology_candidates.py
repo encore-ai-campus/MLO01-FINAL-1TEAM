@@ -47,10 +47,11 @@ class CandidateUpdate(BaseModel):
 
 
 class CandidateScope(BaseModel):
-    """update · revoke 의 요청 때 열람 범위: 개념의 상태 · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서(출처가 없으면 null).
-    부서는 정렬해 담음(순서만 다르면 같음). 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
+    """요청 때 열람 범위: 개념의 상태(아직 없는 새 개념은 null) · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서(출처가 없으면 null).
+    후보 목록은 지금 값과 이 값을 둘 다 볼 수 있는 사람에게만 보임(그때 뽑은 글이 넓어진 뒤 드러나지 않게).
+    부서는 정렬해 담음(순서만 다르면 같음). update · revoke 는 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
     model_config = ConfigDict(extra="forbid", strict=True)
-    status: str
+    status: str | None
     security_level: str
     allowed_depts: list[str]
     source_doc_id: str | None
@@ -68,7 +69,7 @@ class CandidatePayload(BaseModel):
     values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 CandidateUpdate
     before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409), 비지 않음
     source_doc_id: str | None = None  # LLM 후보의 출처 문서(create 는 승인 때 이 문서의 지금 열람 값을 씀)
-    scope: CandidateScope | None = Field(default=None, exclude=True)  # update · revoke 에만, 응답에 내지 않음
+    scope: CandidateScope | None = Field(default=None, exclude=True)  # 사람의 create 만 없음(적어 낸 `values` 가 그때 값), 응답에 내지 않음
 
     @model_validator(mode="after")
     def check_shape(self, info: ValidationInfo):
@@ -78,8 +79,8 @@ class CandidatePayload(BaseModel):
             raise ValueError("작업 종류와 op 짝이 맞지 않음")
         if on_concept != (self.before is not None) or self.before == {}:
             raise ValueError("before 는 update · revoke 에만, 비지 않게")
-        if on_concept != (self.scope is not None):
-            raise ValueError("scope 는 update · revoke 에만")
+        if (on_concept or self.origin == "llm") != (self.scope is not None):
+            raise ValueError("scope 는 update · revoke 와 LLM 후보에 꼭, 사람의 create 에는 없음")
         return self
 
 

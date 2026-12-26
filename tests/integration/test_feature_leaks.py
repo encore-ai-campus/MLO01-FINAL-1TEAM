@@ -8,6 +8,7 @@ import json
 import random
 
 import pytest
+from feature_rules import feature_rules
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from test_company_roles import server_apps
 from test_company_view_rules import DOCS, PEOPLE, USERS, mark, save, seat
@@ -29,13 +30,14 @@ async def seed_traces(owner) -> None:
         for action, detail in (("doc_reject", {"doc_id": doc, "reason": f"사유 {mark(doc)}"}), ("doc_acl_update", {"doc_id": doc, "before": {"note": mark(doc)}, "via": "manage"})):
             await owner.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ($1, $2, $3::jsonb)", action, USERS[0], json.dumps(detail | {"trace_id": TRACE}, ensure_ascii=False))
         values = {"concept_id": f"NEW-{doc}", "canonical_term": f"새말{mark(doc)}", "description": f"뜻 {mark(doc)}", "security_level": "C", "related_doc_ids": [doc]}
+        scope = {"status": "approved", "security_level": level, "allowed_depts": depts, "source_doc_id": doc, "source_security_level": level, "source_allowed_depts": depts}
         await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept', $1, $2::jsonb)", f"term:{doc}",
-                            json.dumps({"op": "create", "origin": "llm", "source_doc_id": doc, "values": values}, ensure_ascii=False))
+                            json.dumps({"op": "create", "origin": "llm", "source_doc_id": doc, "values": values, "scope": scope | {"status": None}}, ensure_ascii=False))
         if level == "A":
             await owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, security_level, allowed_depts, status, is_active, source_doc_id)"
                                 " VALUES ($1, $1, '{}', '{}', $2, 'base', $3, 'B', $4, 'approved', FALSE, $5)", f"CON-{doc}", f"뜻 {mark(doc)}", dept, depts, doc)
         await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, reason, payload_json) VALUES ('dict_candidate', 'concept', $1, $2, $3::jsonb)", f"CON-{doc}", f"까닭 {mark(doc)}",
-                            json.dumps({"op": "update", "origin": "llm", "values": {"description": f"고친 {mark(doc)}"}, "before": {"description": f"뜻 {mark(doc)}"}}, ensure_ascii=False))
+                            json.dumps({"op": "update", "origin": "llm", "values": {"description": f"고친 {mark(doc)}"}, "before": {"description": f"뜻 {mark(doc)}"}, "scope": scope}, ensure_ascii=False))
     await owner.execute("UPDATE answer_feedback SET is_golden_candidate = TRUE, golden_candidate_at = NOW()")
     await owner.execute("UPDATE ontology_concept SET related_doc_ids = $1", list(DOCS))
 
@@ -173,3 +175,62 @@ def test_an_auditor_reads_the_details_only_with_every_document_open(monkeypatch,
 
 def test_the_default_roles_are_the_ones_in_the_plan():
     assert ROLES["roles"]["EMPLOYEE"] == {"name": "사원"}  # 사원은 A급을 못 봄: 위의 기대값의 바탕
+
+
+def test_a_candidate_is_shown_only_to_who_may_see_it_now_and_when_it_was_asked(monkeypatch):
+    """후보의 글은 지금 값과 요청 때 값을 둘 다 볼 수 있어야 보임(서비스 기획서 v2.0 47줄, 문서가 지금 값과 그 판의 값을 둘 다 보는 것과 같음). 모두 앱의 길로 만들고, LLM 후보만 줄을 넣음(만드는 작업이 아직 없음)."""
+    concepts, candidates, asks = "/admin/v1/ontology/concepts", "/admin/v1/ontology/candidates", "/admin/v1/ontology/requests"
+    rules = feature_rules(("ADMIN", "all", ["edit_dictionary"]), ({"roles": ["EMPLOYEE"], "depts": ["FIN"]}, "all", ["edit_dictionary"]))
+
+    async def run():
+        async with server_apps(monkeypatch) as (owner, client, _):
+            await save(client, "feature_permissions", rules.model_dump(mode="json"))
+
+            async def send(actor, method, path, **body):
+                r = await client.request(method, path, headers={"x-actor": actor}, json=body)
+                assert r.status_code in (200, 201), (path, r.status_code, r.text[:300])
+                return r.json()
+
+            async def seen(task, actor="emp_fin"):
+                """상세의 답과, 목록에 있는지가 같은지."""
+                status = await owner.fetchval("SELECT status FROM review_task WHERE task_id::text = $1", task)
+                page = await client.get(candidates, headers={"x-actor": actor}, params={"status": status, "limit": 50})
+                code = (await client.get(f"{candidates}/{task}", headers={"x-actor": actor})).status_code
+                assert code in (200, 404) and (task in page.text) == (code == 200)
+                return code == 200
+
+            # C급 새 용어를 승인한 뒤 인사 B급으로 좁힘
+            made = (await send("mgr_hr", "POST", asks, op="create", reason="까닭", values={"concept_id": "CON-NARROW", "canonical_term": "좁힌말", "description": "뜻"}))["task_id"]
+            assert await seen(made)
+            await send("admin", "POST", f"{candidates}/{made}/approve", note="확인")
+            assert await seen(made)
+            await send("admin", "PATCH", f"{concepts}/CON-NARROW", security_level="B", allowed_depts=["HR"])
+            assert not await seen(made) and await seen(made, "admin")
+
+            # 인사 B급 용어의 고침 요청을 남기고(하나는 반려) C급으로 넓힘
+            for number, decided in (("CON-WIDE-1", True), ("CON-WIDE-2", False)):
+                await send("admin", "POST", concepts, concept_id=number, canonical_term=number, description="인사팀만 보던 뜻", dept_owner="HR", security_level="B", allowed_depts=["HR"])
+                task = (await send("mgr_hr", "POST", asks, op="update", concept_id=number, values={"description": "인사팀만 볼 고칠 뜻"}, reason="까닭"))["task_id"]
+                if decided:
+                    await send("admin", "POST", f"{candidates}/{task}/reject", reason="아님")
+                assert not await seen(task)
+                await send("admin", "PATCH", f"{concepts}/{number}", description="모두에게 열 뜻", security_level="C")
+                assert not await seen(task) and await seen(task, "admin")
+
+            # 부서 관리자가 인사 B급으로 낸 새 용어를 승인 뒤 C급으로 넓힘
+            made = (await send("mgr_hr", "POST", asks, op="create", reason="까닭", values={"concept_id": "CON-WIDE-3", "canonical_term": "넓힌말", "description": "인사팀만 볼 뜻", "security_level": "B", "allowed_depts": ["HR"]}))["task_id"]
+            await send("admin", "POST", f"{candidates}/{made}/approve", note="확인")
+            await send("admin", "PATCH", f"{concepts}/CON-WIDE-3", security_level="C")
+            assert not await seen(made) and await seen(made, "admin")
+
+            # 법무 B급 문서에서 뽑은 새 용어 후보: 문서를 C급으로 넓혀도, 요청 때 범위를 적지 않은 줄도 닫힘
+            scope = {"status": None, "security_level": "B", "allowed_depts": ["LGL"], "source_doc_id": "V-LGL-B", "source_security_level": "B", "source_allowed_depts": ["LGL"]}
+            values = {"concept_id": "CON-LLM", "canonical_term": "법무말", "description": "법무팀만 볼 뜻", "security_level": "B"}
+            tasks = [await owner.fetchval("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept', $1, $2::jsonb) RETURNING task_id::text", f"말{n}",
+                                          json.dumps({"op": "create", "origin": "llm", "source_doc_id": "V-LGL-B", "values": values} | more, ensure_ascii=False)) for n, more in enumerate(({"scope": scope}, {}))]
+            await send("admin", "PATCH", "/admin/v1/documents/V-LGL-B/acl", security_level="C", allowed_depts=["ALL_EMP"])
+            assert [(await seen(task), await seen(task, "admin")) for task in tasks] == [(False, True)] * 2
+            r = await client.post(f"{candidates}/{tasks[1]}/approve", headers={"x-actor": "admin"}, json={})
+            assert (r.status_code, r.json()["error"]["detail"]["reason"]) == (409, "CANDIDATE_INVALID")  # 계약에 맞지 않는 줄은 반려로 닫음
+            await later.drain()
+    asyncio.run(run())

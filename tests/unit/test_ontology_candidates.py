@@ -65,7 +65,8 @@ def test_candidate_key_follows_term_key_with_nfc_and_fits_target_id():
     (None, {"op": "create", "origin": "llm"}),  # 작업 종류를 넘기지 않음
     (NEW, {"op": "delete", "origin": "llm"}),
     (NEW, {"op": "create", "origin": "admin"}),
-    (NEW, {"op": "create", "origin": "llm", "scope": SCOPE}),  # create 는 scope 없음
+    (NEW, {"op": "create", "origin": "llm"}),  # LLM 후보는 새 용어도 그때 열람 범위를 적음
+    (NEW, {"op": "create", "origin": "dept_manager", "scope": SCOPE}),  # 사람의 create 는 적어 낸 값이 그때 값
     (ON_CONCEPT, REVOKE),  # update · revoke 는 scope 필수
     (ON_CONCEPT, REVOKE | {"scope": None}),
     (ON_CONCEPT, REVOKE | {"scope": {k: v for k, v in SCOPE.items() if k != "source_doc_id"}}),  # 빠진 항목(null 과 다름)
@@ -79,7 +80,8 @@ def test_bad_payloads_are_rejected(task_type, payload):
 
 
 @pytest.mark.parametrize("task_type, payload", [
-    (NEW, {"op": "create", "origin": "llm"}),
+    (NEW, {"op": "create", "origin": "dept_manager"}),
+    (NEW, {"op": "create", "origin": "llm", "scope": SCOPE | {"status": None}}),
     (ON_CONCEPT, REVOKE | {"scope": SCOPE}),
     (ON_CONCEPT, REVOKE | {"scope": SCOPE | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}}),
 ])
