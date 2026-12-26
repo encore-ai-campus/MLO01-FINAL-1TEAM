@@ -183,6 +183,12 @@ def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monke
 
 def test_only_an_unknown_permission_setting_of_a_later_release_stops_the_start(monkeypatch, caplog):
     """더 새 판에서 권한을 좁힌 뒤 이 판으로 되돌리면, 기본값대로 다시 열리지 않게 멈춤. 권한이 아닌 모르는 키와, 이 판이 아는 키 · 옮긴 옛 이름만 있으면 뜸."""
+    async def refused(conn) -> str | None:
+        try:
+            return await reject_unknown_permissions(conn)
+        except RuntimeError as e:
+            return str(e)
+
     async def run():
         async with isolated_db() as db:
             await _seed_base(db.owner)
@@ -191,13 +197,15 @@ def test_only_an_unknown_permission_setting_of_a_later_release_stops_the_start(m
             for key in ("document_permissions", "document_view_permissions", "account_permissions", "roles"):
                 await _put_setting(db.owner, key, DEFAULTS[key].model_dump_json())
             await _put_setting(db.owner, OLD_KEY, json.dumps(company()))
-            async with app_running(db, monkeypatch), pipe_running(db, monkeypatch), role_pool(db, "rag_pipeline") as pool, pool.acquire() as conn:
-                await reject_unknown_permissions(conn)  # 워커의 계정
+            assert await refused(db.owner) is None
+            async with app_running(db, monkeypatch) as (app, _), pipe_running(db, monkeypatch), role_pool(db, "rag_pipeline") as pool, pool.acquire() as conn:
+                assert await refused(conn) is None  # 워커의 계정
                 await _put_setting(db.owner, "x_permissions", '{"비밀": 1}')  # 돌고 있는 앱은 새로 읽어도 멈추지 않음
+                await _put_setting(db.owner, "document_permissions", DEFAULTS["document_permissions"].model_dump_json())
                 await asyncio.sleep(0.35)
+                assert app.state.settings_snapshot.policy_versions["document_permissions"] == 2
                 assert not [r for r in caplog.records if getattr(r, "event", None) == "settings.unknown_permissions"]
-                with pytest.raises(RuntimeError, match="x_permissions"):
-                    await reject_unknown_permissions(conn)
+                assert "x_permissions" in (await refused(conn) or "")
             for running in (app_running, pipe_running):
                 caplog.clear()
                 with pytest.raises(RuntimeError, match=r"system_setting\(x_permissions\)"):
