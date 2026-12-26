@@ -33,8 +33,6 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
-    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
-    "ADMIN_DENIED_SQL": "{current}",
     # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
     "LINEAGE_SQL": None,
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
@@ -56,7 +54,7 @@ EXEMPT = {
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_DOC_SQL": "{derivable}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "SHOWN_DOCS_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "SHOWN_DOCS_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 

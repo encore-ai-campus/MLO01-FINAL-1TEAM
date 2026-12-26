@@ -270,7 +270,7 @@ def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_discoverable_hints_per_requester(with_pool, who):
-    """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, ACTIVE 비ADMIN 에게만.
+    """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, 승인된 사용자에게만.
     hr: T-FIN 만. hr 가 볼 수 없는 T-LGL-ECO(다른 팩)·T-LGL-OLD(폐기, 포인터 NULL)·T-LGL-BAD(포인터가 archived)는
     팩·현행 조건으로 빠짐. T-ECO·T-RETIRED·T-PUB 은 ALL_EMP·PUBLIC 이라 hr 가 볼 수 있는 열람 대상이어서 애초에 대상 아님."""
     hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.discoverable_hints(

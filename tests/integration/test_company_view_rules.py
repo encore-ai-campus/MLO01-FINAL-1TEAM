@@ -287,3 +287,22 @@ def test_a_report_keeps_only_the_numbers_the_company_lets_the_reporter_read(monk
             await save(client, KEY, COMPANIES["신입은 자기 부서만"])
             assert await stored() == ["V-HR-B::v2.0::c001", None]
     asyncio.run(run())
+
+
+def test_choosing_a_grade_a_document_is_recorded_for_everyone_who_may_not_see_it(monkeypatch):
+    """남의 A급을 골라 물으면 답은 없는 문서와 같고 감사에 한 줄. 모든 부서를 보는 사람(시스템 관리자, 회사가 넓힌 사원)도(서비스 기획서 v2.0 46줄)."""
+    widened = {"rules": [{"who": {"roles": ["ADMIN", "EMPLOYEE"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            await save(client, KEY, widened)
+            for name in ("admin", "emp_fin"):
+                replies = [(await client.post("/api/v1/qa/answers", headers={"x-actor": name}, json={"question": WORDS, "doc_ids": [doc]})).json()
+                           for doc in ("V-LGL-A", "V-NONE")]
+                hidden, missing = (json.dumps({k: v for k, v in r.items() if k != "trace_id"}, sort_keys=True) for r in replies)
+                assert hidden == missing, name
+            await later.drain()
+            rows = await owner.fetch("SELECT actor_user_id AS who, detail_json ->> 'doc_id' AS doc, detail_json ->> 'via' AS via, detail_json ->> 'reason' AS why"
+                                     " FROM auth_audit_log WHERE action = 'acl_denied' ORDER BY created_at")
+            assert [tuple(r) for r in rows] == [(PEOPLE[name].user_id, "V-LGL-A", "qa_doc_ids", "grade_a_denied") for name in ("admin", "emp_fin")]
+    asyncio.run(run())

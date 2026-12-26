@@ -17,8 +17,8 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_pre
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
-from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.policy.document_view import Reader, can_view_version, not_view_sql, version_level
+from rag_shared.current_version import today_kst
+from rag_shared.policy.document_view import Reader, can_view_version, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_due_on
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -58,16 +58,6 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  LEFT JOIN document_version av ON av.doc_id = d.doc_id AND av.doc_version = {doc_version}::varchar
                                               AND av.version_status IN ('active', 'archived')
 WHERE {denied} AND d.doc_id = {doc_id}
-"""
-
-# 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회. `{hidden}` 은 볼 수 없는 문서
-ADMIN_DENIED_SQL = """
-SELECT lv.doc_version, lv.version_id = v.version_id AS is_current
-FROM document d JOIN document_version v ON v.version_id = d.current_version_id
-                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
-WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text[])
-  AND {hidden}
-  AND lv.doc_version = coalesce({doc_version}::varchar, v.doc_version)
 """
 
 CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
@@ -131,18 +121,7 @@ async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules,
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
     ctx = who.ctx
-    packs = active_packs(ctx, True)
-    denied = denied_predicate(who, packs, today)  # ACTIVE ADMIN 은 None
-    if denied is None:
-        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, hidden=not_view_sql(who.view),
-                           doc_version=doc_version)
-        target = await pool.fetchrow(sql, *args)
-        if target is not None:
-            _audit_denial(pool, ctx, doc_id, None if target["is_current"] else target["doc_version"], "grade_a_denied",
-                          trace_id, ip)
-        raise not_found()
-
-    sql, args = render(DENIED_SQL, denied=denied, doc_id=doc_id, doc_version=doc_version)
+    sql, args = render(DENIED_SQL, denied=denied_predicate(who, active_packs(ctx, True), today), doc_id=doc_id, doc_version=doc_version)
     row = await pool.fetchrow(sql, *args)
     if row is None:
         raise not_found()
