@@ -12,6 +12,7 @@ import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
 from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
+from readers import default_reader
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
 
@@ -327,7 +328,7 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     case = {"id": "Q1", "query": "정산"}
 
     def evaluate(res, llm):
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN))
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN)))
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
