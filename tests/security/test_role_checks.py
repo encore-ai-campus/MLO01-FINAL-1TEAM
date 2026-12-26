@@ -13,7 +13,6 @@ APPS = Path(__file__).parents[2] / "apps"
 ROLES = {"admin", "dept_manager", "employee", "new_hire"}
 KNOWN = {"ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
 OJT, SETTINGS_ADMIN = "추천 질문(OJT) 관리는 3단계가 옮김", "정책 편집 · 팩은 전사 관리자에 고정(규칙을 잘못 저장해도 되돌릴 수 있게)"
-VIEW = "문서 보기 규칙은 2c 가 옮김"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
 ALLOWED = {
@@ -23,12 +22,11 @@ ALLOWED = {
     ("rag_api/adapters/rest/admin_settings.py", "ctx.role != 'ADMIN'"): SETTINGS_ADMIN,
     ("rag_api/settings/ojt.py", "ctx.role == 'ADMIN'"): OJT,
     ("rag_api/settings/ojt.py", "ctx.role != 'ADMIN'"): OJT,
-    ("rag_api/knowledge_engine/acl.py", "ctx.role == 'ADMIN'"): VIEW,
-    ("rag_pipeline/ingestion.py", "ctx.role == 'ADMIN'"): VIEW,
     ("rag_pipeline/ingestion.py", "ctx.role != 'ADMIN'"): "남이 올린 작업의 조회는 3단계가 옮김",
     ("rag_shared/auth_context.py", "ctx.role == 'ADMIN'"): "핵심 보호: 시스템 관리자는 겸직 부서를 갖지 않음. 회사가 바꿀 수 없음",
-    ("rag_shared/policy/protection.py", "ctx.role == ADMIN"): "핵심 보호 묶음: 소속 밖 A급을 지나갈 사람",
-    ("rag_shared/policy/protection.py", "ctx.role == 'DEPT_MANAGER'"): "핵심 보호 묶음: 소관 부서 관리자",
+    ("rag_shared/policy/document_view.py", "ctx.role == ADMIN"): "문서 보기: 시스템 관리자의 범위와, 볼 수 없어도 지나가는 갈래",
+    ("rag_shared/policy/document_view.py", "ctx.role == 'DEPT_MANAGER'"): "핵심 보호: 소관 부서 관리자",
+    ("rag_shared/policy/protection.py", "ctx.role != ADMIN"): "핵심 보호: A급의 열람 값은 시스템 관리자만 바꿈",
     ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) != set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,

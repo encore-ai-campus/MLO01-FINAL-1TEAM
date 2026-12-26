@@ -22,7 +22,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
-from rag_shared.policy.protection import Gate, Shield
+from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from rag_shared.policy_settings import DEFAULTS
 
@@ -1005,19 +1005,19 @@ def test_derive_gate_propagates_across_retrieve_visible_docs_and_procedure_graph
     eng = p.engine()
     asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", gate=Gate.DERIVE), HR, today=D1))
     for key in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
-        assert p.calls[key][0].shield == Shield("A", None), key
+        assert p.calls[key][0].scope.derive, key
 
     asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, gate=Gate.DERIVE))
-    assert p.calls["visible_docs"][0].shield == Shield("A", None)
+    assert p.calls["visible_docs"][0].scope.derive
 
     asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, gate=Gate.DERIVE))
-    assert p.calls["graph_docs"][0].shield == Shield("A", None)
-    assert p.calls["step_edges"][0].shield == Shield("A", None)
-    assert p.calls["verify_assertions"][0].shield == Shield("A", None)
+    assert p.calls["graph_docs"][0].scope.derive
+    assert p.calls["step_edges"][0].scope.derive
+    assert p.calls["verify_assertions"][0].scope.derive
     assert p.calls["graph_targets_gate"] is Gate.DERIVE
 
     asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, gate=Gate.READ))
-    assert p.calls["graph_docs"][0].shield is None
+    assert p.calls["graph_docs"][0].scope.derive is False
     assert p.calls["graph_targets_gate"] is Gate.READ
 
 

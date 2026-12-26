@@ -7,11 +7,12 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import (
     DEFAULT_TYPES, ReviewCitation, ReviewListItem, ReviewListQuery, ReviewListResponse, ReviewReporter, review_cursor,
 )
-from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, version_level
-from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
+from rag_api.documents.service import CHUNK_ID, HEAD_CHARS
+from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
-from rag_shared.policy.protection import Gate, denial_reason, read_shield
+from rag_shared.policy.document_view import Viewer, can_view_version, version_level, viewer
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -109,7 +110,7 @@ def _page_query(filters: ReviewListQuery, scope: Sql):
     return render(PAGE_SQL, where=where, ordering=Sql(ordering), fetch_size=filters.limit + 1)
 
 
-def _archived_grade(head: str, depts, shield, document_level: str) -> tuple[str, bool] | None:
+def _archived_grade(head: str, v: Viewer, document_level: str) -> tuple[str, bool] | None:
     """지난 판 머리말의 (등급, 열람 가능). 머리말이 없거나 읽을 수 없거나 `allowed_depts` 가 글 목록이 아니면 None."""
     try:
         meta, _ = split_header(head)
@@ -117,17 +118,17 @@ def _archived_grade(head: str, depts, shield, document_level: str) -> tuple[str,
         texts = isinstance(allowed_depts, list) and all(isinstance(dept, str) for dept in allowed_depts)
         if not (texts and allowed_depts):
             return None
-        return version_level(meta, document_level), header_allows(head, depts, shield, document_level, meta)
+        return version_level(meta, document_level), can_view_version(v, meta, document_level)
     except (ValueError, RecursionError):
         return None
 
 
-def judge(row, depts, shield) -> Judgment:
+def judge(row, v: Viewer) -> Judgment:
     """`CITATIONS_SQL` 한 행(계보 확인된 인용)을 요청자 기준으로 판정."""
     document_level = target_level = row["security_level"]
     target_allowed = True
     if not row["is_current"]:
-        grade = _archived_grade(row["head"], depts, shield, document_level)
+        grade = _archived_grade(row["head"], v, document_level)
         if grade is None:
             return Judgment("denied", reason="header_unreadable")
         target_level, target_allowed = grade
@@ -151,9 +152,8 @@ async def judge_citations(conn, ctx: AuthContext, rows, at: datetime) -> dict:
     sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
-    depts = visible_set(ctx)
-    shield = read_shield(ctx)
-    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, depts, shield))
+    v = viewer(ctx)
+    return {(row["created_at"], row["feedback_id"], row["chunk_id"]): (row, judge(row, v))
             for row in await conn.fetch(sql, *args)}
 
 

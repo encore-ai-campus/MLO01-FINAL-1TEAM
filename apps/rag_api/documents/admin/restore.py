@@ -35,7 +35,8 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ACCESS_KEYS
 from rag_shared.policy.permission import HIDDEN, Action, decide
-from rag_shared.policy.protection import Gate, blocks
+from rag_shared.policy.document_view import blocks
+from rag_shared.policy.protection import Gate
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header

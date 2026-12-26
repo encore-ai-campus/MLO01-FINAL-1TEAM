@@ -9,7 +9,8 @@ from rag_api.contracts.documents_admin import RestoreAccess, RestoreAccessChange
 from rag_api.documents.admin.access import valid_pending_doc_type
 from rag_api.documents.admin.common import _conflict
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
-from rag_shared.policy.protection import Gate, blocks
+from rag_shared.policy.document_view import blocks
+from rag_shared.policy.protection import Gate
 from rag_shared.version_header import own_header
 
 # 증분 20261226_03. 없는 DB 에서는 좁히는 작업이 실패로 끝나므로 접수에서 막음

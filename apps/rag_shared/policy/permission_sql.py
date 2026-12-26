@@ -1,8 +1,8 @@
 """권한 규칙(`permission`)과 핵심 보호를 목록의 SQL 조각으로 옮겨 적음. `d` 는 문서 표의 별칭."""
 from rag_shared.auth_context import AuthContext
+from rag_shared.policy.document_view import passes_outside, view_sql, viewer
 from rag_shared.policy.permission import Granted, Rule, own_dept
-from rag_shared.policy.protection import Gate, passes_outside
-from rag_shared.policy.protection_sql import not_outside_sql
+from rag_shared.policy.protection import Gate
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql
 
@@ -35,7 +35,7 @@ def _protected_sql(rule: Rule, ctx: AuthContext, d: str) -> list[Sql]:
     owner = passes_outside(Gate.RECORD, ctx, ctx.dept_code)  # 소관 문서면 지나감
     if owner and rule.scope == "own_dept":
         return []
-    outside = not_outside_sql(ctx, d)
+    outside = view_sql(viewer(ctx).any_dept(), d)
     return [Sql("(") + outside + Sql(f" OR {d}.dept_owner = $?)", (ctx.dept_code,)) if owner else outside]
 
 

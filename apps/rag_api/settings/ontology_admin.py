@@ -32,14 +32,14 @@ from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.protection_sql import not_outside_sql
+from rag_shared.policy.document_view import view_sql, viewer
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 소속 밖 A급이 아닌 문서(문서 관리와 같은 `not_outside_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
+# {visible} = 소속 밖 A급이 아닌 문서(`document_view.view_sql`, 부서는 묻지 않음). 문서는 ID · 등급 · 허용 부서만 읽음.
 # 출처 문서의 등급 · 부서(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
@@ -87,7 +87,7 @@ class Edit:
 
 
 async def _concepts(conn, ctx: AuthContext, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=not_outside_sql(ctx, "d"), filters=filters,
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(viewer(ctx).any_dept(), "d"), filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
@@ -146,7 +146,7 @@ async def _check_depts(conn, row: dict, sent: set[str]) -> None:
 
 async def _related(conn, ctx: AuthContext, requested: list[str], kept: list[str]) -> list[str]:
     """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
-    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=not_outside_sql(ctx, "d"))
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(viewer(ctx).any_dept(), "d"))
     visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
     if any(doc_id not in visible for doc_id in requested):
         raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")

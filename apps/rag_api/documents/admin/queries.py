@@ -51,7 +51,8 @@ from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted
-from rag_shared.policy.protection import Gate, blocks
+from rag_shared.policy.document_view import blocks
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render

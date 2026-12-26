@@ -8,10 +8,11 @@ from uuid import uuid4
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status
 from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSearchResponse
-from rag_api.documents.service import HEAD_CHARS, header_allows, version_level
-from rag_api.knowledge_engine.acl import acl_predicate, active_packs, visible_set
+from rag_api.documents.service import HEAD_CHARS
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import today_kst
-from rag_shared.policy.protection import Gate, Shield, read_shield, withheld
+from rag_shared.policy.document_view import Viewer, can_view_version, version_level, viewer
+from rag_shared.policy.protection import Gate, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
 from rag_shared.tokenize import tokenize_ko
@@ -212,7 +213,7 @@ def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date, ch
                   where=archive_where(req, ctx, today), head_chars=HEAD_CHARS, query=req.query)
 
 
-def body_start(row, depts: list[str] | None, shield: Shield | None) -> tuple[int, dict] | None:
+def body_start(row, v: Viewer) -> tuple[int, dict] | None:
     """Where the body starts and the header read once for every check; None when the version stays closed."""
     head = row["head"]
     try:
@@ -223,7 +224,7 @@ def body_start(row, depts: list[str] | None, shield: Shield | None) -> tuple[int
         return None  # The opener exists, but there is no readable header within HEAD_CHARS.
     if withheld(version_level(meta, row["security_level"])):
         return None
-    if not row["is_current"] and not header_allows(head, depts, shield, row["security_level"], meta):
+    if not row["is_current"] and not can_view_version(v, meta, row["security_level"]):
         return None
     return len(head) - len(tail) + 1, meta  # PostgreSQL substr is 1-based.
 
@@ -281,7 +282,7 @@ def chunk_snippet(content: str, tokens: list[str], snippet_chars: int) -> str:
             + ("…" if right < len(content) else ""))
 
 
-async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snippet_chars) -> list[ArchiveHit]:
+async def chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars) -> list[ArchiveHit]:
     """Versions with chunks, best first; header and title checks run in that order only until `limit` versions pass."""
     where = archive_where(req, ctx, today)
     sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
@@ -293,7 +294,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snip
         allowed = []
         for row in rows:
             row = {**row, "head": heads[row["version_id"]]}
-            if (header := body_start(row, depts, shield)) is None:
+            if (header := body_start(row, v)) is None:
                 continue
             meta = header[1]
             # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
@@ -312,12 +313,12 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snip
     return hits
 
 
-async def text_hits(conn, req, ctx, today, depts, shield, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
+async def text_hits(conn, req, ctx, today, v, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
     """Versions searched in their text: those without chunks, or every version when the query has no tokens."""
     sql, args = candidate_query(req, ctx, today, chunkless)
     allowed = {}
     for row in await conn.fetch(sql, *args):
-        if (header := body_start(row, depts, shield)) is not None:
+        if (header := body_start(row, v)) is not None:
             allowed[row["version_id"]] = (row, header[0])
     if not allowed:
         return []
@@ -331,8 +332,7 @@ async def text_hits(conn, req, ctx, today, depts, shield, snippet_chars, limit, 
 async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: str, snippet_chars: int,
                  *, today: date | None = None) -> ArchiveSearchResponse:
     today = today or today_kst()
-    depts = visible_set(ctx)
-    shield = read_shield(ctx)
+    v = viewer(ctx)
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -341,7 +341,7 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
         await conn.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
         if lexemes:
-            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snippet_chars)
+            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, v, snippet_chars)
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
-            results += await text_hits(conn, req, ctx, today, depts, shield, snippet_chars, req.limit - len(results), bool(lexemes))
+            results += await text_hits(conn, req, ctx, today, v, snippet_chars, req.limit - len(results), bool(lexemes))
     return ArchiveSearchResponse(results=results, status=Status(), trace_id=trace_id)

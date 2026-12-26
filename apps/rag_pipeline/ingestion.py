@@ -34,14 +34,15 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
+from rag_shared.policy.document_view import can_view, viewer
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
-from rag_shared.policy.protection import is_outside
+from rag_shared.policy.protection import withheld
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
+from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
@@ -135,11 +136,7 @@ class _UploadDenied(ApiError):
 
 def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
-    if existing is None:
-        return False
-    if ctx.role == "ADMIN":
-        return not is_outside(ctx, existing.security_level, existing.allowed_depts)
-    return bool({ctx.dept_code, *ctx.extra_depts, *WHOLE} & set(existing.allowed_depts))
+    return existing is not None and can_view(viewer(ctx), existing.security_level, existing.allowed_depts)
 
 
 def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:
@@ -169,7 +166,7 @@ def _check_access(
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
     if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and is_outside(ctx, existing.security_level, existing.allowed_depts) else "not_found"
+        reason = "grade_a_denied" if existing and withheld(existing.security_level) else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)

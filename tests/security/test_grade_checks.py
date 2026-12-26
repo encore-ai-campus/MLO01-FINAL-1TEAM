@@ -120,7 +120,7 @@ class _Scope:
         if isinstance(node, ast.Name) and node.id in self.local:
             return True
         if isinstance(node, (ast.Name, ast.Attribute)):
-            return _grade_value(self._value(node)) or getattr(node, "attr", None) in ("grade", "discoverable")  # 묶음 · Shield 의 등급 칸
+            return _grade_value(self._value(node))
         if isinstance(node, (ast.Call, ast.Subscript)) and (table := self._looked_up(node)) is not None:
             return _grade_value(set(table.values()))
         if isinstance(node, ast.Call):
@@ -225,8 +225,7 @@ SETUP = "import operator\nfrom rag_shared import policy\nfrom rag_shared.policy 
     'def f(doc): return doc["level"] == "A"',
     "def f(level): return level != X",
     "def f(level): return policy.GRADE_A == level",
-    "def f(level): return policy.protection.PROTECTION.grade == level",
-    "def f(level, shield): return level == shield.grade",
+    "def f(level): return policy.protection.GRADE_A == level",
     "def f(level):\n    top = GRADE_A\n    also = top\n    return level is also",
     "def f(level, worst=GRADE_A): return level == worst",
     'def f(level): return level in ("B", "C", "D")',

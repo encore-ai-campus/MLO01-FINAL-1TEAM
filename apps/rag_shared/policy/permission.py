@@ -12,7 +12,8 @@ from typing import Annotated, Any, Literal, NamedTuple
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.protection import Gate, is_outside, needs_admin, passes_outside
+from rag_shared.policy.document_view import can_view, passes_outside, viewer
+from rag_shared.policy.protection import Gate, needs_admin
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
@@ -198,7 +199,8 @@ class _Seen(NamedTuple):
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
     level = doc["security_level"]
-    return _Seen(opened, is_outside(g.ctx, level, doc["allowed_depts"]), needs_admin(g.ctx, level), doc["dept_owner"])
+    outside = not can_view(viewer(g.ctx).any_dept(), level, doc["allowed_depts"])
+    return _Seen(opened, outside, needs_admin(g.ctx, level), doc["dept_owner"])
 
 
 def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:

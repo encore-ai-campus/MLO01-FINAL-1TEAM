@@ -5,13 +5,13 @@ from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.documents.service import audit_later, denial_detail, not_found, version_level
-from rag_api.knowledge_engine.acl import visible_set
+from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
+from rag_shared.policy.document_view import blocks, can_view, passes_outside, version_level, viewer
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import GRADE_A, Gate, blocks, is_outside, passes_outside
+from rag_shared.policy.protection import GRADE_A, Gate
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.source_check import DOC_TYPES
@@ -80,11 +80,12 @@ def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
         meta = split_header(target["head"])[0]
     allowed = meta.get("allowed_depts")
     readable = isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
-    if is_outside(ctx, doc["security_level"], doc["allowed_depts"]):
+    v = viewer(ctx).any_dept()
+    if not can_view(v, doc["security_level"], doc["allowed_depts"]):
         reason = "grade_a_denied"
     elif not meta:
         reason = "header_unreadable"
-    elif is_outside(ctx, version_level(meta, doc["security_level"]), allowed if readable else ()):
+    elif not can_view(v, version_level(meta, doc["security_level"]), allowed if readable else ()):
         reason = "grade_a_denied" if readable else "header_unreadable"
     else:
         reason = None
@@ -95,8 +96,7 @@ def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
     """반려 이력 공개 범위(22차 3-1 · P1-1): 규칙이 허용하고, 그 문서를 볼 수 있을 때."""
     if not decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed:
         return False
-    depts = visible_set(who.ctx)
-    return depts is None or bool(set(depts) & set(doc["allowed_depts"]))
+    return can_view(viewer(who.ctx), doc["security_level"], doc["allowed_depts"]) or passes_outside(Gate.REVIEW, who.ctx)
 
 
 def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:

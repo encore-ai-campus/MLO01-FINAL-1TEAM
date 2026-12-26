@@ -15,6 +15,7 @@ from rag_api.search import archive as archive_search
 from rag_pipeline import chunk_history_migrate
 from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, IndexDictionary, combined_version, version_index_inputs
 from rag_pipeline.storage import archive_uri
+from rag_shared.policy.document_view import viewer
 
 
 def _rows(*versions: str) -> list[dict[str, str]]:
@@ -153,7 +154,7 @@ def test_archive_chunk_hits_matches_version_index_inputs_title_fallback(monkeypa
     )
     req = ArchiveSearchRequest(query="휴가", limit=5)
     hits = asyncio.run(archive_search.chunk_hits(
-        FakeConn(), req, ctx, date(2026, 12, 9), ["휴가"], ["휴가"], ["FIN", "ALL_EMP", "PUBLIC"], ["FIN"], 120,
+        FakeConn(), req, ctx, date(2026, 12, 9), ["휴가"], ["휴가"], viewer(ctx), 120,
     ))
     assert hits == []
     assert seen_titles == [["휴가 기준"]]

@@ -5,6 +5,7 @@
 from collections.abc import Collection
 from typing import Protocol
 
+from rag_shared.policy.document_view import Viewer, can_view
 from rag_shared.policy.protection import derivable
 
 
@@ -15,19 +16,16 @@ class ConceptAccess(Protocol):
     allowed_depts: Collection[str]
 
 
-def usable_concept(c: ConceptAccess, visible: Collection[str] | None) -> bool:
-    """`status = 'approved' AND is_active AND security_level IN ('B','C','D') AND allowed_depts && visible`.
+def usable_concept(c: ConceptAccess, v: Viewer) -> bool:
+    """`status = 'approved' AND is_active AND security_level IN ('B','C','D')` 이고 문서와 같은 판정(`can_view`)을 지남.
 
-    `visible` 은 문서와 같은 열람 집합이고 None 은 전체(ADMIN)입니다. 비로그인·승인 전은 `{PUBLIC}` 이라 D급 개념만 씁니다.
+    비로그인·승인 전은 D급 개념만 씁니다.
     """
     if not _is_open(c):
         return False
-    return derivable(c.security_level) and _is_visible_to(c, visible)  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
+    return derivable(c.security_level) and can_view(v, c.security_level, c.allowed_depts)  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
 
 
 def _is_open(c: ConceptAccess) -> bool:
     return c.status == "approved" and c.is_active
 
-
-def _is_visible_to(c: ConceptAccess, visible: Collection[str] | None) -> bool:
-    return visible is None or not set(c.allowed_depts).isdisjoint(visible)

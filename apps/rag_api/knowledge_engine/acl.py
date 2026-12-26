@@ -6,7 +6,7 @@
 - `hidden_predicate`: 그중 존재 공개 안내 대상(user·ACTIVE·비ADMIN)
 - `usable_concepts`: 요청자에게 쓸 수 있는 사전 개념(경계 계약 2.7, 조건은 `rag_shared.concept_access`)
 
-ADMIN 은 모든 문서를 보되, A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만 봅니다(14차 회신 2절 1번).
+누가 어느 문서를 보는지는 `rag_shared.policy.document_view` 가 정하고, 여기는 현행·팩 조건을 더합니다.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,34 +15,27 @@ from datetime import date
 from rag_api.auth.context import AuthContext
 from rag_shared.concept_access import usable_concept
 from rag_shared.current_version import current_predicate
-from rag_shared.policy.protection import Gate, Shield, derive_shield, read_shield
-from rag_shared.policy.protection_sql import shield_sql
+from rag_shared.policy.document_view import Viewer, not_view_sql, view_sql, viewer
+from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
-
-
-def visible_set(ctx: AuthContext) -> list[str] | None:
-    """열람 집합(계획 3.3). None 은 전체(ADMIN, 핵심 보호 조건 `read_shield` 를 따로 붙임)."""
-    if ctx.principal_type == "system":
-        return ["PUBLIC", "ALL_EMP"]
-    if ctx.principal_type == "user" and ctx.status == "ACTIVE":
-        if ctx.role == "ADMIN":
-            return None
-        depts = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
-        return list(dict.fromkeys(["PUBLIC", "ALL_EMP", *depts]))
-    return ["PUBLIC"]  # 비로그인, 승인 전(PENDING·REVISION_REQ·REJECTED)
 
 
 def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
 
 
-def _shield(ctx: AuthContext, depts: Sequence[str] | None, gate: Gate) -> Shield | None:
-    """열람 집합(`depts`)과 함께 걸 핵심 보호 조건. 열람 집합이 있는 사람의 읽기는 그 집합이 이미 막아 None."""
-    if gate is Gate.DERIVE:
-        return derive_shield()
-    if gate is not Gate.READ:  # 여기는 검색 · 답변 · 원문의 조건. 다른 갈래가 조용히 읽기로 풀리지 않게
+def _derives(gate: Gate) -> bool:
+    """ⓐ2 갈래인지. 여기는 검색 · 답변 · 원문의 조건이라 다른 갈래가 조용히 읽기로 풀리지 않게 오류를 냄."""
+    if gate not in (Gate.READ, Gate.DERIVE):
         raise ValueError(f"{gate} has no search condition")
-    return read_shield(ctx) if depts is None else None
+    return gate is Gate.DERIVE
+
+
+def _view(v: Viewer, derive: bool, d: str) -> Sql:
+    """그 사람의 열람 조건. ⓐ2 는 그 위에 A급을 누구에게도 쓰지 않음."""
+    where = Sql(" AND ") + view_sql(v, d)
+    return where + Sql(" AND ") + derivable_sql(d) if derive else where
 
 
 def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate: Gate) -> Sql:
@@ -51,26 +44,21 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate:
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
     if "benchmark" not in packs:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    depts = visible_set(ctx)
-    if depts is not None:
-        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
-    if (shield := _shield(ctx, depts, gate)) is not None:  # 검색·답변 근거·원문 보기·그래프 모두 이 조건
-        sql += Sql(" AND ") + shield_sql(shield, d)
-    return sql
+    return sql + _view(viewer(ctx), _derives(gate), d)
 
 
 def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
-    """활성 팩의 개념 중 요청자에게 쓸 수 있는 것(순서 유지). 열람 집합은 문서와 같은 `visible_set`: 비로그인·승인 전은
+    """활성 팩의 개념 중 요청자에게 쓸 수 있는 것(순서 유지). 판정은 문서와 같은 `can_view`: 비로그인·승인 전은
     D급만, 승인 사용자는 C·D 와 소속·겸직 부서의 B급, ADMIN 은 B·C·D 전부. A급은 누구에게도 쓰지 않음."""
-    depts = visible_set(ctx)
-    return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, depts)]
+    v = viewer(ctx)
+    return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, v)]
 
 
 @dataclass(frozen=True)
 class AuthorizationScope:
     """요청자 불변 열람 권한 범위(P0-2). 재검색·필터 완화 과정에서 절대 확대하지 않습니다."""
-    visible_depts: tuple[str, ...] | None  # None 은 전체(ADMIN)
-    shield: Shield | None  # 핵심 보호 조건(`_shield`)
+    viewer: Viewer
+    derive: bool  # ⓐ2 갈래: 볼 수 있는 A급도 쓰지 않음
     packs: tuple[str, ...]
     today: date
 
@@ -90,10 +78,9 @@ class SearchCriteria:
 def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
                         gate: Gate) -> AuthorizationScope:
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
-    depts = visible_set(ctx)
     return AuthorizationScope(
-        visible_depts=None if depts is None else tuple(depts),
-        shield=_shield(ctx, depts, gate),
+        viewer=viewer(ctx),
+        derive=_derives(gate),
         packs=tuple(packs),
         today=today,
     )
@@ -104,14 +91,6 @@ class AccessFilter:
     """어댑터로 넘기는 불변 열람·범위 조합(`AuthorizationScope ∩ SearchCriteria`). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
     scope: AuthorizationScope
     criteria: SearchCriteria = SearchCriteria()
-
-    @property
-    def visible_depts(self) -> tuple[str, ...] | None:
-        return self.scope.visible_depts
-
-    @property
-    def shield(self) -> Shield | None:
-        return self.scope.shield
 
     @property
     def packs(self) -> tuple[str, ...]:
@@ -153,11 +132,7 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
     sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
     if scope.exclude_benchmark_reference:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    if scope.visible_depts is not None:
-        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
-    if scope.shield is not None:
-        sql += Sql(" AND ") + shield_sql(scope.shield, d)
-    return sql
+    return sql + _view(scope.viewer, scope.derive, d)
 
 
 def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
@@ -186,12 +161,12 @@ def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d",
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
     """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
     감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
-    depts = visible_set(ctx)
-    if depts is None:
+    who = viewer(ctx)
+    if who.depts is None:
         return None
     bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND NOT ({d}.allowed_depts && $?::text[])", (packs, depts))
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(who, d)
 
 
 def hidden_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:

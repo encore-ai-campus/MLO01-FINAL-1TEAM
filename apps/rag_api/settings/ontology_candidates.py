@@ -1,7 +1,7 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 소속 밖 A급이면 없는 후보처럼(목록에 없음, 404).
-  판정은 용어 사전 · 문서 관리와 같은 `not_outside_sql`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
+  판정은 용어 사전과 같은 `document_view.view_sql`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
   같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`_candidates`)와 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
@@ -41,7 +41,8 @@ from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import Edit, _pii
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.protection_sql import derivable_sql, not_outside_sql
+from rag_shared.policy.document_view import view_sql, viewer
+from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
@@ -135,7 +136,7 @@ def _shown(task: dict) -> dict:
 async def _candidates(conn, ctx, filters: Sql, tail: Sql) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
-    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=not_outside_sql(ctx, "d"),
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(viewer(ctx).any_dept(), "d"),
                        filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 

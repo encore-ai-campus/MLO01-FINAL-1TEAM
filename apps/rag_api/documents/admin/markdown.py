@@ -12,8 +12,8 @@ from rag_api.auth.context import AuthContext
 from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs, read_level
 from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
-from rag_api.knowledge_engine.acl import visible_set
 from rag_shared.policy import denial_reason
+from rag_shared.policy.document_view import can_view, viewer
 from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render
 from rag_shared.upload_formats import MARKDOWN
@@ -26,8 +26,7 @@ def _denied_reason(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
     """막는 까닭(감사의 `reason`). 문서의 지금 열람 부서에 들지 않거나, 문서 · 판 가운데 하나라도 소속 밖 A급이거나, 머리말을 못 읽음."""
     if reason := _review_access(ctx, doc, target).reason:
         return reason
-    depts = visible_set(ctx)
-    return None if depts is None or set(depts) & set(doc["allowed_depts"]) else denial_reason(doc["security_level"])
+    return None if can_view(viewer(ctx), doc["security_level"], doc["allowed_depts"]) else denial_reason(doc["security_level"])
 
 
 async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access) -> tuple[str, str]:

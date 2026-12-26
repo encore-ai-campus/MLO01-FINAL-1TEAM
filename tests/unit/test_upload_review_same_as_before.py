@@ -17,7 +17,8 @@ from rag_pipeline import ingestion
 from rag_pipeline.document_lookup import DocInfo
 from rag_shared.errors import ApiError
 from rag_shared.policy.permission import UPLOADS, Action, granted, permitted
-from rag_shared.policy.protection import Gate, is_outside, passes_outside
+from rag_shared.policy.document_view import blocks, can_view, viewer
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 from rag_shared.workflow_policy import PendingVersion, can_open_review, capabilities_for, evaluate_review, evaluate_upload
@@ -114,7 +115,7 @@ def test_the_refusal_without_the_visibility_check_before_it():
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
             b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
-            hidden = is_outside(ctx, doc.security_level, doc.allowed_depts)
+            hidden = not can_view(viewer(ctx).any_dept(), doc.security_level, doc.allowed_depts)
             assert (b.refused == "grade_a_denied") == hidden
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
@@ -124,7 +125,7 @@ def test_the_refusal_without_the_visibility_check_before_it():
 def review_differs(before, now, rnd) -> list[str]:
     """한 사람과 한 문서에서 승인 · 반려 · 변경점의 답이 다른 까닭."""
     ctx, found, by, waiting = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice([U1, U2, None]), rnd.choice([None, *KINDS])
-    if is_outside(ctx, found.security_level, found.allowed_depts) and not passes_outside(Gate.REVIEW, ctx):
+    if blocks(Gate.REVIEW, ctx, asdict(found)):
         return []  # 이 판정 앞에서 404
     doc = {"dept_owner": found.dept_owner, "doc_type": found.doc_type, "security_level": found.security_level, "allowed_depts": found.allowed_depts}
     g, pending = granted(ctx, now.review_rules), PendingVersion(waiting or found.doc_type, rnd.choice("ABCD"), by)
