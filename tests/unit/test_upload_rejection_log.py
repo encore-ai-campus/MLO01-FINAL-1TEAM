@@ -7,7 +7,9 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 from test_ingestion import DOC, URL, act_as, make_app, who
 
+from rag_pipeline.config import Config
 from rag_shared.errors import ApiError, install_error_handlers
+from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER
 from rag_shared.logs import JsonFormatter
 
 OVER = b"a" * (11 * 1024 * 1024)  # 기본 상한 10MiB 를 넘김
@@ -74,15 +76,23 @@ def test_accepted_refused_and_other_paths_are_not_logged(app, caplog):
     assert rejected(caplog) == []
 
 
-def test_only_the_app_that_gives_its_upload_path_logs(caplog):
+def test_the_shared_handler_only_tells_the_app_that_an_error_went_out(caplog):
+    """무엇을 남길지는 앱이 정함. 알릴 곳을 주지 않은 앱(APP)은 전과 같음."""
     caplog.set_level(logging.INFO)
-    for path, count in ((None, 0), ("/up", 1)):
+    told = []
+    for listen in ({}, {"on_error": lambda request, status, codes: told.append((request.url.path, status, codes))}):
         app = FastAPI()
-        install_error_handlers(app, lambda request: "t-1", **({"upload_path": path} if path else {}))
+        install_error_handlers(app, lambda request: "t-1", **listen)
 
-        @app.post("/up")
-        @app.post("/other")
+        @app.post("/a")
         async def refuse():
-            raise ApiError(422, "VALIDATION_FAILED", "글")
-        assert [TestClient(app).post(p).status_code for p in ("/up", "/other")] == [422, 422]
-        assert len(rejected(caplog)) == count
+            raise ApiError(422, "VALIDATION_FAILED", "글", {"issues": ["DATA:X", "DATA:Y"]})
+        assert [TestClient(app).post(p).status_code for p in ("/a", "/none")] == [422, 404]
+    assert told == [("/a", 422, ["DATA:X", "DATA:Y"]), ("/none", 404, ["NOT_FOUND"])] and rejected(caplog) == []
+
+
+def test_the_internal_path_of_the_same_app_is_not_logged(app, caplog):
+    caplog.set_level(logging.INFO)
+    app.state.cfg = Config("x", "raw", pipe_settings_sync_token="t" * 40)
+    res = TestClient(app).post(SETTINGS_SYNC_PATH, json={"op": "wrong"}, headers={SETTINGS_SYNC_TOKEN_HEADER: "t" * 40})
+    assert res.status_code == 422 and rejected(caplog) == []

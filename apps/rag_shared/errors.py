@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException
 
 log = logging.getLogger(__name__)
-FORMAT_ERRORS = frozenset({400, 413, 415, 422})  # 올린 것의 형식이 틀림(16차 회신 2절 #1)
 # DB 에 연결하지 못함 → 503(약속서 00 4.3). SQL 오류 등은 500. 풀이 다 차면 시간 제한 없이 기다리고,
 # TimeoutError 는 새 연결을 맺을 때(DB_CONNECT_TIMEOUT_S)만 나며 OSError 하위라 여기서 잡힘.
 # 그래서 다른 시간 초과(LLM 등)를 그 자리에서 잡지 않고 올리면 503 이 됨 — 그런 곳은 직접 잡을 것
@@ -80,18 +79,14 @@ class CheckFailed(Exception):
     다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
 
 
-def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *, upload_path: str | None = None) -> None:
+def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *,
+                           on_error: Callable[[Request, int, list[str]], None] | None = None) -> None:
     """앱이 내는 4xx·5xx 를 모두 `{"error": {"code", "message", "trace_id"}}` 로(약속서 00 4절). `trace_id` 는 앱마다 접두사가 다름.
-    `upload_path` 를 주면 그 주소로 올린 것이 형식 검사에 걸릴 때 운영 로그에 한 줄(감사에는 남기지 않음)."""
-
-    def _log_rejected(request: Request, http_status: int, codes: list[str]) -> None:
-        path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
-        if path == upload_path and http_status in FORMAT_ERRORS:
-            log.info("올린 것을 받지 않음(%d)", http_status,
-                     extra={"event": "ingest.rejected", "trace_id": trace_id(request), "code": " ".join(codes)})
+    `on_error` 는 오류를 낼 때마다 (요청, 상태, 오류 코드 목록)으로 부름. 무엇을 할지는 앱이 정함."""
 
     def _error(request: Request, http_status: int, code: str, message: str, headers=None, extra: dict | None = None) -> JSONResponse:
-        _log_rejected(request, http_status, (extra or {}).get("issues") or [code])
+        if on_error is not None:
+            on_error(request, http_status, (extra or {}).get("issues") or [code])
         headers = {**(headers or {}), "Cache-Control": "no-store"}  # 모든 오류 응답: 요청자마다 다른 판정(원문 403·404 등)이 공유 캐시에 남지 않게
         if http_status == 401:  # 모든 401 에(RFC 9110 15.5.2, 약속서 00 4.2). 본문은 그대로
             headers["WWW-Authenticate"] = "Bearer"
