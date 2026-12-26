@@ -12,6 +12,7 @@ from rag_api.contracts.common import trace_id
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 from rag_shared.policy_settings import request_policy, role_policy
+from rag_shared.policy_settings.account_permissions import changes_any
 
 router = APIRouter()
 _403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: "
@@ -28,13 +29,8 @@ def _asker(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted
 Asker = Annotated[service.Asker, Depends(_asker)]
 
 
-def _none_at_all(asker: service.Asker) -> bool:
-    """고정한 설정으로 보아 바꿀 수 있는 역할이 하나도 없는지. 전사 관리자가 없을 때만 열리는 길은 열린 것으로 치고, 정확한 판정은 서비스가 DB 를 읽고 함."""
-    return not asker.reach(chiefs=0).take
-
-
 async def _reader(asker: Asker) -> service.Asker:
-    if _none_at_all(asker):
+    if not changes_any(asker.ctx, asker.roles, asker.rules):
         raise service.not_allowed()
     return asker
 
@@ -42,7 +38,7 @@ async def _reader(asker: Asker) -> service.Asker:
 async def _changer(request: Request, user_id: UUID, asker: Asker) -> service.Caller:
     """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
     caller = service.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
-    if _none_at_all(asker):
+    if not changes_any(asker.ctx, asker.roles, asker.rules):
         raise service.refused(request.app.state.pool, caller, user_id)
     return caller
 

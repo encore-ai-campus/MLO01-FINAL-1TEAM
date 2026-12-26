@@ -1,0 +1,46 @@
+"""`GET /ui/context` 가 화면에 알려 주는 내 역할의 이름과 역할 바꾸기 메뉴. 메뉴는 `/admin/v1/accounts` 의 문과 같은 답이어야 한다."""
+from datetime import UTC, datetime
+
+import pytest
+from fakes import settings_snapshot
+from fastapi.testclient import TestClient
+from view_rules import person, with_roles
+
+from rag_api.main import create_app
+from rag_shared.auth_context import AuthContext
+from rag_shared.policy_settings.account_permissions import AccountPermissions
+from rag_shared.policy_settings.roles import RolesPolicy
+
+ANONYMOUS = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC))
+MADE = RolesPolicy.model_validate(with_roles(PLANNER={"name": "기획", "can": ["edit_permissions"]}, EMPLOYEE={"name": "직원"}))
+PLANNERS = AccountPermissions.model_validate({"rules": [{"who": {"roles": ["PLANNER"]}, "roles": ["ADMIN"]}, {"who": {"roles": ["EMPLOYEE"]}, "roles": ["NEW_HIRE"]}]})
+
+
+def asked(ctx, **settings) -> tuple:
+    async def sign_in(_request):
+        return ctx
+    app = create_app(auth_resolver=sign_in)
+    app.state.settings_snapshot, app.state.pool = settings_snapshot(departments={}, **settings), None  # DB 를 읽지 않음
+    client = TestClient(app, raise_server_exceptions=False)
+    r = client.get("/api/v1/ui/context")
+    assert r.status_code == 200, r.text
+    seen = r.json()["workflow_capabilities"]["can_change_roles"]
+    assert (client.get("/admin/v1/accounts").status_code not in (401, 403)) is seen
+    return r.json()["role_name"], seen
+
+
+@pytest.mark.parametrize("ctx, expected", [
+    (person("CEO", None), ("대표이사", True)), (person("ADMIN", "FIN"), ("시스템 관리자", True)), (person("DEPT_MANAGER", "HR"), ("부서 관리자", True)),
+    (person("DEPT_MANAGER", "FIN"), ("부서 관리자", False)), (person("EMPLOYEE", "HR"), ("사원", False)), (ANONYMOUS, (None, False)),
+    (person("CEO", status="PENDING"), (None, False)), (person("GHOST"), ("GHOST", False)),
+])
+def test_the_screen_learns_the_name_and_the_menu(ctx, expected):
+    assert asked(ctx) == expected
+
+
+def test_the_menu_follows_the_company_not_the_role_name():
+    """이름으로 가르면 틀림: 줄이 있어도 줄 수 있는 역할이 하나도 없으면 메뉴도 없음."""
+    company = {"roles": MADE, "account_permissions": PLANNERS}
+    assert asked(person("PLANNER"), **company) == ("기획", False)
+    assert asked(person("EMPLOYEE"), **company) == ("직원", True)
+    assert asked(person("DEPT_MANAGER", "HR"), **company) == ("부서 관리자", False)

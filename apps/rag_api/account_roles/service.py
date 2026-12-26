@@ -76,7 +76,7 @@ async def _holders(conn, role: str) -> int:
 def _item(row, roles: RolesPolicy) -> AccountItem:
     role = row["role"].upper()
     return AccountItem(user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), role=role,
-                       role_name=roles.roles[role].name if role in roles.roles else role)
+                       role_name=roles.name_of(role))
 
 
 def _in_order(roles: RolesPolicy) -> list[str]:
@@ -110,7 +110,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         rows = await conn.fetch(sql, *args)
     page = rows[:query.limit]
     return AccountListResponse(
-        total=total, assignable_roles=[AssignableRole(role=key, name=roles.roles[key].name) for key in _in_order(roles) if key in may.give],
+        total=total, assignable_roles=[AssignableRole(role=key, name=roles.name_of(key)) for key in _in_order(roles) if key in may.give],
         accounts=[_item(row, roles) for row in page], next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)
 
 

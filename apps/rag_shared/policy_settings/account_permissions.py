@@ -68,6 +68,11 @@ def reach(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *, ch
     return Reach(shared, frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
 
 
+def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> bool:
+    """설정만으로 보아 바꿀 수 있는 역할이 하나라도 있는지. 전사 관리자가 없을 때만 열리는 길은 열린 것으로 치고, 정확한 판정은 DB 를 읽는 쪽이 함."""
+    return bool(reach(ctx, roles, rules, chiefs=0).take)
+
+
 # 회사가 안 바꿨을 때: 시스템 관리자(25차 36줄)와 인사팀장. 인사팀장이 부서 관리자까지 임명하는 것은 12-27 사용자 결정(22차 153줄은 사원 · 신입까지)
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
     {"who": {"roles": ["ADMIN"]}, "roles": ["*"]},
