@@ -387,7 +387,7 @@ def test_access(app, ctx, kw, status):
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
     # 올리기의 403 · 문서에 대한 404 만 감사 acl_denied(16차 2절 #1 · 4절 #2)
     doc_id = (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0]
-    reason = "dept_forbidden" if status == 403 else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
+    reason = "dept_forbidden" if status == 403 or doc_id == "IT-HR-002" else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
     expect = [{"via": "upload", "doc_id": doc_id, "mode": kw.get("mode", "new"), "http_status": status,
                "reason": reason, "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}]
     assert app.state.intake.denied == (expect if status in (403, 404) else [])
@@ -397,7 +397,7 @@ def test_hidden_a_grade_and_other_missing_documents_return_the_same_404(app):
     shapes = []
     requests = [("ADMIN", "IT-LGL-001", "LGL", "grade_a_denied"),
                 ("DEPT_MANAGER", "IT-LGL-001", "LGL", "grade_a_denied"),
-                ("DEPT_MANAGER", "IT-HR-002", "HR", "not_found"),
+                ("DEPT_MANAGER", "IT-HR-002", "HR", "dept_forbidden"),
                 ("DEPT_MANAGER", "IT-HR-999", "HR", "not_found")]
     for role, doc_id, dept, reason in requests:
         act_as(app, who(role))

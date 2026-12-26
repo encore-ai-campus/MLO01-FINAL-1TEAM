@@ -36,7 +36,7 @@ from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
 from rag_shared.policy.document_view import can_view, viewer
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
-from rag_shared.policy.protection import withheld
+from rag_shared.policy.protection import denial_reason
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
@@ -135,7 +135,7 @@ class _UploadDenied(ApiError):
 
 
 def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
-    """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
+    """이 요청자에게 있는 문서인지."""
     return existing is not None and can_view(viewer(ctx), existing.security_level, existing.allowed_depts)
 
 
@@ -161,12 +161,12 @@ def _check_access(
     always_review: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
-    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
-    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
+    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2)이고, 막은 까닭은 감사에만 남음(16차 93줄).
+    문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
     if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and withheld(existing.security_level) else "not_found"
+        reason = denial_reason(existing.security_level) if existing else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)

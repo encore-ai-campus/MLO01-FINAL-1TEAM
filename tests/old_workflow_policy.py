@@ -9,7 +9,7 @@ from rag_pipeline.document_lookup import DocInfo
 from rag_shared.auth_context import AuthContext
 from rag_shared.errors import NOT_ALLOWED, ApiError
 from rag_shared.policy.permission import ALL_ROLES, Action, Rule, Who, covers, granted
-from rag_shared.policy.protection import withheld
+from rag_shared.policy.protection import denial_reason
 from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions, from_workflow_policy
 from rag_shared.source_check import security_level
@@ -256,7 +256,7 @@ def check_access(
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version" and not ingestion._can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and withheld(existing.security_level) else "not_found"
+        reason = denial_reason(existing.security_level) if existing else "not_found"
         raise ingestion._UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level
