@@ -7,7 +7,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 import dataclasses
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -102,8 +102,7 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None,
-                 on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
@@ -249,8 +248,6 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         return await insufficient(status)
 
     evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
-    if on_evidence_selected is not None:
-        on_evidence_selected([c.chunk_id for c in evidence])
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 

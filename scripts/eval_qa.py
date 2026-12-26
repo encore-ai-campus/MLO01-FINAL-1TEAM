@@ -38,6 +38,7 @@ from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
@@ -461,15 +462,15 @@ class Recording:
 
 async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
-    sent: list[str] = []
+    trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
                                   review_cycle=DEFAULTS["document_review_cycle"])
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
-                                    on_evidence_selected=sent.extend)
-    return response, sent
+                                    trail=trail)
+    return response, [chunk.chunk_id for chunk in trail.evidence]
 
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:

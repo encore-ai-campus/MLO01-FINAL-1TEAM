@@ -305,10 +305,11 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         bound = real.bind(*args, **kw)  # 안 맞으면 TypeError
         bound.apply_defaults()
         seen.append(bound.arguments)
+        bound.arguments["trail"].evidence = [NS(chunk_id="D::v1::c001"), NS(chunk_id="D::v1::c002")]
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", [])
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", ["D::v1::c001", "D::v1::c002"])  # 고른 근거의 번호
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
