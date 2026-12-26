@@ -46,11 +46,13 @@ def test_defaults_match_current_behavior():
         {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
 
 
-EVIDENCE = {"evidence_chunks": 5, "similarity_min": 0.21, "followup_min": 0.25, "coverage": {"chunks": 10, "min": 0.40, "procedure": None}}
+EVIDENCE = {"evidence_chunks": 5, "similarity_min": 0.21, "followup_min": 0.25, "coverage": {"chunks": 10, "min": 0.40, "procedure": None}, "checks": []}
+OFFICIAL, DISTINCT = ({"piece": name, "min": 2} for name in ("official_documents", "distinct_documents"))
 
 
 @pytest.mark.parametrize("change", [{"evidence_chunks": 1}, {"similarity_min": 1}, {"followup_min": 1e-9}, {"coverage": {"chunks": 20, "min": 1.0}},
-                                    {"coverage": {"chunks": 1, "min": 0.4, "procedure": {"one": 0.25, "joined": 1}}}])
+                                    {"coverage": {"chunks": 1, "min": 0.4, "procedure": {"one": 0.25, "joined": 1}}},
+                                    {"checks": [DISTINCT, OFFICIAL | {"min": 1}]}, {"checks": [DISTINCT, OFFICIAL], "evidence_chunks": 2}, {"checks": [OFFICIAL | {"min": 5}]}])
 def test_answer_evidence_accepts_the_ends(change):
     parse_setting("answer_evidence", EVIDENCE | change)
 
@@ -61,6 +63,9 @@ def test_answer_evidence_accepts_the_ends(change):
     *(EVIDENCE | {name: v} for name in ("similarity_min", "followup_min") for v in (0, -0.1, 1.01, "0.2", True, None)),  # 0 이면 그 조건을 끈 것과 같음
     *(EVIDENCE | {"coverage": EVIDENCE["coverage"] | c} for c in ({"chunks": 0}, {"chunks": 21}, {"min": 0}, {"min": 1.1}, {"procedure": {}}, {"procedure": {"one": 0.2}},
                                                                  {"procedure": {"one": 0, "joined": 0.5}}, {"typo": 1})),
+    *(EVIDENCE | {"checks": c} for c in ([DISTINCT, DISTINCT], [OFFICIAL, OFFICIAL | {"min": 1}], [DISTINCT | {"min": 1}], [OFFICIAL | {"min": 0}], [OFFICIAL | {"min": 6}], [{"piece": "distinct_documents"}],
+                                         [DISTINCT | {"min": 2.0}], [DISTINCT | {"piece": "coverage"}], [DISTINCT | {"typo": 1}], ["distinct_documents"], None, {})),
+    EVIDENCE | {"checks": [DISTINCT | {"min": 3}], "evidence_chunks": 2},  # 넘기는 조각보다 많은 문서: 늘 답하지 않게 됨
     EVIDENCE | {"coverage": None}, EVIDENCE | {"coverage": {"chunks": 10}}])
 def test_answer_evidence_refuses_values_that_turn_a_condition_off(raw):
     with pytest.raises(ValidationError):

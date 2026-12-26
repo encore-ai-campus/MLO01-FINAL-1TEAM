@@ -20,7 +20,7 @@ from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
-from rag_api.qa.evidence import Judged, judge
+from rag_api.qa.evidence import Judged, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
@@ -193,13 +193,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
     orig_tokens = tokenize_ko(req.question)
     law_min = settings.evidence.similarity_min  # 사내 근거와 같은 하한(18차 회신 2절 2)
+    picked = len(set(req.doc_ids or ()))
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
 
     async def look(kind: str, text: str, tokens: list[str], *, novel: Collection[str] = (), **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
             found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
-        judged = judge(found, tokens, stats, settings.evidence, procedure=analysis.procedure, novel=novel)
+        judged = judge(found, tokens, stats, settings.evidence, procedure=analysis.procedure, novel=novel, picked=picked)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged
 
@@ -234,6 +235,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         with trail.timed("recheck"):
             return set(await visible_now([*sent_docs, *others]))
 
+    def too_few(shown: list[RetrievedChunk]) -> bool:
+        """응답에 싣는 근거가 회사가 더한 조건에 모자란지. 넘길 때는 여럿이었어도 인용이나 남은 발췌는 하나일 수 있음."""
+        trail.shown = check_documents((c.doc for c in shown), settings.evidence, picked)
+        return any(p.short for p in trail.shown)
+
     async def check_before_sending() -> None:
         if not (await still_visible()).issuperset(sent_docs):
             raise LLMFailed("LLM_UNAVAILABLE", "evidence_closed")
@@ -243,12 +249,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         그사이 볼 수 없게 된 문서의 발췌는 빼고, 남는 것이 없으면 근거 부족."""
         trail.llm_error = code
         notices, visible = await discoverable(), await still_visible()
-        if not visible:
+        left = [c for c in evidence if c.doc.doc_id in visible]
+        if not left or too_few(left):
             return await insufficient(status)
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale))
-                      for c in evidence if c.doc.doc_id in visible],
+                      for c in left],
             notices=notices, related_laws=laws,
             status=Status(is_fallback=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
 
@@ -319,6 +326,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)
     cited = [evidence[i] for i in sorted({i for _, idx in kept for i in idx})]
+    if too_few(cited):
+        return await insufficient(status)
     by_doc = {c.doc.doc_id: c.doc for c in cited}  # 인용 문서(처음 나온 순서)
     notices = await discoverable()
     notices += [ScheduledNotice(kind="scheduled_revision", doc_id=d.doc_id, effective_from=d.effective_from,
