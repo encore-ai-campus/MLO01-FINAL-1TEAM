@@ -45,7 +45,9 @@ def process_changes(row, requested: dict, at: datetime, caller: detail.Caller) -
 def finishes(changes: dict, policy: FeedbackPolicy) -> bool:
     """신고를 끝내는 변경인지. 더 갈 곳이 없는 상태도 끝내기: 끝 상태에서 빼 두고 비켜 가지 못하게."""
     status = changes.get("review_status")
-    return status is not None and (status in policy.final_states or not policy.transitions.get(status))
+    if status is None:
+        return False
+    return status in policy.final_states or not policy.transitions.get(status)
 
 
 def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
