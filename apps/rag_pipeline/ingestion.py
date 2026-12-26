@@ -11,7 +11,7 @@ import contextlib
 import hashlib
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from typing import Annotated, Any, Literal
 
 import asyncpg
@@ -200,7 +200,8 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: DocumentWorkflowPolicy,
-    **source: Any,  # 올린 형식과 늘 검수로 보낼 형식(`evaluate_upload`)
+    source_format: str,
+    review_formats: Collection[str],  # 늘 검수로 보낼 형식
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
@@ -235,7 +236,8 @@ def _check_access(
         existing_doc_type=existing.doc_type if existing else None,
         existing_sec_level=existing.security_level if existing else None,
         existing_has_pending_review=existing.has_pending_review if existing else False,
-        **source,
+        source_format=source_format,
+        review_formats=review_formats,
     )
     if not decision.allowed and decision.http_status == 403:
         raise _UploadDenied(403, decision.error_code, decision.message, decision.audit_reason or "role_required")
@@ -393,8 +395,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy, source_format=source_format,
-                                                         review_formats=formats.review)
+        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy, source_format, formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
