@@ -112,7 +112,7 @@ def create_app(
         app.state.upload_review_policy = upload_review_policy
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)
-    install_error_handlers(app, ingestion.trace_id)
+    install_error_handlers(app, ingestion.trace_id, upload_path=ingestion.router.prefix)
     install_auth_resolver(app, auth_resolver or pipeline_auth_context)
     generate = app.openapi
 
