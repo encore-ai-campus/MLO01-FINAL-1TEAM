@@ -23,6 +23,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
+from rag_shared.policy.document_view import Group, Reader, Viewer
 from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from rag_shared.policy_settings import DEFAULTS
@@ -96,6 +97,7 @@ class FakePorts:
                  graph_docs=None, edge_sources=None, graph_targets=(None, None, None), visible_docs=None,
                  visible_graph_nodes=None, hidden_docs=None, discoverable=(), drop_chunk_ids=()):
         self.calls: dict[str, tuple] = {}
+        self.versions = 0  # 볼 수 있는 현행 판의 수
         self.step_calls: list[tuple] = []
         self.hydrate_calls: list[tuple] = []
         self._kw = [KeywordHit(r["chunk_id"], r["doc_id"], r.get("bm25")) for r in keyword_rows]
@@ -209,6 +211,10 @@ class FakePorts:
                 ports.calls["graph_targets"] = (ctx, list(packs), list(target_ids), today)
                 ports.calls["graph_targets_gate"] = gate
                 return ports._graph_targets
+
+            async def visible_versions(self, flt, limit):
+                ports.calls["visible_versions"] = (flt, limit)
+                return [UUID(int=n) for n in range(ports.versions)][:limit]
 
             async def visible_docs(self, flt):
                 ports.calls["visible_docs"] = (flt,)
@@ -648,6 +654,37 @@ def test_discoverable_hints_widen_with_synonyms_even_when_expansion_off():
                                            .discoverable_hints("지결 기한", default_reader(HR), today=D1))
     assert [h.doc_id for h in hints(False)] == [h.doc_id for h in hints(True)] == ["D2"]  # 지결 → 지출결의서(스위치와 무관)
     assert hints(False, cap=0) == []  # 넓히는 토큰 수 상한은 ONTOLOGY_EXPANSION_MAX_TOKENS
+
+
+SPLIT = Reader(HR, Viewer((Group(("PUBLIC", "ALL_EMP"), None), Group(("HR",), ("official_policy",))), ()))  # 종류를 나눈 규칙의 직원
+
+
+def _channels(who, versions, mode="flat"):
+    p = FakePorts([row("A", doc_id="D1", bm25=2.0)], [row("A", doc_id="D1", distance=0.1)], rep_rows=[row("n", doc_id="N")], graph_docs={"D1": "제목"},
+                  edges=[edge("precedes", "D1", "N", source_doc_id="D1")])
+    p.versions = versions
+    asyncio.run(p.engine(config=cfg(ontology_expansion_mode=mode)).retrieve(RetrievalQuery("지결 기한", strategy="graph_hybrid", gate=Gate.READ), who, today=D1))
+    return p
+
+
+@pytest.mark.parametrize("mode", ["flat", "hierarchical"])
+@pytest.mark.parametrize("versions, by_number", [(0, True), (1000, True), (1001, False)])
+def test_a_split_rule_searches_by_the_versions_it_may_see(versions, by_number, mode):
+    """종류를 나눈 규칙이면 볼 수 있는 판의 번호를 먼저 읽어 찾음. 1,000건을 넘으면 처음 조건으로. 채우기와 그래프에는 늘 처음 조건(그 사이 닫힌 문서가 빠지게)."""
+    p = _channels(SPLIT, versions, mode)
+    first, limit = p.calls["visible_versions"]
+    assert (first.version_ids, limit) == (None, 1001)
+    for name in ("keyword", "vector"):
+        ids = p.calls[name][0].version_ids
+        assert (ids is not None and len(ids) == versions) if by_number else ids is None, name
+    for name in ("graph_docs", "step_edges", "verify_assertions", "representative"):
+        assert p.calls[name][0] == first, name
+    assert p.hydrate_calls and all(flt == first for flt, _ in p.hydrate_calls)
+
+
+def test_the_default_rule_never_reads_the_versions_first():
+    p = _channels(default_reader(HR), 3)
+    assert "visible_versions" not in p.calls and p.calls["keyword"][0].version_ids is None
 
 
 def test_doc_ids_reach_every_channel():

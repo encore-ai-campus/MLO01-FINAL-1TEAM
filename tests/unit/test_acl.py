@@ -1,9 +1,13 @@
+import asyncio
+from dataclasses import replace
 from datetime import date, datetime
+from uuid import UUID
 
 import pytest
 
 from readers import default_reader, sees
 from rag_api.auth.context import AuthContext
+from rag_api.knowledge_engine import pg_backend
 from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, SearchCriteria, Sql, access_filter,
                                           acl_predicate, active_packs, authorization_scope, criteria_predicate_sql,
                                           denied_predicate, hidden_predicate, predicate, render, scope_predicate_sql,
@@ -128,6 +132,26 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
     with_bm = access_filter(default_reader(admin), [*packs, "benchmark"], TODAY, gate=Gate.READ)
     assert with_bm.exclude_benchmark_reference is False
     assert predicate(with_bm) == acl_predicate(default_reader(admin), [*packs, "benchmark"], TODAY, gate=Gate.READ)
+
+
+def test_versions_read_first_replace_the_whole_condition():
+    flt = access_filter(default_reader(ctx(status="ACTIVE", dept="HR")), ["base"], TODAY, doc_types=("ojt_guide",), gate=Gate.READ)
+    found = replace(flt, version_ids=(UUID(int=1),))
+    assert predicate(found, v="y") == Sql("y.version_id = ANY($?::uuid[])", ([UUID(int=1)],))
+    assert predicate(replace(flt, version_ids=())).args == ([],)  # 볼 수 있는 것이 없으면 아무것도 안 나옴
+
+
+@pytest.mark.parametrize("few, settings", [(True, ("hnsw.iterative_scan = 'relaxed_order'", "enable_indexscan = off")), (False, ("hnsw.iterative_scan = 'relaxed_order'",))])
+def test_a_meaning_search_by_version_does_not_walk_the_index(monkeypatch, few, settings):
+    seen = []
+
+    async def fetch(pool, given, template, **params):
+        seen.append(tuple(given))
+        return []
+    monkeypatch.setattr(pg_backend, "_fetch_with", fetch)
+    flt = access_filter(default_reader(ctx(status="ACTIVE", dept="HR")), ["base"], TODAY, gate=Gate.READ)
+    asyncio.run(pg_backend.PgVectorIndex(None).search(replace(flt, version_ids=(UUID(int=1),)) if few else flt, [0.0], 5))
+    assert seen == [settings]
 
 
 def test_authorization_scope_is_immutable_and_criteria_only_narrows():

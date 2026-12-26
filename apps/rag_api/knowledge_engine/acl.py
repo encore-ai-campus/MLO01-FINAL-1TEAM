@@ -11,6 +11,7 @@
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date
+from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_shared.concept_access import usable_concept
@@ -71,6 +72,11 @@ class AuthorizationScope:
     def exclude_benchmark_reference(self) -> bool:
         return "benchmark" not in self.packs
 
+    @property
+    def split(self) -> bool:
+        """규칙이 종류를 나눠 조건이 둘 이상의 묶음인지. 좁게 보는 사람은 그 조건으로 바로 찾으면 색인을 끝까지 읽음."""
+        return len(_among(self.viewer, self.packs).groups) > 1
+
 
 @dataclass(frozen=True)
 class SearchCriteria:
@@ -96,6 +102,7 @@ class AccessFilter:
     """어댑터로 넘기는 불변 열람·범위 조합(`AuthorizationScope ∩ SearchCriteria`). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
     scope: AuthorizationScope
     criteria: SearchCriteria = SearchCriteria()
+    version_ids: tuple[UUID, ...] | None = None  # 이 조건에 드는 현행 판을 먼저 읽은 것. 후보를 찾을 때만 쓰고, 본문을 채울 때는 처음 조건을 다시 검
 
     @property
     def packs(self) -> tuple[str, ...]:
@@ -153,7 +160,9 @@ def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
 
 
 def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
-    """AccessFilter 를 PG SQL 조각으로 번역합니다(`scope ∩ criteria` 축소 전용)."""
+    """AccessFilter 를 PG SQL 조각으로 번역합니다(`scope ∩ criteria` 축소 전용). 판의 번호를 먼저 읽었으면 그 번호로."""
+    if flt.version_ids is not None:
+        return Sql(f"{v}.version_id = ANY($?::uuid[])", (list(flt.version_ids),))
     return scope_predicate_sql(flt.scope, d, v) + criteria_predicate_sql(flt.criteria, d)
 
 

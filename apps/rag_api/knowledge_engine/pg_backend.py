@@ -188,6 +188,14 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
 
+# 조건에 드는 현행 판의 번호(규칙이 종류를 나눈 회사의 찾기). `{where}` 는 후보 찾기와 같은 조건
+VISIBLE_VERSIONS_SQL = """
+SELECT v.version_id
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where}
+LIMIT {limit}
+"""
+
 # 그래프 1-hop 관계별 탐색(경계 계약 4.9 · 계획 2.3절): 출처 문서 현행·열람 + 승인·활성 + 비A급 + 근거 판 일치(또는 수동 NULL).
 # direction='out' 은 subject_key(idx_knowledge_assertion_walk 활용), direction='in' 은 object_key 기준 결정적 정렬 + LIMIT
 GRAPH_STEP_OUT_SQL = """
@@ -293,7 +301,8 @@ class PgVectorIndex:
     async def search(self, flt: AccessFilter, vector: list[float], k: int) -> list[VectorHit]:
         if k <= 0:
             return []
-        rows = await _vector_fetch(self.pool, VECTOR_SQL, predicate(flt), vector, k)
+        # 번호로 찾을 때는 뜻 색인을 끔: 색인을 가까운 차례로 읽다 훑는 상한에 먼저 닿으면 볼 수 있는 조각이 남았는데도 후보가 모자람. 판이 적어 모두 셈해도 짧음
+        rows = await _vector_fetch(self.pool, VECTOR_SQL, predicate(flt), vector, k, settings=() if flt.version_ids is None else ("enable_indexscan = off",))
         # relaxed_order 는 순서가 조금 어긋날 수 있음. 동점은 chunk_id(LIMIT 경계 동점은 키워드와 같은 한계)
         rows = sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))
         return [VectorHit(r["chunk_id"], r["doc_id"], r["distance"]) for r in rows]
@@ -447,6 +456,10 @@ class DocumentStore:
     async def visible_docs(self, flt: AccessFilter) -> dict[str, str]:
         """조건에 드는 현행 문서 ID → 등급(거부 감사의 reason 등에 씀)."""
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=predicate(flt))}
+
+    async def visible_versions(self, flt: AccessFilter, limit: int) -> list[UUID]:
+        """조건에 드는 현행 판의 번호(많아도 `limit` 건)."""
+        return [r["version_id"] for r in await _fetch(self.pool, VISIBLE_VERSIONS_SQL, where=predicate(flt), limit=limit)]
 
     async def hidden_docs(self, who: Reader, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE·비ADMIN 만)."""

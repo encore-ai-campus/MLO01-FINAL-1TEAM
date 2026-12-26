@@ -3,6 +3,7 @@ import asyncio
 import inspect
 import logging
 import time
+from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 
@@ -25,6 +26,8 @@ from rag_shared.review_cycle import review_due_on
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
+# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음. 같은 답을 얻는 두 방법 가운데 빠른 쪽을 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
+FEW_VERSIONS = 1000
 
 
 @lru_cache(maxsize=4096)
@@ -199,17 +202,18 @@ class KnowledgeEngine:
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
+            found = await _timed(ms, "versions", self._by_version(flt)) if flt.scope.split else flt  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(flt, orig_query, [])),
+                    _timed(ms, "keyword", self._keyword(found, orig_query, [])),
                     (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
-                                        self.keyword.search, flt, exp_only_query, cfg.keyword_top_k)
+                                        self.keyword.search, found, exp_only_query, cfg.keyword_top_k)
                      if exp_only_query else asyncio.sleep(0, [])),
                     (self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
-                                        self.keyword.representative, flt, related, orig_query)
+                                        self.keyword.representative, found, related, orig_query)
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
-                    _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
+                    _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
                 # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
@@ -218,7 +222,7 @@ class KnowledgeEngine:
                 exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(flt, query, related)), _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
+                    _timed(ms, "keyword", self._keyword(found, query, related)), _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
@@ -272,6 +276,11 @@ class KnowledgeEngine:
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
+
+    async def _by_version(self, flt: AccessFilter) -> AccessFilter:
+        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로."""
+        ids = await self.store.visible_versions(flt, FEW_VERSIONS + 1)
+        return replace(flt, version_ids=tuple(ids)) if len(ids) <= FEW_VERSIONS else flt
 
     async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
         """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
