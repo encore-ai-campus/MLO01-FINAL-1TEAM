@@ -462,15 +462,14 @@ def test_a_department_map_applies_to_documents_and_terms_and_stays_the_same(tmp_
     closed = document("STD-ZZZ-901", dept_owner="ZZZ", allowed_depts=["ZZZ", "FIN"], security_level="B")
     first = read(tmp_path / "one", docs=[closed, *FORMS], concepts=[concept("KP-B", "묶음부서표식", dept_owner="ZZZ", security_level="B", allowed_depts=["ZZZ"],
                                                                             source_doc_id="STD-ZZZ-901")])
-    second = read(tmp_path / "two", pack_id="more", docs=[document("STD-FIN-905")])
 
     async def check(bench):
         await bench.owner.execute(FAIL % A)
         with pytest.raises(asyncpg.RaiseError):
             await install(bench, map_departments(first, {"ZZZ": "HR"}))
         await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
-        for pack in (first, map_departments(first, {"ZZZ": "OPS"}), second):
-            with pytest.raises(InstallError, match='another department map: {"ZZZ": "HR"}'):
+        for pack in (first, map_departments(first, {"ZZZ": "OPS"}), map_departments(first, {"ZZZ": "HR", "FIN": "OPS"})):
+            with pytest.raises(InstallError, match='began with the department map {"FIN": "FIN", "ZZZ": "HR"}; finish it with the same map'):
                 await install(bench, pack)
         assert (await install(bench, map_departments(first, {"ZZZ": "HR"})))["status"] == "installed"
         row = await bench.owner.fetchrow("SELECT dept_owner, allowed_depts, content_hash, version_id::text, raw_markdown FROM document JOIN document_version USING (doc_id)"
@@ -479,4 +478,51 @@ def test_a_department_map_applies_to_documents_and_terms_and_stays_the_same(tmp_
         assert (row["dept_owner"], row["allowed_depts"], row["content_hash"], row["version_id"]) == ("HR", ["HR", "FIN"], same["content_hash"], same["version_id"])
         assert "ZZZ" not in row["raw_markdown"].split("---")[1].replace("STD-ZZZ-901", "")
         assert tuple(await bench.owner.fetchrow("SELECT dept_owner, allowed_depts FROM ontology_concept")) == ("HR", ["HR"])
+    go(check)
+
+
+def test_later_packs_send_a_department_elsewhere_only_after_the_earlier_one_closed(tmp_path):
+    """팩마다 FIN 을 어디로 옮기는지. 견주는 것은 가장 최근 설치이고, 앞 표에 없던 부서(OPS)는 더해도 됨."""
+    packs = [read(tmp_path / str(n), pack_id=f"p{n}", docs=[document(f"STD-FIN-91{n}"), *([document(f"STD-OPS-91{n}", dept_owner="OPS")] if n else [])])
+             for n in range(4)]
+    active = "UPDATE department SET is_active = $2 WHERE dept_code = $1"
+
+    async def check(bench):
+        async def refused(n, codes, message):
+            with pytest.raises(InstallError, match=message):
+                await install(bench, map_departments(packs[n], codes))
+            assert await state(bench, packs[n]) is None
+
+        await install(bench, packs[0])
+        assert (await state(bench, packs[0]))["dept_map"] == {"FIN": "FIN"}
+        await refused(1, {"FIN": "HR"}, r"\(FIN: FIN before, HR now\); set RAG_PACK_DEPT_MAP")  # FIN 이 아직 열려 있음
+        await bench.owner.execute(active, "FIN", False)
+        await refused(1, {}, "unknown or inactive departments .*: FIN$")
+        assert (await install(bench, map_departments(packs[1], {"FIN": "HR"})))["status"] == "installed"
+        assert (await state(bench, packs[1]))["dept_map"] == {"FIN": "HR", "OPS": "OPS"}
+        await bench.owner.execute(active, "FIN", True)  # 다시 열려도 가장 최근의 HR 과 견줌
+        await refused(2, {}, r"\(FIN: HR before, FIN now\)")
+        await refused(2, {"FIN": "LGL", "OPS": "LGL"}, r"\(FIN: HR before, LGL now; OPS: OPS before, LGL now\)")
+        assert (await install(bench, map_departments(packs[2], {"FIN": "HR"})))["status"] == "installed"
+        await bench.owner.execute(active, "HR", False)
+        assert (await install(bench, packs[3]))["status"] == "installed"
+        owners = await bench.owner.fetch("SELECT doc_id, dept_owner FROM document WHERE doc_id LIKE 'STD-FIN-91%' ORDER BY 1")
+        assert [r["dept_owner"] for r in owners] == ["FIN", "HR", "HR", "FIN"]
+    go(check)
+
+
+def test_an_interrupted_install_whose_department_closed_can_be_finished(tmp_path):
+    """끊긴 사이 FIN 이 닫히고 다음 팩은 HR 로 옮긴 뒤에도, FIN 을 잠깐 다시 열면 처음 표로 끝낼 수 있음(DB 기록을 고치지 않음)."""
+    first, other = read(tmp_path / "1", docs=FORMS), read(tmp_path / "2", pack_id="other", docs=[document("STD-FIN-920")])
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % A)
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, first)
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version; UPDATE department SET is_active = false WHERE dept_code = 'FIN'")
+        assert (await install(bench, map_departments(other, {"FIN": "HR"})))["status"] == "installed"
+        with pytest.raises(InstallError, match="reopen a department that was closed"):
+            await install(bench, map_departments(first, {"FIN": "HR"}))
+        await bench.owner.execute("UPDATE department SET is_active = true WHERE dept_code = 'FIN'")
+        assert (await install(bench, first))["status"] == "installed"
     go(check)
