@@ -8,7 +8,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.source_check import SECURITY_LEVELS
+from rag_shared.source_check import SECURITY_LEVELS, WHOLE
 
 GRADE_A = "A"
 DISCOVERABLE = "B"  # 못 보는 사람에게 제목 · 소관 부서를 알려 줄 수 있는 등급. A급은 DB CHECK 도 막음
@@ -43,6 +43,11 @@ def needs_admin(ctx: AuthContext, level: Any) -> bool:
 def can_be_discoverable(level: Any) -> bool:
     """존재 공개를 켤 수 있는 등급인지."""
     return level == DISCOVERABLE
+
+
+def department_only(level: Any) -> bool:
+    """전 직원에게 열리지 않는 등급인지(A · B). 모르는 값도 그렇다고 봄."""
+    return level not in WHOLE.values()
 
 
 def denial_reason(*levels: Any) -> Literal["grade_a_denied", "dept_forbidden"]:

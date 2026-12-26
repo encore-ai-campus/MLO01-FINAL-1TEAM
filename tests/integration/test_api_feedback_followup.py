@@ -4,13 +4,14 @@ import csv
 import io
 import json
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
 from fakes import settings_snapshot
 from integration_common import apply_increment
-from test_api_feedback import add_version
+from test_api_feedback import HEADER, add_version
 from test_api_feedback_review import add_feedback
 from test_api_policy_settings import _restore_guard_without_increment
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
@@ -365,5 +366,50 @@ def test_golden_export_stops_with_503_before_the_audit_increment(clock, caplog):
             assert await db.owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
             assert [r.action for r in caplog.records if getattr(r, "event", None) == "db.privilege_missing"] == [
                 "golden_export", "golden_export"]
+
+    asyncio.run(run())
+
+
+def test_a_report_after_moving_to_another_department(clock):
+    """답을 받은 뒤 부서를 옮겨 근거를 못 읽게 된 사람의 신고. 검수자마다 자기 권한으로 판정: B급은 인용만, A급은 답변까지 가림(22차 37줄)."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner, api = db.owner, Api(pool)
+            b_fin, a_fin = await add_version(owner, "MV-B"), await add_version(owner, "MV-A", level="A")
+            open_doc = await add_doc(owner, "MV-C", "C")
+            old = await add_version(owner, "MV-C", version="v0.9", status="archived", current=False, raw=head("C", "ALL_EMP"))
+            admin, fin, hr = user(uid=HR, role="ADMIN", dept="HR"), user(), user(uid=HR, dept="HR")
+            await owner.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at)"
+                                " SELECT u, 'moved-' || right(u::text, 4), 'synthetic', 'HR', 'HR', 'dept_manager', 'active', now() FROM unnest($1::uuid[]) AS u"
+                                " ON CONFLICT DO NOTHING", [HR, FIN])
+            async with http(api.app) as client:
+                async def seen(who, cited) -> tuple:
+                    """신고하고 `who` 로 엶: (답변, 볼 수 있는 인용, 못 보는 인용의 소관 부서, 목록에 뜨는지, 남은 거부)."""
+                    api.ctx = user(uid=HR, role="EMPLOYEE", dept="HR")  # 재무에서 인사로 옮긴 사람
+                    sent = await client.post("/api/v1/feedback", json={"feedback_type": "error_report", "question": "질문", "answer": "답변 글", "cited_chunk_ids": cited})
+                    assert sent.status_code == 201 and sent.json()["warnings"] == [], sent.text
+                    await owner.execute("UPDATE answer_feedback SET created_at = $2 WHERE feedback_id = $1", UUID(sent.json()["feedback_id"]), STAMP)
+                    before = Counter(r["reason"] for r in await owner.fetch(DENIALS))
+                    api.ctx = who
+                    listed = [f["feedback_id"] for f in (await client.get("/admin/v1/feedback")).json()["feedback"]]
+                    got = await client.get(BASE + sent.json()["feedback_id"])
+                    if got.status_code == 404:
+                        return "없음", sent.json()["feedback_id"] in listed
+                    body = got.json()
+                    await later.drain()
+                    denied = list((Counter(r["reason"] for r in await owner.fetch(DENIALS)) - before).elements())
+                    return (body["answer"], [e["visible"] for e in body["evidence"]], [e.get("dept_owner") for e in body["evidence"] if not e["visible"]],
+                            sent.json()["feedback_id"] in listed, denied)
+
+                assert await seen(admin, [b_fin[0]]) == ("답변 글", [True], [], True, [])
+                assert await seen(fin, [b_fin[0]]) == ("답변 글", [True], [], True, [])  # 소관 부서의 신고로 뜸
+                assert await seen(hr, [b_fin[0]]) == ("없음", False)
+                hr_doc = await add_version(owner, "MV-HR", dept="HR", raw=HEADER.replace("FIN", "HR"))
+                assert await seen(hr, [hr_doc[0], b_fin[0]]) == ("답변 글", [True, False], ["FIN"], True, ["dept_forbidden"])
+                assert await seen(admin, [a_fin[0]]) == (None, [False], [None], True, ["grade_a_denied"])
+                assert (await seen(fin, [a_fin[0]]))[:2] == ("답변 글", [True])
+                assert await seen(admin, [open_doc[0]]) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [old[0]]) == ("답변 글", [True], [], True, [])  # 답을 받은 뒤 개정된 문서
+                assert await seen(admin, [open_doc[0], "MV-C::v9.9::c001"]) == (None, [True], [], True, [])  # 그런 판이 없음: 확인 못 한 근거
 
     asyncio.run(run())

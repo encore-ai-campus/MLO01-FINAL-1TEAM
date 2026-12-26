@@ -101,14 +101,6 @@ class Caller:
         return await self.conn.fetchval("SELECT l.detail_json->>'reason' FROM auth_audit_log l JOIN user_account u ON u.user_id = l.actor_user_id WHERE u.login_id = $1"
                                         " AND l.action = 'acl_denied' AND l.detail_json->>'doc_id' = $2 ORDER BY l.created_at DESC LIMIT 1", self.login, doc)
 
-    async def reported(self, chunk: str) -> bool:
-        """신고한 사람이 읽을 수 있다고 본 인용인지: 접수가 근거를 읽는 조회 그대로."""
-        from rag_api.feedback.service import _read_citations
-        me = await self.conn.fetchrow("SELECT user_id, dept_code, extra_depts FROM user_account WHERE login_id = $1", self.login)
-        ctx = AuthContext(principal_type="user", user_id=me["user_id"], status="ACTIVE", role=self.role.upper(), dept_code=me["dept_code"], extra_depts=list(me["extra_depts"]),
-                          active_pack="it_service", snapshot_at=datetime.now(UTC))
-        return chunk in await _read_citations(self.conn, ctx, [chunk])
-
 
 async def search(me):
     return me.a in (await me.post("/api/v1/search/documents", {"query": WORDS, "limit": 30})).text
@@ -151,14 +143,6 @@ async def workflow_title(me):
     return me.a in json.dumps(r.json()["workflow"], ensure_ascii=False)
 
 
-async def reported_citation(me):
-    return await me.reported(f"{me.a}::v2.0::c001")
-
-
-async def reported_citation_of_an_older_version(me):
-    return await me.reported(f"{me.c}::v1.0::c001")
-
-
 async def upload_of_a_new_version(me):
     from rag_pipeline.ingestion import DocInfo, _can_see
     me_row = await me.conn.fetchrow("SELECT dept_code, extra_depts FROM user_account WHERE login_id = $1", me.login)
@@ -176,7 +160,7 @@ async def text_of_ones_own_rejected_version(me):
 
 
 PATHS = [search, answer, answer_from_picked_document, original, older_version_of_a_grade_a_document, version_that_was_grade_a, list_of_versions, workflow_title,
-         reported_citation, reported_citation_of_an_older_version, upload_of_a_new_version, text_of_ones_own_rejected_version]
+         upload_of_a_new_version, text_of_ones_own_rejected_version]
 
 
 @pytest.mark.parametrize("path", PATHS, ids=lambda path: path.__name__)
@@ -189,6 +173,20 @@ def test_grade_a_of_ones_own_department_is_closed_to_staff_and_open_to_the_manag
             found[name] = await path(Caller(client, conn, key, dept))
     api(run)
     assert found == {**dict.fromkeys(STAFF, False), "부서 관리자": True}
+
+
+def test_a_report_tells_the_reporter_nothing_about_a_citation(api, monkeypatch):
+    """신고 인용의 두 길(지금 A급, A급이던 판). 인용은 검수자가 판정하도록 저장하고, 답은 없는 문서를 인용한 것과 같음."""
+    install(monkeypatch)
+
+    async def run(client, conn):
+        for key, dept in STAFF.values():
+            me, answers = Caller(client, conn, key, dept), []
+            for chunk in (f"{me.a}::v2.0::c001", f"{me.c}::v1.0::c001", "ZZ-NONE::v1.0::c001"):
+                r = await me.post("/api/v1/feedback", {"feedback_type": "error_report", "question": "길 시험", "cited_chunk_ids": [chunk]})
+                answers.append((r.status_code, {name: value for name, value in r.json().items() if name not in ("feedback_id", "trace_id")}))
+            assert answers == [(201, {"warnings": []})] * 3
+    api(run)
 
 
 def test_mcp_search_and_answers_go_through_the_same_two_functions():

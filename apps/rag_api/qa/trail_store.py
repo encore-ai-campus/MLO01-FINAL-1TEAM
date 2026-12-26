@@ -8,12 +8,13 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
-from rag_shared.audit import got_answer, record
+from rag_shared.audit import ShownDoc, got_answer, record, shown_docs
 from rag_shared.current_version import KST
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,12 @@ class Kept:
     run: str
 
 
+class Link(NamedTuple):
+    """피드백이 가리킨 답변. `shown` 은 그 답변이 화면에 보인 근거 문서."""
+    found: bool | None  # 실패해서 모르면 None
+    shown: tuple[ShownDoc, ...] = ()
+
+
 def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
     임시 줄에는 두지 않음."""
@@ -78,18 +85,19 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> bool | None:
-    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면 None 이고, 부르는 쪽이
+async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> Link:
+    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면(`found` 가 None) 부르는 쪽이
     트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
     if answer_trace_id is None or mode == "off":
-        return False
+        return Link(False)
     try:
         async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
-            return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
+            found = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
+            return Link(found, await shown_docs(conn, user_id, answer_trace_id) if found else ())
     except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
         log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
                     extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
-        return None
+        return Link(None)
 
 
 def move_later(pool, user_id: UUID, trace_id: str) -> None:

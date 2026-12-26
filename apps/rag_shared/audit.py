@@ -8,6 +8,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
 import asyncpg
@@ -54,6 +55,21 @@ async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
     return await conn.fetchval(
         "SELECT EXISTS (SELECT FROM auth_audit_log WHERE actor_user_id = $1 AND action = 'qa_answer'"
         " AND detail_json->>'trace_id' = $2)", actor, trace_id)
+
+
+class ShownDoc(NamedTuple):
+    doc_id: str
+    levels: tuple[str, ...]  # 답한 때의 등급과 지금 등급(지워진 문서면 앞의 것만)
+
+
+async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
+    """이 사람이 받은 답변이 화면에 보인 근거 문서(`qa_answer` 의 `docs`)."""
+    rows = await conn.fetch(
+        "SELECT shown.doc->>'doc_id' AS doc_id, shown.doc->>'security_level' AS then, d.security_level AS now"
+        " FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)"
+        " LEFT JOIN document d ON d.doc_id = shown.doc->>'doc_id'"
+        " WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean", actor, trace_id)
+    return tuple(ShownDoc(row["doc_id"], tuple(level for level in (row["then"], row["now"]) if level)) for row in rows)
 
 
 async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:

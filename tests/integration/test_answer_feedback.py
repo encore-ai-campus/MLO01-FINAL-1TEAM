@@ -284,3 +284,54 @@ def test_the_reviewer_sees_the_number_and_a_report_that_was_not_linked_has_none(
             changed = await client.patch(path, headers=headers(LOGIN["admin"]), json={"review_status": "in_review"})
             assert changed.status_code == 200 and changed.json()["answer_trace_id"] == want
     app_account(run)
+
+
+# --- 답변의 근거가 검수자에게 새지 않는지(22차 1-2 · 37줄) -----------------------------------------------------
+
+
+async def stored(conn, feedback_id) -> tuple[list, list]:
+    row = await conn.fetchrow("SELECT cited_chunk_ids, cited_version_ids FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
+    assert len(row["cited_chunk_ids"]) == len(row["cited_version_ids"])
+    return row["cited_chunk_ids"], row["cited_version_ids"]
+
+
+async def answer_with(conn, trace_id: str, docs: dict[str, tuple[str, bool]], who="fin") -> str:
+    """그 사람이 받은 답변의 기록. 문서 → (답한 때의 등급, 화면에 보였는지)."""
+    detail = {"trace_id": trace_id, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": [
+        {"doc_id": doc, "version_id": str(uuid.uuid4()), "security_level": level, "shown": shown, "sent": True} for doc, (level, shown) in docs.items()]}
+    await conn.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) SELECT 'qa_answer', user_id, $2::jsonb FROM user_account WHERE login_id = $1",
+                       LOGIN[who], json.dumps(detail))
+    return trace_id
+
+
+@pytest.mark.parametrize("docs, left_out", [
+    ({"T-FIN": ("B", True)}, True), ({"T-FIN": ("C", True)}, True),   # 답한 때나 지금 가운데 하나라도 부서 문서(T-FIN 은 지금 B급)
+    ({"T-ALL": ("A", True)}, True), ({"GONE": ("A", True)}, True),    # 답한 때 A급. 그 뒤 C급이 됐거나 지워짐
+    ({"T-ALL": ("C", True), "T-PUB": ("D", True)}, False),             # 전 직원이 읽는 문서만 빠짐: 보통의 발췌 답변
+    ({"T-FIN": ("B", False)}, False),                                   # 화면에 보이지 않은 근거
+    ({"T-HR": ("B", True), "T-ALL": ("C", True)}, False),              # 인용한 문서
+])
+def test_a_department_source_left_out_of_the_report_is_kept_as_unknown(app_account, docs, left_out):
+    async def run(client, conn):
+        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", docs)
+        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-HR::v1.0::c001"]))
+        assert ids == ["T-HR::v1.0::c001", *([None] if left_out else [])] and versions[0] is not None
+        ids, _ = await stored(conn, await report(client, None, cited_chunk_ids=[]))
+        assert ids == []  # 이어지지 않은 신고는 서버가 확인할 것이 없음
+        ids, _ = await stored(conn, await report(client, trace_id, who="hr", cited_chunk_ids=[]))
+        assert ids == []  # 남의 답변
+    app_account(run)
+
+
+def test_when_linking_fails_the_sources_are_unknown(app_account, monkeypatch):
+    async def fails(*args):
+        raise RuntimeError
+
+    async def run(client, conn):
+        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", {"T-ALL": ("C", True)})
+        for name in ("got_answer", "shown_docs"):
+            with monkeypatch.context() as broken:
+                broken.setattr(trail_store, name, fails)
+                feedback_id = await report(client, trace_id, cited_chunk_ids=["T-ALL::v1.0::c001"])
+            assert (await stored(conn, feedback_id))[0] == ["T-ALL::v1.0::c001", None] and await linked(conn, feedback_id) is None
+    app_account(run)
