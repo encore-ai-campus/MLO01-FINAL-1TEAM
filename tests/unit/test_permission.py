@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 from test_protection import person
 
-from rag_shared.policy.permission import CHANGES, GATES, RESTORES, Action, Decision, Granted, decide, granted, permitted
+from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, RESTORES, Action, Decision, Granted, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.sql import Sql
@@ -15,6 +15,11 @@ A_FIN = OPEN | {"security_level": "A", "allowed_depts": ["FIN"]}
 A_HR = A_FIN | {"allowed_depts": ["HR"]}  # 재무팀 소관인데 인사팀만 읽음
 HIDDEN, SEALED, NO_RULE = Decision(False, "grade_a_denied", hidden=True), Decision(False, "grade_a_denied"), Decision(False, "role_required")
 MANAGE = [action for action in Action if action not in (Action.APPROVE, Action.REJECT)]
+
+
+def to(doc: dict) -> dict:
+    """바뀔 칸만."""
+    return {key: doc[key] for key in JUDGED_AFTER}
 
 
 def rules(*items: dict):
@@ -44,18 +49,25 @@ def test_a_changing_action_must_say_what_it_writes(action):
         decide(granted(person("ADMIN", "FIN"), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
 
 
+@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "allowed_depts": ["HR"]}, dict(OPEN)])
+def test_a_changed_value_nobody_compares_is_an_error(then):
+    """조용히 버리면, 새 소관 부서까지 봐야 하는 자리가 판정된 줄 알고 넘어감."""
+    with pytest.raises(ValueError, match="changed values are not judged"):
+        decide(given(person("ADMIN", "FIN"), "change_owner"), Action.CHANGE_OWNER, OPEN, then)
+
+
 @pytest.mark.parametrize("action", [Action.UPDATE_ACL, Action.CHANGE_OWNER])
 def test_only_an_admin_changes_who_reads_a_grade_a_document(action):
     manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
     for now, then in ((A_FIN, OPEN), (OPEN, A_FIN), (A_FIN, A_FIN)):
-        assert decide(manager, action, now, then) == SEALED and decide(admin, action, now, then) == Decision(True)
+        assert decide(manager, action, now, to(then)) == SEALED and decide(admin, action, now, to(then)) == Decision(True)
     assert decide(manager, action, OPEN, OPEN) == Decision(True)
 
 
 @pytest.mark.parametrize("action", sorted(RESTORES))
 def test_only_an_admin_turns_a_document_into_grade_a_by_restoring(action):
     manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
-    assert decide(manager, action, OPEN, A_FIN) == SEALED and decide(admin, action, OPEN, A_FIN) == Decision(True)
+    assert decide(manager, action, OPEN, to(A_FIN)) == SEALED and decide(admin, action, OPEN, to(A_FIN)) == Decision(True)
     assert decide(manager, action, A_FIN, A_FIN) == Decision(True)  # 이미 A급인 자기 부서 문서는 회사가 열었으면 됨
     assert decide(admin, action, A_HR, A_HR) == HIDDEN
 
@@ -65,7 +77,7 @@ def test_both_the_current_and_the_changed_document_must_fit_the_rules():
     assert decide(g, Action.ROLLBACK, OPEN, OPEN).allowed
     assert decide(g, Action.ROLLBACK, OPEN, {"doc_type": "ojt_guide", "security_level": "C"}) == NO_RULE
     assert decide(g, Action.UPDATE_ACL, OPEN, {"security_level": "B"}) == NO_RULE
-    assert decide(g, Action.UPDATE_ACL, OPEN | {"security_level": "B"}, OPEN) == NO_RULE
+    assert decide(g, Action.UPDATE_ACL, OPEN | {"security_level": "B"}, to(OPEN)) == NO_RULE
 
 
 def test_who_matches_on_role_primary_department_and_account_together():

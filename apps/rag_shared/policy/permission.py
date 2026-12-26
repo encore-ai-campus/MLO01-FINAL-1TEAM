@@ -51,6 +51,7 @@ GATES: Mapping[Action, Gate] = {
 }
 RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
+JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 견주는 칸
 SCOPE_WORDS = ("all", "own_dept")
 
 
@@ -167,16 +168,18 @@ def _reserved_for_admin(action: Action, ctx: AuthContext, now: Any, then: Any) -
 def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any] | None = None) -> Decision:
     """이 문서(소관 · 종류 · 등급 · 허용 부서)에 이 행위가 되는지.
 
-    핵심 보호를 먼저 봄: 상세가 숨기는 문서는 어느 행위로 물어도 숨김. `then` 은 이 일로 바뀔 칸(`doc_type` · `security_level`)이고,
-    규칙은 지금 문서와 바뀐 문서 둘 다에 맞아야 함. `CHANGES` 는 꼭 넘겨야 함(아직 모르는 앞쪽 확인과 화면은 `doc` 을 그대로).
+    핵심 보호를 먼저 봄: 상세가 숨기는 문서는 어느 행위로 물어도 숨김. `then` 은 이 일로 바뀔 칸이고 `JUDGED_AFTER` 만 받음: 다른 칸은
+    견주지 않으므로 오류를 냄. 규칙은 지금 문서와 바뀐 문서 둘 다에 맞아야 함. `CHANGES` 는 꼭 넘겨야 함(아직 모르는 앞쪽 확인과 화면은 `doc` 을 그대로).
     소속 밖 A급은 지금 문서로만 봄: 되돌릴 판은 흐름이 그 판의 머리말로 따로 봄."""
     if then is None:
         if action in CHANGES:
             raise ValueError(f"{action} needs the values it will write")
         then = doc
+    if then is not doc and (unknown := set(then) - set(JUDGED_AFTER)):
+        raise ValueError(f"changed values are not judged: {sorted(unknown)}")
     if is_outside(g.ctx, doc["security_level"], doc["allowed_depts"]) and not passes_outside(GATES[action], g.ctx, doc["dept_owner"]):
         return Decision(False, "grade_a_denied", hidden=True)
-    after = {**doc, "doc_type": then.get("doc_type", doc["doc_type"]), "security_level": then.get("security_level", doc["security_level"])}
+    after = {**doc, **then}
     if _reserved_for_admin(action, g.ctx, doc["security_level"], after["security_level"]):
         return Decision(False, "grade_a_denied")
     if not all(any(action in rule.actions and covers(rule, g.ctx, d) for rule in g.rules) for d in (doc, after)):

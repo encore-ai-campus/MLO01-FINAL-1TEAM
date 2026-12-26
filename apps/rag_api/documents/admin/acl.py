@@ -24,17 +24,20 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-from rag_shared.policy.permission import Action, Decision, Granted, decide
+from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import DEPT_LEVELS
 
 
 def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) -> Decision | None:
-    """바뀌는 칸(`after`)마다 필요한 행위가 모두 있어야 함. 막히면 첫 까닭. 존재 공개를 끄는 것은 닫히는 쪽이라 묻지 않음."""
+    """바뀌는 칸(`after`)마다 필요한 행위가 모두 있어야 함. 막히면 첫 까닭. 존재 공개를 끄는 것은 닫히는 쪽이라 묻지 않음.
+
+    새 소관 부서는 규칙과 견주지 않음: 자기 규칙 밖으로 넘기는 것이 소관 변경이고, 넘긴 뒤의 일은 그때의 소관으로 판정됨."""
+    then = {key: after[key] for key in JUDGED_AFTER if key in after}
     needed = ((Action.UPDATE_ACL, "security_level" in after or "allowed_depts" in after), (Action.CHANGE_OWNER, "dept_owner" in after),
               (Action.SET_DISCOVERABLE, after.get("is_discoverable", False)))
-    decisions = (decide(g, action, doc, after) for action, changes in needed if changes)
+    decisions = (decide(g, action, doc, then) for action, changes in needed if changes)
     return next((decision for decision in decisions if not decision.allowed), None)
 
 
