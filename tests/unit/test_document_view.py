@@ -31,8 +31,8 @@ def test_an_older_version_is_judged_by_its_own_header(who):
 
 
 @pytest.mark.parametrize("meta", [{}, {"security_level": "C"}, {"security_level": "C", "allowed_depts": "ALL_EMP"}, {"allowed_depts": ["ALL_EMP", 3]}])
-def test_an_unreadable_header_is_closed_to_everyone(meta):
-    assert not any(can_view_version(default_reader(requester(who)).view, meta, "C") for who in VIEW)
+def test_an_unreadable_header_is_closed_but_to_whoever_sees_every_document(meta):
+    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).view, meta, "C")] == ["전사 관리자"]
 
 
 def test_a_header_without_a_grade_takes_the_documents_grade():

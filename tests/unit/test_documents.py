@@ -24,7 +24,7 @@ from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
-from rag_shared.policy.document_view import can_view_version
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Viewer, can_view_version
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import header_or_empty, split_header
 
@@ -471,6 +471,18 @@ def test_older_version_denial_audit_reason(c, head, reason):
     (action, actor, target, detail, ip), = pool.audit
     assert json.loads(detail) == {"doc_id": "D", "trace_id": "doc-test", "actor_role": c.role.lower(), "reason": reason,
                                   "via": "archive_view", "doc_version": "v1.0"}
+
+
+@pytest.mark.parametrize("head", ["-", BROKEN, "---\na: " + "[" * 3000 + "\n---\n"])
+def test_whoever_sees_every_document_opens_a_past_version_with_an_unreadable_header(head):
+    """머리말은 볼 수 있는지 확인하려고 읽음: 모든 문서를 보는 범위면 확인할 것이 없음. 역할의 이름이 아니라 범위로 정함."""
+    cur, old = version("v2.0", True), version("v1.0", eff_to=date(2026, 5, 31), head=head)
+    pool = Pool([cur, old], body_for(cur, old))
+    seen = view(pool, c=ctx(role="CEO"), doc_version="v1.0")
+    assert (seen.version_badge, [v.doc_version for v in seen.versions]) == ("previous", ["v2.0", "v1.0"])
+    assert not [row for row in pool.audit if row[0] == "acl_denied"]
+    every = Viewer((EVERY_DEPT,), None)
+    assert [can_view_version(v, {}, "C") for v in (every, Viewer((EVERY_DEPT,), ("HR",)), Viewer((Group(("ALL_EMP", "HR"), None),), None))] == [True, False, False]
 
 
 def test_department_label_of_active_pack_wins_in_403():

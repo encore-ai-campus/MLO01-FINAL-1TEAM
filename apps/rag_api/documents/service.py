@@ -157,7 +157,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
-    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 ADMIN 도)
+    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 모든 문서를 보는 사람만 엶)
         meta = header_or_empty(wanted["head"])
         reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
         _audit_denial(pool, who.ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)

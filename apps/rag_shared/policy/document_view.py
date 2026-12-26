@@ -55,6 +55,11 @@ class Viewer:
         """A급만 아니면 모두 볼 수 있는지."""
         return self.groups == (EVERY_DEPT,)
 
+    @property
+    def everything(self) -> bool:
+        """A급까지 모든 문서를 볼 수 있는지."""
+        return self.every_dept and self.grade_a is None
+
     def any_dept(self) -> "Viewer":
         """부서와 종류는 묻지 않고 A급만(사전 화면)."""
         return replace(self, groups=(EVERY_DEPT,))
@@ -140,8 +145,10 @@ def readable_depts(meta: Mapping[str, Any]) -> bool:
 
 
 def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) -> bool:
-    """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었거나(`{}`) 열람 부서가 글 목록이 아니면 누구에게나 닫힘.
-    문서의 지금 값은 부르는 쪽이 따로 봄."""
+    """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었거나(`{}`) 열람 부서가 글 목록이 아니면 닫힘.
+    모든 문서를 보는 범위면 머리말로 확인할 것이 없어 못 읽어도 엶. 문서의 지금 값은 부르는 쪽이 따로 봄."""
+    if v.everything:
+        return True
     if not readable_depts(meta):
         return False
     return can_view(v, {"security_level": version_level(meta, document_level), "allowed_depts": meta["allowed_depts"], "doc_type": version_doc_type(meta)})
