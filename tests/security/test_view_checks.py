@@ -32,6 +32,11 @@ TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
 SCREEN = "사전 화면(시스템 관리자): 출처 문서의 A급만 가림. 용어의 부서는 그 화면의 권한이 정함"
 ALLOWED = {
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
+    ("rag_shared/source_header.py", 'k not in form'): SHAPE,
+    ("rag_shared/source_header.py", "line.partition(':')[0].strip() not in given"): SHAPE,
+    ("rag_shared/source_header.py", "k == 'effective_to'"): SHAPE,
+    ("rag_shared/source_header.py", "set(given) - {'effective_to', 'doc_id'}"): SHAPE,
+    ("rag_shared/source_header.py", "head.get('allowed_depts') != ''"): SHAPE,
     ("rag_api/settings/ojt.py", "ctx.extra_depts"): SHAPE,
     ("rag_api/settings/ojt.py", "ctx.dept_code == ctx.dept_code.strip()"): SHAPE,
     ("rag_shared/auth_context.py", "ctx.extra_depts"): SHAPE,
