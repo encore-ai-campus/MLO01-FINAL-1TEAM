@@ -56,6 +56,13 @@ def test_the_owning_manager_outside_the_readers_sees_only_the_record():
     assert blocks(Gate.RECORD, person("EMPLOYEE", "HR"), owned) and blocks(Gate.RECORD, person("DEPT_MANAGER", "FIN", ["HR"]), owned)  # 겸직은 관리에 안 침
 
 
+@pytest.mark.parametrize("dept", [None, ""])
+def test_a_manager_without_a_department_owns_nothing(dept):
+    """빈 주 부서와 빈 소관을 같다고 보면 부서를 모르는 관리자가 모든 부서의 A급을 지나감."""
+    manager = person("DEPT_MANAGER", dept)
+    assert not passes_outside(Gate.RECORD, manager) and not passes_outside(Gate.RECORD, manager, dept) and blocks(Gate.RECORD, manager, A_HR)
+
+
 @pytest.mark.parametrize("gate", [Gate.READ, Gate.DERIVE])
 def test_a_gate_without_passers_is_an_error_not_a_pass(gate):
     with pytest.raises(KeyError):
