@@ -89,6 +89,17 @@ def test_turning_a_published_policy_into_an_ojt_goes_to_review_and_waits_behind_
     asyncio.run(run())
 
 
+def test_a_person_with_no_upload_rule_is_stopped_at_the_door():
+    """본문을 읽기 전에 막으므로 틀린 머리말을 보내도 422 가 아니라 403 이고, 감사에는 문서 · 방식이 없음."""
+    async def run():
+        app = make_pipe(WHO["emp"], UploadReviewPermissions.model_validate({"rules": [], "deny": [], "block_overwrite_pending_review": True}))
+        got = await upload(app, "a.md", b"---\ntitle: [\n---\n", {"mode": "new"})
+        assert (got[0], got[1], got[3]) == (403, "ROLE_REQUIRED", ["role_required"])
+        [denied] = app.state.intake.denied
+        assert (denied["doc_id"], denied["mode"], denied["via"]) == (None, None, "upload")
+    asyncio.run(run())
+
+
 def test_no_rule_opens_a_grade_a_document_of_others_to_a_new_version():
     """무작위 규칙: 소속 밖 A급의 새 판은 전사 관리자도 못 올리고, 답은 없는 문서와 같으며, 감사는 꼭 한 줄."""
     rnd, hidden = random.Random(7), 0

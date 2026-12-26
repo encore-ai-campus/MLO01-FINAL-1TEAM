@@ -3,7 +3,7 @@ import asyncio
 
 import asyncpg
 from test_document_permissions import ADMIN_ALL, Tries, seeded
-from test_document_rules_before import VERSIONS
+from test_document_rules_before import JOBS, VERSIONS
 
 
 def diff(doc: str, tag: str) -> str:
@@ -16,6 +16,8 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
             # C급 문서에 B급으로 쓰인 대기 판. OJT 를 사규로 바꾸며 등급을 안 적은 대기 판
             await db.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: C', 'security_level: B') WHERE version_id = $1", VERSIONS["R-C", "v1.2"])
             await db.owner.execute("UPDATE document_version SET raw_markdown = replace(regexp_replace(raw_markdown, 'security_level: B\\n', ''), 'ojt_guide', 'official_policy') WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            # A급 문서에 B급으로 쓰인 대기 판
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: A', 'security_level: B') WHERE version_id = $1", VERSIONS["R-A-IN", "v1.2"])
             conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
             try:
                 call = Tries(conn)
@@ -24,8 +26,8 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
                     got = await call(actor, "GET", diff(doc, tag))
                     return got["status"], [(action, detail["via"], detail.get("security_level")) for action, _, detail in got["audit"]]
                 call.rules([ADMIN_ALL])
-                assert await seen("fin", "R-C", "v1.2") == (200, [("doc_view", "review_diff", "B")])  # 엄한 쪽
-                assert await seen("fin", "R-A-IN", "v1.2") == (200, [("doc_view", "review_diff", "A")])  # 자기 부서가 읽는 A급도
+                assert await seen("fin", "R-C", "v1.2") == (200, [("doc_view", "review_diff", "B")])  # 엄한 쪽: 판
+                assert await seen("fin", "R-A-IN", "v1.2") == (200, [("doc_view", "review_diff", "A")])  # 엄한 쪽: 문서
                 assert await seen("admin", "R-SELF", "v1.0") == (200, [("doc_view", "review_diff", "B")])  # 판에 등급이 없으면 문서의 등급
                 assert await seen("admin", "R-A-OUT", "v1.2") == (200, [("doc_view", "review_diff", "A")])
                 assert await seen("admin", "R-BROKEN", "v1.0") == (200, [("doc_view", "review_diff", "A")])  # 못 읽는 머리말은 A 로
@@ -61,6 +63,23 @@ def test_a_pending_header_longer_than_what_the_list_reads_is_answered_alike_ever
                     return row and row["pending"]["can_reject"], (await call(actor, "GET", diff("R-SELF", "v1.0")))["status"], rejected["status"]
                 assert await seen("admin") == (True, 200, 200)
                 assert await seen("fin") == (None, 404, 404)
+            finally:
+                await conn.close()
+
+    asyncio.run(run())
+
+
+def test_a_running_approval_is_told_only_to_those_who_can_approve():
+    """검수만 하는 사람: 반려만 맡았으면 상세에 승인 작업이 없고, 작업의 결과를 물어도 없는 작업과 같음."""
+    async def run():
+        async with seeded() as db:
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                for approves in (True, False):
+                    call.rules([ADMIN_ALL], {"roles": {"EMPLOYEE": {"scope": "all", "doc_types": ["official_policy"], "can_approve": approves, "can_reject": True}}})
+                    detail, job = await call("emp", "GET", "/R-C"), await call("emp", "GET", f"/restore-jobs/{JOBS['job-approve']}")
+                    assert (detail["status"], detail["body"]["restore_job"] is not None, job["status"]) == (200, approves, 200 if approves else 404)
             finally:
                 await conn.close()
 

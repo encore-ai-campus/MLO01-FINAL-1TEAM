@@ -140,7 +140,8 @@ def test_the_app_says_at_startup_that_the_old_name_was_changed_later(monkeypatch
                 caplog.clear()
                 with caplog.at_level(logging.WARNING):
                     async with app_running(db, monkeypatch) as (_, client):
-                        await asyncio.sleep(0.25)  # 주기 읽기(0.1초)는 되풀이해 적지 않음
+                        await _put_setting(db.owner, "ontology_policy", "{}")
+                        await asyncio.sleep(0.25)  # 다른 설정이 바뀌어 다시 읽어도(주기 0.1초) 되풀이해 적지 않음
                         assert (await screen(client, "employee_fin"))["can_upload"] is True
                 return [r for r in caplog.records if getattr(r, "event", None) == "settings.moved_key_changed_later"]
             assert await said() == []  # 새 행이 없음

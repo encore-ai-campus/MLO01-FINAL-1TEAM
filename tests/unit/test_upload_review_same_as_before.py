@@ -32,9 +32,9 @@ DOCS = [DocInfo(owner, depts, level, kind, waiting) for owner, kind, (level, dep
 
 def old_setting(rnd) -> DocumentWorkflowPolicy:
     def upload():
-        if rnd.random() < 0.15:
-            return {"enabled": False}
         kinds, levels, modes = some(rnd, KINDS, rnd.random() > 0.05), some(rnd, "ABCD", rnd.random() > 0.05), some(rnd, tuple(UPLOADS), rnd.random() > 0.05)
+        if rnd.random() < 0.15:  # 끄면서 목록은 남겨 둔 역할도
+            return {"enabled": False, "allowed_doc_types": kinds, "allowed_security_levels": levels, "allowed_modes": modes}
         return {"enabled": True, "allowed_doc_types": kinds, "allowed_security_levels": levels, "allowed_modes": modes,
                 "auto_publish_doc_types": some(rnd, kinds), "auto_publish_security_levels": some(rnd, levels), "auto_publish_modes": some(rnd, modes)}
 
