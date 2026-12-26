@@ -1,8 +1,13 @@
 """볼 수 있나(`rag_shared.policy.document_view`)가 기획 원문의 표(`permission_table`)와 같은지. 같은 표를 SQL 로 고르는 것은 `integration/test_document_view_db`."""
+from typing import get_args
+
 import pytest
-from permission_table import DOCUMENTS, VIEW, opened, requester
+from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
 
 from rag_shared.policy.document_view import Viewer, can_view, can_view_version, not_view_sql, view_sql, viewer
+from rag_shared.policy.permission import Action, Decision, decide, granted
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, ManageAction
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 from rag_shared.sql import Sql
 
 
@@ -52,3 +57,21 @@ def test_the_sql_always_carries_the_grade_a_condition():
     assert view_sql(admin, "x") == Sql("(x.security_level <> 'A' OR x.allowed_depts && $?::text[])", (["HR"],))
     assert view_sql(manager) == Sql("(d.allowed_depts && $?::text[] AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[]))", (["PUBLIC", "ALL_EMP", "HR"], ["HR"]))
     assert all(not_view_sql(v) == Sql("NOT ") + view_sql(v) for v in (staff, manager, admin))
+
+
+@pytest.mark.parametrize("actions, rows", WHAT.items(), ids=lambda value: value[0] if isinstance(value, tuple) else "")
+@pytest.mark.parametrize("who", [who for who in VIEW if not who.startswith("겸직")])
+def test_what_each_role_does_by_default(who, actions, rows):
+    """회사가 아무것도 바꾸지 않았을 때. 볼 수 없는 문서는 관리도 검수도 못 하고, 예외는 시스템 관리자의 관리 목록과 검수뿐."""
+    policy = DEFAULT_DOCUMENT_PERMISSIONS if actions[0] in get_args(ManageAction) else DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    g = granted(requester(who), policy.rules)
+    for action in map(Action, actions):
+        docs = {cell: {"dept_owner": owner, "allowed_depts": depts, "security_level": level, "doc_type": "ojt_guide"} for cell, (owner, depts, level) in DOCUMENTS.items()}
+        assert {cell for cell, doc in docs.items() if decide(g, action, doc, doc).allowed} == opened(rows.get(who, NOTHING)), action
+
+
+@pytest.mark.parametrize("level, reason", [("A", "grade_a_denied"), ("B", "dept_forbidden")])
+def test_an_unseen_document_is_hidden_with_the_reason_of_its_grade(level, reason):
+    doc = {"dept_owner": "HR", "allowed_depts": ["LGL"], "security_level": level, "doc_type": "official_policy"}
+    g = granted(requester("부서 관리자"), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    assert decide(g, Action.UNPUBLISH, doc) == Decision(False, reason, hidden=True)

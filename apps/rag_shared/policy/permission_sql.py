@@ -1,6 +1,6 @@
-"""권한 규칙(`permission`)과 핵심 보호를 목록의 SQL 조각으로 옮겨 적음. `d` 는 문서 표의 별칭."""
+"""권한 규칙(`permission`)과 볼 수 있는지(`document_view`)를 목록의 SQL 조각으로 옮겨 적음. `d` 는 문서 표의 별칭."""
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import passes_outside, view_sql, viewer
+from rag_shared.policy.document_view import passes_unseen, view_sql, viewer
 from rag_shared.policy.permission import Granted, Rule, own_dept
 from rag_shared.policy.protection import Gate
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
@@ -28,15 +28,9 @@ def _covered_sql(rule: Rule, ctx: AuthContext, d: str) -> list[Sql]:
     return parts
 
 
-def _protected_sql(rule: Rule, ctx: AuthContext, d: str) -> list[Sql]:
-    """문서 정보 갈래의 보호. 규칙의 모든 문서를 지나갈 사람이면 비어 있음."""
-    if passes_outside(Gate.RECORD, ctx):
-        return []
-    owner = passes_outside(Gate.RECORD, ctx, ctx.dept_code)  # 소관 문서면 지나감
-    if owner and rule.scope == "own_dept":
-        return []
-    outside = view_sql(viewer(ctx).any_dept(), d)
-    return [Sql("(") + outside + Sql(f" OR {d}.dept_owner = $?)", (ctx.dept_code,)) if owner else outside]
+def _seen_sql(ctx: AuthContext, d: str) -> list[Sql]:
+    """문서 정보 갈래에서 볼 수 있어야 하는 조건. 볼 수 없어도 지나가는 사람이면 비어 있음."""
+    return [] if passes_unseen(Gate.RECORD, ctx) else [view_sql(viewer(ctx), d)]
 
 
 def visible_clauses(g: Granted, d: str = "d", *, protect: bool = True) -> list[Sql]:
@@ -45,7 +39,7 @@ def visible_clauses(g: Granted, d: str = "d", *, protect: bool = True) -> list[S
     for rule in g.rules:
         if rule.scope == "own_dept" and own_dept(g.ctx) is None:
             continue
-        parts = _covered_sql(rule, g.ctx, d) + (_protected_sql(rule, g.ctx, d) if protect else [])
+        parts = _covered_sql(rule, g.ctx, d) + (_seen_sql(g.ctx, d) if protect else [])
         clause = _joined(parts, " AND ") if parts else Sql("TRUE")
         clause = Sql("(") + clause + Sql(")") if len(parts) > 1 else clause
         if clause not in found:

@@ -10,6 +10,7 @@ from rag_api.documents.admin.access import valid_pending_doc_type
 from rag_api.documents.admin.common import _conflict
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
 from rag_shared.policy.document_view import blocks
+from rag_shared.policy.permission import Decision, hidden
 from rag_shared.policy.protection import Gate
 from rag_shared.version_header import own_header
 
@@ -18,13 +19,13 @@ CAN_NARROW_SQL = ("SELECT coalesce(has_function_privilege('rag_pipeline',"
                   " to_regprocedure('public.fn_narrow_document_access(character varying,text,text[])'), 'EXECUTE'), false)")
 
 
-def version_blocks(ctx: AuthContext, kind: str, doc: Mapping[str, Any], target: Mapping[str, Any]) -> bool:
-    """그 판이 요청자의 소속 밖 A급인지. 지금 문서가 소속 밖 A급일 때와 같게 막음. 지금 값을 그대로 두는 판은 문서의 값만 봄."""
+def version_refusal(ctx: AuthContext, kind: str, doc: Mapping[str, Any], target: Mapping[str, Any]) -> Decision | None:
+    """그 판을 볼 수 없으면 볼 수 없는 문서와 같은 답. 지금 값을 그대로 두는 판은 문서의 값만 봄."""
     head = own_header(target["head"], doc["doc_id"])
-    if keeps_access(kind, doc, target["version_id"], head):
-        return False
-    scope = version_scope(head)
-    return scope is not None and blocks(Gate.HANDLE, ctx, {"security_level": scope[0], "allowed_depts": scope[1], "dept_owner": doc["dept_owner"]})
+    scope = None if keeps_access(kind, doc, target["version_id"], head) else version_scope(head)
+    if scope is None or not blocks(Gate.HANDLE, ctx, {"security_level": scope[0], "allowed_depts": scope[1]}):
+        return None
+    return hidden(scope[0])
 
 
 async def access_after(conn, kind: str, doc: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, Any]:

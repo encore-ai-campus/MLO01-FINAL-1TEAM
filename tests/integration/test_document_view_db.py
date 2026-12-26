@@ -1,11 +1,15 @@
 """볼 수 있나의 SQL 이 실제 DB 에서 고르는 문서가 기획 원문의 표(`permission_table`)와 같은지."""
 import asyncio
 
-from permission_table import DOCUMENTS, VIEW, opened, requester
+from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
 from test_api_documents_admin import _insert_doc, _insert_ver
 from test_api_rate_limits import isolated_db
 
 from rag_shared.policy.document_view import not_view_sql, view_sql, viewer
+from rag_shared.policy.permission import granted
+from rag_shared.policy.permission_sql import any_of, visible_clauses
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 from rag_shared.sql import Sql, render
 
 CELL_OF = {f"TBL-{n:02d}": cell for n, cell in enumerate(DOCUMENTS)}
@@ -30,4 +34,18 @@ def test_who_views_which_document():
                 v = viewer(requester(who))
                 assert await picked(db.owner, view_sql(v)) == opened(row), who
                 assert await picked(db.owner, not_view_sql(v)) == DOCUMENTS.keys() - opened(row), who
+    asyncio.run(run())
+
+
+def test_the_management_and_review_lists():
+    """목록의 SQL. 문서 하나를 물은 답은 같은 표를 `unit/test_document_view` 가 봄."""
+    manage, review = WHAT["browse", "extend", "expire", "verify", "abandon", "unpublish"], WHAT["approve", "reject"]
+
+    async def run():
+        async with isolated_db() as db:
+            await seed(db.owner)
+            for who in (who for who in VIEW if not who.startswith("겸직")):
+                for rules, rows in ((DEFAULT_DOCUMENT_PERMISSIONS.rules, manage), (DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules, review)):
+                    found = any_of(visible_clauses(granted(requester(who), rules)))
+                    assert await picked(db.owner, found) == opened(rows.get(who, NOTHING)), who
     asyncio.run(run())

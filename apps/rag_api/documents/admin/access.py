@@ -8,10 +8,10 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
-from rag_shared.policy.document_view import blocks, can_view, passes_outside, version_level, viewer
+from rag_shared.policy.document_view import Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_level, viewer
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import GRADE_A, Gate
+from rag_shared.policy.protection import GRADE_A, Gate, denial_reason
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.source_check import DOC_TYPES
@@ -35,24 +35,25 @@ class Access:
     ip: str | None = None
 
     def reviews(self, doc: Mapping[str, Any]) -> bool:
-        """검수 규칙이 이 문서에 닿고, 핵심 보호가 숨기지 않음(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
+        """검수 규칙이 이 문서에 닿고, 볼 수 있는 문서임(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
         return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.ctx, doc)
 
-    def hide(self, pool, doc_id: str, via: str, reason: str = "grade_a_denied") -> ApiError:
-        """핵심 보호가 숨기는 문서: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
+    def hide(self, pool, doc_id: str, via: str, reason: str | None) -> ApiError:
+        """볼 수 없는 문서나 판: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
         audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
         return not_found()
 
     def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
-        """던질 오류. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
-        hidden = self.hide(pool, doc_id, _VIA.get(action, "manage")) if refused.reason == "grade_a_denied" else None
-        return hidden if hidden and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
+        """던질 오류. 볼 수 없는 문서면 없는 문서와 같은 404. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
+        audited = refused.hidden or refused.reason == "grade_a_denied"
+        missing = self.hide(pool, doc_id, _VIA.get(action, "manage"), refused.reason) if audited else None
+        return missing if missing and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
 def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = True) -> Sql:
     """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
 
-    `protect=False` 는 문서 하나를 부르는 자리만: 소속 밖 A급을 읽은 뒤에 막고 감사를 남김."""
+    `protect=False` 는 문서 하나를 부르는 자리만: 볼 수 없는 문서를 읽은 뒤에 막고 감사를 남김."""
     found = visible_clauses(who.manage, protect=protect)
     if review:
         waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
@@ -69,34 +70,30 @@ def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> li
 
 class ReviewAccess(NamedTuple):
     blocked: bool  # 404 + acl_denied(via=review)
-    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
+    reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
 
 
 def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
-    """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄.
-    어느 한쪽이든 소속 밖 A급이거나 머리말을 못 읽으면(닫힘 쪽) `Gate.REVIEW` 를 지나가는 사람(ADMIN)만 통과. 판의 등급은 `version_level`(머리말에 없으면 문서 등급),
-    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음). `meta` 는 부르는 쪽이 이미 읽은 `target["head"]` 의 머리말."""
+    """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄(19차 39줄).
+    어느 한쪽이든 볼 수 없거나 머리말을 못 읽으면(닫힘 쪽) `Gate.REVIEW` 를 지나가는 사람만 통과. `meta` 는 부르는 쪽이 이미 읽은 `target["head"]` 의 머리말."""
     if meta is None:
         meta = split_header(target["head"])[0]
-    allowed = meta.get("allowed_depts")
-    readable = isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
-    v = viewer(ctx).any_dept()
-    if not can_view(v, doc["security_level"], doc["allowed_depts"]):
-        reason = "grade_a_denied"
-    elif not meta:
-        reason = "header_unreadable"
-    elif not can_view(v, version_level(meta, doc["security_level"]), allowed if readable else ()):
-        reason = "grade_a_denied" if readable else "header_unreadable"
-    else:
-        reason = None
-    return ReviewAccess(reason is not None and not passes_outside(Gate.REVIEW, ctx), reason)
+    reason = _unseen_reason(viewer(ctx), doc, meta)
+    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, ctx), reason)
+
+
+def _unseen_reason(v: Viewer, doc: Mapping[str, Any], meta: Mapping[str, Any]) -> str | None:
+    level = doc["security_level"]
+    if not can_view(v, level, doc["allowed_depts"]):
+        return denial_reason(level)
+    if can_view_version(v, meta, level):
+        return None
+    return denial_reason(version_level(meta, level)) if readable_depts(meta) else "header_unreadable"
 
 
 def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
-    """반려 이력 공개 범위(22차 3-1 · P1-1): 규칙이 허용하고, 그 문서를 볼 수 있을 때."""
-    if not decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed:
-        return False
-    return can_view(viewer(who.ctx), doc["security_level"], doc["allowed_depts"]) or passes_outside(Gate.REVIEW, who.ctx)
+    """반려 이력 공개 범위(22차 3-1 · P1-1): 규칙이 허용하고, 그 문서를 볼 수 있을 때(`decide` 가 함께 봄)."""
+    return decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed
 
 
 def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:

@@ -17,9 +17,10 @@ _OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 
 
 
 class UploadAnswer(NamedTuple):
-    refused: Literal["role_required", "dept_forbidden", "grade_a_denied"] | None  # 감사의 까닭. `grade_a_denied` 는 숨길 문서라 없는 문서와 같은 404 로 답할 것
+    refused: Literal["role_required", "dept_forbidden", "grade_a_denied"] | None  # 감사의 까닭
     requires_review: bool = False
     waiting: bool = False  # 검수로 갈 판인데 검수를 기다리는 판이 이미 있음
+    hidden: bool = False  # 볼 수 없는 문서라 없는 문서와 같은 404 로 답할 것
 
 
 class PendingVersion(NamedTuple):
@@ -51,8 +52,9 @@ def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[st
     then = {"doc_type": new["doc_type"], "security_level": new["security_level"]}
     asked = [UPLOADS[mode], *([Action.CHANGE_DOC_TYPE] if then["doc_type"] != doc["doc_type"] else [])]
     answers = {action: decide(g, action, doc, then) for action in asked}
-    if any(answer.hidden for answer in answers.values()):
-        return UploadAnswer("grade_a_denied")
+    for answer in answers.values():
+        if answer.hidden:
+            return UploadAnswer(answer.reason, hidden=True)
     refused = [action for action, answer in answers.items() if not answer.allowed]
     if refused:
         return UploadAnswer("dept_forbidden" if all(only_dept_missing(g, action, doc, then) for action in refused) else "role_required")

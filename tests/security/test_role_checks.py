@@ -26,7 +26,6 @@ ALLOWED = {
     ("rag_shared/auth_context.py", "ctx.role == 'ADMIN'"): "핵심 보호: 시스템 관리자는 겸직 부서를 갖지 않음. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "ctx.role == ADMIN"): "문서 보기: 시스템 관리자의 범위와, 볼 수 없어도 지나가는 갈래",
     ("rag_shared/policy/document_view.py", "ctx.role in GRADE_A_READERS"): "문서 보기: A급이 열리는 역할. 설정 `roles` 가 옮김",
-    ("rag_shared/policy/document_view.py", "ctx.role == 'DEPT_MANAGER'"): "핵심 보호: 소관 부서 관리자",
     ("rag_shared/policy/protection.py", "ctx.role != ADMIN"): "핵심 보호: A급의 열람 값은 시스템 관리자만 바꿈",
     ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) != set(ALL_ROLES)"): VALUES,
@@ -36,7 +35,7 @@ ALLOWED = {
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
-# 읽은 뒤에 소속 밖 A급을 막고 감사를 남기는 자리. 그 밖은 SQL 이 뺌
+# 읽은 뒤에 볼 수 없는 문서를 막고 감사를 남기는 자리. 그 밖은 SQL 이 뺌
 UNPROTECTED = {"common.py:_fetch_reviewed", "common.py:_fetch_managed", "queries.py:get_document", "queries.py:get_version_diff",
                "restore.py:get_restore_job", "markdown.py:get_version_markdown"}
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),

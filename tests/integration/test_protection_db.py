@@ -109,8 +109,8 @@ def test_edges_from_a_grade_a_document_are_left_out_even_when_the_database_kept_
     asyncio.run(run())
 
 
-def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade_a_document():
-    """ⓒ 문서 상세 · 복원 작업: 다른 부서 문서를 검수하도록 지정된 사람도 소속 밖 A급이면 404 와 감사. B급은 봄."""
+def test_a_designated_reviewer_sees_no_record_of_a_document_closed_to_the_department():
+    """ⓒ 문서 상세 · 복원 작업: 다른 부서 문서를 검수하도록 지정된 사람도 볼 수 없는 문서면 404 와 감사. 전 직원 문서는 봄."""
     reviewer = uuid.UUID(int=2098)
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["review"]["designated_reviewers"] = [{"user_id": str(reviewer), "dept_codes": ["HR"], "doc_types": ["official_policy"], "can_approve": True, "can_reject": True}]
@@ -126,10 +126,10 @@ def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade
             people = {"admin": _ctx(ADMIN_UID, "ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
             app.dependency_overrides[get_auth_context] = lambda: people[who]
             async with http(app) as client:
-                for level, status in (("B", 200), ("A", 404)):
+                for level, allowed, status in (("C", ["ALL_EMP"], 200), ("B", ["HR"], 404), ("A", ["HR"], 404)):
                     doc_id = f"DSG-{level}"
-                    await _insert_doc(db.owner, doc_id, doc_id, dept="HR", level=level, allowed=["HR"], review_needed=True, review_reason="low_confidence")
-                    vid = await _insert_ver(db.owner, doc_id, "v1.0", "pending_review", head=_full_header(doc_id, title=doc_id, dept="HR", level=level, allowed=["HR"]),
+                    await _insert_doc(db.owner, doc_id, doc_id, dept="HR", level=level, allowed=allowed, review_needed=True, review_reason="low_confidence")
+                    vid = await _insert_ver(db.owner, doc_id, "v1.0", "pending_review", head=_full_header(doc_id, title=doc_id, dept="HR", level=level, allowed=allowed),
                                             chunk_table="chunk_history")
                     who = "admin"
                     job = await client.post(f"{DOCS}/{doc_id}/versions/{vid}/approve")
@@ -138,6 +138,6 @@ def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade
                     assert (await client.get(f"{DOCS}/{doc_id}")).status_code == status, level
                     assert (await client.get(job.json()["status_url"])).status_code == status, level
             await later.drain()
-            denied = await db.owner.fetch("SELECT detail_json->>'doc_id' AS doc, detail_json->>'reason' AS why FROM auth_audit_log WHERE action = 'acl_denied'")
-            assert [tuple(r) for r in denied] == [("DSG-A", "grade_a_denied")] * 2
+            denied = await db.owner.fetch("SELECT detail_json->>'doc_id' AS doc, detail_json->>'reason' AS why FROM auth_audit_log WHERE action = 'acl_denied' ORDER BY created_at")
+            assert [tuple(r) for r in denied] == [("DSG-B", "dept_forbidden")] * 2 + [("DSG-A", "grade_a_denied")] * 2
     asyncio.run(run())

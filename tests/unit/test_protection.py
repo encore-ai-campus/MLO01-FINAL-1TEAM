@@ -7,10 +7,11 @@ import pytest
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import acl_predicate, authorization_scope, visible_predicate
 from rag_api.knowledge_engine.types import RetrievalQuery
-from rag_shared.policy.document_view import blocks, passes_outside
+from rag_shared.policy.document_view import blocks, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, derivable, withheld
 
 A_HR = {"security_level": "A", "allowed_depts": ["HR"], "dept_owner": "HR"}
+GATES = (Gate.HANDLE, Gate.CREATE, Gate.REVIEW, Gate.RECORD)
 
 
 def person(role: str, dept: str | None, extra=(), status="ACTIVE") -> AuthContext:
@@ -18,34 +19,25 @@ def person(role: str, dept: str | None, extra=(), status="ACTIVE") -> AuthContex
                        active_pack="it_service", snapshot_at="2026-12-26T00:00:00+09:00")
 
 
-@pytest.mark.parametrize("role, dept, blocked", [
-    ("ADMIN", "FIN", {Gate.HANDLE}), ("ADMIN", "HR", set()),
-    ("DEPT_MANAGER", "FIN", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD}), ("EMPLOYEE", "FIN", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD}),
-])
-def test_who_passes_each_gate_for_an_outside_grade_a_document(role, dept, blocked):
-    assert {gate for gate in (Gate.HANDLE, Gate.REVIEW, Gate.RECORD) if blocks(gate, person(role, dept), A_HR)} == blocked
-    assert not any(blocks(gate, person(role, dept), A_HR | {"security_level": "B"}) for gate in (Gate.HANDLE, Gate.REVIEW, Gate.RECORD))
-
-
-def test_the_owning_manager_outside_the_readers_sees_only_the_record():
-    """소관 부서 관리자인데 허용 부서에 없음: 제목 · 상태만."""
-    owned = A_HR | {"allowed_depts": ["OPS"]}
-    manager = person("DEPT_MANAGER", "HR")
-    assert [blocks(gate, manager, owned) for gate in (Gate.RECORD, Gate.REVIEW, Gate.HANDLE)] == [False, True, True]
-    assert blocks(Gate.RECORD, person("EMPLOYEE", "HR"), owned) and blocks(Gate.RECORD, person("DEPT_MANAGER", "FIN", ["HR"]), owned)  # 겸직은 관리에 안 침
+@pytest.mark.parametrize("role, blocked", [("ADMIN", {Gate.HANDLE}), ("DEPT_MANAGER", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD}), ("EMPLOYEE", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD})])
+def test_who_passes_each_gate_without_seeing_the_document(role, blocked):
+    """소관 부서 관리자도 열람 부서에 없으면 막힘(19차 39줄). 새 문서에는 숨길 것이 없음."""
+    hidden = A_HR | {"allowed_depts": ["LGL"]}  # 모두 인사팀, 문서도 인사팀 소관
+    assert {gate for gate in GATES if blocks(gate, person(role, "HR"), hidden)} == blocked
+    assert {gate for gate in GATES if blocks(gate, person(role, "HR"), hidden | {"security_level": "B"})} == (blocked if role != "ADMIN" else set())
+    assert not any(blocks(gate, person(role, "HR"), {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) for gate in GATES)
 
 
 @pytest.mark.parametrize("dept", [None, ""])
-def test_a_manager_without_a_department_owns_nothing(dept):
-    """빈 주 부서와 빈 소관을 같다고 보면 부서를 모르는 관리자가 모든 부서의 A급을 지나감."""
-    manager = person("DEPT_MANAGER", dept)
-    assert not passes_outside(Gate.RECORD, manager) and not passes_outside(Gate.RECORD, manager, dept) and blocks(Gate.RECORD, manager, A_HR)
+def test_a_manager_without_a_department_sees_nothing_of_a_department(dept):
+    for depts in (["HR"], [""]):
+        assert blocks(Gate.RECORD, person("DEPT_MANAGER", dept), A_HR | {"allowed_depts": depts})
 
 
 @pytest.mark.parametrize("gate", [Gate.READ, Gate.DERIVE])
 def test_a_gate_without_passers_is_an_error_not_a_pass(gate):
     with pytest.raises(KeyError):
-        passes_outside(gate, person("ADMIN", "HR"))
+        passes_unseen(gate, person("ADMIN", "HR"))
     for dept in ("HR", "FIN"):  # 소속 안팎, 등급과 상관없이
         for level in ("A", "B"):
             with pytest.raises(KeyError):

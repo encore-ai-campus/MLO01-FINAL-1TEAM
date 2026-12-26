@@ -1,4 +1,4 @@
-"""권한 규칙: 누가 · 무엇을 · 어디까지 · 어떤 문서에. 회사가 설정으로 바꾸고, 핵심 보호(`protection`)는 판정할 때 늘 함께 걸림.
+"""권한 규칙: 누가 · 무엇을 · 어디까지 · 어떤 문서에. 회사가 설정으로 바꾸고, 볼 수 있는지(`document_view`)와 핵심 보호(`protection`)는 판정할 때 늘 함께 걸림.
 
 - 흐름 코드는 행위(`Action`)만 말하고 역할 이름을 모른다. 목록의 SQL 은 `permission_sql`.
 - 무엇이든 할 수 있는 문서는 보인다: 규칙마다 `browse` 가 있어, 권한을 열었는데 목록에서 막히는 일이 없다.
@@ -12,8 +12,8 @@ from typing import Annotated, Any, Literal, NamedTuple
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import can_view, passes_outside, viewer
-from rag_shared.policy.protection import Gate, needs_admin
+from rag_shared.policy.document_view import can_view, passes_unseen, viewer
+from rag_shared.policy.protection import Gate, denial_reason, needs_admin
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
@@ -143,11 +143,13 @@ class Granted:
 
 class Decision(NamedTuple):
     allowed: bool
-    reason: Literal["grade_a_denied", "role_required"] | None = None  # 감사의 까닭
+    reason: Literal["grade_a_denied", "dept_forbidden", "role_required"] | None = None  # 감사의 까닭
     hidden: bool = False  # 있다는 것도 알리지 않음
 
 
-HIDDEN = Decision(False, "grade_a_denied", hidden=True)  # 소속 밖 A급
+def hidden(level: Any) -> Decision:
+    """볼 수 없는 문서나 판. `level` 은 그 등급."""
+    return Decision(False, denial_reason(level), hidden=True)
 
 
 def who_is(who: Who, ctx: AuthContext) -> bool:
@@ -191,16 +193,15 @@ def only_dept_missing(g: Granted, action: Action, doc: Mapping[str, Any], then: 
 class _Seen(NamedTuple):
     """한 문서를 한 번 보고 안 것. 행위마다 다시 셈하지 않음."""
     opened: frozenset[str]  # 규칙이 이 문서에 여는 행위
-    outside: bool  # 소속 밖 A급
+    level: str
+    unseen: bool  # 볼 수 없는 문서
     needs_admin: bool
-    dept_owner: str
 
 
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
     level = doc["security_level"]
-    outside = not can_view(viewer(g.ctx).any_dept(), level, doc["allowed_depts"])
-    return _Seen(opened, outside, needs_admin(g.ctx, level), doc["dept_owner"])
+    return _Seen(opened, level, not can_view(viewer(g.ctx), level, doc["allowed_depts"]), needs_admin(g.ctx, level))
 
 
 def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
@@ -211,8 +212,8 @@ def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
 
 
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
-    if now.outside and not passes_outside(GATES[action], g.ctx, now.dept_owner):
-        return HIDDEN
+    if now.unseen and not passes_unseen(GATES[action], g.ctx):
+        return hidden(now.level)
     if _reserved_for_admin(action, now, after):
         return Decision(False, "grade_a_denied")
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
@@ -227,9 +228,9 @@ def allowed_actions(g: Granted, doc: Mapping[str, Any], actions: Iterable[Action
 def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any] | None = None) -> Decision:
     """이 문서(소관 · 종류 · 등급 · 허용 부서)에 이 행위가 되는지.
 
-    핵심 보호를 먼저 봄: 상세가 숨기는 문서는 어느 행위로 물어도 숨김. `then` 은 이 일로 바뀔 칸이고 `JUDGED_AFTER` 만 받음: 다른 칸은
+    볼 수 있는지를 먼저 봄: 상세가 숨기는 문서는 어느 행위로 물어도 숨김. `then` 은 이 일로 바뀔 칸이고 `JUDGED_AFTER` 만 받음: 다른 칸은
     견주지 않으므로 오류를 냄. 규칙은 지금 문서와 바뀐 문서 둘 다에 맞아야 함. `CHANGES` 와 `JUDGED_WITH_VERSION` 은 꼭 넘겨야 함(아직 모르는 앞쪽 확인과 화면은 `doc` 을 그대로).
-    소속 밖 A급은 지금 문서로만 봄: 되돌릴 판은 흐름이 그 판의 머리말로 따로 봄."""
+    볼 수 있는지는 지금 문서로만 봄: 되돌릴 판은 흐름이 그 판의 머리말로 따로 봄."""
     if then is None:
         if action in CHANGES | JUDGED_WITH_VERSION:
             raise ValueError(f"{action} needs the values it will write")

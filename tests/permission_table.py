@@ -26,6 +26,17 @@ VIEW = {
     "승인 전":          ".... .... .. OO",
     "비로그인":          ".... .... .. OO",
 }
+# 하는 일의 기본값: 행위들 → 역할마다의 줄. 근거는 서비스 기획서 64줄, 14차 37줄, 16차 229줄, 19차 36 · 39 · 40줄, 22차 77 · 78줄. 여기 없는 역할은 안 됨.
+# 겸직 부서의 소관 문서를 관리하거나 올리는지는 원문에 없어 겸직한 사람은 견주지 않음
+EVERYTHING, OWN_AND_OPEN, NOTHING = "OOOO OOOO OO OO", "O... O... O. O.", ".... .... .. .."
+WHAT = {
+    ("browse", "extend", "expire", "verify", "abandon", "unpublish"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("view_rejections",): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("update_acl", "change_owner"): {"시스템 관리자": EVERYTHING},
+    ("rollback", "reactivate"): {"시스템 관리자": VIEW["시스템 관리자"]},
+    ("approve", "reject"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("upload_version",): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN, "사원": ".... O... O. ..", "신입": ".... O... O. .."},
+}
 _ROLE = {"시스템 관리자": "ADMIN", "부서 관리자": "DEPT_MANAGER", "겸직 부서 관리자": "DEPT_MANAGER", "사원": "EMPLOYEE", "신입": "NEW_HIRE", "겸직 사원": "EMPLOYEE", "승인 전": "EMPLOYEE"}
 
 

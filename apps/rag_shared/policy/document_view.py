@@ -1,7 +1,7 @@
 """이 사람이 이 문서를 볼 수 있나(APP · PIPE 공용). 검색 · 답변 · 원문 · 지난 판 · 용어 · 신고 · 관리 · 검수 · 올리기가 모두 여기에 묻는다.
 
 - 파이썬 판정(`can_view`)과 그 SQL(`view_sql`)이 나란히 있다. 다른 파일은 부서를 문서의 열람 부서와 견주지 않는다.
-- 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_outside`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
+- 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_unseen`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
 """
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
@@ -50,13 +50,16 @@ def version_level(meta: Mapping[str, Any], document_level: str) -> str:
     return level if level in SECURITY_LEVELS else document_level
 
 
+def readable_depts(meta: Mapping[str, Any]) -> bool:
+    """머리말의 열람 부서를 읽을 수 있는지: 글의 목록."""
+    allowed = meta.get("allowed_depts")
+    return isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
+
+
 def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) -> bool:
     """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었거나(`{}`) 열람 부서가 글 목록이 아니면 누구에게나 닫힘.
     문서의 지금 값은 부르는 쪽이 따로 봄."""
-    allowed = meta.get("allowed_depts")
-    if not (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)):
-        return False
-    return can_view(v, version_level(meta, document_level), allowed)
+    return readable_depts(meta) and can_view(v, version_level(meta, document_level), meta["allowed_depts"])
 
 
 def view_sql(v: Viewer, d: str = "d") -> Sql:
@@ -74,17 +77,13 @@ def not_view_sql(v: Viewer, d: str = "d") -> Sql:
     return Sql("NOT ") + view_sql(v, d)
 
 
-def _own_dept_manager(ctx: AuthContext, dept_owner: str | None) -> bool:
-    return bool(ctx.dept_code) and ctx.role == "DEPT_MANAGER" and dept_owner == ctx.dept_code
-
-
-def passes_outside(gate: Gate, ctx: AuthContext, dept_owner: str | None = None) -> bool:
-    """소속 밖 A급이어도 이 갈래를 지나가는 사람인지. 읽기 · 파생(READ · DERIVE)은 지나갈 사람이 없어 표에 없음(KeyError)."""
+def passes_unseen(gate: Gate, ctx: AuthContext) -> bool:
+    """볼 수 없는 문서라도 이 갈래를 지나가는 사람인지: 관리 목록(14차 37줄)과 검수(19차 36줄)의 시스템 관리자뿐. 부서 관리자는 소관이어도 아님(19차 39줄).
+    읽기 · 파생(READ · DERIVE)은 지나갈 사람이 없어 표에 없음(KeyError)."""
     admin = ctx.role == ADMIN
-    return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: admin, Gate.RECORD: admin or _own_dept_manager(ctx, dept_owner)}[gate]
+    return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: admin, Gate.RECORD: admin}[gate]
 
 
 def blocks(gate: Gate, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
-    """이 갈래에서 문서(지금 등급 · 허용 부서 · 소관 부서)가 이 사람에게 막히는지."""
-    passes = passes_outside(gate, ctx, doc["dept_owner"])
-    return not passes and not can_view(viewer(ctx).any_dept(), doc["security_level"], doc["allowed_depts"])
+    """이 갈래에서 문서(지금 등급 · 열람 부서)가 이 사람에게 막히는지."""
+    return not passes_unseen(gate, ctx) and not can_view(viewer(ctx), doc["security_level"], doc["allowed_depts"])

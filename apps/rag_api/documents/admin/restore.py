@@ -28,15 +28,15 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
 )
-from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_blocks
+from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_refusal
 from rag_api.documents.service import not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ACCESS_KEYS
-from rag_shared.policy.permission import HIDDEN, Action, decide
+from rag_shared.policy.permission import Action, decide
 from rag_shared.policy.document_view import blocks
-from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
@@ -157,7 +157,7 @@ async def rollback_version(
     today: date | None = None,
     pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
-    """6.1 직전 보관 판(N-1)으로 되돌리기(202). 소속 밖 A급은 404 + acl_denied(via=rollback)."""
+    """6.1 직전 보관 판(N-1)으로 되돌리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=rollback)."""
     masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
@@ -177,8 +177,8 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        if version_blocks(who.ctx, "rollback", doc, previous):
-            raise who.refuse(pool, doc_id, Action.ROLLBACK, HIDDEN)
+        if refused := version_refusal(who.ctx, "rollback", doc, previous):
+            raise who.refuse(pool, doc_id, Action.ROLLBACK, refused)
         after = await access_after(conn, "rollback", doc, previous)
         if not (decision := decide(who.manage, Action.ROLLBACK, doc, restored_document(doc, previous, after))).allowed:
             raise who.refuse(pool, doc_id, Action.ROLLBACK, decision)
@@ -196,7 +196,7 @@ async def reactivate_version(
     today: date | None = None,
     pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
-    """6.2 보관 판 되살리기(202). 소속 밖 A급은 404 + acl_denied(via=reactivate)."""
+    """6.2 보관 판 되살리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
@@ -216,8 +216,8 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
-        if version_blocks(who.ctx, "reactivate", doc, target):
-            raise who.refuse(pool, doc_id, Action.REACTIVATE, HIDDEN)
+        if refused := version_refusal(who.ctx, "reactivate", doc, target):
+            raise who.refuse(pool, doc_id, Action.REACTIVATE, refused)
         after = await access_after(conn, "reactivate", doc, target)
         if not (decision := decide(who.manage, Action.REACTIVATE, doc, restored_document(doc, target, after))).allowed:
             raise who.refuse(pool, doc_id, Action.REACTIVATE, decision)
@@ -248,7 +248,7 @@ async def get_restore_job(
                 raise not_found()
         row = active if active is not None else finished
         if blocks(Gate.RECORD, who.ctx, row):
-            raise who.hide(pool, row["doc_id"], VIA_REVIEW)
+            raise who.hide(pool, row["doc_id"], VIA_REVIEW, denial_reason(row["security_level"]))
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 
     job_kind = req_audit["kind"] if req_audit is not None else None

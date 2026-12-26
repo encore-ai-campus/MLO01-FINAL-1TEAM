@@ -181,7 +181,7 @@ def test_the_default_rules_answer_uploads():
     # 지금 문서와 새 판을 둘 다 봄: 사규를 OJT 로 바꾸거나, A급을 B급으로 적어 올리지 못함
     for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template")):
         assert _upload(policy, emp, _doc(security_level="B"), now) == NO_RULE
-    assert _upload(policy, emp, _doc(security_level="B"), _doc(security_level="A", allowed_depts=["ENG"])) == UploadAnswer("grade_a_denied")  # 자기 부서 것도 못 봄
+    assert _upload(policy, emp, _doc(security_level="B"), _doc(security_level="A", allowed_depts=["ENG"])) == UploadAnswer("grade_a_denied", hidden=True)  # 자기 부서 것도 못 봄
 
 
 def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
@@ -189,7 +189,7 @@ def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
     hidden = {**_doc("FIN", "official_policy", "A"), "allowed_depts": ["HR"]}
     for ctx in (_ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", "FIN"), _ctx("EMPLOYEE", "FIN")):
         for kind in ("official_policy", "ojt_guide"):
-            assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied")
+            assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied", hidden=True)
     assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == DIRECT  # 새 문서에는 숨길 것이 없음
 
 

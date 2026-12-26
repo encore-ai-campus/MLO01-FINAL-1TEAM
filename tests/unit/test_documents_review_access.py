@@ -19,6 +19,7 @@ def _head(*lines):
 
 
 C_DOC = {"security_level": "C", "allowed_depts": ["ALL_EMP"]}
+B_DOC, B_HR_DOC = ({"security_level": "B", "allowed_depts": [dept]} for dept in ("FIN", "HR"))
 A_HR_DOC = {"security_level": "A", "allowed_depts": ["HR"]}
 A_FIN_DOC = {"security_level": "A", "allowed_depts": ["FIN"]}
 C_HEAD = _head("security_level: C", "allowed_depts: [ALL_EMP]")
@@ -34,12 +35,13 @@ UNREADABLE = {
 
 
 @pytest.mark.parametrize(("doc", "head", "reason"), [
-    (C_DOC, C_HEAD, None),                       # 어느 쪽도 소속 밖 A급 아님
+    (C_DOC, C_HEAD, None),                       # 둘 다 볼 수 있음
     (A_FIN_DOC, A_FIN_HEAD, None),               # 둘 다 A급이지만 자기 부서
     (C_DOC, A_HR_HEAD, "grade_a_denied"),        # 문서는 일반, 대기 판이 다른 부서 A급
     (A_FIN_DOC, A_HR_HEAD, "grade_a_denied"),    # 문서는 자기 부서 A급, 대기 판이 다른 부서 A급
     (A_HR_DOC, C_HEAD, "grade_a_denied"),        # 문서가 소속 밖 A급(지금 규칙)
-    (C_DOC, _head("allowed_depts: [HR]"), None),                          # 판 등급 없음 → 문서 등급(C)
+    (B_DOC, _head("allowed_depts: [FIN]"), None),                         # 판 등급 없음 → 문서 등급(B)
+    (B_DOC, _head("security_level: C", "allowed_depts: ALL_EMP"), "header_unreadable"),  # 등급과 상관없이 목록이 아님
     (A_FIN_DOC, _head("allowed_depts: [HR]"), "grade_a_denied"),          # 판 등급 없음 → 문서 등급(A), 판 열람 부서 밖
     (C_DOC, _head("security_level: A", "allowed_depts: FIN"), "header_unreadable"),  # A급 판의 열람 부서가 목록이 아님
     (C_DOC, _head("security_level: A"), "header_unreadable"),                       # A급 판에 열람 부서 없음
@@ -50,6 +52,17 @@ def test_review_access_table(doc, head, reason, role):
     access = _review_access(_ctx(role, "FIN"), doc, {"head": head[:HEAD_CHARS]})
     # ADMIN 은 통과(이유가 있으면 변경점 doc_view), 그 밖은 이유가 있으면 막힘
     assert access == (reason is not None and role != "ADMIN", reason)
+
+
+@pytest.mark.parametrize(("doc", "head"), [
+    (B_HR_DOC, C_HEAD),                                                   # 문서가 다른 부서 B급
+    (C_DOC, _head("security_level: B", "allowed_depts: [HR]")),           # 대기 판이 다른 부서 B급
+    (C_DOC, _head("allowed_depts: [HR]")),
+])
+def test_a_manager_reviews_only_what_the_own_department_may_read(doc, head):
+    """19차 39줄 "본인이 `allowed_depts` 에 포함된 경우만". 시스템 관리자는 다른 부서 B급도 봄."""
+    assert _review_access(_ctx("DEPT_MANAGER", "FIN"), doc, {"head": head}) == (True, "dept_forbidden")
+    assert _review_access(_ctx("ADMIN", "FIN"), doc, {"head": head}) == (False, None)
 
 
 def test_review_access_counts_extra_depts():

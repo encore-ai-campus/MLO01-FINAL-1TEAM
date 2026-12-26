@@ -52,7 +52,7 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted
 from rag_shared.policy.document_view import blocks
-from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
@@ -159,7 +159,7 @@ async def get_document(
             raise not_found()
 
         if blocks(Gate.RECORD, who.ctx, doc):
-            raise who.hide(pool, doc_id, VIA_REVIEW)
+            raise who.hide(pool, doc_id, VIA_REVIEW, denial_reason(doc["security_level"]))
         manages = decide(who.manage, Action.BROWSE, doc).allowed  # 아니면 검수하는 사람: 승인 작업만 보임
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
@@ -230,7 +230,7 @@ async def get_version_diff(
     *,
     today: date | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(소속 밖 A급은 ADMIN 밖에서 404)."""
+    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 시스템 관리자 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=True, protect=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):

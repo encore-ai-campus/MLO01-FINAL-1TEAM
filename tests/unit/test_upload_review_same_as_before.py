@@ -106,7 +106,7 @@ def test_uploads_under_an_old_setting():
 
 
 def test_the_refusal_without_the_visibility_check_before_it():
-    """판정 함수만 부르면(접수 앱은 그 앞에서 볼 수 있는지를 봄) 옛 답과 다른 까닭은 하나: 소속 밖 A급은 숨길 문서라고 알림."""
+    """판정 함수만 부르면(접수 앱은 그 앞에서 볼 수 있는지를 봄) 옛 답과 다른 까닭은 하나: 볼 수 없는 문서는 숨길 문서라고 알림."""
     rnd, why = random.Random(4), Counter()
     for before in (old_setting(rnd) for _ in range(150)):
         now = from_workflow_policy(before)
@@ -115,8 +115,8 @@ def test_the_refusal_without_the_visibility_check_before_it():
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
             b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
-            hidden = not can_view(viewer(ctx).any_dept(), doc.security_level, doc.allowed_depts)
-            assert (b.refused == "grade_a_denied") == hidden
+            hidden = not can_view(viewer(ctx), doc.security_level, doc.allowed_depts)
+            assert b.hidden == hidden
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
     assert set(why) == {"숨길 문서"}, why

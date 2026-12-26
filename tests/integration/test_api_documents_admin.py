@@ -332,8 +332,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert by_id["ADM-DRF-C"]["reason"] == "C급 반려 사유"
                     assert by_id["ADM-DRF-D"]["reason"] == "D급 반려 사유"
                     assert by_id["ADM-DRF-BH"]["reason"] == "HR B급 반려 사유"
-                    assert by_id["ADM-DRF-BF"] is None  # 소관이지만 비열람 B급
-                    assert by_id["ADM-DRF-AF"] is None  # 소관이지만 비열람 A급
+                    assert set(by_id) == {"ADM-DRF-C", "ADM-DRF-D", "ADM-DRF-BH"}  # 소관이어도 열람 부서에 없는 B급 · A급은 목록에 없음(19차 39줄)
 
                     # 3.2 상세: 버전 정렬(v1.10 > v1.2 > v1.1 > v1.0), has_chunks(두 표), pii_purged, superseded, restore_job
                     res_det = await client.get(f"{DOCS}/ADM-REV-001", headers=_as("fin"))
@@ -348,13 +347,14 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert vmap["v1.2"]["rejection"] == {"reason": None, "superseded": True}
                     assert det["restore_job"] == {"job_id": str(new_job), "state": "processing"}
 
-                    # 3.2 상세: 부서 관리자 소관 밖 404, 22차 3-1(C급 보임 / 비열람 B급 null)
+                    # 3.2 상세: 부서 관리자 소관 밖 404, 22차 3-1(C급 보임 / 열람 부서에 없는 B급 404 와 감사)
                     assert (await client.get(f"{DOCS}/ADM-REV-001", headers=_as("hr"))).status_code == 404
                     det_c = (await client.get(f"{DOCS}/ADM-DRF-C", headers=_as("hr"))).json()
                     assert det_c["versions"][0]["rejection"]["reason"] == "C급 반려 사유"
                     assert det_c["versions"][0]["rejection"]["rejected_by"] == "김전사"
-                    det_bf = (await client.get(f"{DOCS}/ADM-DRF-BF", headers=_as("hr"))).json()
-                    assert det_bf["versions"][0]["rejection"] is None
+                    assert (await client.get(f"{DOCS}/ADM-DRF-BF", headers=_as("hr"))).status_code == 404
+                    await later.drain()
+                    assert await owner.fetchval("SELECT detail_json->>'reason' FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-DRF-BF'") == "dept_forbidden"
 
                     # 3.3 변경점: 개정 판 diff + 비-pending 409 REVIEW_VERSION_CHANGED
                     res_diff = await client.get(f"{DOCS}/ADM-REV-001/versions/{v_rev_pend}/diff", headers=_as("fin"))
@@ -942,7 +942,7 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                 pend = {}
                 # 1 · 2: 문서는 일반 등급, 대기 판은 다른 부서(HR) A급
                 # 3: 문서는 자기 부서(FIN) A급, 대기 판은 HR A급
-                # 4: 대기 판 머리말에 등급 없음 → 문서 등급(C)으로 판정, 열람 부서가 HR 이어도 통과
+                # 4: 대기 판 머리말에 등급 없음 → 문서 등급(C)으로 판정, 열람 부서는 그 판의 것(HR)이라 재무팀은 막힘
                 # 5: 대기 판 머리말을 읽을 수 없음(없음)
                 cases = {
                     "RVA-GEN-001": ("C", ["ALL_EMP"], _header("RVA-GEN-001", allowed=["HR"], level="A")),
@@ -1002,9 +1002,10 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     # 3. 문서는 자기 부서 A급이어도 대기 판이 다른 부서 A급이면 부서 관리자 404
                     assert (await client.get(diff("RVA-OWNA-001"), headers=_as("fin"))).status_code == 404
 
-                    # 4. 대기 판 머리말에 등급이 없으면 문서 등급(C)으로 판정(지금 결과와 같음)
-                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("fin"))).status_code == 200
-                    assert await audits("acl_denied", "RVA-NOLV-001") == []
+                    # 4. 대기 판의 열람 부서에 없으면 A급이 아니어도 404(19차 39줄), 시스템 관리자는 200
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("fin"))).status_code == 404
+                    assert [a["reason"] for a in await audits("acl_denied", "RVA-NOLV-001")] == ["dept_forbidden"]
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("admin"))).status_code == 200
 
                     # 5. 머리말을 읽을 수 없는 대기 판: 부서 관리자 404(header_unreadable), ADMIN 200 + doc_view
                     assert (await client.get(diff("RVA-UNR-001"), headers=_as("fin"))).status_code == 404
