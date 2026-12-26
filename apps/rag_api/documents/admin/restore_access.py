@@ -41,9 +41,9 @@ async def access_after(conn, kind: str, doc: Mapping[str, Any], target: Mapping[
 
 
 def restored_document(doc: Mapping[str, Any], target: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
-    """그 판을 올린 뒤 문서의 종류와 등급. 머리말의 종류를 읽을 수 없으면 지금 종류(워커와 같음)."""
+    """그 판을 올린 뒤 문서의 종류 · 등급 · 열람 부서. 머리말의 종류를 읽을 수 없으면 지금 종류(워커와 같음)."""
     kind = version_doc_type(own_header(target["head"], doc["doc_id"]))
-    return {"doc_type": kind or doc["doc_type"], "security_level": after["security_level"]}
+    return {"doc_type": kind or doc["doc_type"], "security_level": after["security_level"], "allowed_depts": after["allowed_depts"]}
 
 
 def access_change(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> RestoreAccessChange | None:

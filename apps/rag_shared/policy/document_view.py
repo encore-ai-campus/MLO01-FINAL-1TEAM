@@ -95,13 +95,14 @@ def viewer(ctx: AuthContext, policy: "DocumentViewPermissions", roles: "RolesPol
 
 @dataclass(frozen=True)
 class Reader:
-    """요청자와 그 사람이 볼 수 있는 문서의 범위. 요청마다 한 번 만들어 넘김."""
+    """요청자, 그 사람이 볼 수 있는 문서의 범위, 역할이 하는 A급이 걸린 일. 요청마다 한 번 만들어 넘김."""
     ctx: AuthContext
     view: Viewer
+    can: frozenset[str]  # `policy_settings.roles.Ability`
 
 
 def reader(ctx: AuthContext, policy: "DocumentViewPermissions", roles: "RolesPolicy") -> Reader:
-    return Reader(ctx, viewer(ctx, policy, roles))
+    return Reader(ctx, viewer(ctx, policy, roles), roles.abilities(ctx))
 
 
 def _reaches(group: Group, doc: Mapping[str, Any]) -> bool:
@@ -169,13 +170,12 @@ def not_view_sql(v: Viewer, d: str = "d") -> Sql:
     return Sql("NOT ") + view_sql(v, d)
 
 
-def passes_unseen(gate: Gate, ctx: AuthContext) -> bool:
-    """볼 수 없는 문서라도 이 갈래를 지나가는 사람인지: 관리 목록(14차 37줄)과 검수(19차 36줄)의 시스템 관리자, 그리고 전사 관리자. 부서 관리자는 소관이어도 아님(19차 39줄).
+def passes_unseen(gate: Gate, who: Reader) -> bool:
+    """볼 수 없는 문서라도 이 갈래를 지나가는 사람인지: 관리 목록(14차 37줄)의 시스템 관리자와 검수(19차 36줄)의 `review_a`, 그리고 전사 관리자. 부서 관리자는 소관이어도 아님(19차 39줄).
     읽기 · 파생(READ · DERIVE)은 지나갈 사람이 없어 표에 없음(KeyError)."""
-    admin = has_role(ctx, (ADMIN,))
-    return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: admin, Gate.RECORD: admin}[gate]
+    return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: "review_a" in who.can, Gate.RECORD: has_role(who.ctx, (ADMIN,))}[gate]
 
 
 def blocks(gate: Gate, who: Reader, doc: Mapping[str, Any]) -> bool:
     """이 갈래에서 문서가 이 사람에게 막히는지."""
-    return not passes_unseen(gate, who.ctx) and not can_view(who.view, doc)
+    return not passes_unseen(gate, who) and not can_view(who.view, doc)

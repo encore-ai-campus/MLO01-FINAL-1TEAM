@@ -18,6 +18,9 @@ from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.policy import ADMIN
+from rag_shared.policy.document_view import Reader
+from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, stored_keys, stored_row
 from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 
@@ -37,14 +40,31 @@ RETURNING version
 _NAMES_DEPTS = ("document_permissions", "upload_review_permissions", "document_view_permissions")  # 규칙에 부서 코드를 적는 설정
 
 
+PERMISSION_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 누가 무엇을 할 수 있는지 정하는 설정
+
+
+def may_edit(who: Reader, key: str) -> bool:
+    """이 설정을 고칠 수 있는지. 모르는 이름은 시스템 관리자에게 지나가고 뒤에서 404."""
+    if key == "roles":  # A급이 열리는 자리
+        return has_role(who.ctx)
+    return "edit_permissions" in who.can if key in PERMISSION_KEYS else has_role(who.ctx, (ADMIN,))
+
+
+def shown_keys(who: Reader) -> list[str]:
+    """조회에 보일 설정: 시스템 관리자와 전사 관리자는 모두, 권한 설정만 고치는 역할은 그 설정들과 역할(규칙에 적을 이름)."""
+    if has_role(who.ctx, (ADMIN,)):
+        return list(KEYS)
+    return [key for key in KEYS if key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in who.can else []
+
+
 def _mismatch() -> ApiError:
     return _conflict("VERSION_MISMATCH", "다른 관리자가 먼저 바꿨습니다. 다시 조회한 판으로 보내 주세요.")
 
 
-async def list_policies(pool, snapshot) -> PolicyListResponse:
-    """`snapshot` 은 이 요청에 고정한 APP 스냅샷(지금 쓰는 값 · 판). 한 키의 DB 값이 틀려도 목록은 나옴."""
-    rows = {r["setting_key"]: r for r in await pool.fetch(STORED_SQL, stored_keys(KEYS))}
-    return PolicyListResponse(items=[_item(key, rows, snapshot) for key in KEYS])
+async def list_policies(pool, snapshot, keys: Collection[str]) -> PolicyListResponse:
+    """`keys` 는 이 사람에게 보일 설정(`shown_keys`), `snapshot` 은 이 요청에 고정한 APP 스냅샷(지금 쓰는 값 · 판). 한 키의 DB 값이 틀려도 목록은 나옴."""
+    rows = {r["setting_key"]: r for r in await pool.fetch(STORED_SQL, stored_keys(keys))}
+    return PolicyListResponse(items=[_item(key, rows, snapshot) for key in keys])
 
 
 def _item(key: str, rows, snapshot) -> PolicyItem:

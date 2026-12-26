@@ -6,13 +6,13 @@
 - 역할의 이름은 `account_role` 표에도 있고(계정이 가리킴) 거기서는 지우지 않는다.
 """
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, StringConstraints, model_serializer, model_validator
 
-from rag_shared.auth_context import RoleKey
+from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.policy import ADMIN
-from rag_shared.policy.who import CEO, DeptCode, PolicyModel, listed
+from rag_shared.policy.who import CEO, DeptCode, PolicyModel, has_role, listed
 
 Ability = Literal["change_a_access", "review_a", "edit_permissions"]  # A급이 걸린 열람 값 · 소관 바꾸기, 볼 수 없는 문서의 검수, 권한 설정 넷 고치기
 GRADE_A_WORDS = ("own_dept", "extra_depts")  # 그 사람의 주 부서 · 겸직 부서. 부서 코드가 아님
@@ -61,6 +61,13 @@ class RolesPolicy(PolicyModel):
             if key in FIRST_ROLES and not (role.grade_a != "all" and set(role.grade_a) <= set(FIRST_ROLES[key])):
                 raise ValueError(f"{key} accepts only {list(FIRST_ROLES[key])} in grade_a: add a role for other departments")
         return self
+
+    def abilities(self, ctx: AuthContext) -> frozenset[str]:
+        """이 사람의 역할이 하는 A급이 걸린 일. 전사 관리자는 모두, 설정에 없는 역할과 승인 전은 없음."""
+        if ctx.principal_type != "user" or ctx.status != "ACTIVE":
+            return frozenset()
+        role = self.roles.get(ctx.role)
+        return frozenset(get_args(Ability) if has_role(ctx) else role.can if role else ())
 
     def opens_other_depts(self, key: str) -> bool:
         """다른 부서 A급이 열리는 역할인지: 전사 관리자와, A급 칸에 부서 코드나 "all" 이 있는 역할. 주거나 거두는 것은 전사 관리자뿐."""

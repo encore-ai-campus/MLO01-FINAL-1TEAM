@@ -656,7 +656,7 @@ def test_discoverable_hints_widen_with_synonyms_even_when_expansion_off():
     assert hints(False, cap=0) == []  # 넓히는 토큰 수 상한은 ONTOLOGY_EXPANSION_MAX_TOKENS
 
 
-SPLIT = Reader(HR, Viewer((Group(("PUBLIC", "ALL_EMP"), None), Group(("HR",), ("official_policy",))), ()))  # 종류를 나눈 규칙의 직원
+SPLIT = Reader(HR, Viewer((Group(("PUBLIC", "ALL_EMP"), None), Group(("HR",), ("official_policy",))), ()), frozenset())  # 종류를 나눈 규칙의 직원
 
 
 def _channels(who, versions, mode="flat"):

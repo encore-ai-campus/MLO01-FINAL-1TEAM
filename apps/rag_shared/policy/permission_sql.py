@@ -24,7 +24,7 @@ def _covered_sql(rule: Rule, ctx: AuthContext, d: str) -> list[Sql]:
 
 def _seen_sql(who: Reader, d: str) -> list[Sql]:
     """문서 정보 갈래에서 볼 수 있어야 하는 조건. 볼 수 없어도 지나가는 사람이면 비어 있음."""
-    return [] if passes_unseen(Gate.RECORD, who.ctx) else [view_sql(who.view, d)]
+    return [] if passes_unseen(Gate.RECORD, who) else [view_sql(who.view, d)]
 
 
 def visible_clauses(g: Granted, d: str = "d") -> list[Sql]:

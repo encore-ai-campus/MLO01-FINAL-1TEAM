@@ -62,7 +62,7 @@ def test_a_changing_action_must_say_what_it_writes(action):
         decide(granted(default_reader(person("ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
 
 
-@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "allowed_depts": ["HR"]}, dict(OPEN)])
+@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "is_discoverable": True}, dict(OPEN)])
 def test_a_changed_value_nobody_compares_is_an_error(then):
     """조용히 버리면, 새 소관 부서까지 봐야 하는 자리가 판정된 줄 알고 넘어감."""
     with pytest.raises(ValueError, match="changed values are not judged"):

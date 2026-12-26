@@ -7,8 +7,6 @@
 from enum import Enum
 from typing import Any, Literal
 
-from rag_shared.auth_context import AuthContext
-from rag_shared.policy.who import has_role
 from rag_shared.source_check import SECURITY_LEVELS, WHOLE
 
 GRADE_A = "A"
@@ -34,11 +32,6 @@ def withheld(level: Any) -> bool:
 def derivable(level: Any) -> bool:
     """ⓐ2 에 쓸 수 있다고 아는 등급인지. 모르는 값은 False."""
     return level in SECURITY_LEVELS and not withheld(level)
-
-
-def needs_admin(ctx: AuthContext, level: Any) -> bool:
-    """ⓓ 보호 값 바꾸기: 보호 등급이 걸리면 소속과 상관없이 시스템 관리자와 전사 관리자만."""
-    return withheld(level) and not has_role(ctx, (ADMIN,))
 
 
 def can_be_discoverable(level: Any) -> bool:

@@ -38,7 +38,7 @@ def test_a_manager_without_a_department_sees_nothing_of_a_department(dept):
 @pytest.mark.parametrize("gate", [Gate.READ, Gate.DERIVE])
 def test_a_gate_without_passers_is_an_error_not_a_pass(gate):
     with pytest.raises(KeyError):
-        passes_unseen(gate, person("ADMIN", "HR"))
+        passes_unseen(gate, default_reader(person("ADMIN", "HR")))
     for dept in ("HR", "FIN"):  # 소속 안팎, 등급과 상관없이
         for level in ("A", "B"):
             with pytest.raises(KeyError):

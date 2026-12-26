@@ -81,7 +81,7 @@ def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> li
 
 class ReviewAccess(NamedTuple):
     blocked: bool  # 404 + acl_denied(via=review)
-    reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
+    reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 사람도 값이 있음)
 
 
 def _review_access(who: Reader, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
@@ -90,7 +90,7 @@ def _review_access(who: Reader, doc: Mapping[str, Any], target: Mapping[str, Any
     if meta is None:
         meta = split_header(target["head"])[0]
     reason = _unseen_reason(who.view, doc, meta)
-    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, who.ctx), reason)
+    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, who), reason)
 
 
 def _unseen_reason(v: Viewer, doc: Mapping[str, Any], meta: Mapping[str, Any]) -> str | None:
