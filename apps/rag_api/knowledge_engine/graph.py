@@ -90,8 +90,6 @@ async def collect_graph_edges(
     flt: AccessFilter,
     seeds: Sequence[str],
     budget: GraphBudget,
-    *,
-    path_acl: bool = False,
 ) -> tuple[list[GraphEdge], frozenset[str]]:
     """관계별 Step-wise 그래프 탐색(계획 2.3절).
 
@@ -100,7 +98,7 @@ async def collect_graph_edges(
            현재 충돌 데이터(conflicts.yaml → seed_dev_db.py:211-216, qa/service.py:327-328)는
            양방향 대칭 저장이 계약이므로 `direction='out'` 으로 충분합니다.
     2단계: `precedes` 를 방향별(`out` · `in`)로 최대 `budget.max_hops` 까지 1-hop 씩 탐색·PG 원본 검증.
-           `path_acl=True` 이면 현행 + `AuthorizationScope` 통과 정점만 다음 Hop 프런티어로 승격하고,
+           현행 + `AuthorizationScope` 통과 정점만 다음 Hop 프런티어로 승격하고(25차 63줄 "전원 통과 강제"),
            차단된 정점 집합(`blocked_nodes`)을 함께 반환해 `build_graph_meta` 의 다중 씨앗·양방향 재연결을 막습니다.
     3단계: 수집된 절차 단계 정점 집합을 대상으로 `requiresForm` 1-hop(`out`) 단 1회 조회·검증.
     """
@@ -177,12 +175,9 @@ async def collect_graph_edges(
                     candidates.append(nxt)
             if not candidates:
                 break
-            if path_acl:
-                allowed_next = await store.visible_graph_nodes(flt.scope, candidates)
-                blocked_nodes.update(n for n in candidates if n not in allowed_next)
-                next_frontier = [n for n in candidates if n in allowed_next]
-            else:
-                next_frontier = candidates
+            allowed_next = await store.visible_graph_nodes(flt.scope, candidates)
+            blocked_nodes.update(n for n in candidates if n not in allowed_next)
+            next_frontier = [n for n in candidates if n in allowed_next]
             for node in next_frontier:
                 if node not in step_node_set:
                     step_node_set.add(node)

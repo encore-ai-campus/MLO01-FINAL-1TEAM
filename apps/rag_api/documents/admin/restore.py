@@ -35,8 +35,8 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ACCESS_KEYS
 from rag_shared.policy.permission import Action, decide
-from rag_shared.policy.document_view import blocks
-from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy.document_view import not_view_sql
+from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
@@ -123,7 +123,7 @@ async def approve_version(
     masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_reviewed(conn, who, doc_id)
+        doc, versions = await _fetch_reviewed(pool, conn, who, doc_id)
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
             raise not_found()
@@ -230,13 +230,22 @@ async def reactivate_version(
     return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
 
 
+async def _job_not_opened(pool, conn, who: Access, job_id: UUID) -> ApiError:
+    """`common.not_opened` 와 같은 일을 작업 번호로. 어느 표에 있든 둘 다 읽어 조회 횟수가 같음."""
+    unseen = None
+    for template in (GET_ACTIVE_RESTORE_JOB_SQL, GET_FINISHED_RESTORE_JOB_SQL):
+        sql, args = render(template, scope=not_view_sql(who.who.view), job_id=job_id)
+        unseen = await conn.fetchrow(sql, *args) or unseen
+    return not_found() if unseen is None else who.hide(pool, unseen["doc_id"], VIA_REVIEW, denial_reason(unseen["security_level"]))
+
+
 async def get_restore_job(
     pool,
     job_id: UUID,
     who: Access,
 ) -> RestoreJobStatusResponse:
     """6.3 복원 작업 결과 조회. 작업 표 → 결과 표 순으로 읽고, 종류 · 대상 판 · 요청 시각은 감사에서 읽음."""
-    scope = manageable_docs(who, review=True, pending=False, protect=False)
+    scope = manageable_docs(who, review=True, pending=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         a_sql, a_args = render(GET_ACTIVE_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
         active = await conn.fetchrow(a_sql, *a_args)
@@ -245,10 +254,8 @@ async def get_restore_job(
             f_sql, f_args = render(GET_FINISHED_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
             finished = await conn.fetchrow(f_sql, *f_args)
             if finished is None:
-                raise not_found()
+                raise await _job_not_opened(pool, conn, who, job_id)
         row = active if active is not None else finished
-        if blocks(Gate.RECORD, who.who, row):
-            raise who.hide(pool, row["doc_id"], VIA_REVIEW, denial_reason(row["security_level"]))
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 
     job_kind = req_audit["kind"] if req_audit is not None else None

@@ -149,14 +149,14 @@ def test_only_the_uploader_and_reviewers_who_may_read_it_now(on_site):
     async def go(s):
         doc_id, version = await converted(s, actor="emp", doc_type="ojt_guide")
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("emp", "fin", "admin", "hr")] == [200, 200, 200, 404]
-        assert await audited(s, "acl_denied") == []  # 관계없는 사람에게는 없는 문서와 같음(변경점 조회와 같음)
+        assert [(d["actor_role"], d["reason"]) for d in await audited(s, "acl_denied")] == [("dept_manager", "dept_forbidden")]  # 관계없는 사람도 볼 수 없는 문서면 남음
         # 다른 부서로 옮긴 올린 사람
         s.contexts["emp"] = s.contexts["emp"].model_copy(update={"dept_code": "HR"})
         assert (await markdown(s, doc_id, version, "emp")).status_code == 404
         # 소속 밖 A급: 관리자도
         await s.owner.execute("UPDATE document SET security_level = 'A' WHERE doc_id = $1", doc_id)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin", "emp")] == [404, 200, 404]
-        denied = await audited(s, "acl_denied")
+        denied = (await audited(s, "acl_denied"))[1:]
         assert [(d["actor_role"], d["reason"], d["via"]) for d in denied] == [
             ("employee", "dept_forbidden", "version_markdown"), ("admin", "grade_a_denied", "version_markdown"), ("employee", "grade_a_denied", "version_markdown")]
         assert len(await audited(s, "doc_view")) == 4

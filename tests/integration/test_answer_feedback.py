@@ -297,8 +297,9 @@ async def stored(conn, feedback_id) -> tuple[list, list]:
 
 async def answer_with(conn, trace_id: str, docs: dict[str, tuple[str, bool]], who="fin") -> str:
     """그 사람이 받은 답변의 기록. 문서 → (답한 때의 등급, 화면에 보였는지)."""
+    versions = dict(await conn.fetch("SELECT doc_id, current_version_id FROM document"))
     detail = {"trace_id": trace_id, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": [
-        {"doc_id": doc, "version_id": str(uuid.uuid4()), "security_level": level, "shown": shown, "sent": True} for doc, (level, shown) in docs.items()]}
+        {"doc_id": doc, "version_id": str(versions.get(doc) or uuid.uuid4()), "security_level": level, "shown": shown, "sent": True} for doc, (level, shown) in docs.items()]}
     await conn.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) SELECT 'qa_answer', user_id, $2::jsonb FROM user_account WHERE login_id = $1",
                        LOGIN[who], json.dumps(detail))
     return trace_id
@@ -314,8 +315,11 @@ async def answer_with(conn, trace_id: str, docs: dict[str, tuple[str, bool]], wh
 def test_a_department_source_left_out_of_the_report_is_kept_as_unknown(app_account, docs, left_out):
     async def run(client, conn):
         trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", docs)
-        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-HR::v1.0::c001"]))
-        assert ids == ["T-HR::v1.0::c001", *([None] if left_out else [])] and versions[0] is not None
+        cited = "T-HR::v1.0::c001" if "T-HR" in docs else "T-PUB::v1.0::c001"  # 지금 못 읽어도 답변이 보인 판이면 번호로 남음
+        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=[cited]))
+        assert ids == [cited, *([None] if left_out else [])] and versions[0] is not None
+        ids, versions = await stored(conn, await report(client, trace_id, who="eng", cited_chunk_ids=["T-HR::v1.0::c001"]))
+        assert ids == versions == [None]  # 남이 받은 답변은 근거가 되지 않음
         ids, _ = await stored(conn, await report(client, None, cited_chunk_ids=[]))
         assert ids == []  # 이어지지 않은 신고는 서버가 확인할 것이 없음
         ids, _ = await stored(conn, await report(client, trace_id, who="hr", cited_chunk_ids=[]))

@@ -124,7 +124,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
     settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
-    return await feedback.submit(request.app.state.pool, body, ctx, tid, settings=settings)
+    return await feedback.submit(request.app.state.pool, body, request_reader(request, ctx), tid, settings=settings)
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",

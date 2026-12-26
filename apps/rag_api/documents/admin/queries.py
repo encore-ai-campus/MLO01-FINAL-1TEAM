@@ -25,7 +25,7 @@ from rag_api.documents.admin.access import (
     VIA_REVIEW,
     _review_access,
     can_view_rejection,
-    check_can_view_version,
+    check_can_review,
     manageable_docs,
     pending_version,
     read_level,
@@ -45,14 +45,13 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
     diff_markdown,
+    not_opened,
 )
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted
-from rag_shared.policy.document_view import blocks
-from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
@@ -151,15 +150,12 @@ async def get_document(
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True, protect=False)
+    scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise not_found()
-
-        if blocks(Gate.RECORD, who.who, doc):
-            raise who.hide(pool, doc_id, VIA_REVIEW, denial_reason(doc["security_level"]))
+            raise await not_opened(pool, conn, who, doc_id, VIA_REVIEW)
         manages = decide(who.manage, Action.BROWSE, doc).allowed  # 아니면 검수하는 사람: 승인 작업만 보임
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
@@ -232,12 +228,12 @@ async def get_version_diff(
 ) -> VersionDiffResponse:
     """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 시스템 관리자 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True, protect=False)
+    scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise not_found()
+            raise await not_opened(pool, conn, who, doc_id, VIA_REVIEW)
 
         t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(t_sql, *t_args)
@@ -252,7 +248,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        check_can_view_version(who, doc, target)
+        check_can_review(who, doc, target)
 
         base = None
         if doc["current_version_id"] is not None:

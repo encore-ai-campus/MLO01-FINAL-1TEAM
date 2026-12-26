@@ -35,9 +35,6 @@ ALLOWED = {
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
-# 읽은 뒤에 볼 수 없는 문서를 막고 감사를 남기는 자리. 그 밖은 SQL 이 뺌
-UNPROTECTED = {"common.py:_fetch_reviewed", "common.py:_fetch_managed", "queries.py:get_document", "queries.py:get_version_diff",
-               "restore.py:get_restore_job", "markdown.py:get_version_markdown"}
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),
                  *(APPS / "rag_api/adapters/rest" / name for name in ("admin_documents.py", "version_markdown.py"))]
 
@@ -89,16 +86,6 @@ def test_document_management_never_looks_at_the_role(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     assert not [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "role"]
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.lower() in ROLES]
-
-
-def test_only_places_that_audit_afterwards_read_without_the_protection():
-    found = set()
-    for path in DOCUMENT_FLOW:
-        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                found |= {f"{path.name}:{function.name}" for n in ast.walk(function) if isinstance(n, ast.keyword) and n.arg == "protect"
-                          and isinstance(n.value, ast.Constant) and n.value.value is False}
-    assert found == UNPROTECTED
 
 
 @pytest.mark.parametrize("source", [

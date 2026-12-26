@@ -846,19 +846,12 @@ def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
     run_ports(go)
 
 
-# 17. P0-1/P1-1 경로 단위 ACL: GRAPH_PATH_ACL_ENABLED=True 시 단일·다중 씨앗 및 양방향 비권한/폐기 경유 차단
+# 17. P0-1/P1-1 경로 단위 ACL: 단일·다중 씨앗 및 양방향 비권한/폐기 경유 차단
 def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports, ports_env):
     v = ports_env["versions"]
 
     async def go(bundle, pool):
-        # 끄면: anon 이 비권한 C17-HR 을 경유해 C17-TARGET 도달(번호는 빈 데 없이)
-        off_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_path_acl_enabled=False, graph_seed_docs=1)).engine
-        off_items = await off_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
-        off_next = [(s["doc_id"], s["is_active"]) for s in off_items[0].meta["next_steps"]]
-        assert ("C17-TARGET", True) in off_next
-        assert ("C17-RETIRED", False) in off_next
-
-        # 기본(경로 ACL): anon 은 비권한 C17-HR 경유 차단(C17-TARGET 미도달) + 폐기 리프 C17-RETIRED 는 표시하되 C17-AFTER-RET 비확장
+        # anon 은 비권한 C17-HR 경유 차단(C17-TARGET 미도달) + 폐기 리프 C17-RETIRED 는 표시하되 C17-AFTER-RET 비확장
         on_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_seed_docs=1)).engine
         on_items = await on_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ)
         on_next = [(s["doc_id"], s["is_active"]) for s in on_items[0].meta["next_steps"]]

@@ -390,7 +390,6 @@ class KnowledgeEngine:
         seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
         edges, blocked = await collect_graph_edges(
             self.graph, self.store, flt, seeds, self.cfg.graph_budget,
-            path_acl=self.cfg.graph_path_acl_enabled,
         )
         if not edges:
             return {}

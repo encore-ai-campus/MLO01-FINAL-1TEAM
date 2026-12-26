@@ -59,7 +59,6 @@ class Config:
     graph_max_edges: int = 256  # 그래프 탐색 수집 간선 총량 상한
     graph_frontier_limit: int = 32  # Hop 당 프런티어 정점 상한
     graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
-    graph_path_acl_enabled: bool = True  # 못 보는 문서를 지나 그 너머로 이어 가지 않음(25차 63줄 "전원 통과 강제")
     graph_backend: str = "pg"  # 그래프 저장소 백엔드: 'pg' 또는 'age'
     age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     result_top_n: int = 20

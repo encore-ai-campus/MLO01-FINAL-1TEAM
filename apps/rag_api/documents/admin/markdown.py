@@ -6,9 +6,10 @@
 """
 from uuid import UUID
 
-from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs, read_level
-from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed
+from rag_api.documents.admin.access import Access, _review_access, check_can_review, manageable_docs, read_level
+from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed, not_opened
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
+from rag_shared.policy.document_view import view_sql
 from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render
 from rag_shared.upload_formats import MARKDOWN
@@ -20,20 +21,22 @@ VIA = "version_markdown"  # 감사의 경로
 async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access) -> tuple[str, str]:
     """(파일 이름, 다시 올릴 수 있는 글). 글은 개인정보를 가린 본문."""
     ctx, trace_id, ip = who.ctx, who.trace_id, who.ip
-    reviewable = manageable_docs(who, review=True, pending=False, protect=False)
+    reviewable = manageable_docs(who, review=True, pending=False)
     scope = Sql("(") + reviewable + Sql(" OR EXISTS (SELECT 1 FROM document_version mine WHERE mine.doc_id = d.doc_id"
-                                        " AND mine.version_id = $? AND mine.uploaded_by = $?))", (version_id, ctx.user_id))
+                                        " AND mine.version_id = $? AND mine.uploaded_by = $?)) AND ", (version_id, ctx.user_id)) + view_sql(who.who.view)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         sql, args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(sql, *args)
-    if doc is None or target is None:
+        if doc is None:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
+            raise await not_opened(pool, conn, who, doc_id, VIA)
+    if target is None:
         raise not_found()
-    if reason := _review_access(who.who, doc, target).reason:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
+    if reason := _review_access(who.who, doc, target).reason:  # 그 판의 머리말도
         raise who.hide(pool, doc_id, VIA, reason)
     if target["uploaded_by"] != ctx.user_id:
-        check_can_view_version(who, doc, target)
+        check_can_review(who, doc, target)
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:
         raise not_found()
     if target["version_status"] not in STATUSES:
