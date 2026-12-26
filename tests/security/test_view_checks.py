@@ -3,11 +3,14 @@
 글자가 아니라 코드 구조를 읽는다. 세 가지를 찾고, 볼 수 있는지를 정하는 것이 아니면 까닭을 적는다.
 - 요청자의 겸직 부서(`.extra_depts`)를 읽음: 자기 부서를 모두 모으는 자리는 여기뿐이어야 함.
 - 요청자의 부서나 문서의 열람 부서(담은 이름 포함)를 견주거나 집합으로 겹침.
-- SQL 글에서 `allowed_depts` 를 겹침 · 포함 · `ANY` 로 견줌.
-못 잡는 모양: 다른 함수에 부서를 인자로 넘겨 거기서 견주는 것, 글을 이어 붙여 만든 열 이름.
+- SQL 글에서 `allowed_depts` 를 겹침 · 포함 · `ANY` · `ALL` 로 견주거나(형 바꿈 · 괄호 포함) `unnest` · `array_position` 으로 품.
+함수 안의 식뿐 아니라 파일과 클래스에 바로 적은 식도 봄.
+못 잡는 모양: 다른 함수에 부서를 인자로 넘겨 거기서 견주는 것, 글을 이어 붙여 만든 열 이름, SQL 에서 `AS` 로 바꾼 이름과 `array_length` · `cardinality` 같은
+다른 배열 함수, 파이썬의 `.count` · `.index` · `getattr` · `match`, 함수 밖에서 담은 이름을 함수 안에서 견주는 것.
 """
 import ast
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,7 @@ ONLY = "rag_shared/policy/document_view.py"
 SHAPE = "요청자나 입력의 모양을 확인함. 문서를 보지 않음"
 ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부서를 고름"
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
+GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 ALLOWED = {
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
@@ -44,12 +48,16 @@ ALLOWED = {
     ("rag_pipeline/pack_knowledge.py", "{code for row in owned for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_pipeline/pack_knowledge_input.py", "{code for row in (*(doc.meta for doc in docs), *concepts) for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_shared/source_check.py", "d not in departments"): REAL,
+    ("rag_shared/db_contract_v24.py", "array_position(accepted_allowed_depts"): GUARD,
     ("rag_shared/source_check.py", "d in WHOLE"): "등급과 열람 부서의 짝",
     ("rag_shared/source_check.py", "d not in WHOLE"): "등급과 열람 부서의 짝",
 }
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 OWN, READERS = {"dept_code", "extra_depts"}, {"allowed_depts"}
 SETS = {"isdisjoint", "intersection", "issubset", "issuperset", "union", "difference"}
-SQL = re.compile(r"allowed_depts\s*(?:&&|@>|<@)[^A-Z]{0,20}|(?:&&|@>|<@)\s*[\w.]*allowed_depts|\S+\s*=\s*ANY\s*\(\s*[\w.]*allowed_depts\s*\)", re.I)
+CAST = r"(?:\s*::\s*\w+(?:\[\])?)?"
+SQL = re.compile(rf"allowed_depts{CAST}\s*\)*{CAST}\s*(?:&&|@>|<@)[^A-Z]{{0,20}}|(?:&&|@>|<@)\s*\(*\s*[\w.$]*allowed_depts"
+                 rf"|\S+\s*(?:=|<>|!=)\s*(?:ANY|ALL|SOME)\s*\(+\s*[\w.$]*allowed_depts{CAST}\s*\)|(?:unnest|array_positions?)\s*\(+\s*[\w.$]*allowed_depts", re.I)
 
 
 def _taken(node: ast.AST) -> str | None:
@@ -67,12 +75,12 @@ def _mentions(node: ast.AST, names: set[str]) -> bool:
     return any(_taken(n) in OWN | READERS or (isinstance(n, ast.Name) and n.id in names) for n in ast.walk(node))
 
 
-def _held(scope: ast.AST) -> set[str]:
-    """이 함수 안에서 부서를 담은 이름."""
+def _held(nodes: list[ast.AST]) -> set[str]:
+    """이 마디들에서 부서를 담은 이름."""
     names, size = set(), -1
     while size != len(names):
         size = len(names)
-        for n in ast.walk(scope):
+        for n in nodes:
             pairs = [(t, n.value) for t in n.targets] if isinstance(n, ast.Assign) else [(n.target, n.value)] if isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value else \
                 [(n.target, n.iter)] if isinstance(n, (ast.For, ast.comprehension)) else []
             names |= {t.id for target, value in pairs if _holds(value, names) for t in ast.walk(target) if isinstance(t, ast.Name)}
@@ -94,6 +102,14 @@ def _holds(value: ast.AST, names: set[str]) -> bool:
     return any(_holds(v, names) for part in found for v in (part if isinstance(part, list) else [part]))
 
 
+def _outside_functions(tree: ast.AST) -> Iterator[ast.AST]:
+    """함수 밖의 마디. 클래스에 바로 적은 것도 듦."""
+    for child in ast.iter_child_nodes(tree):
+        if not isinstance(child, FUNCTIONS):
+            yield child
+            yield from _outside_functions(child)
+
+
 def _compares(n: ast.AST, names: set[str]) -> bool:
     if isinstance(n, ast.Compare):
         return not all(isinstance(op, (ast.Is, ast.IsNot)) for op in n.ops) and any(_holds(side, names) for side in (n.left, *n.comparators))
@@ -110,9 +126,9 @@ def view_checks(source: str) -> set[str]:
     texts = ["".join(p.value if isinstance(p, ast.Constant) else "$" for p in n.values) if isinstance(n, ast.JoinedStr) else n.value
              for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs)]
     found = {" ".join(m.group().split()) for text in texts for m in SQL.finditer(text)}
-    for scope in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))):
-        names = _held(scope)
-        found |= {ast.unparse(n) for n in ast.walk(scope) if _compares(n, names)}
+    for nodes in ([*_outside_functions(tree)], *([*ast.walk(n)] for n in ast.walk(tree) if isinstance(n, FUNCTIONS))):
+        names = _held(nodes)
+        found |= {ast.unparse(n) for n in nodes if _compares(n, names)}
     return found
 
 
@@ -128,12 +144,24 @@ def test_only_one_file_decides_who_may_view_a_document():
     "mine = ctx.dept_code\n    depts = doc['allowed_depts']\n    return any(d == mine for d in depts)", "return not {ctx.dept_code}.isdisjoint(meta.get('allowed_depts'))",
     "own = [ctx.dept_code, *ctx.extra_depts]\n    return own", "return Sql(f' AND {d}.allowed_depts && $?::text[]', (depts,))",
     "return 'SELECT 1 FROM document d WHERE $1 = ANY(d.allowed_depts)'", "return 'SELECT 1 FROM document WHERE $1::text[] && allowed_depts'",
+    "return 'WHERE d.allowed_depts::text[] && $1'", "return 'WHERE (d.allowed_depts) && $1'", "return 'WHERE (d.allowed_depts)::text[] @> $1'", "return 'WHERE $1 && (d.allowed_depts)'",
+    "return 'WHERE $1 <> ALL(d.allowed_depts)'", "return 'WHERE $1 = ANY (d.allowed_depts::text[])'", "return 'WHERE $1 IN (SELECT unnest(d.allowed_depts))'",
+    "return 'WHERE array_position(d.allowed_depts, $1) IS NOT NULL'", "return Sql(f'array_position({d}.allowed_depts, $?)', (depts,))",
 ])
 def test_the_search_catches_other_ways_to_write_it(body):
     assert view_checks(f"def f(ctx, doc, meta, d, depts):\n    {body}\n")
 
 
+@pytest.mark.parametrize("source", [
+    "SEEN = CTX.dept_code in DOC['allowed_depts']", "MINE = {CTX.dept_code}\nSEEN = MINE & set(DOC['allowed_depts'])", "class Rule:\n    seen = CTX.dept_code in DOC.allowed_depts",
+    "if CTX.dept_code == DOC['allowed_depts'][0]:\n    SEEN = True",
+])
+def test_the_search_reads_what_is_written_outside_functions(source):
+    assert view_checks(source)
+
+
 @pytest.mark.parametrize("body", ["return can_view(viewer(ctx), doc['security_level'], doc['allowed_depts'])", "return 'allowed_depts' in form", "return body.allowed_depts is None",
-                                  "return {'dept_code': ctx.dept_code}"])
+                                  "return {'dept_code': ctx.dept_code}", "return 'SELECT d.allowed_depts, d.title FROM document d WHERE d.doc_id = ANY($1)'",
+                                  "return 'UPDATE document SET allowed_depts = $1::text[] WHERE doc_id = $2'"])
 def test_asking_or_passing_the_values_on_is_not_a_check(body):
     assert not view_checks(f"def f(ctx, doc, form, body):\n    {body}\n")
