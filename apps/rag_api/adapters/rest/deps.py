@@ -102,8 +102,8 @@ def doc_access(request: Request, ctx: AuthContext) -> Access:
                   workflow=workflow, trace_id=trace_id(request), ip=client_ip(request))
 
 
-def _check_dept(*grants: Granted) -> None:
-    if any(g.needs_dept for g in grants):
+def _check_dept(g: Granted) -> None:
+    if g.needs_dept:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
 
 
@@ -112,7 +112,7 @@ async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depen
     who = doc_access(request, ctx)
     if not (who.manage.rules or who.review.rules):
         raise ApiError(403, "ROLE_REQUIRED", "문서 검수 권한이 필요합니다.")
-    _check_dept(who.manage, who.review)
+    _check_dept(Granted(ctx, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
     return who
 
 

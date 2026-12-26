@@ -311,6 +311,36 @@ def test_a_person_without_a_department_works_with_the_rules_that_do_not_need_it(
     asyncio.run(run())
 
 
+def test_what_a_person_without_a_department_can_change_is_also_listed():
+    """관리와 검수 가운데 한쪽에만 쓸 규칙이 있어도, 바꿀 수 있는 문서는 목록과 상세에 보여야 함."""
+    every = {"doc_types": ["official_policy", "ojt_guide"], "can_approve": True, "can_reject": True}
+    fin_only = [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": ["FIN"], "actions": ["unpublish"]}]
+    picked = [{"user_id": str(HR), "dept_codes": ["FIN"], **every}]
+
+    async def run():
+        async with tries() as (call, _):
+            async def seen(actor: str, view: str = "all"):
+                got = await call(actor, "GET", f"?view={view}")
+                return {d["doc_id"] for d in got["body"]["documents"]} if got["status"] == 200 else got["status"]
+
+            async def unpublished(actor: str) -> list[int]:
+                return [(await call(actor, "POST", f"/{doc[0]}/unpublish", WHY["json"]))["status"] for doc in DOCUMENTS]
+
+            for actor, rules, review in (("no_dept", fin_only, None), ("admin_blank", [ADMIN_ALL], {"roles": {"ADMIN": {"scope": "own_dept", **every}}})):
+                call.rules(rules, review)
+                can = {doc[0] for doc, status in zip(DOCUMENTS, await unpublished(actor), strict=True) if status == 200}
+                listed = await seen(actor)
+                assert can and can <= listed, (actor, listed)
+                assert {(await call(actor, "GET", f"/{doc}"))["status"] for doc in can} == {200}
+            default = DEFAULTS["document_permissions"].model_dump(mode="json")["rules"]
+            call.rules(default)
+            assert await seen("no_dept") == 503 and set(await unpublished("no_dept")) == {503}
+            call.rules(default, {"designated_reviewers": picked, "roles": {"DEPT_MANAGER": {"scope": "own_dept", **every}}})
+            assert "R-SELF" in await seen("no_dept", "review") and set(await unpublished("no_dept")) == {503}  # 바꾸는 요청은 관리 규칙만 봄
+
+    asyncio.run(run())
+
+
 def test_the_review_list_holds_only_versions_whose_changes_open():
     """지금은 OJT 인데 대기 판이 사규인 문서: 한 종류만 검수하는 사람은 변경점도 승인도 막히므로 목록에도 없음."""
     async def run():
