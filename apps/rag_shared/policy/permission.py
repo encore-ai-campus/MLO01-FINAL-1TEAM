@@ -14,7 +14,7 @@ from pydantic import AfterValidator
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, withheld
-from rag_shared.policy.who import ANY, CEO, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, has_role, listed, own_dept, who_is
+from rag_shared.policy.who import ANY, CEO, DocType, PolicyModel, Scope, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 
@@ -56,17 +56,11 @@ PUBLISHES: Mapping[str, Action] = {"new": Action.PUBLISH_NEW, "new_version": Act
 JUDGED_AFTER = ("doc_type", "security_level", "allowed_depts")  # 바뀐 뒤의 값도 견주는 칸: 종류 · 등급은 규칙과, 열람 부서는 A급이 걸린 일에서 바뀐 문서를 볼 수 있는지
 
 
-def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
-    if codes == ANY:
-        raise ValueError("use 'all' instead of ['*']")
-    return codes
-
-
 class Rule(PolicyModel):
     """`actions` 는 키마다 받는 행위가 달라 하위 모델이 정함. 여기서는 어느 문서까지인지만."""
     who: Who
     actions: tuple[str, ...]
-    scope: ScopeWord | Annotated[Depts, AfterValidator(_named_depts)]  # 문서의 소관 부서와 견줌
+    scope: Scope  # 문서의 소관 부서와 견줌
     doc_types: Annotated[tuple[DocType, ...], AfterValidator(listed)] = DOC_TYPES
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
 
@@ -110,11 +104,12 @@ def hidden(level: Any) -> Decision:
     return Decision(False, denial_reason(level), hidden=True)
 
 
-def granted(who: Reader, rules: Iterable[Rule]) -> Granted:
+def granted(who: Reader, rules: Iterable[Rule], everything: Rule = EVERYTHING) -> Granted:
+    """`everything` 은 전사 관리자의 규칙."""
     ctx = who.ctx
     if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
         return Granted(who, ())
-    return Granted(who, (EVERYTHING,) if has_role(ctx) else tuple(rule for rule in rules if who_is(rule.who, ctx)))
+    return Granted(who, (everything,) if has_role(ctx) else tuple(rule for rule in rules if who_is(rule.who, ctx)))
 
 
 def permitted(g: Granted, *actions: Action) -> bool:

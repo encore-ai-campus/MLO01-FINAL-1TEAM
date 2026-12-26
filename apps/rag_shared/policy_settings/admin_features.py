@@ -1,8 +1,4 @@
-"""`system_setting('admin_features')` — 관리 기능의 역할(정책 설정화 계획 1.2).
-
-감사 조회 · 사전 편집은 행 거르기가 없어 `ADMIN` 의 부분집합만(빼서 끄기만) 받는다. 신고 검수의 `scope: all` 은 어느 역할이나 받는다:
-못 여는 인용과 답변은 사람마다 가려져 A급이 열리지 않는다. 전사 관리자는 적지 않아도 모두 된다.
-"""
+"""옛 설정 `admin_features` 의 모양. 저장된 줄을 새 설정 `feature_permissions` 로 바꿔 읽을 때만 쓴다(`feature_permissions.from_admin_features`)."""
 from typing import Literal
 
 from pydantic import model_validator
