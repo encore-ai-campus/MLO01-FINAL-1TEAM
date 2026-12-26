@@ -33,9 +33,8 @@ def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool
 def version_scope(head: Mapping[str, Any]) -> tuple[str, list[str]] | None:
     """판 머리말이 허용한 (등급, 부서). 하나라도 없거나 읽을 수 없거나 짝이 맞지 않으면 None: 그 판은 되돌리지 않음."""
     level, depts = head.get("security_level"), head.get("allowed_depts")
-    if not (_one_of(level, SECURITY_LEVELS) and _dept_list(depts) and _grade_fits_depts(level, depts)):
-        return None
-    return level, depts
+    readable = _one_of(level, SECURITY_LEVELS) and _dept_list(depts)
+    return (level, depts) if readable and _grade_fits_depts(level, depts) else None
 
 
 def _shared_depts(now: list[str], then: list[str]) -> list[str]:
