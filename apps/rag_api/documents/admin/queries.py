@@ -228,7 +228,7 @@ async def get_version_diff(
     *,
     today: date | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
+    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(소속 밖 A급은 ADMIN 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=True, protect=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -278,23 +278,11 @@ async def get_version_diff(
         review_reason=_classify_reason(target_meta, doc["review_reason"]),
     )
 
-    if access.reason is not None:  # 소속 밖 A급(머리말을 못 읽은 판 포함)을 통과한 ADMIN
-        # 22차 1-1: 변경점 A급 열람 doc_view 는 응답 밖에서 쓰며, 실패해도 200 유지 + 운영 로그 기록
-        audit_later(
-            pool,
-            trace_id,
-            who.ctx.user_id,
-            {
-                "doc_id": doc_id,
-                "version_id": str(target["version_id"]),
-                "doc_version": target["doc_version"],
-                "security_level": GRADE_A,
-                "via": "review_diff",
-                "trace_id": trace_id,
-            },
-            who.ip,
-            action="doc_view",
-        )
+    # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200). 등급은 문서와 대기 판 가운데 엄한 쪽
+    level = GRADE_A if access.reason is not None else min(doc["security_level"], pending_version(doc, target).security_level)
+    audit_later(pool, trace_id, who.ctx.user_id, {
+        "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
+        "security_level": level, "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

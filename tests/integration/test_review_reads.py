@@ -1,0 +1,42 @@
+"""검수 화면에서 변경점을 열면 늘 이벤트 로그 한 줄(`doc_view`, `via = review_diff`). 막힌 요청은 본문이 안 나갔으므로 남기지 않음."""
+import asyncio
+
+import asyncpg
+from test_document_permissions import ADMIN_ALL, Tries, seeded
+from test_document_rules_before import VERSIONS
+
+
+def diff(doc: str, tag: str) -> str:
+    return f"/{doc}/versions/{VERSIONS[doc, tag]}/diff"
+
+
+def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none():
+    async def run():
+        async with seeded() as db:
+            # C급 문서에 B급으로 쓰인 대기 판. OJT 를 사규로 바꾸며 등급을 안 적은 대기 판
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: C', 'security_level: B') WHERE version_id = $1", VERSIONS["R-C", "v1.2"])
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(regexp_replace(raw_markdown, 'security_level: B\\n', ''), 'ojt_guide', 'official_policy') WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                async def seen(actor: str, doc: str, tag: str) -> tuple:
+                    """(상태, 남은 줄들의 (종류, 길, 등급))"""
+                    got = await call(actor, "GET", diff(doc, tag))
+                    return got["status"], [(action, detail["via"], detail.get("security_level")) for action, _, detail in got["audit"]]
+                call.rules([ADMIN_ALL])
+                assert await seen("fin", "R-C", "v1.2") == (200, [("doc_view", "review_diff", "B")])  # 엄한 쪽
+                assert await seen("fin", "R-A-IN", "v1.2") == (200, [("doc_view", "review_diff", "A")])  # 자기 부서가 읽는 A급도
+                assert await seen("admin", "R-SELF", "v1.0") == (200, [("doc_view", "review_diff", "B")])  # 판에 등급이 없으면 문서의 등급
+                assert await seen("admin", "R-A-OUT", "v1.2") == (200, [("doc_view", "review_diff", "A")])
+                assert await seen("admin", "R-BROKEN", "v1.0") == (200, [("doc_view", "review_diff", "A")])  # 못 읽는 머리말은 A 로
+                # 막히면 없음: 숨긴 문서(404)는 그 까닭 한 줄뿐, 이미 처리된 판(409), 검수하지 않는 사람 · 맡은 종류가 아닌 판(403)
+                assert await seen("fin", "R-A-OUT", "v1.2") == (404, [("acl_denied", "review", None)])
+                assert await seen("fin", "R-C", "v1.1") == (409, [])
+                assert await seen("emp", "R-C", "v1.2") == (403, [])
+                only_ojt = {"scope": "own_dept", "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}
+                call.rules([ADMIN_ALL], {"roles": {"DEPT_MANAGER": only_ojt}})
+                assert await seen("fin", "R-SELF", "v1.0") == (403, [])
+            finally:
+                await conn.close()
+
+    asyncio.run(run())

@@ -868,7 +868,7 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                         assert r500.status_code == 500 and r500.json()["error"]["code"] == "INTERNAL_ERROR"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
 
-                        # 22차 1-1 ③: 변경점(3.3) A급 ADMIN doc_view 쓰기 실패해도 200 유지 + 운영 로그 기록
+                        # 22차 1-1 ③: 변경점(3.3) doc_view 쓰기 실패해도 200 유지 + 운영 로그 기록
                         with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
                             r200 = await client.get(f"{DOCS}/ERR-GRA-001/versions/{v_gra}/diff", headers=_as("admin"))
                             assert r200.status_code == 200
