@@ -29,7 +29,8 @@ AUDIT_ACTIONS = (
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
     "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer",
 )
-metrics.audit_actions(AUDIT_ACTIONS)
+DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")  # `acl_denied` 의 detail_json.reason(22차 회신 1-3)
+metrics.audit_lists(AUDIT_ACTIONS, DENIAL_REASONS)
 
 
 async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:

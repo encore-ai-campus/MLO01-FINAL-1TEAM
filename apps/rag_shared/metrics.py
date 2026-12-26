@@ -60,12 +60,12 @@ STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage",
 SEARCH_FALLBACKS = _labelled(Counter, "rag_search_fallback_total", "reason", ("embedding", "vector", "keyword", "law", "graph"))
 QA_FALLBACKS = _labelled(Counter, "rag_qa_fallback_total", "reason", ("LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"))
 SEARCH_LLM_CALLS = _plain(Counter, "rag_search_llm_calls_total")
-ACL_DENIED = _labelled(Counter, "rag_acl_denied_requests_total", "reason",
-                       ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable"))
+# 아래 셋의 값은 `audit_lists` 가 받음
+ACL_DENIED = Counter("rag_acl_denied_requests_total", "rag_acl_denied_requests_total", ["reason"], registry=None)
 QA_INSUFFICIENT = _plain(Counter, "rag_qa_insufficient_total")
 CITATIONS_DROPPED = _plain(Counter, "rag_qa_citations_dropped_total")
 FEEDBACK_LINK_FAILURES = _plain(Counter, "rag_feedback_link_failures_total")
-AUDIT_EVENTS = Counter("rag_audit_events_total", "rag_audit_events_total", ["action"], registry=None)  # 값은 `audit_actions`
+AUDIT_EVENTS = Counter("rag_audit_events_total", "rag_audit_events_total", ["action"], registry=None)
 AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_failures_total", ["action"], registry=None)
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
@@ -240,10 +240,11 @@ def feedback_link_failed() -> None:
     _add(FEEDBACK_LINK_FAILURES)
 
 
-def audit_actions(actions: Iterable[str]) -> None:
-    """감사 종류의 목록은 `audit.py` 에 하나."""
+def audit_lists(actions: Iterable[str], denial_reasons: Iterable[str]) -> None:
+    """감사 종류와 거부 사유의 목록은 `audit.py` 에 하나."""
     for metric in _AUDIT:
         _allow(metric, actions)
+    _allow(ACL_DENIED, denial_reasons)
 
 
 def audit_written(action: str, reason: str | None) -> None:
