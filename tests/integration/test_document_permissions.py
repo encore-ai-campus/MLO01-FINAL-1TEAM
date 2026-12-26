@@ -27,6 +27,7 @@ COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scop
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
 WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR")}
+WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
 
 
@@ -234,6 +235,9 @@ async def tries():
         on = UUID(int=3001)  # 존재 공개가 켜져 있던 때로 되돌리는 기록
         await db.owner.execute("INSERT INTO auth_audit_log (log_id, action, actor_user_id, detail_json) VALUES ($1, 'doc_acl_update', $2,"
                                " '{\"doc_id\": \"R-SELF\", \"before\": {\"is_discoverable\": true}, \"after\": {\"is_discoverable\": false}}')", on, HR)
+        head = "---\ndoc_id: R-CLOSED\ndoc_type: official_policy\ndept_owner: HR\nallowed_depts: [HR]\nsecurity_level: A\n---\n# 본문\n"
+        await db.owner.execute("INSERT INTO document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to)"
+                               " VALUES ($1, 'R-CLOSED', 'v0.9', $2, repeat('9', 64), 'archived', '2025-01-01', '2025-12-31')", WAS_GRADE_A, head)
         conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
         try:
             yield Tries(conn), on
@@ -266,6 +270,12 @@ def test_changing_who_reads_needs_every_action_and_refuses_in_order():
             call.rules([ADMIN_ALL])
             assert outcome(await call("admin", "PATCH", "/R-C/acl", {"reason": "규칙 시험", **a_fin})) == (200, None, [])
 
+            # 등급은 그대로 두고 허용 부서만 더하는 것도 스스로 본문을 여는 길이라, 소관 변경만으로는 안 됨
+            hr_reads = {"security_level": "B", "allowed_depts": ["FIN", "HR"], "reason": "규칙 시험"}
+            for action, want in (("change_owner", no_role), ("update_acl", (200, None, []))):
+                call.rules([{"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scope": "all", "actions": [action]}])
+                assert outcome(await call("emp_hr", "PATCH", "/R-SELF/acl", hr_reads)) == want
+
             async def back(log_id, doc: str = "R-SELF"):
                 return outcome(await call("fin", "POST", f"/{doc}/acl/rollback", {"log_id": str(log_id), "reason": "규칙 시험"}))
             call.rules(manager("update_acl"))
@@ -293,8 +303,8 @@ def test_moving_a_document_out_of_ones_own_rules_still_answers():
 def test_restoring_opens_to_managers_unless_the_document_becomes_grade_a():
     async def run():
         async with tries() as (call, _):
-            async def restore(actor: str, doc: str, kind: str = "rollback"):
-                now = {"current_version_id": str(VERSIONS.get((doc, "v1.1")))} if kind == "rollback" else {"version_id": str(VERSIONS[doc, "v1.0"]), "effective_to": None}
+            async def restore(actor: str, doc: str, kind: str = "rollback", version=None):
+                now = {"current_version_id": str(VERSIONS.get((doc, "v1.1")))} if kind == "rollback" else {"version_id": str(version or VERSIONS[doc, "v1.0"]), "effective_to": None}
                 return outcome(await call(actor, "POST", f"/{doc}/{kind}", now | {"reason": "규칙 시험"}))
 
             call.rules([ADMIN_ALL, *manager("rollback", "reactivate")])
@@ -304,6 +314,8 @@ def test_restoring_opens_to_managers_unless_the_document_becomes_grade_a():
             assert await restore("hr", "R-B") == (403, "ROLE_REQUIRED", ["rollback"])  # B급이 A급이던 판으로
             assert await restore("admin_hr", "R-B") == (202, None, []) and await restore("admin", "R-B") == (404, "NOT_FOUND", ["rollback"])
             assert await restore("hr", "R-CLOSED", "reactivate") == (202, None, [])
+            assert await restore("hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (403, "ROLE_REQUIRED", ["reactivate"])
+            assert await restore("admin_hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (202, None, [])
             call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["reactivate"], "security_levels": ["C", "D"]}])
             assert await restore("hr", "R-CLOSED", "reactivate") == (404, "NOT_FOUND", [])
 
