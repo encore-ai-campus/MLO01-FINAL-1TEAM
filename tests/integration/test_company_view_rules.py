@@ -1,0 +1,260 @@
+"""회사가 저장한 문서 보기 규칙(`document_view_permissions`)이 두 앱의 모든 길에서 듣는지. 실제 PostgreSQL + `rag_app` · `rag_pipeline`.
+
+회사 예마다 규칙을 정책 API 로 저장하고 다시 시작하지 않은 채 묻는다. 막힌 문서는 번호 · 제목 · 본문 조각이 검색 · 답변 · 원문 · 지난 판 · 흐름도 · 용어 ·
+신고 · 관리 · 올리기의 어느 응답에도 없어야 하고, 보이는 문서는 직접 열려야 한다. 기대값은 규칙의 문장(`view_rules.may_view`)이다.
+"""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from unittest.mock import patch
+from uuid import UUID
+
+import httpx
+import pytest
+from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
+from storage_fakes import MemoryOriginalStore
+from test_api_rate_limits import http, isolated_db
+from test_api_settings import SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
+from view_rules import COMPANIES, ONE_PERSON, may_view, person
+
+from rag_api import main as api_main
+from rag_api.audit import later
+from rag_api.settings import ontology
+from rag_api.settings.pipe_sync import PipeSyncClient
+from rag_pipeline import main as pipe_main
+from rag_shared.tokenize import tsv_source
+
+KEY, POLICIES, UPLOAD = "document_view_permissions", "/admin/v1/settings/policies", "/admin/v1/ingestion/uploads"
+WORDS = "출장비 정산 기준"
+# 번호 → (소관, 등급, 열람 부서, 종류)
+DOCS = {
+    "V-LGL-B": ("LGL", "B", ["LGL"], "official_policy"), "V-FIN-B": ("FIN", "B", ["FIN"], "official_policy"), "V-FIN-O": ("FIN", "B", ["FIN"], "ojt_guide"),
+    "V-HR-B": ("HR", "B", ["HR"], "official_policy"), "V-HR-A": ("HR", "A", ["HR"], "official_policy"), "V-LGL-A": ("LGL", "A", ["LGL"], "official_policy"),
+    "V-ALL-C": ("HR", "C", ["ALL_EMP"], "official_policy"), "V-ALL-R": ("FIN", "C", ["ALL_EMP"], "benchmark_reference"), "V-HUB-D": ("HR", "D", ["PUBLIC"], "official_policy"),
+}
+USERS = {n: UUID(int=5000 + n) for n in range(10)}
+PEOPLE = {
+    "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
+    "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
+    "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
+}
+# 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
+CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
+           "참고 사례는 인사팀만": {"mgr_fin", "emp_fin", "emp_lgl", "one"}, "한 사람에게만 법무팀": {"one"}, "시스템 관리자도 다른 부서 B급을 못 봄": {"admin"}}
+
+
+def mark(doc: str) -> str:
+    """그 문서의 글에만 있는 낱말."""
+    return "표지" + doc.replace("-", "").lower()
+
+
+def term(doc: str) -> str:
+    return "용어" + doc.replace("-", "").lower()
+
+
+def file_of(doc: str, *, owner: str | None = None) -> str:
+    dept, level, depts, kind = DOCS[doc]
+    return (f"---\ndoc_id: {doc}\ntitle: {doc} 규정\ndoc_type: {kind}\nsource_tier: 1\nknowledge_pack: base\ndept_owner: {owner or dept}\nsecurity_level: {level}\n"
+            f"allowed_depts: [{', '.join(depts)}]\neffective_from: '2026-01-01'\n---\n# {doc}\n\n### 제1조\n{WORDS} {mark(doc)}\n")
+
+
+async def seed(conn) -> None:
+    await _seed_base(conn)
+    for name, ctx in PEOPLE.items():
+        await conn.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
+                           " VALUES ($1, $2, $2, $3, $3, $4, $5, 'active', NOW())", ctx.user_id, f"view-{name}", ctx.dept_code, list(ctx.extra_depts), ctx.role.lower())
+    for doc, (dept, level, depts, kind) in DOCS.items():
+        await conn.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level) VALUES ($1, $2, $3, 1, 'base', $4, $5, $6)",
+                           doc, f"{doc} 규정", kind, dept, depts, level)
+        if level != "A":
+            await conn.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, security_level, allowed_depts,"
+                               " status, is_active, source_doc_id) VALUES ($1, $2, '{}', '{}', $3, 'base', $4, $5, $6, 'approved', TRUE, $7)", f"CON-{doc}", term(doc), f"뜻 {mark(doc)}", dept, level, depts, doc)
+    ontology._current = None
+    await ontology.reload_if_changed(conn)  # 조각을 자를 사전
+    for doc in DOCS:
+        for tag, status in (("v1.0", "archived"), ("v2.0", "active")):
+            text = f"{WORDS} {mark(doc)}"
+            vid = await conn.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to)"
+                                      " VALUES ($1, $2, $3, repeat('0', 64), $4, '2026-01-01', $5) RETURNING version_id", doc, tag, file_of(doc), status,
+                                      date(2026, 5, 31) if status == "archived" else None)
+            await conn.execute(f"INSERT INTO {'chunk' if status == 'active' else 'chunk_history'} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)"
+                               " VALUES ($1, $2, $3, 1, '제1조', $4, to_tsvector('simple', $5), $6::halfvec)", f"{doc}::{tag}::c001", doc, vid, text,
+                               tsv_source(f"{doc} 규정", "제1조", text), str([1.0] + [0.0] * 1023))
+            if status == "active":
+                await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = $2", vid, doc)
+        if doc != "V-HUB-D":
+            await conn.execute("INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, condition_json, source_doc_id, evidence_version_id, security_level,"
+                               " allowed_depts, status) SELECT 'precedes', doc_id, doc_id, $1::varchar, $1::varchar, '{}', doc_id, current_version_id, 'D', ARRAY['PUBLIC'], 'approved'"
+                               " FROM document WHERE doc_id = 'V-HUB-D'", doc)
+        # 그 문서 하나를 인용한 신고. 답변에 그 문서의 글이 옮겨져 있음
+        await conn.execute("INSERT INTO answer_feedback (user_id, dept_code, feedback_type, query_text, answer_snapshot, cited_chunk_ids, cited_version_ids, created_at)"
+                           " SELECT $1, 'HR', 'error_report', $2, $3, ARRAY[$4::varchar || '::v2.0::c001'], ARRAY[current_version_id], NOW() FROM document WHERE doc_id = $4",
+                           USERS[2], f"신고 {DOCS[doc][0]}", f"답변 {mark(doc)}", doc)
+
+
+def _memory_store(cfg):
+    return MemoryOriginalStore(cfg.raw_bucket)
+
+
+async def _sign_in(request):
+    name = request.headers.get("x-actor")
+    return PEOPLE[name].model_copy(update={"snapshot_at": datetime.now(UTC)})
+
+
+@asynccontextmanager
+async def both_apps(monkeypatch):
+    """설정을 주기로 다시 읽지 않는(60초) 두 앱: 저장이 곧바로 듣는지."""
+    async with isolated_db() as db:
+        await seed(db.owner)
+        for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60", "SEARCH_MIN_MS": "0"}).items():
+            monkeypatch.setenv(k, v)
+        app = api_main.create_app(auth_resolver=_sign_in)
+        async with app.router.lifespan_context(app), http(app) as client:
+            for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": "60"}).items():
+                monkeypatch.setenv(k, v)
+            pipe = pipe_main.create_app(auth_resolver=_sign_in)
+            with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
+                async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe)) as intake:
+                    app.state.pipe_sync_client = PipeSyncClient(intake, token=SYNC_TOKEN, timeout_s=5.0)
+                    yield db.owner, client, intake
+
+
+class Asker:
+    """한 사람이 모든 길로 물은 것. `texts` 는 받은 응답 전부, `opened` 는 직접 열린 문서."""
+    def __init__(self, owner, client, intake, name: str):
+        self.owner, self.client, self.intake, self.name, self.head = owner, client, intake, name, {"x-actor": name}
+        self.texts: dict[str, str] = {}
+        self.opened, self.found, self.uploadable = set(), set(), set()
+
+    async def ask(self, path: str, method: str, url: str, *, ok=(200,), app=None, **kw) -> httpx.Response:
+        r = await (app or self.client).request(method, url, headers=self.head, **kw)
+        assert r.status_code in ok, (self.name, path, r.status_code, r.text[:300])
+        self.texts[path] = r.text
+        return r
+
+    async def everything(self) -> "Asker":
+        ctx = PEOPLE[self.name]
+        found = await self.ask("검색", "POST", "/api/v1/search/documents", json={"query": WORDS, "include_benchmark": True, "limit": 20})
+        self.found = {hit["doc_id"] for part in ("documents", "reference_cases", "reference_templates") for hit in found.json()[part]}
+        await self.ask("답변", "POST", "/api/v1/qa/answers", json={"question": WORDS})
+        await self.ask("이전 자료", "POST", "/api/v1/search/archive", json={"query": WORDS, "limit": 20})
+        await self.ask("흐름도", "GET", "/api/v1/documents/V-HUB-D")
+        for doc in DOCS:
+            now = await self.ask(f"원문 {doc}", "GET", f"/api/v1/documents/{doc}", ok=(200, 404))
+            old = await self.ask(f"지난 판 {doc}", "GET", f"/api/v1/documents/{doc}", params={"doc_version": "v1.0"}, ok=(200, 404))
+            assert now.status_code == old.status_code, (self.name, doc)
+            if now.status_code == 200:
+                self.opened.add(doc)
+            await self.ask(f"용어 {doc}", "POST", "/api/v1/search/documents", json={"query": term(doc)})
+            await self.ask(f"고른 문서 {doc}", "POST", "/api/v1/qa/answers", json={"question": WORDS, "doc_ids": [doc]})
+            up = await self.ask(f"올리기 {doc}", "POST", UPLOAD, app=self.intake, ok=(403, 404, 422), data={"mode": "new_version", "doc_id": doc},
+                                files={"file": ("a.md", file_of(doc, owner="OPS").encode())})  # 소관을 바꾸는 판이라 볼 수 있어도 접수되지는 않음
+            if up.status_code != 404:
+                self.uploadable.add(doc)
+        if ctx.role in ("ADMIN", "DEPT_MANAGER"):
+            await self.ask("관리 목록", "GET", "/admin/v1/documents")
+            for doc in DOCS:
+                await self.ask(f"관리 상세 {doc}", "GET", f"/admin/v1/documents/{doc}", ok=(200, 404))
+            reports = await self.ask("신고 목록", "GET", "/admin/v1/feedback", params={"limit": 50})
+            for item in reports.json()["feedback"]:
+                await self.ask(f"신고 {item['feedback_id']}", "GET", f"/admin/v1/feedback/{item['feedback_id']}")
+        if ctx.role == "DEPT_MANAGER":
+            await self.ask("고를 용어", "GET", "/admin/v1/ontology/requests/concepts")
+        return self
+
+    def told(self, doc: str, *but: str) -> list[str]:
+        """그 문서의 번호 · 제목 · 글 · 용어의 뜻이 든 응답의 길. `but` 으로 시작하는 길은 뺌. 신고는 못 보는 인용의 조각 번호를 알려 주므로 그 번호만 지우고 봄(19차 2절 2)."""
+        cited = f'"chunk_id":"{doc}::v2.0::c001"'
+        texts = {path: text.replace(cited, "") if path.startswith("신고") else text for path, text in self.texts.items() if not path.startswith(but or ("없음",))}
+        return [path for path, text in texts.items() if doc in text or mark(doc) in text]
+
+
+async def save(client, key: str, value: dict, version: int = 0) -> None:
+    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
+    assert (r.status_code, r.json().get("sync_details")) == (200, {"app": "synced", "pipe": "synced" if key != "document_permissions" else None}), r.text
+
+
+def visible(raw: dict, name: str) -> set[str]:
+    return {doc for doc, (_, level, depts, kind) in DOCS.items() if may_view(raw, PEOPLE[name], {"security_level": level, "allowed_depts": depts, "doc_type": kind})}
+
+
+def narrow_the_other_two(own=("ADMIN",)) -> tuple[dict, dict]:
+    """시스템 관리자를 좁히는 회사가 함께 고칠 설정: 문서 관리와 검수에서도 다른 부서는 C · D급만."""
+    from rag_shared.policy_settings import DEFAULTS
+    out = []
+    for key in ("document_permissions", "upload_review_permissions"):
+        value = DEFAULTS[key].model_dump(mode="json")
+        whole = next(rule for rule in value["rules"] if rule["who"]["roles"] == list(own))
+        value["rules"] = [rule for rule in value["rules"] if rule is not whole] + [whole | {"security_levels": ["C", "D"]}, whole | {"scope": "own_dept"}]
+        out.append(value)
+    return out[0], out[1]
+
+
+@pytest.mark.parametrize("company", COMPANIES)
+def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
+    raw, default = COMPANIES[company], json.loads(pipe_main_default())
+    names = sorted(CHANGED[company] | {"admin", "mgr_hr"})
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, intake):
+            before = {name: (await Asker(owner, client, intake, name).everything()).opened for name in names}
+            assert before == {name: visible(default, name) for name in names}
+            if "admin" in CHANGED[company]:
+                for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
+                    await save(client, key, value)
+            await save(client, KEY, raw)
+            for name in names:
+                want, me = visible(raw, name), await Asker(owner, client, intake, name).everything()
+                assert me.opened == want and (want != before[name]) == (name in CHANGED[company]), name
+                assert me.found == want and me.uploadable == want, name
+                assert all(me.told(doc) for doc in want), name
+                for doc in DOCS.keys() - want:
+                    shown = me.told(doc)
+                    if PEOPLE[name].role == "ADMIN" and "admin" not in CHANGED[company]:  # 소속 밖 A급: 관리 목록의 제목만(14차 37줄)
+                        shown = me.told(doc, "관리")
+                    assert not shown, (name, doc, shown)
+            await later.drain()
+            why = {r["detail"]["reason"] for r in [{"detail": json.loads(r["d"])} for r in await owner.fetch(
+                "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json ->> 'doc_id' = 'V-LGL-B'")]}
+            assert "dept_forbidden" in why <= {"dept_forbidden", "role_required"}  # role_required 는 볼 수 있지만 올릴 권한이 없는 사람
+            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'policy_update' AND detail_json ->> 'key' = $1", KEY) == 1
+    asyncio.run(run())
+
+
+def pipe_main_default() -> str:
+    from rag_shared.policy_settings import DEFAULTS
+    return DEFAULTS[KEY].model_dump_json()
+
+
+def test_a_department_that_does_not_exist_is_refused(monkeypatch):
+    """오타가 부서 코드로 저장되면 자기 부서 문서까지 닫힘. 폐지된 부서는 받음(그 부서의 문서가 남아 있음)."""
+    async def run():
+        async with both_apps(monkeypatch) as (_, client, _):
+            async def put(opened, **who):
+                value = {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["EMPLOYEE"], **who}, "allowed_depts": opened}], "hide_answers_citing_levels": []}
+                r = await client.put(f"{POLICIES}/{KEY}", headers={"x-actor": "admin"}, json={"version": 0, "value": value, "reason": "규칙 시험"})
+                return r.status_code, r.json().get("error", {}).get("field")
+            assert await put(["own_dept", "own_depts"]) == (422, "value.rules.1.allowed_depts")
+            assert await put(["own_dept"], depts=["HRR"]) == (422, "value.rules.1.who.depts")
+            assert await put(["ALL_EMP", "own_dept", "extra_depts", "OLD_DEPT"]) == (200, None)
+    asyncio.run(run())
+
+
+def test_the_narrowed_admin_does_not_read_the_answer_that_carries_the_document(monkeypatch):
+    """가릴 등급에 B급을 적지 않으면 원문은 못 여는데 답변으로 읽음. 적으면 가려지고, 볼 수 없게 된 인용은 조각 번호와 부서만."""
+    raw = COMPANIES["시스템 관리자도 다른 부서 B급을 못 봄"]
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            fid = await owner.fetchval("SELECT feedback_id FROM answer_feedback WHERE answer_snapshot = $1", f"답변 {mark('V-LGL-B')}")
+
+            async def report() -> tuple:
+                body = (await client.get(f"/admin/v1/feedback/{fid}", headers={"x-actor": "admin"})).json()
+                return body["answer"], body["cited"][0]["doc_id"], body["cited"][0]["dept_owner"]
+            assert await report() == (f"답변 {mark('V-LGL-B')}", "V-LGL-B", "LGL")
+            await save(client, KEY, raw | {"hide_answers_citing_levels": []})
+            assert await report() == (f"답변 {mark('V-LGL-B')}", None, "LGL")
+            await save(client, KEY, raw, 1)
+            assert await report() == (None, None, "LGL")
+    asyncio.run(run())

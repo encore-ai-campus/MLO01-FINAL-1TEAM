@@ -31,7 +31,7 @@ COMPANIES = {
     "신입은 자기 부서만": settings(ADMIN_ALL, rule(MINE, ["DEPT_MANAGER", "EMPLOYEE"]), rule(["own_dept", "extra_depts"], ["NEW_HIRE"])),
     "재무팀은 법무팀 B급도": settings(ADMIN_ALL, rule(MINE), rule(["LGL"], depts=["FIN"])),
     "겸직 부서는 사규만": settings(ADMIN_ALL, rule(["ALL_EMP", "own_dept"]), rule(["extra_depts"], doc_types=["official_policy"])),
-    "참고 사례는 인사팀만": settings(ADMIN_ALL, rule(MINE, doc_types=KINDS[:3]), rule(MINE, doc_types=["benchmark_reference"], depts=["HR"])),
+    "참고 사례는 인사팀만": settings(ADMIN_ALL, rule(MINE, doc_types=KINDS[:3]), rule(MINE, doc_types=["benchmark_reference"], depts=["HR"]), hide=["C"]),  # C급을 못 보게 좁히면 신고의 답변에서도
     "한 사람에게만 법무팀": settings(ADMIN_ALL, rule(MINE), rule(["LGL"], users=[str(ONE_PERSON)])),
     "시스템 관리자도 다른 부서 B급을 못 봄": settings(rule(MINE, ["ADMIN", *STAFF]), hide=["B"]),
 }

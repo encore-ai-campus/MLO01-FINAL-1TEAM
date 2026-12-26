@@ -165,6 +165,24 @@ def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
     asyncio.run(run())
 
 
+def test_a_concept_from_another_departments_grade_b_document_can_be_requested():
+    """사전 화면은 출처 문서의 부서를 묻지 않고 A급만 숨김(`Viewer.any_dept`): 전 직원 용어는 출처가 다른 부서 B급이어도 부서 관리자가 고르고 고칠 수 있음."""
+    async def run():
+        async with isolated_db() as db:
+            await _seed(db.owner)
+            await _doc(db.owner, "OTHER-B", "B", ["HR"])
+            await db.owner.execute(ADD_CONCEPT, "CON-OTHER-B", "다른부서출처", "C", ["ALL_EMP"], "OTHER-B")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                listed = await client.get(f"{REQUESTS}/concepts", headers=FIN)
+                assert "CON-OTHER-B" in {c["concept_id"] for c in listed.json()["concepts"]} and "OTHER-B\"" not in listed.text.replace("CON-OTHER-B", "")
+                body = {"op": "update", "concept_id": "CON-OTHER-B", "values": {"description": "새 설명"}, "reason": "정리"}
+                made = await client.post(REQUESTS, json=body, headers=FIN)
+                assert made.status_code == 201 and made.json()["payload"]["before"] == {"description": "원래 설명"}, made.text
+                mine = await client.get(f"{REQUESTS}/mine", headers=FIN)
+                assert [r["payload"]["before"] for r in mine.json()["requests"]] == [{"description": "원래 설명"}]
+    asyncio.run(run())
+
+
 def test_my_requests_page_by_cursor_without_overlap_when_a_new_request_comes_in():
     """검토 P2-1 재현: 내 요청(최근 순) 첫 쪽 뒤 하나 더 내도 다음 쪽에 겹침 · 빠짐 없음(OFFSET 이면 같은 요청이 또 나옴), 끝 쪽
     (딱 limit 건) next_cursor null. 응답 내용은 저장값 그대로(키 순서 포함)."""
