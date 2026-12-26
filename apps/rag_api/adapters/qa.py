@@ -32,6 +32,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc
     finally:  # 예외로 끝나도: 근거가 이미 LLM 으로 나갔을 수 있음
         trail.finish(trace_id, response)
-        metrics.answer_finished(trail.ms["total"] / 1000, response and response.result, trail.llm_error, trail.sentences)
+        llm_error = trail.llm_error if trail.llm != "none" else None  # LLM 을 두지 않은 회사의 대체 응답은 장애가 아님(qa.md 6절)
+        metrics.answer_finished(trail.ms["total"] / 1000, response and response.result, llm_error, trail.sentences)
         trail_store.save_later(state, trail, asked)
     return response
