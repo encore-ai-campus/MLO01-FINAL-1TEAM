@@ -19,7 +19,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.policy.protection import Shield, denial_reason, read_shield
+from rag_shared.policy.protection import Gate, Shield, denial_reason, read_shield
 from rag_shared.policy.protection_sql import shielded_sql
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
@@ -220,7 +220,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
         doc_version = chunk_tag
 
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
-    where = acl_predicate(ctx, active_packs(ctx, True), today)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
+    where = acl_predicate(ctx, active_packs(ctx, True), today, gate=Gate.READ)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
@@ -258,7 +258,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], ctx, today=today)
+        graph = await engine.procedure_graph([doc_id], ctx, today=today, gate=Gate.READ)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
     owner: str = wanted["dept_owner"]

@@ -16,7 +16,7 @@ class RetrievalQuery:
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
     with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
-    gate: Gate = Gate.READ  # OJT 추천 질문에서 온 질문은 DERIVE(설정 계획 v0.2 4절 D)
+    gate: Gate = field(kw_only=True)  # 기본값 없음: 빠뜨리면 오류. OJT 추천 질문에서 온 질문은 DERIVE(설정 계획 v0.2 4절 D)
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
 

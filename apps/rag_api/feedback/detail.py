@@ -15,6 +15,7 @@ from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of
@@ -77,7 +78,7 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
     bodies = {}
     if visible:
-        where = acl_predicate(ctx, active_packs(ctx, False), at.astimezone(KST).date())
+        where = acl_predicate(ctx, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}

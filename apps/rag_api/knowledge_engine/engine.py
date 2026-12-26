@@ -401,7 +401,7 @@ class KnowledgeEngine:
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
     async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              gate: Gate = Gate.READ) -> list[str]:
+                              gate: Gate) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
@@ -447,7 +447,7 @@ class KnowledgeEngine:
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
     async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              gate: Gate = Gate.READ) -> list[GraphItem]:
+                              gate: Gate) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
         scope = authorization_scope(ctx, packs, today, gate=gate)

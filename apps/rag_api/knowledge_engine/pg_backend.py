@@ -431,7 +431,7 @@ class DocumentStore:
         return {r["doc_id"]: r["title"] for r in rows}
 
     async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
-                            gate: Gate = Gate.READ
+                            gate: Gate
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
         ids = list(dict.fromkeys(target_ids))
@@ -467,7 +467,7 @@ class DocumentStore:
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today)), doc_ids=ids, head=HEAD_CHARS)
+        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
 
 
 @dataclass(frozen=True)

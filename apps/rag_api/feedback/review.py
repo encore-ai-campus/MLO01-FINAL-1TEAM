@@ -11,7 +11,7 @@ from rag_api.documents.service import CHUNK_ID, HEAD_CHARS, header_allows, versi
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate, visible_set
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
-from rag_shared.policy.protection import denial_reason, read_shield
+from rag_shared.policy.protection import Gate, denial_reason, read_shield
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -148,7 +148,7 @@ async def judge_citations(conn, ctx: AuthContext, rows, at: datetime) -> dict:
     if not any(row["cited_chunk_ids"] for row in rows):
         return {}
     packs = active_packs(ctx, False)
-    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs),
+    sql, args = render(CITATIONS_SQL, lineage=LINEAGE, packs=packs, visible=visible_predicate(ctx, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
     depts = visible_set(ctx)

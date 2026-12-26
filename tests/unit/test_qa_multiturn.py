@@ -591,7 +591,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
     monkeypatch.setattr(ontology, "_current", ontology.OntologyDictionary("fp", ()))
     ports = FakePorts()
     asyncio.run(ports.engine().retrieve(
-        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?"),
+        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?", gate=Gate.READ),
         HR, today=D1,
     ))
     assert ports.calls["law_keyword"] == (D1, "금액 한도", 15)

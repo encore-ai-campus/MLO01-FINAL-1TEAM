@@ -112,8 +112,9 @@ def passes_outside(gate: Gate, ctx: AuthContext, dept_owner: str | None = None) 
 
 
 def blocks(gate: Gate, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
-    """이 갈래에서 문서(지금 등급 · 허용 부서 · 소관 부서)가 이 사람에게 막히는지."""
-    return is_outside(ctx, doc["security_level"], doc["allowed_depts"]) and not passes_outside(gate, ctx, doc["dept_owner"])
+    """이 갈래에서 문서(지금 등급 · 허용 부서 · 소관 부서)가 이 사람에게 막히는지. 표에 없는 갈래(READ · DERIVE)는 문서와 상관없이 KeyError."""
+    passes = passes_outside(gate, ctx, doc["dept_owner"])
+    return is_outside(ctx, doc["security_level"], doc["allowed_depts"]) and not passes
 
 
 def denial_reason(*levels: Any) -> Literal["grade_a_denied", "dept_forbidden"]:

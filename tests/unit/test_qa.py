@@ -75,7 +75,7 @@ class FakeEngine:
         self.todays.append(today)
         return self.results[min(len(self.queries), len(self.results)) - 1]
 
-    async def visible_doc_ids(self, doc_ids, ctx, *, today, gate=Gate.READ):
+    async def visible_doc_ids(self, doc_ids, ctx, *, today, gate):
         self.visible_calls.append(doc_ids)
         self.visible_gates.append(gate)
         self.todays.append(today)
@@ -94,7 +94,7 @@ class FakeEngine:
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate=Gate.READ):
+    async def procedure_graph(self, doc_ids, ctx, *, today, gate):
         self.graph_calls.append(doc_ids)
         self.graph_gates.append(gate)
         self.todays.append(today)

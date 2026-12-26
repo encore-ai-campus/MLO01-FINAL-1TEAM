@@ -8,7 +8,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, vi
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
-from rag_shared.policy.protection import read_shield
+from rag_shared.policy.protection import Gate, read_shield
 
 CITATIONS_SQL = """
 SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
@@ -39,7 +39,7 @@ RETURNING feedback_id
 
 
 async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
-    where = acl_predicate(ctx, active_packs(ctx, False), today_kst())
+    where = acl_predicate(ctx, active_packs(ctx, False), today_kst(), gate=Gate.READ)
     sql, args = render(CITATIONS_SQL, where=where, head=HEAD_CHARS, chunk_ids=ids)
     depts = visible_set(ctx)
     shield = read_shield(ctx)

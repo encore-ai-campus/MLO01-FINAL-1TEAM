@@ -25,6 +25,7 @@ from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import parse_setting
 from rag_shared.tokenize import tsv_source
 
@@ -534,7 +535,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
 
                     # 5.1 급히 내리기 → 내리기 전에는 검색됨, 내린 직후 즉시 검색 0건 + pending 유지 + 내리기 대조가 chunk_history 로 이동
                     kw = PgKeywordIndex(app_pool)
-                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today)
+                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today, gate=Gate.READ)
                     tok_q = tsv_source("", "", "고유표지단어알파")
                     before_hits = await kw.search(flt, tok_q, 10)
                     assert [h.doc_id for h in before_hits] == ["ACT-UNP-001"]

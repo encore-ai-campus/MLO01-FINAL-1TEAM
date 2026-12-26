@@ -40,10 +40,12 @@ def _shield(ctx: AuthContext, depts: Sequence[str] | None, gate: Gate) -> Shield
     """열람 집합(`depts`)과 함께 걸 핵심 보호 조건. 열람 집합이 있는 사람의 읽기는 그 집합이 이미 막아 None."""
     if gate is Gate.DERIVE:
         return derive_shield()
+    if gate is not Gate.READ:  # 여기는 검색 · 답변 · 원문의 조건. 다른 갈래가 조용히 읽기로 풀리지 않게
+        raise ValueError(f"{gate} has no search condition")
     return read_shield(ctx) if depts is None else None
 
 
-def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate: Gate = Gate.READ) -> Sql:
+def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate: Gate) -> Sql:
     """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
@@ -86,7 +88,7 @@ class SearchCriteria:
 
 
 def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
-                        gate: Gate = Gate.READ) -> AuthorizationScope:
+                        gate: Gate) -> AuthorizationScope:
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     depts = visible_set(ctx)
     return AuthorizationScope(
@@ -138,7 +140,7 @@ class AccessFilter:
 
 def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
                   dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
-                  doc_ids: Sequence[str] = (), gate: Gate = Gate.READ) -> AccessFilter:
+                  doc_ids: Sequence[str] = (), gate: Gate) -> AccessFilter:
     """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter(`scope ∩ criteria`)를 만듭니다."""
     return AccessFilter(
         scope=authorization_scope(ctx, packs, today, gate=gate),
@@ -176,7 +178,7 @@ def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
 
 
 def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v", *,
-                  gate: Gate = Gate.READ) -> Sql:
+                  gate: Gate) -> Sql:
     """문서 `d`·현행 버전 `v`(종료일이 `today` 이전이면 현행 아님, 4.1) 에 거는 조건. 청크는 `c.version_id = v.version_id` 로 붙입니다."""
     return predicate(access_filter(ctx, packs, today, gate=gate), d, v)
 

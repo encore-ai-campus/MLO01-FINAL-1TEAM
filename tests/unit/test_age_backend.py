@@ -21,6 +21,7 @@ from rag_pipeline.age_sync import AgeGraphSync
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.graph_sync import SyncedEdge
 from rag_shared.age import agtype_to_str, agtype_to_uuid, merge_edge_cypher_sql
+from rag_shared.policy.protection import Gate
 from test_app import startup_runner
 
 NOW = datetime(2026, 12, 10, 9, 0)
@@ -158,7 +159,7 @@ def test_age_graph_store_cypher_params_timeout_and_parsing():
             yield FakeConn()
 
     store = AgeGraphStore(FakePool(), "rag_graph", timeout_ms=1500)
-    flt = access_filter(HR, ["base", "it_service"], TODAY)
+    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
     out = asyncio.run(store.step_edges(flt, ["IT-FIN-001"], relation_type="precedes", direction="out", limit=10))
     assert seen_exec == ['SET LOCAL search_path = ag_catalog, "$user", public', "SET LOCAL statement_timeout = 1500"]
     assert all("LOAD 'age'" not in s for s in seen_exec)
@@ -176,7 +177,7 @@ def test_age_graph_store_cypher_params_timeout_and_parsing():
 
 
 def test_fallback_graph_store_and_build_search(caplog):
-    flt = access_filter(HR, ["base", "it_service"], TODAY)
+    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
     expected = [GraphEdge("precedes", "A", "B", None, "A", None, uuid.uuid4())]
 
     class GoodFallback:
@@ -434,7 +435,7 @@ def test_age_graph_store_with_document_store_enforces_acl_and_avoids_limit_starv
             }
 
     store = AgeGraphStore(FakePool(), "rag_graph", timeout_ms=1500, store=StubStore())
-    flt = access_filter(HR, ["base", "it_service"], TODAY)
+    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
     edges = asyncio.run(store.step_edges(flt, ["D1"], relation_type="precedes", direction="out", limit=1))
     assert seen_limits == [1024]
     assert edges == [GraphEdge("precedes", "D1", "D-PUB", None, "D1", None, aid_pub)]

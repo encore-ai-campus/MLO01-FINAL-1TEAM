@@ -16,6 +16,7 @@ from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy.protection import Gate
 from rag_shared.version_header import parse_source
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
@@ -93,7 +94,7 @@ def test_a_rejected_new_document_is_fixed_and_comes_back_as_an_answer(on_site, n
             first["effective_from"], first["effective_to"], first["source_org"], first["source_url"])
         await approve(s, doc_id, second)
         engine = build_pg_search(s.apps[1].state.pool, FakeEmbedder(), s.apps[1].state.cfg).engine
-        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한"), s.contexts["fin"], today=today_kst())
+        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ), s.contexts["fin"], today=today_kst())
         assert any(c.doc.doc_id == doc_id and "제2조" in c.section_path and FIXED in c.content for c in found.chunks), found.chunks
         view = {"version_id": str(first["version_id"]), "doc_version": "v1.0", "doc_id": doc_id, "security_level": "B", "via": "version_markdown"}
         assert [{k: d[k] for k in view} for d in await audited(s, "doc_view")] == [view, view]

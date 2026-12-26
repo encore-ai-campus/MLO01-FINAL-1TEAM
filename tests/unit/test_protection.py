@@ -1,6 +1,7 @@
 """핵심 보호 묶음(`rag_shared.policy.protection`): 갈래 표, 전사 열람 대상을 채운 시험용 묶음에서 읽기(ⓐ1)만 넓어지는지."""
 import itertools
 import json
+from datetime import date
 from uuid import UUID
 
 import pytest
@@ -10,7 +11,8 @@ from rag_api.adapters.rest.deps import require_doc_admin
 from rag_api.auth.context import AuthContext
 from rag_api.documents.admin.markdown import _denied_reason
 from rag_api.feedback import export, review
-from rag_api.knowledge_engine.acl import usable_concepts, visible_set
+from rag_api.knowledge_engine.acl import acl_predicate, authorization_scope, usable_concepts, visible_predicate, visible_set
+from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.search.archive import body_start
 from rag_api.settings.ontology import Concept
 from rag_shared.errors import ApiError
@@ -57,6 +59,26 @@ def test_the_owning_manager_outside_the_readers_sees_only_the_record():
 def test_a_gate_without_passers_is_an_error_not_a_pass(gate):
     with pytest.raises(KeyError):
         passes_outside(gate, person("ADMIN", "HR"))
+    for dept in ("HR", "FIN"):  # 소속 안팎, 등급과 상관없이
+        for level in ("A", "B"):
+            with pytest.raises(KeyError):
+                blocks(gate, person("EMPLOYEE", dept), A_HR | {"security_level": level})
+
+
+@pytest.mark.parametrize("gate", [Gate.HANDLE, Gate.REVIEW, Gate.RECORD])
+@pytest.mark.parametrize("role", ["EMPLOYEE", "ADMIN"])
+def test_a_search_condition_exists_only_for_reading_and_deriving(role, gate, lgl_reads_all):
+    who, day = person(role, "LGL"), date(2026, 12, 26)
+    for make in (lambda: visible_predicate(who, ["base"], gate=gate), lambda: authorization_scope(who, ["base"], day, gate=gate)):
+        with pytest.raises(ValueError):
+            make()
+
+
+def test_leaving_the_gate_out_is_an_error_not_reading():
+    who, day = person("ADMIN", "HR"), date(2026, 12, 26)
+    for call in (lambda: RetrievalQuery("질문"), lambda: visible_predicate(who, ["base"]), lambda: acl_predicate(who, ["base"], day)):
+        with pytest.raises(TypeError, match="gate"):
+            call()
 
 
 def test_unknown_grades_are_not_derivable():

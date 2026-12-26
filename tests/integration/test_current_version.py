@@ -13,6 +13,7 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.acl import access_filter, active_packs
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_shared.current_version import KST
+from rag_shared.policy.protection import Gate
 
 HR = user("ACTIVE", "HR")
 
@@ -67,15 +68,15 @@ def test_ended_current_version_drops_out_of_every_engine_path(with_pool):
 
     async def snapshot(pool, today):
         s = bundle(pool)
-        flt = access_filter(HR, active_packs(HR, False), today)
+        flt = access_filter(HR, active_packs(HR, False), today, gate=Gate.READ)
         rep = await s.keyword.representative(flt, ["T-ALL", "T-FIN"], "출장비")
-        graph = await s.engine.procedure_graph(["T-PUB", "T-ALL"], HR, today=today)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
+        graph = await s.engine.procedure_graph(["T-PUB", "T-ALL"], HR, today=today, gate=Gate.READ)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
         await term_stats.refresh(s.keyword, today)
         return {"rep": sorted(r.doc_id for r in rep),
                 "steps": [(i.source_doc_id, st["doc_id"], st["is_active"]) for i in graph for st in i.meta["next_steps"] if st["doc_id"] in ("T-ALL", "T-FIN")],
                 "hints": [h.doc_id for h in await s.engine.discoverable_hints("재무 규정", HR, today=today)],
                 "hidden": await s.engine.hidden_doc_ids(["T-FIN", "T-ALL"], HR, today=today),
-                "visible": await s.engine.visible_doc_ids(["T-ALL", "T-HR"], HR, today=today),
+                "visible": await s.engine.visible_doc_ids(["T-ALL", "T-HR"], HR, today=today, gate=Gate.READ),
                 "n": term_stats.current().n}
 
     async def run(pool):
@@ -101,7 +102,7 @@ def test_korean_today_end_day_stays_and_yesterdays_end_drops(with_pool):
         e, kst = build_pg_search(pool, FakeEmbedder(), cfg()).engine, datetime.now(KST).date()
         async with pool.acquire() as conn:
             async with ends(conn, "T-ALL", kst):
-                assert await e.visible_doc_ids(["T-ALL"], HR, today=kst) == ["T-ALL"]
+                assert await e.visible_doc_ids(["T-ALL"], HR, today=kst, gate=Gate.READ) == ["T-ALL"]
             async with ends(conn, "T-ALL", kst - timedelta(days=1)):
-                assert await e.visible_doc_ids(["T-ALL"], HR, today=kst) == []
+                assert await e.visible_doc_ids(["T-ALL"], HR, today=kst, gate=Gate.READ) == []
     with_pool(run)
