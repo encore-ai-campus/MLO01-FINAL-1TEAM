@@ -47,13 +47,14 @@ def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], int]:
     for number, lines in enumerate(pages):
         before = margins[max(0, number - NEAR_PAGES):number]
         near = [*before, *margins[number:number + NEAR_PAGES + 1]]
-        kept.append([line for line in lines
-                     if not (line.in_margin and _is_running_head(line, number, near) and not _is_first_title(line, before))])
+        kept.append([line for line in lines if not _is_running_head(line, number, near) or _is_first_title(line, before)])
     return kept, sum(map(len, pages)) - sum(map(len, kept))
 
 
 def _is_running_head(line: Line, number: int, near: list[list[tuple[set[str], float]]]) -> bool:
     """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별표 · 별지 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
+    if not line.in_margin:
+        return False
     if _PAGE_NUMBER.fullmatch(line.text):
         return True
     if find_attached(line.text):
