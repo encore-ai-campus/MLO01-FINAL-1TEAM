@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -102,6 +102,12 @@ def _work(*rules: dict, **changes) -> dict:
             "block_overwrite_pending_review": False} | changes
 
 
+def _views(*rules: dict, hide=()) -> dict:
+    """문서 보기의 설정. 규칙 한 줄은 칸을 다 적은 것에서 바꾼 것."""
+    full = {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [UUID]}, "allowed_depts": ["ALL_EMP", "own_dept", "extra_depts", "LGL"], "doc_types": ["ojt_guide"]}
+    return {"rules": [full | rule for rule in rules], "hide_answers_citing_levels": list(hide)}
+
+
 def _limit_edges() -> Iterator[dict]:
     """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
     for name, field in RequestLimitsPolicy.model_fields.items():
@@ -167,6 +173,8 @@ BASES: dict[str, list] = {
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
+    "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
+                                  {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -250,6 +258,13 @@ RELATED: dict[str, list] = {
         *(_work(deny=[deny]) for deny in (
             {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
             {"who": {"roles": ["ADMIN"]}, "actions": ["upload_new"], "when": "uploaded_by_me"}, {"who": {"roles": ["ADMIN"]}, "actions": [], "when": "uploaded_by_me"})),
+    ],
+    "document_view_permissions": [
+        _views(), _views({}, {}),                                                           # 규칙 0줄 · 똑같은 줄은 받음
+        *(_views({}, {"allowed_depts": depts}) for depts in (
+            ["own_dept"], ["extra_depts"], ["ALL_EMP"], ["own_dept", "own_dept"], ["own_dept", "all"], ["own_dept", "*"], ["own_dept", "PUBLIC"], ["PUBLIC"], ["*"], ["all"],
+            "own_dept", "ALL_EMP", "FIN", ["가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
+        *(_views({}, hide=levels) for levels in (["B"], ["C", "B"], ["A"], ["D"], ["B", "B"], ["b"])),
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
@@ -339,6 +354,7 @@ WHITESPACE: dict[str, list] = {
         {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "document_view_permissions": [_views({"allowed_depts": ["own_dept", code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }

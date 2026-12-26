@@ -18,6 +18,7 @@ from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
+from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
@@ -86,6 +87,7 @@ class AppSettingsSnapshot:
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]  # 쓰는 곳은 접수 앱 · 워커, APP 은 화면에 알려 줌
     answer_record: AnswerRecordPolicy = DEFAULTS["answer_record"]  # 기간(`pending_hours` · `keep_days`)은 DB 함수가 읽음
     document_permissions: DocumentPermissions = DEFAULTS["document_permissions"]
+    document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

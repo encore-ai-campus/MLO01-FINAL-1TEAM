@@ -68,7 +68,7 @@ async def screen(client, actor: str) -> dict:
 
 async def item(client) -> dict:
     listed = (await client.get(POLICIES_URL, headers=ADMIN)).json()["items"]
-    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == 14
+    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == 15
     return next(i for i in listed if i["key"] == KEY)
 
 

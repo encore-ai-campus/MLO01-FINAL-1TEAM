@@ -19,6 +19,7 @@ from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, stored_keys, stored_row
+from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
 _INSERT_SQL = """
@@ -33,7 +34,7 @@ SET setting_value = $2::jsonb, version = version + 1, updated_by = $3
 WHERE setting_key = $1
 RETURNING version
 """
-_NAMES_DEPTS = ("document_permissions", "upload_review_permissions")  # 규칙에 부서 코드를 적는 설정
+_NAMES_DEPTS = ("document_permissions", "upload_review_permissions", "document_view_permissions")  # 규칙에 부서 코드를 적는 설정
 
 
 def _mismatch() -> ApiError:
@@ -78,10 +79,12 @@ def _validated(key: str, value: dict) -> dict:
 
 
 def _named_depts(value: dict) -> list[tuple[str, str]]:
-    """규칙과 금지에 적은 (부서 코드, 그 칸). `all` · `own_dept` 는 목록이 아니라 글자 하나."""
+    """규칙과 금지에 적은 (부서 코드, 그 칸). `all` · `own_dept` 는 목록이 아니라 글자 하나, 보기 규칙의 목록에는 부서가 아닌 말(`VIEW_WORDS`)도 듦."""
     rows = [(f"value.{part}.{n}", row) for part in ("rules", "deny") for n, row in enumerate(value.get(part, ()))]
     fields = [field for at, row in rows for field in ((f"{at}.who.depts", row["who"]["depts"]), (f"{at}.scope", row.get("scope")))]
-    return [(code, field) for field, codes in fields if isinstance(codes, list) for code in codes if code != "*"]
+    named = [(code, field) for field, codes in fields if isinstance(codes, list) for code in codes if code != "*"]
+    views = [(f"{at}.allowed_depts", row.get("allowed_depts")) for at, row in rows]
+    return named + [(code, field) for field, codes in views if isinstance(codes, list) for code in codes if code not in VIEW_WORDS]
 
 
 async def _check_depts_exist(conn, key: str, value: dict) -> None:

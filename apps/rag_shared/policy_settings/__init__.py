@@ -62,9 +62,10 @@ KEYS: dict[str, type[BaseModel]] = {
     "upload_formats": UploadFormatsPolicy,
     "answer_record": AnswerRecordPolicy,
     "document_permissions": DocumentPermissions,
+    "document_view_permissions": DocumentViewPermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "admin_features": AdminFeatures(),
@@ -80,6 +81,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "upload_formats": DEFAULT_UPLOAD_FORMATS,
     "answer_record": DEFAULT_ANSWER_RECORD,
     "document_permissions": DEFAULT_DOCUMENT_PERMISSIONS,
+    "document_view_permissions": DEFAULT_DOCUMENT_VIEW_PERMISSIONS,
 }
 
 
@@ -128,7 +130,8 @@ def request_policy(request, key: str) -> BaseModel:
 
 
 def view_policy(request) -> DocumentViewPermissions:
-    return DEFAULT_DOCUMENT_VIEW_PERMISSIONS
+    """요청에 고정한 스냅샷의 문서 보기 규칙."""
+    return request_policy(request, "document_view_permissions")
 
 
 def request_reader(request, ctx: AuthContext) -> Reader:
@@ -181,7 +184,7 @@ def _used_version(key: str, rows, policies, current) -> int:
 
 
 # 더 새 판의 앱이 쓰는, 문서를 볼 수 있는 사람을 정하는 설정. 그 설정을 읽게 되면 여기서 뺌
-NOT_READ_YET = ("document_view_permissions", "roles")
+NOT_READ_YET = ("roles",)
 
 
 async def reject_unread_view_rules(conn) -> None:
