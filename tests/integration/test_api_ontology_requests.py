@@ -165,8 +165,9 @@ def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
     asyncio.run(run())
 
 
-def test_a_concept_from_another_departments_grade_b_document_can_be_requested():
-    """사전 화면은 출처 문서의 부서를 묻지 않고 A급만 숨김(`Viewer.any_dept`): 전 직원 용어는 출처가 다른 부서 B급이어도 부서 관리자가 고르고 고칠 수 있음."""
+def test_a_concept_from_another_departments_grade_b_document_is_not_offered():
+    """B급에서 나온 용어는 비권한자에게 차단(서비스 기획서 v2.0 47줄): 용어의 열람 값이 전 직원이어도 출처가 다른 부서 B급이면 고를 용어에 없고 요청은 없는 용어처럼 404.
+    앱의 길로는 생기지 않는 상태라(용어의 열람 값은 출처 문서를 따름) DB 에 직접 넣음."""
     async def run():
         async with isolated_db() as db:
             await _seed(db.owner)
@@ -174,12 +175,10 @@ def test_a_concept_from_another_departments_grade_b_document_can_be_requested():
             await db.owner.execute(ADD_CONCEPT, "CON-OTHER-B", "다른부서출처", "C", ["ALL_EMP"], "OTHER-B")
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 listed = await client.get(f"{REQUESTS}/concepts", headers=FIN)
-                assert "CON-OTHER-B" in {c["concept_id"] for c in listed.json()["concepts"]} and "OTHER-B\"" not in listed.text.replace("CON-OTHER-B", "")
+                assert "CON-T-REL" in listed.text and "OTHER-B" not in listed.text and "다른부서출처" not in listed.text
                 body = {"op": "update", "concept_id": "CON-OTHER-B", "values": {"description": "새 설명"}, "reason": "정리"}
-                made = await client.post(REQUESTS, json=body, headers=FIN)
-                assert made.status_code == 201 and made.json()["payload"]["before"] == {"description": "원래 설명"}, made.text
-                mine = await client.get(f"{REQUESTS}/mine", headers=FIN)
-                assert [r["payload"]["before"] for r in mine.json()["requests"]] == [{"description": "원래 설명"}]
+                _err(await client.post(REQUESTS, json=body, headers=FIN), 404, "NOT_FOUND")
+                assert (await client.get(f"{REQUESTS}/mine", headers=FIN)).json()["requests"] == []
     asyncio.run(run())
 
 

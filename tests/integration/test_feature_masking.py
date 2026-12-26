@@ -149,3 +149,26 @@ def test_a_candidate_whose_range_is_unknown_is_closed_to_the_editor_only(change)
 
 def test_every_seeded_term_is_judged():
     assert set(CONCEPTS) == {"F-PLAIN", "F-HR", "F-HR-DOC", "F-UP", "F-OLD"}  # 자료가 늘면 위의 기대값도 봄
+
+
+SAVED = "SELECT (SELECT count(*) FROM ontology_concept) || '/' || (SELECT count(*) FROM auth_audit_log)"
+
+
+def test_a_wrong_value_never_tells_whether_a_number_is_taken():
+    """번호 겹침은 권한과 값을 본 뒤에: 틀린 값이면 못 보는 용어의 번호든 없는 번호든 같은 답이고, 아무것도 남지 않음(시나리오 05 112줄, 22차 81줄)."""
+    wrong = {"등급 짝": {"security_level": "B", "allowed_depts": ["ALL_EMP"]}, "못 보는 부서": {"security_level": "B", "allowed_depts": ["HR"]}, "없는 부서": {"dept_owner": "NOPE"}, "못 보는 관련 문서": {"related_doc_ids": ["R-A-OUT"]}}
+
+    async def run():
+        async with dictionary() as (owner, pool):
+            async def add(number, more):
+                body = ConceptCreateRequest(**{"concept_id": number, "canonical_term": "물어본말", "description": "뜻"} | more)
+                with pytest.raises(ApiError) as raised:
+                    await ontology_admin.create_concept(edit(pool, FIN), body)
+                return raised.value.http_status, raised.value.code, raised.value.message, raised.value.extra
+            before = await owner.fetchval(SAVED)
+            for name, more in wrong.items():
+                answers = [await add(number, more) for number in ("F-HR", "F-HR-DOC", "F-UP", "F-NOWHERE")]
+                assert answers[0][0] == 422 and all(answer == answers[0] for answer in answers), (name, answers)
+            assert (await add("F-HR", {}))[0] == 409  # 맞는 값이면 겹침을 알려 줌. 없는 번호면 용어와 감사가 남음
+            assert await owner.fetchval(SAVED) == before
+    asyncio.run(run())

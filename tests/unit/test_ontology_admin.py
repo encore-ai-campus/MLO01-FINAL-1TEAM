@@ -120,6 +120,8 @@ class Conn:
         self.visible_docs, self.others, self.depts = set(visible_docs), list(others), set(depts)
 
     async def fetch(self, sql, *args):
+        if "FROM ontology_concept c\n" in sql:  # 겹친 용어를 볼 수 있는지
+            return self.others
         if "FROM department" in sql:
             return [{"dept_code": d} for d in args[0] if d in self.depts]
         if "FROM document d" in sql:

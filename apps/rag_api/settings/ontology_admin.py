@@ -34,7 +34,7 @@ from rag_shared import audit
 from rag_shared.concept_access import concept_in_view, concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
+from rag_shared.policy.document_view import Reader, Viewer, passes_unseen, view_sql
 from rag_shared.policy.protection import Gate
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
@@ -93,25 +93,20 @@ class Edit:
         return self.who.ctx
 
 
-def not_grade_a_sql(who: Reader) -> Sql:
-    """못 보는 A급만 뺀 문서 `d`. 관리 목록을 지나가는 사람과, 고를 용어 자신과 자기가 낸 요청을 따로 거르는 변경 요청 화면(`ontology_requests`)이 씀."""
-    return view_sql(who.view.any_dept(), "d")
+def screen_view(who: Reader) -> Viewer:
+    """사전 화면에서 볼 수 있는 범위. 관리 목록을 지나가는 사람에게는 못 보는 A급만 가림."""
+    return who.view.any_dept() if passes_unseen(Gate.RECORD, who) else who.view
 
 
 def docs_sql(who: Reader) -> Sql:
-    """사전 편집 화면에서 볼 수 있는 문서 `d`."""
-    return not_grade_a_sql(who) if passes_unseen(Gate.RECORD, who) else view_sql(who.view, "d")
+    """사전 화면에서 볼 수 있는 문서 `d`."""
+    return view_sql(screen_view(who), "d")
 
 
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
-    """사전 편집 화면에서 이 사람이 볼 수 있는 개념."""
-    if not passes_unseen(Gate.RECORD, who):
-        filters = Sql(" AND ") + concept_view_sql(who.view, Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type")) + filters
-    return await read_concepts(conn, docs_sql(who), filters, lock=lock)
-
-
-async def read_concepts(conn, visible: Sql, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=visible, filters=filters,
+    """사전 화면(편집 · 변경 요청)에서 이 사람이 볼 수 있는 개념."""
+    seen = concept_view_sql(screen_view(who), Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type"))
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=docs_sql(who), filters=Sql(" AND ") + seen + filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
@@ -179,14 +174,14 @@ async def _related(conn, who: Reader, requested: list[str], kept: list[str]) -> 
 
 def _check_seen(who: Reader, row: dict) -> None:
     """바꾼 뒤의 열람 값을 볼 수 있는지. 출처 문서를 따르는 값(후보 승인)은 저장한 뒤 다시 읽을 때 봄."""
-    if row.get("source_doc_id") is None and not (passes_unseen(Gate.RECORD, who) or concept_in_view(who.view, row["security_level"], row["allowed_depts"], None)):
+    if row.get("source_doc_id") is None and not concept_in_view(screen_view(who), row["security_level"], row["allowed_depts"], None):
         raise invalid("allowed_depts", "볼 수 있는 부서의 개념만 저장할 수 있습니다.")
 
 
 async def _overlapping(conn, who: Reader, row: dict) -> None:
     if (found := await find_overlap(conn, row)) is None:
         return
-    seen = passes_unseen(Gate.RECORD, who) or await _concepts(conn, who, Sql(" AND c.concept_id = $?", (found.concept_id,)))
+    seen = await _concepts(conn, who, Sql(" AND c.concept_id = $?", (found.concept_id,)))
     raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, **({"concept_id": found.concept_id} if seen else {}))
 
 
@@ -224,9 +219,9 @@ def create_fields(edit: Edit, body: ConceptCreateRequest) -> dict:
 async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
     """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual."""
     await lock_dictionary(conn, shared=False)
+    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
     if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
         raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
-    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)
     stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
     stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
     stored |= {name: sent[name] for name in SOURCE_FIELDS if name in sent}
