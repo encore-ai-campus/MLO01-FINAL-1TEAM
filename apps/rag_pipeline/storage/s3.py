@@ -338,11 +338,7 @@ def make_s3_client(cfg: Config, *, max_attempts: int | None = None):
 
 
 def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3OriginalStore:
-    return S3OriginalStore(
-        make_s3_client(cfg, max_attempts=max_attempts),
-        cfg.raw_bucket,
-        kms_key_id=cfg.kms_key_id,
-    )
+    return S3OriginalStore(make_s3_client(cfg, max_attempts=max_attempts), cfg.raw_bucket, kms_key_id=cfg.kms_key_id)
 
 
 def build_archive_store(cfg: Config) -> S3ArchiveStore | None:

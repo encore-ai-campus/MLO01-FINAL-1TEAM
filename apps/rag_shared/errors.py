@@ -86,7 +86,7 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *, 
 
     def _log_rejected(request: Request, http_status: int, codes: list[str]) -> None:
         path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
-        if request.method == "POST" and path == upload_path and http_status in FORMAT_ERRORS:
+        if path == upload_path and http_status in FORMAT_ERRORS:
             log.info("올린 것을 받지 않음(%d)", http_status,
                      extra={"event": "ingest.rejected", "trace_id": trace_id(request), "code": " ".join(codes)})
 
