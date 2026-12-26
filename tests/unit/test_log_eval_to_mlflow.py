@@ -16,7 +16,7 @@ RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",
                "dict_version": "v1.2", "code_sha": "c0de", "database_target": ["postgresql", "db.internal", 5432, "ab"],
                "started_at": "2026-12-11T02:58:03+09:00"},
-    "summary": {"today": "2026-12-11", "leaks": 0, "latency_ms": {"p50": 383.9, "p95": 774.1, "max": 815.9},
+    "summary": {"today": "2026-12-11", "reachable": 87, "leaks": 0, "latency_ms": {"p50": 383.9, "p95": 774.1, "max": 815.9},
                 "hybrid": {"all": {"recall5": 0.918}, "reachable": {"recall5": 0.987}}, "acl_003": None, "unreachable": ["Q9"]},
     "questions": [{"id": "Q1", "category": "insufficient_evidence", "insufficient": True, "top_docs": ["LAW-COMMON-043"]},
                   {"id": "Q2", "category": "insufficient_evidence", "insufficient": False, "top_docs": []},
@@ -25,8 +25,9 @@ RETRIEVAL = {
 QA = {
     "config": {"llm_model": "m", "generation_origin": ["https", "llm.internal", 443], "prompt_sha": "aa", "answers_sha": "bb",
                "app_pipe_sync_ca_file": "/etc/ca.pem", "request_options": {"thinking": {"type": "disabled"}}},
-    "summary": {"ok": True, "must": {"leaks": 0, "r3_diff_from_stage1": []}, "abstention": {"recall": 0.96},
-                "table": {"answer_with_citation(benchmark)": {"n": 4}}, "latency_s": {"p50": 2.55, "llm_p50": None}},
+    "summary": {"ok": True, "must": {"leaks": 0, "r3_diff_from_stage1": []}, "abstention": {"recall": 1.0},
+                "table": {"insufficient_evidence": {"n": 25, "correct": 18},  # 7개는 대체 응답
+                          "answer_with_citation(benchmark)": {"n": 4}}, "latency_s": {"p50": 2.55, "llm_p50": None}},
     "questions": [{"id": "Q1", "sent": ["A::v1.0::1"], "llm": {"answerable": True, "citations": [["E1"]]}}],
 }
 RAGAS = {
@@ -116,9 +117,10 @@ def test_retrieval_uses_the_agreed_names_and_marks_what_is_missing(tmp_path, ser
     cmd.main([path], transport=server)
     run, metrics = only_run(server)
     assert metrics == {
-        "leaks": 0, "latency_ms.p50": 383.9, "latency_ms.p95": 774.1, "latency_ms.max": 815.9,
+        "leaks": 0, "reachable": 87, "latency_ms.p50": 383.9, "latency_ms.p95": 774.1, "latency_ms.max": 815.9,
         "hybrid.all.recall5": 0.918, "hybrid.reachable.recall5": 0.987,
-        "core_recall_at_5": 0.987, "acl_violation_count": 0, "negative_reject_rate": 0.5,
+        "core_recall_at_5": 0.987, "core_question_count": 87, "acl_violation_count": 0,
+        "negative_reject_rate": 0.5, "negative_question_count": 2,
         "search_latency_p50_ms": 383.9, "search_latency_p95_ms": 774.1}
     assert run["params"] == {
         "exp_id": "exp2", "channel_mode": "hybrid", "rrf_k": "60", "expansion_limit": "5", "dict_version": "v1.2",
@@ -137,8 +139,9 @@ def test_answers_and_their_judging_are_joined_by_the_answer_file(tmp_path, serve
     qa, ragas = server.runs.values()
     assert qa["tags"]["answers_sha"] == ragas["tags"]["answers_sha"] == "bb"
     assert {k: v for k, _, v in qa["metrics"]} == {
-        "ok": 1, "must.leaks": 0, "abstention.recall": 0.96, "table.answer_with_citation_benchmark_.n": 4, "latency_s.p50": 2.55,
-        "acl_violation_count": 0, "negative_reject_rate": 0.96}
+        "ok": 1, "must.leaks": 0, "abstention.recall": 1, "table.insufficient_evidence.n": 25,
+        "table.insufficient_evidence.correct": 18, "table.answer_with_citation_benchmark_.n": 4, "latency_s.p50": 2.55,
+        "acl_violation_count": 0, "negative_reject_rate": 0.72, "negative_question_count": 25}
     assert {k: v for k, _, v in ragas["metrics"]} == {
         "faithfulness": 0.8708, "counts.evaluated": 86, "valid_counts.faithfulness": 86,
         "by_behavior.insufficient_evidence.n": 1, "by_behavior.insufficient_evidence.faithfulness": 0.7692}

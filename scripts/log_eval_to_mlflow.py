@@ -105,13 +105,18 @@ def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
         return {}
     summary = payload["summary"]
     if kind == "qa":
+        negative = summary.get("table", {}).get("insufficient_evidence", {"n": 0})
+        # 대체 응답도 분모에 듦. abstention.recall 은 빼고 나눠 LLM 이 실패할수록 올라감
         return {"acl_violation_count": summary["must"]["leaks"],
-                "negative_reject_rate": summary.get("abstention", {}).get("recall")}
+                "negative_reject_rate": negative["correct"] / negative["n"] if negative["n"] else None,
+                "negative_question_count": negative["n"]}
     negative = [q["insufficient"] for q in payload["questions"] if q["category"] == "insufficient_evidence"]
     return {
         "core_recall_at_5": summary["hybrid"]["reachable"]["recall5"],
+        "core_question_count": summary["reachable"],  # 질문자가 정답 문서를 모두 볼 수 있는 문항. 3.1 의 핵심 113건이 아님
         "acl_violation_count": summary["leaks"],
         "negative_reject_rate": sum(negative) / len(negative) if negative else None,
+        "negative_question_count": len(negative),
         "search_latency_p50_ms": summary["latency_ms"]["p50"],
         "search_latency_p95_ms": summary["latency_ms"]["p95"],
     }
