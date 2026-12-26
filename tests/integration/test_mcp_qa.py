@@ -61,7 +61,7 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
             return httpx.Response(429, json={"error": {"message": "synthetic diagnostic: provider quota"}})
         answer = {"status": "answered", "answer": [
             {"text": "합성 근거 답변입니다.", "citations": [ids[0]]},
-            {"text": "제외될 인용입니다.", "citations": ["T-HR::v1::c001"]},
+            {"text": "인용이 없어 빠질 문장입니다.", "citations": []},
         ]}
         return httpx.Response(200, json={
             "id": "mock", "object": "chat.completion", "created": 0, "model": "synthetic-qa",
