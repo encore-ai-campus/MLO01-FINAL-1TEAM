@@ -5,8 +5,9 @@
 from collections.abc import Collection
 from typing import Protocol
 
-from rag_shared.policy.document_view import Viewer, can_view
+from rag_shared.policy.document_view import Viewer, can_view, view_sql
 from rag_shared.policy.protection import derivable
+from rag_shared.sql import Sql
 
 
 class ConceptAccess(Protocol):
@@ -20,6 +21,12 @@ class ConceptAccess(Protocol):
 def concept_in_view(v: Viewer, level: str, allowed_depts: Collection[str], source_doc_type: str | None) -> bool:
     """용어의 열람 값이 이 사람의 범위에 드는지: 출처 문서가 있으면 그 문서의 종류로, 없으면 부서만 봄. 켜져 있는지는 안 봄."""
     return can_view(v if source_doc_type else v.any_type(), {"security_level": level, "allowed_depts": allowed_depts, "doc_type": source_doc_type})
+
+
+def concept_view_sql(v: Viewer, level: Sql, allowed_depts: Sql, source_doc_type: Sql) -> Sql:
+    """`concept_in_view` 와 같은 조건. 세 값은 열이나 식. 값이 없으면 NULL 이라 부르는 쪽이 거짓으로 닫음."""
+    own = Sql(" FROM (SELECT ") + level + Sql(" AS security_level, ") + allowed_depts + Sql(" AS allowed_depts, ") + source_doc_type + Sql(" AS doc_type) AS own)")
+    return Sql("(SELECT CASE WHEN own.doc_type IS NULL THEN ") + view_sql(v.any_type(), "own") + Sql(" ELSE ") + view_sql(v, "own") + Sql(" END") + own
 
 
 def usable_concept(c: ConceptAccess, v: Viewer) -> bool:

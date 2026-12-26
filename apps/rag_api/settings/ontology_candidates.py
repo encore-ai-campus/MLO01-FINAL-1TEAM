@@ -1,7 +1,7 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
-- 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 소속 밖 A급이면 없는 후보처럼(목록에 없음, 404).
-  판정은 용어 사전과 같은 `document_view.view_sql`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
+- 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 볼 수 없는 문서면 없는 후보처럼(목록에 없음, 404). 관리 목록을 지나가는 사람이 아니면
+  후보의 개념도 볼 수 있어야 함(`_seen_sql`). 판정은 용어 사전과 같은 `ontology_admin.docs_sql`. 자기가 낸 요청은 A급만 봄(`own`). 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
   같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`_candidates`)와 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
@@ -38,15 +38,17 @@ from rag_api.contracts.ontology_candidates import (
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
-from rag_api.settings.ontology_admin import Edit, _pii
+from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _pii, docs_sql
+from rag_shared.concept_access import concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, view_sql
+from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
+from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
-# ID 중 보는 관리자에게 소속 밖 A급인 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
+# ID 중 보는 사람이 볼 수 없는 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
        t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
@@ -67,6 +69,8 @@ SOURCE_DOC_SQL = """
 SELECT security_level, allowed_depts FROM document
 WHERE doc_id = {doc_id} AND {derivable} AND current_version_id IS NOT NULL FOR SHARE
 """
+# 새 용어 후보의 출처 문서를 볼 수 있는지. 문서가 없어졌으면 거짓
+SOURCE_SEEN_SQL = "EXISTS (SELECT 1 FROM document d WHERE d.doc_id = t.payload_json->>'source_doc_id' AND {visible})"
 DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
 
 
@@ -129,22 +133,41 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
 
 
 def _shown(task: dict) -> dict:
-    """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌.
+    """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 사람에게 숨길 것을 뺌.
     승인 판정은 저장값 그대로 씀. 숨길 ID(`hidden_doc_ids`)는 내는 관련 문서 ID 를 모두 덮음(`lax $.*.related_doc_ids[*]`)."""
     hidden = set(task.pop("hidden_doc_ids", ()))
     return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
 
 
-async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
+def _proposed_depts_sql() -> Sql:
+    """새 용어 후보가 적은 열람 부서. C · D 는 서버가 채우는 값(`ontology_admin._acl`)."""
+    whole = Sql("CASE t.payload_json #>> '{values,security_level}'")
+    for level, depts in WHOLE_DEPTS.items():
+        whole += Sql(" WHEN $? THEN $?::text[]", (level, depts))
+    return whole + Sql(" ELSE ARRAY(SELECT j.v #>> '{}' FROM jsonb_path_query(t.payload_json, 'lax $.values.allowed_depts[*]') AS j(v)) END")
+
+
+def _seen_sql(who: Reader) -> Sql:
+    """후보의 개념을 볼 수 있는지: 있는 개념이면 그 개념, 새 용어면 출처 문서, 출처가 없으면 적어 낸 열람 값. 알 수 없으면 닫힘."""
+    now = concept_view_sql(who.view, Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type"))
+    proposed = concept_view_sql(who.view, Sql("t.payload_json #>> '{values,security_level}'"), _proposed_depts_sql(), Sql("NULL::text"))
+    before, after = SOURCE_SEEN_SQL.split("{visible}")
+    return (Sql("AND coalesce(CASE WHEN t.task_type = $? OR t.payload_json->>'op' IS DISTINCT FROM 'create' THEN ", (CONCEPT_TASK,)) + now
+            + Sql(" WHEN t.payload_json->>'source_doc_id' IS NOT NULL THEN " + before) + docs_sql(who) + Sql(after + " ELSE ") + proposed + Sql(" END, FALSE) "))
+
+
+async def _candidates(conn, who, filters: Sql, tail: Sql, *, own: bool = False) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
-    `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
-    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view.any_dept(), "d"),
+    `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순). `own` 은 자기가 낸 요청만 읽는 조회: 써낸 글이라 A급 출처만 숨김."""
+    if not own and not passes_unseen(Gate.RECORD, who):
+        filters = _seen_sql(who) + filters
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view.any_dept(), "d") if own else docs_sql(who),
                        filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
-async def _task(conn, who, task_id: UUID, *, lock: bool = False) -> dict:
-    rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
+async def _task(conn, who, task_id: UUID, *, lock: bool = False, own: bool = False) -> dict:
+    rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""), own=own)
     if not rows:
         raise ApiError(404, "NOT_FOUND", "사전 후보를 찾을 수 없습니다.")
     return rows[0]

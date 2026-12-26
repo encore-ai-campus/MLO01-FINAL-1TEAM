@@ -29,7 +29,7 @@ SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
-SCREEN = "사전 화면(시스템 관리자): 출처 문서의 A급만 가림. 용어의 부서는 그 화면의 권한이 정함"
+SCREEN = "사전 화면에서 관리 목록을 지나가는 사람(시스템 관리자): 출처 문서의 A급만 가림(22차 82줄). 그 밖의 사람은 `who.view` 그대로"
 ALLOWED = {
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,

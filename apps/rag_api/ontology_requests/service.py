@@ -105,7 +105,7 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                           json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-        row = await _task(conn, edit.who, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+        row = await _task(conn, edit.who, task_id, own=True)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
     return CandidateResponse(**_mine(edit.who, row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
@@ -115,7 +115,7 @@ async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineRespon
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
+        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)), own=True)
     page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_mine(who, r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 

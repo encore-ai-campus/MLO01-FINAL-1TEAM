@@ -1,7 +1,8 @@
 """용어 사전 관리: 목록 · 추가 · 수정 · 회수(ontology_concepts.md 3 · 4절, 9경로 계획 C절).
 
-- 숨김(22차 회신): 요청자가 못 보는 A급 문서(`security_level = 'A'` 이고 허용 부서에 요청자 소속 · 겸직이 없음)만 봄.
-  출처가 그런 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 그런 문서는 뺌. 팩 · 문서 종류로는 거르지 않음.
+- 숨김: 관리 목록에서 못 보는 문서도 지나가는 사람(`passes_unseen(Gate.RECORD)`)에게는 못 보는 A급 문서만(22차 회신 82줄), 그 밖의 사람에게는
+  볼 수 없는 문서와 볼 수 없는 개념 모두(서비스 기획서 v2.0 47줄, B급 용어의 권한 = B급 문서의 권한).
+  출처가 그런 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 그런 문서는 뺌. 바꾼 뒤의 열람 값도 볼 수 있어야 저장됨.
 - 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 출처 문서 행 `FOR SHARE` → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE →
   같은 트랜잭션에서 `dict_update` 감사.
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
@@ -30,16 +31,18 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
+from rag_shared.concept_access import concept_in_view, concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, view_sql
+from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
+from rag_shared.policy.protection import Gate
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 소속 밖 A급이 아닌 문서(`document_view.view_sql`, 부서는 묻지 않음). 문서는 ID · 등급 · 허용 부서만 읽음.
+# {visible} = 이 화면에서 볼 수 있는 문서(`docs_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
 # 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
@@ -90,8 +93,15 @@ class Edit:
         return self.who.ctx
 
 
+def docs_sql(who: Reader) -> Sql:
+    """사전 화면에서 볼 수 있는 문서 `d`. 관리 목록을 지나가는 사람은 부서와 종류를 묻지 않고 A급만."""
+    return view_sql(who.view.any_dept() if passes_unseen(Gate.RECORD, who) else who.view, "d")
+
+
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view.any_dept(), "d"), filters=filters,
+    if not passes_unseen(Gate.RECORD, who):
+        filters = Sql(" AND ") + concept_view_sql(who.view, Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type")) + filters
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=docs_sql(who), filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
@@ -149,12 +159,25 @@ async def _check_depts(conn, row: dict, sent: set[str]) -> None:
 
 
 async def _related(conn, who: Reader, requested: list[str], kept: list[str]) -> list[str]:
-    """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
-    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(who.view.any_dept(), "d"))
+    """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 문서는 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=docs_sql(who))
     visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
     if any(doc_id not in visible for doc_id in requested):
         raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")
     return [*kept, *requested]
+
+
+def _check_seen(who: Reader, row: dict) -> None:
+    """바꾼 뒤의 열람 값을 볼 수 있는지. 출처 문서를 따르는 값(후보 승인)은 저장한 뒤 다시 읽을 때 봄."""
+    if row.get("source_doc_id") is None and not (passes_unseen(Gate.RECORD, who) or concept_in_view(who.view, row["security_level"], row["allowed_depts"], None)):
+        raise invalid("allowed_depts", "볼 수 있는 부서의 개념만 저장할 수 있습니다.")
+
+
+async def _overlapping(conn, who: Reader, row: dict) -> None:
+    if (found := await find_overlap(conn, row)) is None:
+        return
+    seen = passes_unseen(Gate.RECORD, who) or await _concepts(conn, who, Sql(" AND c.concept_id = $?", (found.concept_id,)))
+    raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, **({"concept_id": found.concept_id} if seen else {}))
 
 
 async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
@@ -163,6 +186,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
     row = {**current, "related_doc_ids": current["stored_related_doc_ids"], **sent}
     if names & set(ACL_FIELDS):
         row["allowed_depts"] = _acl(row["security_level"], row["allowed_depts"], names)
+        _check_seen(who, row)
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
     await _check_depts(conn, row, names)
@@ -170,8 +194,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
     if names & TERM_FIELDS:
-        if found := await find_overlap(conn, row):
-            raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, concept_id=found.concept_id)
+        await _overlapping(conn, who, row)
     return row
 
 
@@ -231,7 +254,7 @@ async def locked_live(conn, edit: Edit, concept_id: str) -> dict:
 
 
 def stored_values(current: dict) -> dict:
-    """개념 행의 저장값(관련 문서는 못 보는 A급 ID 까지). 감사 `before` 와 후보의 요청 때 값이 이 꼴."""
+    """개념 행의 저장값(관련 문서는 못 보는 ID 까지). 감사 `before` 와 후보의 요청 때 값이 이 꼴."""
     return {**current, "related_doc_ids": current["stored_related_doc_ids"]}
 
 
