@@ -22,7 +22,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
-                               LLMAnswer, LLMSentence, _inert, _line, messages, validate)
+                               LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
@@ -314,7 +314,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     prompt = messages(evidence, req.question, today, depts, conflicts, history=prompt_history)
     try:
         with trail.timed("generate"):
-            out = await generate(lambda *more: llm.parse([*prompt, *more], LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
+            out = await generate(lambda more="": llm.parse(extended(prompt, more), LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
         trail.sent = True
     except LLMFailed as e:
         trail.sent = e.sent

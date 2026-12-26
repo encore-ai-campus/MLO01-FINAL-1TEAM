@@ -73,7 +73,7 @@ MULTITURN_SYSTEM_APPENDIX = (
     "- 모든 사실·수치 답변과 citations는 반드시 이번 <EVIDENCE> 블록의 조항만 사용하며 이전 대화 내용만으로 답하거나 인용하지 마라."
 )
 
-# 넘기지 않은 근거를 인용한 답을 다시 만들 때 첫 물음 뒤에 붙이는 말(기준서 1.2). 앞 답은 무엇이 들었는지 모르는 글이라 다시 보내지 않음
+# 넘기지 않은 근거를 인용한 답을 다시 만들 때 첫 물음의 글 끝에 붙이는 말(기준서 1.2). 앞 답은 무엇이 들었는지 모르는 글이라 다시 보내지 않음
 CITATION_RETRY = "앞의 답이 <EVIDENCE> 에 없는 chunk_id 를 인용했습니다. <EVIDENCE> 에 있는 chunk_id 만 인용해 같은 질문에 다시 답하세요."
 
 # 열거나 닫는 `<` 의 모양: 뒤(공백 허용)에 `|`(`<|im_end|>` 꼴), 또는 `/`(공백 허용)와 함께 구분자·개발 Qwen 의 태그형 토큰이 옴
@@ -144,6 +144,11 @@ def messages(evidence: list[RetrievedChunk], question: str, today: date, depts: 
             f"{history_block}"
             f"[USER_CONTEXT]\n질문자 소속 부서: {who}\n기준 일자(KST): {today.isoformat()}\n질문: <question>\n  {q}\n</question>")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def extended(prompt: list[dict], more: str) -> list[dict]:
+    """마지막 메시지의 글 끝에 `more` 를 이은 새 목록(받은 목록은 그대로). 메시지를 더하지 않음: user 와 assistant 가 번갈아야 하는 모델이 있음."""
+    return [*prompt[:-1], prompt[-1] | {"content": prompt[-1]["content"] + more}]
 
 
 def _positions(sent: list[str]) -> dict[str, int]:

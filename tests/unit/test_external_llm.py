@@ -220,7 +220,7 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
         good = post(app, QA, args)
         assert good.json()["result"] == "answered" and len(seen) == 2 and len(approvals) == 3  # 다시 보낼 때도 전송 승인을 거침
         first, second = (json.loads(request.content)["messages"] for request in seen)  # 공급자마다 실제로 나간 글
-        assert second == [*first, {"role": "user", "content": CITATION_RETRY}] and approvals[1].scope == approvals[2].scope
+        assert second == [*first[:-1], {"role": "user", "content": f"{first[-1]['content']}\n\n{CITATION_RETRY}"}] and approvals[1].scope == approvals[2].scope
         assert good.json()["answer"] == [{"text": "합성 답변", "citations": [a.chunk_id]}]
         assert "security_level" not in good.json()["evidence"][0]
         rate_limited = True
