@@ -6,7 +6,6 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 from rag_shared.auth_context import AuthContext
 from rag_shared.source_check import DEPT_CODE_MAX
 
-ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
 DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
 SecurityLevel = Literal["A", "B", "C", "D"]

@@ -68,7 +68,8 @@ def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
 @pytest.mark.parametrize(("reply", "status"), [
     (httpx.Response(401), 401),
     (httpx.Response(200, json={**ACCOUNT, "role": "employee"}), 403),
-    (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 503),
+    (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 403),  # 회사가 만든 역할일 수 있음. 어느 규칙에도 없으면 아무것도 못 함
+    (httpx.Response(200, json={**ACCOUNT, "role": "not a role"}), 503),
     (httpx.Response(200, json={"role": "admin"}), 503),
     (httpx.Response(302, headers={"Location": "https://other.example.test"}), 503),
 ])

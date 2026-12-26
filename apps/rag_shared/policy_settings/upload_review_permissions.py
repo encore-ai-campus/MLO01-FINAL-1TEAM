@@ -11,8 +11,8 @@ from pydantic import AfterValidator, StrictBool
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.permission import PUBLISHES, UPLOADS, Rule
-from rag_shared.policy.who import ALL_ROLES, ANY, SCOPE_WORDS, PolicyModel, Who, listed, who_is
-from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
+from rag_shared.policy.who import ANY, SCOPE_WORDS, PolicyModel, Who, listed, who_is
+from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES, DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 
 UploadReviewAction = Literal["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject"]
 ReviewAction = Literal["approve", "reject"]

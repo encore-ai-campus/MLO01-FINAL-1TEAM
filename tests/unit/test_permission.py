@@ -9,9 +9,9 @@ from test_protection import person
 
 from readers import default_reader
 from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
-from rag_shared.policy.who import ALL_ROLES
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
+from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES
 from rag_shared.sql import Sql
 
 OPEN = {"doc_type": "official_policy", "security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "FIN"}
