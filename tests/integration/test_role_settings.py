@@ -21,11 +21,6 @@ NAMING = {
 }
 
 
-@pytest.fixture(autouse=True)
-def opened(monkeypatch):
-    monkeypatch.setattr(policies, "NOT_OPEN_YET", ())
-
-
 def test_only_the_company_administrator_saves_roles_and_the_names_go_to_the_table(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
@@ -33,7 +28,7 @@ def test_only_the_company_administrator_saves_roles_and_the_names_go_to_the_tabl
                 await add(owner, name, role)
             value = roles_with(DIVISION_HEAD=HEAD)
             for name in ("admin", "mgr"):
-                assert (await put(client, name, "roles", value))[1]["code"] == "ROLE_REQUIRED"
+                assert (await put(client, name, "roles", value))[1].get("code") == "ROLE_REQUIRED"
             status, body = await put(client, "ceo", "roles", value)
             assert (status, body["value"], body["sync_details"]) == (200, value, {"app": "synced", "pipe": "synced"})
             assert await owner.fetchval("SELECT count(*) FROM account_role WHERE role_id = 'division_head'") == 1
@@ -62,11 +57,11 @@ def test_a_role_must_exist_to_be_named_and_cannot_leave_while_named(monkeypatch,
         async with two_apps(monkeypatch) as (owner, client, _):
             await add(owner, "ceo", "ceo")
             status, error = await put(client, "ceo", key, value)
-            assert (status, error["field"]) == (422, field), error
+            assert (status, error.get("field")) == (422, field), error
             assert (await put(client, "ceo", "roles", roles_with(DIVISION_HEAD=HEAD)))[0] == 200
             assert (await put(client, "ceo", key, value))[0] == 200
             status, error = await put(client, "ceo", "roles", roles_with(), 1)
-            assert (status, error["detail"]) == (409, {"reason": "ROLE_IN_USE", "roles": [{"role": "DIVISION_HEAD", "accounts": 0, "settings": [key]}]})
+            assert (status, error.get("detail")) == (409, {"reason": "ROLE_IN_USE", "roles": [{"role": "DIVISION_HEAD", "accounts": 0, "settings": [key]}]})
     asyncio.run(run())
 
 
@@ -78,7 +73,7 @@ def test_a_role_in_use_by_accounts_cannot_leave_but_a_closed_account_does_not_ho
             for name, status in (("a", "active"), ("b", "pending"), ("c", "inactive")):
                 await add(owner, name, "division_head", status=status)
             status, error = await put(client, "ceo", "roles", roles_with(), 1)
-            assert (status, error["detail"]["roles"]) == (409, [{"role": "DIVISION_HEAD", "accounts": 2, "settings": []}])
+            assert (status, error.get("detail", {}).get("roles")) == (409, [{"role": "DIVISION_HEAD", "accounts": 2, "settings": []}])
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE role = 'division_head'")
             assert (await put(client, "ceo", "roles", roles_with(), 1))[0] == 200
     asyncio.run(run())
@@ -110,6 +105,6 @@ def test_the_editor_is_asked_again_after_the_wait(monkeypatch, key):
                 await real(conn)
             monkeypatch.setattr(policies, "lock_accounts", demoted_while_waiting)
             status, error = await put(client, "ceo", key, DEFAULTS[key].model_dump(mode="json"))
-            assert (status, error["code"]) == (403, "ROLE_REQUIRED")
+            assert (status, error.get("code")) == (403, "ROLE_REQUIRED")
             assert await owner.fetchval("SELECT count(*) FROM system_setting WHERE setting_key = $1", key) == 0 and not await audits(owner, "policy_update")
     asyncio.run(run())

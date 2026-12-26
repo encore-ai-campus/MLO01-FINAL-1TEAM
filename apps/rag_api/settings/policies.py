@@ -37,7 +37,6 @@ SET setting_value = $2::jsonb, version = version + 1, updated_by = $3
 WHERE setting_key = $1
 RETURNING version
 """
-NOT_OPEN_YET = ("roles", "account_permissions")
 
 
 _ADD_ROLES_SQL = "INSERT INTO account_role (role_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING"  # 이름은 지우지 않음: 계정이 가리킴
@@ -54,8 +53,8 @@ def may_edit(ctx: AuthContext, can: Collection[str], key: str) -> bool:
 def shown_keys(ctx: AuthContext, can: Collection[str]) -> list[str]:
     """조회에 보일 설정: 시스템 관리자와 전사 관리자는 모두, 권한 설정만 고치는 역할은 그 설정들과 역할(규칙에 적을 이름)."""
     if has_role(ctx, (ADMIN,)):
-        return [key for key in KEYS if key not in NOT_OPEN_YET]
-    return [key for key in KEYS if key not in NOT_OPEN_YET and key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in can else []
+        return list(KEYS)
+    return [key for key in KEYS if key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in can else []
 
 
 def not_editable() -> ApiError:
@@ -92,7 +91,7 @@ def _item(key: str, rows, snapshot) -> PolicyItem:
 def _validated(key: str, value: dict) -> dict:
     if key in MOVED_TO:
         raise _conflict("SETTING_MOVED", f"이 설정은 {MOVED_TO[key]} 로 옮겼습니다. 그 설정을 조회해 고쳐 주세요.", moved_to=MOVED_TO[key])
-    if key not in KEYS or key in NOT_OPEN_YET:
+    if key not in KEYS:
         raise ApiError(404, "NOT_FOUND", "고칠 수 있는 정책 설정 키가 아닙니다.")
     try:
         parsed = parse_setting(key, value)
@@ -132,8 +131,8 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
     return int(row["version"]), int(after_version), json.loads(row["val"])
 
 
-async def _check_names(conn, key: str, after: dict, ctx: AuthContext) -> None:
-    """역할 이름이 든 설정은 줄을 선 뒤에 봄: 저장하는 사람의 지금 역할, 값에 적은 부서와 역할, 빼려는 역할을 쓰는 곳."""
+async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
+    """역할 이름이 든 설정은 줄을 선 뒤에 봄: 저장하는 사람의 지금 역할, 값에 적은 부서와 역할, 빼려는 역할을 쓰는 곳. 새 역할은 이름 표에 더함."""
     if key in policy_names.NAMES_ROLES:
         await lock_accounts(conn)
         actor = await current_actor(conn, ctx)
@@ -142,6 +141,8 @@ async def _check_names(conn, key: str, after: dict, ctx: AuthContext) -> None:
             raise not_editable()
     await policy_names.check_depts(conn, key, after)
     await policy_names.check_roles(conn, key, after)
+    if key == "roles":  # 저장이 뒤에서 막히면 함께 되돌아감
+        await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
 
 
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
@@ -150,10 +151,8 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
-            await _check_names(conn, key, after, ctx)
+            await _prepare(conn, key, after, ctx)
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
-            if key == "roles":
-                await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
                 "key": key, "before_version": before_version, "after_version": after_version,
                 "before": before, "after": after, "reason": masked_reason, "trace_id": trace_id,

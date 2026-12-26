@@ -19,7 +19,6 @@ from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _
 
 from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
-from rag_api.settings.policies import NOT_OPEN_YET
 from rag_pipeline import main as pipe_main
 from rag_pipeline import settings_snapshot as pipe_snapshot
 from rag_shared.db_contract_v24 import FEATURES
@@ -198,7 +197,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
                                    json={"version": 0, "value": {}, "reason": "변경"})):
             assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
-    assert [i["key"] for i in listed] == [key for key in KEYS if key not in NOT_OPEN_YET]
+    assert [i["key"] for i in listed] == list(KEYS)
     assert all(i["version"] == 0 and i["is_default"] for i in listed)
     assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
 

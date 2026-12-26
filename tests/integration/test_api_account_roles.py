@@ -8,18 +8,12 @@ from integration_common import keep_process_dictionary  # noqa: F401 (저절로 
 from roles_common import add, audits, put, roles_with, two_apps, uid
 
 from rag_api.audit import later
-from rag_api.settings import policies
 from rag_shared.policy_settings import DEFAULTS
 
 HEAD, LEAD = {"name": "본부장", "grade_a": ["own_dept", "FIN"]}, {"name": "팀장", "grade_a": ["own_dept"]}
 MADE = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD)
 DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}, {"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}]}
 RULES = {"기본": DEFAULT_RULES, "0줄": {"rules": []}, "회사": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}, {"who": {"roles": ["ADMIN"]}, "roles": ["NEW_HIRE", "ADMIN"]}]}}
-
-
-@pytest.fixture(autouse=True)
-def opened(monkeypatch):
-    monkeypatch.setattr(policies, "NOT_OPEN_YET", ())
 
 
 async def only(owner, client, **settings) -> None:
