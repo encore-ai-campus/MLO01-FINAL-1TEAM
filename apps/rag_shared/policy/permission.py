@@ -99,6 +99,11 @@ class Rule(PolicyModel):
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(_listed)] = SECURITY_LEVELS
 
 
+def own_dept(ctx: AuthContext) -> str | None:
+    """`own_dept` 규칙이 견줄 부서. 비었거나 공백뿐이면 없음."""
+    return ctx.dept_code if (ctx.dept_code or "").strip() else None
+
+
 @dataclass(frozen=True)
 class Granted:
     """한 사람에게 맞는 규칙만 추린 것."""
@@ -106,9 +111,14 @@ class Granted:
     rules: tuple[Rule, ...]
 
     @property
+    def beyond_own_dept(self) -> bool:
+        """자기 부서로 정하지 않은 규칙이 하나라도 있음."""
+        return any(rule.scope != "own_dept" for rule in self.rules)
+
+    @property
     def needs_dept(self) -> bool:
-        """자기 부서로 정한 규칙이 있는데 주 부서를 모름."""
-        return not (self.ctx.dept_code or "").strip() and any(rule.scope == "own_dept" for rule in self.rules)
+        """맞는 규칙이 모두 자기 부서까지인데 주 부서를 모름. 다른 규칙이 하나라도 있으면 그 규칙으로 일함."""
+        return bool(self.rules) and not self.beyond_own_dept and own_dept(self.ctx) is None
 
 
 class Decision(NamedTuple):
@@ -132,9 +142,17 @@ def permitted(g: Granted, *actions: Action) -> bool:
     return any(action in rule.actions for rule in g.rules for action in actions)
 
 
+def _in_scope(rule: Rule, ctx: AuthContext, dept_owner: str) -> bool:
+    if rule.scope == "all":
+        return True
+    if rule.scope == "own_dept":
+        return own_dept(ctx) is not None and dept_owner == own_dept(ctx)
+    return dept_owner in rule.scope
+
+
 def covers(rule: Rule, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
     """규칙의 "어디까지 · 어떤 문서"에 이 문서가 드는지."""
-    if rule.scope != "all" and doc["dept_owner"] not in ((ctx.dept_code,) if rule.scope == "own_dept" else rule.scope):
+    if not _in_scope(rule, ctx, doc["dept_owner"]):
         return False
     return doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
 

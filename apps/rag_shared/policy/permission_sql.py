@@ -1,6 +1,6 @@
 """권한 규칙(`permission`)과 핵심 보호를 목록의 SQL 조각으로 옮겨 적음. `d` 는 문서 표의 별칭."""
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.permission import Granted, Rule
+from rag_shared.policy.permission import Granted, Rule, own_dept
 from rag_shared.policy.protection import Gate, passes_outside
 from rag_shared.policy.protection_sql import not_outside_sql
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
@@ -43,7 +43,7 @@ def visible_clauses(g: Granted, d: str = "d", *, protect: bool = True) -> list[S
     """규칙마다 보이는 문서의 조건(같은 것은 한 번). `protect=False` 는 읽은 뒤 `decide` 나 `blocks` 로 막고 감사를 남기는 자리만."""
     found: list[Sql] = []
     for rule in g.rules:
-        if rule.scope == "own_dept" and not g.ctx.dept_code:
+        if rule.scope == "own_dept" and own_dept(g.ctx) is None:
             continue
         parts = _covered_sql(rule, g.ctx, d) + (_protected_sql(rule, g.ctx, d) if protect else [])
         clause = _joined(parts, " AND ") if parts else Sql("TRUE")

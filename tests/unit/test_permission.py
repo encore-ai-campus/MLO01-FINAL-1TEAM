@@ -80,9 +80,20 @@ def test_who_matches_on_role_primary_department_and_account_together():
 @pytest.mark.parametrize("dept", [None, "", " "])
 def test_own_department_needs_a_department(dept):
     g = granted(person("DEPT_MANAGER", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules)
-    assert g.needs_dept and not decide(g, Action.BROWSE, OPEN).allowed
-    assert dept or any_of(visible_clauses(g)) == Sql("FALSE")
+    assert g.needs_dept and any_of(visible_clauses(g)) == Sql("FALSE")
+    for owner in ("FIN", dept):  # 소관이 빈 문서와도 맞지 않음
+        assert not decide(g, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed
     assert not granted(person("ADMIN", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
+
+
+@pytest.mark.parametrize("dept", [None, "", " "])
+def test_a_rule_that_does_not_need_the_department_still_works_without_it(dept):
+    ctx = person("ADMIN", dept)
+    both = granted(ctx, rules({"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ["extend"]},
+                              {"who": {"roles": ["ADMIN"]}, "scope": ["LGL"], "actions": ["verify"]}))
+    assert not both.needs_dept and [decide(both, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed for owner in ("FIN", "LGL", dept)] == [False, True, False]
+    assert any_of(visible_clauses(both)) == Sql("(d.dept_owner = ANY($?::text[]))", (["LGL"],))
+    assert not granted(ctx, ()).needs_dept
 
 
 def test_whatever_can_be_done_can_be_seen():

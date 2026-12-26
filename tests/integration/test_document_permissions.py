@@ -26,7 +26,8 @@ ADMIN_ALL = {"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ACTIONS}
 COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scope": "all", "actions": ["browse", "unpublish", "extend"]}]
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
-WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR")}
+WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
+       "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
 WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
 
@@ -284,6 +285,28 @@ def test_changing_who_reads_needs_every_action_and_refuses_in_order():
             assert await back(LOGS["log-owner"], "R-C") == no_role and await back(LOGS["log-acl"], "R-C") == (200, None, [])
             call.rules(manager("update_acl", "set_discoverable"))
             assert await back(on) == (200, None, [])
+
+    asyncio.run(run())
+
+
+def test_a_person_without_a_department_works_with_the_rules_that_do_not_need_it():
+    async def run():
+        async with tries() as (call, _):
+            async def seen(actor: str, view: str = "all"):
+                got = await call(actor, "GET", f"?view={view}")
+                return sorted(d["doc_id"] for d in got["body"]["documents"]) if got["status"] == 200 else got["status"]
+
+            call.rules([ADMIN_ALL, *manager("extend")])
+            assert (await seen("no_dept"), outcome(await call("no_dept", "POST", "/R-C/extend", {"effective_to": "2099-12-31"}))[0]) == (503, 503)
+            call.rules(COMPANY_DA, {"roles": {}})
+            assert await seen("admin_blank") == ["R-BROKEN", "R-C"]
+            own = {"EMPLOYEE": {"scope": "own_dept", "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}}
+            call.rules([ADMIN_ALL], {"roles": own})
+            assert await seen("picked_blank", "review") == 503  # 쓸 수 있는 규칙이 없음
+            call.rules([ADMIN_ALL], {"roles": own, "designated_reviewers": [
+                {"user_id": str(PICKED), "dept_codes": ["FIN"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}]})
+            assert await seen("picked_blank", "review") == ["R-SELF"]
+            assert (await call("picked_blank", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff"))["status"] == 200
 
     asyncio.run(run())
 
