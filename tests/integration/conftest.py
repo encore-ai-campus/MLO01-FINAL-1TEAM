@@ -105,6 +105,7 @@ def test_dsn():
         await apply_increment(conn, "20261223_02_system_setting_checks")
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
         await apply_increment(conn, "20261226_03_narrow_document_access")  # 되돌리기 · 되살리기가 열람 값을 좁히는 함수
+        await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
