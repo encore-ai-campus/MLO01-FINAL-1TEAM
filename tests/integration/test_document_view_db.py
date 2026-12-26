@@ -1,0 +1,33 @@
+"""볼 수 있나의 SQL 이 실제 DB 에서 고르는 문서가 기획 원문의 표(`permission_table`)와 같은지."""
+import asyncio
+
+from permission_table import DOCUMENTS, VIEW, opened, requester
+from test_api_documents_admin import _insert_doc, _insert_ver
+from test_api_rate_limits import isolated_db
+
+from rag_shared.policy.document_view import not_view_sql, view_sql, viewer
+from rag_shared.sql import Sql, render
+
+CELL_OF = {f"TBL-{n:02d}": cell for n, cell in enumerate(DOCUMENTS)}
+
+
+async def seed(conn) -> None:
+    for doc, (owner, depts, level) in zip(CELL_OF, DOCUMENTS.values(), strict=True):
+        await _insert_doc(conn, doc, doc, dept=owner, level=level, allowed=depts)
+        await _insert_ver(conn, doc, "v1.0", "active", current=True)
+
+
+async def picked(conn, where: Sql) -> set[tuple[str, str]]:
+    sql, args = render("SELECT d.doc_id FROM document d WHERE d.doc_id LIKE 'TBL-%' AND {where}", where=where)
+    return {CELL_OF[row["doc_id"]] for row in await conn.fetch(sql, *args)}
+
+
+def test_who_views_which_document():
+    async def run():
+        async with isolated_db() as db:
+            await seed(db.owner)
+            for who, row in VIEW.items():
+                v = viewer(requester(who))
+                assert await picked(db.owner, view_sql(v)) == opened(row), who
+                assert await picked(db.owner, not_view_sql(v)) == DOCUMENTS.keys() - opened(row), who
+    asyncio.run(run())

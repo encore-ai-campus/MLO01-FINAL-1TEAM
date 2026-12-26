@@ -61,6 +61,7 @@ ACTORS = {
     "rejected": _user("REJECTED", "HR"),
     "system": AuthContext(principal_type="system", active_pack="it_service", snapshot_at=NOW),
     "hr": _user("ACTIVE", "HR"),
+    "hr_manager": _user("ACTIVE", "HR", "DEPT_MANAGER"),
     "fin": _user("ACTIVE", "FIN"),
     "admin_ops": _user("ACTIVE", "OPS", role="ADMIN"),
     "admin_hr": _user("ACTIVE", "HR", role="ADMIN"),
@@ -413,7 +414,8 @@ def test_contract_01_acl_isolation(run_ports):
         "revision": {"SP-PUB", "SP-HISTORY"},
         "rejected": {"SP-PUB", "SP-HISTORY"},
         "system": {"SP-PUB", "SP-HISTORY", "SP-ALL"},
-        "hr": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-HR-A"},
+        "hr": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B"},  # 사원은 자기 부서 A급도 못 봄
+        "hr_manager": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-HR-A"},
         "fin": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-FIN-B"},
         "admin_ops": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-FIN-B"},  # 소속 밖 A급(SP-HR-A) 제외
         "admin_hr": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-FIN-B", "SP-HR-A"},  # 소속 A급 포함

@@ -179,8 +179,9 @@ def test_the_default_rules_answer_uploads():
             assert _upload(policy, actor, _doc(**bad)) == _upload(policy, actor, _doc(**{"dept_owner": "HR"} | bad)) == NO_RULE
         assert _upload(policy, actor, _doc("HR")) == _upload(policy, actor, _doc("HR"), _doc("HR")) == OTHER_DEPT
     # 지금 문서와 새 판을 둘 다 봄: 사규를 OJT 로 바꾸거나, A급을 B급으로 적어 올리지 못함
-    for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template"), _doc(security_level="A", allowed_depts=["ENG"])):
+    for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template")):
         assert _upload(policy, emp, _doc(security_level="B"), now) == NO_RULE
+    assert _upload(policy, emp, _doc(security_level="B"), _doc(security_level="A", allowed_depts=["ENG"])) == UploadAnswer("grade_a_denied")  # 자기 부서 것도 못 봄
 
 
 def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():

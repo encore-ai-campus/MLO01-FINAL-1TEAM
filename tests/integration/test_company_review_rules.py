@@ -7,7 +7,7 @@ import random
 from contextlib import asynccontextmanager
 
 import asyncpg
-from company_rules import COMPANIES, new_setting, read_by_hand
+from company_rules import COMPANIES, new_setting, read_by_hand, sees
 from test_api_documents_admin import DOCS
 from test_api_settings import SYNC_TOKEN, _seed_base
 from test_document_permissions import ADMIN_ALL, WHO as PEOPLE, WHY, Tries, blocked, save, seeded
@@ -83,7 +83,7 @@ def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypa
             assert (await c.upload("fin", "FIN"), await c.upload("fin", "FIN", "official_policy"), await c.upload("emp", "HR")) == ("게시", "검수", 403)
 
             await c.save(DA)  # 모두 검수, 지정 검수자만
-            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-A-OUT", "R-C", "R-SELF"]  # 인사팀이라 인사팀만 읽는 A급도
+            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-C", "R-SELF"]  # 인사팀만 읽는 A급은 인사팀 사원에게도 안 보임
 
             for rules in COMPANIES.values():  # 화면이 받는 값과 접수의 답
                 await c.save(rules)
@@ -158,7 +158,7 @@ def test_no_review_rule_opens_a_grade_a_document_of_others():
                     seen["올리기만"] += not rows and any({"upload_new", "upload_version"} & set(r.actions) and ctx.role in r.who.roles for r in policy.rules)
                     listed = {d["doc_id"] for d in got["body"]["documents"]} if got["status"] == 200 else set()
                     for doc, owner, kind, level, depts, tag in waiting:
-                        outside = level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(depts)
+                        outside = level == "A" and not sees(ctx, level, depts)
                         opened = await call(actor, "GET", f"/{doc}/versions/{VERSIONS[doc, tag]}/diff")
                         where = (actor, doc, opened["status"], policy)
                         assert (opened["status"] == 200) == (doc in listed), where

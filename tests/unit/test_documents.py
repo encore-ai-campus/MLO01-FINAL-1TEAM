@@ -180,6 +180,7 @@ def header_allows(head: str, depts, grade_a, doc_level: str = "") -> bool:
     (HEAD.format("HR, FIN"), ["PUBLIC", "ALL_EMP", "FIN"], True),
     (HEAD.format("PUBLIC"), ["PUBLIC"], True),
     (HEAD.format("ALL_EMP"), ["PUBLIC"], False),
+    ("---\nallowed_depts: ALL_EMP\n---\n", None, False),                # 목록이 아니면 ADMIN 도
     (HEAD.format("HR"), None, True),                                  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
     ("-", None, False),                                               # 머리말이 아예 없는 판: ADMIN 도 닫힘(그 판의 등급을 모름)
     ("-", ["PUBLIC", "ALL_EMP"], False),                              # 머리말 없음 → 닫힘
@@ -251,8 +252,9 @@ def test_readable_header_without_level_uses_the_documents_level():
         assert header_allows(head, None, ("FIN",), "A") is False and header_allows(head, None, ("FIN",), "C") is True
 
 
-def test_header_allows_non_admin_ignores_own_depts_and_level():
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ("HR",), "A") is True  # 일반은 열람 집합과 겹치면
+def test_header_allows_a_grade_version_only_where_grade_a_opens():
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ("HR",), "A") is True  # 부서 관리자
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], (), "C") is False  # 사원. 지금 문서가 C급이어도
     assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ("FIN",), "A") is False
 
 
@@ -338,7 +340,6 @@ def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
     assert json.loads(pool.audit[0][3]) == {"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test",
                                           "actor_role": "admin", "reason": "grade_a_denied", "via": "archive_view"}
     assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
-    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="LGL", extra=["HR"]), doc_version="v1.0").doc_version == "v1.0"
     listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
     assert [v.doc_version for v in listed.versions] == ["v2.0"]
     old_no_level = version("v0.9", head=HEAD.format("HR"), level="A")  # 머리말에 등급 없음 → 지금 문서 등급

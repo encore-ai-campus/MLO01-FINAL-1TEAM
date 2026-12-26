@@ -12,6 +12,8 @@ from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql
 
+GRADE_A_READERS = frozenset({ADMIN, "DEPT_MANAGER"})  # shortcut: A급이 열리는 역할은 코드에 고정(서비스 기획서 v2.0 46줄), 설정 `roles` 가 생기면 옮김
+
 
 @dataclass(frozen=True)
 class Viewer:
@@ -29,8 +31,11 @@ def viewer(ctx: AuthContext) -> Viewer:
         return Viewer(("PUBLIC", "ALL_EMP"), ())
     if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
         return Viewer(("PUBLIC",), ())  # 비로그인, 승인 전(PENDING · REVISION_REQ · REJECTED)
-    own = tuple(dict.fromkeys(d for d in (ctx.dept_code, *ctx.extra_depts) if d))
-    return Viewer(None if ctx.role == ADMIN else tuple(dict.fromkeys(("PUBLIC", "ALL_EMP", *own))), own)
+    main = (ctx.dept_code,) if ctx.dept_code else ()
+    if ctx.role == ADMIN:  # 겸직은 없음(계정 표의 CHECK). 있어도 넓어지지 않게 주 부서만
+        return Viewer(None, main)
+    own = tuple(dict.fromkeys((*main, *(d for d in ctx.extra_depts if d))))
+    return Viewer(tuple(dict.fromkeys(("PUBLIC", "ALL_EMP", *own))), own if ctx.role in GRADE_A_READERS else ())
 
 
 def can_view(v: Viewer, level: Any, allowed_depts: Collection[str]) -> bool:
@@ -46,13 +51,11 @@ def version_level(meta: Mapping[str, Any], document_level: str) -> str:
 
 
 def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) -> bool:
-    """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었으면(`{}`) 그 판의 등급을 몰라 누구에게나 닫힘.
+    """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었거나(`{}`) 열람 부서가 글 목록이 아니면 누구에게나 닫힘.
     문서의 지금 값은 부르는 쪽이 따로 봄."""
-    if not meta:
-        return False
     allowed = meta.get("allowed_depts")
     if not (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)):
-        allowed = []  # 읽을 수 없는 허용 부서는 누구와도 겹치지 않음
+        return False
     return can_view(v, version_level(meta, document_level), allowed)
 
 

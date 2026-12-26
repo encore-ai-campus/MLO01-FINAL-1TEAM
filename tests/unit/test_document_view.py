@@ -1,0 +1,54 @@
+"""볼 수 있나(`rag_shared.policy.document_view`)가 기획 원문의 표(`permission_table`)와 같은지. 같은 표를 SQL 로 고르는 것은 `integration/test_document_view_db`."""
+import pytest
+from permission_table import DOCUMENTS, VIEW, opened, requester
+
+from rag_shared.policy.document_view import Viewer, can_view, can_view_version, not_view_sql, view_sql, viewer
+from rag_shared.sql import Sql
+
+
+@pytest.mark.parametrize("who", VIEW)
+def test_who_views_which_document(who):
+    v = viewer(requester(who))
+    assert {cell for cell, (_, depts, level) in DOCUMENTS.items() if can_view(v, level, depts)} == opened(VIEW[who])
+
+
+@pytest.mark.parametrize("who", VIEW)
+def test_an_older_version_is_judged_by_its_own_header(who):
+    """문서가 지금 C급이어도 A급이던 판은 A급으로 봄."""
+    v = viewer(requester(who))
+    assert {cell for cell, (_, depts, level) in DOCUMENTS.items()
+            if can_view_version(v, {"security_level": level, "allowed_depts": depts}, "C")} == opened(VIEW[who])
+
+
+@pytest.mark.parametrize("meta", [{}, {"security_level": "C"}, {"security_level": "C", "allowed_depts": "ALL_EMP"}, {"allowed_depts": ["ALL_EMP", 3]}])
+def test_an_unreadable_header_is_closed_to_everyone(meta):
+    assert not any(can_view_version(viewer(requester(who)), meta, "C") for who in VIEW)
+
+
+def test_a_header_without_a_grade_takes_the_documents_grade():
+    v = viewer(requester("사원"))
+    assert [can_view_version(v, {"security_level": level, "allowed_depts": ["HR"]}, now) for level, now in ((None, "A"), ("Z", "A"), (None, "B"))] == [False, False, True]
+
+
+def test_the_system_account_reads_what_every_employee_reads():
+    ctx = requester("비로그인").model_copy(update={"principal_type": "system"})
+    assert viewer(ctx) == Viewer(("PUBLIC", "ALL_EMP"), ())
+
+
+def test_an_administrators_extra_department_opens_nothing_more():
+    """로그인 경계와 계정 표가 먼저 막음. 그래도 들어왔을 때."""
+    assert viewer(requester("시스템 관리자").model_copy(update={"extra_depts": ["FIN"]})) == Viewer(None, ("HR",))
+
+
+def test_the_dictionary_screen_asks_only_about_grade_a():
+    v = viewer(requester("부서 관리자")).any_dept()
+    assert can_view(v, "B", ["FIN"]) and can_view(v, "A", ["HR"]) and not can_view(v, "A", ["FIN"])
+
+
+def test_the_sql_always_carries_the_grade_a_condition():
+    """부서만 봐도 막히는 사람에게도. 앞에 NOT 을 붙이는 자리가 있어 통째로 묶음."""
+    staff, manager, admin = (viewer(requester(who)) for who in ("사원", "부서 관리자", "시스템 관리자"))
+    assert view_sql(staff) == Sql("(d.allowed_depts && $?::text[] AND d.security_level <> 'A')", (["PUBLIC", "ALL_EMP", "HR"],))
+    assert view_sql(admin, "x") == Sql("(x.security_level <> 'A' OR x.allowed_depts && $?::text[])", (["HR"],))
+    assert view_sql(manager) == Sql("(d.allowed_depts && $?::text[] AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[]))", (["PUBLIC", "ALL_EMP", "HR"], ["HR"]))
+    assert all(not_view_sql(v) == Sql("NOT ") + view_sql(v) for v in (staff, manager, admin))

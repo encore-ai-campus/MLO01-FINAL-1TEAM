@@ -428,12 +428,9 @@ def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
     assert not app.state.intake.jobs and not app.state.intake.reserved
 
 
-def test_admin_uploads_a_grade_new_version_when_own_or_extra_dept_is_allowed(app):
+def test_admin_uploads_a_grade_new_version_when_own_dept_is_allowed(app):
     text = DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace("allowed_depts: [FIN]", "allowed_depts: [LGL]")
     act_as(app, who(dept="LGL"))
-    assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
-    next(iter(app.state.intake.jobs.values())).status = "published"
-    act_as(app, who(extra=["LGL"]))  # 겸직 부서도 자기 부서
     assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
 
 
@@ -967,8 +964,8 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False
 
 
-def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audits(app):
-    """P3-2: 비허용 등급(A급) 기존 문서를 허용 등급(B)으로 개정 시도 시 422 대신 403 ROLE_REQUIRED + acl_denied."""
+def test_an_employee_revising_a_grade_a_document_of_the_own_department_gets_the_404_of_a_missing_one(app):
+    """사원은 자기 부서 A급도 못 봄(서비스 기획서 v2.0 46줄). 403 이면 그 문서가 있다는 것이 드러남. 감사에는 까닭이 남음."""
     async def lookup_grade_a(doc_id):
         if doc_id == "IT-FIN-098":
             return DocInfo("FIN", ("FIN",), "A", "ojt_guide", has_pending_review=False)
@@ -982,9 +979,10 @@ def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audi
         'effective_from: "2026-12-10"\n---\n# 등급 변경\n\n## 제1조\n본문.\n'
     )
     res = upload(app, rev_b, mode="new_version", doc_id="IT-FIN-098")
-    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
-    assert app.state.intake.denied[-1]["reason"] == "role_required"
-    assert app.state.intake.denied[-1]["doc_id"] == "IT-FIN-098"
+    missing = upload(app, rev_b.replace("098", "097"), mode="new_version", doc_id="IT-FIN-097")
+    for answer in (res, missing):
+        assert (answer.status_code, answer.json()["error"]["code"], answer.json()["error"]["message"]) == (404, "NOT_FOUND", "없는 문서입니다.")
+    assert [(d["doc_id"], d["reason"]) for d in app.state.intake.denied[-2:]] == [("IT-FIN-098", "grade_a_denied"), ("IT-FIN-097", "not_found")]
 
 
 # --- 접수 범위(#161 리뷰) ------------------------------------------------------------------------------------

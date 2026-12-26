@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 
 import asyncpg
+from company_rules import sees
 from fakes import settings_snapshot
 from integration_common import apply_increment
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
@@ -97,8 +98,8 @@ def test_company_na_gives_unpublishing_to_hr_employees_without_a_restart(monkeyp
             assert await call.list("fin") == sorted(d[0] for d in DOCUMENTS if d[1] == "FIN")
             await save(client, "document_permissions", {"rules": COMPANY_NA}, 0)
 
-            everything_but_outside_a = sorted(d[0] for d in DOCUMENTS if d[0] != "R-A-IN")
-            assert await call.list("emp_hr") == everything_but_outside_a
+            everything_but_grade_a = sorted(d[0] for d in DOCUMENTS if d[3] != "A")  # 인사팀만 읽는 A급(R-A-OUT)도 사원에게는 안 보임
+            assert await call.list("emp_hr") == everything_but_grade_a
             detail = (await client.get(f"{DOCS}/R-C", headers={"x-actor": "emp_hr"})).json()
             assert detail["allowed_actions"] == ["browse", "unpublish", "extend"] and detail["restore_job"] is not None
             context = (await client.get("/api/v1/ui/context", headers={"x-actor": "emp_hr"})).json()["workflow_capabilities"]
@@ -139,7 +140,7 @@ def test_company_da_keeps_other_departments_grade_b_from_the_admin(monkeypatch):
             assert await call.list("admin", "review") == []
             assert await call.code("admin", "/R-SELF/unpublish", **WHY) == 404
             assert (await call.list("fin"), await call.list("fin", "review"), await call.code("fin", "/R-C")) == (403, 403, 403)
-            assert (await call.list("picked"), await call.list("picked", "review")) == (403, ["R-A-OUT", "R-C", "R-SELF"])
+            assert (await call.list("picked"), await call.list("picked", "review")) == (403, ["R-C", "R-SELF"])
             assert await call.code("picked", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff") == 200
 
     asyncio.run(run())
@@ -423,7 +424,7 @@ def test_no_rule_reveals_or_changes_a_protected_document():
                 listed = {d["doc_id"] for d in seen["body"]["documents"]} if seen["status"] == 200 else set()
                 listed_all += len(listed)
                 for doc, owner, kind, level, depts, versions in DOCUMENTS:
-                    outside = level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(depts)
+                    outside = level == "A" and not sees(ctx, level, depts)
                     requests = (("GET", "", None), ("POST", "/unpublish", {"reason": "규칙 시험"}), ("POST", "/abandon", {"reason": "규칙 시험"}), ("POST", "/verify", None),
                                 ("PATCH", "/acl", {"dept_owner": "HR" if owner == "FIN" else "FIN", "reason": "규칙 시험"}),
                                 ("PATCH", "/acl", {"security_level": "B" if level == "A" else "A", "allowed_depts": [owner], "reason": "규칙 시험"}),

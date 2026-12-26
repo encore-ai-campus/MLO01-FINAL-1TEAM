@@ -25,6 +25,7 @@ ALLOWED = {
     ("rag_pipeline/ingestion.py", "ctx.role != 'ADMIN'"): "남이 올린 작업의 조회는 3단계가 옮김",
     ("rag_shared/auth_context.py", "ctx.role == 'ADMIN'"): "핵심 보호: 시스템 관리자는 겸직 부서를 갖지 않음. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "ctx.role == ADMIN"): "문서 보기: 시스템 관리자의 범위와, 볼 수 없어도 지나가는 갈래",
+    ("rag_shared/policy/document_view.py", "ctx.role in GRADE_A_READERS"): "문서 보기: A급이 열리는 역할. 설정 `roles` 가 옮김",
     ("rag_shared/policy/document_view.py", "ctx.role == 'DEPT_MANAGER'"): "핵심 보호: 소관 부서 관리자",
     ("rag_shared/policy/protection.py", "ctx.role != ADMIN"): "핵심 보호: A급의 열람 값은 시스템 관리자만 바꿈",
     ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
