@@ -23,6 +23,7 @@ from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, Retr
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
+from rag_api.qa.question import Analysis, analyze
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
@@ -37,26 +38,6 @@ from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Analysis:
-    text: str               # 견준 글: 이어진 공백을 하나로 줄인 질문
-    procedure: bool         # 절차 질문 → graph_hybrid
-    personal_lookup: bool   # 개인·실시간 조회 → 근거 부족 응답의 그룹웨어 안내에만 씀
-    case_status: bool       # 특정 건의 처리 현황 조회 → 찾지 않고 근거 부족 + 그룹웨어 안내
-    depts: tuple[str, ...]  # 질의가 지목한 부서(R2 기준 부서, 2단계)
-
-
-def analyze(question: str, rules: Rules, name_parts: dict[str, tuple[str, ...]]) -> Analysis:
-    """Query Analyzer(qa 계획 3.2). 패턴은 rules.yaml. 부서는 이름 조각 뒤에 부서·팀·세칙이 올 때(예: 영업부서 세칙).
-    개념·조항 번호 판별은 하지 않음 — ponytail: 쓰는 곳이 생기면(개념은 retrieve 가 맞춤).
-    이어진 공백을 줄인 글에 견줌: 긴 공백에서 정규식의 되짚기가 끝나지 않으면 앱 전체가 멈춤."""
-    question = " ".join(question.split())
-    hit = lambda patterns: any(p.search(question) for p in patterns)
-    depts = tuple(code for code, parts in name_parts.items()
-                  if any(re.search(re.escape(p) + r"\s*(부서|팀|세칙)", question) for p in parts))
-    return Analysis(question, hit(rules.procedure_patterns), hit(rules.personal_lookup_patterns), hit(rules.case_status_patterns), depts)
 
 
 def select_evidence(chunks: list[RetrievedChunk], n: int) -> list[RetrievedChunk]:
@@ -120,11 +101,6 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # 관련 법령(참고, 경계 계약 4.15): 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
     laws: list = []
 
-    def current_guide() -> str:
-        # 개인·실시간 조회·처리 현황의 근거 부족 응답에 붙이는 그룹웨어 안내. 원 질문 우선, 없으면 재작성 질문에서 매칭
-        asked = dict.fromkeys((orig_analysis.text, analysis.text))
-        return next((guide for text in asked for p, guide in rules.groupware_guides if p.search(text)), rules.groupware_guide_default)
-
     async def discoverable() -> list:
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
         볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정).
@@ -143,7 +119,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         """근거 부족 응답(03B 3.4): R3 문구 + 존재 공개 안내 + (개인·실시간 조회면) 그룹웨어 안내 + 주 부서 OJT 질문."""
         notices = await discoverable()
         if analysis.personal_lookup or analysis.case_status:
-            notices.append(GuideNotice(kind="personal_data_guide", text=current_guide()))
+            notices.append(GuideNotice(kind="personal_data_guide", text=analysis.guide or rules.groupware_guide_default))
         return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
@@ -197,7 +173,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         analysis = Analysis(
             text=rewritten_analysis.text, procedure=orig_analysis.procedure or rewritten_analysis.procedure,
             personal_lookup=orig_analysis.personal_lookup or rewritten_analysis.personal_lookup,
-            case_status=orig_analysis.case_status or rewritten_analysis.case_status,
+            case_status=orig_analysis.case_status or rewritten_analysis.case_status, guide=orig_analysis.guide or rewritten_analysis.guide,
             depts=tuple(dict.fromkeys((*rewritten_analysis.depts, *orig_analysis.depts))),
         )
         if analysis.case_status:

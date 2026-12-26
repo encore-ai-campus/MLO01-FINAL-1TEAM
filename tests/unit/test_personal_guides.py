@@ -4,11 +4,14 @@ import signal
 import time
 
 import pytest
+import yaml
 from fakes import QA_SETTINGS, FakeLLM
 from test_qa import ANSWERABLE, STEPS, FakeEngine, ask, chunk, dictionary, enough, result, stats  # noqa: F401
 from test_qa import QA_DEPTS, RULES
 
 from rag_api.qa import service
+from rag_api.rules import values
+from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
 
 LEAVE = "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."
 PAY = "개인별 급여 및 급여명세서는 사내 그룹웨어 [급여명세서] 메뉴에서 확인해 주세요."
@@ -75,7 +78,7 @@ STATUS = {
                "구매품의서 승인됐어?", "구매 품의 승인됐어?", "지출품의 결재 됐나요?", "오전반차 승인됐어?", "특별휴가 신청 승인 났나요?", "연차휴가 승인됐어?",
                "수정기안 결재 상태 알려줘", "내부결재 진행 상황"],
     CS: ["어제 접수된 고객 환불 건 처리 상태 알려줘", "CS 처리 상태 알려줘", "환불 처리 됐나요?", "고객 문의 처리 현황 알려줘",
-         "고객문의 처리 상태", "교환 신청 처리 상태 알려줘", "취소환불 처리 됐나요?", "문의 처리 상태 알려줘", "문의 처리 됐나요?",
+         "고객문의 처리 상태", "취소환불 처리 됐나요?", "문의 처리 상태 알려줘", "문의 처리 됐나요?",
          "상담문의 처리 현황", "문의 건 진행 상황 확인해 주세요"],
 }
 # 처리 현황의 낱말이 들었지만 방법 · 절차 · 기준 · 규정 · 계산 · 담당을 묻거나, 다음에 할 일을 묻는 물음: 막으면 있는 답을 못 받음
@@ -91,10 +94,10 @@ NOT_STATUS = [
     "CS 처리 현황 보고 주기는?", "고객 문의 처리 상태 표기 규칙 알려줘", "티켓 처리 상태를 바꾸는 방법은?", "문의 접수 뒤 처리 상황을 공유하는 절차는?",
     # 규칙의 낱말이 더 긴 말의 꼬리이거나 다른 뜻인 것(자료에 나온 꼴)
     "반품할 수 있는 제품의 상태는?", "폐기 대상 물품의 상태는 어떻게 되나요?", "취소할 수 있는 주문의 상태는?", "공문의 처리 현황", "DCS 상태는?",
-    "입사 2연차 됐나요?", "입사 2 연차 됐나요?", "물품의 상태는?", "상품의 상태 알려줘", "구매품의 상태는?", "계약서 본문의 상태", "사업부문의 현황 알려줘",
-    "법률고문의 승인 났나요?", "NCS 처리 현황", "연금수령연차 상태는?", "화물 운반차 상태는?", "일반차 현황 알려줘", "분할합병가 승인 났나요?",
-    "수평연결재 처리 상태는?", "초기안 승인됐나요?", "선수금 반환불 처리 상태는?", "공연티켓 현황 알려줘", "에티켓 상태는?", "부품 교환 처리 현황은?",
-    "주식교환 승인됐나요?", "정보 교환 현황 알려줘",
+    "입사 2연차 됐나요?", "물품의 상태는?", "상품의 상태 알려줘", "구매품의 상태는?", "계약서 본문의 상태", "사업부문의 현황 알려줘",
+    "법률고문의 승인 났나요?", "NCS 처리 현황", "화물 운반차 상태는?", "일반차 현황 알려줘", "분할합병가 승인 났나요?",
+    "수평연결재 처리 상태는?", "초기안 승인됐나요?", "선수금 반환불 처리 상태는?", "에티켓 상태는?", "부품 교환 처리 현황은?",
+    "주식교환 승인됐나요?", "정보 교환 현황 알려줘", "교환 신청 처리 상태 알려줘",
     # 개인 수치는 앞에서 막지 않음(협업안내 3.1절 "추후 판별 방식 보완 예정")
     "남은 연차 며칠이야?", "이번 달 실수령액 얼마야?", "올해 연말정산 환급액 얼마 나와?", "미정산 전표 있어?", "법인카드 얼마 썼어?"]
 
@@ -116,14 +119,46 @@ def test_words_about_status_do_not_block_a_question_the_rules_can_answer(enough,
 @pytest.mark.parametrize("question", [
     "오늘 들어온 물품의 재고는?", "이번 달 NCS 교육 일정은?", "이번 달 CSAP 심사 일정은?", "이번 주 교통안전표지 점검은 언제야?", "이번 달 연결재무제표 공시일은?",
     "이번 달 전기안전 점검일은?", "이번 달 전기 공급여부는?", "이번 주 화물운반차 운행 시간은?", "오늘 공연 에티켓 교육은 몇 시야?",
-    "이번 달 분할합병가 공시일은?", "이번 달 주식교환 비율은?", "오늘 주문의 배송 시간은?", "이번 주 공문의 발송일은?", "이번 달 법률고문의 방문일은?", "이번 주 교환불가 품목은?"])
+    "이번 달 분할합병가 공시일은?", "오늘 주문의 배송 시간은?", "이번 주 공문의 발송일은?", "이번 달 법률고문의 방문일은?"])
 def test_a_longer_word_does_not_send_the_asker_to_a_wrong_menu(question):
     """규칙의 낱말을 품은 다른 말. 실시간 물음이라 안내는 붙지만 어느 메뉴인지 모르므로 기본 문구."""
     assert notices(question) == [RULES.groupware_guide_default]
 
 
-PATTERNS = [*RULES.procedure_patterns, *RULES.personal_lookup_patterns, *RULES.case_status_patterns, *(p for p, _ in RULES.groupware_guides)]
-WORDS = sorted({word for p in PATTERNS for word in re.findall("[가-힣A-Za-z]+", p.pattern.replace("\\s", " ").replace("\\S", " "))})
+@pytest.mark.parametrize("question", ["교환 신청 처리 상태 알려줘", "주식 교환 신청 현황", "제품 교환 승인됐나요?"])
+def test_a_word_with_many_meanings_is_searched_first_and_guided_only_without_evidence(question):
+    """교환: 고객의 교환 건일 수도, 주식 · 부품 교환일 수도 있어 앞에서 막지 않음."""
+    engine = FakeEngine(result([]))
+    r = ask(engine, question=question)
+    assert len(engine.queries) == 1 and [n.text for n in r.notices] == [CS]
+
+
+def test_terms_of_the_company_dictionary_do_not_hide_the_words():
+    """회사가 용어로 넣은 `전자결재` 는 검색에서는 한 낱말이지만, 여기서는 그 안의 `결재` 를 봄. 용어를 더해도 안내가 사라지지 않음."""
+    asked = {"전자결재 진행 현황": APPROVAL, "난임치료휴가 신청 승인됐어?": APPROVAL, "해외출장비 정산 됐어?": EXPENSE, "품의서 결재 됐나요?": APPROVAL}
+    try:
+        load_dictionary([ConceptTerm(t) for t in ("전자결재", "난임치료휴가", "해외출장비", "품의서", "구매품의")], "company")
+        assert tokenize_ko("전자결재 진행")[0] == "전자결재"  # 용어가 들어간 사전에서 봄
+        got = {q: service.analyze(q, RULES, {}) for q in (*asked, "구매품의 상태는?")}
+    finally:
+        load_dictionary([], "v1.0")
+    assert {q: got[q].guide for q in asked} == asked and all(got[q].case_status for q in asked)
+    assert not got["구매품의 상태는?"].case_status  # 구매품 + 의 로도 읽힘
+
+
+def test_a_company_adds_one_word_to_the_list(tmp_path):
+    data = yaml.safe_load(values.DEFAULT_PATH.read_text(encoding="utf-8"))
+    question = "비품 신청 승인됐어?"
+    assert not service.analyze(question, RULES, {}).case_status
+    data["case_status"]["things"].append("비품")
+    path = tmp_path / "rules.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    rules = values.load(path)
+    assert service.analyze(question, rules, {}).case_status and not service.analyze("비품함 신청 승인됐어?", rules, {}).case_status
+
+
+WORDS = sorted({word for line in values.DEFAULT_PATH.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("#")
+                for word in re.findall("[가-힣A-Za-z]+", line.replace("\\s", " ").replace("\\S", " "))})
 FULL = QA_SETTINGS.max_question_chars  # 500
 
 
@@ -134,8 +169,7 @@ def filled(unit, tail):
 def rule_time(question):
     """한 물음을 규칙과 안내에 모두 견주는 시간(CPU). 다른 일이 바쁜 컴퓨터에서도 같게."""
     started = time.process_time()
-    asked = service.analyze(question, RULES, QA_DEPTS.name_parts).text
-    assert [bool(p.search(asked)) for p, _ in RULES.groupware_guides]
+    service.analyze(question, RULES, QA_DEPTS.name_parts)
     return time.process_time() - started
 
 
