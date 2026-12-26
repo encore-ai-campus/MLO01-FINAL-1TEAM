@@ -24,6 +24,8 @@ services:
       RAG_PACK_EMBED_MODEL: ${RAG_PACK_EMBED_MODEL:-nlpai-lab/KURE-v3}
       RAG_PACK_EMBED_API_KEY: ${RAG_PACK_EMBED_API_KEY:-}
       RAG_PACK_EMBED_SLOTS: ${RAG_PACK_EMBED_SLOTS:-1}
+      # 임베딩 모델을 바꾼 회사만: 컨테이너 안에서 보이는 기준 파일의 경로
+      RAG_PACK_EMBED_REFERENCE_PATH: ${RAG_PACK_EMBED_REFERENCE_PATH:-}
       # 부서 코드가 다른 회사의 대응표. 예: {"ENG": "DEV", "CX": "CS"}
       RAG_PACK_DEPT_MAP: ${RAG_PACK_DEPT_MAP:-}
       # 워커와 같은 값. 다르면 팩이 만든 관계가 그래프에 빠짐
