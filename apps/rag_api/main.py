@@ -45,7 +45,7 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.request_limits import RequestLimitsMiddleware
 
 log = logging.getLogger(__name__)
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 건수를 알림
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
 
 
 def _warm_up(cfg: Config) -> None:
