@@ -179,8 +179,17 @@ def test_the_default_rules_answer_uploads():
             assert _upload(policy, actor, _doc(**bad)) == _upload(policy, actor, _doc(**{"dept_owner": "HR"} | bad)) == NO_RULE
         assert _upload(policy, actor, _doc("HR")) == _upload(policy, actor, _doc("HR"), _doc("HR")) == OTHER_DEPT
     # 지금 문서와 새 판을 둘 다 봄: 사규를 OJT 로 바꾸거나, A급을 B급으로 적어 올리지 못함
-    for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template"), _doc(security_level="A")):
+    for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template"), _doc(security_level="A", allowed_depts=["ENG"])):
         assert _upload(policy, emp, _doc(security_level="B"), now) == NO_RULE
+
+
+def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
+    """이 함수만 부르는 쪽(사규 빌더)이 403 으로 답해 숨길 문서가 있음을 알리지 않게. 규칙이 있든 없든 전사 관리자든 같음."""
+    hidden = {**_doc("FIN", "official_policy", "A"), "allowed_depts": ["HR"]}
+    for ctx in (_ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", "FIN"), _ctx("EMPLOYEE", "FIN")):
+        for kind in ("official_policy", "ojt_guide"):
+            assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied")
+    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == DIRECT  # 새 문서에는 숨길 것이 없음
 
 
 def _direct_ojt() -> dict:

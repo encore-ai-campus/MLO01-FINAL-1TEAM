@@ -5,6 +5,7 @@
 import itertools
 import random
 from collections import Counter
+from dataclasses import asdict
 from uuid import UUID
 
 import old_workflow_policy as old
@@ -19,7 +20,7 @@ from rag_shared.policy.permission import UPLOADS, Action, granted, permitted
 from rag_shared.policy.protection import Gate, is_outside, passes_outside
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
-from rag_shared.workflow_policy import PendingVersion, can_open_review, capabilities_for, evaluate_review
+from rag_shared.workflow_policy import PendingVersion, can_open_review, capabilities_for, evaluate_review, evaluate_upload
 
 ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 U1, U2 = UUID(int=1), UUID(int=2)
@@ -101,6 +102,23 @@ def test_uploads_under_an_old_setting():
                 why[why_upload_differs(before, case, a, b) if before is not old.DEFAULT_WORKFLOW_POLICY else "기본 설정이 다름"] += 1
     assert set(why) == {"올릴 수 있는 것이 없는 역할은 입구에서 403", "종류를 바꾸며 바로 게시하던 것은 검수로"}, why
     assert min(answers[status] for status in (202, 403, 404, 409, 422)) > 300, answers
+
+
+def test_the_refusal_without_the_visibility_check_before_it():
+    """판정 함수만 부르면(접수 앱은 그 앞에서 볼 수 있는지를 봄) 옛 답과 다른 까닭은 하나: 소속 밖 A급은 숨길 문서라고 알림."""
+    rnd, why = random.Random(4), Counter()
+    for before in (old_setting(rnd) for _ in range(150)):
+        now = from_workflow_policy(before)
+        for _ in range(100):
+            ctx, doc, kind = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice(KINDS)
+            a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
+                                    existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
+            b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
+            hidden = is_outside(ctx, doc.security_level, doc.allowed_depts)
+            assert (b.refused == "grade_a_denied") == hidden
+            if a.audit_reason != b.refused:
+                why["숨길 문서" if hidden else "모름"] += 1
+    assert set(why) == {"숨길 문서"}, why
 
 
 def review_differs(before, now, rnd) -> list[str]:
