@@ -1,6 +1,7 @@
 """문서 관리 API 단위 시험: 상태 판정 · 기한/배지 · 변경점 · 사유 개인정보 · 권한 가드 · 계약 검증."""
 import asyncio
 import unicodedata
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
@@ -30,7 +31,7 @@ from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
 from rag_shared.policy.permission import granted
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 TODAY = date(2026, 12, 9)
@@ -259,6 +260,26 @@ def test_request_contracts_enforce_nfc_length_strict_types_and_forbid_extra():
 
 
 # --- 22차 3-1 반려 이력 공개 범위 -----------------------------------------------------------------------------
+
+
+def test_allowed_actions_are_what_the_judge_says_for_this_document():
+    states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]
+    waiting = [_ver(V1, "v1.0", "pending_review", head="---\ndept_owner: FIN\n---\n")]
+
+    def actions(role, dept, *, versions=(), rules=None, **doc):
+        ctx = _ctx(role=role, dept=dept)
+        who = _who(ctx) if rules is None else replace(_who(ctx), manage=granted(ctx, parse_setting("document_permissions", {"rules": rules}).rules))
+        return build_document(_doc(**doc), versions, TODAY, CYCLE, who=who).allowed_actions
+
+    assert actions("ADMIN", "COMMON") == [*states, "rollback", "reactivate", "update_acl", "change_owner"]
+    assert actions("DEPT_MANAGER", "FIN") == states and actions("DEPT_MANAGER", "HR") == []
+    grade_a = {"security_level": "A", "allowed_depts": ["FIN"]}
+    every = [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": [*states, "rollback", "reactivate", "update_acl", "change_owner"]}]
+    assert actions("DEPT_MANAGER", "FIN", rules=every, **grade_a) == [*states, "rollback", "reactivate"]  # 열람 값 · 소관은 전사 관리자만
+    assert actions("ADMIN", "COMMON", **grade_a) == [*states, "update_acl", "change_owner"]  # 소속 밖 A급의 내용은 못 되돌림
+    only_hr = [{"who": {"roles": ["EMPLOYEE"]}, "scope": "all", "actions": ["extend"]}]
+    assert actions("DEPT_MANAGER", "FIN", rules=only_hr, versions=waiting) == ["browse"]  # 검수하느라 보임
+    assert actions("DEPT_MANAGER", "FIN", rules=only_hr) == [] and actions("DEPT_MANAGER", "HR", rules=only_hr, versions=waiting) == []
 
 
 def test_can_view_rejection_follows_visible_set():

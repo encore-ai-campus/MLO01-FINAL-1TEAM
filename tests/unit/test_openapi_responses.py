@@ -261,6 +261,8 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
     assert pending_props["can_reject"]["type"] == "boolean"
     pending_reason_enum = next(s["enum"] for s in pending_props["review_reason"]["anyOf"] if "enum" in s)
     doc_reason_enum = next(s["enum"] for s in schemas["AdminDocument"]["properties"]["review_reason"]["anyOf"] if "enum" in s)
+    assert schemas["AdminDocument"]["properties"]["allowed_actions"]["items"]["enum"] == [
+        "browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable", "rollback", "reactivate", "update_acl", "change_owner"]
     assert "manual_review" in pending_reason_enum and "manual_review" in doc_reason_enum
 
 
@@ -296,6 +298,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
     assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
     assert caps["allowed_security_levels"] == ["B", "C"]
     assert caps["can_review"] is False and caps["can_self_approve"] is False
+    assert caps["document_actions"] == []
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------

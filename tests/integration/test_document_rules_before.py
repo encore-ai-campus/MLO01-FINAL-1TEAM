@@ -178,6 +178,13 @@ def compared(calls: list) -> list:
     return out
 
 
+def old_keys(body):
+    """모으기 전에는 없던 칸(`allowed_actions`)을 뺀 응답."""
+    if isinstance(body, dict):
+        return {k: old_keys(v) for k, v in body.items() if k != "allowed_actions"}
+    return [old_keys(v) for v in body] if isinstance(body, list) else body
+
+
 def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -233,7 +240,7 @@ def short(seen: dict) -> list:
     error = seen["body"].get("error") if isinstance(seen["body"], dict) else None
     code = "" if error is None else error["code"] + (f":{error['detail']['reason']}" if (error.get("detail") or {}).get("reason") else "")
     return [seen["status"], code, [":".join(filter(None, (a, d.get("via"), d.get("reason") if a == "acl_denied" else None))) for a, _, d in seen["audit"]],
-            digest(seen["body"]), digest(seen["sql"]), digest(seen["audit"])]
+            digest(old_keys(seen["body"])), digest(seen["sql"]), digest(seen["audit"])]
 
 
 def test_everything_is_what_it_was_when_the_company_changed_nothing():

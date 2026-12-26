@@ -9,6 +9,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from rag_api.contracts.common import DocTypeOut, PgText
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
+from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.request_limits import MaxChars
 from rag_shared.source_check import DEPT_CODE_MAX
 from rag_shared.upload_formats import MARKDOWN, FormatName
@@ -150,6 +151,7 @@ class AdminDocument(BaseModel):
     last_verified_at: datetime | None
     verify_due_on: date | None
     flags: DocumentFlags
+    allowed_actions: list[ManageAction]  # 이 사람이 이 문서에 할 수 있는 일. 승인 · 반려는 `pending` 의 두 칸
     abandoned_at: datetime | None
     updated_at: datetime
 

@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
@@ -22,9 +22,10 @@ from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, no
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
-from rag_shared.policy.permission import Action, Decision, Granted, decide
+from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import Gate, is_outside, passes_outside
+from rag_shared.policy.protection import Gate, blocks, is_outside, passes_outside
+from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
@@ -163,6 +164,13 @@ def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect:
         found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
                   for clause in visible_clauses(who.review, protect=protect) if clause not in found]
     return any_of(found)
+
+
+def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> list[str]:
+    """이 문서에 할 수 있는 관리 행위(화면의 버튼). 권한만 말하고 문서의 상태는 안 봄. 검수하느라 보이는 문서는 `browse` 뿐."""
+    found = [name for name in get_args(ManageAction) if decide(who.manage, Action(name), doc, doc).allowed]
+    reviews = pending and any(covers(rule, who.ctx, doc) for rule in who.review.rules) and not blocks(Gate.RECORD, who.ctx, doc)
+    return found or (["browse"] if reviews else [])
 
 
 def _to_kst(dt: datetime | None) -> datetime | None:
@@ -371,6 +379,7 @@ def build_document(
         last_verified_at=_to_kst(doc_row["last_verified_at"]),
         verify_due_on=verify_due_on,
         flags=DocumentFlags(expiring=expiring, unverified=unverified),
+        allowed_actions=[] if who is None else allowed_actions(who, doc_row, pending=pending_row is not None),
         abandoned_at=_to_kst(doc_row["abandoned_at"]),
         updated_at=_to_kst(doc_row["updated_at"]),
     )
