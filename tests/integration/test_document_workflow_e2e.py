@@ -547,7 +547,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/expire", json={"reason": "차단"}, headers=_as("fin_mgr"))).status_code == 404
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/extend", json={"effective_to": "2028-12-31"}, headers=_as("fin_mgr"))).status_code == 404
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/verify", headers=_as("fin_mgr"))).status_code == 404
-                assert (await aclient.put(f"{DOCS}/IT-ENG-941/discoverable", json={"is_discoverable": True}, headers=_as("fin_mgr"))).status_code == 404
+                assert (await aclient.put(f"{DOCS}/IT-ENG-941/discoverable", json={"is_discoverable": True}, headers=_as("fin_mgr"))).status_code == 403  # 기본으로 시스템 관리자만
                 assert (await aclient.post(f"{DOCS}/IT-ENG-942/abandon", json={"reason": "차단"}, headers=_as("fin_mgr"))).status_code == 404
 
                 # 2. Add a rejected version + a new pending_review version on IT-ENG-941

@@ -30,9 +30,9 @@ class DocumentPermissions(PolicyModel):
     rules: Annotated[tuple[DocumentRule, ...], AfterValidator(_some_rules)]
 
 
-# 회사가 안 바꿨을 때: 전사 관리자는 모두, 부서 관리자는 자기 부서 소관 문서의 상태만
+# 회사가 안 바꿨을 때: 시스템 관리자는 모두, 부서 관리자는 자기 부서 소관 문서의 상태만. 존재 공개도 열람 값이라 시스템 관리자의 일(16차 239줄, 22차 78줄)
 DEFAULT_DOCUMENT_PERMISSIONS = DocumentPermissions.model_validate({"rules": [
     {"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": get_args(ManageAction)},
     {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept",
-     "actions": ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]},
+     "actions": ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]},
 ]})

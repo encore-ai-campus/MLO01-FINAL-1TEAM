@@ -651,24 +651,26 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
 
                 app = _make_app(app_pool)
                 async with http(app) as client:
+                    # 7.3 존재 공개는 기본으로 시스템 관리자만(22차 78줄). 회사가 부서 관리자에게 여는 것은 test_document_permissions
+                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("fin"))).status_code == 403
                     # 7.3 비-B급은 false 여도 먼저 409 NOT_GRADE_B
-                    r_notb = await client.put(f"{DOCS}/ACL-DOC-002/discoverable", json={"is_discoverable": False}, headers=_as("fin"))
+                    r_notb = await client.put(f"{DOCS}/ACL-DOC-002/discoverable", json={"is_discoverable": False}, headers=_as("admin"))
                     assert r_notb.status_code == 409 and r_notb.json()["error"]["detail"] == {"reason": "NOT_GRADE_B"}
 
                     # 7.3 B급 같은 값(true) 무변경 200 + 감사 0건
                     acl_audits_0 = await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_acl_update'")
-                    r_d_noop = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                    r_d_noop = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                     assert r_d_noop.status_code == 200
                     assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_acl_update'") == acl_audits_0
 
                     # 7.3 B급 true → false (나중에 A급 승격 후 이 로그 되돌리기 → 409 ROLLBACK_INVALID 확인용)
-                    r_d_off = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("fin"))
+                    r_d_off = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("admin"))
                     assert r_d_off.status_code == 200 and r_d_off.json()["is_discoverable"] is False
                     disc_off_log_id = await owner.fetchval(
                         "SELECT log_id FROM auth_audit_log WHERE action = 'doc_acl_update' ORDER BY created_at DESC LIMIT 1"
                     )
                     # 다시 true 로 복구
-                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))).status_code == 200
+                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))).status_code == 200
 
                     # 7.1 입력 오류(빈 본문, 등급만 보냄, 짝 불일치, 비활성/없는 부서) → 422
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={}, headers=_as("admin"))).status_code == 422
@@ -810,7 +812,7 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                         r_on = await client.put(
                             f"{DOCS}/ACL-DOC-002/discoverable",
                             json={"is_discoverable": True},
-                            headers=_as("fin"),
+                            headers=_as("admin"),
                         )
                         assert r_on.status_code == 200 and r_on.json()["is_discoverable"] is True
 
@@ -864,7 +866,7 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                     # 22차 1-1 ①: 실제 DB 감사 INSERT 권한 오류 → 500 INTERNAL_ERROR + 변경 롤백
                     await owner.execute("REVOKE INSERT (action) ON auth_audit_log FROM rag_app")
                     try:
-                        r500 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                        r500 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                         assert r500.status_code == 500 and r500.json()["error"]["code"] == "INTERNAL_ERROR"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
 
@@ -882,7 +884,7 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                     real_record = audit.record
                     monkeypatch.setattr(doc_admin.audit, "record", AsyncMock(side_effect=asyncpg.PostgresConnectionError("lost")))
                     try:
-                        r503 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                        r503 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                         assert r503.status_code == 503 and r503.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
                     finally:
