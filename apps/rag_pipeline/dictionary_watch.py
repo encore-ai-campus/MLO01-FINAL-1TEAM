@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 
 from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
 from rag_pipeline.jobs import Tally, skip_failed
+from rag_pipeline.lineage import retagging
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_pipeline.retag_chunks import DictionaryChanged, changed_chunks, look_again, retag_one
 from rag_shared.tokenize import dictionary_match_key
@@ -77,14 +78,12 @@ async def _wait_for_publishing(conn) -> None:
         await lock_dictionary(conn, shared=False)
 
 
-async def _retag(conn, dictionary: IndexDictionary, changed: list[str]) -> Tally:
-    tally = Tally()
+async def _retag(conn, dictionary: IndexDictionary, changed: list[str], tally: Tally, count) -> None:
     with skip_failed(conn, tally):  # 상한 안에 끝나지 않으면 못 고친 판처럼 새벽에 맡기고 나머지를 함
         await _wait_for_publishing(conn)
     for stage, row in await _targets(conn, changed):
         with skip_failed(conn, tally):
-            tally.done += await retag_one(conn, dictionary, stage, row)
-    return tally
+            count(row, await retag_one(conn, dictionary, stage, row))
 
 
 async def _follow(conn) -> int:
@@ -97,13 +96,14 @@ async def _follow(conn) -> int:
         return 0
     changed = sorted(_changed(applied.terms, now.terms).union(applied.changing))
     tally = Tally()
-    if changed:
-        await _save(conn, Applied("", applied.terms, changed))
-        tally = await _retag(conn, IndexDictionary.of(rows), changed)
-    async with conn.transaction():
-        if tally.failed:  # 같은 판 때문에 주기마다 되풀이하지 않고 새벽에 맡김
-            await look_again(conn)
-        await _save(conn, now)
+    async with retagging(conn, "dictionary_changed", now.fingerprint, tally) as count:
+        if changed:
+            await _save(conn, Applied("", applied.terms, changed))
+            await _retag(conn, IndexDictionary.of(rows), changed, tally, count)
+        async with conn.transaction():
+            if tally.failed:  # 같은 판 때문에 주기마다 되풀이하지 않고 새벽에 맡김
+                await look_again(conn)
+            await _save(conn, now)
     log.info("바뀐 사전에 청크 %d개를 맞춤", tally.done, extra={"event": "dictionary.applied"})
     return tally.done
 

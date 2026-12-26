@@ -5,11 +5,13 @@
 """
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.jobs import skip_failed
 from rag_pipeline.jobs.sweep import LOCK_SQL, Sweep, save, start
+from rag_pipeline.lineage import retagging
 from rag_pipeline.retag_chunks import DictionaryChanged, retag_one
 
 log = logging.getLogger(__name__)
@@ -40,6 +42,7 @@ class Walk:
     dictionary: IndexDictionary
     sweep: Sweep
     deadline: float
+    count: Callable | None = None  # `lineage.retagging` 이 준 셈
 
 
 async def _retag_page(conn, tally, walk: Walk, rows) -> bool:
@@ -49,7 +52,7 @@ async def _retag_page(conn, tally, walk: Walk, rows) -> bool:
             return False
         failed = tally.failed
         with skip_failed(conn, tally):
-            tally.done += await retag_one(conn, walk.dictionary, walk.sweep.stage, row)
+            walk.count(row, await retag_one(conn, walk.dictionary, walk.sweep.stage, row))
         walk.sweep.redo |= tally.failed > failed
         walk.sweep.after = str(row["id"])
     return True
@@ -74,16 +77,23 @@ async def _begin(conn, deadline: float) -> Walk:
         return Walk(dictionary, await start(conn, dictionary.fingerprint), deadline)
 
 
-async def retag(conn, tally) -> None:
-    """`done` 은 고쳐 쓴 청크 수."""
-    deadline = time.monotonic() + BUDGET_S
-    while True:
-        walk = await _begin(conn, deadline)
-        try:
-            finished = await _walk(conn, tally, walk)
-            break
-        except DictionaryChanged:
-            await save(conn, walk.sweep)
+async def _one_dictionary(conn, tally, walk: Walk) -> bool:
+    """사전 하나로 훑고 자리를 적음. 도중에 사전이 바뀌면 False."""
+    try:
+        finished = await _walk(conn, tally, walk)
+    except DictionaryChanged:
+        await save(conn, walk.sweep)
+        return False
     if not finished:
         log.info("시간이 다 되어 다음 실행이 이어서 함", extra={"event": "job.partial"})
     await save(conn, walk.sweep.close() if finished else walk.sweep)
+    return True
+
+
+async def retag(conn, tally) -> None:
+    """`done` 은 고쳐 쓴 청크 수."""
+    deadline, ended = time.monotonic() + BUDGET_S, False
+    while not ended:
+        walk = await _begin(conn, deadline)
+        async with retagging(conn, "nightly", walk.dictionary.fingerprint, tally) as walk.count:
+            ended = await _one_dictionary(conn, tally, walk)
