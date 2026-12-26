@@ -263,9 +263,10 @@ class S3OriginalStore:
 class S3ArchiveStore:
     """공간 2(이전 판 조각 보관본) S3 어댑터."""
 
-    def __init__(self, client: Any, bucket: str) -> None:
+    def __init__(self, client: Any, bucket: str, *, kms_key_id: str | None = None) -> None:
         self._client = client
         self.bucket = bucket
+        self._encryption = {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id} if kms_key_id else {}
 
     def close(self) -> None:
         self._client.close()
@@ -282,7 +283,7 @@ class S3ArchiveStore:
 
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         key = archive_key(version_id)
-        put = put_new(self._client, data, sha256, Bucket=self.bucket, Key=key, ContentType="application/json")
+        put = put_new(self._client, data, sha256, Bucket=self.bucket, Key=key, ContentType="application/json", **self._encryption)
         if put is None:
             return None
         put_version = put.get("VersionId")
@@ -347,4 +348,4 @@ def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3O
 def build_archive_store(cfg: Config) -> S3ArchiveStore | None:
     if not cfg.chunk_archive_bucket:
         return None
-    return S3ArchiveStore(make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket)
+    return S3ArchiveStore(make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket, kms_key_id=cfg.kms_key_id)
