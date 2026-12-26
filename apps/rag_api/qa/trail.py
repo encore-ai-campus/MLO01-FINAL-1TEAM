@@ -14,6 +14,7 @@ from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_shared.current_version import KST
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
+FAILED = "failed"  # 근거가 LLM 으로 나간 뒤 예외로 끝나 응답이 없음
 SHOWN_IN = {"answered": "evidence", "fallback_excerpts": "excerpts"}  # 문서의 글이 실리는 응답 칸. 근거 부족에는 없음
 NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
@@ -67,7 +68,8 @@ class AnswerTrail:
     sentences: dict[str, int] | None = None  # LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수
     ms: dict[str, int] = field(default_factory=dict)
     started: float = field(default_factory=time.monotonic)
-    response: Answered | InsufficientEvidence | FallbackExcerpts | None = None
+    trace_id: str = ""  # 요청의 번호. 응답이 있으면 그것과 같음
+    response: Answered | InsufficientEvidence | FallbackExcerpts | None = None  # None 이면 예외로 끝남
     answered_at: datetime | None = None
 
     @contextmanager
@@ -85,16 +87,17 @@ class AnswerTrail:
         last.judged["pieces"].append({"piece": piece, "value": value, "min": least})
         last.lacking = lacking
 
-    def finish(self, response: Answered | InsufficientEvidence | FallbackExcerpts) -> None:
-        self.response, self.answered_at = response, datetime.now(KST)
+    def finish(self, trace_id: str, response: Answered | InsufficientEvidence | FallbackExcerpts | None) -> None:
+        self.trace_id, self.response, self.answered_at = trace_id, response, datetime.now(KST)
         self.ms["total"] = _elapsed(self.started)
 
     def event(self) -> dict:
-        shown = {item.doc_id for item in getattr(self.response, SHOWN_IN.get(self.response.result, ""), ())}
+        ended = self.response.result if self.response else None
+        shown = {item.doc_id for item in getattr(self.response, SHOWN_IN.get(ended, ""), ())}
         docs = {chunk.doc.doc_id: chunk.doc for chunk in self.evidence}
         return {
-            "trace_id": self.response.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
-            "result": RESULTS[self.response.result], "llm": self.llm,
+            "trace_id": self.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
+            "result": RESULTS[ended] if ended else FAILED, "llm": self.llm,
             "docs": [{"doc_id": doc.doc_id, "version_id": str(doc.version_id), "security_level": doc.security_level,
                       "shown": doc.doc_id in shown, "sent": self.sent} for doc in docs.values()],
         }

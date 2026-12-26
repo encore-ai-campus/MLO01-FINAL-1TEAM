@@ -1,7 +1,8 @@
 -- Answer records: who got an answer from which documents, and how that answer was computed.
 -- 1. auth_audit_log takes one more action from rag_app, qa_answer (32 in all): the person, the result, where the LLM is,
 --    and for every document its grade, whether it was shown and whether it was sent to the LLM. remote means outside the
---    application server, at an address the transfer policy allows; it does not say whether that is outside the company. The
+--    application server, at an address the transfer policy allows; it does not say whether that is outside the company. failed means the
+--    evidence had left for the LLM and the request then ended in an error, so nothing was shown. The
 --    audit guard refuses any other item, so the question or the answer cannot be written there. Everything else in the guard stays.
 -- 2. answer_run: the candidates with their ranks and scores, the judgment, the time of each step and the versions. No user, no
 --    text. fn_is_answer_run() refuses unknown items, and times and scores must be numbers, judged values numbers or true/false. In
@@ -49,7 +50,7 @@ AS $$
         AND jsonb_typeof(p_event -> 'trace_id') = 'string' AND p_event ->> 'trace_id' ~ '^[a-z]{1,8}-[0-9a-f]{32}$'
         AND jsonb_typeof(p_event -> 'answered_at') = 'string'
         AND p_event ->> 'answered_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}[+]09:00$'
-        AND public.fn_setting_is_choice(p_event -> 'result', ARRAY['answered', 'insufficient', 'fallback'])
+        AND public.fn_setting_is_choice(p_event -> 'result', ARRAY['answered', 'insufficient', 'fallback', 'failed'])
         AND public.fn_setting_is_choice(p_event -> 'llm', ARRAY['none', 'local', 'remote'])
         AND CASE WHEN jsonb_typeof(p_event -> 'docs') = 'array' THEN NOT EXISTS (
             SELECT FROM jsonb_array_elements(p_event -> 'docs') AS d(doc) WHERE NOT coalesce(

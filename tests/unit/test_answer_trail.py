@@ -41,7 +41,7 @@ def record(engine, llm, **body):
     llm = llm and llm(engine.cfg)
     response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), t.FIN, "qa-" + "0" * 32,
                                           t.TODAY, pool=t.AuditPool(), ip="10.0.0.1", trail=trail))
-    trail.finish(response)
+    trail.finish(response.trace_id, response)
     event, run = trail.event(), trail.run(VERSIONS)
     text = json.dumps([event, run], ensure_ascii=False, allow_nan=False)
     assert not [w for w in (QUESTION, SECRET_ANSWER, "제목", "본문") if w in text]  # 질문 · 답변 · 제목 · 본문

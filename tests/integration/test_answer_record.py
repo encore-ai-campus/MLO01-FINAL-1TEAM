@@ -18,6 +18,7 @@ from rag_api import main
 from rag_api.audit import later
 from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
+from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.shared.llm import LLMFailed
 from rag_shared.policy_settings import DEFAULTS
 
@@ -186,6 +187,42 @@ def test_a_failed_write_changes_nothing_in_the_answer_and_is_reported(app_accoun
         (failed,) = [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
         assert failed.trace_id == after["trace_id"] and failed.levelno == logging.ERROR and "qa_answer" in failed.getMessage()
     app_account(run)
+
+
+@pytest.mark.parametrize("mode, kept", [("all", 1), ("feedback_only", 0), ("off", 0)])
+@pytest.mark.parametrize("error, status", [(IndexUnavailable("x"), 503), (asyncpg.ConnectionDoesNotExistError("x"), 503), (RuntimeError("x"), 500)])
+def test_an_answer_lost_after_the_evidence_left_is_recorded_as_failed(app_account, monkeypatch, error, status, mode, kept):
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+
+        async def hints(self, *args, **kwargs):
+            raise error
+        monkeypatch.setattr(engine_module.KnowledgeEngine, "discoverable_hints", hints)
+        response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+        assert response.status_code == status
+        assert await counts(conn) == {"audit": kept, "run": kept, "pending": 0}
+        if kept:
+            audit, run_row = await rows(conn, response.json()["error"]["trace_id"])
+            event = json.loads(audit["d"])
+            assert event["result"] == "failed" and {(d["shown"], d["sent"]) for d in event["docs"]} == {(False, True)}
+            assert audit["actor_user_id"] is not None and json.loads(run_row["r"])["evidence"]
+    app_account(run)
+
+
+@pytest.mark.parametrize("before", ["search", "llm"])
+def test_a_request_that_ended_before_anything_left_is_not_recorded(app_account, monkeypatch, before):
+    async def broken(self, *args, **kwargs):
+        raise IndexUnavailable("x")
+    monkeypatch.setattr(engine_module.KnowledgeEngine, {"search": "retrieve", "llm": "discoverable_hints"}[before], broken)
+
+    async def run(client, conn):
+        response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+        assert response.status_code == 503 and await counts(conn) == {"audit": 0, "run": 0, "pending": 0}
+
+    class Refused(FakeLLM):
+        async def parse(self, *args, **kwargs):
+            raise LLMFailed("LLM_UNAVAILABLE", "egress_not_approved")
+    app_account(run, llm=lambda cfg, *, approve=None: Refused(cfg=cfg))
 
 
 def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplog, test_dsn, monkeypatch):

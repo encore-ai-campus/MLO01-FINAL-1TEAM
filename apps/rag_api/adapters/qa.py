@@ -23,11 +23,13 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"))
     trail = AnswerTrail()
     asked = trail_store.Asked(ctx.user_id, client_ip(request), request_policy(request, "answer_record").mode, pin_settings_snapshot(request))
+    response = None
     try:
         response = await service.answer(state.engine, state.llm, state.rules, settings, body, ctx, trace_id,
                                         pool=state.pool, ip=asked.ip, trail=trail)
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc
-    trail.finish(response)
-    trail_store.save_later(state, trail, asked)
+    finally:  # 예외로 끝나도: 근거가 이미 LLM 으로 나갔을 수 있음
+        trail.finish(trace_id, response)
+        trail_store.save_later(state, trail, asked)
     return response

@@ -99,7 +99,7 @@ SELECT pg_temp.expect('INSERT INTO public.auth_audit_log (action, detail_json) V
 SELECT pg_temp.expect('SELECT FROM public.answer_run', '42501'), pg_temp.expect('SELECT FROM public.answer_pending', '42501'),
        pg_temp.expect('DELETE FROM public.answer_pending', '42501'), pg_temp.expect('UPDATE public.answer_run SET run = run', '42501');
 SELECT pg_temp.audit(v, '') FROM (VALUES
-    (pg_temp.event(1)), (pg_temp.event(1, '{"docs": [], "llm": "none", "result": "insufficient"}')), (pg_temp.event(1, '{"llm": "remote", "result": "fallback"}')),
+    (pg_temp.event(1)), (pg_temp.event(1, '{"docs": [], "llm": "none", "result": "insufficient"}')), (pg_temp.event(1, '{"llm": "remote", "result": "fallback"}')), (pg_temp.event(1, '{"result": "failed"}')),
     (jsonb_set(pg_temp.event(1), '{docs,0,security_level}', 'null'))) AS ok(v);
 SELECT pg_temp.audit(pg_temp.event(1), '23514', 'NULL'), pg_temp.audit(pg_temp.event(1), '23514', p_target => '''00000000-0000-4000-8000-000000000021''');
 SELECT pg_temp.audit(v, '23514') FROM (VALUES
