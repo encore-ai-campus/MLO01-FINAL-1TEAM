@@ -66,6 +66,43 @@ def test_a_question_about_the_rules_is_searched_and_answered(enough, question): 
     assert ask(engine, llm=llm, question=question).result == "answered" and len(engine.queries) == len(llm.calls) == 1
 
 
+
+# 특정 건의 처리 현황: 규정 문서에 답이 없어 검색 · AI 없이 안내(QA 기준서 3.1 ④, 협업안내 v2.4 3.1절)
+STATUS = {
+    EXPENSE: ["출장비 정산 됐어?", "출장비 정산 다 됐나요?", "출장비 정산 현황 알려줘"],
+    APPROVAL: ["휴가 신청 승인됐어?", "전자결재 진행 현황 알려줘", "전자결재 진행 현황", "결재 어디까지 됐어?", "휴가 승인 났는지 확인해 주세요",
+               "품의서 결재 아직 어디까지 갔나요?", "지출결의서 처리 상태가 어떻게 되나요?"],
+    CS: ["어제 접수된 고객 환불 건 처리 상태 알려줘", "CS 처리 상태 알려줘", "환불 처리 됐나요?", "고객 문의 처리 현황 알려줘"],
+}
+# 처리 현황의 낱말이 들었지만 방법 · 절차 · 기준 · 규정 · 계산 · 담당을 묻거나, 다음에 할 일을 묻는 물음: 막으면 있는 답을 못 받음
+NOT_STATUS = [
+    "전자결재 진행 현황은 어떤 순서로 바뀌나요?", "휴가 신청 승인 기준은?", "제 남은 연차 수당은 어떻게 계산하나요?",
+    "결재 진행 상태는 어디서 확인하나요?", "결재 진행 상태 확인 방법 알려줘", "전자결재 진행 상태의 종류는?", "전자결재 상태값 의미 알려줘",
+    "휴가 신청 승인 절차 알려줘", "휴가 신청 승인은 며칠 걸리나요?", "휴가 승인 현황은 누가 관리하나요?", "휴가 신청이 승인됐을 때 취소할 수 있나요?",
+    "휴가 승인됐는데 취소하려면 어떻게 해?", "결재가 반려됐어요", "결재가 반려됐는데 어떻게 하나요?", "결재가 끝났으면 다음 절차는?", "결재 승인 권한은 누구에게 있나요?",
+    "품의서 결재 규정 알려줘", "기안 진행 상황 보고 기준은?", "지출결의서 처리 기한은?", "지출결의서 승인 한도는 얼마인가요?",
+    "출장비 정산 방법 알려줘", "출장비 정산 처리 절차가 어떻게 되나요?", "출장비 정산이 안 됐을 때 불이익이 있나요?", "출장비 정산은 언제까지 해야 하나요?",
+    "출장비 정산 현황 보고는 매월 하나요?", "환불 처리 기준 알려줘", "환불 처리 절차가 어떻게 되나요?", "환불 처리 상태는 어떤 단계로 나뉘나요?",
+    "환불 처리됐다고 고객에게 언제 알려야 하나요?", "환불 규정이 개정됐나요?", "교환 신청 기간이 끝났으면 어떻게 하나요?", "CS 처리 상태별 응대 기준은?",
+    "CS 처리 현황 보고 주기는?", "고객 문의 처리 상태 표기 규칙 알려줘", "티켓 처리 상태를 바꾸는 방법은?", "문의 접수 뒤 처리 상황을 공유하는 절차는?",
+    # 개인 수치는 앞에서 막지 않음(협업안내 3.1절 "추후 판별 방식 보완 예정")
+    "남은 연차 며칠이야?", "이번 달 실수령액 얼마야?", "올해 연말정산 환급액 얼마 나와?", "미정산 전표 있어?", "법인카드 얼마 썼어?"]
+
+
+@pytest.mark.parametrize("guide, question", [(guide, question) for guide, questions in STATUS.items() for question in questions])
+def test_the_status_of_a_case_is_guided_without_searching_or_asking_the_llm(enough, guide, question):  # noqa: F811
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    r = ask(engine, llm=llm, question=question)
+    assert (r.result, engine.queries, llm.calls) == ("insufficient_evidence", [], [])
+    assert [(n.kind, n.text) for n in r.notices] == [("personal_data_guide", guide)]
+
+
+@pytest.mark.parametrize("question", NOT_STATUS)
+def test_words_about_status_do_not_block_a_question_the_rules_can_answer(enough, question):  # noqa: F811
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    assert ask(engine, llm=llm, question=question).result == "answered" and len(engine.queries) == len(llm.calls) == 1
+
+
 PATTERNS = [*RULES.procedure_patterns, *RULES.personal_lookup_patterns, *RULES.case_status_patterns, *(p for p, _ in RULES.groupware_guides)]
 WORDS = sorted({word for p in PATTERNS for word in re.findall("[가-힣A-Za-z]+", p.pattern.replace("\\s", " ").replace("\\S", " "))})
 FULL = QA_SETTINGS.max_question_chars  # 500
