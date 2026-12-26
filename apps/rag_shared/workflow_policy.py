@@ -163,14 +163,6 @@ class DocumentWorkflowPolicy(PolicyModel):
             return ()
         return tuple(rule for rule in self.review.designated_reviewers if rule.user_id == user_id)
 
-    def has_any_review_access(self, ctx: AuthContext) -> bool:
-        if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role is None:
-            return False
-        role_rule = self.review.roles.get(ctx.role)
-        if role_rule is not None and (role_rule.can_approve or role_rule.can_reject):
-            return True
-        return bool(self.designated_rules_for(ctx.user_id))
-
 
 @dataclass(frozen=True)
 class UploadDecision:
@@ -357,7 +349,7 @@ def capabilities_for(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> dict[s
         and (set(rule.allowed_security_levels) & set(rule.auto_publish_security_levels))
         and (set(rule.allowed_modes) & set(rule.auto_publish_modes))
     )
-    can_review = policy.has_any_review_access(ctx)
+    can_review = bool(granted(ctx, policy.review_rules).rules)  # 검수 화면의 입구와 같은 판정
     return {
         "can_upload": can_upload,
         "allowed_doc_types": list(rule.allowed_doc_types) if can_upload else [],

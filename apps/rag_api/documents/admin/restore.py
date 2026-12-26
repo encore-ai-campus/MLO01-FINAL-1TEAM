@@ -19,6 +19,7 @@ from rag_api.documents.admin.common import (
     EXISTING_RESTORE_JOB_SQL,
     GET_ACTIVE_RESTORE_JOB_SQL,
     GET_FINISHED_RESTORE_JOB_SQL,
+    VIA_REVIEW,
     Access,
     _conflict,
     _fetch_managed,
@@ -37,7 +38,7 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ACCESS_KEYS
-from rag_shared.policy.permission import Action, decide
+from rag_shared.policy.permission import HIDDEN, Action, decide
 from rag_shared.policy.protection import Gate, blocks
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
@@ -133,7 +134,7 @@ async def approve_version(
         target_meta = split_header(target["head"])[0]
         access = _review_access(who.ctx, doc, target, target_meta)
         if access.blocked:
-            raise who.hide(pool, doc_id, "review", access.reason)
+            raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
@@ -181,10 +182,10 @@ async def rollback_version(
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
         if version_blocks(who.ctx, "rollback", doc, previous):
-            raise who.hide(pool, doc_id, "rollback")
+            raise who.refuse(pool, doc_id, Action.ROLLBACK, HIDDEN)
         after = await access_after(conn, "rollback", doc, previous)
         if not (decision := decide(who.manage, Action.ROLLBACK, doc, restored_document(doc, previous, after))).allowed:
-            raise who.refuse(pool, doc_id, "rollback", decision)
+            raise who.refuse(pool, doc_id, Action.ROLLBACK, decision)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, who, masked_reason, extra={"after": after})
 
     return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
@@ -220,10 +221,10 @@ async def reactivate_version(
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
         if version_blocks(who.ctx, "reactivate", doc, target):
-            raise who.hide(pool, doc_id, "reactivate")
+            raise who.refuse(pool, doc_id, Action.REACTIVATE, HIDDEN)
         after = await access_after(conn, "reactivate", doc, target)
         if not (decision := decide(who.manage, Action.REACTIVATE, doc, restored_document(doc, target, after))).allowed:
-            raise who.refuse(pool, doc_id, "reactivate", decision)
+            raise who.refuse(pool, doc_id, Action.REACTIVATE, decision)
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(
             conn, "reactivate", doc, db_cur, target, who, masked_reason,
@@ -251,7 +252,7 @@ async def get_restore_job(
                 raise not_found()
         row = active if active is not None else finished
         if blocks(Gate.RECORD, who.ctx, row):
-            raise who.hide(pool, row["doc_id"], "review")
+            raise who.hide(pool, row["doc_id"], VIA_REVIEW)
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 
     job_kind = req_audit["kind"] if req_audit is not None else None

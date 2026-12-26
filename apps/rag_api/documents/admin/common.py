@@ -36,7 +36,8 @@ from rag_shared.workflow_policy import REVIEW_REASONS, DocumentWorkflowPolicy, e
 
 _CLASSIFY_REASONS = REVIEW_REASONS
 _MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
-_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl"}  # 막혔을 때 감사의 길. 그 밖은 `manage`
+_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
+VIA_REVIEW = "review"  # 행위가 아닌 길: 상세 · 변경점 · 승인 · 반려 · 복원 결과
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
 
 LIST_DOCS_SQL = """
@@ -155,9 +156,9 @@ class Access:
         audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
         return not_found()
 
-    def refuse(self, pool, doc_id: str, via: str, refused: Decision) -> ApiError:
+    def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
         """던질 오류. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
-        hidden = self.hide(pool, doc_id, via) if refused.reason == "grade_a_denied" else None
+        hidden = self.hide(pool, doc_id, _VIA.get(action, "manage")) if refused.reason == "grade_a_denied" else None
         return hidden if hidden and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
@@ -462,7 +463,7 @@ async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action)
     doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False, protect=False), lock=True)
     decisions = [decide(who.manage, action, doc, doc) for action in actions]
     if not any(decision.allowed for decision in decisions):
-        raise who.refuse(pool, doc_id, _VIA.get(actions[0], "manage"), decisions[0])
+        raise who.refuse(pool, doc_id, actions[0], decisions[0])
     return doc, versions
 
 

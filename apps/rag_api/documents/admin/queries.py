@@ -27,6 +27,7 @@ from rag_api.documents.admin.common import (
     LIST_DOCS_SQL,
     RESTORE_JOB_SQL,
     VERSIONS_FOR_DOCS_SQL,
+    VIA_REVIEW,
     Access,
     _classify_reason,
     _escape_like,
@@ -82,7 +83,7 @@ async def list_documents(
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=query.view == "review")
     extra = Sql("")
-    if query.dept_owner is not None and any(rule.scope != "own_dept" for rule in who.manage.rules):  # 자기 부서만 관리하면 무시(명세 3.1)
+    if query.dept_owner is not None and who.manage.beyond_own_dept:  # 자기 부서만 관리하면 무시(명세 3.1)
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
     if query.q:
         pattern = f"%{_escape_like(query.q)}%"
@@ -154,7 +155,7 @@ async def get_document(
             raise not_found()
 
         if blocks(Gate.RECORD, who.ctx, doc):
-            raise who.hide(pool, doc_id, "review")
+            raise who.hide(pool, doc_id, VIA_REVIEW)
         manages = decide(who.manage, Action.BROWSE, doc).allowed  # 아니면 검수하는 사람: 승인 작업만 보임
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
@@ -241,7 +242,7 @@ async def get_version_diff(
 
         access = _review_access(who.ctx, doc, target)
         if access.blocked:
-            raise who.hide(pool, doc_id, "review", access.reason)
+            raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])

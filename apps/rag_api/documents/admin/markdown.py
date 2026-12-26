@@ -18,7 +18,7 @@ from rag_api.documents.admin.common import (
     check_can_view_version,
     manageable_docs,
 )
-from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
+from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_api.knowledge_engine.acl import visible_set
 from rag_shared.policy import denial_reason
 from rag_shared.source_header import render_upload
@@ -51,8 +51,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
     if doc is None or target is None:
         raise not_found()
     if reason := _denied_reason(ctx, doc, target):
-        audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, VIA, reason, trace_id), ip)
-        raise not_found()
+        raise who.hide(pool, doc_id, VIA, reason)
     if target["uploaded_by"] != ctx.user_id:
         check_can_view_version(who, doc, target)
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:

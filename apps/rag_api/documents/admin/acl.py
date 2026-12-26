@@ -66,7 +66,7 @@ async def _commit_acl_change(
         return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=who.trace_id)
 
     if (refused := acl_refusal(who.manage, doc, after)) is not None:
-        raise who.refuse(pool, doc_id, "acl", refused)
+        raise who.refuse(pool, doc_id, Action.UPDATE_ACL, refused)
     await conn.execute(
         "UPDATE document SET security_level = $2, allowed_depts = $3, dept_owner = $4, is_discoverable = $5"
         " WHERE doc_id = $1",

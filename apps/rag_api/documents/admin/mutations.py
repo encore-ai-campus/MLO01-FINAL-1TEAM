@@ -13,6 +13,7 @@ from rag_api.contracts.documents_admin import (
     UnpublishRequest,
 )
 from rag_api.documents.admin.common import (
+    VIA_REVIEW,
     Access,
     _conflict,
     _fetch_managed,
@@ -63,7 +64,7 @@ async def reject_version(
         target_meta = split_header(target["head"])[0]
         access = _review_access(who.ctx, doc, target, target_meta)
         if access.blocked:
-            raise who.hide(pool, doc_id, "review", access.reason)
+            raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])

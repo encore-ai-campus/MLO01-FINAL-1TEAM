@@ -128,6 +128,9 @@ class Decision(NamedTuple):
     hidden: bool = False  # 있다는 것도 알리지 않음
 
 
+HIDDEN = Decision(False, "grade_a_denied", hidden=True)  # 소속 밖 A급
+
+
 def _is(who: Who, ctx: AuthContext) -> bool:
     asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
     return all(listed == ANY or value in listed for listed, value in asked)
@@ -179,7 +182,7 @@ def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
 
 def _judge(g: Granted, action: Action, dept_owner: str, now: _Seen, after: _Seen) -> Decision:
     if now.outside and not passes_outside(GATES[action], g.ctx, dept_owner):
-        return Decision(False, "grade_a_denied", hidden=True)
+        return HIDDEN
     if _reserved_for_admin(action, now, after):
         return Decision(False, "grade_a_denied")
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
