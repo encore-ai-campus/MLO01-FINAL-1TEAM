@@ -1,6 +1,7 @@
 """넘기지 않은 근거를 인용한 답(QA 기준서 2026-12-01 1.2절 "재생성 또는 …`fallback_excerpts`로 전환"): 한 번 더 부르고, 그래도 틀리면 발췌."""
 import asyncio
 import dataclasses
+from functools import partial
 
 import pytest
 from fakes import FakeLLM
@@ -92,7 +93,7 @@ def run(llm, limit_s):
     async def go():
         started = asyncio.get_running_loop().time()
         with pytest.raises(LLMFailed) as failed:
-            await generate.generate(llm, [{"role": "user", "content": "- chunk_id: E1 | "}] * 2, None, ["A"], limit_s)
+            await generate.generate(partial(llm.parse, [{"role": "user", "content": "- chunk_id: E1 | "}] * 2, LLMAnswer), ["A"], limit_s, "qa-test")
         return failed.value, asyncio.get_running_loop().time() - started
     return asyncio.run(go())
 

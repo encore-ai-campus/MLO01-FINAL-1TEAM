@@ -148,8 +148,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    # 추천 질문은 A급을 빼고 답함(22차 회신 4-1). 화면이 알리지 않아도 이 사람에게 보이는 추천 질문이면 같음
-    gate = Gate.DERIVE if req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, req.question) else Gate.READ
+    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, req.question)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
+    gate = Gate.DERIVE if suggested else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
         visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, gate=gate)
@@ -311,9 +311,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
     trail.llm = "local" if llm_is_local else "remote"
     sent = [c.chunk_id for c in evidence]
+    prompt = messages(evidence, req.question, today, depts, conflicts, history=prompt_history)
     try:
         with trail.timed("generate"):
-            out = await generate(llm, messages(evidence, req.question, today, depts, conflicts, history=prompt_history), scope, sent, llm_cfg.llm_timeout_s)
+            out = await generate(lambda: llm.parse(prompt, LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
         trail.sent = True
     except LLMFailed as e:
         trail.sent = e.sent
@@ -325,7 +326,6 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)
-
     cited = [evidence[i] for i in sorted({i for _, idx in kept for i in idx})]
     by_doc = {c.doc.doc_id: c.doc for c in cited}  # 인용 문서(처음 나온 순서)
     notices = await discoverable()
