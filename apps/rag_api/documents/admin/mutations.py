@@ -144,7 +144,7 @@ async def unpublish_document(
     today: date | None = None,
     pii_block: Collection[str],
 ) -> AdminDocumentResponse:
-    """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL(검수 대기 판·표시 유지)."""
+    """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL. 열린 분기 점검이 있으면 그 점검의 반려임(서비스 기획서 v2.0 137줄). 검수 대기 판은 그대로."""
     masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
@@ -161,6 +161,8 @@ async def unpublish_document(
             doc_id,
         )
         await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
+        await close_task(conn, "quarterly_overdue", doc_id, "rejected", by=who.ctx.user_id, note=masked_reason)
+        await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
             "doc_unpublish",

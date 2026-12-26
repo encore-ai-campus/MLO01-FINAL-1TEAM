@@ -9,7 +9,7 @@ import pytest
 from integration_common import apply_increment
 from jobs_common import caller, wait_blocked
 from test_api_documents_admin import DOCS, _as, _insert_doc, _insert_ver, _make_app, _seed_users
-from test_api_rate_limits import http, isolated_db, role_pool
+from test_api_rate_limits import FIN, http, isolated_db, role_pool
 from test_pipeline_management import prepare
 
 from rag_api.documents.admin import mutations
@@ -268,4 +268,30 @@ def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
             late = sum(d in opened or max(t for t in (r["created_at"], r["last_verified_at"]) if t) < datetime(2026, 7, 1, tzinfo=KST)
                        for d, r in rows.items())
             assert 0 < len(conn.rows) == late < len(rows)
+    asyncio.run(go())
+
+
+def test_unpublishing_is_the_rejection_of_the_open_review(monkeypatch, capsys):
+    """서비스 기획서 v2.0 137줄 "반려 시 비노출 처리": 급히 내리면 같은 트랜잭션에서 분기 점검이 반려로 닫힘. 검수 대기 판의 할 일은 그대로."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_app") as app:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await prepare(owner)
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _seed_users(owner)
+            monkeypatch.setattr(mutations, "today_kst", lambda: TODAY)
+            for doc_id in ("OD-DOWN", "OD-WAIT", "OD-PLAIN"):
+                await _seed(owner, doc_id, at("2026-12-01" if doc_id == "OD-PLAIN" else "2025-01-01"))
+            await _insert_ver(owner, "OD-WAIT", "v1.1", "pending_review", head=HEAD.format("OD-WAIT", "ch02"))
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            async with http(_make_app(app)) as client:
+                for doc_id, reason in (("OD-DOWN", None), ("OD-WAIT", "low_confidence"), ("OD-PLAIN", None)):
+                    down = await client.post(f"{DOCS}/{doc_id}/unpublish", json={"reason": "더 쓰지 않음"}, headers=_as("fin"))
+                    assert down.status_code == 200 and down.json()["review_reason"] == reason, down.text
+            assert await _states(owner, "OD-DOWN", "OD-WAIT", "OD-PLAIN") == [
+                (False, None, ["rejected"]), (True, "low_confidence", ["rejected"]), NONE]
+            closed = await owner.fetch("SELECT decided_by, decision_note, decided_at IS NOT NULL FROM review_task WHERE task_type = 'quarterly_overdue'")
+            assert [tuple(r) for r in closed] == [(FIN, "더 쓰지 않음", True)] * 2
+            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_unpublish'") == 3
+            assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
     asyncio.run(go())
